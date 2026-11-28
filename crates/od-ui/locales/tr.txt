@@ -34,6 +34,7 @@ JuryOnFailed = Design Jury açılamadı: {0}
 JuryOffFailed = Design Jury kapatılamadı: {0}
 JuryStopFailed = Design Jury durdurulamadı: {0}
 DuplicateFailed = Proje çoğaltılamadı: {0}
+CopyOf = {0} kopyası
 ProjectCreateFailed = Proje oluşturulamadı: {0}
 TestRunFailed = Test çalıştırılamadı: {0}
 ConversationCreateFailed = Yeni sohbet başlatılamadı: {0}

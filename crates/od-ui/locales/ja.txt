@@ -34,6 +34,7 @@ JuryOnFailed = Design Jury をオンにできませんでした: {0}
 JuryOffFailed = Design Jury をオフにできませんでした: {0}
 JuryStopFailed = Design Jury を停止できませんでした: {0}
 DuplicateFailed = プロジェクトを複製できませんでした: {0}
+CopyOf = {0} のコピー
 ProjectCreateFailed = プロジェクトを作成できませんでした: {0}
 TestRunFailed = テストを実行できませんでした: {0}
 ConversationCreateFailed = 新しい会話を開始できませんでした: {0}

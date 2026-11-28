@@ -34,6 +34,7 @@ JuryOnFailed = Design Jury를 켜지 못했습니다: {0}
 JuryOffFailed = Design Jury를 끄지 못했습니다: {0}
 JuryStopFailed = Design Jury를 중지하지 못했습니다: {0}
 DuplicateFailed = 프로젝트를 복제하지 못했습니다: {0}
+CopyOf = {0} 사본
 ProjectCreateFailed = 프로젝트를 만들지 못했습니다: {0}
 TestRunFailed = 테스트를 실행하지 못했습니다: {0}
 ConversationCreateFailed = 새 대화를 시작하지 못했습니다: {0}

@@ -34,6 +34,7 @@ JuryOnFailed = 無法開啟 Design Jury：{0}
 JuryOffFailed = 無法關閉 Design Jury：{0}
 JuryStopFailed = 無法停止 Design Jury：{0}
 DuplicateFailed = 無法複製專案：{0}
+CopyOf = {0} 副本
 ProjectCreateFailed = 無法建立專案：{0}
 TestRunFailed = 無法執行測試：{0}
 ConversationCreateFailed = 無法開始新對話：{0}
