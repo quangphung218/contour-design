@@ -822,6 +822,16 @@ messages! {
     NoSpeakerNotes => "No speaker notes for this slide.", "Slide này chưa có ghi chú cho người trình bày.";
     Slides => "Slides", "Danh sách slide";
     SlideN => "Slide {0}", "Slide {0}";
+    MoveSlideUp => "Move up", "Chuyển lên";
+    MoveSlideDown => "Move down", "Chuyển xuống";
+    MoveSlideLabel => "Move slide {0} → {1}", "Chuyển slide {0} → {1}";
+    MoveSlideFailed => "Could not move the slide: {0}", "Không chuyển được slide: {0}";
+    SlidesChangedSince => "The deck changed since it was shown and has been reloaded. Move the slide again.", "Deck đã đổi sau khi hiện nên đã được tải lại. Hãy chuyển slide lần nữa.";
+    SlideNumbersStale => "Page numbers inside the slides may now be wrong.", "Số trang trong slide có thể đã sai.";
+    VersionImage => "Image → {0}", "Ảnh → {0}";
+    VersionText => "Text", "Chữ";
+    VersionOnSlide => "{0} · slide {1}", "{0} · slide {1}";
+    RestoreOf => "Restore v{0}", "Khôi phục v{0}";
 
     // Studio: comments
     CommentMode => "Add comment", "Thêm bình luận";

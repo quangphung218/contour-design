@@ -399,6 +399,11 @@ pub struct StudioCtx {
     /// Web fonts the preview blocked on the page shown (QA-110).
     pub fonts_blocked: RwSignal<Vec<String>>,
     pub notes: RwSignal<Vec<String>>,
+    /// The shown deck's source as a slide move goes over it: its tag and
+    /// slide count, read once per load. `None` while unread: no move.
+    pub slide_source: RwSignal<Option<super::deck::SlideSource>>,
+    /// A slide move on its way: no second one meanwhile.
+    pub slide_moving: RwSignal<bool>,
     pub show_notes: RwSignal<bool>,
     pub presenting: RwSignal<bool>,
     pub switcher_open: RwSignal<bool>,
@@ -527,6 +532,12 @@ impl StudioCtx {
         self.viewing.set(Some(v));
     }
 
+    /// The deck shown as `path` comes back on slide `i` after its next
+    /// reload (the way a live reload keeps the slide).
+    pub fn keep_slide(self, path: &str, i: u32) {
+        self.last_slide.set_value(Some((path.to_owned(), i)));
+    }
+
     /// Back to the live file.
     pub fn back_to_live(self) {
         self.viewing.set(None);
@@ -549,6 +560,11 @@ impl StudioCtx {
                 _ => None,
             })
             .or(slide)
+    }
+
+    /// [`Self::shown_slide`], untracked: the slide an edit is made on.
+    pub fn shown_slide_untracked(self) -> Option<u32> {
+        untrack(|| self.shown_slide())
     }
 
     /// Opens `path` in a tab (or switches to its tab).
@@ -2025,6 +2041,8 @@ pub fn Studio() -> impl IntoView {
         export_fit: RwSignal::new(None),
         fonts_blocked: RwSignal::new(Vec::new()),
         notes: RwSignal::new(Vec::new()),
+        slide_source: RwSignal::new(None),
+        slide_moving: RwSignal::new(false),
         show_notes: RwSignal::new(false),
         presenting: RwSignal::new(false),
         switcher_open: RwSignal::new(false),
@@ -2440,8 +2458,14 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
     // Speaker notes follow the document and its slide count.
     let notes_key = Memo::new(move |_| (src.get(), ctx.deck.with(|d| d.map(|d| d.count))));
     Effect::new(move |_| match notes_key.get() {
-        (Some(_), Some(count)) => super::deck::load_notes(ctx, count),
-        _ => ctx.notes.set(Vec::new()),
+        (Some(_), Some(count)) => {
+            super::deck::load_notes(ctx, count);
+            super::deck::load_slide_source(ctx, count);
+        }
+        _ => {
+            ctx.notes.set(Vec::new());
+            ctx.slide_source.set(None);
+        }
     });
     // A memo: a files refresh (any upload) must not rebuild the frame and
     // what sits on it (comment draft, drawing) unless this flips.

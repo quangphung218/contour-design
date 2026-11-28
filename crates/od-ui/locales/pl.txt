@@ -592,6 +592,16 @@ SpeakerNotes = Notatki
 NoSpeakerNotes = Brak notatek prelegenta dla tego slajdu.
 Slides = Slajdy
 SlideN = Slajd {0}
+MoveSlideUp = Przenieś wyżej
+MoveSlideDown = Przenieś niżej
+MoveSlideLabel = Przenieś slajd {0} → {1}
+MoveSlideFailed = Nie udało się przenieść slajdu: {0}
+SlidesChangedSince = Prezentacja zmieniła się od wyświetlenia i została wczytana ponownie. Przenieś slajd jeszcze raz.
+SlideNumbersStale = Numery stron na slajdach mogą być teraz błędne.
+VersionImage = Obraz → {0}
+VersionText = Tekst
+VersionOnSlide = {0} · slajd {1}
+RestoreOf = Przywróć v{0}
 # Studio: comments
 CommentMode = Dodaj komentarz
 CommentModeOn = Kliknij element, aby dodać komentarz

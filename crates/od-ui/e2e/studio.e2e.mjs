@@ -1062,7 +1062,9 @@ try {
   let history = await (await fetch(`${BASE}/api/projects/${pid}/files/index.html/versions`)).json();
   let latest = history.versions[history.versions.length - 1];
   assert.equal(latest.source, 'manual');
-  assert.equal(latest.label, 'Edited in preview');
+  // A style saved from Inspect says so, in the UI's language (Vietnamese
+  // since the step above); index.html is no deck: no slide.
+  assert.ok(['Style', 'Kiểu'].includes(latest.label), latest.label);
   await page.getByTestId('inspect-mode').click();
   results.inspect = 'ok';
 

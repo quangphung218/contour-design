@@ -547,6 +547,21 @@ pub async fn put_if_match<B: Serialize, T: DeserializeOwned>(
     Ok(Tagged { value, tag })
 }
 
+/// `POST` of `body`, only over the content tagged `tag` (`If-Match`), as
+/// [`put_if_match`]: a change of a user's file that is not a whole PUT
+/// (a slide moved).
+pub async fn post_if_match<B: Serialize, T: DeserializeOwned>(
+    path: &str,
+    body: &B,
+    tag: &str,
+) -> ApiResult<T> {
+    let req = Request::post(path)
+        .header("if-match", tag)
+        .json(body)
+        .map_err(network)?;
+    decode(path, req.send().await.map_err(network)?).await
+}
+
 /// The `If-Match` of "Save anyway": whatever is there.
 pub const ANY: &str = "*";
 

@@ -593,6 +593,16 @@ SpeakerNotes = یادداشت‌ها
 NoSpeakerNotes = برای این اسلاید یادداشت سخنرانی وجود ندارد.
 Slides = اسلایدها
 SlideN = اسلاید {0}
+MoveSlideUp = انتقال به بالا
+MoveSlideDown = انتقال به پایین
+MoveSlideLabel = انتقال اسلاید {0} → {1}
+MoveSlideFailed = جابه‌جایی اسلاید ممکن نشد: {0}
+SlidesChangedSince = ارائه از زمان نمایش تغییر کرده و دوباره بارگذاری شد. اسلاید را دوباره جابه‌جا کنید.
+SlideNumbersStale = ممکن است شماره صفحه‌های داخل اسلایدها اکنون نادرست باشد.
+VersionImage = تصویر → {0}
+VersionText = متن
+VersionOnSlide = {0} · اسلاید {1}
+RestoreOf = بازگردانی v{0}
 # Studio: comments
 CommentMode = افزودن نظر
 CommentModeOn = برای نظر دادن روی یک عنصر کلیک کنید

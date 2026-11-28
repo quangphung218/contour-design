@@ -593,6 +593,16 @@ SpeakerNotes = Notizen
 NoSpeakerNotes = Keine Sprechernotizen für diese Folie.
 Slides = Folien
 SlideN = Folie {0}
+MoveSlideUp = Nach oben
+MoveSlideDown = Nach unten
+MoveSlideLabel = Folie {0} → {1} verschieben
+MoveSlideFailed = Folie konnte nicht verschoben werden: {0}
+SlidesChangedSince = Das Deck wurde seit der Anzeige geändert und neu geladen. Verschiebe die Folie erneut.
+SlideNumbersStale = Seitenzahlen in den Folien stimmen jetzt eventuell nicht mehr.
+VersionImage = Bild → {0}
+VersionText = Text
+VersionOnSlide = {0} · Folie {1}
+RestoreOf = v{0} wiederherstellen
 # Studio: comments
 CommentMode = Kommentar hinzufügen
 CommentModeOn = Element anklicken, um zu kommentieren

@@ -3,7 +3,8 @@
 //! image's `src` relative to the page, and the undo/redo history of the
 //! versions each edit wrote.
 
-use od_contracts::{SourceAttribute, SourceElementResponse};
+use crate::i18n::{T, t, tf};
+use od_contracts::{SourceAttribute, SourceEdit, SourceElementResponse};
 use std::collections::BTreeMap;
 
 /// What the Content tab offers for the selected element.
@@ -325,6 +326,41 @@ pub enum Part {
     None,
 }
 
+/// What a manual version did, as History shows it: `Image → x.png` for a
+/// new image, `Text` for new text alone, else `step` (the change's own
+/// name: Style, Attributes, HTML, Delete element); `· slide N` on a deck,
+/// `slide` the one shown (0-based).
+#[must_use]
+pub fn version_label(edits: &[SourceEdit], step: &str, slide: Option<u32>) -> String {
+    let image = edits.iter().find_map(|e| {
+        let src = e.attributes.get("src")?.as_deref()?;
+        let name = src.rsplit('/').next().unwrap_or(src);
+        Some(tf(
+            T::VersionImage,
+            &[name.split(['?', '#']).next().unwrap_or(name)],
+        ))
+    });
+    let text_only = !edits.is_empty()
+        && edits.iter().all(|e| {
+            e.text.is_some()
+                && e.style.is_empty()
+                && e.attributes.is_empty()
+                && e.outer_html.is_none()
+                && !e.remove
+        });
+    let what = image.unwrap_or_else(|| {
+        if text_only {
+            t(T::VersionText).to_owned()
+        } else {
+            step.to_owned()
+        }
+    });
+    match slide {
+        Some(i) => tf(T::VersionOnSlide, &[&what, &(i + 1).to_string()]),
+        None => what,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +636,38 @@ mod tests {
             h.record(step(n));
         }
         assert_eq!(h.done.len(), MAX_STEPS);
+    }
+
+    #[test]
+    fn a_manual_version_says_what_changed_and_on_which_slide() {
+        let mut image = SourceEdit::default();
+        image
+            .attributes
+            .insert("src".into(), Some("../assets/anh-quan.png?v=2".into()));
+        image.attributes.insert("alt".into(), Some("Quán".into()));
+        assert_eq!(
+            version_label(&[image], "Content", Some(1)),
+            "Image → anh-quan.png · slide 2"
+        );
+        let text = SourceEdit {
+            text: Some("02 / 05".into()),
+            ..SourceEdit::default()
+        };
+        assert_eq!(
+            version_label(&[text.clone()], "Content", Some(3)),
+            "Text · slide 4"
+        );
+        assert_eq!(version_label(&[text.clone()], "Content", None), "Text");
+        let mut styled = text;
+        styled.style.insert("color".into(), Some("red".into()));
+        assert_eq!(version_label(&[styled], "Style", None), "Style");
+        let removed = SourceEdit {
+            remove: true,
+            ..SourceEdit::default()
+        };
+        assert_eq!(
+            version_label(&[removed], "Delete element", Some(0)),
+            "Delete element · slide 1"
+        );
     }
 }

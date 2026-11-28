@@ -477,6 +477,7 @@ fn text_edit(e: &pb::TextEdit, before: String) -> SourceEdit {
 async fn write_early_text(
     base: &str,
     key: &str,
+    label: &str,
     early: &EarlyEdits,
     failed: RwSignal<Vec<FailedText>>,
 ) -> Vec<(
@@ -500,7 +501,7 @@ async fn write_early_text(
             let req = SourceEditRequest {
                 file,
                 edits: vec![text_edit(&e, before)],
-                label: None,
+                label: Some(label.to_owned()),
                 claim: Vec::new(),
             };
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
@@ -639,6 +640,15 @@ impl StudioCtx {
         tools.claimed_kid.set_value(kid.clone());
         let early = tools.early_text_edits.get_value();
         let base = self.base();
+        // Typed on the slide shown (a load's early edits are its own).
+        let label = crate::manual_model::version_label(
+            &[SourceEdit {
+                text: Some(String::new()),
+                ..SourceEdit::default()
+            }],
+            t(T::VersionText),
+            self.shown_slide_untracked(),
+        );
         // Text typed before the key came is the user's work: written even
         // if the Studio is left meanwhile.
         let work = async move {
@@ -654,7 +664,7 @@ impl StudioCtx {
             if let Some(key) = &key
                 && current()
             {
-                saved = write_early_text(&base, key, &early, tools.failed_text).await;
+                saved = write_early_text(&base, key, &label, &early, tools.failed_text).await;
             }
             (key.filter(|_| current()), saved)
         };
@@ -852,10 +862,16 @@ impl StudioCtx {
         let Some(file) = self.active_untracked() else {
             return;
         };
+        let step = if styles {
+            t(T::ManualApplyStyle)
+        } else {
+            t(T::VersionText)
+        };
+        let label = crate::manual_model::version_label(&edits, step, self.shown_slide_untracked());
         let req = SourceEditRequest {
             file: file.clone(),
             edits,
-            label: None,
+            label: Some(label),
             claim: Vec::new(),
         };
         let path = format!("{}/source-edits", self.base());

@@ -593,6 +593,16 @@ SpeakerNotes = Note
 NoSpeakerNotes = Nessuna nota del relatore per questa diapositiva.
 Slides = Diapositive
 SlideN = Diapositiva {0}
+MoveSlideUp = Sposta su
+MoveSlideDown = Sposta giù
+MoveSlideLabel = Sposta diapositiva {0} → {1}
+MoveSlideFailed = Impossibile spostare la diapositiva: {0}
+SlidesChangedSince = La presentazione è cambiata da quando è stata mostrata ed è stata ricaricata. Sposta di nuovo la diapositiva.
+SlideNumbersStale = I numeri di pagina nelle diapositive potrebbero ora essere errati.
+VersionImage = Immagine → {0}
+VersionText = Testo
+VersionOnSlide = {0} · diapositiva {1}
+RestoreOf = Ripristina v{0}
 # Studio: comments
 CommentMode = Aggiungi commento
 CommentModeOn = Clicca un elemento per commentare

@@ -593,6 +593,16 @@ SpeakerNotes = Заметки
 NoSpeakerNotes = Для этого слайда нет заметок докладчика.
 Slides = Слайды
 SlideN = Слайд {0}
+MoveSlideUp = Переместить вверх
+MoveSlideDown = Переместить вниз
+MoveSlideLabel = Переместить слайд {0} → {1}
+MoveSlideFailed = Не удалось переместить слайд: {0}
+SlidesChangedSince = Презентация изменилась после показа и была перезагружена. Переместите слайд ещё раз.
+SlideNumbersStale = Номера страниц на слайдах теперь могут быть неверны.
+VersionImage = Изображение → {0}
+VersionText = Текст
+VersionOnSlide = {0} · слайд {1}
+RestoreOf = Восстановить v{0}
 # Studio: comments
 CommentMode = Добавить комментарий
 CommentModeOn = Нажмите на элемент, чтобы оставить комментарий

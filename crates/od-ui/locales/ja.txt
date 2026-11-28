@@ -593,6 +593,16 @@ SpeakerNotes = ノート
 NoSpeakerNotes = このスライドにはスピーカーノートがありません。
 Slides = スライド
 SlideN = スライド {0}
+MoveSlideUp = 上へ移動
+MoveSlideDown = 下へ移動
+MoveSlideLabel = スライド {0} → {1} に移動
+MoveSlideFailed = スライドを移動できませんでした: {0}
+SlidesChangedSince = 表示後にデッキが変更されたため再読み込みしました。もう一度スライドを移動してください。
+SlideNumbersStale = スライド内のページ番号がずれている可能性があります。
+VersionImage = 画像 → {0}
+VersionText = テキスト
+VersionOnSlide = {0} · スライド {1}
+RestoreOf = v{0} を復元
 # Studio: comments
 CommentMode = コメントを追加
 CommentModeOn = 要素をクリックしてコメント
