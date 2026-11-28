@@ -357,6 +357,14 @@ pub fn create_version(
         }
     };
     fs::create_dir_all(&dir)?;
+    // A copy cut short ([`copy_histories`]) left its mark: this save makes
+    // the history whole, so the mark goes before the manifest is written.
+    match fs::remove_file(dir.join(COPYING_MARK)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        // Nothing reads the mark and a duplicate leaves it out: log only.
+        Err(err) => tracing::warn!(%err, "mark of a copy cut short not removed"),
+        Ok(()) => {}
+    }
 
     let restored_from = opts
         .restore_from_version_id
@@ -603,6 +611,90 @@ pub fn note_write(
         | History::Open(_)
         | History::Closed { away: None, .. } => Ok(()),
     }
+}
+
+/// The most one page's history may hold for [`copy_histories`] (its
+/// snapshots are read whole before the copy is written).
+pub const MAX_HISTORY_COPY_BYTES: u64 = 512 * 1024 * 1024;
+
+/// What [`copy_histories`] leaves in a history folder until its manifest is
+/// in: a copy cut short holds this and no manifest, which reads as no
+/// history ([`History::Absent`]).
+const COPYING_MARK: &str = ".copying";
+
+/// Copies every page history of the project folder `from` into `to`, a
+/// project folder just made that holds no history yet (a duplicate). Each
+/// history folder is copied as it is, so it is in the same state there
+/// ([`History`]): open, closed, renamed away.
+///
+/// The mark of a copy cut short in the source is left out.
+///
+/// Read with [`od_fs::nofollow::read_tree`]: no link in a history folder is
+/// followed (a snapshot or folder that is one is left out), no FIFO waited
+/// on, at most `max_bytes` a history ([`MAX_HISTORY_COPY_BYTES`]). A
+/// history folder that is itself a link is left out, as
+/// [`History::Linked`] is never read. Written with [`od_fs::user_store::Guard::make_tree`]: the
+/// folder made new, every file `O_CREAT|O_EXCL|O_NOFOLLOW` through its
+/// descriptor, `manifest.json` last. `to`'s history folder is made with
+/// `create_dir`: one there already (a link too) is an error.
+///
+/// # Errors
+/// I/O errors; [`StoreError::BadRequest`] for a history past `max_bytes`.
+pub fn copy_histories(from: &Path, to: &Path, max_bytes: u64) -> Result<()> {
+    let source = from.join(VERSION_ROOT);
+    match fs::symlink_metadata(&source) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+        Ok(meta) if !meta.is_dir() => {
+            tracing::warn!(at = %source.display(), "history folder is not a folder; not copied");
+            return Ok(());
+        }
+        Ok(_) => {}
+    }
+    let mut names: Vec<String> = fs::read_dir(&source)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| is_history_dir_name(n))
+        .collect();
+    names.sort();
+    let target = to.join(VERSION_ROOT);
+    fs::create_dir(&target)?;
+    let root = od_fs::user_store::UserRoot::open(&target, 0);
+    let guard = root.lock();
+    for name in names {
+        let at = source.join(&name);
+        // A link is never read ([`History::Linked`]); one swapped in after
+        // this check is refused by `read_tree` (`O_NOFOLLOW`).
+        if !fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) {
+            tracing::warn!(history = %name, "history folder is a link or not a folder; not copied");
+            continue;
+        }
+        let tree = match od_fs::nofollow::read_tree(
+            &at,
+            |top, n| !(top && n == COPYING_MARK),
+            max_bytes,
+        ) {
+            Ok(tree) => tree,
+            Err(od_fs::nofollow::TreeError::TooLarge) => {
+                return Err(StoreError::BadRequest(format!(
+                    "a page's version history is over {} MB; the project was not duplicated",
+                    max_bytes / (1024 * 1024)
+                )));
+            }
+            Err(od_fs::nofollow::TreeError::Io(err)) => return Err(err.into()),
+        };
+        guard.make_tree(
+            Path::new(&name),
+            &tree,
+            Some(Path::new(MANIFEST)),
+            Path::new(COPYING_MARK),
+        )?;
+    }
+    Ok(())
+}
+
+/// The name [`locate`] gives a history folder: 24 lowercase hex.
+fn is_history_dir_name(name: &str) -> bool {
+    name.len() == 24 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The digest of the file being renamed: at `to` once renamed, at `from`

@@ -339,7 +339,9 @@ impl Store {
         Ok(())
     }
 
-    /// Copies every visible file into a new managed project.
+    /// Copies every visible file and every page's version history (not the
+    /// chat) into a new managed project, named `name` or `Copy of <name>`,
+    /// with ` (2)`, ` (3)`… added when a project has that name already.
     ///
     /// # Errors
     /// [`StoreError::ProjectNotFound`] or I/O errors; a half-made copy is
@@ -351,10 +353,12 @@ impl Store {
     ) -> Result<DuplicateProjectResponse> {
         let source = self.get_project(id)?;
         let source_root = self.project_root(&source)?;
-        let target_name = name
+        let wanted = name
             .map(str::trim)
             .filter(|n| !n.is_empty())
-            .map_or_else(|| format!("{} Copy", source.name.trim()), str::to_owned);
+            .map_or_else(|| format!("Copy of {}", source.name.trim()), str::to_owned);
+        let taken: Vec<String> = self.list_projects()?.into_iter().map(|p| p.name).collect();
+        let target_name = free_copy_name(&wanted, &taken);
         let mut metadata = source.metadata.clone();
         if let Some(m) = metadata.as_mut() {
             m.base_dir = None;
@@ -390,6 +394,13 @@ impl Store {
                 )?;
                 copied.push(file.name);
             }
+            // The pages' version history comes along; the chat does not.
+            let _guard = self.versions_guard();
+            versions::copy_histories(
+                &source_root.dir,
+                &target_root.dir,
+                versions::MAX_HISTORY_COPY_BYTES,
+            )?;
             Ok(copied)
         };
         match copy().and_then(|copied| {
@@ -1221,6 +1232,19 @@ pub(crate) fn new_id() -> String {
 
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
+}
+
+/// `wanted`, or `wanted (2)`, `wanted (3)`… the first no project in
+/// `taken` has (compared by [`crate::paths::name_key`]: case and Unicode
+/// form ignored): two cards never show one name.
+fn free_copy_name(wanted: &str, taken: &[String]) -> String {
+    use crate::paths::name_key;
+    let taken: std::collections::HashSet<String> =
+        taken.iter().map(|n| name_key(n.trim())).collect();
+    std::iter::once(wanted.to_owned())
+        .chain((2..).map(|n| format!("{wanted} ({n})")))
+        .find(|name| !taken.contains(&name_key(name)))
+        .unwrap_or_else(|| wanted.to_owned())
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {

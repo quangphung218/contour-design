@@ -270,6 +270,45 @@ try {
   assert.equal((await api(`/api/projects/${tea.project.id}`)).body.project.customInstructions, 'Always use green.');
   results.instructions = 'ok';
 
+  // Duplicate: the copy's card is told apart from the original's at a
+  // glance (a long name is cut with "…"), opens with its Rename box, and
+  // the copy keeps the page's six versions; the original is unchanged.
+  const longName = 'Spring campaign landing page for the new matcha range';
+  const long = await mk(longName, { kind: 'prototype' });
+  const lid = long.project.id;
+  for (let i = 1; i <= 6; i++) {
+    assert.equal((await post(`/api/projects/${lid}/files`, { name: 'index.html', content: `<p>v${i}</p>` })).status, 200);
+  }
+  const versionsOf = async (id) => (await api(`/api/projects/${id}/files/index.html/versions`)).body.versions;
+  assert.equal((await versionsOf(lid)).length, 6);
+  await page.reload();
+  const longCard = page.locator(`[data-testid="project-card"][data-project="${lid}"]`);
+  await longCard.getByRole('button', { name: 'Duplicate' }).click();
+  const copyCard = page.locator('[data-testid="project-card"][data-fresh]');
+  await copyCard.waitFor();
+  const copyId = await copyCard.getAttribute('data-project');
+  assert.notEqual(copyId, lid);
+  const renameBox = copyCard.getByTestId('project-rename');
+  assert.equal(await renameBox.inputValue(), `Copy of ${longName}`);
+  await until(() => renameBox.evaluate((el) => document.activeElement === el), 'the Rename box of the copy to have the focus');
+  assert.equal(await page.locator('[data-testid="project-card"][data-fresh]').count(), 1, 'only the copy is marked');
+  // A second copy is numbered: no two cards read alike.
+  assert.equal((await post(`/api/projects/${lid}/duplicate`, {})).body.project.name, `Copy of ${longName} (2)`);
+  // Typing replaces the selected name; Enter saves and the mark goes.
+  await page.keyboard.type('Matcha landing B');
+  await page.keyboard.press('Enter');
+  await until(async () => (await api(`/api/projects/${copyId}`)).body.project.name === 'Matcha landing B', 'the copy renamed');
+  await until(async () => (await page.locator('[data-fresh]').count()) === 0, 'the mark goes after the rename');
+  const copied = await versionsOf(copyId);
+  assert.deepEqual(copied.map((v) => v.version), [1, 2, 3, 4, 5, 6], 'the copy keeps every version');
+  const restored = await post(`/api/projects/${copyId}/files/index.html/versions/${copied[0].id}/restore`, {});
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
+  assert.equal((await api(`/api/projects/${copyId}/files/index.html`)).body, '<p>v1</p>');
+  assert.equal((await versionsOf(lid)).length, 6, 'the original keeps its six');
+  assert.equal((await api(`/api/projects/${lid}/files/index.html`)).body, '<p>v6</p>');
+  assert.equal((await api(`/api/projects/${lid}`)).body.project.name, longName);
+  results.duplicate = 'ok';
+
   // Recently viewed: opening a Studio records it.
   await page.goto(BASE + `/projects/${bakery.project.id}`);
   await page.getByTestId('composer').waitFor();

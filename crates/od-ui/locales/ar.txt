@@ -34,6 +34,7 @@ JuryOnFailed = تعذّر تشغيل Design Jury: {0}
 JuryOffFailed = تعذّر إيقاف تشغيل Design Jury: {0}
 JuryStopFailed = تعذّر إيقاف Design Jury: {0}
 DuplicateFailed = تعذّر نسخ المشروع: {0}
+CopyOf = نسخة من {0}
 ProjectCreateFailed = تعذّر إنشاء المشروع: {0}
 TestRunFailed = تعذّر تشغيل الاختبار: {0}
 ConversationCreateFailed = تعذّر بدء محادثة جديدة: {0}

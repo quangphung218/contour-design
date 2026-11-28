@@ -122,10 +122,14 @@ fn duplicate(ctx: StudioCtx) {
 }
 
 fn duplicate_now(ctx: StudioCtx, release: super::leave_guard::Release) {
+    // Named in the user's language; the daemon adds " (2)" when taken.
+    let name = ctx
+        .project
+        .with_untracked(|p| p.as_ref().map(|p| tf(T::CopyOf, &[&p.name])));
     ctx.tasks.spawn(async move {
         match api::post::<_, DuplicateProjectResponse>(
             &format!("{}/duplicate", ctx.base()),
-            &json!({}),
+            &json!({ "name": name }),
         )
         .await
         {

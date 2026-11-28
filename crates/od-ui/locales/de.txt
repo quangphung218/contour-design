@@ -34,6 +34,7 @@ JuryOnFailed = Design Jury konnte nicht eingeschaltet werden: {0}
 JuryOffFailed = Design Jury konnte nicht ausgeschaltet werden: {0}
 JuryStopFailed = Design Jury konnte nicht gestoppt werden: {0}
 DuplicateFailed = Projekt konnte nicht dupliziert werden: {0}
+CopyOf = Kopie von {0}
 ProjectCreateFailed = Projekt konnte nicht erstellt werden: {0}
 TestRunFailed = Der Test konnte nicht ausgeführt werden: {0}
 ConversationCreateFailed = Neue Unterhaltung konnte nicht gestartet werden: {0}

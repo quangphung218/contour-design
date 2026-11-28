@@ -34,6 +34,7 @@ JuryOnFailed = Не удалось включить Design Jury: {0}
 JuryOffFailed = Не удалось выключить Design Jury: {0}
 JuryStopFailed = Не удалось остановить Design Jury: {0}
 DuplicateFailed = Не удалось дублировать проект: {0}
+CopyOf = Копия {0}
 ProjectCreateFailed = Не удалось создать проект: {0}
 TestRunFailed = Не удалось запустить тест: {0}
 ConversationCreateFailed = Не удалось начать новый разговор: {0}

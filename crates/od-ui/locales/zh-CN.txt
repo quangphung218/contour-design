@@ -34,6 +34,7 @@ JuryOnFailed = 无法开启 Design Jury：{0}
 JuryOffFailed = 无法关闭 Design Jury：{0}
 JuryStopFailed = 无法停止 Design Jury：{0}
 DuplicateFailed = 无法复制项目：{0}
+CopyOf = {0} 副本
 ProjectCreateFailed = 无法创建项目：{0}
 TestRunFailed = 无法运行测试：{0}
 ConversationCreateFailed = 无法开始新对话：{0}

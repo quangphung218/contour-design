@@ -283,7 +283,7 @@ async fn duplicate_copies_files() {
         .await;
     assert_eq!(r.status, StatusCode::OK);
     let body = r.json();
-    assert_eq!(body["project"]["name"], "Source Copy");
+    assert_eq!(body["project"]["name"], "Copy of Source");
     let mut copied: Vec<String> = serde_json::from_value(body["copiedFiles"].clone()).unwrap();
     copied.sort();
     assert_eq!(copied, ["assets/a.css", "index.html"]);
