@@ -92,6 +92,10 @@ pub fn Presenter() -> impl IntoView {
         query.with_untracked(|q| q.get("slide").and_then(|s| s.parse().ok()).unwrap_or(0));
     let active = RwSignal::new(start_slide);
     let count = RwSignal::new(0u32);
+    // A deck that speaks the protocol itself posts slide 0 before the
+    // bridge's `deck-ready`: not where the presenter starts (Studio's rule).
+    let unannounced = StoredValue::new(Some(super::studio::RESTORE_PATIENCE));
+    let start = (file.clone(), start_slide);
     let notes = RwSignal::new(Vec::<String>::new());
     let started = RwSignal::new(js_sys::Date::now());
     let now = RwSignal::new(js_sys::Date::now());
@@ -164,6 +168,7 @@ pub fn Presenter() -> impl IntoView {
         };
         match (source, msg) {
             (Source::Main, BridgeMsg::DeckReady { count: n }) => {
+                unannounced.set_value(None);
                 count.set(n);
                 SOURCE.with(|s| {
                     if let Some(html) = s.borrow().as_ref() {
@@ -181,6 +186,11 @@ pub fn Presenter() -> impl IntoView {
                     count: n,
                 },
             ) => {
+                let early = unannounced.get_value();
+                if super::studio::restore_due(early, Some(&start), Some(&start.0)) {
+                    unannounced.set_value(early.map(|n| n - 1));
+                    return;
+                }
                 count.set(n);
                 if active.get_untracked() != i {
                     active.set(i);

@@ -182,7 +182,21 @@ fn fit_stops_zoom_in(chosen: u32, cap: Option<u32>, past_fit: Option<u32>) -> bo
 
 /// Slide states a deck restore waits through before it gives up (the
 /// user may have moved on).
-const RESTORE_PATIENCE: u8 = 3;
+pub(super) const RESTORE_PATIENCE: u8 = 3;
+
+/// A slide report from a load whose deck is not announced yet
+/// (`early`: reports left to skip) is skipped when the deck will be put
+/// back on a slide it remembers (`last`, for the file shown): it is the
+/// deck's first paint, slide 0, not where the user is. The Studio's
+/// reloads and the presenter's start slide both go by it.
+pub(super) fn restore_due(
+    early: Option<u8>,
+    last: Option<&(String, u32)>,
+    shown: Option<&str>,
+) -> bool {
+    early.is_some_and(|n| n > 0)
+        && matches!((last, shown), (Some((p, i)), Some(cur)) if p == cur && *i > 0)
+}
 
 /// `localStorage` key of the files panel state.
 const FILES_OPEN_KEY: &str = "od.studio.files-open";
@@ -391,6 +405,12 @@ pub struct StudioCtx {
     last_slide: StoredValue<Option<(String, u32)>>,
     /// A restore in flight: (file, slide, states left to wait for).
     restoring: StoredValue<Option<(String, u32, u8)>>,
+    /// Slide reports still to skip before the main frame's current load
+    /// sends `od:deck-ready` (`None` once it did). A deck that speaks the
+    /// protocol itself posts its slide (0) as its script runs, before the
+    /// bridge announces it: that report must not become the slide to come
+    /// back to. Bounded: a deck never announced still shows its slide.
+    unannounced: StoredValue<Option<u8>>,
     /// Number of the latest file list request; older answers are dropped.
     files_seq: StoredValue<u32>,
     run_stream: StoredValue<Option<SendWrapper<Sse>>>,
@@ -1536,6 +1556,7 @@ impl StudioCtx {
                 // is noted before the deck is set, so what reads the deck
                 // (`shown_slide`) never sees the slide 0 in between.
                 let path = self.active_untracked();
+                self.unannounced.set_value(None);
                 let keep = self.last_slide.with_value(|l| match (l, &path) {
                     (Some((p, i)), Some(cur)) if p == cur && *i > 0 && *i < count => Some(*i),
                     _ => None,
@@ -1555,6 +1576,18 @@ impl StudioCtx {
             }
             (Source::Main, BridgeMsg::SlideState { active, count }) => {
                 let path = self.active_untracked();
+                // Every way the file reloads (live reload, a manual save, an
+                // upload, a restore) comes here: a report before this load's
+                // `deck-ready` is the deck's own first paint, not the user's
+                // slide. `deck-ready` puts the remembered slide back.
+                let early = self.unannounced.get_value();
+                if self
+                    .last_slide
+                    .with_value(|l| restore_due(early, l.as_ref(), path.as_deref()))
+                {
+                    self.unannounced.set_value(early.map(|n| n - 1));
+                    return;
+                }
                 // The bridge reports slide 0 right after `deck-ready`, before
                 // the restore lands; a reload in between must not take that
                 // for where the user was. The restore is settled before the
@@ -1979,6 +2012,7 @@ pub fn Studio() -> impl IntoView {
         tools: Tools::new(),
         last_slide: StoredValue::new(None),
         restoring: StoredValue::new(None),
+        unannounced: StoredValue::new(None),
         files_seq: StoredValue::new(0),
         run_stream: StoredValue::new(None),
         project_stream: StoredValue::new(None),
@@ -2444,6 +2478,8 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             let frame_url = move || {
                 src.get().map(|url| {
                     if url.contains("bridge=1") {
+                        // A new load: its deck is not announced yet.
+                        ctx.unannounced.set_value(Some(RESTORE_PATIENCE));
                         format!("{url}&key={}", ctx.tools.new_frame_kid())
                     } else {
                         url
@@ -2990,6 +3026,31 @@ mod tests {
         );
         assert_eq!(version_of(Some(&v), None), None, "every tab closed");
         assert_eq!(version_of(None, Some("a.html")), None);
+    }
+
+    #[test]
+    fn a_deck_first_paint_before_it_is_announced_is_not_the_slide_to_keep() {
+        let on4 = ("deck.html".to_owned(), 3);
+        let early = Some(RESTORE_PATIENCE);
+        assert!(restore_due(early, Some(&on4), Some("deck.html")));
+        assert!(
+            !restore_due(None, Some(&on4), Some("deck.html")),
+            "announced: the user's slide"
+        );
+        assert!(
+            !restore_due(Some(0), Some(&on4), Some("deck.html")),
+            "never announced: shown after all"
+        );
+        assert!(
+            !restore_due(early, Some(&on4), Some("other.html")),
+            "another deck's slide"
+        );
+        assert!(
+            !restore_due(early, Some(&("deck.html".to_owned(), 0)), Some("deck.html")),
+            "slide 1: nothing to put back"
+        );
+        assert!(!restore_due(early, None, Some("deck.html")));
+        assert!(!restore_due(early, Some(&on4), None));
     }
 
     fn conv(id: &str, title: Option<&str>, created_at: i64) -> Conversation {
