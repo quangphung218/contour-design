@@ -184,6 +184,39 @@ fn fit_stops_zoom_in(chosen: u32, cap: Option<u32>, past_fit: Option<u32>) -> bo
 /// user may have moved on).
 pub(super) const RESTORE_PATIENCE: u8 = 3;
 
+/// A deck just announced (`count` slides): the state it shows and the
+/// slide it is put back on, the one remembered for the file shown unless
+/// that is the first or gone. It shows that slide at once, not the
+/// frame's 0: the counter, thumbnails, notes and the presenter read
+/// `deck.active`.
+fn deck_announced(
+    last: Option<&(String, u32)>,
+    shown: Option<&str>,
+    count: u32,
+) -> (DeckState, Option<u32>) {
+    let keep = match (last, shown) {
+        (Some((p, i)), Some(cur)) if p == cur && *i > 0 && *i < count => Some(*i),
+        _ => None,
+    };
+    let state = DeckState {
+        active: keep.unwrap_or(0),
+        count,
+    };
+    (state, keep)
+}
+
+/// A slide report (`active`) while a restore to `target` waits `left`
+/// more reports: the slide the deck shows, and the reports still to wait
+/// (`None`: the restore is over, `active` is where the user is). On the
+/// way it shows the target, never the slide the frame passes through.
+fn restore_step(active: u32, target: u32, left: u8) -> (u32, Option<u8>) {
+    if active != target && left > 0 {
+        (target, Some(left - 1))
+    } else {
+        (active, None)
+    }
+}
+
 /// A slide report from a load whose deck is not announced yet
 /// (`early`: reports left to skip) is skipped when the deck will be put
 /// back on a slide it remembers (`last`, for the file shown): it is the
@@ -1553,25 +1586,22 @@ impl StudioCtx {
             }
             (Source::Main, BridgeMsg::DeckReady { count }) => {
                 // Live reload keeps the slide the user was on. The restore
-                // is noted before the deck is set, so what reads the deck
-                // (`shown_slide`) never sees the slide 0 in between.
+                // is noted before the deck is set, and the deck says the
+                // target until the frame gets there, so nothing that reads
+                // it sees the slide 0 in between.
                 let path = self.active_untracked();
                 self.unannounced.set_value(None);
-                let keep = self.last_slide.with_value(|l| match (l, &path) {
-                    (Some((p, i)), Some(cur)) if p == cur && *i > 0 && *i < count => Some(*i),
-                    _ => None,
-                });
+                let (shown, keep) = self
+                    .last_slide
+                    .with_value(|l| deck_announced(l.as_ref(), path.as_deref(), count));
+                self.deck.set(Some(shown));
                 match keep {
                     Some(i) => {
                         self.restoring
                             .set_value(path.map(|p| (p, i, RESTORE_PATIENCE)));
-                        self.deck.set(Some(DeckState { active: 0, count }));
                         self.slide(Slide::Go(i));
                     }
-                    None => {
-                        self.deck.set(Some(DeckState { active: 0, count }));
-                        bridge::post_main(&pb::slide_state_request());
-                    }
+                    None => bridge::post_main(&pb::slide_state_request()),
                 }
             }
             (Source::Main, BridgeMsg::SlideState { active, count }) => {
@@ -1595,12 +1625,16 @@ impl StudioCtx {
                 let pending = self.restoring.get_value();
                 if let Some((p, target, left)) = pending.filter(|(p, ..)| Some(p) == path.as_ref())
                 {
-                    if active != target && left > 0 {
-                        self.restoring.set_value(Some((p, target, left - 1)));
-                        self.deck.set(Some(DeckState { active, count }));
+                    let (shown, wait) = restore_step(active, target, left);
+                    self.restoring.set_value(wait.map(|left| (p, target, left)));
+                    if wait.is_some() {
+                        // Still on the way: the deck shows the target.
+                        self.deck.set(Some(DeckState {
+                            active: shown,
+                            count,
+                        }));
                         return;
                     }
-                    self.restoring.set_value(None);
                 }
                 self.deck.set(Some(DeckState { active, count }));
                 if let Some(path) = path {
@@ -3051,6 +3085,31 @@ mod tests {
         );
         assert!(!restore_due(early, None, Some("deck.html")));
         assert!(!restore_due(early, Some(&on4), None));
+    }
+
+    #[test]
+    fn a_deck_put_back_shows_the_slide_kept_all_the_way() {
+        let on4 = ("deck.html".to_owned(), 3);
+        let at = |active, count| DeckState { active, count };
+        let kept = |count| deck_announced(Some(&on4), Some("deck.html"), count);
+        assert_eq!(kept(5), (at(3, 5), Some(3)), "shows slide 4 at once");
+        assert_eq!(kept(3), (at(0, 3), None), "slide gone");
+        let other = deck_announced(Some(&on4), Some("b.html"), 5);
+        assert_eq!(other, (at(0, 5), None), "another deck");
+        let first = ("deck.html".to_owned(), 0);
+        let first = deck_announced(Some(&first), Some("deck.html"), 5);
+        assert_eq!(first, (at(0, 5), None));
+        // The bridge's report of slide 0 on the way: the target shows.
+        assert_eq!(
+            restore_step(0, 3, RESTORE_PATIENCE),
+            (3, Some(RESTORE_PATIENCE - 1))
+        );
+        assert_eq!(restore_step(3, 3, 2), (3, None), "arrived");
+        assert_eq!(
+            restore_step(1, 3, 0),
+            (1, None),
+            "gave up: where the deck is"
+        );
     }
 
     fn conv(id: &str, title: Option<&str>, created_at: i64) -> Conversation {

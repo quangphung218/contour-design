@@ -861,11 +861,30 @@ paint();
   const reloaded = async (label) => {
     await until(async () => (await frame.locator('body').evaluate(() => !window.__beforeSave).catch(() => false)), `${label}: the deck reloaded`);
   };
+  // The counter's text at every frame from the save on: a "1 / 5" shown for
+  // 10-25 ms during a reload is too short for polling to catch.
+  const watchCounter = () => page.evaluate(() => {
+    const run = (window.__counterRun || 0) + 1;
+    window.__counterRun = run;
+    window.__counterLog = [];
+    let last;
+    const tick = () => {
+      if (window.__counterRun !== run) return;
+      const text = document.querySelector('[data-testid=deck-counter]')?.textContent ?? 'ABSENT';
+      if (text !== last) window.__counterLog.push(`${Math.round(performance.now())}:${text}`);
+      last = text;
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
   const keeps = async (label) => {
     await onSlide('Five 4', '4 / 5');
     // A late reload (the watcher's, after the save's own) must not move it either.
     await stays(async () => (await counter.textContent()) === '4 / 5', `${label}: still on slide 4`);
     await frame.getByRole('heading', { name: 'Five 4' }).waitFor();
+    const seen = await page.evaluate(() => { window.__counterRun += 1; return window.__counterLog; });
+    assert.ok(seen.some((e) => e.endsWith(':ABSENT')), `${label}: the counter watched over a reload: ${seen}`);
+    assert.deepEqual(seen.filter((e) => !/:(4 \/ 5|ABSENT)$/.test(e)), [], `${label}: no other slide shown on the way: ${seen}`);
   };
   // Upload an image in Manual edit.
   await page.getByTestId('manual-edit-mode').click();
@@ -873,6 +892,7 @@ paint();
   await element.and(page.locator('[data-tag="img"]')).waitFor();
   await panel.getByTestId('manual-tab-content').click();
   await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
+  await watchCounter();
   await panel.getByTestId('manual-image-input').setInputFiles({ name: 'slide-four.png', mimeType: 'image/png', buffer: PNG });
   await until(async () => (await fileText('five.html')).includes('src="assets/slide-four.png"'), 'deck image swapped');
   await reloaded('upload');
@@ -881,6 +901,7 @@ paint();
   // Edit text in place.
   await page.getByTestId('edit-mode').click();
   await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
+  await watchCounter();
   await frame.getByRole('heading', { name: 'Five 4' }).click();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('Five 4 edited');
@@ -893,6 +914,7 @@ paint();
   await page.getByTestId('history').click();
   await page.locator('[data-testid="version"][data-version="1"]').waitFor();
   await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
+  await watchCounter();
   await page.locator('[data-testid="version"][data-version="1"]').getByTestId('version-restore').click();
   await until(async () => !(await fileText('five.html')).includes('Five 4 edited'), 'deck restored');
   await reloaded('restore');
