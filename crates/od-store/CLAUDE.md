@@ -81,10 +81,12 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 13. A duplicate copies every page history as it is (open, closed, renamed away), never the chat
     (`src/versions.rs:copy_histories`): each history folder read with `od_fs::nofollow::read_tree` (no link at any depth,
     no FIFO, bounded by `MAX_HISTORY_COPY_BYTES`; a history folder or `.file-versions` that is a link is left out) and
-    written with `Guard::make_tree` into a `.file-versions` made by `create_dir`, `manifest.json` last. Its name is
+    written with `Guard::make_tree` into a `.file-versions` made by `create_dir`, `manifest.json` last. The `.copying`
+    mark of a copy cut short is never copied, and the next save of that page removes it. Its name is
     `Copy of <name>` (the app sends it translated), ` (2)`, ` (3)`… when a project has it (case ignored).
     - `tests/duplicate.rs` (six versions kept and restored, original unchanged; names; chat; closed history; links;
-      too large; a copy cut short reads as no history)
+      too large; a copy cut short reads as no history,
+      then saved or left marked, duplicates again)
 
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell

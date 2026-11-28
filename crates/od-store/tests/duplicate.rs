@@ -345,6 +345,42 @@ fn a_history_copy_cut_short_reads_as_none() {
     assert_eq!(v.version, 1);
 }
 
+/// A copy cut short leaves `.copying` and no manifest; a save then writes a
+/// manifest there. That copy can still be duplicated: the mark is neither
+/// kept by the save nor copied along.
+#[test]
+fn a_copy_cut_short_then_saved_can_be_duplicated_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Cut again");
+    six_versions(&store, &id);
+    let copy = store.duplicate_project(&id, None).unwrap().project;
+    let hist = fs::read_dir(dir_of(&store, &copy.id).join(versions::VERSION_ROOT))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(hist.join("manifest.json")).unwrap();
+    fs::write(hist.join(".copying"), b"").unwrap();
+    store
+        .write_file(&copy.id, "index.html", b"<p>after</p>", true, None)
+        .unwrap();
+    assert!(
+        !hist.join(".copying").exists(),
+        "a save left the mark of a copy cut short"
+    );
+    let again = store.duplicate_project(&copy.id, None).unwrap().project;
+    assert_eq!(
+        store
+            .list_versions(&again.id, "index.html")
+            .unwrap()
+            .versions
+            .len(),
+        1
+    );
+}
+
 fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for e in fs::read_dir(dir).unwrap() {
@@ -355,4 +391,37 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
         out.push(p);
     }
     out
+}
+
+/// A copy cut short after its manifest, before its mark went: the history
+/// is whole and the project duplicates, the mark left behind.
+#[test]
+fn a_history_with_a_mark_left_behind_duplicates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Marked");
+    six_versions(&store, &id);
+    let hist = fs::read_dir(dir_of(&store, &id).join(versions::VERSION_ROOT))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(hist.join(".copying"), b"").unwrap();
+    let copy = store.duplicate_project(&id, None).unwrap().project;
+    let copied = fs::read_dir(dir_of(&store, &copy.id).join(versions::VERSION_ROOT))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(!copied.join(".copying").exists(), "the mark was copied");
+    assert_eq!(
+        store
+            .list_versions(&copy.id, "index.html")
+            .unwrap()
+            .versions
+            .len(),
+        6
+    );
 }

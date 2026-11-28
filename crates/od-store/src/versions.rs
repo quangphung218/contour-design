@@ -357,6 +357,14 @@ pub fn create_version(
         }
     };
     fs::create_dir_all(&dir)?;
+    // A copy cut short ([`copy_histories`]) left its mark: this save makes
+    // the history whole, so the mark goes before the manifest is written.
+    match fs::remove_file(dir.join(COPYING_MARK)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        // Nothing reads the mark and a duplicate leaves it out: log only.
+        Err(err) => tracing::warn!(%err, "mark of a copy cut short not removed"),
+        Ok(()) => {}
+    }
 
     let restored_from = opts
         .restore_from_version_id
@@ -619,6 +627,8 @@ const COPYING_MARK: &str = ".copying";
 /// history folder is copied as it is, so it is in the same state there
 /// ([`History`]): open, closed, renamed away.
 ///
+/// The mark of a copy cut short in the source is left out.
+///
 /// Read with [`od_fs::nofollow::read_tree`]: no link in a history folder is
 /// followed (a snapshot or folder that is one is left out), no FIFO waited
 /// on, at most `max_bytes` a history ([`MAX_HISTORY_COPY_BYTES`]). A
@@ -658,7 +668,11 @@ pub fn copy_histories(from: &Path, to: &Path, max_bytes: u64) -> Result<()> {
             tracing::warn!(history = %name, "history folder is a link or not a folder; not copied");
             continue;
         }
-        let tree = match od_fs::nofollow::read_tree(&at, |_, _| true, max_bytes) {
+        let tree = match od_fs::nofollow::read_tree(
+            &at,
+            |top, n| !(top && n == COPYING_MARK),
+            max_bytes,
+        ) {
             Ok(tree) => tree,
             Err(od_fs::nofollow::TreeError::TooLarge) => {
                 return Err(StoreError::BadRequest(format!(
