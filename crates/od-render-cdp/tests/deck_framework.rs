@@ -136,9 +136,18 @@ async fn a_framework_deck_exports_as_the_user_sees_it() {
             .elements
             .iter()
             .filter_map(|e| match e {
-                Element::Shape { fill, line, .. } => Some((
+                Element::Shape { fill, sides, .. } => Some((
                     fill.as_deref().and_then(parse_color).map(|c| c.hex),
-                    line.as_deref().and_then(parse_color).map(|c| c.hex),
+                    // The card's border: four equal sides.
+                    sides
+                        .iter()
+                        .map(|s| {
+                            s.as_ref()
+                                .and_then(|s| parse_color(&s.color))
+                                .map(|c| c.hex)
+                        })
+                        .reduce(|a, b| if a == b { a } else { None })
+                        .flatten(),
                 )),
                 _ => None,
             })
