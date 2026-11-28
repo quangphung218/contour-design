@@ -195,15 +195,8 @@ async fn move_slide_route(
     if_match: IfMatch,
     ApiJson(req): ApiJson<MoveSlideRequest>,
 ) -> ApiResult<ApiJson<MoveSlideResponse>> {
-    if req.from >= req.count || req.to >= req.count {
-        return Err(ApiErr::bad_request(format!(
-            "from and to must be below the slide count {}",
-            req.count
-        )));
-    }
-    if req.from == req.to {
-        return Err(ApiErr::bad_request("from and to are the same place"));
-    }
+    // A place out of range, or no move, is `move_slide`'s 400, after the
+    // tag and the count: one read decides all three.
     let label = req
         .label
         .as_deref()
