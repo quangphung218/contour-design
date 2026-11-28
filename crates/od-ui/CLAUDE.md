@@ -83,6 +83,9 @@ Paths below are relative to this folder.
 - Release racing a send deleted the images the comment was saving (#198).
 - The file watcher can list a renamed path before the rename answers; `StudioCtx.moving` covers it (#198).
 - Deck live reload passes through slide 0; read the restore target, not the live slide (#189).
+- A deck that speaks the deck protocol itself (the agent's deck framework) posts slide 0 as its script runs,
+  before the bridge's `deck-ready`: every reload (live, manual save, upload, restore) and the presenter's start
+  skip it (`studio.rs:restore_due`); e2e `e2e/preview.e2e.mjs` (`deckKeepsSlide`).
 
 ## Check
 - `make check`; e2e: run only the specs you touched (`e2e/`). QA suites: `e2e/qa/run.sh settings`.

@@ -821,6 +821,118 @@ addEventListener('keydown', function (e) {
   await page.getByTestId('comment-mode').click();
   results.commentSending = 'Cancel off, Escape kept, no second send after a switch, image kept; Add waits for an image uploading';
 
+  // A deck keeps the slide shown over a manual save: an image uploaded
+  // (Manual edit), a text edit in place (Edit text) and a version restored
+  // each write the file and reload the preview; it stays on slide 4. The
+  // deck speaks the deck protocol itself, as the agent's deck framework
+  // (DECK_FRAMEWORK_DIRECTIVE.md) does: its script posts slide 0 as it
+  // runs, before the bridge says `od:deck-ready`.
+  const DECK5 = `<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;font:40px system-ui}.slide{display:none;width:100vw;height:100vh;padding:40px;box-sizing:border-box}
+.slide.active{display:block}
+</style></head><body>
+${[1, 2, 3, 4, 5].map((n) => `<section class="slide${n === 1 ? ' active' : ''}"><h1>Five ${n}</h1>${n === 4 ? '<img src="logo.png" alt="Logo" width="80" height="80">' : ''}</section>`).join('\n')}
+<script>
+var i = 0, s = [].slice.call(document.querySelectorAll('.slide'));
+function paint() {
+  s.forEach(function (e, k) { e.classList.toggle('active', k === i); });
+  parent.postMessage({ type: 'od:slide-state', protocolVersion: 1, active: i, count: s.length }, '*');
+}
+function show(n) { i = Math.max(0, Math.min(s.length - 1, n)); paint(); }
+addEventListener('message', function (e) {
+  var d = e.data;
+  if (d && d.type === 'od:slide' && d.action === 'go') show(d.index);
+});
+addEventListener('keydown', function (e) {
+  if (e.target && e.target.isContentEditable) return;
+  if (e.key === 'ArrowRight') show(i + 1);
+  if (e.key === 'ArrowLeft') show(i - 1);
+  if (e.key === 'Home') show(0);
+  if (e.key === 'End') show(s.length - 1);
+});
+parent.postMessage({ type: 'od:deck-ready', protocolVersion: 1, capabilities: ['absolute-navigation', 'state-events'] }, '*');
+paint();
+</script></body></html>`;
+  await write('five.html', DECK5);
+  await row('five.html').click();
+  await onSlide('Five 1', '1 / 5');
+  await page.getByTestId('deck-thumb').nth(3).click();
+  await onSlide('Five 4', '4 / 5');
+  const reloaded = async (label) => {
+    await until(async () => (await frame.locator('body').evaluate(() => !window.__beforeSave).catch(() => false)), `${label}: the deck reloaded`);
+  };
+  // The counter's text at every frame from the save on: a "1 / 5" shown for
+  // 10-25 ms during a reload is too short for polling to catch.
+  const watchCounter = () => page.evaluate(() => {
+    const run = (window.__counterRun || 0) + 1;
+    window.__counterRun = run;
+    window.__counterLog = [];
+    let last;
+    const tick = () => {
+      if (window.__counterRun !== run) return;
+      const text = document.querySelector('[data-testid=deck-counter]')?.textContent ?? 'ABSENT';
+      if (text !== last) window.__counterLog.push(`${Math.round(performance.now())}:${text}`);
+      last = text;
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  const keeps = async (label) => {
+    await onSlide('Five 4', '4 / 5');
+    // A late reload (the watcher's, after the save's own) must not move it either.
+    await stays(async () => (await counter.textContent()) === '4 / 5', `${label}: still on slide 4`);
+    await frame.getByRole('heading', { name: 'Five 4' }).waitFor();
+    const seen = await page.evaluate(() => { window.__counterRun += 1; return window.__counterLog; });
+    assert.ok(seen.some((e) => e.endsWith(':ABSENT')), `${label}: the counter watched over a reload: ${seen}`);
+    assert.deepEqual(seen.filter((e) => !/:(4 \/ 5|ABSENT)$/.test(e)), [], `${label}: no other slide shown on the way: ${seen}`);
+  };
+  // Upload an image in Manual edit.
+  await page.getByTestId('manual-edit-mode').click();
+  await frame.locator('.slide.active img').click();
+  await element.and(page.locator('[data-tag="img"]')).waitFor();
+  await panel.getByTestId('manual-tab-content').click();
+  await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
+  await watchCounter();
+  await panel.getByTestId('manual-image-input').setInputFiles({ name: 'slide-four.png', mimeType: 'image/png', buffer: PNG });
+  await until(async () => (await fileText('five.html')).includes('src="assets/slide-four.png"'), 'deck image swapped');
+  await reloaded('upload');
+  await keeps('upload');
+  await page.getByTestId('manual-edit-mode').click();
+  // Edit text in place.
+  await page.getByTestId('edit-mode').click();
+  await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
+  await watchCounter();
+  await frame.getByRole('heading', { name: 'Five 4' }).click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('Five 4 edited');
+  await page.keyboard.press('Enter');
+  await until(async () => (await fileText('five.html')).includes('Five 4 edited'), 'deck text saved');
+  await reloaded('text edit');
+  await keeps('text edit');
+  await page.getByTestId('edit-mode').click();
+  // Restore the first version (the deck as written).
+  await page.getByTestId('history').click();
+  await page.locator('[data-testid="version"][data-version="1"]').waitFor();
+  await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
+  await watchCounter();
+  await page.locator('[data-testid="version"][data-version="1"]').getByTestId('version-restore').click();
+  await until(async () => !(await fileText('five.html')).includes('Five 4 edited'), 'deck restored');
+  await reloaded('restore');
+  await keeps('restore');
+  await page.getByTestId('history').click();
+  // The presenter opens on the slide shown too, not on the deck's first paint.
+  const presenting = page.waitForEvent('popup');
+  await page.getByTestId('deck-present-menu').click();
+  await page.getByTestId('present-presenter').click();
+  const presenter = await presenting;
+  const pCounter = presenter.getByTestId('presenter-counter');
+  await until(async () => (await pCounter.textContent()) === '4 / 5', 'presenter on slide 4');
+  await stays(async () => (await pCounter.textContent()) === '4 / 5', 'presenter still on slide 4');
+  await presenter.close();
+  await page.keyboard.press('Escape');
+  await until(async () => !(await page.getByTestId('preview-pane').getAttribute('class')).includes('presenting'), 'the Studio leaves presenting');
+  results.deckKeepsSlide = 'image upload, text edit, restore: still on slide 4; the presenter opens on it';
+
   // The Comments tab again, as the steps below expect it.
   await page.getByTestId('comments-tab').click();
   results.manualDrafts = 'kept over Ctrl+Tab, applied to its own file';
