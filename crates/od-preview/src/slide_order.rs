@@ -325,13 +325,13 @@ mod tests {
         // the page's; a slide named outright counts anywhere.
         let html = "<body><div class=\"slide\"><div class=\"slide\">in</div></div>\
             <div class=\"carousel\"><div class=\"slide\">c1</div><div class=\"slide\">c2</div></div>\
-            <div class=\"swiper\"><section data-od-slide>named</section></div>\
+            <div class=\"swiper\"><div class=\"slide\" data-od-slide>named</div></div>\
             <section class=\"slide\">last</section></body>";
         let spans = slide_spans(html).unwrap();
         let texts: Vec<&str> = spans.iter().map(|&(s, e)| &html[s..e]).collect();
         assert_eq!(spans.len(), 3, "{texts:?}");
         assert!(texts[0].starts_with("<div class=\"slide\"><div class=\"slide\">in</div></div>"));
-        assert_eq!(texts[1], "<section data-od-slide>named</section>");
+        assert_eq!(texts[1], "<div class=\"slide\" data-od-slide>named</div>");
         assert_eq!(texts[2], "<section class=\"slide\">last</section>");
         let reveal = "<div class=\"reveal\"><div class=\"slides\"><section>a</section><section>b</section></div></div>";
         assert_eq!(slide_count(reveal).unwrap(), 2);
@@ -343,6 +343,9 @@ mod tests {
             "<body><section class=\"slide\">one<section class=\"slide\">two</section></body>";
         // The outer one never closes on its own.
         assert!(matches!(slide_spans(html), Err(PatchError::NoEndTag)));
+        // A `<p>` the next one closes: no end tag of its own.
+        let p = "<div><p class=\"slide\">a<p class=\"slide\">b</p></div>";
+        assert!(matches!(slide_spans(p), Err(PatchError::NoEndTag)), "{:?}", slide_spans(p));
         let li = "<ul><li class=\"slide\">a<li class=\"slide\">b</ul>";
         assert!(matches!(move_slide(li, 0, 1), Err(PatchError::NoEndTag)));
     }
@@ -357,6 +360,10 @@ mod tests {
         assert!(!move_slide(other, 0, 1).unwrap().numbering_stale);
         let numbered = "<body><section class=\"slide\"><span> 1/2 </span></section><section class=\"slide\">b</section></body>";
         assert!(move_slide(numbered, 0, 1).unwrap().numbering_stale);
+        // A slide that stays where it was reads its own number, still right.
+        let stays = "<body><section class=\"slide\">a</section><section class=\"slide\">b</section>\
+            <section class=\"slide\">3 / 3</section></body>";
+        assert!(!move_slide(stays, 0, 1).unwrap().numbering_stale);
         assert!(reads_page_number("<p>04 / 05</p>", 4, 5));
         assert!(!reads_page_number("<p>04 / 05</p>", 2, 5));
     }
