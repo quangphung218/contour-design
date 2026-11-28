@@ -24,8 +24,21 @@ pub struct SlideLayout {
     /// CSS colour of the slide background.
     #[serde(default)]
     pub background: Option<String>,
+    /// The page's `lang` (`<html lang>`, or the nearest `[lang]` above the
+    /// slide); every run is marked with it, `en-US` when absent.
+    #[serde(default)]
+    pub lang: Option<String>,
     #[serde(default)]
     pub elements: Vec<Element>,
+}
+
+/// One side of a CSS border: `None` in [`Element::Shape::sides`] when that
+/// side draws nothing (no width, `none`/`hidden`, transparent).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BorderSide {
+    pub color: String,
+    /// CSS pixels.
+    pub width: f64,
 }
 
 /// A box in slide pixels.
@@ -52,6 +65,11 @@ pub enum Element {
         line_width: f64,
         #[serde(default)]
         radius: f64,
+        /// The four border sides, top, right, bottom, left. When given they
+        /// replace `line`: four equal sides outline the shape, otherwise
+        /// each drawn side is a line of its own.
+        #[serde(default)]
+        sides: Vec<Option<BorderSide>>,
     },
     /// A text box; `\n` inside a run starts a new paragraph.
     Text {
@@ -79,8 +97,36 @@ pub struct Paragraph {
     /// Line height as a multiple of the font size.
     #[serde(default, rename = "lineHeight")]
     pub line_height: Option<f64>,
+    /// The list marker in front of the paragraph (`<li>`, `::before`).
+    #[serde(default)]
+    pub bullet: Option<Bullet>,
     #[serde(default)]
     pub runs: Vec<TextRun>,
+}
+
+/// A list marker: a character (`•`) or a numbering scheme.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bullet {
+    /// The marker of an unordered item.
+    #[serde(default)]
+    pub char: Option<String>,
+    /// OOXML auto-numbering (`arabicPeriod`, `alphaLcPeriod` …) of an
+    /// ordered item; wins over `char`.
+    #[serde(default)]
+    pub scheme: Option<String>,
+    /// The number of this item in its list.
+    #[serde(default = "first_number")]
+    pub start: u32,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// CSS pixels from the box's left edge to the text; the marker hangs in
+    /// that space.
+    #[serde(default)]
+    pub indent: f64,
+}
+
+fn first_number() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,6 +143,8 @@ pub struct TextRun {
     pub italic: bool,
     #[serde(default)]
     pub underline: bool,
+    /// A family name, or the CSS `font-family` list as computed; see
+    /// [`pick_font`].
     #[serde(default)]
     pub font: Option<String>,
 }
@@ -284,6 +332,228 @@ fn shape_xml(
     )
 }
 
+/// Where a border side sits on its box: top, right, bottom, left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
+
+/// A drawn border: colour and width in CSS pixels.
+type Stroke = (Color, f64);
+
+/// How a box's border is drawn: one outline when all four sides are the
+/// same, else a line per drawn side (a `border-top` alone must not come out
+/// as a closed frame).
+fn border_parts(sides: &[Option<BorderSide>]) -> (Option<Stroke>, Vec<(Side, Color, f64)>) {
+    let drawn: Vec<Option<Stroke>> = sides
+        .iter()
+        .take(4)
+        .map(|s| {
+            let s = s.as_ref()?;
+            let c = parse_color(&s.color)?;
+            (s.width.is_finite() && s.width > 0.0).then_some((c, s.width))
+        })
+        .collect();
+    let same = |a: &Stroke, b: &Stroke| {
+        a.0.hex == b.0.hex && (a.0.alpha - b.0.alpha).abs() < 0.002 && (a.1 - b.1).abs() < 0.01
+    };
+    if drawn.len() == 4
+        && let Some(first) = drawn[0]
+        && drawn.iter().all(|d| d.is_some_and(|d| same(&d, &first)))
+    {
+        return (Some(first), Vec::new());
+    }
+    let lines = SIDES
+        .iter()
+        .zip(&drawn)
+        .filter_map(|(side, d)| d.map(|(c, w)| (*side, c, w)))
+        .collect();
+    (None, lines)
+}
+
+/// One border side as a straight line through the middle of the side's
+/// strip, with flat ends so it stops at the box's corners.
+fn line_xml(id: usize, scale: Scale, r: Rect, side: Side, color: Color, width: f64) -> String {
+    let half = width / 2.0;
+    let (x, y, cx, cy) = match side {
+        Side::Top => (r.x, r.y + half, r.w, 0.0),
+        Side::Bottom => (r.x, r.y + r.h - half, r.w, 0.0),
+        Side::Left => (r.x + half, r.y, 0.0, r.h),
+        Side::Right => (r.x + r.w - half, r.y, 0.0, r.h),
+    };
+    format!(
+        r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="{id}" name="Line {id}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="{}" cap="flat">{}</a:ln></p:spPr></p:cxnSp>"#,
+        scale.emu(x),
+        scale.emu(y),
+        scale.emu(cx.max(0.0)),
+        scale.emu(cy.max(0.0)),
+        scale.extent(width),
+        solid_fill(color)
+    )
+}
+
+/// CSS generic families and system-font keywords: no office app has a font
+/// by these names, so they are skipped for the first real family.
+fn is_generic_family(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "-apple-system"
+            | "system-ui"
+            | "blinkmacsystemfont"
+            | "sans-serif"
+            | "serif"
+            | "monospace"
+            | "cursive"
+            | "fantasy"
+            | "math"
+            | "emoji"
+            | "fangsong"
+            | "inherit"
+            | "initial"
+            | "unset"
+            | "revert"
+    ) || n.starts_with("ui-")
+}
+
+/// The first real family of a CSS `font-family` list (quoted or not),
+/// skipping generic keywords; `None` leaves the theme font in charge.
+#[must_use]
+pub fn pick_font(list: &str) -> Option<String> {
+    let mut names = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    for c in list.chars() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), _) if c == q => quote = None,
+            (None, ',') => names.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    names.push(current);
+    names
+        .into_iter()
+        .map(|n| n.trim().to_owned())
+        .find(|n| !n.is_empty() && !is_generic_family(n))
+}
+
+/// The OOXML language tag for a page `lang`: `vi` → `vi-VN`, `pt-br` →
+/// `pt-BR`; `en-US` when absent or not a language tag.
+#[must_use]
+pub fn ooxml_lang(lang: Option<&str>) -> String {
+    const REGIONS: &[(&str, &str)] = &[
+        ("ar", "SA"),
+        ("cs", "CZ"),
+        ("da", "DK"),
+        ("de", "DE"),
+        ("el", "GR"),
+        ("en", "US"),
+        ("es", "ES"),
+        ("fi", "FI"),
+        ("fr", "FR"),
+        ("he", "IL"),
+        ("hi", "IN"),
+        ("hu", "HU"),
+        ("id", "ID"),
+        ("it", "IT"),
+        ("ja", "JP"),
+        ("ko", "KR"),
+        ("ms", "MY"),
+        ("nb", "NO"),
+        ("nl", "NL"),
+        ("pl", "PL"),
+        ("pt", "BR"),
+        ("ro", "RO"),
+        ("ru", "RU"),
+        ("sv", "SE"),
+        ("th", "TH"),
+        ("tr", "TR"),
+        ("uk", "UA"),
+        ("vi", "VN"),
+        ("zh", "CN"),
+    ];
+    let fallback = || "en-US".to_owned();
+    let Some(tag) = lang.map(str::trim).filter(|t| !t.is_empty()) else {
+        return fallback();
+    };
+    let mut parts = tag.split(['-', '_']);
+    let primary = parts.next().unwrap_or_default().to_ascii_lowercase();
+    if !(2..=3).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_lowercase()) {
+        return fallback();
+    }
+    let region = parts
+        .find(|p| {
+            (p.len() == 2 && p.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(str::to_ascii_uppercase)
+        .or_else(|| {
+            REGIONS
+                .iter()
+                .find(|(l, _)| *l == primary)
+                .map(|(_, r)| (*r).to_owned())
+        });
+    match region {
+        Some(r) => format!("{primary}-{r}"),
+        None => primary,
+    }
+}
+
+/// OOXML auto-numbering schemes a [`Bullet`] may name.
+const NUMBER_SCHEMES: &[&str] = &[
+    "arabicPeriod",
+    "arabicParenR",
+    "alphaLcPeriod",
+    "alphaUcPeriod",
+    "alphaLcParenR",
+    "alphaUcParenR",
+    "romanLcPeriod",
+    "romanUcPeriod",
+];
+
+/// `<a:pPr>` attributes and leading children for a list item: the text
+/// starts `indent` in and the marker hangs before it. Without a marker (a
+/// line after a `<br>` inside the item) the text keeps the indent.
+fn bullet_xml(scale: Scale, b: &Bullet) -> (String, String) {
+    let indent = scale.emu(b.indent.max(0.0));
+    let scheme = b.scheme.as_deref().filter(|s| NUMBER_SCHEMES.contains(s));
+    let ch = b.char.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    if scheme.is_none() && ch.is_none() {
+        return (
+            format!(r#" marL="{indent}" indent="0""#),
+            "<a:buNone/>".to_owned(),
+        );
+    }
+    let mut children = String::new();
+    if let Some(c) = b.color.as_deref().and_then(parse_color) {
+        let [r, g, b] = c.hex;
+        let _ = write!(
+            children,
+            r#"<a:buClr><a:srgbClr val="{r:02X}{g:02X}{b:02X}"/></a:buClr>"#
+        );
+    }
+    if let Some(s) = scheme {
+        let _ = write!(
+            children,
+            r#"<a:buAutoNum type="{s}" startAt="{}"/>"#,
+            b.start.max(1)
+        );
+    } else if let Some(c) = ch {
+        let _ = write!(
+            children,
+            r#"<a:buFont typeface="Arial"/><a:buChar char="{}"/>"#,
+            xml_text(c)
+        );
+    }
+    (format!(r#" marL="{indent}" indent="-{indent}""#), children)
+}
+
 /// Splits runs on `\n` into extra paragraphs with the same formatting.
 fn split_lines(paragraphs: &[Paragraph]) -> Vec<Paragraph> {
     let mut out = Vec::new();
@@ -291,8 +561,15 @@ fn split_lines(paragraphs: &[Paragraph]) -> Vec<Paragraph> {
         let mut current = Paragraph {
             align: p.align.clone(),
             line_height: p.line_height,
+            bullet: p.bullet.clone(),
             runs: Vec::new(),
         };
+        // Lines after the first keep the item's indent, not its marker.
+        let rest = p.bullet.as_ref().map(|b| Bullet {
+            char: None,
+            scheme: None,
+            ..b.clone()
+        });
         for run in &p.runs {
             let mut pieces = run.text.split('\n').peekable();
             while let Some(piece) = pieces.next() {
@@ -306,6 +583,7 @@ fn split_lines(paragraphs: &[Paragraph]) -> Vec<Paragraph> {
                     let next = Paragraph {
                         align: p.align.clone(),
                         line_height: p.line_height,
+                        bullet: rest.clone(),
                         runs: Vec::new(),
                     };
                     out.push(std::mem::replace(&mut current, next));
@@ -317,9 +595,9 @@ fn split_lines(paragraphs: &[Paragraph]) -> Vec<Paragraph> {
     out
 }
 
-fn run_xml(scale: Scale, run: &TextRun) -> String {
+fn run_xml(scale: Scale, run: &TextRun, lang: &str) -> String {
     let mut props = format!(
-        r#"<a:rPr lang="en-US" sz="{}" b="{}" i="{}"{} dirty="0">"#,
+        r#"<a:rPr lang="{lang}" sz="{}" b="{}" i="{}"{} dirty="0">"#,
         scale.font_size(run.size),
         u8::from(run.bold),
         u8::from(run.italic),
@@ -328,13 +606,8 @@ fn run_xml(scale: Scale, run: &TextRun) -> String {
     if let Some(c) = run.color.as_deref().and_then(parse_color) {
         props.push_str(&solid_fill(c));
     }
-    if let Some(font) = run
-        .font
-        .as_deref()
-        .map(|f| f.trim().trim_matches(['"', '\'']))
-        .filter(|f| !f.is_empty())
-    {
-        let font = xml_text(font);
+    if let Some(font) = run.font.as_deref().and_then(pick_font) {
+        let font = xml_text(&font);
         let _ = write!(
             props,
             r#"<a:latin typeface="{font}"/><a:ea typeface="{font}"/><a:cs typeface="{font}"/>"#
@@ -350,6 +623,7 @@ fn text_xml(
     rect: Rect,
     paragraphs: &[Paragraph],
     valign: Option<&str>,
+    lang: &str,
 ) -> String {
     let anchor = match valign {
         Some("middle") => "ctr",
@@ -364,8 +638,12 @@ fn text_xml(
             Some("justify") => "just",
             _ => "l",
         };
-        body.push_str("<a:p>");
-        let _ = write!(body, r#"<a:pPr algn="{algn}">"#);
+        let (list_attrs, list_children) = p
+            .bullet
+            .as_ref()
+            .map(|b| bullet_xml(scale, b))
+            .unwrap_or_default();
+        let _ = write!(body, r#"<a:p><a:pPr{list_attrs} algn="{algn}">"#);
         if let Some(lh) = p.line_height.filter(|l| *l > 0.0) {
             // PowerPoint's 100 % is about 1.2× the font size.
             // Clamped to 10 %..500 %, so the cast cannot truncate.
@@ -373,14 +651,15 @@ fn text_xml(
             let val = (lh / 1.2 * 100_000.0).clamp(10_000.0, 500_000.0).round() as i64;
             let _ = write!(body, r#"<a:lnSpc><a:spcPct val="{val}"/></a:lnSpc>"#);
         }
+        body.push_str(&list_children);
         body.push_str("</a:pPr>");
         let size = p.runs.first().map_or(default_size(), |r| r.size);
         for run in &p.runs {
-            body.push_str(&run_xml(scale, run));
+            body.push_str(&run_xml(scale, run, lang));
         }
         let _ = write!(
             body,
-            r#"<a:endParaRPr lang="en-US" sz="{}" dirty="0"/></a:p>"#,
+            r#"<a:endParaRPr lang="{lang}" sz="{}" dirty="0"/></a:p>"#,
             scale.font_size(size)
         );
     }
@@ -431,6 +710,7 @@ fn slide_xml(layout: &SlideLayout, scale: Scale, slide_no: usize) -> (String, Ve
     let mut tree = String::new();
     let mut media = Vec::new();
     let mut id = 2;
+    let lang = ooxml_lang(layout.lang.as_deref());
     for el in &layout.elements {
         match el {
             Element::Shape {
@@ -439,17 +719,28 @@ fn slide_xml(layout: &SlideLayout, scale: Scale, slide_no: usize) -> (String, Ve
                 line,
                 line_width,
                 radius,
+                sides,
             } => {
                 let fill = fill.as_deref().and_then(parse_color);
-                let line = line
-                    .as_deref()
-                    .and_then(parse_color)
-                    .filter(|_| *line_width > 0.0)
-                    .map(|c| (c, *line_width));
-                if fill.is_none() && line.is_none() {
-                    continue;
+                let (line, edges) = if sides.is_empty() {
+                    let line = line
+                        .as_deref()
+                        .and_then(parse_color)
+                        .filter(|_| *line_width > 0.0)
+                        .map(|c| (c, *line_width));
+                    (line, Vec::new())
+                } else {
+                    border_parts(sides)
+                };
+                if fill.is_some() || line.is_some() {
+                    tree.push_str(&shape_xml(id, scale, *rect, fill, line, *radius));
+                    id += 1;
                 }
-                tree.push_str(&shape_xml(id, scale, *rect, fill, line, *radius));
+                for (side, color, width) in edges {
+                    tree.push_str(&line_xml(id, scale, *rect, side, color, width));
+                    id += 1;
+                }
+                continue;
             }
             Element::Text {
                 rect,
@@ -462,7 +753,14 @@ fn slide_xml(layout: &SlideLayout, scale: Scale, slide_no: usize) -> (String, Ve
                 {
                     continue;
                 }
-                tree.push_str(&text_xml(id, scale, *rect, paragraphs, valign.as_deref()));
+                tree.push_str(&text_xml(
+                    id,
+                    scale,
+                    *rect,
+                    paragraphs,
+                    valign.as_deref(),
+                    &lang,
+                ));
             }
             Element::Image { rect, src } => {
                 let Some((ext, bytes)) = decode_data_image(src) else {
@@ -733,6 +1031,7 @@ mod tests {
         let out = split_lines(&[Paragraph {
             align: Some("center".into()),
             line_height: None,
+            bullet: None,
             runs: vec![run("one\ntwo"), run(" three")],
         }]);
         assert_eq!(out.len(), 2);
@@ -746,6 +1045,73 @@ mod tests {
             "two three"
         );
         assert!(out[1].runs.iter().all(|r| r.bold));
+    }
+
+    #[test]
+    fn fonts_skip_generic_names() {
+        assert_eq!(
+            pick_font(r#"-apple-system, "Inter", sans-serif"#).as_deref(),
+            Some("Inter")
+        );
+        assert_eq!(
+            pick_font("BlinkMacSystemFont, 'Segoe UI', Roboto").as_deref(),
+            Some("Segoe UI")
+        );
+        assert_eq!(
+            pick_font(r#""Font, With Comma", serif"#).as_deref(),
+            Some("Font, With Comma")
+        );
+        assert_eq!(pick_font("ui-sans-serif, SYSTEM-UI, monospace"), None);
+        assert_eq!(pick_font("Inter").as_deref(), Some("Inter"));
+        assert_eq!(pick_font(""), None);
+    }
+
+    #[test]
+    fn page_language_tags() {
+        assert_eq!(ooxml_lang(Some("vi")), "vi-VN");
+        assert_eq!(ooxml_lang(Some("VI")), "vi-VN");
+        assert_eq!(ooxml_lang(Some("pt-br")), "pt-BR");
+        assert_eq!(ooxml_lang(Some("zh-Hant-TW")), "zh-TW");
+        assert_eq!(ooxml_lang(Some("en_GB")), "en-GB");
+        assert_eq!(ooxml_lang(Some("es-419")), "es-419");
+        assert_eq!(ooxml_lang(Some("haw")), "haw");
+        assert_eq!(ooxml_lang(None), "en-US");
+        assert_eq!(ooxml_lang(Some("  ")), "en-US");
+        assert_eq!(ooxml_lang(Some("\"><x")), "en-US");
+        assert_eq!(ooxml_lang(Some("x")), "en-US");
+    }
+
+    #[test]
+    fn equal_sides_outline_and_unequal_sides_are_lines() {
+        let side = |c: &str, w: f64| {
+            Some(BorderSide {
+                color: c.into(),
+                width: w,
+            })
+        };
+        let (outline, lines) = border_parts(&[
+            side("#000", 2.0),
+            side("#000", 2.0),
+            side("rgb(0,0,0)", 2.0),
+            side("#000", 2.0),
+        ]);
+        assert!(outline.is_some() && lines.is_empty());
+        let (outline, lines) = border_parts(&[side("#000", 2.0), None, side("#000", 2.0), None]);
+        assert!(outline.is_none());
+        assert_eq!(
+            lines.iter().map(|l| l.0).collect::<Vec<_>>(),
+            [Side::Top, Side::Bottom]
+        );
+        let (outline, lines) = border_parts(&[
+            side("#000", 2.0),
+            side("#000", 2.0),
+            side("#000", 2.0),
+            side("#111", 2.0),
+        ]);
+        assert!(outline.is_none() && lines.len() == 4);
+        let (outline, lines) =
+            border_parts(&[side("transparent", 2.0), side("#000", 0.0), None, None]);
+        assert!(outline.is_none() && lines.is_empty());
     }
 
     #[test]
@@ -769,6 +1135,7 @@ mod tests {
             width: 0.0,
             height: 10.0,
             background: None,
+            lang: None,
             elements: vec![],
         };
         assert!(matches!(

@@ -270,6 +270,7 @@ impl Renderer for FakeLayouts {
                 width: 1920.0,
                 height: 1080.0,
                 background: Some("#ffffff".into()),
+                lang: None,
                 elements: vec![Element::Text {
                     rect: Rect {
                         x: 10.0,
@@ -280,6 +281,7 @@ impl Renderer for FakeLayouts {
                     paragraphs: vec![Paragraph {
                         align: None,
                         line_height: None,
+                        bullet: None,
                         runs: vec![TextRun {
                             text: t.into(),
                             size: 40.0,
