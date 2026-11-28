@@ -1015,6 +1015,12 @@ fn a_look_lands_in_the_turns_folder_never_in_the_project() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("OD_LOOK_DIR"));
     assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
+    // An empty `OD_LOOK_DIR` counts as unset: a relative "" would put the
+    // picture in the agent's cwd, which is the project.
+    let out = od_in(&d, cwd.path(), Some(std::path::Path::new("")), &deck_args);
+    assert!(!out.status.success(), "empty OD_LOOK_DIR is refused");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("OD_LOOK_DIR"));
+    assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
     let look = tempfile::tempdir().unwrap();
     // `--out` beside `--look` is refused, not written where it names.
     let out = od_in(
