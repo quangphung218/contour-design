@@ -306,7 +306,10 @@ async fn a_slide_moves_as_one_manual_version_over_the_source_it_was_read_from() 
     let (count, tag) = slides_tag(&d, &project, "deck.html").await;
     assert_eq!(count, 5);
     // Sent in another case, the file on disk is read (as the move writes it).
-    assert_eq!(slides_tag(&d, &project, "DECK.html").await, (5, tag.clone()));
+    assert_eq!(
+        slides_tag(&d, &project, "DECK.html").await,
+        (5, tag.clone())
+    );
     let versions = version_count(&d, &project, "deck.html").await;
 
     // Slide 4 dragged to place 2.

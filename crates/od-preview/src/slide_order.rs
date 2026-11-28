@@ -345,7 +345,11 @@ mod tests {
         assert!(matches!(slide_spans(html), Err(PatchError::NoEndTag)));
         // A `<p>` the next one closes: no end tag of its own.
         let p = "<div><p class=\"slide\">a<p class=\"slide\">b</p></div>";
-        assert!(matches!(slide_spans(p), Err(PatchError::NoEndTag)), "{:?}", slide_spans(p));
+        assert!(
+            matches!(slide_spans(p), Err(PatchError::NoEndTag)),
+            "{:?}",
+            slide_spans(p)
+        );
         let li = "<ul><li class=\"slide\">a<li class=\"slide\">b</ul>";
         assert!(matches!(move_slide(li, 0, 1), Err(PatchError::NoEndTag)));
     }
