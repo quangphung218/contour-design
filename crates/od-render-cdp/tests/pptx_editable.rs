@@ -250,3 +250,73 @@ svg{vertical-align:middle;margin-right:20px}
         icon.x + icon.w
     );
 }
+
+/// PO report 28/11 item 4: a Vietnamese deck with `-apple-system, "Inter"`,
+/// a card with only `border-top`, and bullets drawn by `<li>` and by
+/// `::before` comes out with the real font, one top line (no closed
+/// outline), `vi-VN` text and `<a:buChar>` markers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fonts_borders_language_and_bullets_survive() {
+    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
+        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+        return;
+    }
+    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deck.html");
+    std::fs::write(
+        &path,
+        r##"<!doctype html><html lang="vi"><head><meta charset="utf-8"><style>
+html,body{margin:0}
+.slide{position:relative;width:1920px;height:1080px;background:#fff;font:40px -apple-system,"Inter",sans-serif;color:#111}
+.card{position:absolute;left:100px;top:100px;width:800px;height:200px;border-top:6px solid #c81e1e;margin:0}
+ul{position:absolute;left:100px;top:400px;margin:0;padding-left:60px}
+ol{position:absolute;left:1000px;top:400px;margin:0;padding-left:60px}
+.dots{position:absolute;left:100px;top:700px;margin:0;padding:0;list-style:none}
+.dots div{padding-left:40px}
+.dots div::before{content:"▸";color:#2f6b3a;margin-right:12px}
+</style></head><body>
+<section class="slide active">
+<p class="card">Trà sen</p>
+<ul><li>Một</li><li>Hai</li></ul>
+<ol start="3"><li>Ba</li></ol>
+<div class="dots"><div>Bốn</div></div>
+</section>
+</body></html>"##,
+    )
+    .unwrap();
+    let layouts = renderer
+        .extract_layouts(&RenderTarget::new(path))
+        .await
+        .unwrap();
+    assert_eq!(layouts[0].lang.as_deref(), Some("vi"));
+    let pptx = layouts_to_pptx(&layouts, "deck").unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&pptx[..])).unwrap();
+    let mut s1 = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("ppt/slides/slide1.xml").unwrap(), &mut s1)
+        .unwrap();
+    assert!(s1.contains(r#"<a:latin typeface="Inter"/>"#), "{s1}");
+    assert!(!s1.contains("apple-system"), "{s1}");
+    assert!(
+        s1.contains(r#"lang="vi-VN""#) && !s1.contains(r#"lang="en-US""#),
+        "{s1}"
+    );
+    // The card's top border: one line, and no shape with an outline.
+    assert_eq!(s1.matches("<p:cxnSp>").count(), 1, "{s1}");
+    assert!(
+        s1.contains(r#"<a:srgbClr val="C81E1E"/></a:solidFill></a:ln></p:spPr></p:cxnSp>"#),
+        "{s1}"
+    );
+    assert!(
+        !s1.contains("</a:ln></p:spPr></p:sp>"),
+        "a closed outline: {s1}"
+    );
+    assert_eq!(s1.matches(r#"<a:buChar char="•"/>"#).count(), 2, "{s1}");
+    assert!(
+        s1.contains(r#"<a:buAutoNum type="arabicPeriod" startAt="3"/>"#),
+        "{s1}"
+    );
+    assert!(s1.contains(r#"<a:buChar char="▸"/>"#), "{s1}");
+    let texts = texts(&layouts[0].elements);
+    assert!(texts.contains(&"Bốn".to_owned()), "{texts:?}");
+}
