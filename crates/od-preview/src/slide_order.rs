@@ -91,10 +91,11 @@ pub fn slide_spans(html: &str) -> Result<Vec<(usize, usize)>, PatchError> {
                     handlers.push(Box::new(move |end: &mut EndTag<'_>| {
                         let at = end.source_location().bytes();
                         // An implied end tag has no bytes of its own.
-                        if at.end > at.start && end.name().eq_ignore_ascii_case(&tag) {
-                            if let Some(f) = close.borrow_mut().get_mut(&start) {
-                                f.end.get_or_insert(at.end);
-                            }
+                        if at.end > at.start
+                            && end.name().eq_ignore_ascii_case(&tag)
+                            && let Some(f) = close.borrow_mut().get_mut(&start)
+                        {
+                            f.end.get_or_insert(at.end);
                         }
                         Ok(())
                     }));
