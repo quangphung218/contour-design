@@ -16,7 +16,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
-- A duplicated project is named "Copy of …", numbered when taken, keeps every page's version history, and opens ready to rename.
+- A duplicated project is named "Copy of …", numbered when taken, keeps every page's version history, and opens ready to rename (#379).
+- A deck stays on the slide shown after an image upload, a text edit or a restored version; the presenter opens on that slide.
 - Editable PPTX keeps the deck's real font, one-sided borders, list bullets and the page language instead of `-apple-system`, closed frames and en-US.
 - First-run setup keeps Continue in view on short windows (#376).
 - A comment added on the preview says it goes with your next message, with a Send button; comment mode turns off once it is sent.
