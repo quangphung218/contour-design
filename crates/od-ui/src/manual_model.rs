@@ -654,10 +654,13 @@ mod tests {
             ..SourceEdit::default()
         };
         assert_eq!(
-            version_label(&[text.clone()], "Content", Some(3)),
+            version_label(std::slice::from_ref(&text), "Content", Some(3)),
             "Text · slide 4"
         );
-        assert_eq!(version_label(&[text.clone()], "Content", None), "Text");
+        assert_eq!(
+            version_label(std::slice::from_ref(&text), "Content", None),
+            "Text"
+        );
         let mut styled = text;
         styled.style.insert("color".into(), Some("red".into()));
         assert_eq!(version_label(&[styled], "Style", None), "Style");
