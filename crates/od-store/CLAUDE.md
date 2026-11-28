@@ -12,6 +12,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 - Schema: `src/db.rs:migrate`; some modules create their own tables (`drafts.rs`, `comments.rs`).
 
 ## Entry points
+- `Store::duplicate_project` (files and histories, not the chat).
 - `Store::write_file`, `create_file_exact`, `upload_files`, `rename_file`, `delete_file`, `move_folder`, `delete_folder`.
 - History: `Store::list_versions`, `read_version`, `restore_version_if`; `src/edit.rs:edit_html_tracked`.
 - Drafts: `src/drafts.rs:record_draft_upload`, `release_draft_session`, `take_draft_uploads`, `sweep_draft_uploads`.
@@ -76,6 +77,14 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       before `as_on_disk`/`renamed_as`; in `files.rs`, `store.rs`, `edit.rs`, `comments.rs`, `drafts.rs` no name from
       `validate_project_path`/`sanitize_path` used before it is spelled (`UnspelledName`), and decide and act on one
       spelled name, `fate` only through `fate_spelled` (`DecidedApart`); exceptions in `KEPT`)
+
+13. A duplicate copies every page history as it is (open, closed, renamed away), never the chat
+    (`src/versions.rs:copy_histories`): each history folder read with `od_fs::nofollow::read_tree` (no link at any depth,
+    no FIFO, bounded by `MAX_HISTORY_COPY_BYTES`; a history folder or `.file-versions` that is a link is left out) and
+    written with `Guard::make_tree` into a `.file-versions` made by `create_dir`, `manifest.json` last. Its name is
+    `Copy of <name>` (the app sends it translated), ` (2)`, ` (3)`… when a project has it (case ignored).
+    - `tests/duplicate.rs` (six versions kept and restored, original unchanged; names; chat; closed history; links;
+      too large; a copy cut short reads as no history)
 
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell

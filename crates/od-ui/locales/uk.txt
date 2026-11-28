@@ -34,6 +34,7 @@ JuryOnFailed = Не вдалося увімкнути Design Jury: {0}
 JuryOffFailed = Не вдалося вимкнути Design Jury: {0}
 JuryStopFailed = Не вдалося зупинити Design Jury: {0}
 DuplicateFailed = Не вдалося дублювати проєкт: {0}
+CopyOf = Копія {0}
 ProjectCreateFailed = Не вдалося створити проєкт: {0}
 TestRunFailed = Не вдалося запустити тест: {0}
 ConversationCreateFailed = Не вдалося почати нову розмову: {0}

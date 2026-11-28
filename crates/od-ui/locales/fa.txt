@@ -34,6 +34,7 @@ JuryOnFailed = روشن کردن Design Jury ممکن نشد: {0}
 JuryOffFailed = خاموش کردن Design Jury ممکن نشد: {0}
 JuryStopFailed = متوقف کردن Design Jury ممکن نشد: {0}
 DuplicateFailed = تکثیر پروژه ممکن نشد: {0}
+CopyOf = رونوشت {0}
 ProjectCreateFailed = ساخت پروژه ممکن نشد: {0}
 TestRunFailed = اجرای آزمون ممکن نشد: {0}
 ConversationCreateFailed = شروع گفت‌وگوی تازه ممکن نشد: {0}

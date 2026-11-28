@@ -102,6 +102,10 @@ struct Page {
     selecting: RwSignal<bool>,
     selected: RwSignal<BTreeSet<String>>,
     error: RwSignal<Option<String>>,
+    /// The copy a Duplicate on this page just made: its card opens with
+    /// the Rename box, so it is told apart from the original at once.
+    /// Cleared when that rename ends (saved or cancelled).
+    fresh: RwSignal<Option<String>>,
     /// The page's tasks: a row's work that ends in a reload runs here, as
     /// the reload replaces the rows.
     tasks: Tasks,
@@ -148,6 +152,7 @@ pub fn Projects() -> impl IntoView {
         selecting: RwSignal::new(false),
         selected: RwSignal::new(BTreeSet::new()),
         error: RwSignal::new(None),
+        fresh: RwSignal::new(None),
         tasks: Tasks::here(),
     };
     let tasks = page.tasks;
@@ -824,7 +829,35 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
     let row = Tasks::here();
     let id = StoredValue::new(project.id.clone());
     let name = RwSignal::new(project.name.clone());
-    let editing = RwSignal::new(false);
+    let fresh = page
+        .fresh
+        .with_untracked(|f| f.as_deref() == Some(project.id.as_str()));
+    let editing = RwSignal::new(fresh);
+    let rename_box = NodeRef::<leptos::html::Input>::new();
+    // The copy just made: its name selected, ready to type over. Only when
+    // the focus is on nothing (the Duplicate button went with the reload),
+    // never taken from a field the user went to meanwhile.
+    Effect::new(move |_| {
+        if let Some(input) = rename_box.get()
+            && fresh
+        {
+            let doc = document();
+            let free = doc
+                .active_element()
+                .is_none_or(|a| doc.body().is_some_and(|b| *b == a));
+            if free {
+                let _ = input.focus();
+                input.select();
+            }
+        }
+    });
+    // A rename of the copy just made, saved or cancelled: the next reload
+    // builds its card closed.
+    let settle = move || {
+        if fresh {
+            page.fresh.set(None);
+        }
+    };
     let confirming = RwSignal::new(false);
     let instructions_open = RwSignal::new(false);
     let instructions = RwSignal::new(project.custom_instructions.clone().unwrap_or_default());
@@ -849,6 +882,7 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
     // The last name the daemon accepted: a refused rename goes back to it.
     let saved = StoredValue::new(project.name.clone());
     let rename = move || {
+        settle();
         editing.set(false);
         let Some(new_name) = rename_input(&name.get_untracked()) else {
             name.set(saved.get_value());
@@ -879,9 +913,12 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
     let rename_key = rename;
     let duplicate = move |_| {
         let path = format!("/api/projects/{}/duplicate", api::seg(&id.get_value()));
+        // Named in the user's language; the daemon adds " (2)" when taken.
+        let body = json!({ "name": tf(T::CopyOf, &[&saved.get_value()]) });
         page.tasks.spawn(async move {
-            if let Err(e) = api::post::<_, DuplicateProjectResponse>(&path, &json!({})).await {
-                page.error.set(Some(api::failure(T::DuplicateFailed, &e)));
+            match api::post::<_, DuplicateProjectResponse>(&path, &body).await {
+                Ok(r) => page.fresh.set(Some(r.project.id)),
+                Err(e) => page.error.set(Some(api::failure(T::DuplicateFailed, &e))),
             }
             page.reload();
         });
@@ -905,6 +942,7 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
             data-testid="project-card"
             data-project=project_id
             data-tag=tag.id()
+            data-fresh=fresh.then_some("true")
         >
             <Show when=move || page.selecting.get()>
                 <label class="select-check" aria-label=t(T::SelectProject)>
@@ -920,6 +958,8 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                         view! {
                             <input
                                 class="input small"
+                                node_ref=rename_box
+                                data-testid="project-rename"
                                 aria-label=t(T::Rename)
                                 prop:value=move || name.get()
                                 on:input=live(move |ev| name.set(event_target_value(&ev)))
@@ -928,6 +968,7 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                                         if ev.key() == "Enter" {
                                             rename_key();
                                         } else if ev.key() == "Escape" {
+                                            settle();
                                             name.set(saved.get_value());
                                             editing.set(false);
                                         }

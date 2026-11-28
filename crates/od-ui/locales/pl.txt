@@ -34,6 +34,7 @@ JuryOnFailed = Nie udało się włączyć Design Jury: {0}
 JuryOffFailed = Nie udało się wyłączyć Design Jury: {0}
 JuryStopFailed = Nie udało się zatrzymać Design Jury: {0}
 DuplicateFailed = Nie udało się zduplikować projektu: {0}
+CopyOf = Kopia {0}
 ProjectCreateFailed = Nie udało się utworzyć projektu: {0}
 TestRunFailed = Nie udało się uruchomić testu: {0}
 ConversationCreateFailed = Nie udało się rozpocząć nowej rozmowy: {0}

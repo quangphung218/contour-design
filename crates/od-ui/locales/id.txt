@@ -34,6 +34,7 @@ JuryOnFailed = Tidak dapat menyalakan Design Jury: {0}
 JuryOffFailed = Tidak dapat mematikan Design Jury: {0}
 JuryStopFailed = Tidak dapat menghentikan Design Jury: {0}
 DuplicateFailed = Tidak dapat menduplikasi proyek: {0}
+CopyOf = Salinan {0}
 ProjectCreateFailed = Tidak dapat membuat proyek: {0}
 TestRunFailed = Tidak dapat menjalankan tes: {0}
 ConversationCreateFailed = Tidak dapat memulai percakapan baru: {0}

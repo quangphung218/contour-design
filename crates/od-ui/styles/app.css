@@ -1790,3 +1790,5 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   /* The title keeps its line; Show all and All templates go under it. */
   .home-section .section-head, .home-section .section-head > .row { flex-wrap: wrap; }
 }
+/* The copy a Duplicate just made: marked until its rename ends. */
+.project-card[data-fresh], .project-row[data-fresh] { box-shadow: 0 0 0 2px var(--color-accent); }
