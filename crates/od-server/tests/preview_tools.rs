@@ -241,3 +241,149 @@ async fn deliverable_after_a_run() {
         .unwrap();
     assert_eq!(res.status().as_u16(), 404);
 }
+
+fn deck(n: usize) -> String {
+    let slides: Vec<String> = (1..=n)
+        .map(|i| format!("<section class=\"slide\"><h1>S{i}</h1><p>0{i} / 0{n}</p></section>"))
+        .collect();
+    format!(
+        "<!doctype html><html><body>\n{}\n</body></html>",
+        slides.join("\n")
+    )
+}
+
+fn order(html: &str) -> Vec<String> {
+    html.split("<h1>")
+        .skip(1)
+        .map(|s| s.split("</h1>").next().unwrap().to_owned())
+        .collect()
+}
+
+async fn slides_tag(d: &common::Daemon, project: &str, name: &str) -> (u64, String) {
+    let res = d
+        .http
+        .get(format!("{}/api/projects/{project}/slides/{name}", d.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    let etag = res.headers()["etag"].to_str().unwrap().to_owned();
+    let body: Value = res.json().await.unwrap();
+    let tag = body["tag"].as_str().unwrap().to_owned();
+    assert_eq!(etag, format!("\"{tag}\""), "the ETag is the body's tag");
+    (body["count"].as_u64().unwrap(), tag)
+}
+
+async fn move_slide(
+    d: &common::Daemon,
+    project: &str,
+    if_match: Option<&str>,
+    body: &Value,
+) -> (u16, Value) {
+    let mut req = d
+        .http
+        .post(format!("{}/api/projects/{project}/slides/move", d.base))
+        .json(body);
+    if let Some(tag) = if_match {
+        req = req.header("if-match", format!("\"{tag}\""));
+    }
+    status_and_json(req.send().await.unwrap()).await
+}
+
+async fn version_count(d: &common::Daemon, project: &str, name: &str) -> usize {
+    d.get_json(&format!("/api/projects/{project}/files/{name}/versions"))
+        .await["versions"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+#[tokio::test]
+async fn a_slide_moves_as_one_manual_version_over_the_source_it_was_read_from() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let (count, tag) = slides_tag(&d, &project, "deck.html").await;
+    assert_eq!(count, 5);
+    let versions = version_count(&d, &project, "deck.html").await;
+
+    // Slide 4 dragged to place 2.
+    let req = json!({"file": "deck.html", "from": 3, "to": 1, "count": 5});
+    let (status, body) = move_slide(&d, &project, Some(&tag), &req).await;
+    assert_eq!(status, 200, "{body}");
+    let now = read(&d, &project, "deck.html").await;
+    assert_eq!(order(&now), ["S1", "S4", "S2", "S3", "S5"]);
+    assert_eq!(body["version"]["source"], "manual");
+    assert_eq!(body["version"]["label"], "Move slide 4 → 2");
+    assert_eq!(body["numberingStale"], true, "slide 4 still reads 04 / 05");
+    assert_eq!(
+        version_count(&d, &project, "deck.html").await,
+        versions + 1,
+        "one version"
+    );
+    // The answer's tag is the file's now: the next move goes with it.
+    let (_, tag_now) = slides_tag(&d, &project, "deck.html").await;
+    assert_eq!(body["tag"], tag_now.as_str());
+
+    // The tag it was read with is stale now: 412, nothing written.
+    let (status, _) = move_slide(&d, &project, Some(&tag), &req).await;
+    assert_eq!(status, 412);
+    assert_eq!(read(&d, &project, "deck.html").await, now);
+
+    // A label sent is kept.
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag_now),
+        &json!({"file": "deck.html", "from": 0, "to": 4, "count": 5, "label": "Chuyển slide 1 → 5"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["version"]["label"], "Chuyển slide 1 → 5");
+    assert_eq!(body["numberingStale"], true);
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S4", "S2", "S3", "S5", "S1"]
+    );
+}
+
+#[tokio::test]
+async fn a_move_out_of_range_or_over_a_changed_file_writes_nothing() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    write(&d, &project, "deck.html", &deck(3)).await;
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let before = read(&d, &project, "deck.html").await;
+    let versions = version_count(&d, &project, "deck.html").await;
+    let at = |from: u32, to: u32, count: u32| json!({"file": "deck.html", "from": from, "to": to, "count": count});
+
+    // Out of range, or no move: 400.
+    for req in [at(3, 0, 3), at(0, 3, 3), at(1, 1, 3)] {
+        let (status, body) = move_slide(&d, &project, Some(&tag), &req).await;
+        assert_eq!(status, 400, "{req} {body}");
+    }
+    // The preview showed another count than the source has (a script
+    // makes slides): 409.
+    let (status, _) = move_slide(&d, &project, Some(&tag), &at(0, 1, 2)).await;
+    assert_eq!(status, 409);
+    // No If-Match: 428.
+    let (status, _) = move_slide(&d, &project, None, &at(0, 1, 3)).await;
+    assert_eq!(status, 428);
+    assert_eq!(read(&d, &project, "deck.html").await, before);
+    assert_eq!(version_count(&d, &project, "deck.html").await, versions);
+
+    // The agent wrote the file after the preview read it: 412.
+    let changed = deck(3).replace("S2", "S2 by the agent");
+    write(&d, &project, "deck.html", &changed).await;
+    let (status, body) = move_slide(&d, &project, Some(&tag), &at(0, 1, 3)).await;
+    assert_eq!(status, 412, "{body}");
+    assert_eq!(read(&d, &project, "deck.html").await, changed);
+    // Read again, it goes.
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, _) = move_slide(&d, &project, Some(&tag), &at(0, 1, 3)).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S2 by the agent", "S1", "S3"]
+    );
+}
