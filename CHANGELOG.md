@@ -16,6 +16,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Editable PPTX keeps the deck's real font, one-sided borders, list bullets and the page language instead of `-apple-system`, closed frames and en-US.
 - First-run setup keeps Continue in view on short windows (#376).
 - A comment added on the preview says it goes with your next message, with a Send button; comment mode turns off once it is sent.
 - Saving an export over an existing file writes a new copy first, so a failed save keeps the old file whole (#371).

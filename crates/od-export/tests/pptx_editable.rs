@@ -39,6 +39,7 @@ fn fixture() -> (Vec<SlideLayout>, Vec<u8>) {
             width: 1920.0,
             height: 1080.0,
             background: Some("rgb(246, 239, 226)".into()),
+            lang: None,
             elements: vec![
                 Element::Shape {
                     rect: Rect {
@@ -51,6 +52,7 @@ fn fixture() -> (Vec<SlideLayout>, Vec<u8>) {
                     line: Some("rgba(0, 0, 0, 0.5)".into()),
                     line_width: 2.0,
                     radius: 24.0,
+                    sides: vec![],
                 },
                 Element::Text {
                     rect: Rect {
@@ -62,6 +64,7 @@ fn fixture() -> (Vec<SlideLayout>, Vec<u8>) {
                     paragraphs: vec![Paragraph {
                         align: Some("center".into()),
                         line_height: Some(1.2),
+                        bullet: None,
                         runs: vec![
                             run("Trà & bánh ", 72.0, "rgb(255, 255, 255)", true),
                             run("<mới>", 72.0, "#f6c445", false),
@@ -81,6 +84,7 @@ fn fixture() -> (Vec<SlideLayout>, Vec<u8>) {
                     line: None,
                     line_width: 0.0,
                     radius: 0.0,
+                    sides: vec![],
                 },
             ],
         },
@@ -88,6 +92,7 @@ fn fixture() -> (Vec<SlideLayout>, Vec<u8>) {
             width: 1920.0,
             height: 1080.0,
             background: None,
+            lang: None,
             elements: vec![
                 Element::Image {
                     rect: Rect {
@@ -117,6 +122,7 @@ fn fixture() -> (Vec<SlideLayout>, Vec<u8>) {
                     paragraphs: vec![Paragraph {
                         align: None,
                         line_height: None,
+                        bullet: None,
                         runs: vec![run("Line one\nLine two", 32.0, "rgb(29, 27, 22)", false)],
                     }],
                     valign: None,
@@ -306,4 +312,66 @@ fn libreoffice_opens(pptx: &[u8]) {
     );
     let doc = lopdf::Document::load(&pdf).unwrap();
     assert_eq!(doc.get_pages().len(), 2, "LibreOffice laid out both slides");
+}
+
+/// A deck written for Vietnamese with `font-family: -apple-system, "Inter"`,
+/// a card with only `border-top`, and list items with bullets, as the layout
+/// script measures it: the PPTX names the real font, draws the top border as
+/// one line (no closed outline), marks the text `vi-VN` and keeps the
+/// bullets as `<a:buChar>` (PO report 28/11, item 4).
+#[test]
+fn real_fonts_one_sided_borders_page_language_and_bullets() {
+    let layout: SlideLayout = serde_json::from_value(serde_json::json!({
+        "width": 1920.0, "height": 1080.0, "background": "rgb(255, 255, 255)", "lang": "vi",
+        "elements": [
+            { "kind": "shape", "x": 100.0, "y": 100.0, "w": 800.0, "h": 300.0,
+              "fill": null, "line": null, "lineWidth": 0.0, "radius": 0.0,
+              "sides": [
+                  { "color": "rgb(200, 30, 30)", "width": 4.0 },
+                  null, null, null
+              ] },
+            { "kind": "text", "x": 140.0, "y": 140.0, "w": 700.0, "h": 60.0,
+              "paragraphs": [{ "align": "left", "lineHeight": null,
+                  "bullet": { "char": "•", "color": "rgb(200, 30, 30)", "indent": 30.0 },
+                  "runs": [{ "text": "Trà sen", "size": 32.0, "color": "rgb(0, 0, 0)",
+                             "font": "-apple-system, \"Inter\", sans-serif" }] }] },
+            { "kind": "text", "x": 140.0, "y": 220.0, "w": 700.0, "h": 60.0,
+              "paragraphs": [{ "align": "left", "lineHeight": null,
+                  "bullet": { "scheme": "arabicPeriod", "start": 3, "indent": 30.0 },
+                  "runs": [{ "text": "Bánh", "size": 32.0,
+                             "font": "BlinkMacSystemFont, system-ui, ui-sans-serif, sans-serif" }] }] }
+        ]
+    }))
+    .unwrap();
+    let pptx = layouts_to_pptx(&[layout], "deck").unwrap();
+    let parts = parts(&pptx);
+    let s1 = String::from_utf8(parts["ppt/slides/slide1.xml"].clone()).unwrap();
+    parse("slide1", s1.as_bytes());
+
+    assert!(s1.contains(r#"<a:latin typeface="Inter"/>"#), "{s1}");
+    assert!(
+        !s1.contains("apple-system") && !s1.contains("BlinkMac"),
+        "{s1}"
+    );
+    assert!(
+        !s1.contains("system-ui") && !s1.contains("sans-serif"),
+        "only generic names: the theme font: {s1}"
+    );
+
+    assert!(!s1.contains(r#"lang="en-US""#), "{s1}");
+    assert!(s1.contains(r#"lang="vi-VN""#), "{s1}");
+
+    // The top border is one horizontal line along the top edge; nothing
+    // draws a closed outline.
+    let (names, _) = parse("slide1", s1.as_bytes());
+    assert_eq!(count(&names, "p:cxnSp"), 1, "{s1}");
+    assert!(s1.contains(r#"prst="line""#), "{s1}");
+    assert!(!s1.contains(r#"prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="#));
+    assert!(!s1.contains(r#"<a:srgbClr val="C81E1E"/></a:solidFill></a:ln></p:spPr></p:sp>"#));
+
+    assert!(s1.contains(r#"<a:buChar char="•"/>"#), "{s1}");
+    assert!(
+        s1.contains(r#"<a:buAutoNum type="arabicPeriod" startAt="3"/>"#),
+        "{s1}"
+    );
 }
