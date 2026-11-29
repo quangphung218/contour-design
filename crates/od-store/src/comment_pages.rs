@@ -79,15 +79,11 @@ impl Around {
     }
 }
 
-/// The text of the history's current page of `name`, if any.
+/// The text of the history's current page of `name`, if any: one that
+/// cannot be read (a FIFO, a link) is none, never waited on
+/// ([`versions::read_current`]).
 pub(crate) fn history_current(root: &ProjectRoot, name: &str) -> Option<String> {
-    let current = versions::list_versions(&root.dir, name)
-        .ok()?
-        .into_iter()
-        .find(|v| v.current)?;
-    versions::read_version(&root.dir, name, &current.id)
-        .ok()
-        .map(|(_, text)| text)
+    versions::read_current(&root.dir, name).ok().flatten()
 }
 
 /// Pages of one file by digest: those at hand first, then the history.
@@ -572,6 +568,93 @@ mod tests {
         s.comments_on_disk(&p, &mut listed, |_| false, &FOLLOW)
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(listed[0].slide_index, Some(2));
+    }
+
+    #[test]
+    fn a_comment_on_a_page_changed_twice_outside_is_listed_on_its_slide() {
+        // The page commented is in the history only because the comment
+        // put it there: no write the daemon sees comes between.
+        let (_tmp, s, p, c) = store();
+        s.write_file(&p, "deck.html", b"S1|S2|S3", true, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        outside(&s, &p, "S3|S1|S2");
+        comment(&s, &p, &c, 0, None);
+        outside(&s, &p, "S1|S2|S3");
+        let mut listed = s.list_comments(&p, &c).unwrap_or_else(|e| panic!("{e}"));
+        s.comments_on_disk(&p, &mut listed, |_| true, &FOLLOW)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(listed[0].slide_index, Some(2), "S3 is slide 2 on disk");
+    }
+
+    /// Every file of the history of `deck.html` whose name `swap` takes
+    /// becomes a FIFO (an agent's shell can make one there).
+    #[cfg(unix)]
+    fn fifos_in_history(s: &Store, p: &str, swap: impl Fn(&str) -> bool) {
+        let root = s.root_for(p).unwrap_or_else(|e| panic!("{e}"));
+        let history = root.dir.join(versions::VERSION_ROOT);
+        let mut swapped = 0;
+        for dir in std::fs::read_dir(&history).unwrap_or_else(|e| panic!("{e}")) {
+            let dir = dir.unwrap_or_else(|e| panic!("{e}")).path();
+            for f in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{e}")) {
+                let f = f.unwrap_or_else(|e| panic!("{e}")).path();
+                let name = f.file_name().map(|n| n.to_string_lossy().into_owned());
+                if name.as_deref().is_some_and(&swap) {
+                    std::fs::remove_file(&f).unwrap_or_else(|e| panic!("{e}"));
+                    let made = std::process::Command::new("mkfifo")
+                        .arg(&f)
+                        .status()
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    assert!(made.success());
+                    swapped += 1;
+                }
+            }
+        }
+        assert!(swapped > 0, "no file of the history swapped");
+    }
+
+    /// A comment on slide 2 of `S1|S2|S3`, the page then reordered outside
+    /// and its history's files `swap` takes made FIFOs: the read the list
+    /// and a turn's prompt make (`comments_on_disk`) returns within 5 s,
+    /// the comment as stored.
+    #[cfg(unix)]
+    fn read_returns_over_fifos(swap: impl Fn(&str) -> bool) {
+        let (tmp, s, p, c) = store();
+        s.write_file(&p, "deck.html", b"S1|S2|S3", true, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        comment(&s, &p, &c, 2, None);
+        outside(&s, &p, "S3|S1|S2");
+        fifos_in_history(&s, &p, swap);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let follow = SlideFollow {
+                rebase: &by_text,
+                known: None,
+            };
+            let mut listed = s.list_comments(&p, &c).unwrap_or_else(|e| panic!("{e}"));
+            let res = s.comments_on_disk(&p, &mut listed, |_| true, &follow);
+            let _ = tx.send(res.map(|()| listed[0].slide_index));
+            drop(tmp);
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("the read waited on a FIFO in the history"));
+        assert_eq!(
+            got.ok(),
+            Some(Some(2)),
+            "its page unread: the comment as stored"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_snapshot_never_holds_a_read() {
+        read_returns_over_fifos(|name| name.ends_with(".html"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_manifest_never_holds_a_read() {
+        read_returns_over_fifos(|name| name == "manifest.json");
     }
 
     #[test]

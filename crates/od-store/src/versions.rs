@@ -224,8 +224,33 @@ pub fn content_digest(content: &str) -> String {
     hex::encode(Sha256::digest(content.as_bytes()))
 }
 
+/// The manifest's text. Opened without waiting (`O_NONBLOCK`) and read
+/// only when it is a regular file: a FIFO an agent's shell put there is an
+/// error, not a read that waits for a writer. A link is followed, as
+/// before (a linked history folder is refused by [`resolve`]).
+fn read_manifest_text(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the history manifest is not a file",
+        ));
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)?;
+    Ok(raw)
+}
+
 fn read_manifest(dir: &Path) -> Result<Manifest> {
-    match fs::read_to_string(dir.join(MANIFEST)) {
+    match read_manifest_text(&dir.join(MANIFEST)) {
         Ok(raw) => {
             let mut manifest: Manifest = serde_json::from_str(&raw)?;
             manifest.entries.retain(|e| is_version_id(&e.id));
@@ -317,9 +342,39 @@ pub fn read_version(
     ))
 }
 
+/// Most bytes a snapshot is read for (a comment's page, the current page).
+pub const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The text of `entry`'s snapshot, read without following a link or
+/// waiting on a FIFO (`od_fs::nofollow`), at most [`MAX_SNAPSHOT_BYTES`]:
+/// `None` when it is not a regular file, unreadable, too large or not
+/// UTF-8. The snapshots sit in the project folder, where an agent's shell
+/// can put anything.
+fn read_snapshot(dir: &Path, entry: &Entry) -> Option<String> {
+    od_fs::nofollow::read_text(&dir.join(safe_content_path(entry)), MAX_SNAPSHOT_BYTES)
+}
+
+/// The text of the current version of `file_name`, read as
+/// [`read_snapshot`] does; `None` when there is none or it cannot be read.
+///
+/// # Errors
+/// As [`read_by_digest`].
+pub fn read_current(project_dir: &Path, file_name: &str) -> Result<Option<String>> {
+    let (dir, manifest) = open_for_read(project_dir, file_name)?;
+    let Some(manifest) = manifest else {
+        return Ok(None);
+    };
+    Ok(manifest
+        .current_version_id
+        .as_deref()
+        .and_then(|id| manifest.entries.iter().find(|e| e.id == id))
+        .and_then(|e| read_snapshot(&dir, e)))
+}
+
 /// The text of the newest version of `file_name` whose snapshot has
 /// `digest` ([`content_digest`]); `None` when the open history holds none
-/// (a closed one is not the file's now). The snapshot read is checked
+/// (a closed one is not the file's now). Each snapshot is read as
+/// [`read_snapshot`] does (a FIFO is skipped, never waited on) and checked
 /// against the digest: one changed on disk is no such version.
 ///
 /// # Errors
@@ -334,7 +389,7 @@ pub fn read_by_digest(project_dir: &Path, file_name: &str, digest: &str) -> Resu
         if entry.content_digest.as_deref().is_some_and(|d| d != digest) {
             continue;
         }
-        let Ok(content) = fs::read_to_string(dir.join(safe_content_path(entry))) else {
+        let Some(content) = read_snapshot(&dir, entry) else {
             continue;
         };
         if content_digest(&content) == digest {
