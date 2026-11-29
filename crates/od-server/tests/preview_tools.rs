@@ -1417,3 +1417,46 @@ async fn a_lost_comment_is_found_again_when_its_page_is_restored() {
         "on S4 of the page restored"
     );
 }
+
+/// A comment lost on one of two slides alike (a slide added: which divider
+/// it is cannot be told), then that slide moved: the move's places take it.
+#[tokio::test]
+async fn a_lost_comment_on_one_of_two_slides_alike_follows_the_move() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    let slide = |t: &str| format!("<section class=\"slide\"><h1>{t}</h1></section>");
+    let page = |titles: &[&str]| {
+        let slides: Vec<String> = titles.iter().map(|t| slide(t)).collect();
+        format!(
+            "<!doctype html><html><body>\n{}\n</body></html>",
+            slides.join("\n")
+        )
+    };
+    write(&d, &project, "deck.html", &page(&["D", "D", "S3"])).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(2), "label": "h1", "text": "D",
+        "slideIndex": 1, "note": "on the second D", "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+    write(&d, &project, "deck.html", &page(&["D", "D", "S3", "S4"])).await;
+    assert_eq!(place_of(&d, &comments, "on the second D").await.0, json!(1));
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 1, "to": 3, "count": 4}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["D", "S3", "S4", "D"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on the second D").await,
+        (json!(3), json!(h1(4)))
+    );
+}
