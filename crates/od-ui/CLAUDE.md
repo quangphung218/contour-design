@@ -55,9 +55,16 @@ Paths below are relative to this folder.
 8. A draft session is released on every page exit (Studio cleanup, `pagehide`, desktop quit),
    and the release waits for sends in flight (`src/app/drafts.rs:Sends`).
    - `src/app/drafts.rs::a_release_waits_for_the_comments_being_sent`; e2e `e2e/qa/drafts.qa.mjs:"DL-38"`
-9. A deck draft keeps the slide it was picked on (`src/app/preview_comments.rs:draft_slide_shown`); a slide move
-   (`src/app/deck.rs:move_slide`) sends its anchors and takes the daemon's answer (`draft_anchors`, `follow_moved_draft`).
-   - `src/app/preview_comments.rs::the_draft_keeps_the_slide_it_was_picked_on`, `::a_draft_follows_its_slide_moved_to_another_place`
+9. A deck draft keeps the slide it was picked on (`src/app/preview_comments.rs:draft_slide_shown`) and the tag of
+   the page shown then (`CommentDraft::page`, from `GET …/slides`: `SlideSource::page_tag`), sent as `pageTag` so the
+   daemon puts it where that slide is on the page on disk (a Restore, an undo, an agent's turn since). A slide move
+   (`src/app/deck.rs:move_slide`) sends its anchors and takes the daemon's answer and the page it wrote
+   (`draft_anchors`, `follow_moved_draft`): places on that page, never moved twice.
+   A write the watcher reports of a file with comments on its slides reads them again (`on_slides_of`): the pins
+   follow a page an agent wrote itself before its turn ends.
+   - `src/app/preview_comments.rs::the_draft_keeps_the_slide_it_was_picked_on`, `::a_draft_follows_its_slide_moved_to_another_place`,
+     `::a_draft_keeps_the_page_it_was_picked_on_and_sends_it`
+   - e2e `e2e/preview.e2e.mjs` (`deckDraftPage`, `deckPinFollowsAgent`)
 10. A late Manual edit write, read or upload lands on its own file after a switch.
     - `src/app/manual_edit.rs::a_write_that_lands_after_a_switch_cleans_its_own_file_only`
 11. Only the composer's Send (and a Retry of the user's own message) takes the draft's files, attached comments
