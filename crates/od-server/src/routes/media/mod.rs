@@ -2,7 +2,8 @@
 //! `merge` in [`crate::router`]:
 //!
 //! - `POST /api/projects/:id/export/mp4`: HyperFrames → MP4, and
-//!   `GET /api/media/motion-projects`, the projects it can render ([`mp4`]).
+//!   `GET /api/projects/:id/export/mp4-source`, `GET /api/media/motion-projects`
+//!   ([`mp4`]); the films already rendered into a project ([`renders`]).
 //! - `/api/live-artifacts/*`, `/api/tools/live-artifacts/*` ([`live`]).
 //! - `/api/plugins*` ([`plugins`]); runs apply them via `pluginId`.
 //! - `/api/media/*`, `POST /api/projects/:id/media/generate` ([`generate`]).
@@ -13,6 +14,7 @@ pub mod generate;
 pub mod live;
 pub mod mp4;
 pub mod plugins;
+pub(crate) mod renders;
 pub mod research;
 pub mod templates;
 
@@ -56,6 +58,10 @@ pub fn routes() -> Router<AppState> {
 pub fn routes_with(deps: Deps) -> Router<AppState> {
     Router::new()
         .route("/api/projects/{id}/export/mp4", post(mp4::export_mp4))
+        .route(
+            "/api/projects/{id}/export/mp4-source",
+            get(mp4::film_source_route),
+        )
         .layer(Extension(Arc::clone(&deps.renderer)))
         .route("/api/media/motion-projects", get(mp4::motion_projects))
         .merge(research::routes().layer(Extension(deps.clone())))

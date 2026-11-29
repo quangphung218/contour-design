@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = Vorherige Folie
 ShortcutFirstLast = Erste oder letzte Folie
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = Lass uns {0} erstellen
-HomeTitleWords = Prototypen,Präsentationen,Dokumente
 HomeTitleNouns = einen Prototyp,einen Website-Klon,ein Wireframe,eine Mobile-App,eine Präsentation,ein Dokument,ein Bild,ein Video,einen Audioclip,eine Motion-Grafik,ein HyperFrames-Video,eine WebGL-Szene,ein Live-Artefakt
 ChipWebClone = Website-Klon
 ChipWireframe = Wireframe

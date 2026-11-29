@@ -60,11 +60,15 @@ pub fn write_zip<W: Write>(out: W, entries: &[(String, PathBuf)]) -> io::Result<
 }
 
 /// Keeps file names ASCII-safe for `Content-Disposition` while the
-/// `filename*` form carries the real name.
+/// `filename*` form carries the real name. A cut mark (`…`, `...`) is left
+/// out: a project named from a long brief ends in one, and a file called
+/// `Deck 5 slide … Sli….zip` reads as a name cut short.
 #[must_use]
 pub fn sanitize_filename(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
+    let uncut = raw.replace("...", " ").replace('…', " ");
+    let words: Vec<&str> = uncut.split_whitespace().collect();
+    let cleaned: String = words
+        .join(" ")
         .chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
@@ -144,5 +148,13 @@ mod tests {
             "attachment; filename=\"B_n __.zip\"; filename*=UTF-8''B%E1%BA%A3n%20%C4%91%E1%BB%93.zip"
         );
         assert_eq!(sanitize_filename(" a/b:c. "), "a-b-c");
+    }
+
+    #[test]
+    fn a_name_cut_short_loses_its_cut_marks() {
+        assert_eq!(sanitize_filename("Deck 5 slide … Sli…"), "Deck 5 slide Sli");
+        assert_eq!(sanitize_filename("Tea shop..."), "Tea shop");
+        assert_eq!(sanitize_filename("…"), "");
+        assert_eq!(sanitize_filename("v1.2 final"), "v1.2 final");
     }
 }

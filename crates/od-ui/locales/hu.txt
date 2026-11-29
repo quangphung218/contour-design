@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = Előző dia
 ShortcutFirstLast = Első vagy utolsó dia
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = Készítsünk {0}
-HomeTitleWords = prototípusokat,diasorokat,dokumentumokat
 HomeTitleNouns = egy prototípust,egy weboldal-klónt,egy drótvázat,egy mobilappot,egy diasort,egy dokumentumot,egy képet,egy videót,egy hangklipet,egy mozgógrafikát,egy HyperFrames-videót,egy WebGL-jelenetet,egy élő artefaktumot
 ChipWebClone = Weboldal-klón
 ChipWireframe = Drótváz

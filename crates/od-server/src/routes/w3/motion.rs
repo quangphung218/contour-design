@@ -19,6 +19,7 @@
 use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::routes::export::ExportRequest;
 use crate::routes::media::mp4::render_mp4;
+use crate::routes::media::renders;
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -717,7 +718,12 @@ async fn render_task(
         .await
         .map_err(|e| e.message().to_owned())?;
     let keep = [seconds * 0.1, poster, seconds * 0.95];
-    let (bytes, frames, review) = render_mp4(
+    let crate::routes::media::mp4::Rendered {
+        bytes,
+        frames,
+        kept: review,
+        key,
+    } = render_mp4(
         state,
         renderer,
         &entry,
@@ -747,10 +753,18 @@ async fn render_task(
         declares_video(&html),
     );
     let render_ms = started.elapsed().as_millis();
+    let source = entry_path.clone();
     let (file, edited, abs, review_paths) = state
         .blocking(move |s| {
             let edited = s.read_file(&pid, &output).is_ok();
+            let mp4 = crate::cas::tag_of(&bytes);
             let file = s.write_file(&pid, &output, &bytes, true, None)?;
+            // What it was rendered from, so an MP4 export hands it over
+            // instead of capturing the same film again.
+            let record = key.map(|key| renders::Record { key, mp4, source });
+            if let Err(e) = renders::note(s.data_dir().root(), &pid, &file.name, record) {
+                tracing::warn!(error = %e, "could not record the film rendered");
+            }
             let project = s.get_project(&pid)?;
             let root = s.project_root(&project)?;
             if video {

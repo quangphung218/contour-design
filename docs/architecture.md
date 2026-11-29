@@ -118,7 +118,8 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 - UI: `crates/od-ui/src/app/export_menu.rs:run_export` → `POST /api/projects/{id}/export/{kind}`.
 - Server: `crates/od-server/src/routes/export/mod.rs:routes` builds `CdpRenderer::new`;
   handlers `export_html`, `archive`, `export_pdf`, `export_image`, `export_pptx`;
-  MP4 in `crates/od-server/src/routes/media/mp4.rs:export_mp4`.
+  MP4 in `crates/od-server/src/routes/media/mp4.rs:export_mp4`; a film already rendered into the project
+  from the same source (`crates/od-server/src/routes/media/renders.rs:reusable`) is handed over, not captured again.
 - No browser: `od-export` (standalone HTML, ZIP, PDF/PPTX from PNGs).
 - Browser: `crates/od-export/src/renderer.rs:Renderer` → `crates/od-render-cdp/src/lib.rs:CdpRenderer`
   → `Session::open` → `Session::launch` (`find_chrome`).
@@ -137,6 +138,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 | Run files | `<data>/runs/<id>/events.jsonl`, `state.json` | `od-runs` (`Run::emit`, `write_state`); read back by `Runs::load` |
 | Daemon lock | `<data>/daemon.lock` | `DaemonLock::acquire`, `record_url` (CLI daemon and app) |
 | App URL | `<data>/daemon-app.url` | desktop only, `apps/desktop/src/data_lock.rs:record_app_url` |
+| MP4 render records | `<data>/media-renders/<project>.json` (film path → render key, sha256, source) | `crates/od-server/src/routes/media/renders.rs:note` (Motion render, MP4 export with `output`) |
 | Chrome profiles | temp dir, one per render | `crates/od-render-cdp/src/lib.rs:Profile::new`; cleaned by `sweep_stale_profiles` |
 
 `localStorage` in od-ui holds UI state only (layout, tabs, unsent text). The daemon never reads it.

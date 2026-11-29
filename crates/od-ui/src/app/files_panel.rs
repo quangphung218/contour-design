@@ -817,6 +817,7 @@ fn SelectionBar(ctx: StudioCtx, ui: FilesUi) -> impl IntoView {
                         .project
                         .with_untracked(|p| p.as_ref().map(|p| p.name.clone()))
                         .unwrap_or_else(|| "files".to_owned());
+                    let name = super::export_menu::uncut(&name, "files");
                     download(&bytes, &format!("{name}.zip"), "application/zip");
                     super::export_menu::mark_exported(&ctx.base()).await;
                 }

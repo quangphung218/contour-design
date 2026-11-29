@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = الشريحة السابقة
 ShortcutFirstLast = الشريحة الأولى أو الأخيرة
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = لنصنع {0}
-HomeTitleWords = نماذج أولية,عروض شرائح,مستندات
 HomeTitleNouns = نموذجًا أوليًا,نسخة من موقع ويب,مخططًا هيكليًا,تطبيقًا للجوال,عرض شرائح,مستندًا,صورة,فيديو,مقطعًا صوتيًا,رسومًا متحركة,فيديو HyperFrames,مشهد WebGL,عنصرًا حيًا
 ChipWebClone = استنساخ موقع ويب
 ChipWireframe = رسم تخطيطي

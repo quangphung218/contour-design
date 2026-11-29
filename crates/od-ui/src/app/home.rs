@@ -61,7 +61,7 @@ pub fn Home() -> impl IntoView {
     // What was typed and picked here last, until it is sent.
     let brief = RwSignal::new(stored(PROMPT_KEY).unwrap_or_default());
     let chip = RwSignal::new(Chip::Prototype);
-    // The title rotates until a chip is picked by hand.
+    // The placeholder shows every kind's scenarios until a chip is picked.
     let chip_picked = RwSignal::new(false);
     let media = RwSignal::new(MediaOptions::defaults(Chip::Prototype));
     // `?ds=` from the Design systems page, else the one picked last, else
@@ -194,7 +194,6 @@ pub fn Home() -> impl IntoView {
             .map(|k| t(*k).to_owned())
             .unwrap_or_default()
     };
-    let title_word = RwSignal::new(0usize);
     let frame = leptos::prelude::set_interval_with_handle(
         move || {
             if reduced {
@@ -215,20 +214,8 @@ pub fn Home() -> impl IntoView {
         std::time::Duration::from_millis(42),
     )
     .ok();
-    let words = leptos::prelude::set_interval_with_handle(
-        move || {
-            if !reduced && !chip_picked.get_untracked() {
-                title_word.update(|n| *n += 1);
-            }
-        },
-        std::time::Duration::from_secs(10),
-    )
-    .ok();
     on_cleanup(move || {
         if let Some(h) = frame {
-            h.clear();
-        }
-        if let Some(h) = words {
             h.clear();
         }
     });
@@ -398,17 +385,10 @@ pub fn Home() -> impl IntoView {
         uploads.update(|u| u.extend(items));
     });
 
-    let title = move || {
-        if chip_picked.get() {
-            return tf(T::HomeTitleCreate, &[&chip.get().title_noun()]);
-        }
-        let words: Vec<&str> = t(T::HomeTitleWords).split(',').collect();
-        let word = words
-            .get(title_word.get() % words.len().max(1))
-            .copied()
-            .unwrap_or_default();
-        tf(T::HomeTitleCreate, &[word])
-    };
+    // Names what the chip shown as picked makes (Prototype until another
+    // is picked): a title rotating through other kinds said "slide decks"
+    // beside the Prototype chip.
+    let title = move || tf(T::HomeTitleCreate, &[&chip.get().title_noun()]);
 
     // Track C2: no project yet, so library assets go up with the first
     // turn like attached files.

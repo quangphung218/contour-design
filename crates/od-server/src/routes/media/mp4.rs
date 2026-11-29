@@ -2,14 +2,19 @@
 //! (spec 1.3, 4.2). Body: the shared export fields (`fileName` = the
 //! composition's `index.html`), optional `fps`, optional `output` (a
 //! project path ending in `.mp4`: the video is saved there and the file
-//! is returned as JSON instead of a download).
+//! is returned as JSON instead of a download). A `fileName` that is an MP4
+//! renders the composition it came from, and a download hands over the film
+//! already in the project when it is certain to match ([`renders`]).
+//! `GET /api/projects/:id/export/mp4-source`: that composition, for the menu.
 //! `GET /api/media/motion-projects`: the projects that have a composition.
 
 use crate::error::ApiResult;
 use crate::routes::export::{
-    Entry, ExportErr, ExportRequest, ExportResult, attachment, internal, resolve_entry, scratch,
+    Entry, ExportErr, ExportRequest, ExportResult, attachment, bundle, internal, resolve_entry,
+    scratch,
 };
 use crate::routes::library::assets::LIBRARY_PROJECT_ID;
+use crate::routes::media::renders;
 use crate::routes::w3::motion::audio_plan;
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -49,7 +54,9 @@ fn bad(code: ErrorCode, status: StatusCode, message: impl Into<String>) -> Expor
 /// of `keep` (seconds), clamped to the last frame. `require_timeline`:
 /// fail when the page never registered its root timeline. `audio` is
 /// mixed into one AAC stream as long as the captured film; none leaves
-/// the MP4 picture only.
+/// the MP4 picture only. Also the film's [`renders::render_key`]: `None`
+/// when an audio track could not be read or changed during the render, so
+/// what was mixed is not known for sure.
 ///
 /// # Errors
 /// Renderer and ffmpeg failures, I/O.
@@ -65,9 +72,10 @@ pub(crate) async fn render_mp4(
     keep: &[f64],
     require_timeline: bool,
     audio: &[AudioTrack],
-) -> ExportResult<(Vec<u8>, FrameSet, Vec<Vec<u8>>)> {
+) -> ExportResult<Rendered> {
     base.width = Some(comp.width);
     base.height = Some(comp.height);
+    let sound_before = audio_now(audio).await;
     let scratch = scratch(state, entry, base).await?;
     let frames_dir = scratch.dir.path().join("frames");
     let frames = renderer
@@ -90,7 +98,53 @@ pub(crate) async fn render_mp4(
         let png = frames_dir.join(frame_file_name(frame_at(*t, frames)));
         kept.push(tokio::fs::read(&png).await.map_err(internal)?);
     }
-    Ok((bytes, frames, kept))
+    let sound_after = audio_now(audio).await;
+    let key = sound_before
+        .filter(|before| sound_after.as_ref() == Some(before))
+        .map(|sound| renders::render_key(&scratch.html_sha, fps, comp, &sound));
+    Ok(Rendered {
+        bytes,
+        frames,
+        kept,
+        key,
+    })
+}
+
+/// A film [`render_mp4`] made.
+pub(crate) struct Rendered {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) frames: FrameSet,
+    /// The PNG of each frame asked to be kept.
+    pub(crate) kept: Vec<Vec<u8>>,
+    /// [`renders::render_key`], when certain.
+    pub(crate) key: Option<String>,
+}
+
+/// [`renders::audio_digest`] of `tracks` now; `None` when one cannot be read.
+async fn audio_now(tracks: &[AudioTrack]) -> Option<String> {
+    let tracks = tracks.to_vec();
+    crate::spawn::spawn_blocking_in_span(move || renders::audio_digest(&tracks).ok())
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The key the film of `entry` would be rendered with now, without
+/// rendering it: the page bundled as [`scratch`] bundles it.
+async fn key_now(
+    entry: &Entry,
+    comp: &Composition,
+    fps: u32,
+    audio: &[AudioTrack],
+) -> Option<String> {
+    let sound = audio_now(audio).await?;
+    let page = bundle(entry, true).await.ok()?;
+    Some(renders::render_key(
+        &crate::cas::tag_of(page.html.as_bytes()),
+        fps,
+        comp,
+        &sound,
+    ))
 }
 
 /// 0-based index of the frame shown at `seconds`.
@@ -108,6 +162,96 @@ fn frame_at(seconds: f64, frames: FrameSet) -> u32 {
 /// Response header of a downloaded MP4: how many audio tracks it mixes, for
 /// the Export toast and `od export` (the JSON form says `audioTracks`).
 pub const AUDIO_TRACKS_HEADER: &str = "x-od-audio-tracks";
+
+/// Response header of a downloaded MP4 that is the film already in the
+/// project ([`renders::reusable`]), not a new render: `1`.
+pub const REUSED_HEADER: &str = "x-od-mp4-reused";
+
+/// The composition to render when the export names an MP4 (the film open
+/// in the Studio, or a Motion project's entry file when no `fileName` is
+/// given): the one recorded as its source, else the project's composition.
+/// `None` when an HTML page is named.
+async fn film_source(
+    state: &AppState,
+    id: &str,
+    req: &ExportRequest,
+) -> ExportResult<Option<String>> {
+    let named = req
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned);
+    let id = id.to_owned();
+    let found = state
+        .blocking(move |s| {
+            let project = s.get_project(&id)?;
+            let Some(film) =
+                named.or_else(|| project.metadata.as_ref().and_then(|m| m.entry_file.clone()))
+            else {
+                return Ok(None);
+            };
+            if !film.to_ascii_lowercase().ends_with(".mp4") {
+                return Ok(None);
+            }
+            let root = s.project_root(&project)?;
+            Ok(Some((
+                film.clone(),
+                source_in(s.data_dir().root(), &root, &id, &film),
+            )))
+        })
+        .await?;
+    match found {
+        None => Ok(None),
+        Some((_, Some(source))) => Ok(Some(source)),
+        Some((film, None)) => Err(bad(
+            ErrorCode::NotAComposition,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "{film} is a video, and no HyperFrames composition in this project renders it."
+            ),
+        )),
+    }
+}
+
+/// The composition `film` comes from: its recorded source while that page
+/// is still there, else the project's composition ([`composition_file`]).
+fn source_in(
+    data: &std::path::Path,
+    root: &ProjectRoot,
+    project: &str,
+    film: &str,
+) -> Option<String> {
+    renders::source_of(data, project, film)
+        .filter(|src| od_store::files::stat_file(root, src).is_ok())
+        .or_else(|| composition_file(root))
+}
+
+/// `GET /api/projects/:id/export/mp4-source?file=<film.mp4>`: the
+/// composition an MP4 export of that film renders (`{ "fileName": … }`,
+/// `null` when none does). The Export menu offers "MP4 video" on a film's
+/// tab only when there is one.
+///
+/// # Errors
+/// Store failures (an unknown project is a 404).
+pub async fn film_source_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<FilmQuery>,
+) -> ApiResult<Json<Value>> {
+    let source = state
+        .blocking(move |s| {
+            let root = s.project_root(&s.get_project(&id)?)?;
+            Ok(source_in(s.data_dir().root(), &root, &id, &q.file))
+        })
+        .await?;
+    Ok(Json(json!({ "fileName": source })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FilmQuery {
+    file: String,
+}
 
 /// One line per MP4 export about its sound, with the fields of the
 /// `media generate` log, so both ways out of a film are counted.
@@ -207,6 +351,9 @@ pub async fn export_mp4(
             "output must be a project path ending in .mp4",
         ));
     }
+    if let Some(source) = film_source(&state, &id, &req.base).await? {
+        req.base.file_name = Some(source);
+    }
     let entry = resolve_entry(&state, id, &req.base).await?;
     let (root, path) = (entry.root.clone(), entry.path.clone());
     let html =
@@ -264,7 +411,37 @@ pub async fn export_mp4(
             )
         })?;
     let tracks = plan.tracks.len();
-    let (bytes, frames, _) = render_mp4(
+    // The film already in the project, rendered from this very source and
+    // unchanged since: handed over as it is (a download only; `output`
+    // asks for a file written).
+    if output.is_none()
+        && let Some(key) = key_now(&entry, &comp, fps, &plan.tracks).await
+    {
+        let data = state.store.data_dir().root().to_path_buf();
+        let (root, pid) = (entry.root.clone(), entry.project.id.clone());
+        let found = crate::spawn::spawn_blocking_in_span(move || {
+            renders::reusable(&data, &root, &pid, &key)
+        })
+        .await
+        .map_err(internal)?;
+        if let Some((film, bytes)) = found {
+            tracing::info!(project = %entry.project.id, film, "export mp4 reused the film in the project");
+            log_audio(&entry.project.id, started, policy, tracks, "reused");
+            let mut res = attachment(
+                "video/mp4",
+                &entry.filename(req.base.title.as_deref(), "mp4"),
+                bytes,
+            );
+            res.headers_mut()
+                .insert(AUDIO_TRACKS_HEADER, axum::http::HeaderValue::from(tracks));
+            res.headers_mut()
+                .insert(REUSED_HEADER, axum::http::HeaderValue::from_static("1"));
+            return Ok(res);
+        }
+    }
+    let Rendered {
+        bytes, frames, key, ..
+    } = render_mp4(
         &state,
         renderer.as_ref(),
         &entry,
@@ -296,8 +473,17 @@ pub async fn export_mp4(
         return Ok(res);
     };
     let project_id = entry.project.id.clone();
+    let source = entry.path.clone();
     let file = state
-        .blocking(move |s| s.write_file(&project_id, &output, &bytes, true, None))
+        .blocking(move |s| {
+            let mp4 = crate::cas::tag_of(&bytes);
+            let file = s.write_file(&project_id, &output, &bytes, true, None)?;
+            let record = key.map(|key| renders::Record { key, mp4, source });
+            if let Err(e) = renders::note(s.data_dir().root(), &project_id, &file.name, record) {
+                tracing::warn!(error = %e, "could not record the film rendered");
+            }
+            Ok(file)
+        })
         .await?;
     Ok(Json(json!({
         "file": file,

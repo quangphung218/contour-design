@@ -1451,7 +1451,6 @@ ShortcutPrevSlide = Önceki slayt
 ShortcutFirstLast = İlk veya son slayt
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = Hadi {0} oluşturalım
-HomeTitleWords = prototipler,sunumlar,belgeler
 HomeTitleNouns = bir prototip,bir web sitesi klonu,bir wireframe,bir mobil uygulama,bir sunum,bir belge,bir görsel,bir video,bir ses klibi,bir hareketli grafik,bir HyperFrames videosu,bir WebGL sahnesi,bir canlı artefakt
 ChipWebClone = Web sitesi klonu
 ChipWireframe = Tel kafes
