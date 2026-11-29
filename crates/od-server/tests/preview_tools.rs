@@ -516,8 +516,8 @@ async fn a_comment_on_a_moved_slide_follows_it() {
     assert_eq!(order(&now), ["S1", "S4", "S2", "S3", "S5"]);
 }
 
-/// Mock claude that writes the page its prompt names (`deck`, `other`,
-/// `v2`) through a Write tool call.
+/// Mock claude that writes the page its prompt names (`first`, `second`,
+/// `third`) through a Write tool call.
 fn named_page_mock() -> String {
     let write = |name: &str| {
         format!(
@@ -531,68 +531,112 @@ fn named_page_mock() -> String {
         r#"{PROBES}
 IFS= read -r line
 case "$line" in
-*deck*)
-{deck};;
+*first*)
+{first};;
+*second*)
+{second};;
+*third*)
+{third};;
 *other*)
 {other};;
-*v2*)
-{v2};;
 esac
 printf '{{"type":"assistant","message":{{"id":"m","content":[{{"type":"text","text":"done"}}]}}}}\n'
 printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}}\n'
 cat >/dev/null
 "#,
-        deck = write("may-cafe-investor-deck.html"),
+        first = write("cafe.html"),
+        second = write("cafe-v2.html"),
+        third = write("cafe-v3.html"),
         other = write("other.html"),
-        v2 = write("deck-v2.html"),
     )
 }
 
+/// One turn of `named_page_mock` in a fresh daemon's project: the run's
+/// deliverable once its message settled.
+async fn turn(d: &common::Daemon, project: &str, conversation: &str, msg: &str) -> Value {
+    let body = json!({"agentId": "claude", "projectId": project, "conversationId": conversation, "message": msg});
+    let run = d.start(body).await;
+    let end = end_of(&d.events(&run.run_id, None).await).clone();
+    assert_eq!(end["status"], "succeeded", "{end}");
+    d.settled_messages(project, conversation).await;
+    d.get_json(&format!("/api/runs/{}/deliverable", run.run_id))
+        .await
+}
+
+async fn set_metadata(d: &common::Daemon, project: &str, metadata: Value) {
+    let res = d
+        .http
+        .patch(format!("{}/api/projects/{project}", d.base))
+        .json(&json!({ "metadata": metadata }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+}
+
+async fn metadata(d: &common::Daemon, project: &str) -> Value {
+    d.get_json(&format!("/api/projects/{project}")).await["project"]["metadata"].clone()
+}
+
 /// Pages named after their content beside older ones (no `index.html`):
-/// the run's page is the entry, and it is kept as `entryFile` for the next
-/// turns; once that file is gone, the next page a run writes takes its place.
+/// the run's page is the entry, kept as `entryFile`, and it follows the
+/// page each later run writes (`cafe.html` → `cafe-v2.html`). An entry the
+/// user set stays; once that file is gone, the page written next takes over.
 #[cfg(unix)] // the mock agent is a `sh` script
 #[tokio::test]
-async fn the_entry_a_run_delivered_is_kept_for_the_next_turns() {
+async fn the_entry_follows_the_page_each_run_wrote() {
     let d = daemon().await;
     write_mock(&d.mocks, "claude", &named_page_mock());
     let (project, conversation) = d.project().await;
+    set_metadata(&d, &project, json!({ "kind": "prototype" })).await;
     write(&d, &project, "draft.html", "<p>draft</p>").await;
     write(&d, &project, "old-version.html", "<p>old</p>").await;
-    let turn = |msg: &str| {
-        let body = json!({"agentId": "claude", "projectId": project, "conversationId": conversation, "message": msg});
-        let d = &d;
-        let (project, conversation) = (project.clone(), conversation.clone());
-        async move {
-            let run = d.start(body).await;
-            let end = end_of(&d.events(&run.run_id, None).await).clone();
-            assert_eq!(end["status"], "succeeded", "{end}");
-            d.settled_messages(&project, &conversation).await;
-            d.get_json(&format!("/api/runs/{}/deliverable", run.run_id))
-                .await
-        }
-    };
-    let entry = || async {
-        d.get_json(&format!("/api/projects/{project}")).await["project"]["metadata"]["entryFile"]
-            .clone()
-    };
+    let (p, c) = (project.as_str(), conversation.as_str());
 
-    let body = turn("write the deck").await;
+    let body = turn(&d, p, c, "write the first page").await;
     assert_eq!(body["validation"], "valid", "{body}");
-    assert_eq!(body["entryFile"], "may-cafe-investor-deck.html");
-    assert_eq!(entry().await, "may-cafe-investor-deck.html");
+    assert_eq!(body["entryFile"], "cafe.html");
+    assert_eq!(metadata(&d, p).await["entryFile"], "cafe.html");
 
-    // Another page next turn: the entry stays (the Studio opens that page).
-    let body = turn("write the other page").await;
+    // The next version: the entry moves to it.
+    let body = turn(&d, p, c, "write the second page").await;
+    assert_eq!(body["entryFile"], "cafe-v2.html", "{body}");
+    let meta = metadata(&d, p).await;
+    assert_eq!(meta["entryFile"], "cafe-v2.html", "{meta}");
+
+    // The user picks the entry: a later page does not move it.
+    let mut picked = meta.clone();
+    picked["entryFile"] = json!("cafe.html");
+    set_metadata(&d, p, picked).await;
+    let body = turn(&d, p, c, "write the third page").await;
     assert_eq!(body["validation"], "entry_not_touched", "{body}");
-    assert_eq!(body["entryFile"], "may-cafe-investor-deck.html");
-    assert_eq!(entry().await, "may-cafe-investor-deck.html");
+    assert_eq!(body["entryFile"], "cafe.html");
+    assert_eq!(metadata(&d, p).await["entryFile"], "cafe.html");
 
-    // The entry deleted outside Contour: the page written next takes over.
-    let dir = d.data.join("projects").join(&project);
-    std::fs::remove_file(dir.join("may-cafe-investor-deck.html")).unwrap();
-    let body = turn("write v2").await;
+    // That entry deleted outside Contour: the page written next takes over.
+    let dir = d.data.join("projects").join(p);
+    std::fs::remove_file(dir.join("cafe.html")).unwrap();
+    let body = turn(&d, p, c, "write the other page").await;
     assert_eq!(body["validation"], "valid", "{body}");
-    assert_eq!(body["entryFile"], "deck-v2.html");
-    assert_eq!(entry().await, "deck-v2.html");
+    assert_eq!(body["entryFile"], "other.html");
+    assert_eq!(metadata(&d, p).await["entryFile"], "other.html");
+}
+
+/// A run that did not deliver its entry keeps none: `index.html` was
+/// there before and the run wrote another page.
+#[cfg(unix)] // the mock agent is a `sh` script
+#[tokio::test]
+async fn a_run_that_left_its_entry_keeps_none() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &named_page_mock());
+    let (project, conversation) = d.project().await;
+    set_metadata(&d, &project, json!({ "kind": "prototype" })).await;
+    write(&d, &project, "index.html", "<p>home</p>").await;
+    write(&d, &project, "old.html", "<p>old</p>").await;
+    let body = turn(&d, &project, &conversation, "write the first page").await;
+    assert_eq!(body["validation"], "entry_not_touched", "{body}");
+    assert_eq!(body["entryFile"], "index.html");
+    let meta = metadata(&d, &project).await;
+    assert!(meta["entryFile"].is_null(), "{meta}");
+    assert!(meta["entryPinned"].is_null(), "{meta}");
 }

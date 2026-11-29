@@ -101,9 +101,8 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 9. UI: `crates/od-ui/src/app/studio.rs:StudioCtx::attach` → `crates/od-ui/src/app/sse.rs:Sse::open`
    → `crates/od-ui/src/events.rs:decode_frame` → `crates/od-ui/src/chat.rs:AssistantTurn::apply`.
 10. End of run: `crates/od-ui/src/app/preview_tools.rs:check_deliverable`
-    → `crates/od-server/src/routes/preview_tools.rs:deliverable` (read only). A project with no
-    `entryFile`, or one naming a file gone, takes the entry the run delivered when it ends
-    (`persist_run` → `preview_tools.rs:pin_entry`).
+    → `crates/od-server/src/routes/preview_tools.rs:deliverable` (read only). When the run ends, `entryFile` follows the page it
+    delivered (`persist_run` → `preview_tools.rs:pin_entry`; rules in `crates/od-server/CLAUDE.md` #19).
 
 ### 5. Preview
 
