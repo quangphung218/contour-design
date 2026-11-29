@@ -944,6 +944,72 @@ async fn probe_move_with_two_alike_slides_after_an_unrecorded_reorder() {
 }
 
 #[tokio::test]
+async fn a_comment_on_one_of_two_slides_alike_follows_the_move() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    let slide = |t: &str| format!("<section class=\"slide\"><h1>{t}</h1></section>");
+    let html = format!(
+        "<!doctype html><html><body>\n{}\n</body></html>",
+        [slide("D"), slide("D"), slide("S3"), slide("S4")].join("\n")
+    );
+    write(&d, &project, "deck.html", &html).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(1), "label": "h1", "text": "D",
+        "slideIndex": 0, "note": "on the first D", "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 0, "to": 3, "count": 4}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["D", "S3", "S4", "D"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on the first D").await,
+        (json!(3), json!(h1(4))),
+        "the move knows which D went where"
+    );
+}
+
+#[tokio::test]
+async fn a_move_over_a_page_written_outside_follows_each_comment_from_its_page() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(4)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    // A turn put S4 first on disk; the user then moves S1 to place 3.
+    agent_writes(&d, &project, &deck_in(4, &[4, 1, 2, 3]));
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 1, "to": 2, "count": 4}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S4", "S2", "S1", "S3"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(0), json!(h1(1))),
+        "the move's places are those of the page on disk, not the comment's"
+    );
+}
+
+#[tokio::test]
 async fn od_files_write_after_an_agents_own_write_follows_from_the_page_commented() {
     let d = daemon().await;
     let (project, conversation) = d.project().await;
