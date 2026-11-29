@@ -1460,3 +1460,79 @@ async fn a_lost_comment_on_one_of_two_slides_alike_follows_the_move() {
         (json!(3), json!(h1(4)))
     );
 }
+
+fn titled(titles: &[&str]) -> String {
+    let slides: Vec<String> = titles
+        .iter()
+        .map(|t| format!("<section class=\"slide\"><h1>{t}</h1></section>"))
+        .collect();
+    format!(
+        "<!doctype html><html><body>\n{}\n</body></html>",
+        slides.join("\n")
+    )
+}
+
+async fn restore_first(d: &common::Daemon, project: &str) {
+    let p0 = first_version(d, project, "deck.html").await;
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files/deck.html/versions/{p0}/restore"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+}
+
+#[tokio::test]
+async fn a_comment_edited_after_a_reorder_outside_is_found_again_on_restore() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &titled(&["A", "B", "C"])).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(3), "label": "h1", "text": "C",
+        "slideIndex": 2, "note": "on C", "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+    // The agent's shell puts C first: the pin shows on C at 0.
+    agent_writes(&d, &project, &titled(&["C", "A", "B"]));
+    assert_eq!(place_of(&d, &comments, "on C").await.0, json!(0));
+    // `od files write` edits C and adds a slide: C is lost, B is not it.
+    write(
+        &d,
+        &project,
+        "deck.html",
+        &titled(&["C new", "A", "B", "X"]),
+    )
+    .await;
+    restore_first(&d, &project).await;
+    assert_eq!(
+        place_of(&d, &comments, "on C").await,
+        (json!(2), json!(h1(3))),
+        "restoring the page it was made on finds C"
+    );
+}
+
+#[tokio::test]
+async fn a_comment_on_a_slide_deleted_after_a_reorder_outside_is_found_on_restore() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    // The agent's shell puts S4 first: no version.
+    agent_writes(&d, &project, &deck_in(5, &[4, 1, 2, 3, 5]));
+    // `od files write` drops S4.
+    write(&d, &project, "deck.html", &deck_in(5, &[1, 2, 3, 5])).await;
+    restore_first(&d, &project).await;
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S1", "S2", "S3", "S4", "S5"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(3), json!(h1(4))),
+        "the comment's slide S4 is back: the comment is on it"
+    );
+}

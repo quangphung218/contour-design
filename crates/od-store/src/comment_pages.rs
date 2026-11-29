@@ -143,13 +143,19 @@ impl<'a> Pages<'a> {
         if got != Rebased::Lost {
             return Some(got);
         }
-        let Some((shown, page)) = shown
+        let Some((shown, shown_page)) = shown
             .filter(|d| *d != base)
             .and_then(|d| Some((d, self.get(d)?)))
         else {
             return Some(got);
         };
-        Some(rule(&page, now, anchor, known(shown)))
+        // The pin shows at the place rebased onto `shown`; only lost there
+        // too does it show at the raw place.
+        let on_shown = match rule(&page, &shown_page, anchor, known(base)) {
+            Rebased::Followed(a) => a,
+            Rebased::Kept | Rebased::Lost => anchor.clone(),
+        };
+        Some(rule(&shown_page, now, &on_shown, known(shown)))
     }
 }
 
@@ -543,6 +549,21 @@ mod tests {
         s.write_file_seen(&p, "deck.html", b"X|S3|S1", true, None, &FOLLOW)
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row(&s, &c1), (0, d("X|S3|S1")));
+    }
+
+    #[test]
+    fn a_comment_found_on_the_page_shown_is_retried_from_where_it_shows() {
+        let (_tmp, s, p, c) = store();
+        s.write_file(&p, "deck.html", b"S1|S2|S3", true, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let c1 = comment(&s, &p, &c, 2, None);
+        // Reordered outside the daemon: S3 shows at 0, S2 at its old place 2.
+        outside(&s, &p, "S3|S1|S2");
+        // S3 is dropped: lost from its page and from where it shows, so it
+        // stays on its page; its old place 2 on the page shown (S2) is not it.
+        s.write_file_seen(&p, "deck.html", b"S1|S2", true, None, &FOLLOW)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(row(&s, &c1), (2, d("S1|S2|S3")), "lost: kept on its page");
     }
 
     #[test]
