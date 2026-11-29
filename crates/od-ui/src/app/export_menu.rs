@@ -136,8 +136,10 @@ impl Format {
     /// Markdown, everything else needs an HTML page. PowerPoint and MP4
     /// also need what their exporter checks on the page (`fit`, unknown
     /// until the preview says): slides, a `[data-composition-id]` root.
-    /// Offered without them, they end in a 422 (QA-031).
-    fn fits(self, path: Option<&str>, fit: Option<ExportFit>) -> bool {
+    /// Offered without them, they end in a 422 (QA-031). On a film's tab
+    /// (`.mp4`), MP4 is offered when `film` (a composition renders it:
+    /// the daemon renders that one, or hands over the film if unchanged).
+    fn fits(self, path: Option<&str>, fit: Option<ExportFit>, film: bool) -> bool {
         let fit = fit.unwrap_or_default();
         match (self, path) {
             (Self::Zip, _) => true,
@@ -147,7 +149,9 @@ impl Format {
             (Self::Pptx | Self::PptxEditable, Some(p)) => {
                 super::studio::is_html_path(p) && fit.slides > 0
             }
-            (Self::Mp4, Some(p)) => super::studio::is_html_path(p) && fit.composition,
+            (Self::Mp4, Some(p)) => {
+                (super::studio::is_html_path(p) && fit.composition) || (is_film(p) && film)
+            }
             (_, Some(p)) => super::studio::is_html_path(p),
         }
     }
@@ -210,13 +214,18 @@ const ROWS: [Row; 9] = [
 /// The rows that apply to the open file `path`; a format that does not
 /// (Markdown next to a page, PDF with nothing open) is left out, not shown
 /// greyed without a reason.
-fn rows_for(path: Option<&str>, fit: Option<ExportFit>) -> Vec<Row> {
+fn rows_for(path: Option<&str>, fit: Option<ExportFit>, film: bool) -> Vec<Row> {
     ROWS.into_iter()
         .filter(|r| match r {
-            Row::One(f) => f.fits(path, fit),
-            Row::Group(g) => g.formats().iter().any(|f| f.fits(path, fit)),
+            Row::One(f) => f.fits(path, fit, film),
+            Row::Group(g) => g.formats().iter().any(|f| f.fits(path, fit, film)),
         })
         .collect()
+}
+
+/// An MP4 file: a film a Motion project rendered, maybe.
+fn is_film(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".mp4")
 }
 
 /// What an ended export says in its toast; `None`: nothing, the toast
@@ -356,6 +365,35 @@ fn toast_expired(busy: bool, current: u32, shown: u32) -> bool {
     current == shown
 }
 
+/// The name an export is saved as: `base` (the file's stem, the project's
+/// name for a ZIP) without the cut mark a long project name ends in, so
+/// `Deck 5 slide … Sli…` saves as `Deck 5 slide Sli.zip`.
+fn download_name(base: &str, format: Format) -> String {
+    format!(
+        "{}{}.{}",
+        uncut(base, "project"),
+        format.name_suffix(),
+        format.ext()
+    )
+}
+
+/// `name` without cut marks (`…`, `...`) and the spaces around them, and
+/// without the word a final cut mark ends (`Sli…`, cut mid-way) unless it
+/// is the only one; `fallback` when nothing is left. For a file named
+/// after a project (as the daemon's `sanitize_filename` names them).
+pub(super) fn uncut(name: &str, fallback: &str) -> String {
+    let name = name.trim();
+    let cut_short = name.ends_with('…') || name.ends_with("...");
+    let spaced = name.replace("...", " ").replace('…', " ");
+    let mut words: Vec<&str> = spaced.split_whitespace().collect();
+    if cut_short && words.len() > 1 {
+        words.pop();
+    }
+    let joined = words.join(" ");
+    let kept = joined.trim_matches(['.', '-', ' ']);
+    if kept.is_empty() { fallback } else { kept }.to_owned()
+}
+
 fn stem(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.').map_or(name, |(s, _)| s)
@@ -425,6 +463,21 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
         });
     });
 
+    // On a film's tab, the composition it was rendered from, asked each
+    // time the menu opens (a render may have just written the film).
+    let film_source = LocalResource::new(move || {
+        let film = ctx.active().filter(|p| is_film(p) && open.get());
+        async move {
+            let film = film?;
+            let path = format!("{}/export/mp4-source?file={}", ctx.base(), api::seg(&film));
+            api::get::<serde_json::Value>(&path)
+                .await
+                .ok()?
+                .get("fileName")?
+                .as_str()
+                .map(str::to_owned)
+        }
+    });
     // The group unfolded in the menu (Image ▸, PowerPoint ▸).
     let expanded = RwSignal::new(None::<Group>);
     Effect::new(move |_| {
@@ -444,10 +497,8 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
             .unwrap_or_else(|| "project".to_owned());
         let name = match &file {
             Some(f) if format == Format::Jsx => crate::jsx_export::download_name(f),
-            Some(f) if format.needs_file() => {
-                format!("{}{}.{}", stem(f), format.name_suffix(), format.ext())
-            }
-            _ => format!("{project}{}.{}", format.name_suffix(), format.ext()),
+            Some(f) if format.needs_file() => download_name(stem(f), format),
+            _ => download_name(&project, format),
         };
         status.set(Some(Ok(tf(T::Exporting, &[format.ext()]))));
         let job = ExportJob {
@@ -519,7 +570,7 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
                 <div class="menu" role="menu" data-testid="export-menu">
                     {move || {
                         let path = ctx.active();
-                        rows_for(path.as_deref(), ctx.export_fit.get())
+                        rows_for(path.as_deref(), ctx.export_fit.get(), film_source.get().flatten().is_some())
                             .into_iter()
                             .map(|row| match row {
                                 Row::One(f) => format_item(f, export, false).into_any(),
@@ -819,19 +870,19 @@ mod tests {
     #[test]
     fn the_menu_lists_only_what_the_open_file_exports_to() {
         use super::{ExportFit, Format, Group, Row, rows_for};
-        assert_eq!(rows_for(None, None), [Row::One(Format::Zip)]);
+        assert_eq!(rows_for(None, None, false), [Row::One(Format::Zip)]);
         let deck = ExportFit {
             slides: 3,
             composition: false,
         };
-        let page = rows_for(Some("deck.html"), Some(deck));
+        let page = rows_for(Some("deck.html"), Some(deck), false);
         assert!(page.contains(&Row::Group(Group::Image)));
         assert!(page.contains(&Row::Group(Group::PowerPoint)));
         assert!(!page.contains(&Row::One(Format::Mp4)));
         assert!(!page.contains(&Row::One(Format::Markdown)));
         assert!(!page.contains(&Row::One(Format::Jsx)));
         assert_eq!(
-            rows_for(Some("notes.md"), None),
+            rows_for(Some("notes.md"), None, false),
             [Row::One(Format::Zip), Row::One(Format::Markdown)]
         );
         // Every format is reachable once.
@@ -855,12 +906,50 @@ mod tests {
     }
 
     #[test]
+    fn a_films_tab_offers_mp4_when_a_composition_renders_it() {
+        use super::{Format, Row, rows_for};
+        assert!(rows_for(Some("film.mp4"), None, true).contains(&Row::One(Format::Mp4)));
+        assert!(rows_for(Some("Renders/Film.MP4"), None, true).contains(&Row::One(Format::Mp4)));
+        assert!(!rows_for(Some("film.mp4"), None, false).contains(&Row::One(Format::Mp4)));
+        // Only MP4: no page to print or capture there.
+        assert_eq!(
+            rows_for(Some("film.mp4"), None, true),
+            [Row::One(Format::Zip), Row::One(Format::Mp4)]
+        );
+        // A page is still judged by what its preview says.
+        assert!(!rows_for(Some("index.html"), None, true).contains(&Row::One(Format::Mp4)));
+    }
+
+    #[test]
+    fn an_export_is_never_named_with_a_cut_mark() {
+        use super::{Format, download_name};
+        assert_eq!(
+            download_name("Deck 5 slide … Sli…", Format::Zip),
+            "Deck 5 slide.zip"
+        );
+        assert_eq!(
+            download_name("Tea shop for Hanoi st...", Format::Pdf),
+            "Tea shop for Hanoi.pdf"
+        );
+        assert_eq!(
+            download_name("Deck … about tea", Format::Pdf),
+            "Deck about tea.pdf"
+        );
+        assert_eq!(download_name("…", Format::Zip), "project.zip");
+        assert_eq!(
+            download_name("Deck…", Format::PptxEditable),
+            "Deck-editable.pptx"
+        );
+        assert_eq!(download_name("v1.2 deck", Format::Pdf), "v1.2 deck.pdf");
+    }
+
+    #[test]
     fn a_plain_page_is_not_offered_powerpoint_or_mp4() {
         // QA-031: the daemon answers 422 for both on a page without slides
         // or a composition root.
         use super::{ExportFit, Format, Group, Row, rows_for};
         for fit in [None, Some(ExportFit::default())] {
-            let page = rows_for(Some("index.html"), fit);
+            let page = rows_for(Some("index.html"), fit, false);
             assert!(page.contains(&Row::One(Format::Pdf)));
             assert!(page.contains(&Row::Group(Group::Image)));
             assert!(!page.contains(&Row::Group(Group::PowerPoint)), "{fit:?}");
@@ -870,7 +959,7 @@ mod tests {
             slides: 0,
             composition: true,
         };
-        let page = rows_for(Some("index.html"), Some(motion));
+        let page = rows_for(Some("index.html"), Some(motion), false);
         assert!(page.contains(&Row::One(Format::Mp4)));
         assert!(!page.contains(&Row::Group(Group::PowerPoint)));
     }

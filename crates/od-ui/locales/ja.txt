@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = 前のスライド
 ShortcutFirstLast = 最初または最後のスライド
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = {0}を作りましょう
-HomeTitleWords = プロトタイプ,スライドデッキ,ドキュメント
 HomeTitleNouns = プロトタイプ,Webサイトのクローン,ワイヤーフレーム,モバイルアプリ,スライドデッキ,ドキュメント,画像,動画,オーディオ,モーショングラフィック,HyperFrames動画,WebGLシーン,ライブアーティファクト
 ChipWebClone = ウェブサイト複製
 ChipWireframe = ワイヤーフレーム

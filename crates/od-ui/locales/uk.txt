@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = Попередній слайд
 ShortcutFirstLast = Перший або останній слайд
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = Створімо {0}
-HomeTitleWords = прототипи,презентації,документи
 HomeTitleNouns = прототип,клон сайту,вайрфрейм,мобільний застосунок,презентацію,документ,зображення,відео,аудіокліп,моушн-графіку,відео HyperFrames,сцену WebGL,живий артефакт
 ChipWebClone = Клон сайту
 ChipWireframe = Каркас

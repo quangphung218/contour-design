@@ -167,6 +167,8 @@ try {
   // 2. Home: the entry tabs (no "Recommended for you" strip competing with
   // the composer).
   await page.getByTestId('home-tabs').waitFor();
+  // No project yet: Home starts from the templates.
+  await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'templates', 'a new user opens on Templates');
   assert.equal(await page.getByTestId('recommended').count(), 0, 'a second "start creating" next to the composer');
   for (const tab of ['designs', 'templates', 'design-systems', 'image', 'video']) {
     await page.getByTestId(`home-tab-${tab}`).click();
@@ -706,6 +708,38 @@ try {
   await page.getByTestId('kit-assets').waitFor();
   assert.equal(await banner.count(), 0, 'Keep substitutes is remembered');
   results.fontBanner = 'ok';
+
+  // 12. A returning user (projects made, no tab picked in this browser)
+  // lands on their designs, in view at 1440×900, not on Templates with
+  // "Recent projects" under the fold; the title names the chip shown as
+  // picked, not a rotating "slide decks" beside Prototype (PO 28/11).
+  const fresh = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await fresh.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['data:', 'blob:', 'about:'].includes(url.protocol)) {
+      return route.continue();
+    }
+    external.push(url.href);
+    return route.abort();
+  });
+  const back = await fresh.newPage();
+  back.on('pageerror', (e) => pageErrors.push(`${e.message} (returning Home)`));
+  assert.ok((await api('/api/projects')).projects.length > 0, 'projects made by the steps above');
+  await back.goto(BASE + '/');
+  await until(async () => (await back.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'designs', 'a returning user opens on Designs');
+  assert.equal(await back.getByTestId('home-tab-designs').getAttribute('aria-selected'), 'true');
+  const card = await back.getByTestId('home-design').first().boundingBox();
+  assert.ok(card && card.y + card.height <= 900, `first design in view: ${JSON.stringify(card)}`);
+  await back.locator('[data-testid="chip"][data-chip="prototype"][aria-checked="true"]').waitFor();
+  assert.equal((await back.getByTestId('home-title').innerText()).trim(), 'Let’s create a prototype');
+  await back.locator('[data-testid="chip"][data-chip="deck"]').click();
+  assert.equal((await back.getByTestId('home-title').innerText()).trim(), 'Let’s create a slide deck');
+  // A tab picked by hand is kept over the default.
+  await back.getByTestId('home-tab-templates').click();
+  await back.reload();
+  await until(async () => (await back.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'templates', 'picked tab kept');
+  await fresh.close();
+  results.returningHome = 'ok';
 
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(' | ')}`);
   assert.deepEqual(external, [], `external requests: ${external.join(', ')}`);

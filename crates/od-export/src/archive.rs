@@ -60,11 +60,22 @@ pub fn write_zip<W: Write>(out: W, entries: &[(String, PathBuf)]) -> io::Result<
 }
 
 /// Keeps file names ASCII-safe for `Content-Disposition` while the
-/// `filename*` form carries the real name.
+/// `filename*` form carries the real name. A cut mark (`…`, `...`) is left
+/// out: a project named from a long brief ends in one, and a file called
+/// `Deck 5 slide … Sli….zip` reads as a name cut short. The word a final
+/// cut mark ends (`Sli…`, cut mid-way) goes too, unless it is the only one:
+/// `Deck 5 slide.zip`.
 #[must_use]
 pub fn sanitize_filename(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
+    let raw = raw.trim();
+    let cut_short = raw.ends_with('…') || raw.ends_with("...");
+    let uncut = raw.replace("...", " ").replace('…', " ");
+    let mut words: Vec<&str> = uncut.split_whitespace().collect();
+    if cut_short && words.len() > 1 {
+        words.pop();
+    }
+    let cleaned: String = words
+        .join(" ")
         .chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
@@ -144,5 +155,18 @@ mod tests {
             "attachment; filename=\"B_n __.zip\"; filename*=UTF-8''B%E1%BA%A3n%20%C4%91%E1%BB%93.zip"
         );
         assert_eq!(sanitize_filename(" a/b:c. "), "a-b-c");
+    }
+
+    #[test]
+    fn a_name_cut_short_loses_its_cut_marks() {
+        assert_eq!(sanitize_filename("Deck 5 slide … Sli…"), "Deck 5 slide");
+        assert_eq!(
+            sanitize_filename("Tea shop for Hanoi st... "),
+            "Tea shop for Hanoi"
+        );
+        assert_eq!(sanitize_filename("Deck … about tea"), "Deck about tea");
+        assert_eq!(sanitize_filename("Landing…"), "Landing");
+        assert_eq!(sanitize_filename("…"), "");
+        assert_eq!(sanitize_filename("v1.2 final"), "v1.2 final");
     }
 }

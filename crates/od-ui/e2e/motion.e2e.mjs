@@ -14,7 +14,7 @@
 
 import { chromium } from 'playwright';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -95,7 +95,7 @@ try {
   const projectDir = join(data, 'projects', pid);
 
   browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   const external = [];
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
@@ -155,6 +155,37 @@ try {
   await turnFile(1, 'film.mp4').waitFor();
   await page.getByTestId('doc-video').waitFor();
   results.reload = 'ok';
+
+  // 2b. Export from the film's tab (where a Motion project opens): "MP4
+  // video" is there, and hands over the film already rendered from this
+  // very source, without capturing it again; once the source is edited,
+  // the export renders it (PO 28/11: offered only on index.html, 19.5 s).
+  const exportFilm = async () => {
+    await page.getByTestId('export').click();
+    await page.getByTestId('export-mp4').waitFor({ timeout: 10_000 });
+    const [download, res] = await Promise.all([
+      page.waitForEvent('download', { timeout: 60_000 }),
+      page.waitForResponse((r) => r.url().endsWith('/export/mp4') && r.request().method() === 'POST', { timeout: 60_000 }),
+      page.getByTestId('export-mp4').click(),
+    ]);
+    const saved = join(OUT, 'motion-export.mp4');
+    await download.saveAs(saved);
+    return { name: download.suggestedFilename(), reused: res.headers()['x-od-mp4-reused'] === '1', bytes: readFileSync(saved) };
+  };
+  const first = await exportFilm();
+  assert.equal(first.name, 'film.mp4');
+  assert.ok(first.reused, 'the film in the project is handed over');
+  assert.ok(first.bytes.equals(readFileSync(mp4)), 'the same bytes as film.mp4');
+  const source = (await (await fetch(`${BASE}/api/projects/${pid}/export/mp4-source?file=film.mp4`)).json()).fileName;
+  assert.ok(source && source.endsWith('index.html'), `composition of film.mp4: ${source}`);
+  const html = await (await fetch(`${BASE}/api/projects/${pid}/raw/${source}`)).text();
+  const edit = await fetch(`${BASE}/api/projects/${pid}/files`, json({ name: source, content: html.replace('</body>', '<!-- edited --></body>') }));
+  assert.ok(edit.ok, `source edited: ${edit.status}`);
+  await page.getByTestId('doc-video').waitFor();
+  const second = await exportFilm();
+  assert.equal(second.reused, false, 'an edited source is rendered again');
+  assert.equal(probe(join(OUT, 'motion-export.mp4')).streams[0].nb_read_frames, '30');
+  results.exportFromFilmTab = 'ok';
 
   // 3. Projects: the card says Motion, not Media, and its cover is the
   // film's first frame (UI-013).

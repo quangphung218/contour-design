@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = Slide sebelumnya
 ShortcutFirstLast = Slide pertama atau terakhir
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = Mari buat {0}
-HomeTitleWords = prototipe,dek slide,dokumen
 HomeTitleNouns = prototipe,klon situs web,wireframe,aplikasi seluler,dek slide,dokumen,gambar,video,klip audio,grafis gerak,video HyperFrames,adegan WebGL,artefak langsung
 ChipWebClone = Klon situs web
 ChipWireframe = Wireframe

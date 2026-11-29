@@ -438,6 +438,8 @@ pub(crate) async fn bundle(
 pub(crate) struct Scratch {
     pub(crate) dir: tempfile::TempDir,
     pub(crate) target: RenderTarget,
+    /// sha256 of the page written there, the one the renderer loads.
+    pub(crate) html_sha: String,
 }
 
 pub(crate) async fn scratch(
@@ -456,13 +458,14 @@ pub(crate) async fn scratch(
             .prefix("render-")
             .tempdir_in(&base)?;
         let path = dir.path().join(name);
+        let html_sha = crate::cas::tag_of(bundled.html.as_bytes());
         std::fs::write(&path, bundled.html)?;
-        Ok::<_, std::io::Error>((dir, path))
+        Ok::<_, std::io::Error>((dir, path, html_sha))
     })
     .await
     .map_err(internal)?
     .map_err(internal)
-    .map(|(dir, path)| {
+    .map(|(dir, path, html_sha)| {
         let mut target = RenderTarget::new(path);
         if let Some(w) = req.width.filter(|w| (1..=7_680).contains(w)) {
             target.width = w;
@@ -470,7 +473,11 @@ pub(crate) async fn scratch(
         if let Some(h) = req.height.filter(|h| (1..=7_680).contains(h)) {
             target.height = h;
         }
-        Scratch { dir, target }
+        Scratch {
+            dir,
+            target,
+            html_sha,
+        }
     })
 }
 
