@@ -1234,40 +1234,50 @@ async fn get_run(daemon: &Daemon, args: &Map<String, Value>) -> ToolResult {
     Ok(ToolOutput::json(run))
 }
 
-/// The file a finished run should preview: the project's `entryFile`,
-/// else the first HTML file the run wrote (`end.artifactPaths`), else
-/// `index.html` when the project has one. New projects have no
-/// `entryFile`, so without the fallbacks `get_run` had no `previewUrl`.
+/// The file a finished run should preview (see [`pick_preview`]).
 async fn preview_entry(daemon: &Daemon, project: &str, events: Option<&str>) -> Option<String> {
-    if let Some(entry) = project_json(daemon, project)
+    let declared = project_json(daemon, project)
         .await
         .ok()
         .as_ref()
-        .and_then(entry_file)
-    {
-        return Some(entry);
-    }
+        .and_then(entry_file);
     let names: Vec<String> = files(daemon, project)
         .await
-        .ok()?
-        .iter()
-        .map(|f| file_name(f).to_owned())
-        .filter(|n| !n.is_empty())
-        .collect();
+        .map(|list| {
+            list.iter()
+                .map(|f| file_name(f).to_owned())
+                .filter(|n| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let written = events.map(end_artifact_paths).unwrap_or_default();
+    pick_preview(declared, &names, &written)
+}
+
+/// The project's `entryFile` when the run wrote it or no page; else the
+/// first HTML page the run wrote (`end.artifactPaths`, as the Studio opens
+/// it); else `entryFile`; else `index.html` when the project has one. The
+/// daemon keeps the entry a run delivered as `entryFile`, so a later run's
+/// other page would otherwise never be previewed.
+fn pick_preview(declared: Option<String>, names: &[String], written: &[String]) -> Option<String> {
     let is_html = |n: &str| {
         let n = n.to_ascii_lowercase();
         n.ends_with(".html") || n.ends_with(".htm")
     };
-    // Absolute paths: match the longest project file name they end with.
-    let from_run = written.iter().filter(|p| is_html(p)).find_map(|path| {
-        names
-            .iter()
-            .filter(|n| path.ends_with(&format!("/{n}")) || path == *n)
-            .max_by_key(|n| n.len())
-            .cloned()
-    });
-    from_run.or_else(|| names.iter().find(|n| *n == "index.html").cloned())
+    let is = |path: &str, name: &str| path == name || path.ends_with(&format!("/{name}"));
+    // Absolute paths: the longest project file name they end with
+    // (`site/index.html` is not `index.html`).
+    let wrote: Vec<&String> = written
+        .iter()
+        .filter_map(|path| names.iter().filter(|n| is(path, n)).max_by_key(|n| n.len()))
+        .collect();
+    if declared.as_ref().is_some_and(|e| wrote.contains(&e)) {
+        return declared;
+    }
+    let from_run = wrote.into_iter().find(|n| is_html(n)).cloned();
+    from_run
+        .or(declared)
+        .or_else(|| names.iter().find(|n| *n == "index.html").cloned())
 }
 
 async fn cancel_run(daemon: &Daemon, args: &Map<String, Value>) -> ToolResult {
@@ -1282,6 +1292,38 @@ async fn cancel_run(daemon: &Daemon, args: &Map<String, Value>) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The entry kept by the daemon previews while the run wrote it; a run
+    /// that wrote another page previews that page (as the Studio opens it).
+    #[test]
+    fn a_run_previews_the_page_it_wrote() {
+        let v = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let names = v(&["index.html", "site/page.html", "site/index.html", "a.css"]);
+        let entry = Some("index.html".to_owned());
+        let pick = |declared: Option<String>, written: &[&str]| {
+            pick_preview(declared, &names, &v(written))
+        };
+        assert_eq!(
+            pick(entry.clone(), &["/p/index.html"]).as_deref(),
+            Some("index.html")
+        );
+        assert_eq!(
+            pick(entry.clone(), &["/p/a.css", "/p/site/page.html"]).as_deref(),
+            Some("site/page.html")
+        );
+        // `site/index.html` is not the entry `index.html`.
+        assert_eq!(
+            pick(entry.clone(), &["/p/site/index.html"]).as_deref(),
+            Some("site/index.html")
+        );
+        // No page written: the entry; no entry: index.html.
+        assert_eq!(pick(entry, &["/p/a.css"]).as_deref(), Some("index.html"));
+        assert_eq!(pick(None, &[]).as_deref(), Some("index.html"));
+        assert_eq!(
+            pick_preview(Some("x.html".into()), &[], &v(&["/p/y.html"])).as_deref(),
+            Some("x.html")
+        );
+    }
 
     #[test]
     fn twenty_tools_with_unique_names() {
