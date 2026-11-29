@@ -62,7 +62,7 @@ pub fn run(args: McpArgs, daemon_url: &str, given: Option<&str>, json: bool) -> 
     })
 }
 
-fn stdio_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+fn stdio_logs() {
     // stdout carries the protocol: logs go to stderr only.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -71,30 +71,29 @@ fn stdio_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .context("starting the async runtime")
 }
 
 /// The stdio server, on the daemon [`od_mcp::locate`] picks: `given`, else
 /// the running app's in `daemon.lock`, else the default. A `given` URL with
 /// no daemon behind it (an install from beta ≤4, or the app's port of an
-/// earlier launch) gives way to `daemon.lock`.
+/// earlier launch) gives way to `daemon.lock`, and so does a daemon that
+/// stops answering later (the app restarted on another port).
 fn serve(given: Option<&str>) -> anyhow::Result<()> {
     let data = od_store::DataDir::from_env();
-    let lock = std::fs::read_to_string(data.root().join(od_server::lock::LOCK_FILE)).ok();
+    let lock_path = data.root().join(od_server::lock::LOCK_FILE);
+    let lock = std::fs::read_to_string(&lock_path).ok();
     let (url, fallback) = od_mcp::locate::daemon_urls(given, None, lock.as_deref());
-    stdio_runtime()?.block_on(async {
+    stdio_logs();
+    od_mcp::run_stdio(async {
         let url = od_mcp::locate::reachable(url, fallback).await?;
-        od_mcp::serve_stdio(&url).await
+        od_mcp::serve_stdio(&url, Some(lock_path)).await
     })
 }
 
 fn serve_live(daemon_url: &str, project: Option<String>) -> anyhow::Result<()> {
     let token = std::env::var(od_mcp::live::TOOL_TOKEN_ENV).ok();
-    stdio_runtime()?.block_on(od_mcp::serve_live_stdio(
+    stdio_logs();
+    od_mcp::run_stdio(od_mcp::serve_live_stdio(
         daemon_url,
         token.as_deref(),
         project.filter(|p| !p.trim().is_empty()),

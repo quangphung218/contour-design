@@ -13,12 +13,24 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Idle time after which `od mcp` exits.
 pub const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
+
+/// Seconds that replace [`IDLE_EXIT`], for tests that wait for the exit.
+pub const IDLE_EXIT_ENV: &str = "OD_MCP_IDLE_EXIT_SECS";
+
+/// [`IDLE_EXIT`], or [`IDLE_EXIT_ENV`] when it is a whole number of seconds.
+fn idle_exit() -> Duration {
+    std::env::var(IDLE_EXIT_ENV)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .map_or(IDLE_EXIT, Duration::from_secs)
+}
 
 pub const FOCUS_URI: &str = "od://focus/active";
 
@@ -228,19 +240,28 @@ impl ServerHandler for OdMcp {
 }
 
 /// Serves MCP on stdin/stdout until the client disconnects or the server
-/// has been idle for [`IDLE_EXIT`].
+/// has been idle for [`IDLE_EXIT`]. With `lock` (the data dir's
+/// `daemon.lock`), a daemon that stops answering gives way to the one
+/// `lock` names then ([`Daemon::following`]): the app restarted on another
+/// port. Run it under [`crate::run_stdio`], which does not wait for the
+/// stdin read on exit.
 ///
 /// # Errors
 /// Transport errors during the handshake.
-pub async fn serve_stdio(daemon_url: &str) -> anyhow::Result<()> {
-    let server = OdMcp::new(Daemon::new(daemon_url)?);
+pub async fn serve_stdio(daemon_url: &str, lock: Option<PathBuf>) -> anyhow::Result<()> {
+    let mut daemon = Daemon::new(daemon_url)?;
+    if let Some(lock) = lock {
+        daemon = daemon.following(lock);
+    }
+    let server = OdMcp::new(daemon);
     let activity = Arc::clone(&server.activity);
     let running = server.serve(rmcp::transport::stdio()).await?;
+    let limit = idle_exit();
     let idle = async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            if activity.idle() >= IDLE_EXIT {
-                tracing::info!("od mcp idle for 30 minutes; exiting");
+            tokio::time::sleep(limit.min(Duration::from_secs(30))).await;
+            if activity.idle() >= limit {
+                tracing::info!("od mcp idle for {} s; exiting", limit.as_secs());
                 return;
             }
         }
