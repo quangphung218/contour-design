@@ -10,7 +10,8 @@
 //! - a function that calls `restore_version_seen`, `create_version_seen`,
 //!   `write_file_seen`, `edit_html_tracked`, `create_comment_seen` or
 //!   `comments_on_disk` passes the rule of `slide_follow::follow_slides`
-//!   (it calls it, in it or in a closure in it), not one of its own.
+//!   (it calls it, in it or in a closure in it), not one of its own: no
+//!   code but `slide_follow.rs` makes a `SlideFollow`.
 //!
 //! The sources are parsed as Rust (`syn`): comments and strings are not
 //! code, line breaks do not matter; a call is found as a method call, a
@@ -79,6 +80,12 @@ impl<'ast> Visit<'ast> for Calls {
         }
         visit::visit_expr_path(self, p);
     }
+    fn visit_expr_struct(&mut self, e: &'ast syn::ExprStruct) {
+        if let Some(last) = e.path.segments.last() {
+            self.names.insert(format!("{} {{}}", last.ident));
+        }
+        visit::visit_expr_struct(self, e);
+    }
 }
 
 /// Every function of a file (free, in an `impl`, in a `mod`) with the names
@@ -135,6 +142,12 @@ fn problems(file: &str, source: &str) -> Vec<String> {
                 ));
             }
         }
+        // A rule of its own, anywhere but where `follow_slides` makes it.
+        if calls.contains("SlideFollow {}") && file != "slide_follow.rs" {
+            out.push(format!(
+                "{file}: `{name}` makes a `SlideFollow` of its own: use `follow_slides`"
+            ));
+        }
         let writes: Vec<&&str> = SEEN.iter().filter(|s| calls.contains(**s)).collect();
         let follows = FOLLOW.iter().any(|f| calls.contains(*f));
         let kept = KEPT
@@ -184,6 +197,8 @@ fn the_scan_finds_every_way_of_writing_the_call() {
         "fn a(s: &Store) { let l = s.list_comments(&p, &c)?; }",
         "fn a(s: &Store) { s.create_comment_seen(&p, &c, req, &SlideFollow { rebase: &mine, known: None }); }",
         "fn a(s: &Store) { s.comments_on_disk(&p, &mut l, |_| true, &f); }",
+        "fn a(s: &Store) { s.create_version_seen(&id, &f, req, &od_store::SlideFollow { rebase: &mine, known: None }); follow_slides(None); }",
+        "fn a() -> SlideFollow<'static> {\n    od_store::comment_pages::SlideFollow {\n        rebase: &mine,\n        known: None,\n    }\n}",
         "fn listed_comments(s: &Store) { s.list_comments(&p, &c); }",
         "fn a(s: &Store) {\n    let f = od_store::Store::write_file_seen;\n}",
     ];
