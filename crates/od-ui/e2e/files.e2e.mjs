@@ -456,7 +456,7 @@ try {
   await page.getByTestId('notes-text').filter({ hasText: 'Pause here & smile' }).waitFor();
   assert.match(await fileText('deck.html'), /<aside class="notes">Pause here &amp; smile<\/aside><\/section>/);
   const deckHistory = await api('/files/deck.html/versions');
-  assert.equal(deckHistory.versions[deckHistory.versions.length - 1].label, 'Notes');
+  assert.equal(deckHistory.versions[deckHistory.versions.length - 1].label, 'Notes · slide 2');
   // The save reloads the preview (file-changed); the slide stays.
   await sleep(1200);
   await until(async () => (await counter.textContent()) === '2 / 3', 'reload keeps the slide');

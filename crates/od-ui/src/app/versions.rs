@@ -22,6 +22,23 @@ fn source_label(s: VersionSource) -> &'static str {
     }
 }
 
+/// What a version did, under its number: a manual one's label (what it
+/// changed, on which slide), a restore's "Restore v{n}" (`list` holds the
+/// version it came from). `None` for a version its prompt tells.
+fn version_note(v: &FileVersion, list: &[FileVersion]) -> Option<String> {
+    match v.source {
+        // The store's default ("Version 3") says nothing the number does not.
+        VersionSource::Manual => Some(v.label.clone())
+            .filter(|l| !l.trim().is_empty() && *l != format!("Version {}", v.version)),
+        VersionSource::Restore => {
+            let from = v.restore_from_version_id.as_deref()?;
+            let n = list.iter().find(|o| o.id == from)?.version;
+            Some(tf(T::RestoreOf, &[&n.to_string()]))
+        }
+        VersionSource::Ai | VersionSource::Sync => None,
+    }
+}
+
 fn versions_url(ctx: StudioCtx, path: &str) -> String {
     format!("{}/files/{}/versions", ctx.base(), api::file_path(path))
 }
@@ -108,7 +125,9 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
             match api::post::<_, RestoreVersionResponse>(&url, &RestoreVersionRequest::default())
                 .await
             {
-                Ok(_) => {
+                Ok(r) => {
+                    // "Saved to … as v…" names the version the restore wrote.
+                    ctx.tools.saved(&r.file.path, r.version.version);
                     ctx.back_to_live();
                     ctx.reload_preview();
                 }
@@ -162,8 +181,10 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
                         view! { <li class="empty small">{msg}</li> }.into_any()
                     }
                     (Some(list), _) => list
+                        .clone()
                         .into_iter()
                         .map(|v| {
+                            let note = version_note(&v, &list);
                             let current = v.current;
                             let id = v.id.clone();
                             let shown = v.clone();
@@ -176,6 +197,7 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
                                         <span class="spacer"></span>
                                         <span class="subtle small">{ago(v.created_at)}</span>
                                     </div>
+                                    {note.map(|n| view! { <p class="version-note" data-testid="version-note">{n}</p> })}
                                     {v.prompt.clone().map(|p| view! { <p class="version-prompt">{p}</p> })}
                                     <div class="row">
                                         <button class="btn small ghost" data-testid="version-view" on:click=move |_| view_version(shown.clone())>

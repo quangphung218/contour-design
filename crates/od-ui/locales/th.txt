@@ -594,6 +594,16 @@ SpeakerNotes = โน้ต
 NoSpeakerNotes = ไม่มีโน้ตผู้บรรยายสำหรับสไลด์นี้
 Slides = สไลด์
 SlideN = สไลด์ {0}
+MoveSlideUp = ย้ายขึ้น
+MoveSlideDown = ย้ายลง
+MoveSlideLabel = ย้ายสไลด์ {0} → {1}
+MoveSlideFailed = ย้ายสไลด์ไม่ได้: {0}
+SlidesChangedSince = เด็คเปลี่ยนไปหลังจากแสดงและโหลดใหม่แล้ว โปรดย้ายสไลด์อีกครั้ง
+SlideNumbersStale = เลขหน้าในสไลด์อาจไม่ถูกต้องแล้ว
+VersionImage = รูปภาพ → {0}
+VersionText = ข้อความ
+VersionOnSlide = {0} · สไลด์ {1}
+RestoreOf = กู้คืน v{0}
 # Studio: comments
 CommentMode = เพิ่มความคิดเห็น
 CommentModeOn = คลิกองค์ประกอบเพื่อคอมเมนต์

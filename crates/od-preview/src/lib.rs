@@ -10,6 +10,7 @@ pub mod inject;
 pub mod lint;
 pub mod react_component;
 pub mod scope;
+pub mod slide_order;
 pub mod source_patch;
 pub mod still;
 

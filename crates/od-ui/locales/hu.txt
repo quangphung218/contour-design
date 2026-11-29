@@ -594,6 +594,16 @@ SpeakerNotes = Jegyzetek
 NoSpeakerNotes = Ehhez a diához nincsenek előadói jegyzetek.
 Slides = Diák
 SlideN = {0}. dia
+MoveSlideUp = Feljebb
+MoveSlideDown = Lejjebb
+MoveSlideLabel = {0}. dia áthelyezése → {1}
+MoveSlideFailed = Nem sikerült áthelyezni a diát: {0}
+SlidesChangedSince = A bemutató megváltozott a megjelenítés óta, újratöltöttük. Helyezd át újra a diát.
+SlideNumbersStale = A diákon lévő oldalszámok most hibásak lehetnek.
+VersionImage = Kép → {0}
+VersionText = Szöveg
+VersionOnSlide = {0} · {1}. dia
+RestoreOf = v{0} visszaállítása
 # Studio: comments
 CommentMode = Megjegyzés hozzáadása
 CommentModeOn = Kattints egy elemre a megjegyzéshez

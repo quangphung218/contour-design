@@ -345,6 +345,60 @@ impl Store {
         })
     }
 
+    /// After the slides of `file_path` were reordered: each comment still
+    /// open or attached to a slide of it (`slide_index` set) gets the place
+    /// and selector `remap` gives for its slide and selector (`None`: left
+    /// as it is), in one transaction. A resolved or sent comment is history
+    /// and stays. Returns how many changed.
+    ///
+    /// # Errors
+    /// SQLite errors (nothing changed then).
+    pub fn move_comment_slides(
+        &self,
+        project_id: &str,
+        file_path: &str,
+        remap: impl Fn(u32, &str) -> Option<(u32, String)>,
+    ) -> Result<usize> {
+        self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let rows: Vec<(String, u32, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, slide_index, selector FROM preview_comments \
+                     WHERE project_id = ?1 AND file_path = ?2 AND slide_index IS NOT NULL \
+                     AND status IN (?3, ?4)",
+                )?;
+                stmt.query_map(
+                    params![
+                        project_id,
+                        file_path,
+                        CommentStatus::Open.as_str(),
+                        CommentStatus::Attached.as_str()
+                    ],
+                    |r| {
+                        let slide: i64 = r.get(1)?;
+                        Ok((
+                            r.get(0)?,
+                            u32::try_from(slide).unwrap_or(u32::MAX),
+                            r.get(2)?,
+                        ))
+                    },
+                )?
+                .collect::<rusqlite::Result<_>>()?
+            };
+            let mut changed = 0;
+            for (id, slide, selector) in rows {
+                if let Some((to, sel)) = remap(slide, &selector) {
+                    changed += tx.execute(
+                        "UPDATE preview_comments SET slide_index = ?2, selector = ?3 WHERE id = ?1",
+                        params![id, i64::from(to), sel],
+                    )?;
+                }
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+    }
+
     /// # Errors
     /// [`StoreError::CommentNotFound`] or SQLite errors.
     pub fn delete_comment(&self, project_id: &str, conversation_id: &str, id: &str) -> Result<()> {

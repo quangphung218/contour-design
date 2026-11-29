@@ -16,6 +16,7 @@ pub mod next_step;
 pub mod preview_tools;
 pub mod projects;
 pub mod runs;
+pub mod speaker_notes;
 pub mod system;
 pub mod usage;
 

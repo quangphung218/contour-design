@@ -5,19 +5,27 @@
 //! - `POST /api/projects/:id/source-edits`: style, text, attribute, element
 //!   HTML and removal edits made in the
 //!   preview, written back to the file as a manual version.
+//! - `GET /api/projects/:id/slides/<path>` and `POST …/slides/move`: a
+//!   deck's slides in its source, and one moved to another place (with
+//!   `If-Match`), written as a manual version.
 //! - `GET /api/runs/:id/deliverable`: did the run deliver its entry file?
 
+use crate::cas::{self, IfMatch};
 use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::state::AppState;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use od_contracts::speaker_notes::move_json_note;
 use od_contracts::{
     DeliverableResponse, DeliverableValidation, ErrorCode, FileKind, LintRequest, LintResponse,
-    Project, ProjectFile, ProjectKind, RunStatus, SourceEditRequest, SourceEditResponse,
+    MoveSlideRequest, MoveSlideResponse, Project, ProjectFile, ProjectKind, RunStatus,
+    SlidesResponse, SourceEditRequest, SourceEditResponse,
 };
 use od_preview::lint::{lint_artifact, render_for_agent};
+use od_preview::slide_order::{move_slide, moved_place, moved_selector, slide_count};
 use od_preview::source_patch::{PatchError, apply_edits};
 use od_store::Store;
 use std::collections::HashSet;
@@ -34,6 +42,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/artifacts/lint", post(lint_posted))
         .route("/api/projects/{id}/lint/{*path}", get(lint_file))
         .route("/api/projects/{id}/source-edits", post(source_edits))
+        .route("/api/projects/{id}/slides/move", post(move_slide_route))
+        .route("/api/projects/{id}/slides/{*path}", get(slides))
         .route("/api/runs/{id}/deliverable", get(deliverable))
 }
 
@@ -154,6 +164,104 @@ async fn source_edits(
         file,
         version,
         previous_version_id: Some(previous.id),
+    }))
+}
+
+/// The slides of `bytes` (an HTML page) as the source has them.
+fn source_slides(bytes: &[u8]) -> ApiResult<usize> {
+    let html = std::str::from_utf8(bytes).map_err(|_| ApiErr::bad_request("not UTF-8 text"))?;
+    slide_count(html).map_err(patch_err)
+}
+
+async fn slides(
+    State(state): State<AppState>,
+    Path((id, path)): Path<(String, String)>,
+) -> ApiResult<impl IntoResponse> {
+    let res = blocking(&state, move |s| {
+        // The read a move makes: the same file, the same bytes.
+        let (_, bytes) = s.read_page(&id, &path)?;
+        let count = source_slides(&bytes)?;
+        Ok(SlidesResponse {
+            count: u32::try_from(count).unwrap_or(u32::MAX),
+            tag: cas::tag_of(&bytes),
+        })
+    })
+    .await?;
+    Ok((cas::etag(&res.tag), ApiJson(res)))
+}
+
+async fn move_slide_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    if_match: IfMatch,
+    ApiJson(req): ApiJson<MoveSlideRequest>,
+) -> ApiResult<ApiJson<MoveSlideResponse>> {
+    // A place out of range, or no move, is `move_slide`'s 400, after the
+    // tag and the count: one read decides all three.
+    let label = req
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map_or_else(
+            || format!("Move slide {} → {}", req.from + 1, req.to + 1),
+            |l| l.chars().take(120).collect(),
+        );
+    let (file, version, previous, stale, tag) = blocking(&state, move |s| {
+        let stale = std::cell::Cell::new(false);
+        let tag = std::cell::RefCell::new(String::new());
+        let pages = std::cell::RefCell::new((String::new(), String::new()));
+        let (file, version, previous) = s.edit_html_tracked(&id, &req.file, &label, |html| {
+            // Under the history's lock: nothing lands between this compare
+            // and the write.
+            if_match.check(&cas::tag_of(html.as_bytes()))?;
+            let count = slide_count(html).map_err(patch_err)?;
+            if count != req.count as usize {
+                return Err(ApiErr::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    format!(
+                        "the source has {count} slides, the preview {}: slides a script makes cannot be moved here",
+                        req.count
+                    ),
+                ));
+            }
+            let (from, to) = (req.from as usize, req.to as usize);
+            let moved = move_slide(html, from, to).map_err(patch_err)?;
+            stale.set(moved.numbering_stale);
+            // Speaker notes kept as JSON go by place: the slide's note
+            // moves with it, in the same write.
+            let written = move_json_note(&moved.html, from, to).unwrap_or(moved.html);
+            *tag.borrow_mut() = cas::tag_of(written.as_bytes());
+            *pages.borrow_mut() = (html.to_owned(), written.clone());
+            Ok(written)
+        })?;
+        // The comments on its slides follow (place, and the selector's step
+        // through the slide): after the page is written, as od-store does,
+        // so one that cannot follow is logged, not a failed move.
+        let (before, after) = pages.into_inner();
+        let (from, to) = (req.from as usize, req.to as usize);
+        let followed = s.move_comment_slides(&id, &file.path, |slide, selector| {
+            let old = slide as usize;
+            let new = moved_place(old, from, to);
+            (new != old).then(|| {
+                let selector = moved_selector(&before, &after, selector, old, new)
+                    .unwrap_or_else(|| selector.to_owned());
+                (u32::try_from(new).unwrap_or(slide), selector)
+            })
+        });
+        if let Err(err) = followed {
+            tracing::warn!(file = %file.path, error = %err, "the comments of a moved slide cannot follow it");
+        }
+        Ok((file, version, previous, stale.get(), tag.into_inner()))
+    })
+    .await?;
+    Ok(ApiJson(MoveSlideResponse {
+        file,
+        version,
+        previous_version_id: Some(previous.id),
+        numbering_stale: stale,
+        tag,
     }))
 }
 

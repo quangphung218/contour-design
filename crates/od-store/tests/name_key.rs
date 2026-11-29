@@ -105,6 +105,12 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "an HTML tag name, not a file",
     ),
     (
+        "crates/od-preview/src/slide_order.rs",
+        "end.name().eq_ignore_ascii_case(&tag)",
+        Rule::FoldedCompare,
+        "an HTML tag name (a slide's end tag), not a file",
+    ),
+    (
         "crates/od-preview/src/source_patch.rs",
         "name.eq_ignore_ascii_case(ANCHOR_ATTR)",
         Rule::FoldedCompare,

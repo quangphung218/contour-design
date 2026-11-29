@@ -340,7 +340,9 @@ try {
   await panel.getByTestId('manual-error').getByText('file changed since', { exact: false }).waitFor();
   assert.ok((await fileText('page.html')).includes('Changed by the agent'), 'the newer change stays');
   const versions = (await api('/files/page.html/versions')).versions;
-  assert.ok(versions.filter((v) => v.label === 'Manual edit').length >= 7, `manual versions: ${versions.map((v) => v.label)}`);
+  // Each manual version says what it changed (no deck: no slide).
+  const labelled = versions.filter((v) => v.source === 'manual' && ['Text', 'Content', 'Style', 'Attributes', 'HTML', 'Delete element'].includes(v.label) || /^Image → /.test(v.label));
+  assert.ok(labelled.length >= 7, `manual versions: ${versions.map((v) => v.label)}`);
   results.manualDelete = 'deleted; undo over a newer change refused (409)';
   await page.getByTestId('manual-edit-mode').click();
 
@@ -831,7 +833,7 @@ addEventListener('keydown', function (e) {
 body{margin:0;font:40px system-ui}.slide{display:none;width:100vw;height:100vh;padding:40px;box-sizing:border-box}
 .slide.active{display:block}
 </style></head><body>
-${[1, 2, 3, 4, 5].map((n) => `<section class="slide${n === 1 ? ' active' : ''}"><h1>Five ${n}</h1>${n === 4 ? '<img src="logo.png" alt="Logo" width="80" height="80">' : ''}</section>`).join('\n')}
+${[1, 2, 3, 4, 5].map((n) => `<section class="slide${n === 1 ? ' active' : ''}"><h1>Five ${n}</h1>${n === 4 ? '<img src="logo.png" alt="Logo" width="80" height="80">' : ''}<p class="page-n">0${n} / 05</p></section>`).join('\n')}
 <script>
 var i = 0, s = [].slice.call(document.querySelectorAll('.slide'));
 function paint() {
@@ -932,6 +934,94 @@ paint();
   await page.keyboard.press('Escape');
   await until(async () => !(await page.getByTestId('preview-pane').getAttribute('class')).includes('presenting'), 'the Studio leaves presenting');
   results.deckKeepsSlide = 'image upload, text edit, restore: still on slide 4; the presenter opens on it';
+
+  // History says what each manual version changed and on which slide; a
+  // restore names the version it came from, and the banner the version the
+  // restore wrote.
+  await page.getByTestId('history').click();
+  const versionNotes = page.getByTestId('version-note');
+  await until(async () => (await versionNotes.allTextContents()).includes('Restore v1'), 'the restore names v1');
+  const noteTexts = await versionNotes.allTextContents();
+  assert.ok(noteTexts.includes('Image → slide-four.png · slide 4'), `the image version: ${noteTexts}`);
+  assert.ok(noteTexts.includes('Text · slide 4'), `the text version: ${noteTexts}`);
+  const newest = page.getByTestId('version').first();
+  assert.equal(await newest.getByTestId('version-note').textContent(), 'Restore v1');
+  const newestN = await newest.getAttribute('data-version');
+  await until(async () => (await page.getByTestId('tool-status').textContent()).includes(`Saved to five.html as v${newestN}`), `the banner names v${newestN}`);
+  await page.getByTestId('history').click();
+  results.versionLabels = `image and text versions name the change and slide; restore says "Restore v1", banner v${newestN}`;
+
+  // Slides move without the agent: slide 4 dragged onto place 2 is one
+  // manual version "Move slide 4 → 2", the preview shows it at place 2, and
+  // the page numbers it still reads ("04 / 05") are pointed out, not changed.
+  const deckOrder = async () => [...(await fileText('five.html')).matchAll(/<h1>(Five \d)<\/h1>/g)].map((m) => m[1]);
+  const orderIs = (want, label) => until(async () => JSON.stringify(await deckOrder()) === JSON.stringify(want), label);
+  const versionCount = async () => (await api('/files/five.html/versions')).versions.length;
+  const deckThumbs = page.getByTestId('deck-thumb');
+  const movable = () => until(async () => (await deckThumbs.nth(0).getAttribute('draggable')) === 'true', 'the slides can be moved');
+  await orderIs(['Five 1', 'Five 2', 'Five 3', 'Five 4', 'Five 5'], 'the deck as written');
+  await onSlide('Five 4', '4 / 5');
+  await movable();
+  const versionsBefore = await versionCount();
+  const runsBefore = runBodies.length;
+  await deckThumbs.nth(3).dragTo(deckThumbs.nth(1));
+  await orderIs(['Five 1', 'Five 4', 'Five 2', 'Five 3', 'Five 5'], 'slide 4 moved to place 2');
+  await onSlide('Five 4', '2 / 5');
+  await stays(async () => (await counter.textContent()) === '2 / 5', 'still on the slide moved');
+  assert.equal(await versionCount(), versionsBefore + 1, 'one version for the move');
+  // A warning beside "Saved to …" (an info line), not an error toast.
+  await page.getByTestId('tool-status').filter({ hasText: 'Page numbers inside the slides may now be wrong.' }).waitFor();
+  assert.equal(await page.getByTestId('notice').count(), 0, 'no error toast for the warning');
+  assert.ok((await fileText('five.html')).includes('<h1>Five 4</h1><img src="logo.png" alt="Logo" width="80" height="80"><p class="page-n">04 / 05</p>'), 'the numbers left as they were');
+  await page.getByTestId('history').click();
+  await until(async () => (await page.getByTestId('version').first().getByTestId('version-note').textContent().catch(() => '')) === 'Move slide 4 → 2', 'History: Move slide 4 → 2');
+  await page.getByTestId('history').click();
+  // The menu, by keyboard: Shift+F10 on a thumbnail opens it on its first
+  // item; Esc closes it and gives the focus back; Move up moves the slide.
+  await movable();
+  await deckThumbs.nth(4).focus();
+  await page.keyboard.press('Shift+F10');
+  const thumbMenu = page.getByTestId('thumb-menu');
+  await thumbMenu.waitFor();
+  // Beside the thumbnail, as wide as its items: not across the window.
+  const menuBox = await thumbMenu.boundingBox();
+  assert.ok(menuBox.width < 320, `the menu is ${menuBox.width} px wide`);
+  assert.ok(await page.getByTestId('thumb-move-down').isDisabled(), 'the last slide has no place below');
+  await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'thumb-move-up', 'the menu takes the focus');
+  await page.keyboard.press('Escape');
+  await thumbMenu.waitFor({ state: 'detached' });
+  await until(async () => deckThumbs.nth(4).evaluate((el) => el === document.activeElement), 'the focus back on the thumbnail');
+  await page.keyboard.press('Shift+F10');
+  await thumbMenu.waitFor();
+  await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'thumb-move-up', 'the menu takes the focus again');
+  await page.keyboard.press('Enter');
+  await orderIs(['Five 1', 'Five 4', 'Five 2', 'Five 5', 'Five 3'], 'slide 5 moved up');
+  await onSlide('Five 5', '4 / 5');
+  // The focus comes back to the thumbnail moved, at its new place, and
+  // stays there over the reloads; its menu opens again from the keyboard.
+  const thumbFocused = (n) => deckThumbs.nth(n).evaluate((el) => el === document.activeElement).catch(() => false);
+  await until(() => thumbFocused(3), 'the focus on the thumbnail moved');
+  await stays(() => thumbFocused(3), 'the focus stays on the thumbnail moved');
+  await page.keyboard.press('Shift+F10');
+  await thumbMenu.waitFor();
+  await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'thumb-move-up', 'the menu opens again');
+  // Arrow keys go from item to item.
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'thumb-move-down', 'ArrowDown: Move down');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'thumb-move-up', 'ArrowUp: Move up');
+  await page.keyboard.press('Escape');
+  await thumbMenu.waitFor({ state: 'detached' });
+  // A right click opens it too.
+  await movable();
+  await deckThumbs.nth(0).click({ button: 'right' });
+  await thumbMenu.waitFor();
+  assert.ok(await page.getByTestId('thumb-move-up').isDisabled(), 'the first slide has no place above');
+  await page.getByTestId('thumb-move-down').click();
+  await orderIs(['Five 4', 'Five 1', 'Five 2', 'Five 5', 'Five 3'], 'slide 1 moved down');
+  await onSlide('Five 1', '2 / 5');
+  assert.equal(runBodies.length, runsBefore, 'no agent turn for a move');
+  results.deckReorder = 'drag 4 → 2: order 1-4-2-3-5, one version "Move slide 4 → 2", on slide 2, numbers flagged; menu by Shift+F10, Esc, right click; no agent';
 
   // The Comments tab again, as the steps below expect it.
   await page.getByTestId('comments-tab').click();

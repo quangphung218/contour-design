@@ -222,6 +222,18 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     there under a new name, and the folder goes when the run ends (`Finalize::look_dir`) or never launches.
     - `tests/runs.rs::a_claude_turn_looks_into_a_folder_removed_when_it_ends`
     - `../od-cli/tests/m5.rs::a_look_lands_in_the_turns_folder_never_in_the_project`, `../od-content/src/prompt.rs::an_agent_that_reads_images_looks_at_its_render_after_the_lint`
+18. A slide move writes only over the source it was read from: `GET /api/projects/{id}/slides/<path>` tags the
+    bytes `Store::read_page` reads (the read `edit_html_tracked` makes), and `POST …/slides/move` takes `IfMatch`
+    and compares it inside `edit_html_tracked`'s closure, under the history lock (412, nothing written). A source
+    whose slide count is not the preview's (slides a script makes) is a 409; a place out of range a 400.
+    What goes by slide place moves with the slide: the `<script id="speaker-notes">` JSON entry in the same write
+    (`od_contracts::speaker_notes::move_json_note`, shared with the UI), and after it the open or attached comments
+    of the file (`slide_index`, and the selector's `:nth-of-type` step through the slide only when it names that slide
+    alone before and after: `od_preview::slide_order::moved_selector`; `Store::move_comment_slides`).
+    - `tests/preview_tools.rs::speaker_notes_kept_as_json_move_with_their_slide`, `::a_comment_on_a_moved_slide_follows_it`
+    - `tests/preview_tools.rs::a_slide_moves_as_one_manual_version_over_the_source_it_was_read_from`
+    - `tests/preview_tools.rs::a_move_out_of_range_or_over_a_changed_file_writes_nothing`
+    - `../od-preview/src/slide_order.rs::tests`; e2e `../od-ui/e2e/preview.e2e.mjs` (`deckReorder`)
 
 ## Traps
 - A key owned by a dedicated route must be stripped from the generic PUT (#227).

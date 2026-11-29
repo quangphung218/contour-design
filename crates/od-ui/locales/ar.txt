@@ -594,6 +594,16 @@ SpeakerNotes = الملاحظات
 NoSpeakerNotes = لا توجد ملاحظات متحدث لهذه الشريحة.
 Slides = الشرائح
 SlideN = الشريحة {0}
+MoveSlideUp = نقل لأعلى
+MoveSlideDown = نقل لأسفل
+MoveSlideLabel = نقل الشريحة {0} → {1}
+MoveSlideFailed = تعذّر نقل الشريحة: {0}
+SlidesChangedSince = تغيّر العرض منذ ظهوره وأُعيد تحميله. انقل الشريحة مرة أخرى.
+SlideNumbersStale = قد تكون أرقام الصفحات داخل الشرائح خاطئة الآن.
+VersionImage = صورة → {0}
+VersionText = نص
+VersionOnSlide = {0} · شريحة {1}
+RestoreOf = استعادة v{0}
 # Studio: comments
 CommentMode = أضف تعليقًا
 CommentModeOn = انقر على عنصر للتعليق
