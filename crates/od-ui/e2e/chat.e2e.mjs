@@ -114,9 +114,10 @@ try {
   await page.getByTestId('onboarding-continue').click();
   await page.waitForURL(BASE + '/');
 
-  // 2. Rotating title and typed placeholder carousel.
+  // 2. The title names the chip shown as picked (Prototype); typed
+  // placeholder carousel.
   const title = page.getByTestId('home-title');
-  await title.getByText('Let’s create', { exact: false }).waitFor();
+  await title.getByText('Let’s create a prototype').waitFor();
   const brief = page.getByTestId('brief');
   await until(async () => ((await brief.getAttribute('placeholder')) || '').length > 3, 'carousel typing');
   results.carousel = 'ok';

@@ -87,7 +87,16 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> ApiResult<ApiJson<OkResponse>> {
     let pid = id.clone();
-    state.blocking(move |s| s.delete_project(&pid)).await?;
+    state
+        .blocking(move |s| {
+            s.delete_project(&pid)?;
+            // The films it rendered are gone with it.
+            if let Err(e) = crate::routes::media::renders::forget(s.data_dir().root(), &pid) {
+                tracing::warn!(error = %e, "could not drop the project's film records");
+            }
+            Ok(())
+        })
+        .await?;
     // Its shells would keep running in a folder that is gone.
     state.platform.terminals.close_project(&id).await;
     Ok(ApiJson(OkResponse { ok: true }))

@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = 上一張
 ShortcutFirstLast = 第一張或最後一張
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = 一起來製作{0}
-HomeTitleWords = 原型,簡報,文件
 HomeTitleNouns = 原型,網站複製,線框圖,行動應用程式,簡報,文件,圖片,影片,音訊,動態圖像,HyperFrames 影片,WebGL 場景,即時作品
 ChipWebClone = 網站複製
 ChipWireframe = 線框圖

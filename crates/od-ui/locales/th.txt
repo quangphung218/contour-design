@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = สไลด์ก่อนหน้า
 ShortcutFirstLast = สไลด์แรกหรือสุดท้าย
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = มาสร้าง{0}กัน
-HomeTitleWords = ต้นแบบ,ชุดสไลด์,เอกสาร
 HomeTitleNouns = ต้นแบบ,โคลนเว็บไซต์,ไวร์เฟรม,แอปมือถือ,ชุดสไลด์,เอกสาร,ภาพ,วิดีโอ,คลิปเสียง,โมชันกราฟิก,วิดีโอ HyperFrames,ฉาก WebGL,ไลฟ์อาร์ติแฟกต์
 ChipWebClone = โคลนเว็บไซต์
 ChipWireframe = ไวร์เฟรม

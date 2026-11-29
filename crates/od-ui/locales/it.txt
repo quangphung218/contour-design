@@ -1452,7 +1452,6 @@ ShortcutPrevSlide = Diapositiva precedente
 ShortcutFirstLast = Prima o ultima diapositiva
 # Track B3-chat: Home composer, chat composer, transcript actions.
 HomeTitleCreate = Creiamo {0}
-HomeTitleWords = prototipi,presentazioni,documenti
 HomeTitleNouns = un prototipo,un clone di sito web,un wireframe,un'app mobile,una presentazione,un documento,un'immagine,un video,una clip audio,una grafica animata,un video HyperFrames,una scena WebGL,un artefatto live
 ChipWebClone = Clone di sito web
 ChipWireframe = Wireframe

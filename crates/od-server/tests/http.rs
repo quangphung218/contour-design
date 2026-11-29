@@ -215,6 +215,16 @@ async fn project_crud_round_trip_creates_folder_and_manifest() {
     assert_eq!(manifest.name, "Renamed", "manifest follows updates");
     assert_eq!(manifest.skill_id, None);
 
+    // The films it rendered (MP4 export records) go with it.
+    let book = h
+        .state
+        .store
+        .data_dir()
+        .root()
+        .join("media-renders")
+        .join(format!("{id}.json"));
+    std::fs::create_dir_all(book.parent().unwrap()).unwrap();
+    std::fs::write(&book, "{}").unwrap();
     let r = h
         .send(
             Request::delete(format!("/api/projects/{id}"))
@@ -224,6 +234,7 @@ async fn project_crud_round_trip_creates_folder_and_manifest() {
         .await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(!dir.exists(), "folder removed");
+    assert!(!book.exists(), "film records removed");
     assert_eq!(
         h.get(&format!("/api/projects/{id}")).await.status,
         StatusCode::NOT_FOUND

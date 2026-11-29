@@ -1717,7 +1717,6 @@ messages! {
     DshSetupRequired => "Connection setup required", "Cần thiết lập kết nối";
     // Track B3-chat: Home composer, chat composer, transcript actions.
     HomeTitleCreate => "Let’s create {0}", "Cùng tạo {0}";
-    HomeTitleWords => "prototypes,slide decks,documents", "prototype,slide deck,tài liệu";
     HomeTitleNouns => "a prototype,a website clone,a wireframe,a mobile app,a slide deck,a document,an image,a video,an audio clip,a motion graphic,a HyperFrames video,a WebGL scene,a live artifact", "prototype,bản clone website,wireframe,app mobile,slide deck,tài liệu,ảnh,video,âm thanh,motion,video HyperFrames,cảnh WebGL,live artifact";
     ChipWebClone => "Website clone", "Clone website";
     ChipWireframe => "Wireframe", "Wireframe";
