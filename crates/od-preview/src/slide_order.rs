@@ -213,6 +213,97 @@ pub fn move_slide(html: &str, from: usize, to: usize) -> Result<MovedSlides, Pat
     })
 }
 
+/// Where the slide at place `i` is once slide `from` moved to `to`.
+#[must_use]
+pub fn moved_place(i: usize, from: usize, to: usize) -> usize {
+    if i == from {
+        to
+    } else if from < to && (from + 1..=to).contains(&i) {
+        i - 1
+    } else if to < from && (to..from).contains(&i) {
+        i + 1
+    } else {
+        i
+    }
+}
+
+/// Start offsets of the elements `selector` matches in `html`.
+fn starts_of(html: &str, selector: &str) -> Vec<usize> {
+    let Ok(sel) = selector.parse::<Selector>() else {
+        return Vec::new();
+    };
+    let found = RefCell::new(Vec::new());
+    {
+        let handlers = ElementContentHandlers::default().element(|el: &mut Element<'_, '_>| {
+            found.borrow_mut().push(el.source_location().bytes().start);
+            Ok(())
+        });
+        let settings = Settings::new().append_element_content_handler((Cow::Owned(sel), handlers));
+        let mut rewriter = HtmlRewriter::new(settings, |_: &[u8]| {});
+        if rewriter.write(html.as_bytes()).is_err() || rewriter.end().is_err() {
+            return Vec::new();
+        }
+    }
+    found.into_inner()
+}
+
+/// A selector the bridge made (`html > body:nth-of-type(1) >
+/// section:nth-of-type(4) > h1:nth-of-type(1)`) for an element of slide
+/// `old` in `before`, naming the same element now that the slide is at
+/// place `new` in `after`: its step that names the slide gets the slide's
+/// new `:nth-of-type`. Only when that step is sure: the selector up to it
+/// names slide `old` alone in `before`, and with the new number slide
+/// `new` alone in `after`. `None` when the selector does not go through
+/// the slide by number (`[data-od-id=…] > …`) or the step is not sure.
+#[must_use]
+pub fn moved_selector(
+    before: &str,
+    after: &str,
+    selector: &str,
+    old: usize,
+    new: usize,
+) -> Option<String> {
+    let (old_start, _) = *slide_spans(before).ok()?.get(old)?;
+    let (new_start, _) = *slide_spans(after).ok()?.get(new)?;
+    let steps: Vec<&str> = selector.split(" > ").collect();
+    for (j, step) in steps.iter().enumerate() {
+        let prefix = steps[..=j].join(" > ");
+        if starts_of(before, &prefix) != [old_start] {
+            continue;
+        }
+        let (tag, rest) = step.split_once(":nth-of-type(")?;
+        let (n, tail) = rest.split_once(')')?;
+        let n: usize = n.parse().ok()?;
+        // Slides side by side shift by the places moved; a sibling of the
+        // same tag that is no slide (an intro section) between them shifts
+        // it one more: the numbers nearest that come first.
+        let shift = n + new;
+        let guess = shift.checked_sub(old).filter(|g| *g > 0);
+        let span = slide_spans(after).ok()?.len() + 2;
+        let tries = guess.into_iter().chain(
+            (1..=span)
+                .flat_map(|d| {
+                    [
+                        shift.checked_sub(old + d),
+                        shift.checked_add(d).and_then(|x| x.checked_sub(old)),
+                    ]
+                })
+                .flatten()
+                .filter(|g| *g > 0),
+        );
+        for moved in tries {
+            let mut renamed = steps.clone();
+            let step_now = format!("{tag}:nth-of-type({moved}){tail}");
+            renamed[j] = &step_now;
+            if starts_of(after, &renamed[..=j].join(" > ")) == [new_start] {
+                return Some(renamed.join(" > "));
+            }
+        }
+        return None;
+    }
+    None
+}
+
 /// Whether a text of `slide` (its source) is `page / count` exactly, with
 /// leading zeros or not (`04 / 05`, `4/5`).
 fn reads_page_number(slide: &str, page: usize, count: usize) -> bool {
@@ -353,6 +444,53 @@ mod tests {
         );
         let li = "<ul><li class=\"slide\">a<li class=\"slide\">b</ul>";
         assert!(matches!(move_slide(li, 0, 1), Err(PatchError::NoEndTag)));
+    }
+
+    #[test]
+    fn every_place_follows_the_move() {
+        let order = |from, to| (0..5).map(|i| moved_place(i, from, to)).collect::<Vec<_>>();
+        assert_eq!(order(3, 1), [0, 2, 3, 1, 4]);
+        assert_eq!(order(1, 3), [0, 3, 1, 2, 4]);
+        assert_eq!(order(0, 4), [4, 0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_selector_through_a_moved_slide_names_the_same_element() {
+        let before = "<html><body><header>h</header>\
+            <section class=\"slide\"><h1>A</h1></section>\
+            <section class=\"intro\">not a slide</section>\
+            <section class=\"slide\"><h1>B</h1></section>\
+            <section class=\"slide\"><h1>C</h1></section></body></html>";
+        let after = move_slide(before, 2, 0).unwrap().html;
+        let h1 = |n| {
+            format!("html > body:nth-of-type(1) > section:nth-of-type({n}) > h1:nth-of-type(1)")
+        };
+        // C (slide 3, the 4th section) is the 1st section now, A the 2nd,
+        // the intro the 3rd and B (3rd before) the 4th.
+        assert_eq!(moved_selector(before, &after, &h1(4), 2, 0), Some(h1(1)));
+        assert_eq!(moved_selector(before, &after, &h1(1), 0, 1), Some(h1(2)));
+        assert_eq!(moved_selector(before, &after, &h1(3), 1, 2), Some(h1(4)));
+        // A selector that names no slide of `before` is left alone.
+        assert_eq!(
+            moved_selector(before, &after, &h1(2), 0, 1),
+            None,
+            "the intro"
+        );
+        // Slides side by side: the number shifts with the place.
+        let deck = deck(5);
+        let moved = move_slide(&deck, 3, 1).unwrap().html;
+        let sec = |n| {
+            format!(
+                "html > body:nth-of-type(1) > main:nth-of-type(1) > section:nth-of-type({n}) > h1:nth-of-type(1)"
+            )
+        };
+        assert_eq!(moved_selector(&deck, &moved, &sec(4), 3, 1), Some(sec(2)));
+        assert_eq!(moved_selector(&deck, &moved, &sec(2), 1, 2), Some(sec(3)));
+        // A selector by anchor does not name the slide by number.
+        assert_eq!(
+            moved_selector(&deck, &moved, "[data-od-id=\"t\"]", 3, 1),
+            None
+        );
     }
 
     #[test]

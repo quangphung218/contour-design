@@ -133,6 +133,9 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
                         s.tag = format!("\"{}\"", r.tag);
                     }
                 });
+                // The daemon moved the comments of the slides moved: their
+                // pins show on the slides they were made on.
+                ctx.reload_comments();
                 ctx.reload_preview();
             }
             Err(e) if e.changed_since() => {
@@ -464,10 +467,12 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
         let url = src.get_untracked()?;
         // Built again after a move from the menu: the focus goes back to
         // the thumbnail moved, once it is in the page.
-        super::tasks::detached(async move {
-            gloo_timers::future::TimeoutFuture::new(0).await;
-            refocus_thumb(ctx);
-        });
+        // The Studio's: gone meanwhile, nothing runs (no state read after
+        // the wait).
+        ctx.tasks
+            .spawn_then(gloo_timers::future::TimeoutFuture::new(0), move |()| {
+                refocus_thumb(ctx);
+            });
         Some(view! {
             <nav class="thumb-rail" aria-label=t(T::Slides) data-testid="thumb-rail">
                 {(0..count)

@@ -392,3 +392,126 @@ async fn a_move_out_of_range_or_over_a_changed_file_writes_nothing() {
         ["S2 by the agent", "S1", "S3"]
     );
 }
+
+/// The speaker notes block of `html`, as written.
+fn notes_block(html: &str) -> String {
+    let start = html.find("id=\"speaker-notes\">").unwrap() + "id=\"speaker-notes\">".len();
+    let end = start + html[start..].find("</script>").unwrap();
+    html[start..end].to_owned()
+}
+
+#[tokio::test]
+async fn speaker_notes_kept_as_json_move_with_their_slide() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let with_notes = |json: &str| {
+        deck(5).replace(
+            "\n</body>",
+            &format!(
+                "\n<script type=\"application/json\" id=\"speaker-notes\">{json}</script>\n</body>"
+            ),
+        )
+    };
+    let cases = [
+        // A plain array: slide 4's note goes with slide 4.
+        (
+            r#"["n1","n2","n3","n4","n5"]"#,
+            3,
+            1,
+            r#"["n1","n4","n2","n3","n5"]"#,
+        ),
+        // `{"notes": [...]}`, other keys kept.
+        (
+            r#"{"notes":["n1","n2","n3","n4","n5"],"v":1}"#,
+            3,
+            1,
+            r#"{"notes":["n1","n4","n2","n3","n5"],"v":1}"#,
+        ),
+        // Shorter than the deck: a slide past its end has no note to move.
+        (r#"["n1","n2"]"#, 3, 1, r#"["n1","n2"]"#),
+        // Its note goes; the place it lands is past the end: at the end.
+        (r#"["n1","n2"]"#, 0, 4, r#"["n2","n1"]"#),
+    ];
+    for (i, (before, from, to, after)) in cases.into_iter().enumerate() {
+        let name = format!("deck{i}.html");
+        write(&d, &project, &name, &with_notes(before)).await;
+        let (_, tag) = slides_tag(&d, &project, &name).await;
+        let versions = version_count(&d, &project, &name).await;
+        let (status, body) = move_slide(
+            &d,
+            &project,
+            Some(&tag),
+            &json!({"file": name, "from": from, "to": to, "count": 5}),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let now = read(&d, &project, &name).await;
+        let notes: Value = serde_json::from_str(&notes_block(&now)).unwrap();
+        let want: Value = serde_json::from_str(after).unwrap();
+        assert_eq!(notes, want, "{before} moved {from} → {to}");
+        assert_eq!(
+            version_count(&d, &project, &name).await,
+            versions + 1,
+            "slides and notes in one version"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_comment_on_a_moved_slide_follows_it() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let h1 = |n: u32| {
+        format!("html > body:nth-of-type(1) > section:nth-of-type({n}) > h1:nth-of-type(1)")
+    };
+    let add = |slide: u32, status: &str| {
+        json!({
+            "filePath": "deck.html",
+            "selector": h1(slide + 1),
+            "label": "h1",
+            "text": format!("S{}", slide + 1),
+            "slideIndex": slide,
+            "note": format!("on S{}", slide + 1),
+            "status": status,
+        })
+    };
+    for (slide, status) in [(3, "attached"), (1, "open"), (4, "open"), (2, "resolved")] {
+        let (code, body) = status_and_json(d.post(&comments, &add(slide, status)).await).await;
+        assert_eq!(code, 200, "{body}");
+    }
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 3, "to": 1, "count": 5}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let listed = d.get_json(&comments).await;
+    let by_note = |note: &str| {
+        listed["comments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["note"] == note)
+            .cloned()
+            .unwrap()
+    };
+    // Slide 4 is at place 2 now (0-based 1); slide 2 moved down to 3; slide
+    // 5 stays. The selector names the same h1 in the file as written.
+    for (note, slide, nth) in [("on S4", 1, 2), ("on S2", 2, 3), ("on S5", 4, 5)] {
+        let c = by_note(note);
+        assert_eq!(c["slideIndex"], slide, "{note}: {c}");
+        assert_eq!(c["selector"], h1(nth), "{note}: {c}");
+    }
+    // A resolved comment is history: left as it was.
+    let done = by_note("on S3");
+    assert_eq!(done["slideIndex"], 2);
+    assert_eq!(done["selector"], h1(3));
+    // The selector moved reads the heading the comment was made on.
+    let now = read(&d, &project, "deck.html").await;
+    assert_eq!(order(&now), ["S1", "S4", "S2", "S3", "S5"]);
+}

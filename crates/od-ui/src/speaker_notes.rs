@@ -2,6 +2,7 @@
 //! a `<script id="speaker-notes">` JSON array (or `{"notes": [...]}`), else
 //! an `aside`/`div` with class `notes` inside each `section.slide`.
 
+use od_contracts::speaker_notes::{json_block, script_json};
 use serde_json::Value;
 
 /// One note per slide (empty when a slide has none), padded to `count`.
@@ -29,30 +30,6 @@ fn json_notes(html: &str) -> Option<Vec<String>> {
             })
             .collect(),
     )
-}
-
-/// Byte range of the body of the `<script id="speaker-notes">` block.
-fn json_block(html: &str) -> Option<(usize, usize)> {
-    let lower = html.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find("<script") {
-        let open = from + i;
-        let tag_end = open + lower[open..].find('>')?;
-        let tag = &lower[open..tag_end];
-        let body_end = tag_end + lower[tag_end..].find("</script")?;
-        from = body_end;
-        if has_id(tag, "speaker-notes") {
-            return Some((tag_end + 1, body_end));
-        }
-    }
-    None
-}
-
-fn has_id(tag: &str, id: &str) -> bool {
-    ["\"", "'"]
-        .iter()
-        .any(|q| tag.contains(&format!("id={q}{id}{q}")))
-        || tag.contains(&format!("id={id}"))
 }
 
 fn has_class(tag: &str, class: &str) -> bool {
@@ -218,11 +195,6 @@ pub fn set_note(html: &str, index: usize, note: &str, count: usize) -> String {
         Some(i) => format!("{}{block}{}", &html[..i], &html[i..]),
         None => format!("{html}\n{block}"),
     }
-}
-
-/// JSON that cannot close its `<script>` early.
-fn script_json(v: &Value) -> String {
-    v.to_string().replace("</", "<\\/")
 }
 
 fn escape_note(note: &str) -> String {

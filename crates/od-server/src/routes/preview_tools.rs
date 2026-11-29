@@ -18,13 +18,14 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use od_contracts::speaker_notes::move_json_note;
 use od_contracts::{
     DeliverableResponse, DeliverableValidation, ErrorCode, FileKind, LintRequest, LintResponse,
     MoveSlideRequest, MoveSlideResponse, Project, ProjectFile, ProjectKind, RunStatus,
     SlidesResponse, SourceEditRequest, SourceEditResponse,
 };
 use od_preview::lint::{lint_artifact, render_for_agent};
-use od_preview::slide_order::{move_slide, slide_count};
+use od_preview::slide_order::{move_slide, moved_place, moved_selector, slide_count};
 use od_preview::source_patch::{PatchError, apply_edits};
 use od_store::Store;
 use std::collections::HashSet;
@@ -209,6 +210,7 @@ async fn move_slide_route(
     let (file, version, previous, stale, tag) = blocking(&state, move |s| {
         let stale = std::cell::Cell::new(false);
         let tag = std::cell::RefCell::new(String::new());
+        let pages = std::cell::RefCell::new((String::new(), String::new()));
         let (file, version, previous) = s.edit_html_tracked(&id, &req.file, &label, |html| {
             // Under the history's lock: nothing lands between this compare
             // and the write.
@@ -224,12 +226,33 @@ async fn move_slide_route(
                     ),
                 ));
             }
-            let moved =
-                move_slide(html, req.from as usize, req.to as usize).map_err(patch_err)?;
+            let (from, to) = (req.from as usize, req.to as usize);
+            let moved = move_slide(html, from, to).map_err(patch_err)?;
             stale.set(moved.numbering_stale);
-            *tag.borrow_mut() = cas::tag_of(moved.html.as_bytes());
-            Ok(moved.html)
+            // Speaker notes kept as JSON go by place: the slide's note
+            // moves with it, in the same write.
+            let written = move_json_note(&moved.html, from, to).unwrap_or(moved.html);
+            *tag.borrow_mut() = cas::tag_of(written.as_bytes());
+            *pages.borrow_mut() = (html.to_owned(), written.clone());
+            Ok(written)
         })?;
+        // The comments on its slides follow (place, and the selector's step
+        // through the slide): after the page is written, as od-store does,
+        // so one that cannot follow is logged, not a failed move.
+        let (before, after) = pages.into_inner();
+        let (from, to) = (req.from as usize, req.to as usize);
+        let followed = s.move_comment_slides(&id, &file.path, |slide, selector| {
+            let old = slide as usize;
+            let new = moved_place(old, from, to);
+            (new != old).then(|| {
+                let selector = moved_selector(&before, &after, selector, old, new)
+                    .unwrap_or_else(|| selector.to_owned());
+                (u32::try_from(new).unwrap_or(slide), selector)
+            })
+        });
+        if let Err(err) = followed {
+            tracing::warn!(file = %file.path, error = %err, "the comments of a moved slide cannot follow it");
+        }
         Ok((file, version, previous, stale.get(), tag.into_inner()))
     })
     .await?;
