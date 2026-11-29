@@ -12,6 +12,7 @@ All notable changes to Contour are recorded here. The format follows
 
 - Comments on deck slides stay on their slide after Restore, undo, an agent's turn or an outside edit reorders the slides.
 - A comment typed on a deck slide lands on that slide when sent after a Restore or agent reorder; pins follow while the agent writes.
+- Contour's MCP server now exits after 30 idle minutes and follows the app to its new port after a restart (#390).
 
 ## [0.2.0-beta.78] - 2026-11-29
 
