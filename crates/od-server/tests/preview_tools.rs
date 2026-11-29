@@ -1259,3 +1259,161 @@ async fn a_run_that_left_its_entry_keeps_none() {
     assert!(meta["entryFile"].is_null(), "{meta}");
     assert!(meta["entryPinned"].is_null(), "{meta}");
 }
+
+/// Reviewer probe (202300): a write adds one slide to a deck whose slides
+/// read "NN / MM", so every slide's bytes change and the comment's slide
+/// cannot be told from the page it was made on (`Lost`). The pin shows at
+/// its place on the page the user sees; a move of that slide takes it.
+#[tokio::test]
+async fn probe_added_slide_renumbers_then_move() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(4)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 1).await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    assert_eq!(place_of(&d, &comments, "on S2").await.0, json!(1));
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 1, "to": 3, "count": 5}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S1", "S3", "S4", "S2", "S5"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on S2").await,
+        (json!(3), json!(h1(4))),
+        "the pin goes with S2"
+    );
+}
+
+/// [`deck`] of 4 with S2 changed and a slide S9 added: the comment on S2
+/// cannot be told on it from the page it was made on.
+fn s2_changed_and_one_added() -> String {
+    deck(4)
+        .replace("<h1>S2</h1>", "<h1>S2</h1><p>bigger</p>")
+        .replace(
+            "\n</body>",
+            "\n<section class=\"slide\"><h1>S9</h1></section>\n</body>",
+        )
+}
+
+/// Reviewer probe (192956): the comment's slide changed in a write that
+/// also added one; the user then moves the slide its pin shows on.
+#[tokio::test]
+async fn probe_lost_comment_then_move() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(4)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 1).await;
+    write(&d, &project, "deck.html", &s2_changed_and_one_added()).await;
+    assert_eq!(place_of(&d, &comments, "on S2").await.0, json!(1));
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 1, "to": 3, "count": 5}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S1", "S3", "S4", "S2", "S9"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on S2").await.0,
+        json!(3),
+        "the pin goes with the slide it was on"
+    );
+}
+
+/// The page above with S2 (as changed) moved last, by an agent's shell.
+fn s2_changed_moved_last() -> String {
+    let s2 = "<section class=\"slide\"><h1>S2</h1><p>bigger</p><p>02 / 04</p></section>\n";
+    let page = s2_changed_and_one_added();
+    assert!(page.contains(s2));
+    page.replace(s2, "")
+        .replace("</body>", &format!("{}</body>", s2.trim_end()))
+}
+
+/// Reviewer probe (192956, case 2): after that, a turn moves S2 last and
+/// the app records its version.
+#[tokio::test]
+async fn probe_lost_comment_then_agent_reorder() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(4)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 1).await;
+    write(&d, &project, "deck.html", &s2_changed_and_one_added()).await;
+    agent_writes(&d, &project, &s2_changed_moved_last());
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S1", "S3", "S4", "S9", "S2"]
+    );
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files/deck.html/versions"),
+            &json!({"source": "ai", "prompt": "S2 last"}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(
+        place_of(&d, &comments, "on S2").await,
+        (json!(4), json!(h1(5))),
+        "the pin goes with S2"
+    );
+}
+
+/// The same reorder read before any version: the list shows the pin
+/// where S2 is on disk.
+#[tokio::test]
+async fn the_list_follows_a_lost_comment_reordered_outside() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(4)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 1).await;
+    write(&d, &project, "deck.html", &s2_changed_and_one_added()).await;
+    agent_writes(&d, &project, &s2_changed_moved_last());
+    assert_eq!(
+        place_of(&d, &comments, "on S2").await,
+        (json!(4), json!(h1(5)))
+    );
+}
+
+/// A comment lost by a write that added a slide is found again on the page
+/// it was made on, restored.
+#[tokio::test]
+async fn a_lost_comment_is_found_again_when_its_page_is_restored() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(4)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    // S4 changed and a slide added before it: where it is cannot be told.
+    let lost = deck_in(4, &[5, 1, 2, 3, 4]).replace("<h1>S4</h1>", "<h1>S4 new</h1>");
+    write(&d, &project, "deck.html", &lost).await;
+    assert_eq!(place_of(&d, &comments, "on S4").await.0, json!(3));
+    let p0 = first_version(&d, &project, "deck.html").await;
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files/deck.html/versions/{p0}/restore"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(3), json!(h1(4))),
+        "on S4 of the page restored"
+    );
+}

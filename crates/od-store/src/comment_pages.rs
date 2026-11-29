@@ -31,6 +31,7 @@ use crate::versions::{self, content_digest};
 use od_contracts::{CommentStatus, PreviewComment, SlideAnchor};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Where an anchor picked on one page is on another.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +91,7 @@ pub(crate) fn history_current(root: &ProjectRoot, name: &str) -> Option<String> 
 struct Pages<'a> {
     root: &'a ProjectRoot,
     name: &'a str,
-    known: HashMap<String, Option<String>>,
+    known: HashMap<String, Option<Rc<str>>>,
 }
 
 impl<'a> Pages<'a> {
@@ -107,18 +108,48 @@ impl<'a> Pages<'a> {
         let digest = content_digest(page);
         self.known
             .entry(digest.clone())
-            .or_insert_with(|| Some(page.to_owned()));
+            .or_insert_with(|| Some(Rc::from(page)));
         Some(digest)
     }
 
-    fn get(&mut self, digest: &str) -> Option<&str> {
+    fn get(&mut self, digest: &str) -> Option<Rc<str>> {
         if !self.known.contains_key(digest) {
             let found = versions::read_by_digest(&self.root.dir, self.name, digest)
                 .ok()
-                .flatten();
+                .flatten()
+                .map(Rc::from);
             self.known.insert(digest.to_owned(), found);
         }
-        self.known.get(digest)?.as_deref()
+        self.known.get(digest)?.clone()
+    }
+
+    /// Where `anchor`, a place on page `base`, is on `now`. Lost there, it
+    /// is taken as a place on `shown` (the page its pin showed on: the page
+    /// before a write, the history's current page) when that is another
+    /// page that can be read: a comment lost once still follows the moves
+    /// and reorders after. `known(page)`: the places a move knows, for the
+    /// page it moved. `None`: `base` cannot be read.
+    fn rebase(
+        &mut self,
+        rule: &Rebase,
+        base: &str,
+        shown: Option<&str>,
+        now: &str,
+        anchor: &SlideAnchor,
+        known: impl Fn(&str) -> Option<&'a [usize]>,
+    ) -> Option<Rebased> {
+        let page = self.get(base)?;
+        let got = rule(&page, now, anchor, known(base));
+        if got != Rebased::Lost {
+            return Some(got);
+        }
+        let Some((shown, page)) = shown
+            .filter(|d| *d != base)
+            .and_then(|d| Some((d, self.get(d)?)))
+        else {
+            return Some(got);
+        };
+        Some(rule(&page, now, anchor, known(shown)))
     }
 }
 
@@ -191,17 +222,19 @@ impl Store {
                 let Some(base) = row.digest.clone().or_else(|| current.clone()) else {
                     continue;
                 };
-                let (anchor, digest) = if base == now {
-                    (None, now.clone())
-                } else if let Some(page) = pages.get(&base) {
-                    let known = follow.known.filter(|_| before.as_deref() == Some(&base));
-                    match (follow.rebase)(page, after, &row.anchor, known) {
-                        Rebased::Followed(anchor) => (Some(anchor), now.clone()),
-                        Rebased::Kept => (None, now.clone()),
-                        Rebased::Lost => (None, base),
-                    }
+                // The page the pin showed on while this was written.
+                let shown = before.as_deref().or(current.as_deref());
+                let known = |page: &str| follow.known.filter(|_| before.as_deref() == Some(page));
+                let got = if base == now {
+                    None
                 } else {
-                    (None, base)
+                    pages.rebase(follow.rebase, &base, shown, after, &row.anchor, known)
+                };
+                let (anchor, digest) = match got {
+                    None if base == now => (None, now.clone()),
+                    Some(Rebased::Followed(anchor)) => (Some(anchor), now.clone()),
+                    Some(Rebased::Kept) => (None, now.clone()),
+                    Some(Rebased::Lost) | None => (None, base),
                 };
                 if let Some(anchor) = anchor.filter(|a| *a != row.anchor) {
                     moved += tx.execute(
@@ -344,14 +377,21 @@ impl Store {
             let file_pages = pages
                 .entry(c.file_path.clone())
                 .or_insert_with(|| Pages::new(&root, &c.file_path));
-            let Some(page) = file_pages.get(&base) else {
-                continue;
-            };
             let anchor = SlideAnchor {
                 slide,
                 selector: c.selector.clone(),
             };
-            if let Rebased::Followed(now) = (follow.rebase)(page, disk, &anchor, None) {
+            // Lost on its page: its pin showed on the page the daemon
+            // wrote last, the history's current one.
+            let got = file_pages.rebase(
+                follow.rebase,
+                &base,
+                current.as_deref(),
+                disk,
+                &anchor,
+                |_| None,
+            );
+            if let Some(Rebased::Followed(now)) = got {
                 c.slide_index = Some(now.slide);
                 c.selector = now.selector;
             }
@@ -379,7 +419,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::DataDir;
+    use crate::{DataDir, StoreError};
     use od_contracts::{CreateCommentRequest, CreateProjectRequest, CreateVersionRequest};
 
     /// A rule for pages written `S1|S2|S3`: a slide is found by its text
@@ -530,6 +570,73 @@ mod tests {
         s.create_version_seen(&p, "deck.html", CreateVersionRequest::default(), &FOLLOW)
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row(&s, &old), (0, d("S3|S1|S2")));
+    }
+
+    /// The comment as made before `page_digest`: on no page (NULL).
+    fn from_before_page_digest(s: &Store, id: &str) {
+        s.with_conn(|conn| {
+            Ok(conn.execute(
+                "UPDATE preview_comments SET page_digest = NULL WHERE id = ?1",
+                [id],
+            )?)
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// A comment from before `page_digest` on S3 of the history's current
+    /// page `S1|S2|S3`, the page on disk reordered outside since.
+    fn old_comment_page_moved_outside(s: &Store, p: &str, c: &str) -> String {
+        s.write_file(p, "deck.html", b"S1|S2|S3", true, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let id = comment(s, p, c, 2, None);
+        from_before_page_digest(s, &id);
+        outside(s, p, "S3|S1|S2");
+        id
+    }
+
+    #[test]
+    fn a_comment_from_before_page_digest_follows_od_files_write() {
+        let (_tmp, s, p, c) = store();
+        let id = old_comment_page_moved_outside(&s, &p, &c);
+        s.write_file_seen(&p, "deck.html", b"S2|S3|S1", true, None, &FOLLOW)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            row(&s, &id),
+            (1, d("S2|S3|S1")),
+            "from the history's current page, not the one on disk"
+        );
+    }
+
+    #[test]
+    fn a_comment_from_before_page_digest_follows_an_edit() {
+        let (_tmp, s, p, c) = store();
+        let id = old_comment_page_moved_outside(&s, &p, &c);
+        s.edit_html_tracked::<StoreError>(&p, "deck.html", "move", &FOLLOW, |_| {
+            Ok("S2|S3|S1".into())
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(row(&s, &id), (1, d("S2|S3|S1")));
+    }
+
+    #[test]
+    fn a_comment_from_before_page_digest_follows_a_restore() {
+        let (_tmp, s, p, c) = store();
+        s.write_file(&p, "deck.html", b"S1|S2|S3", true, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let root = s.root_for(&p).unwrap_or_else(|e| panic!("{e}"));
+        let v1 = versions::list_versions(&root.dir, "deck.html").unwrap_or_else(|e| panic!("{e}"))
+            [0]
+        .id
+        .clone();
+        // The current page is `S2|S3|S1`; the comment on S2 there.
+        s.write_file(&p, "deck.html", b"S2|S3|S1", true, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let id = comment(&s, &p, &c, 0, None);
+        from_before_page_digest(&s, &id);
+        outside(&s, &p, "S3|S1|S2");
+        s.restore_version_seen(&p, "deck.html", &v1, None, None, &FOLLOW)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(row(&s, &id), (1, d("S1|S2|S3")));
     }
 
     #[test]
