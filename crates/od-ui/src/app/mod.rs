@@ -69,6 +69,7 @@ mod templates_page;
 mod terminal;
 mod updates;
 mod versions;
+mod visible;
 
 use crate::events::{AgentInfo, AgentsResponse};
 use crate::i18n::{self, Locale, T, t, tf};

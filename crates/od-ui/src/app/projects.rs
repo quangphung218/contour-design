@@ -157,16 +157,13 @@ pub fn Projects() -> impl IntoView {
     };
     let tasks = page.tasks;
     page.reload();
-    if let Ok(handle) = set_interval_with_handle(
-        move || {
-            tasks.spawn(async move {
-                page.statuses.set(manage::fetch_statuses().await);
-            });
-        },
-        STATUS_POLL,
-    ) {
-        on_cleanup(move || handle.clear());
-    }
+    // Stops while the window is hidden; shown again, it reads at once (#389).
+    super::visible::every_shown(STATUS_POLL, move || {
+        tasks.spawn(async move {
+            page.statuses.set(manage::fetch_statuses().await);
+        });
+    })
+    .until_cleanup();
 
     let query = RwSignal::new(String::new());
     let tag = RwSignal::new(None::<Tag>);

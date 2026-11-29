@@ -66,6 +66,15 @@ Paths below are relative to this folder.
     - `tests/prepared_turns.rs` (source scan: every `.send(…)`/`send_at(…)` listed in `KEPT` with why)
     - `src/app/chat_view.rs::a_retry_sends_the_request_and_shows_the_name_again`; e2e `e2e/library.e2e.mjs` (Save as skill)
 
+12. A window nobody sees does no work (#389). Repeated work goes through `src/app/visible.rs:every`
+    (one `visibilitychange` listener): stopped or slower while hidden, run once at once when shown.
+    Raw intervals and `AudioContext::new` are banned in `clippy.toml`; sounds share one context,
+    closed after the last note (`notify.rs:play`). Hidden 30 s, the Studio design loads `still=1`.
+    The bridge does not measure the deck for a change inside a slide, nor while hidden.
+    - `src/app/visible.rs::a_poll_stops_while_hidden_and_runs_once_when_shown_again`, `::hidden_for_turns_on_after_its_wait_and_off_when_shown`
+    - `src/app/notify.rs::many_sounds_keep_at_most_one_context_alive`, `::a_hidden_window_polls_slower_unless_a_run_is_on`
+    - e2e `e2e/idle.e2e.mjs`; `e2e/bridge.e2e.mjs` (`deckIdle`, Chromium and WebKit)
+
 ## Traps
 - Reading a disposed signal after an `await` panics; `Tasks::spawn` drops all work after its first await,
   so a save behind the config turn never went out (#247).
