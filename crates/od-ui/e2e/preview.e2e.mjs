@@ -1023,6 +1023,81 @@ paint();
   assert.equal(runBodies.length, runsBefore, 'no agent turn for a move');
   results.deckReorder = 'drag 4 → 2: order 1-4-2-3-5, one version "Move slide 4 → 2", on slide 2, numbers flagged; menu by Shift+F10, Esc, right click; no agent';
 
+  // A draft keeps the page it was picked on: picked on slide 2 of a page
+  // where slide "Six 4" stands second, then that page's version before is
+  // restored. The element at its place reads the same ("Acme", on every
+  // slide), so the box still shows; sent, the daemon puts the comment on
+  // "Six 4" where it is now (place 4), not on what is second now.
+  const SIX = (order) => DECK5
+    .replace(/<section[\s\S]*<\/section>\n/, `${order.map((n) => `<section class="slide"><h1>Six ${n}</h1><p class="foot">Acme</p></section>`).join('\n')}\n`);
+  const sixOrder = async () => [...(await fileText('six.html')).matchAll(/<h1>(Six \d)<\/h1>/g)].map((m) => m[1]);
+  const sixIs = (want, label) => until(async () => JSON.stringify(await sixOrder()) === JSON.stringify(want), label);
+  const recordVersion = (name) => fetch(`${BASE}/api/projects/${pid}/files/${name}/versions`, json({ source: 'ai' }));
+  await write('six.html', SIX([1, 2, 3, 4, 5]));
+  await recordVersion('six.html');
+  const sixVersions = async () => (await api('/files/six.html/versions')).versions;
+  const firstSix = (await sixVersions()).at(-1).version;
+  await write('six.html', SIX([1, 4, 2, 3, 5]));
+  await recordVersion('six.html');
+  await row('six.html').click();
+  await onSlide('Six 1', '1 / 5');
+  await page.getByTestId('deck-next').click();
+  await onSlide('Six 4', '2 / 5');
+  const shownTag = (await api('/slides/six.html')).tag;
+  await page.getByTestId('comment-mode').click();
+  await until(async () => {
+    await frame.locator('.slide.active .foot').click({ timeout: 2000 });
+    return (await page.getByTestId('comment-draft').count()) === 1;
+  }, 'a draft on the footer of Six 4');
+  await page.getByTestId('comment-note').fill('Footer of six 4');
+  await page.getByTestId('history').click();
+  await page.locator(`[data-testid="version"][data-version="${firstSix}"]`).getByTestId('version-restore').click();
+  await sixIs(['Six 1', 'Six 2', 'Six 3', 'Six 4', 'Six 5'], 'the page before restored');
+  await page.getByTestId('history').click();
+  await onSlide('Six 2', '2 / 5');
+  await page.getByTestId('comment-draft').waitFor();
+  assert.equal(await page.getByTestId('comment-note').inputValue(), 'Footer of six 4', 'the draft kept over the restore');
+  posted = commentPosts.length;
+  const made = page.waitForResponse((r) => r.request().method() === 'POST' && /\/conversations\/[^/]+\/comments$/.test(new URL(r.url()).pathname));
+  await page.getByTestId('comment-add').click();
+  const madeComment = (await (await made).json()).comment;
+  assert.equal(commentPosts.at(-1).pageTag, shownTag, 'sent with the page it was picked on');
+  assert.equal(madeComment.slideIndex, 3, `on Six 4, now at place 4: ${JSON.stringify(madeComment)}`);
+  assert.match(madeComment.selector, /section:nth-of-type\(4\)/, 'its selector on Six 4');
+  await page.getByTestId('comment-draft').waitFor({ state: 'detached' });
+  results.deckDraftPage = 'a draft picked on Six 4 (place 2), the page before restored, sent: lands on place 4';
+
+  // The agent writes the page itself (no daemon route) with Six 4 first:
+  // the pin goes to Six 4 while the turn still goes, not when it ends.
+  const pin = page.getByTestId('comment-pin').and(page.locator('[title="Footer of six 4"]'));
+  await page.getByTestId('deck-next').click();
+  await page.getByTestId('deck-next').click();
+  await onSlide('Six 4', '4 / 5');
+  await pin.waitFor();
+  // Kept out of the turn (open): one sent with it applies, with no pin.
+  await page.getByTestId('comments-tab').click();
+  const sixItem = page.getByTestId('comment-item').filter({ hasText: 'Footer of six 4' });
+  await sixItem.getByTestId('comment-send-toggle').click();
+  await until(async () => (await sixItem.getAttribute('data-status')) === 'open', 'the comment kept out of the turn');
+  await page.getByTestId('comments-tab').click();
+  await pin.waitFor();
+  await write('reorder-next.html', SIX([4, 1, 2, 3, 5]));
+  if (await page.getByTestId('comment-mode').getAttribute('aria-pressed') === 'true') await page.getByTestId('comment-mode').click();
+  await page.getByTestId('composer').fill('reorder:six.html');
+  await page.getByTestId('composer').press('Enter');
+  await sixIs(['Six 4', 'Six 1', 'Six 2', 'Six 3', 'Six 5'], 'the agent moved Six 4 first');
+  await page.getByText('Reordered six.html.').waitFor();
+  await page.getByTestId('deck-thumb').nth(0).click();
+  await onSlide('Six 4', '1 / 5');
+  await until(() => pin.isVisible(), 'the pin on Six 4, first now, while the turn goes');
+  assert.equal(await page.getByText('Reorder turn over.').count(), 0, 'the turn still goes');
+  await write('reorder-go', 'go');
+  await page.getByText('Reorder turn over.').waitFor();
+  await page.getByTestId('deck-thumb').nth(3).click();
+  await onSlide('Six 3', '4 / 5');
+  await stays(async () => (await pin.count()) === 0, 'no pin on Six 3 once the turn ended');
+  results.deckPinFollowsAgent = 'the agent writes Six 4 first itself: its pin on slide 1 before the turn ends';
+
   // The Comments tab again, as the steps below expect it.
   await page.getByTestId('comments-tab').click();
   results.manualDrafts = 'kept over Ctrl+Tab, applied to its own file';
@@ -1516,11 +1591,12 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   // 5. Recovery tip: the daemon goes away, the Studio says it is
   // reconnecting and keeps what it shows; back up, the tip goes.
   // A crash, not a shutdown: a graceful stop waits on the open streams.
+  const turnsShown = await assistant.count();
   daemon.kill('SIGKILL');
   await until(async () => !(await healthy()), 'daemon down');
   const tip = page.getByTestId('workspace-recovery-tip');
   await tip.waitFor({ timeout: 15_000 });
-  assert.equal(await assistant.count(), 2, 'the Studio keeps its content');
+  assert.equal(await assistant.count(), turnsShown, 'the Studio keeps its content');
   await shot('workspace-recovery-tip');
   // UI-009: one banner over the whole Studio, seen whichever pane shows.
   const oneTip = async (where) => {
