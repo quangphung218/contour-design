@@ -594,6 +594,16 @@ SpeakerNotes = 노트
 NoSpeakerNotes = 이 슬라이드에는 발표자 노트가 없습니다.
 Slides = 슬라이드
 SlideN = 슬라이드 {0}
+MoveSlideUp = 위로 이동
+MoveSlideDown = 아래로 이동
+MoveSlideLabel = 슬라이드 {0} → {1} 이동
+MoveSlideFailed = 슬라이드를 이동하지 못했습니다: {0}
+SlidesChangedSince = 표시된 후 덱이 변경되어 다시 불러왔습니다. 슬라이드를 다시 이동하세요.
+SlideNumbersStale = 슬라이드 안의 페이지 번호가 이제 틀릴 수 있습니다.
+VersionImage = 이미지 → {0}
+VersionText = 텍스트
+VersionOnSlide = {0} · 슬라이드 {1}
+RestoreOf = v{0} 복원
 # Studio: comments
 CommentMode = 댓글 추가
 CommentModeOn = 요소를 클릭해 댓글 달기

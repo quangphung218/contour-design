@@ -23,8 +23,6 @@ use od_contracts::{
 };
 use std::collections::BTreeMap;
 
-/// Label of the versions manual edits write.
-const VERSION_LABEL: &str = "Manual edit";
 /// Project folder for images uploaded from the Content tab.
 const IMAGES_DIR: &str = "assets";
 /// Inline style properties the Style tab offers (all reported by the
@@ -467,10 +465,11 @@ impl StudioCtx {
         } else {
             Vec::new()
         };
+        let version_label = mm::version_label(&edits, &label, self.shown_slide_untracked());
         let req = SourceEditRequest {
             file,
             edits,
-            label: Some(VERSION_LABEL.to_owned()),
+            label: Some(version_label),
             claim: claim.clone(),
         };
         let file = req.file.clone();
@@ -686,11 +685,14 @@ impl StudioCtx {
             match res {
                 // The fields follow the restored source on its read,
                 // except what was typed and not applied.
-                Ok(_) if shown => {
-                    m.history
-                        .update(|h| if undo { h.undone() } else { h.redone() });
+                Ok(r) => {
+                    // The banner names the version the restore wrote.
+                    self.tools.saved(&r.file.path, r.version.version);
+                    if shown {
+                        m.history
+                            .update(|h| if undo { h.undone() } else { h.redone() });
+                    }
                 }
-                Ok(_) => {}
                 Err(e) => {
                     let why = self.failed_to(T::ManualHistoryFailed, &e);
                     if shown {

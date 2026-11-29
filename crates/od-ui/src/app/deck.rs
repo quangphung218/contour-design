@@ -11,7 +11,7 @@ use crate::i18n::{T, t, tf};
 use crate::preview_bridge::Slide;
 use crate::speaker_notes;
 use leptos::prelude::*;
-use od_contracts::FileResponse;
+use od_contracts::{FileResponse, MoveSlideRequest, MoveSlideResponse, SlidesResponse};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::JsCast;
 
@@ -28,6 +28,175 @@ pub fn load_notes(ctx: StudioCtx, count: u32) {
             ctx.notes.set(speaker_notes::extract(&html, count as usize));
         }
     });
+}
+
+/// The deck's source as a slide move goes over it (`GET …/slides/<path>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlideSource {
+    pub path: String,
+    /// The `ETag` of the source read: the move's `If-Match`.
+    pub tag: String,
+    pub count: u32,
+}
+
+/// Reads the shown deck's slide count and tag for a move. Only when the
+/// source has the slides the preview shows (no slides a script makes):
+/// else no move is offered.
+pub fn load_slide_source(ctx: StudioCtx, count: u32) {
+    ctx.slide_source.set(None);
+    let Some(path) = ctx.active_untracked() else {
+        return;
+    };
+    let rev = ctx.preview_rev.get_untracked();
+    ctx.tasks.spawn(async move {
+        let url = format!("{}/slides/{}", ctx.base(), api::file_path(&path));
+        let Ok(read) = api::get_tagged::<SlidesResponse>(&url).await else {
+            return;
+        };
+        // A newer load (the file written again, another file) reads its own.
+        let same = ctx.preview_rev.get_untracked() == rev
+            && ctx.active_untracked().as_deref() == Some(path.as_str());
+        if let (true, Some(tag)) = (same && read.value.count == count, read.tag) {
+            ctx.slide_source.set(Some(SlideSource { path, tag, count }));
+        }
+    });
+}
+
+/// Where slide `from` lands when moved one place `up` or down, if it can.
+#[must_use]
+pub(super) fn step_to(from: u32, count: u32, up: bool) -> Option<u32> {
+    if up {
+        from.checked_sub(1)
+    } else {
+        (from + 1 < count).then_some(from + 1)
+    }
+}
+
+/// Moves slide `from` to place `to` in the source, as one manual version.
+/// The deck comes back on the slide moved, at its new place.
+/// `refocus`: moved from the menu (the keyboard), so the thumbnail of the
+/// slide moved takes the focus again once the rail is built again; the
+/// one it came from when the move did not happen.
+pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
+    let Some(source) = ctx.slide_source.get_untracked() else {
+        return;
+    };
+    if from == to
+        || from >= source.count
+        || to >= source.count
+        || ctx.slide_moving.get_untracked()
+        || ctx.active_untracked().as_deref() != Some(source.path.as_str())
+    {
+        return;
+    }
+    ctx.slide_moving.set(true);
+    let path = source.path.clone();
+    let req = MoveSlideRequest {
+        file: path.clone(),
+        from,
+        to,
+        count: source.count,
+        label: Some(tf(
+            T::MoveSlideLabel,
+            &[&(from + 1).to_string(), &(to + 1).to_string()],
+        )),
+    };
+    let url = format!("{}/slides/move", ctx.base());
+    let tag = source.tag;
+    // The move lands even if the Studio is left meanwhile.
+    let work = async move { api::post_if_match::<_, MoveSlideResponse>(&url, &req, &tag).await };
+    let focus_after = move |path: &str, at: u32| {
+        if refocus {
+            let until = js_sys::Date::now() + THUMB_FOCUS_MS;
+            ctx.thumb_focus
+                .set_value(Some((path.to_owned(), at, until)));
+        }
+    };
+    ctx.tasks.spawn_then(work, move |res| {
+        ctx.slide_moving.set(false);
+        match &res {
+            Ok(r) => focus_after(&r.file.path, to),
+            Err(_) => focus_after(&path, from),
+        }
+        match res {
+            Ok(r) => {
+                // The reload the write sets off comes back on the slide
+                // moved (as a live reload keeps the slide).
+                ctx.keep_slide(&r.file.path, to);
+                ctx.tools.saved(&r.file.path, r.version.version);
+                // A warning, not a failure: it goes with "Saved to …".
+                if r.numbering_stale {
+                    ctx.tools.add_to_status(t(T::SlideNumbersStale));
+                }
+                ctx.slide_source.update(|s| {
+                    if let Some(s) = s.as_mut().filter(|s| s.path == r.file.path) {
+                        s.tag = format!("\"{}\"", r.tag);
+                    }
+                });
+                // The daemon moved the comments of the slides moved: their
+                // pins show on the slides they were made on.
+                ctx.reload_comments();
+                ctx.reload_preview();
+            }
+            Err(e) if e.changed_since() => {
+                ctx.notice.set(Some(t(T::SlidesChangedSince).to_owned()));
+                ctx.reload_preview();
+            }
+            Err(e) => ctx.notice.set(Some(ctx.failed_to(T::MoveSlideFailed, &e))),
+        }
+    });
+}
+
+/// How long after a move the rail gives the focus back to a thumbnail: the
+/// reloads it sets off (the save's, the watcher's) land within it.
+const THUMB_FOCUS_MS: f64 = 5000.0;
+
+/// Gives the focus to the thumbnail [`StudioCtx::thumb_focus`] names when
+/// nothing has it (the one that had it was built again). Focus somewhere
+/// else, or the time up, drops the wish.
+fn refocus_thumb(ctx: StudioCtx) {
+    let Some((path, at, until)) = ctx.thumb_focus.get_value() else {
+        return;
+    };
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let lost = doc
+        .active_element()
+        .is_none_or(|a| doc.body().is_some_and(|b| *b == a));
+    if js_sys::Date::now() > until || ctx.active_untracked().as_deref() != Some(path.as_str()) {
+        ctx.thumb_focus.set_value(None);
+        return;
+    }
+    if !lost {
+        // Focus on a thumbnail (this or a rail built before) keeps the wish
+        // for the next build; on anything else the user moved on.
+        let on_thumb = doc
+            .active_element()
+            .is_some_and(|a| a.get_attribute("data-testid").as_deref() == Some("deck-thumb"));
+        if !on_thumb {
+            ctx.thumb_focus.set_value(None);
+        }
+        return;
+    }
+    let thumb = doc
+        .query_selector_all("[data-testid=deck-thumb]")
+        .ok()
+        .and_then(|l| l.item(at))
+        .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(el) = thumb {
+        let _ = el.focus();
+    }
+}
+
+/// `position: fixed` beside `el` (a thumbnail), for its menu.
+fn beside(el: &web_sys::Element) -> String {
+    let r = el.get_bounding_client_rect();
+    format!(
+        "position:fixed;top:{}px;left:{}px",
+        r.top(),
+        r.right() + 6.0
+    )
 }
 
 #[component]
@@ -258,27 +427,109 @@ pub fn sync_deck(ctx: StudioCtx) {
 
 /// One small live copy of the deck per slide; each copy is moved to its
 /// slide once its bridge reports the deck (see `StudioCtx::on_bridge`).
+/// A thumbnail dragged onto another moves its slide there; its menu
+/// (right click, the context menu key or Shift+F10) moves it up or down.
 #[component]
 pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
-    move || {
-        let deck = ctx.deck.get()?;
-        if deck.count < 2 || ctx.presenting.get() || ctx.is_viewing() {
-            return None;
+    // The slide being dragged, and the one it is over.
+    let dragged = RwSignal::new(None::<u32>);
+    let over = RwSignal::new(None::<u32>);
+    // The slide whose menu is open, and where.
+    let menu = RwSignal::new(None::<(u32, String)>);
+    let movable = move || ctx.slide_source.with(Option::is_some) && !ctx.slide_moving.get();
+    let open_menu = move |i: u32, ev: &web_sys::Event| {
+        let Some(el) = ev
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        else {
+            return;
+        };
+        ev.prevent_default();
+        menu.set(Some((i, beside(&el))));
+    };
+    let drop_on = move |to: u32| {
+        let from = dragged.get_untracked();
+        dragged.set(None);
+        over.set(None);
+        if let Some(from) = from {
+            move_slide(ctx, from, to, false);
         }
+    };
+    // Built once per deck shown: a slide report (the deck set again) must
+    // not build the thumbnails again under an open menu or a drag, nor
+    // take the focus off the one that has it.
+    let shown = Memo::new(move |_| {
+        let count = ctx.deck.with(|d| d.map(|d| d.count))?;
+        (count >= 2 && !ctx.presenting.get() && !ctx.is_viewing()).then_some(count)
+    });
+    move || {
+        let count = shown.get()?;
         let url = src.get_untracked()?;
+        // Built again after a move from the menu: the focus goes back to
+        // the thumbnail moved, once it is in the page.
+        // The Studio's: gone meanwhile, nothing runs (no state read after
+        // the wait).
+        ctx.tasks
+            .spawn_then(gloo_timers::future::TimeoutFuture::new(0), move |()| {
+                refocus_thumb(ctx);
+            });
         Some(view! {
             <nav class="thumb-rail" aria-label=t(T::Slides) data-testid="thumb-rail">
-                {(0..deck.count)
+                {(0..count)
                     .map(|i| {
                         let label = tf(T::SlideN, &[&(i + 1).to_string()]);
                         view! {
                             <button
                                 class="thumb"
                                 class:active=move || ctx.deck.with(|d| d.is_some_and(|d| d.active == i))
+                                class:drop-before=move || over.get() == Some(i) && dragged.get().is_some_and(|f| f > i)
+                                class:drop-after=move || over.get() == Some(i) && dragged.get().is_some_and(|f| f < i)
+                                class:dragged=move || dragged.get() == Some(i)
                                 title=label.clone()
                                 aria-label=label
+                                aria-haspopup="menu"
+                                draggable=move || movable().to_string()
                                 data-testid="deck-thumb"
                                 on:click=move |_| ctx.slide(Slide::Go(i))
+                                on:contextmenu=move |ev| open_menu(i, &ev)
+                                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                    if ev.shift_key() && ev.key() == "F10" {
+                                        open_menu(i, &ev);
+                                    }
+                                }
+                                on:dragstart=move |ev: web_sys::DragEvent| {
+                                    if !movable() {
+                                        ev.prevent_default();
+                                        return;
+                                    }
+                                    if let Some(dt) = ev.data_transfer() {
+                                        dt.set_effect_allowed("move");
+                                        let _ = dt.set_data("text/plain", &tf(T::SlideN, &[&(i + 1).to_string()]));
+                                    }
+                                    dragged.set(Some(i));
+                                }
+                                on:dragover=move |ev: web_sys::DragEvent| {
+                                    // Only a slide of this rail drops here.
+                                    if dragged.get_untracked().is_some() {
+                                        ev.prevent_default();
+                                        if let Some(dt) = ev.data_transfer() {
+                                            dt.set_drop_effect("move");
+                                        }
+                                        if over.get_untracked() != Some(i) {
+                                            over.set(Some(i));
+                                        }
+                                    }
+                                }
+                                on:drop=move |ev: web_sys::DragEvent| {
+                                    if dragged.get_untracked().is_some() {
+                                        ev.prevent_default();
+                                        drop_on(i);
+                                    }
+                                }
+                                on:dragend=move |_| {
+                                    dragged.set(None);
+                                    over.set(None);
+                                }
                             >
                                 <iframe
                                     data-thumb=i.to_string()
@@ -292,6 +543,36 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
                         }
                     })
                     .collect_view()}
+                <Show when=move || menu.with(Option::is_some)>
+                    <div class="thumb-menu-wrap">
+                        <MenuScrim on_close=move || menu.set(None)/>
+                        {move || menu.get().map(|(i, pos)| {
+                            let item = move |up: bool, label: T, glyph: Glyph, testid: &'static str| {
+                                let to = step_to(i, count, up);
+                                view! {
+                                    <button class="menu-item" role="menuitem" data-testid=testid
+                                        disabled=move || to.is_none() || !movable()
+                                        on:click=move |_| {
+                                            menu.set(None);
+                                            if let Some(to) = to {
+                                                move_slide(ctx, i, to, true);
+                                            }
+                                        }>
+                                        {icon(glyph)}{t(label)}
+                                    </button>
+                                }
+                            };
+                            view! {
+                                <div class="menu left" role="menu" aria-label=tf(T::SlideN, &[&(i + 1).to_string()])
+                                    data-testid="thumb-menu" style=pos
+                                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                                    {item(true, T::MoveSlideUp, Glyph::ChevronUp, "thumb-move-up")}
+                                    {item(false, T::MoveSlideDown, Glyph::ChevronDown, "thumb-move-down")}
+                                </div>
+                            }
+                        })}
+                    </div>
+                </Show>
             </nav>
         })
     }
@@ -329,7 +610,10 @@ pub fn NotesPanel(ctx: StudioCtx) -> impl IntoView {
         // The note is written even if the panel closes or the Studio is
         // left meanwhile; the Studio's notes follow, the panel while open.
         let base = ctx.base();
-        let label = t(T::SpeakerNotes);
+        let label = tf(
+            T::VersionOnSlide,
+            &[t(T::SpeakerNotes), &(deck.active + 1).to_string()],
+        );
         let work = async move {
             let html = api::get_text(&format!("{base}/raw/{}", api::file_path(&path))).await?;
             let next =
@@ -337,7 +621,7 @@ pub fn NotesPanel(ctx: StudioCtx) -> impl IntoView {
             let url = format!(
                 "{base}/content/{}?label={}",
                 api::file_path(&path),
-                api::seg(label)
+                api::seg(&label)
             );
             api::put_text::<FileResponse>(&url, &next).await?;
             Ok(note)
@@ -428,7 +712,23 @@ pub fn NotesPanel(ctx: StudioCtx) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::should_announce;
+    use super::{should_announce, step_to};
+
+    #[test]
+    fn a_slide_steps_up_or_down_within_the_deck() {
+        assert_eq!(step_to(3, 5, true), Some(2));
+        assert_eq!(step_to(3, 5, false), Some(4));
+        assert_eq!(
+            step_to(0, 5, true),
+            None,
+            "the first slide has no place above"
+        );
+        assert_eq!(
+            step_to(4, 5, false),
+            None,
+            "the last slide has no place below"
+        );
+    }
 
     #[test]
     fn a_slide_asked_for_is_not_echoed() {

@@ -10,6 +10,18 @@ use crate::versions::{self, NewVersion};
 use od_contracts::{FileVersion, ProjectFile, PromptSource, VersionSource};
 
 impl Store {
+    /// The page `name` as [`Self::edit_html_tracked`] reads it: the same
+    /// file (spelled as on disk) and the same bytes, so a tag taken here
+    /// is the one an edit compares with.
+    ///
+    /// # Errors
+    /// Project, path and I/O errors.
+    pub fn read_page(&self, project_id: &str, name: &str) -> Result<(ProjectFile, Vec<u8>)> {
+        let root = self.root_for(project_id)?;
+        let safe = as_on_disk(&root.dir, &validate_project_path(name)?);
+        files::read_file(&root, &safe)
+    }
+
     /// Rewrites `name` with `edit(current text)` and records the result as
     /// a manual version labelled `label`. The text before the edit is kept
     /// in the history first, when it is not the current version already.

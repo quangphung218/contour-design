@@ -112,6 +112,11 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 - Serve: `crates/od-server/src/routes/raw.rs:raw`, wrapped by `crates/od-server/src/routes/preview.rs:raw_bridge`
   → `crates/od-preview/src/inject.rs:inject_bridge_keyed` (injects `bridges/od-bridge.js` before author scripts).
 - UI side of the bridge: `crates/od-ui/src/app/bridge.rs:post`, `decode`. Protocol: [`bridges/README.md`](../bridges/README.md).
+- Manual writes (Manual edit, Edit text, a slide moved) go through `crates/od-store/src/edit.rs:Store::edit_html_tracked`
+  as one manual version labelled with what changed (`crates/od-ui/src/manual_model.rs:version_label`).
+  Slide order: `crates/od-ui/src/app/deck.rs:ThumbRail` (drag, menu) → `move_slide`
+  → `POST /api/projects/{id}/slides/move` with the `If-Match` of `GET …/slides/<path>`
+  (`crates/od-server/src/routes/preview_tools.rs:move_slide_route`) → `crates/od-preview/src/slide_order.rs:move_slide`.
 
 ### 6. Export
 

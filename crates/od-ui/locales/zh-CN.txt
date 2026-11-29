@@ -594,6 +594,16 @@ SpeakerNotes = 备注
 NoSpeakerNotes = 这一页还没有演讲者备注。
 Slides = 幻灯片
 SlideN = 第 {0} 页
+MoveSlideUp = 上移
+MoveSlideDown = 下移
+MoveSlideLabel = 移动幻灯片 {0} → {1}
+MoveSlideFailed = 无法移动幻灯片：{0}
+SlidesChangedSince = 演示文稿在显示后已更改并重新加载。请再次移动幻灯片。
+SlideNumbersStale = 幻灯片中的页码现在可能不正确。
+VersionImage = 图片 → {0}
+VersionText = 文本
+VersionOnSlide = {0} · 幻灯片 {1}
+RestoreOf = 恢复 v{0}
 # Studio: comments
 CommentMode = 添加评论
 CommentModeOn = 点击页面元素添加评论

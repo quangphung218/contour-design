@@ -594,6 +594,16 @@ SpeakerNotes = Catatan
 NoSpeakerNotes = Tidak ada catatan pembicara untuk slide ini.
 Slides = Slide
 SlideN = Slide {0}
+MoveSlideUp = Naikkan
+MoveSlideDown = Turunkan
+MoveSlideLabel = Pindahkan slide {0} → {1}
+MoveSlideFailed = Tidak dapat memindahkan slide: {0}
+SlidesChangedSince = Deck berubah sejak ditampilkan dan telah dimuat ulang. Pindahkan slide lagi.
+SlideNumbersStale = Nomor halaman di dalam slide mungkin sekarang salah.
+VersionImage = Gambar → {0}
+VersionText = Teks
+VersionOnSlide = {0} · slide {1}
+RestoreOf = Pulihkan v{0}
 # Studio: comments
 CommentMode = Tambah komentar
 CommentModeOn = Klik elemen untuk berkomentar

@@ -594,6 +594,16 @@ SpeakerNotes = 備忘稿
 NoSpeakerNotes = 這張投影片沒有講者備忘稿。
 Slides = 投影片
 SlideN = 投影片 {0}
+MoveSlideUp = 上移
+MoveSlideDown = 下移
+MoveSlideLabel = 移動投影片 {0} → {1}
+MoveSlideFailed = 無法移動投影片：{0}
+SlidesChangedSince = 簡報在顯示後已變更並重新載入。請再次移動投影片。
+SlideNumbersStale = 投影片中的頁碼現在可能不正確。
+VersionImage = 圖片 → {0}
+VersionText = 文字
+VersionOnSlide = {0} · 投影片 {1}
+RestoreOf = 還原 v{0}
 # Studio: comments
 CommentMode = 新增留言
 CommentModeOn = 點選元素即可留言

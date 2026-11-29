@@ -593,6 +593,16 @@ SpeakerNotes = Notas
 NoSpeakerNotes = Sem notas do apresentador para este slide.
 Slides = Slides
 SlideN = Slide {0}
+MoveSlideUp = Mover para cima
+MoveSlideDown = Mover para baixo
+MoveSlideLabel = Mover slide {0} → {1}
+MoveSlideFailed = Não foi possível mover o slide: {0}
+SlidesChangedSince = A apresentação mudou desde que foi exibida e foi recarregada. Mova o slide novamente.
+SlideNumbersStale = Os números de página nos slides podem estar errados agora.
+VersionImage = Imagem → {0}
+VersionText = Texto
+VersionOnSlide = {0} · slide {1}
+RestoreOf = Restaurar v{0}
 # Studio: comments
 CommentMode = Adicionar comentário
 CommentModeOn = Clique em um elemento para comentar

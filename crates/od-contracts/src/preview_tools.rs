@@ -105,6 +105,45 @@ pub struct SourceEditResponse {
     pub previous_version_id: Option<String>,
 }
 
+/// `GET /api/projects/:id/slides/<path>`: the deck's slides as its source
+/// has them, and the tag of that source (also the `ETag`) a move sends
+/// back as `If-Match`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlidesResponse {
+    pub count: u32,
+    pub tag: String,
+}
+
+/// `POST /api/projects/:id/slides/move` (with `If-Match`): slide `from`
+/// to place `to` (0-based) in `file`, written as a manual version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveSlideRequest {
+    pub file: String,
+    pub from: u32,
+    pub to: u32,
+    /// The slides the preview showed: a source with another count (slides
+    /// a script makes) is refused.
+    pub count: u32,
+    /// Version label; defaults to "Move slide {from} → {to}" (1-based).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveSlideResponse {
+    pub file: ProjectFile,
+    pub version: FileVersion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_version_id: Option<String>,
+    /// A slide that moved shows its old page number (`04 / 05`); the text
+    /// is left as it is.
+    #[serde(default)]
+    pub numbering_stale: bool,
+    /// The tag of the file as written (the next move's `If-Match`).
+    pub tag: String,
+}
+
 /// `POST /api/projects/:id/source-element`: one element as the source
 /// has it, for manual edit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

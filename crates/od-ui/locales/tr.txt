@@ -593,6 +593,16 @@ SpeakerNotes = Notlar
 NoSpeakerNotes = Bu slayt için konuşmacı notu yok.
 Slides = Slaytlar
 SlideN = Slayt {0}
+MoveSlideUp = Yukarı taşı
+MoveSlideDown = Aşağı taşı
+MoveSlideLabel = Slayt {0} → {1} taşı
+MoveSlideFailed = Slayt taşınamadı: {0}
+SlidesChangedSince = Sunum gösterildikten sonra değişti ve yeniden yüklendi. Slaytı yeniden taşıyın.
+SlideNumbersStale = Slaytlardaki sayfa numaraları artık yanlış olabilir.
+VersionImage = Görsel → {0}
+VersionText = Metin
+VersionOnSlide = {0} · slayt {1}
+RestoreOf = v{0} geri yükle
 # Studio: comments
 CommentMode = Yorum ekle
 CommentModeOn = Yorum yapmak için bir öğeye tıklayın
