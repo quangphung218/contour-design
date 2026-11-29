@@ -831,6 +831,16 @@ impl StudioCtx {
         if shown.as_deref() == Some(changed.path.as_str()) || shown.is_none() {
             self.reload_preview();
         }
+        // A page written outside the daemon's writes (an agent's own Write,
+        // an editor) may have moved the slides its comments are on: the
+        // daemon lists each where its slide is now, so the pins follow
+        // before the turn ends.
+        if self
+            .comments
+            .with_untracked(|c| super::preview_comments::on_slides_of(c, &changed.path))
+        {
+            self.reload_comments();
+        }
     }
 
     /// The agent the next run uses, and whether it can be steered.

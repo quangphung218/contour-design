@@ -43,6 +43,11 @@ pub struct CommentDraft {
     /// The deck slide its element was picked on: sent with it, and the box
     /// shows only over that slide.
     pub slide: Option<u32>,
+    /// The tag of the page the preview showed when its element was picked
+    /// (`GET …/slides`): `slide` and the selector are places on that page.
+    /// Sent with it (`pageTag`), the daemon takes them to where that slide
+    /// is on the page on disk (a Restore, an undo, an agent's turn since).
+    pub page: Option<String>,
     /// Being saved: not sent again, not cancelled (its images are the
     /// comment's), whether its box went meanwhile or not.
     pub sending: bool,
@@ -59,6 +64,8 @@ pub struct CommentDraft {
 pub struct Waiting {
     pub picked: Picked,
     pub slide: Option<u32>,
+    /// As [`CommentDraft::page`].
+    pub page: Option<String>,
 }
 
 impl CommentDraft {
@@ -156,13 +163,24 @@ pub fn drop_deleted_comments(list: &mut Vec<PreviewComment>, gone: impl Fn(&str)
     any
 }
 
+/// Whether `file` has comments pinned on its slides (open or attached):
+/// those a write of it may move to other slides.
+pub fn on_slides_of(list: &[PreviewComment], file: &str) -> bool {
+    list.iter().any(|c| {
+        c.file_path == file
+            && c.slide_index.is_some()
+            && matches!(c.status, CommentStatus::Open | CommentStatus::Attached)
+    })
+}
+
 /// `od:locate` id of `file`'s draft on the element `selector`. It names the
 /// selector: an answer for an element picked before is not this one's.
 fn draft_locate_id(file: &str, selector: &str) -> String {
     format!("od-draft:{file}:{selector}")
 }
 
-/// `picked` in comment mode on `file`, on deck slide `slide`: a new draft,
+/// `picked` in comment mode on `file`, on deck slide `slide` of the page
+/// tagged `page` (the one the preview shows, if known): a new draft,
 /// or the draft there, with its note and images, on the element picked
 /// now. A draft being sent stays as it is. A draft hidden on another slide
 /// with something in it (or being sent) keeps its element: the pick waits
@@ -175,28 +193,35 @@ pub fn pick_draft(
     file: &str,
     picked: Picked,
     slide: Option<u32>,
+    page: Option<&str>,
     count: Option<u32>,
 ) {
+    let page = page.map(str::to_owned);
     match drafts.get_mut(file) {
         Some(d)
             if draft_slide_shown(d.slide, slide, count).is_none() && (d.sending || d.unsent()) =>
         {
-            d.waiting = Some(Waiting { picked, slide });
+            d.waiting = Some(Waiting {
+                picked,
+                slide,
+                page,
+            });
         }
         Some(d) if d.sending => {}
         Some(d) => {
             d.picked = picked;
             d.lost = false;
             d.slide = slide;
+            d.page = page;
             d.waiting = None;
         }
         None => {
-            drafts.insert(file.to_owned(), new_draft(picked, slide));
+            drafts.insert(file.to_owned(), new_draft(picked, slide, page));
         }
     }
 }
 
-fn new_draft(picked: Picked, slide: Option<u32>) -> CommentDraft {
+fn new_draft(picked: Picked, slide: Option<u32>, page: Option<String>) -> CommentDraft {
     CommentDraft {
         id: NEXT_DRAFT.fetch_add(1, Ordering::Relaxed),
         picked,
@@ -204,6 +229,7 @@ fn new_draft(picked: Picked, slide: Option<u32>) -> CommentDraft {
         images: Vec::new(),
         lost: false,
         slide,
+        page,
         sending: false,
         uploads: Vec::new(),
         waiting: None,
@@ -219,7 +245,7 @@ fn take_waiting(drafts: &mut CommentDrafts, file: &str) -> Option<CommentDraft> 
         return None;
     }
     let w = d.waiting.clone()?;
-    drafts.insert(file.to_owned(), new_draft(w.picked, w.slide))
+    drafts.insert(file.to_owned(), new_draft(w.picked, w.slide, w.page))
 }
 
 /// The draft `id` saved with the note `note` and the images `sent`: it
@@ -291,14 +317,16 @@ pub fn draft_anchors(drafts: &CommentDrafts, file: &str) -> Option<(u64, Vec<Sli
 
 /// The draft `id` once the slides of its file moved: each anchor `sent`
 /// ([`draft_anchors`]) it still holds (not picked again meanwhile) takes
-/// the place the daemon answered (`got`, in the same order). One that
-/// cannot follow its slide (no selector) waits for its element picked
-/// again, as one not found. False when nothing changed.
+/// the place the daemon answered (`got`, in the same order), a place on
+/// the page the move wrote (tagged `page`). One that cannot follow its
+/// slide (no selector) waits for its element picked again, as one not
+/// found. False when nothing changed.
 pub fn follow_moved_draft(
     drafts: &mut CommentDrafts,
     id: u64,
     sent: &[SlideAnchor],
     got: &[SlideAnchor],
+    page: &str,
 ) -> bool {
     let Some(d) = draft_by_id_mut(drafts, id) else {
         return false;
@@ -313,6 +341,7 @@ pub fn follow_moved_draft(
             changed |= s != g;
             d.slide = Some(g.slide);
             d.picked.selector.clone_from(&g.selector);
+            d.page = Some(page.to_owned());
             if g.selector.is_empty() {
                 d.lost = true;
             }
@@ -325,6 +354,7 @@ pub fn follow_moved_draft(
             changed |= s != g;
             w.slide = Some(g.slide);
             w.picked.selector.clone_from(&g.selector);
+            w.page = Some(page.to_owned());
         }
     }
     changed
@@ -477,8 +507,12 @@ impl StudioCtx {
         };
         let deck = self.deck.get_untracked();
         let (slide, count) = (deck.map(|d| d.active), deck.map(|d| d.count));
+        // The page shown: its slide places are the ones picked on.
+        let page = self
+            .slide_source
+            .with_untracked(|s| s.as_ref().filter(|s| s.path == file).map(|s| s.page_tag()));
         self.comment_drafts
-            .update(|d| pick_draft(d, &file, picked, slide, count));
+            .update(|d| pick_draft(d, &file, picked, slide, page.as_deref(), count));
     }
 
     /// The shown file's draft element answered `od:locate`.
@@ -581,6 +615,28 @@ impl StudioCtx {
     }
 }
 
+/// The comment the draft `d` on `file` makes, with `note`.
+fn comment_request(file: &str, d: &CommentDraft, note: &str) -> CreateCommentRequest {
+    let picked = &d.picked;
+    CreateCommentRequest {
+        file_path: file.to_owned(),
+        element_id: picked.od_id.clone().unwrap_or_default(),
+        selector: picked.selector.clone(),
+        label: picked.tag.clone(),
+        text: picked.text.clone(),
+        position: picked.rect,
+        html_hint: String::new(),
+        // The slide it was picked on, not the one shown now.
+        slide_index: d.slide,
+        note: note.to_owned(),
+        status: Some(CommentStatus::Attached),
+        attachments: d.images.clone(),
+        // The page those places are on: the daemon takes them to the page
+        // on disk (a Restore, an undo, a turn since it was picked).
+        page_tag: d.page.clone(),
+    }
+}
+
 /// Saves the draft `id` as a comment, with `note`, unless it is being
 /// sent already. `draft` and `error` are the draft box's.
 fn add_comment(
@@ -601,22 +657,7 @@ fn add_comment(
     if d.sending || d.lost || slide_gone || !d.uploads.is_empty() {
         return;
     }
-    let picked = d.picked;
-    let req = CreateCommentRequest {
-        file_path: file.clone(),
-        element_id: picked.od_id.clone().unwrap_or_default(),
-        selector: picked.selector.clone(),
-        label: picked.tag.clone(),
-        text: picked.text.clone(),
-        position: picked.rect,
-        html_hint: String::new(),
-        // The slide it was picked on, not the one shown now.
-        slide_index: d.slide,
-        note: note.clone(),
-        status: Some(CommentStatus::Attached),
-        attachments: d.images.clone(),
-        page_tag: None,
-    };
+    let req = comment_request(&file, &d, &note);
     let sent = d.images;
     // By id: a rename while it is sent moves it to another file.
     let set_sending = move |on: bool| {
@@ -1029,9 +1070,9 @@ mod draft_tests {
     #[test]
     fn each_file_keeps_its_own_draft() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(&mut drafts, "a.html", "Bigger", &["comments/ref.png"]);
-        pick_draft(&mut drafts, "b.html", picked("p"), None, None);
+        pick_draft(&mut drafts, "b.html", picked("p"), None, None, None);
         assert_eq!(
             drafts["a.html"].note, "Bigger",
             "b.html's pick leaves a.html's"
@@ -1046,10 +1087,10 @@ mod draft_tests {
     #[test]
     fn an_element_picked_again_keeps_the_note_and_images() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(&mut drafts, "a.html", "Bigger", &["comments/ref.png"]);
         drafts.get_mut("a.html").unwrap().lost = true;
-        pick_draft(&mut drafts, "a.html", picked("h2"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h2"), None, None, None);
         let d = &drafts["a.html"];
         assert_eq!(d.picked.selector, "h2");
         assert_eq!(
@@ -1061,7 +1102,7 @@ mod draft_tests {
     #[test]
     fn the_draft_element_found_again_or_not() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         let at = CommentRect {
             x: 10.0,
             y: 20.0,
@@ -1088,7 +1129,7 @@ mod draft_tests {
         let other = [found(draft_locate_id("a.html", "h1"), Some(at))];
         assert!(locate_draft(&mut drafts, "a.html", &other));
         assert!(drafts["a.html"].lost, "other text: pick it again");
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         let gone = [found(draft_locate_id("a.html", "h1"), None)];
         assert!(locate_draft(&mut drafts, "a.html", &gone));
         assert!(drafts["a.html"].lost, "pick it again");
@@ -1097,15 +1138,68 @@ mod draft_tests {
     #[test]
     fn the_draft_keeps_the_slide_it_was_picked_on() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(1), None);
+        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(1), None, None);
         assert_eq!(drafts["deck.html"].slide, Some(1));
         // Shown over its own slide only, as the pins.
         assert!(on_slide(Some(1), Some(1)));
         assert!(!on_slide(Some(1), Some(0)), "slide 1 shown: the box hides");
         assert!(on_slide(Some(1), None), "deck not known yet");
         assert!(on_slide(None, Some(0)), "picked on no deck");
-        pick_draft(&mut drafts, "deck.html", picked("h2"), Some(2), None);
+        pick_draft(&mut drafts, "deck.html", picked("h2"), Some(2), None, None);
         assert_eq!(drafts["deck.html"].slide, Some(2), "picked again there");
+    }
+
+    #[test]
+    fn a_draft_keeps_the_page_it_was_picked_on_and_sends_it() {
+        let mut drafts = CommentDrafts::new();
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked("h1"),
+            Some(3),
+            Some("p1"),
+            None,
+        );
+        let d = &drafts["deck.html"];
+        assert_eq!(d.page.as_deref(), Some("p1"));
+        // Sent after a Restore: the places are on the page it was picked on.
+        let req = comment_request("deck.html", d, "Bigger");
+        assert_eq!(
+            (req.slide_index, req.page_tag.as_deref()),
+            (Some(3), Some("p1"))
+        );
+        // Picked again on another page shown: that page.
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked("h2"),
+            Some(3),
+            Some("p0"),
+            None,
+        );
+        assert_eq!(drafts["deck.html"].page.as_deref(), Some("p0"));
+        // An element picked on another slide waits with the page it was
+        // picked on, and a draft started from it takes that page.
+        typed(&mut drafts, "deck.html", "Bigger", &[]);
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked("p"),
+            Some(0),
+            Some("p2"),
+            None,
+        );
+        let d = &drafts["deck.html"];
+        assert_eq!(d.page.as_deref(), Some("p0"), "the draft keeps its page");
+        assert_eq!(d.waiting.as_ref().unwrap().page.as_deref(), Some("p2"));
+        take_waiting(&mut drafts, "deck.html");
+        assert_eq!(drafts["deck.html"].page.as_deref(), Some("p2"));
+        // Not known (no deck, the tag not read yet): none sent.
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
+        assert_eq!(
+            comment_request("a.html", &drafts["a.html"], "x").page_tag,
+            None
+        );
     }
 
     #[test]
@@ -1116,44 +1210,101 @@ mod draft_tests {
             selector: selector.to_owned(),
         };
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "deck.html", picked(&h1(4)), Some(3), None);
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(4)),
+            Some(3),
+            Some("p0"),
+            None,
+        );
         typed(&mut drafts, "deck.html", "Shorter title", &[]);
         // Slide 1 shown, an element picked there waits.
-        pick_draft(&mut drafts, "deck.html", picked(&h1(1)), Some(0), None);
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(1)),
+            Some(0),
+            Some("p0"),
+            None,
+        );
         let (id, sent) = draft_anchors(&drafts, "deck.html").expect("on slides");
         assert_eq!(sent, [a(3, &h1(4)), a(0, &h1(1))]);
         assert!(draft_anchors(&drafts, "other.html").is_none());
 
         // Slide 4 dragged to place 2: the daemon answers where they are.
         let got = [a(1, &h1(2)), a(0, &h1(1))];
-        assert!(follow_moved_draft(&mut drafts, id, &sent, &got));
+        assert!(follow_moved_draft(&mut drafts, id, &sent, &got, "p1"));
         let d = &drafts["deck.html"];
-        // Sent now, it goes with slide index 1 (the comment's `slide_index`).
+        // Sent now, it goes with slide index 1 (the comment's `slide_index`)
+        // on the page the move wrote: the daemon takes it no further.
         assert_eq!(
-            (d.slide, d.picked.selector.as_str()),
-            (Some(1), h1(2).as_str())
+            (d.slide, d.picked.selector.as_str(), d.page.as_deref()),
+            (Some(1), h1(2).as_str(), Some("p1"))
+        );
+        assert_eq!(
+            comment_request("deck.html", d, "x").page_tag.as_deref(),
+            Some("p1")
         );
         assert!(!d.lost);
         assert_eq!(d.note, "Shorter title", "the note stays");
         let w = d.waiting.as_ref().unwrap();
         assert_eq!(
-            (w.slide, w.picked.selector.as_str()),
-            (Some(0), h1(1).as_str())
+            (w.slide, w.picked.selector.as_str(), w.page.as_deref()),
+            (Some(0), h1(1).as_str(), Some("p1"))
         );
 
         // Picked again while the move was on its way: that pick stays.
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "deck.html", picked(&h1(4)), Some(3), None);
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(4)),
+            Some(3),
+            None,
+            None,
+        );
         let (id, sent) = draft_anchors(&drafts, "deck.html").unwrap();
-        pick_draft(&mut drafts, "deck.html", picked(&h1(5)), Some(4), None);
-        assert!(!follow_moved_draft(&mut drafts, id, &sent, &[a(1, &h1(2))]));
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(5)),
+            Some(4),
+            Some("p0"),
+            None,
+        );
+        assert!(!follow_moved_draft(
+            &mut drafts,
+            id,
+            &sent,
+            &[a(1, &h1(2))],
+            "p1"
+        ));
         assert_eq!(drafts["deck.html"].slide, Some(4));
+        assert_eq!(
+            drafts["deck.html"].page.as_deref(),
+            Some("p0"),
+            "its own page"
+        );
 
         // An anchor that cannot follow its slide: picked again, not sent.
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "deck.html", picked(&h1(4)), Some(3), None);
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(4)),
+            Some(3),
+            None,
+            None,
+        );
         let (id, sent) = draft_anchors(&drafts, "deck.html").unwrap();
-        assert!(follow_moved_draft(&mut drafts, id, &sent, &[a(1, "")]));
+        assert!(follow_moved_draft(
+            &mut drafts,
+            id,
+            &sent,
+            &[a(1, "")],
+            "p1"
+        ));
         let d = &drafts["deck.html"];
         assert_eq!(
             (d.slide, d.picked.selector.as_str(), d.lost),
@@ -1162,21 +1313,21 @@ mod draft_tests {
 
         // A draft on no deck has no anchor.
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         assert!(draft_anchors(&drafts, "a.html").is_none());
     }
 
     #[test]
     fn a_draft_being_sent_is_not_cancelled_or_picked_over() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(&mut drafts, "a.html", "Bigger", &["comments/ref.png"]);
         drafts.get_mut("a.html").unwrap().sending = true;
         assert!(
             cancel_draft(&mut drafts, "a.html").is_none(),
             "its images are the comment's"
         );
-        pick_draft(&mut drafts, "a.html", picked("h2"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h2"), None, None, None);
         assert_eq!(drafts["a.html"].picked.selector, "h1", "sent as picked");
         drafts.get_mut("a.html").unwrap().sending = false;
         assert!(cancel_draft(&mut drafts, "a.html").is_some());
@@ -1186,10 +1337,10 @@ mod draft_tests {
     #[test]
     fn a_pick_over_another_slide_leaves_a_draft_hidden_there() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(1), None);
+        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(1), None, None);
         typed(&mut drafts, "deck.html", "About slide two", &[]);
         // Slide 0 shown: the note does not move to an element unseen.
-        pick_draft(&mut drafts, "deck.html", picked("h2"), Some(0), None);
+        pick_draft(&mut drafts, "deck.html", picked("h2"), Some(0), None, None);
         let d = &drafts["deck.html"];
         assert_eq!((d.picked.selector.as_str(), d.slide), ("h1", Some(1)));
         let w = d.waiting.as_ref().expect("the pick waits");
@@ -1202,8 +1353,8 @@ mod draft_tests {
         assert_eq!((d.note.as_str(), d.waiting.is_none()), ("", true));
         // Picked again on its own slide: the waiting pick goes.
         typed(&mut drafts, "deck.html", "About slide one", &[]);
-        pick_draft(&mut drafts, "deck.html", picked("h3"), Some(2), None);
-        pick_draft(&mut drafts, "deck.html", picked("p"), Some(0), None);
+        pick_draft(&mut drafts, "deck.html", picked("h3"), Some(2), None, None);
+        pick_draft(&mut drafts, "deck.html", picked("p"), Some(0), None, None);
         let d = &drafts["deck.html"];
         assert_eq!(
             (d.picked.selector.as_str(), d.waiting.is_none()),
@@ -1211,7 +1362,7 @@ mod draft_tests {
         );
         // Nothing typed yet: nothing to lose, the draft moves.
         typed(&mut drafts, "deck.html", " ", &[]);
-        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(2), None);
+        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(2), None, None);
         assert_eq!(drafts["deck.html"].slide, Some(2));
         assert!(drafts["deck.html"].waiting.is_none());
     }
@@ -1219,9 +1370,9 @@ mod draft_tests {
     #[test]
     fn a_draft_being_sent_is_not_given_up_for_a_pick_elsewhere() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(1), None);
+        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(1), None, None);
         drafts.get_mut("deck.html").unwrap().sending = true;
-        pick_draft(&mut drafts, "deck.html", picked("h2"), Some(0), None);
+        pick_draft(&mut drafts, "deck.html", picked("h2"), Some(0), None, None);
         assert!(drafts["deck.html"].waiting.is_some(), "told where it is");
         assert!(take_waiting(&mut drafts, "deck.html").is_none());
         assert_eq!(drafts["deck.html"].picked.selector, "h1");
@@ -1230,13 +1381,13 @@ mod draft_tests {
     #[test]
     fn images_landing_while_it_is_sent_stay_in_the_draft() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(&mut drafts, "a.html", "Bigger", &["comments/a.png"]);
         let sent = ["comments/a.png".to_owned()];
         let at = id(&drafts, "a.html");
         sent_draft(&mut drafts, at, "Bigger", &sent);
         assert!(drafts.is_empty(), "all sent: the draft goes");
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(
             &mut drafts,
             "a.html",
@@ -1260,7 +1411,7 @@ mod draft_tests {
     #[test]
     fn words_typed_while_it_is_sent_stay_in_the_draft() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(&mut drafts, "a.html", "Bigger ", &["comments/a.png"]);
         drafts.get_mut("a.html").unwrap().sending = true;
         // Typed on while the comment was saved.
@@ -1297,7 +1448,7 @@ mod draft_tests {
     #[test]
     fn an_image_on_its_way_is_work_not_sent() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         assert!(
             unsent_files(&drafts).is_empty(),
             "an element picked, nothing more"
@@ -1314,10 +1465,10 @@ mod draft_tests {
     fn a_draft_follows_its_file_renamed_or_moved() {
         use super::super::drafts::Move;
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(&mut drafts, "a.html", "Keep this", &["comments/a.png"]);
-        pick_draft(&mut drafts, "pages/b.html", picked("p"), None, None);
-        pick_draft(&mut drafts, "z.html", picked("p"), None, None);
+        pick_draft(&mut drafts, "pages/b.html", picked("p"), None, None, None);
+        pick_draft(&mut drafts, "z.html", picked("p"), None, None, None);
         let (a, b) = (id(&drafts, "a.html"), id(&drafts, "pages/b.html"));
         drafts.get_mut("a.html").unwrap().sending = true;
         rename_drafts(
@@ -1352,14 +1503,14 @@ mod draft_tests {
     fn a_drafts_images_follow_their_folder_moved_or_their_rename() {
         use super::super::drafts::Move;
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(
             &mut drafts,
             "a.html",
             "Send after",
             &["comments/a.png", "comments/b.png"],
         );
-        pick_draft(&mut drafts, "c.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "c.html", picked("h1"), None, None, None);
         typed(&mut drafts, "c.html", "Kept", &["shots/c.png"]);
         let left = rename_drafts(
             &mut drafts,
@@ -1390,9 +1541,9 @@ mod draft_tests {
         use super::super::drafts::Move;
         let mut drafts = CommentDrafts::new();
         // a.html deleted, the list not read again: its draft is still here.
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(&mut drafts, "a.html", "About Alpha", &["comments/a.png"]);
-        pick_draft(&mut drafts, "b.html", picked("p"), None, None);
+        pick_draft(&mut drafts, "b.html", picked("p"), None, None, None);
         typed(&mut drafts, "b.html", "About Beta", &[]);
         let left = rename_drafts(
             &mut drafts,
@@ -1413,7 +1564,7 @@ mod draft_tests {
         let gone = ["comments/a.png".to_owned(), "pages/".to_owned()];
         let at = |p: &str| super::super::drafts::is_moving(&gone, p);
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "x.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "x.html", picked("h1"), None, None, None);
         typed(
             &mut drafts,
             "x.html",
@@ -1464,9 +1615,42 @@ mod draft_tests {
     }
 
     #[test]
+    fn a_write_reads_again_only_the_comments_pinned_on_its_slides() {
+        let comment = |file: &str, slide: Option<u32>, status| PreviewComment {
+            id: file.to_owned(),
+            project_id: "p".into(),
+            conversation_id: "c".into(),
+            file_path: file.to_owned(),
+            element_id: String::new(),
+            selector: "h1".into(),
+            label: "h1".into(),
+            text: String::new(),
+            position: CommentRect::default(),
+            html_hint: String::new(),
+            slide_index: slide,
+            note: "n".into(),
+            status,
+            attachments: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let open = |slide| comment("deck.html", slide, CommentStatus::Open);
+        assert!(on_slides_of(&[open(None), open(Some(3))], "deck.html"));
+        let attached = comment("deck.html", Some(3), CommentStatus::Attached);
+        assert!(on_slides_of(&[attached], "deck.html"));
+        assert!(!on_slides_of(&[open(Some(3))], "other.html"));
+        assert!(!on_slides_of(&[open(None)], "deck.html"), "on no slide");
+        // Sent with a turn, or resolved: no pin to move.
+        for status in [CommentStatus::Applying, CommentStatus::Resolved] {
+            let c = comment("deck.html", Some(3), status);
+            assert!(!on_slides_of(&[c], "deck.html"), "{status:?}");
+        }
+    }
+
+    #[test]
     fn a_draft_renamed_while_it_is_sent_goes_when_it_is_saved() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         typed(&mut drafts, "a.html", "Bigger", &["comments/a.png"]);
         let at = id(&drafts, "a.html");
         drafts.get_mut("a.html").unwrap().sending = true;
@@ -1479,7 +1663,7 @@ mod draft_tests {
     #[test]
     fn an_image_lands_in_its_draft_whatever_its_file_is_called_now() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
         drafts.get_mut("a.html").unwrap().uploads.push(7);
         let d = drafts.remove("a.html").unwrap();
         drafts.insert("c.html".into(), d);
@@ -1511,9 +1695,23 @@ mod draft_tests {
     #[test]
     fn a_pick_over_a_deck_that_lost_the_draft_slide_takes_the_note() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "deck.html", picked("h1"), Some(1), Some(3));
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked("h1"),
+            Some(1),
+            None,
+            Some(3),
+        );
         typed(&mut drafts, "deck.html", "Slide two note", &[]);
-        pick_draft(&mut drafts, "deck.html", picked("h2"), Some(0), Some(1));
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked("h2"),
+            Some(0),
+            None,
+            Some(1),
+        );
         let d = &drafts["deck.html"];
         assert_eq!(
             (
@@ -1529,9 +1727,9 @@ mod draft_tests {
     #[test]
     fn a_file_being_renamed_keeps_its_draft() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
-        pick_draft(&mut drafts, "pages/b.html", picked("h1"), None, None);
-        pick_draft(&mut drafts, "gone.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
+        pick_draft(&mut drafts, "pages/b.html", picked("h1"), None, None, None);
+        pick_draft(&mut drafts, "gone.html", picked("h1"), None, None, None);
         // The watcher lists the files before the rename's answer came.
         let present = ["c.html".to_owned()];
         let moving = ["a.html".to_owned(), "pages/".to_owned()];
@@ -1548,8 +1746,8 @@ mod draft_tests {
     #[test]
     fn a_file_gone_takes_its_draft() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
-        pick_draft(&mut drafts, "b.html", picked("h1"), None, None);
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
+        pick_draft(&mut drafts, "b.html", picked("h1"), None, None, None);
         let gone = drop_gone(&mut drafts, |f| f == "b.html");
         assert_eq!(gone.len(), 1);
         assert_eq!(drafts.keys().collect::<Vec<_>>(), ["b.html"]);
@@ -1558,7 +1756,7 @@ mod draft_tests {
     #[test]
     fn only_images_nothing_holds_are_orphans() {
         let mut drafts = CommentDrafts::new();
-        pick_draft(&mut drafts, "b.html", picked("p"), None, None);
+        pick_draft(&mut drafts, "b.html", picked("p"), None, None, None);
         typed(&mut drafts, "b.html", "", &["comments/b.png"]);
         let comment: PreviewComment = serde_json::from_value(serde_json::json!({
             "id": "c1", "projectId": "p", "conversationId": "c", "filePath": "a.html",
