@@ -243,6 +243,15 @@ try {
     const cardBox = await card.boundingBox();
     const gap = cardBox.y - (seg.y + seg.height);
     assert.ok(gap < 48, `gap under the mode switch: ${gap}px`);
+    // Two columns (nav + content), not three: every section's title and
+    // note sit above its content, and the card spans the content column.
+    const mainBox = await page.locator('.settings-main').boundingBox();
+    assert.ok(cardBox.width > mainBox.width * 0.9, `card ${cardBox.width}px of ${mainBox.width}px at 1440`);
+    for (const id of await page.locator('.settings-main > .settings-section').evaluateAll((els) => els.map((e) => e.id))) {
+      const intro = await page.locator(`#${id} > .section-intro`).boundingBox();
+      const next = await page.locator(`#${id} > :not(.section-intro)`).first().boundingBox();
+      if (intro && next) assert.ok(next.y >= intro.y + intro.height - 1, `${id}: content starts under its title`);
+    }
     const summary = page.getByTestId('advanced-env').locator('summary');
     await summary.waitFor();
     assert.equal(await summary.locator('.ico').count(), 1, 'Advanced has a chevron');
