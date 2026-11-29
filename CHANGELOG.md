@@ -8,6 +8,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta.78] - 2026-11-29
+
 ### Added
 
 - Deck slides move by dragging a thumbnail or from its menu, without the agent; History names each manual edit and its slide.
@@ -1575,7 +1577,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.77...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.78...HEAD
+[0.2.0-beta.78]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.77...v0.2.0-beta.78
 [0.2.0-beta.77]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.76...v0.2.0-beta.77
 [0.2.0-beta.76]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.75...v0.2.0-beta.76
 [0.2.0-beta.75]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.74...v0.2.0-beta.75
