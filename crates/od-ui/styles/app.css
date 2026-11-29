@@ -581,7 +581,11 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .settings-nav-link:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .settings-nav-link[aria-current] { background: var(--color-surface-raised); color: var(--color-text); font-weight: var(--weight-medium); box-shadow: var(--shadow-xs), inset 0 0 0 1px var(--color-border-subtle); }
 .settings-main { min-width: 0; }
-.settings-main .settings-section { grid-template-columns: 200px minmax(0, 1fr); scroll-margin-top: var(--space-6); }
+/* Two columns only (nav + content): each section's title and note sit above it, not in a column of their own. */
+.settings-main .settings-section { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); scroll-margin-top: var(--space-6); }
+.settings-main .settings-section > :not(.section-intro) { grid-column: 1; }
+.settings-main .settings-section > .section-intro, .settings-main .settings-section > .section-intro:has(+ .segmented) { grid-row: auto; }
+.settings-main .section-intro p { max-width: 64ch; }
 .settings-main > .settings-section:first-child { border-top: 0; padding-top: 0; }
 .settings-section > .segmented { justify-self: start; align-self: start; margin-bottom: var(--space-3); }
 /* The intro spans the mode switch and the card under it, so a tall intro
