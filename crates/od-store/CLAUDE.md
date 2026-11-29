@@ -99,7 +99,13 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     from its own page, in one transaction under `versions_guard` (`Store::follow_comments`): found or kept,
     the page written is its page; lost, it stays on its page. Reads rebase without writing
     (`Store::comments_on_disk`). The rule comes from od-server (`slide_follow::rebase`); od-store parses no HTML.
-    - `src/comment_pages.rs::tests` (one per case), `tests/store.rs::a_database_from_before_page_digest_keeps_its_comments`
+    Those reads never wait on the history folder an agent's shell can change: a snapshot is read with
+    `od_fs::nofollow` (`versions::read_snapshot`: no link, no FIFO, at most `MAX_SNAPSHOT_BYTES`), the manifest
+    opened `O_NONBLOCK` and read only when it is a regular file; what cannot be read is no page, and the comment
+    stays as stored.
+    - `src/comment_pages.rs::tests` (one per case; `a_comment_on_a_page_changed_twice_outside_is_listed_on_its_slide`
+      holds the snapshot of the page commented; `a_fifo_snapshot_never_holds_a_read`, `a_fifo_manifest_never_holds_a_read`),
+      `src/versions.rs::a_manifest_that_is_no_file_is_not_read`, `tests/store.rs::a_database_from_before_page_digest_keeps_its_comments`
 
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell
