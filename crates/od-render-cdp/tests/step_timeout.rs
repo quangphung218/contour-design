@@ -146,10 +146,12 @@ async fn a_browser_killed_during_an_export_fails_it_at_once() {
         .expect("the export still waits 20 s after the browser was killed")
         .unwrap();
     let took = killed.elapsed();
-    // Settling, as a rule; still opening the page on a slow machine.
+    // Settling, as a rule; still opening the page on a slow machine; still
+    // starting under a loaded `make check` (4 s was not enough there).
     let msg = match result {
         Err(RenderError::Failed(msg)) if msg.contains("the browser quit while") => msg,
         Err(RenderError::Unavailable(msg)) if msg.contains("quit before it showed the page") => msg,
+        Err(RenderError::Unavailable(msg)) if msg.contains("before websocket URL") => msg,
         other => panic!("{other:?}"),
     };
     eprintln!("failed {took:?} after the kill: {msg}");
