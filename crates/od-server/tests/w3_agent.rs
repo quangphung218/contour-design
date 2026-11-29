@@ -437,6 +437,7 @@ async fn restart_puts_applying_comments_back_to_attached() {
                 note: "bigger".into(),
                 status: Some(CommentStatus::Applying),
                 attachments: Vec::new(),
+                page_tag: None,
             },
         )
         .unwrap();
