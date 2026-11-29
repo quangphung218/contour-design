@@ -17,6 +17,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Fixed
 
 - Home opens on your designs once you have some; Export on a Motion film offers MP4 and reuses the unchanged film; export names drop "…".
+- Settings is two columns: each section's title and note sit above its content instead of in a third column.
 - A duplicated project is named "Copy of …", numbered when taken, keeps every page's version history, and opens ready to rename (#379).
 - A deck stays on the slide shown after an image upload, a text edit or a restored version; the presenter opens on that slide.
 - Editable PPTX keeps the deck's real font, one-sided borders, list bullets and the page language instead of `-apple-system`, closed frames and en-US.
