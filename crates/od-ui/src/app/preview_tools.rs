@@ -277,6 +277,17 @@ impl Tools {
         self.manual.forget(last, now);
     }
 
+    /// Adds `text` to the status line shown (a warning that goes with
+    /// "Saved to …"). Safe after an `await`, like [`Self::note`].
+    pub fn add_to_status(self, text: &str) {
+        let _ = self.status.try_update(|s| {
+            if let Some(s) = s {
+                s.push(' ');
+                s.push_str(text);
+            }
+        });
+    }
+
     /// A status line for whatever file is shown.
     /// Safe after an `await`: the Studio may be gone by then.
     pub fn note(self, text: String) {

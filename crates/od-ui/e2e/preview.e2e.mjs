@@ -969,7 +969,9 @@ paint();
   await onSlide('Five 4', '2 / 5');
   await stays(async () => (await counter.textContent()) === '2 / 5', 'still on the slide moved');
   assert.equal(await versionCount(), versionsBefore + 1, 'one version for the move');
-  await page.getByTestId('notice').filter({ hasText: 'Page numbers inside the slides may now be wrong.' }).waitFor();
+  // A warning beside "Saved to …" (an info line), not an error toast.
+  await page.getByTestId('tool-status').filter({ hasText: 'Page numbers inside the slides may now be wrong.' }).waitFor();
+  assert.equal(await page.getByTestId('notice').count(), 0, 'no error toast for the warning');
   assert.ok((await fileText('five.html')).includes('<h1>Five 4</h1><img src="logo.png" alt="Logo" width="80" height="80"><p class="page-n">04 / 05</p>'), 'the numbers left as they were');
   await page.getByTestId('history').click();
   await until(async () => (await page.getByTestId('version').first().getByTestId('version-note').textContent().catch(() => '')) === 'Move slide 4 → 2', 'History: Move slide 4 → 2');
@@ -981,6 +983,9 @@ paint();
   await page.keyboard.press('Shift+F10');
   const thumbMenu = page.getByTestId('thumb-menu');
   await thumbMenu.waitFor();
+  // Beside the thumbnail, as wide as its items: not across the window.
+  const menuBox = await thumbMenu.boundingBox();
+  assert.ok(menuBox.width < 320, `the menu is ${menuBox.width} px wide`);
   assert.ok(await page.getByTestId('thumb-move-down').isDisabled(), 'the last slide has no place below');
   await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'thumb-move-up', 'the menu takes the focus');
   await page.keyboard.press('Escape');
@@ -992,6 +997,21 @@ paint();
   await page.keyboard.press('Enter');
   await orderIs(['Five 1', 'Five 4', 'Five 2', 'Five 5', 'Five 3'], 'slide 5 moved up');
   await onSlide('Five 5', '4 / 5');
+  // The focus comes back to the thumbnail moved, at its new place, and
+  // stays there over the reloads; its menu opens again from the keyboard.
+  const thumbFocused = (n) => deckThumbs.nth(n).evaluate((el) => el === document.activeElement).catch(() => false);
+  await until(() => thumbFocused(3), 'the focus on the thumbnail moved');
+  await stays(() => thumbFocused(3), 'the focus stays on the thumbnail moved');
+  await page.keyboard.press('Shift+F10');
+  await thumbMenu.waitFor();
+  await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'thumb-move-up', 'the menu opens again');
+  // Arrow keys go from item to item.
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'thumb-move-down', 'ArrowDown: Move down');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'thumb-move-up', 'ArrowUp: Move up');
+  await page.keyboard.press('Escape');
+  await thumbMenu.waitFor({ state: 'detached' });
   // A right click opens it too.
   await movable();
   await deckThumbs.nth(0).click({ button: 'right' });

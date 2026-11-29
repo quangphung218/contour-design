@@ -404,6 +404,10 @@ pub struct StudioCtx {
     pub slide_source: RwSignal<Option<super::deck::SlideSource>>,
     /// A slide move on its way: no second one meanwhile.
     pub slide_moving: RwSignal<bool>,
+    /// The thumbnail a slide moved from its menu gives the focus back to
+    /// once the rail is built again (file, place, until when in ms): the
+    /// reload the move sets off takes the focused one away.
+    pub thumb_focus: StoredValue<Option<(String, u32, f64)>>,
     pub show_notes: RwSignal<bool>,
     pub presenting: RwSignal<bool>,
     pub switcher_open: RwSignal<bool>,
@@ -2043,6 +2047,7 @@ pub fn Studio() -> impl IntoView {
         notes: RwSignal::new(Vec::new()),
         slide_source: RwSignal::new(None),
         slide_moving: RwSignal::new(false),
+        thumb_focus: StoredValue::new(None),
         show_notes: RwSignal::new(false),
         presenting: RwSignal::new(false),
         switcher_open: RwSignal::new(false),

@@ -74,7 +74,10 @@ pub(super) fn step_to(from: u32, count: u32, up: bool) -> Option<u32> {
 
 /// Moves slide `from` to place `to` in the source, as one manual version.
 /// The deck comes back on the slide moved, at its new place.
-pub fn move_slide(ctx: StudioCtx, from: u32, to: u32) {
+/// `refocus`: moved from the menu (the keyboard), so the thumbnail of the
+/// slide moved takes the focus again once the rail is built again; the
+/// one it came from when the move did not happen.
+pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
     let Some(source) = ctx.slide_source.get_untracked() else {
         return;
     };
@@ -102,22 +105,34 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32) {
     let tag = source.tag;
     // The move lands even if the Studio is left meanwhile.
     let work = async move { api::post_if_match::<_, MoveSlideResponse>(&url, &req, &tag).await };
+    let focus_after = move |path: &str, at: u32| {
+        if refocus {
+            let until = js_sys::Date::now() + THUMB_FOCUS_MS;
+            ctx.thumb_focus
+                .set_value(Some((path.to_owned(), at, until)));
+        }
+    };
     ctx.tasks.spawn_then(work, move |res| {
         ctx.slide_moving.set(false);
+        match &res {
+            Ok(r) => focus_after(&r.file.path, to),
+            Err(_) => focus_after(&path, from),
+        }
         match res {
             Ok(r) => {
                 // The reload the write sets off comes back on the slide
                 // moved (as a live reload keeps the slide).
                 ctx.keep_slide(&r.file.path, to);
                 ctx.tools.saved(&r.file.path, r.version.version);
+                // A warning, not a failure: it goes with "Saved to …".
+                if r.numbering_stale {
+                    ctx.tools.add_to_status(t(T::SlideNumbersStale));
+                }
                 ctx.slide_source.update(|s| {
                     if let Some(s) = s.as_mut().filter(|s| s.path == r.file.path) {
                         s.tag = format!("\"{}\"", r.tag);
                     }
                 });
-                if r.numbering_stale {
-                    ctx.notice.set(Some(t(T::SlideNumbersStale).to_owned()));
-                }
                 ctx.reload_preview();
             }
             Err(e) if e.changed_since() => {
@@ -127,6 +142,48 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32) {
             Err(e) => ctx.notice.set(Some(ctx.failed_to(T::MoveSlideFailed, &e))),
         }
     });
+}
+
+/// How long after a move the rail gives the focus back to a thumbnail: the
+/// reloads it sets off (the save's, the watcher's) land within it.
+const THUMB_FOCUS_MS: f64 = 5000.0;
+
+/// Gives the focus to the thumbnail [`StudioCtx::thumb_focus`] names when
+/// nothing has it (the one that had it was built again). Focus somewhere
+/// else, or the time up, drops the wish.
+fn refocus_thumb(ctx: StudioCtx) {
+    let Some((path, at, until)) = ctx.thumb_focus.get_value() else {
+        return;
+    };
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let lost = doc
+        .active_element()
+        .is_none_or(|a| doc.body().is_some_and(|b| *b == a));
+    if js_sys::Date::now() > until || ctx.active_untracked().as_deref() != Some(path.as_str()) {
+        ctx.thumb_focus.set_value(None);
+        return;
+    }
+    if !lost {
+        // Focus on a thumbnail (this or a rail built before) keeps the wish
+        // for the next build; on anything else the user moved on.
+        let on_thumb = doc
+            .active_element()
+            .is_some_and(|a| a.get_attribute("data-testid").as_deref() == Some("deck-thumb"));
+        if !on_thumb {
+            ctx.thumb_focus.set_value(None);
+        }
+        return;
+    }
+    let thumb = doc
+        .query_selector_all("[data-testid=deck-thumb]")
+        .ok()
+        .and_then(|l| l.item(at))
+        .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(el) = thumb {
+        let _ = el.focus();
+    }
 }
 
 /// `position: fixed` beside `el` (a thumbnail), for its menu.
@@ -392,7 +449,7 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
         dragged.set(None);
         over.set(None);
         if let Some(from) = from {
-            move_slide(ctx, from, to);
+            move_slide(ctx, from, to, false);
         }
     };
     // Built once per deck shown: a slide report (the deck set again) must
@@ -405,6 +462,12 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
     move || {
         let count = shown.get()?;
         let url = src.get_untracked()?;
+        // Built again after a move from the menu: the focus goes back to
+        // the thumbnail moved, once it is in the page.
+        super::tasks::detached(async move {
+            gloo_timers::future::TimeoutFuture::new(0).await;
+            refocus_thumb(ctx);
+        });
         Some(view! {
             <nav class="thumb-rail" aria-label=t(T::Slides) data-testid="thumb-rail">
                 {(0..count)
@@ -487,7 +550,7 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
                                         on:click=move |_| {
                                             menu.set(None);
                                             if let Some(to) = to {
-                                                move_slide(ctx, i, to);
+                                                move_slide(ctx, i, to, true);
                                             }
                                         }>
                                         {icon(glyph)}{t(label)}
@@ -495,8 +558,9 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
                                 }
                             };
                             view! {
-                                <div class="menu" role="menu" aria-label=tf(T::SlideN, &[&(i + 1).to_string()])
-                                    data-testid="thumb-menu" style=pos>
+                                <div class="menu left" role="menu" aria-label=tf(T::SlideN, &[&(i + 1).to_string()])
+                                    data-testid="thumb-menu" style=pos
+                                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
                                     {item(true, T::MoveSlideUp, Glyph::ChevronUp, "thumb-move-up")}
                                     {item(false, T::MoveSlideDown, Glyph::ChevronDown, "thumb-move-down")}
                                 </div>
