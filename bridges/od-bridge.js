@@ -497,8 +497,14 @@
     });
   }
 
+  // A change while the window is hidden is read once it shows (#389).
+  var observeLater = false;
   var observeTimer = 0;
   function observeDeck() {
+    if (document.hidden) {
+      observeLater = true;
+      return;
+    }
     if (driving || observeTimer) return;
     observeTimer = later(function () {
       observeTimer = 0;
@@ -508,6 +514,26 @@
         });
       }
     }, 30);
+  }
+
+  // Inside a slide: a change there (a deck animating its content with
+  // inline styles, GSAP and the like) moves no slide. Reading where the
+  // deck is after each one measured every slide many times a second (#389).
+  function insideSlide(el) {
+    for (var p = el.parentElement; p; p = p.parentElement) {
+      if (p.matches(SLIDE_SELECTOR)) return true;
+    }
+    return false;
+  }
+
+  function onDeckMutations(records) {
+    for (var i = 0; i < records.length; i++) {
+      var target = records[i].target;
+      if (!target || target.nodeType !== 1 || !insideSlide(target)) {
+        observeDeck();
+        return;
+      }
+    }
   }
 
   function announceDeck() {
@@ -524,8 +550,14 @@
     document.addEventListener('scroll', observeDeck, { capture: true, passive: true });
     document.addEventListener('click', observeDeck, true);
     document.addEventListener('transitionend', observeDeck, true);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && observeLater) {
+        observeLater = false;
+        observeDeck();
+      }
+    });
     if (typeof MutationObserver === 'function') {
-      new MutationObserver(observeDeck).observe(document.documentElement, {
+      new MutationObserver(onDeckMutations).observe(document.documentElement, {
         subtree: true,
         attributes: true,
         attributeFilter: ['class', 'aria-current', 'data-active', 'hidden', 'style']
