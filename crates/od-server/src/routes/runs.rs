@@ -931,6 +931,17 @@ async fn persist_run(
         .as_mut()
         .and_then(od_runtime::critique::CritiqueReader::finish);
     let run_id = run.id().to_owned();
+    if status == RunStatus::Succeeded {
+        // Before the message settles: a client that saw it settled reads
+        // the project with its entry kept.
+        let (rid, pid, end) = (run_id.clone(), fin.project_id.clone(), run.end_payload());
+        let _ = state
+            .blocking(move |s| {
+                super::preview_tools::pin_entry(s, &rid, &pid, end);
+                Ok(())
+            })
+            .await;
+    }
     let res = state
         .blocking(move |s| {
             // The jury's file and report are extras: failing them must not

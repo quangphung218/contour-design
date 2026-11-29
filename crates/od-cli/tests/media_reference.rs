@@ -704,9 +704,25 @@ fn od_spawn(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Child {
         .unwrap()
 }
 
-fn wait_for(path: &Path) {
+/// Waits for `path` while `child` writes it. The limit is far above the
+/// time it takes (about 5 s on a laptop under load): `make check` runs many
+/// ffmpeg tests at once, and 20 s ran out there. A child that ended first
+/// fails at once, with what it said.
+fn wait_for(path: &Path, child: &mut Child) {
     let start = Instant::now();
-    while !path.exists() && start.elapsed() < Duration::from_secs(20) {
+    while !path.exists() && start.elapsed() < Duration::from_secs(120) {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut err = String::new();
+            if let Some(mut e) = child.stderr.take() {
+                std::io::Read::read_to_string(&mut e, &mut err).unwrap();
+            }
+            assert!(
+                path.exists(),
+                "{} never appeared: od ended ({status}): {err}",
+                path.display()
+            );
+            return;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(path.exists(), "{} never appeared", path.display());
@@ -726,8 +742,8 @@ fn a_second_run_into_a_folder_being_written_is_refused() {
     let slow = [("OD_FFMPEG_PATH", slow.to_str().unwrap())];
     let dir = tmp.path().join("reference/clip");
 
-    let first = od_spawn(tmp.path(), &["media", "reference", "clip.mp4"], &slow);
-    wait_for(&dir.join("scenes/001.png"));
+    let mut first = od_spawn(tmp.path(), &["media", "reference", "clip.mp4"], &slow);
+    wait_for(&dir.join("scenes/001.png"), &mut first);
     let second = od(tmp.path(), &["media", "reference", "clip.mp4"], &[]);
     assert!(!second.status.success(), "{}", text(&second));
     assert!(
@@ -754,8 +770,8 @@ fn a_second_run_into_a_folder_being_written_is_refused() {
     let args = [
         "media", "compare", "clip.mp4", "clip.mp4", "--points", "3", "--out", "pairs",
     ];
-    let first = od_spawn(tmp.path(), &args, &slow);
-    wait_for(&tmp.path().join("pairs/001.png"));
+    let mut first = od_spawn(tmp.path(), &args, &slow);
+    wait_for(&tmp.path().join("pairs/001.png"), &mut first);
     let second = od(tmp.path(), &args, &[]);
     assert!(!second.status.success(), "{}", text(&second));
     assert!(

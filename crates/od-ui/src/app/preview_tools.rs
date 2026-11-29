@@ -532,9 +532,12 @@ fn snapshot_image(s: Snapshot) -> Option<String> {
 }
 
 /// The page a run wrote in place of its entry file: the first HTML file it
-/// wrote when the entry was left untouched.
+/// wrote when the entry was left untouched or none was found.
 fn other_page(d: &DeliverableResponse, written: &[String]) -> Option<String> {
-    if d.validation != DeliverableValidation::EntryNotTouched {
+    if !matches!(
+        d.validation,
+        DeliverableValidation::EntryNotTouched | DeliverableValidation::EntryMissing
+    ) {
         return None;
     }
     written
@@ -543,12 +546,32 @@ fn other_page(d: &DeliverableResponse, written: &[String]) -> Option<String> {
         .cloned()
 }
 
+/// The page a run delivered as its entry when no tab shows it yet: the
+/// daemon moved the entry to the page the run wrote (`cafe-v2.html`) as the
+/// run ended, maybe before this check, so the verdict is valid and
+/// [`other_page`] has nothing to open. An entry already in a tab (another
+/// page of a prototype being looked at) does not take the view.
+fn new_entry(d: &DeliverableResponse, written: &[String], tabs: &[String]) -> Option<String> {
+    let entry = d.entry_file.as_deref()?;
+    let fresh = is_html_path(entry)
+        && written.iter().any(|f| f == entry)
+        && !tabs.iter().any(|t| t == entry);
+    (d.valid && fresh).then(|| entry.to_owned())
+}
+
 /// The video a run delivered as its entry: a Motion film rendered by
 /// `od media generate` opens when the turn ends, in place of its source.
 fn delivered_video(d: &DeliverableResponse, written: &[String]) -> Option<String> {
     let entry = d.entry_file.as_deref()?;
     (d.valid && d.artifact_kind == Some(FileKind::Video) && written.iter().any(|f| f == entry))
         .then(|| entry.to_owned())
+}
+
+/// The verdict to warn about: none for a valid run, and none for "no entry
+/// file" while the preview `shows` a file (there is something to look at).
+fn deliverable_warning(d: DeliverableResponse, shows: bool) -> Option<DeliverableResponse> {
+    let nothing_shown = d.validation != DeliverableValidation::EntryMissing || !shows;
+    (!d.valid && nothing_shown).then_some(d)
 }
 
 fn deliverable_message(d: &DeliverableResponse) -> Option<String> {
@@ -981,7 +1004,9 @@ impl StudioCtx {
         self.tasks.spawn(async move {
             let url = format!("/api/runs/{}/deliverable", api::seg(&run_id));
             if let Ok(d) = api::get::<DeliverableResponse>(&url).await {
-                if let Some(page) = other_page(&d, &written) {
+                let tabs = self.tabs.with_untracked(|t| t.open.clone());
+                let page = other_page(&d, &written).or_else(|| new_entry(&d, &written, &tabs));
+                if let Some(page) = page {
                     let _ = tools.deliverable.try_set(None);
                     // A tab, not the pane: a phone stays on the chat.
                     self.show_tab(&page);
@@ -990,7 +1015,9 @@ impl StudioCtx {
                 if let Some(video) = delivered_video(&d, &written) {
                     self.show_tab(&video);
                 }
-                let _ = tools.deliverable.try_set((!d.valid).then_some(d));
+                // What the preview shows once the film above opened.
+                let shows = self.active_untracked().is_some();
+                let _ = tools.deliverable.try_set(deliverable_warning(d, shows));
             }
         });
     }
@@ -2407,6 +2434,74 @@ mod tests {
                 &d(DeliverableValidation::TypeMismatch),
                 &wrote(&["deck.html"])
             ),
+            None
+        );
+        // No entry found: the page it wrote opens in place of a warning.
+        let missing = DeliverableResponse {
+            entry_file: None,
+            ..d(DeliverableValidation::EntryMissing)
+        };
+        assert_eq!(
+            other_page(&missing, &wrote(&["a.css", "pages/home.html"])).as_deref(),
+            Some("pages/home.html")
+        );
+        assert_eq!(other_page(&missing, &wrote(&["a.css"])), None);
+    }
+
+    #[test]
+    fn a_new_entry_opens_unless_a_tab_shows_it() {
+        let d = |v, entry: &str| DeliverableResponse {
+            valid: v == DeliverableValidation::Valid,
+            validation: v,
+            entry_file: Some(entry.into()),
+            artifact_kind: Some(FileKind::Html),
+        };
+        let v = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        let valid = d(DeliverableValidation::Valid, "cafe-v2.html");
+        assert_eq!(
+            new_entry(&valid, &v(&["cafe-v2.html"]), &v(&["cafe.html"])).as_deref(),
+            Some("cafe-v2.html")
+        );
+        // In a tab already, or not written by this run: nothing opens.
+        assert_eq!(
+            new_entry(&valid, &v(&["cafe-v2.html"]), &v(&["cafe-v2.html"])),
+            None
+        );
+        assert_eq!(new_entry(&valid, &v(&["a.css"]), &[]), None);
+        // Not delivered, or a film (opened by `delivered_video`): nothing.
+        let untouched = d(DeliverableValidation::EntryNotTouched, "cafe-v2.html");
+        assert_eq!(new_entry(&untouched, &v(&["cafe-v2.html"]), &[]), None);
+        let film = d(DeliverableValidation::Valid, "film.mp4");
+        assert_eq!(new_entry(&film, &v(&["film.mp4"]), &[]), None);
+    }
+
+    /// "No entry file" warns only with nothing in the preview, and says
+    /// what to do, not what went wrong.
+    #[test]
+    fn no_entry_warns_only_with_nothing_shown() {
+        let d = |v| DeliverableResponse {
+            valid: v == DeliverableValidation::Valid,
+            validation: v,
+            entry_file: None,
+            artifact_kind: None,
+        };
+        let missing = d(DeliverableValidation::EntryMissing);
+        assert_eq!(deliverable_warning(missing.clone(), true), None);
+        let warned = deliverable_warning(missing, false).unwrap();
+        assert_eq!(
+            deliverable_message(&warned).as_deref(),
+            Some(t(T::DeliverableEntryMissing))
+        );
+        assert!(t(T::DeliverableEntryMissing).starts_with("Open "));
+        assert!(!t(T::DeliverableEntryMissing).contains("No entry"));
+        // Other verdicts warn whatever is shown; a valid run never does.
+        let untouched = d(DeliverableValidation::EntryNotTouched);
+        assert_eq!(
+            deliverable_warning(untouched.clone(), true),
+            Some(untouched)
+        );
+        assert_eq!(
+            deliverable_warning(d(DeliverableValidation::Valid), false),
             None
         );
     }

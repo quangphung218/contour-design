@@ -251,6 +251,16 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `::a_selector_that_cannot_follow_its_slide_names_no_other_slide`, `::a_move_follows_slides_alike_by_the_places_it_knows`,
       `::a_comment_holds_on_to_the_page_it_was_made_on`
     - `../od-preview/src/slide_order.rs::a_write_that_only_reorders_the_slides_gives_where_each_went`, `::a_selector_that_cannot_follow_its_slide_names_no_other_one`
+20. `GET /api/runs/{id}/deliverable` only reads. The entry is the declared `entryFile` while that file is there, else
+    inferred, else the file of the right kind this run wrote (an `index.html`, else the newest). When the run ends
+    (`src/routes/runs.rs:persist_run` → `src/routes/preview_tools.rs:pin_entry`, `next_entry`): a valid run whose entry is
+    not `entryFile` (none, or a file gone) keeps it, marked `entryPinned` (a root `index.html` with nothing declared stays
+    undeclared); a run that left an entry still equal to `entryPinned` and wrote one other page moves it there; an entry
+    set otherwise (user, import, Motion) stays, and so does one set while the check ran. No other verdict writes.
+    - `src/routes/preview_tools.rs::of_several_root_pages_the_one_the_run_wrote_is_the_entry`, `::a_declared_entry_gone_is_found_again`,
+      `::a_page_the_run_wrote_in_a_folder_is_the_entry`, `::keeping_the_entry_changes_nothing_set_meanwhile`,
+      `::a_valid_run_keeps_its_entry`, `::a_run_that_did_not_deliver_keeps_no_entry`, `::an_entry_the_daemon_set_follows_the_newest_page`
+    - `tests/preview_tools.rs::the_entry_follows_the_page_each_run_wrote`, `::a_run_that_left_its_entry_keeps_none`
 
 ## Traps
 - A key owned by a dedicated route must be stripped from the generic PUT (#227).

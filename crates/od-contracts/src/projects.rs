@@ -31,6 +31,12 @@ pub struct ProjectMetadata {
     pub fidelity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_file: Option<String>,
+    /// The `entryFile` the daemon set itself from a run's page. While
+    /// `entryFile` is still this path, it follows the page a later run
+    /// writes; one set otherwise (the user, an import, a Motion render)
+    /// differs from it and stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_pinned: Option<String>,
     /// Folder-import root. Only the import route may set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_dir: Option<String>,
