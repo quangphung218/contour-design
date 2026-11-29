@@ -453,6 +453,24 @@ impl Store {
         overwrite: bool,
         artifact_manifest: Option<&Value>,
     ) -> Result<ProjectFile> {
+        self.write_file_seen(project_id, name, bytes, overwrite, artifact_manifest)
+            .map(|(file, _)| file)
+    }
+
+    /// [`Self::write_file`], with the page it wrote over (`None`: none, or
+    /// not a page the history keeps), read under the same lock: what the
+    /// caller needs to carry along what goes by slide place.
+    ///
+    /// # Errors
+    /// As [`Self::write_file`].
+    pub fn write_file_seen(
+        &self,
+        project_id: &str,
+        name: &str,
+        bytes: &[u8],
+        overwrite: bool,
+        artifact_manifest: Option<&Value>,
+    ) -> Result<(ProjectFile, Option<String>)> {
         let root = self.root_for(project_id)?;
         let _guard = self.versions_guard();
         // As the file is written: over `Logo.png` when sent as `logo.png`.
@@ -472,6 +490,12 @@ impl Store {
             Some(safe) if existed => self.away_before(&root, safe),
             _ => None,
         };
+        let page_before = match &safe {
+            Some(safe) if existed && records_version(safe, bytes) => files::read_file(&root, safe)
+                .ok()
+                .and_then(|(_, b)| String::from_utf8(b).ok()),
+            _ => None,
+        };
         let file = files::write_file(&root, name, bytes, overwrite, artifact_manifest)?;
         self.forget_draft_row(project_id, &file.name);
         if !existed {
@@ -480,7 +504,7 @@ impl Store {
         note_write(&root, &file.name, before.as_deref(), bytes);
         // Like the original app, every HTML save lands in the history.
         snapshot_written(&root, &file.name, bytes);
-        Ok(file)
+        Ok((file, page_before))
     }
 
     /// A new file at exactly `name` (see [`files::create_file_exact`]);
@@ -989,6 +1013,23 @@ impl Store {
         name: &str,
         req: CreateVersionRequest,
     ) -> Result<FileVersion> {
+        self.create_version_seen(project_id, name, req)
+            .map(|seen| seen.version)
+    }
+
+    /// [`Self::create_version`], with the page the history held as current
+    /// before it and the page snapshotted, read under the same lock: an
+    /// agent writes the file itself, and this is where the app learns what
+    /// its turn changed.
+    ///
+    /// # Errors
+    /// As [`Self::create_version`].
+    pub fn create_version_seen(
+        &self,
+        project_id: &str,
+        name: &str,
+        req: CreateVersionRequest,
+    ) -> Result<VersionSeen> {
         let root = self.root_for(project_id)?;
         let _guard = self.versions_guard();
         let name = crate::paths::as_on_disk(&root.dir, &validate_project_path(name)?);
@@ -996,6 +1037,11 @@ impl Store {
         if !is_html_name(&file.name) {
             return Err(StoreError::NotHtml);
         }
+        let before = versions::list_versions(&root.dir, &file.name)
+            .ok()
+            .and_then(|list| list.into_iter().find(|v| v.current))
+            .and_then(|v| versions::read_version(&root.dir, &file.name, &v.id).ok())
+            .map(|(_, text)| text);
         let source = req.source.unwrap_or(VersionSource::Manual);
         let prompt_source = match source {
             VersionSource::Restore => Some(PromptSource::Restore),
@@ -1003,10 +1049,11 @@ impl Store {
             _ if req.prompt.is_some() => Some(PromptSource::Manual),
             _ => None,
         };
-        versions::create_version(
+        let after = utf8(&bytes)?;
+        let version = versions::create_version(
             &root.dir,
             &file.name,
-            utf8(&bytes)?,
+            after,
             NewVersion {
                 prompt: req.prompt,
                 prompt_source,
@@ -1014,7 +1061,13 @@ impl Store {
                 label: req.label,
                 restore_from_version_id: None,
             },
-        )
+        )?;
+        Ok(VersionSeen {
+            path: file.path,
+            version,
+            before,
+            after: after.to_owned(),
+        })
     }
 
     /// # Errors
@@ -1061,6 +1114,24 @@ impl Store {
         prompt: Option<String>,
         expect: Option<&str>,
     ) -> Result<(ProjectFile, FileVersion)> {
+        self.restore_version_seen(project_id, name, version_id, prompt, expect)
+            .map(|(file, seen)| (file, seen.version))
+    }
+
+    /// [`Self::restore_version_if`], with the page it wrote over and the
+    /// page restored: what the caller needs to carry along what goes by
+    /// slide place (a restore of the order before a move).
+    ///
+    /// # Errors
+    /// As [`Self::restore_version_if`].
+    pub fn restore_version_seen(
+        &self,
+        project_id: &str,
+        name: &str,
+        version_id: &str,
+        prompt: Option<String>,
+        expect: Option<&str>,
+    ) -> Result<(ProjectFile, VersionSeen)> {
         let root = self.root_for(project_id)?;
         let _guard = self.versions_guard();
         // One name for every step: the version read, the page kept and
@@ -1112,8 +1183,26 @@ impl Store {
                 },
             )
         })?;
-        Ok((file, version))
+        let seen = VersionSeen {
+            path: file.path.clone(),
+            version,
+            before: before.and_then(|b| String::from_utf8(b).ok()),
+            after: content,
+        };
+        Ok((file, seen))
     }
+}
+
+/// A version recorded, with the page before it and the page it holds.
+#[derive(Debug, Clone)]
+pub struct VersionSeen {
+    /// The file's project path as on disk.
+    pub path: String,
+    pub version: FileVersion,
+    /// The page before: the file a restore wrote over, or the history's
+    /// current page before a new version. `None`: none, or not text.
+    pub before: Option<String>,
+    pub after: String,
 }
 
 /// Records the version an operation returns after it wrote `name` (a

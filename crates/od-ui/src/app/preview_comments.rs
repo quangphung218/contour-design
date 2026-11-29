@@ -11,7 +11,7 @@ use crate::i18n::{T, t, tf};
 use crate::preview_bridge::{self as pb, Located, Picked, Slide};
 use leptos::prelude::*;
 use od_contracts::{
-    CommentRect, CommentResponse, CommentStatus, CreateCommentRequest, PreviewComment,
+    CommentRect, CommentResponse, CommentStatus, CreateCommentRequest, PreviewComment, SlideAnchor,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -269,6 +269,65 @@ pub fn draft_slide_shown(on: Option<u32>, shown: Option<u32>, count: Option<u32>
         (Some(on), Some(count)) if on >= count => Some(true),
         _ => None,
     }
+}
+
+/// `file`'s draft, by id, and the anchors it holds on the deck's slides
+/// (its element, then the one waiting), for a move of the slides to say
+/// where they go (`MoveSlideRequest::anchors`).
+pub fn draft_anchors(drafts: &CommentDrafts, file: &str) -> Option<(u64, Vec<SlideAnchor>)> {
+    let d = drafts.get(file)?;
+    let anchor = |picked: &Picked, slide: Option<u32>| {
+        slide.map(|slide| SlideAnchor {
+            slide,
+            selector: picked.selector.clone(),
+        })
+    };
+    let anchors: Vec<SlideAnchor> = anchor(&d.picked, d.slide)
+        .into_iter()
+        .chain(d.waiting.as_ref().and_then(|w| anchor(&w.picked, w.slide)))
+        .collect();
+    (!anchors.is_empty()).then_some((d.id, anchors))
+}
+
+/// The draft `id` once the slides of its file moved: each anchor `sent`
+/// ([`draft_anchors`]) it still holds (not picked again meanwhile) takes
+/// the place the daemon answered (`got`, in the same order). One that
+/// cannot follow its slide (no selector) waits for its element picked
+/// again, as one not found. False when nothing changed.
+pub fn follow_moved_draft(
+    drafts: &mut CommentDrafts,
+    id: u64,
+    sent: &[SlideAnchor],
+    got: &[SlideAnchor],
+) -> bool {
+    let Some(d) = draft_by_id_mut(drafts, id) else {
+        return false;
+    };
+    let holds = |picked: &Picked, slide: Option<u32>, a: &SlideAnchor| {
+        slide == Some(a.slide) && picked.selector == a.selector
+    };
+    let (mut own, mut waiting, mut changed) = (false, false, false);
+    for (s, g) in sent.iter().zip(got) {
+        if !own && holds(&d.picked, d.slide, s) {
+            own = true;
+            changed |= s != g;
+            d.slide = Some(g.slide);
+            d.picked.selector.clone_from(&g.selector);
+            if g.selector.is_empty() {
+                d.lost = true;
+            }
+        } else if let Some(w) = d
+            .waiting
+            .as_mut()
+            .filter(|w| !waiting && holds(&w.picked, w.slide, s))
+        {
+            waiting = true;
+            changed |= s != g;
+            w.slide = Some(g.slide);
+            w.picked.selector.clone_from(&g.selector);
+        }
+    }
+    changed
 }
 
 /// Takes `file`'s draft out (Cancel), unless it is being sent: its images
@@ -1046,6 +1105,64 @@ mod draft_tests {
         assert!(on_slide(None, Some(0)), "picked on no deck");
         pick_draft(&mut drafts, "deck.html", picked("h2"), Some(2), None);
         assert_eq!(drafts["deck.html"].slide, Some(2), "picked again there");
+    }
+
+    #[test]
+    fn a_draft_follows_its_slide_moved_to_another_place() {
+        let h1 = |n: u32| format!("section:nth-of-type({n}) > h1");
+        let a = |slide: u32, selector: &str| SlideAnchor {
+            slide,
+            selector: selector.to_owned(),
+        };
+        let mut drafts = CommentDrafts::new();
+        pick_draft(&mut drafts, "deck.html", picked(&h1(4)), Some(3), None);
+        typed(&mut drafts, "deck.html", "Shorter title", &[]);
+        // Slide 1 shown, an element picked there waits.
+        pick_draft(&mut drafts, "deck.html", picked(&h1(1)), Some(0), None);
+        let (id, sent) = draft_anchors(&drafts, "deck.html").expect("on slides");
+        assert_eq!(sent, [a(3, &h1(4)), a(0, &h1(1))]);
+        assert!(draft_anchors(&drafts, "other.html").is_none());
+
+        // Slide 4 dragged to place 2: the daemon answers where they are.
+        let got = [a(1, &h1(2)), a(0, &h1(1))];
+        assert!(follow_moved_draft(&mut drafts, id, &sent, &got));
+        let d = &drafts["deck.html"];
+        // Sent now, it goes with slide index 1 (the comment's `slide_index`).
+        assert_eq!(
+            (d.slide, d.picked.selector.as_str()),
+            (Some(1), h1(2).as_str())
+        );
+        assert!(!d.lost);
+        assert_eq!(d.note, "Shorter title", "the note stays");
+        let w = d.waiting.as_ref().unwrap();
+        assert_eq!(
+            (w.slide, w.picked.selector.as_str()),
+            (Some(0), h1(1).as_str())
+        );
+
+        // Picked again while the move was on its way: that pick stays.
+        let mut drafts = CommentDrafts::new();
+        pick_draft(&mut drafts, "deck.html", picked(&h1(4)), Some(3), None);
+        let (id, sent) = draft_anchors(&drafts, "deck.html").unwrap();
+        pick_draft(&mut drafts, "deck.html", picked(&h1(5)), Some(4), None);
+        assert!(!follow_moved_draft(&mut drafts, id, &sent, &[a(1, &h1(2))]));
+        assert_eq!(drafts["deck.html"].slide, Some(4));
+
+        // An anchor that cannot follow its slide: picked again, not sent.
+        let mut drafts = CommentDrafts::new();
+        pick_draft(&mut drafts, "deck.html", picked(&h1(4)), Some(3), None);
+        let (id, sent) = draft_anchors(&drafts, "deck.html").unwrap();
+        assert!(follow_moved_draft(&mut drafts, id, &sent, &[a(1, "")]));
+        let d = &drafts["deck.html"];
+        assert_eq!(
+            (d.slide, d.picked.selector.as_str(), d.lost),
+            (Some(1), "", true)
+        );
+
+        // A draft on no deck has no anchor.
+        let mut drafts = CommentDrafts::new();
+        pick_draft(&mut drafts, "a.html", picked("h1"), None, None);
+        assert!(draft_anchors(&drafts, "a.html").is_none());
     }
 
     #[test]

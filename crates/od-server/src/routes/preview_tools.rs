@@ -25,7 +25,7 @@ use od_contracts::{
     SlidesResponse, SourceEditRequest, SourceEditResponse,
 };
 use od_preview::lint::{lint_artifact, render_for_agent};
-use od_preview::slide_order::{move_slide, moved_place, moved_selector, slide_count};
+use od_preview::slide_order::{move_slide, slide_count};
 use od_preview::source_patch::{PatchError, apply_edits};
 use od_store::Store;
 use std::collections::HashSet;
@@ -149,13 +149,20 @@ async fn source_edits(
         // rather than released. Only a write that failed before that gives
         // them back.
         let made = std::cell::Cell::new(false);
+        let pages = std::cell::RefCell::new((String::new(), String::new()));
         let res = s.edit_html_tracked(&id, &req.file, &label, |html| {
             let out = apply_edits(html, &req.edits).map_err(patch_err)?;
             made.set(true);
+            *pages.borrow_mut() = (html.to_owned(), out.clone());
             Ok(out)
         });
         if res.is_err() && !made.get() {
             s.give_back_draft_uploads(&id, taken);
+        }
+        // An element's HTML may hold slides in another order.
+        if let Ok((file, _, _)) = &res {
+            let (before, after) = pages.into_inner();
+            crate::slide_follow::follow_slide_order(s, &id, &file.path, &before, &after);
         }
         res
     })
@@ -207,7 +214,7 @@ async fn move_slide_route(
             || format!("Move slide {} → {}", req.from + 1, req.to + 1),
             |l| l.chars().take(120).collect(),
         );
-    let (file, version, previous, stale, tag) = blocking(&state, move |s| {
+    let (file, version, previous, stale, tag, anchors) = blocking(&state, move |s| {
         let stale = std::cell::Cell::new(false);
         let tag = std::cell::RefCell::new(String::new());
         let pages = std::cell::RefCell::new((String::new(), String::new()));
@@ -238,22 +245,12 @@ async fn move_slide_route(
         })?;
         // The comments on its slides follow (place, and the selector's step
         // through the slide): after the page is written, as od-store does,
-        // so one that cannot follow is logged, not a failed move.
+        // so one that cannot follow is logged, not a failed move. So do the
+        // anchors of the drafts the app keeps.
         let (before, after) = pages.into_inner();
-        let (from, to) = (req.from as usize, req.to as usize);
-        let followed = s.move_comment_slides(&id, &file.path, |slide, selector| {
-            let old = slide as usize;
-            let new = moved_place(old, from, to);
-            (new != old).then(|| {
-                let selector = moved_selector(&before, &after, selector, old, new)
-                    .unwrap_or_else(|| selector.to_owned());
-                (u32::try_from(new).unwrap_or(slide), selector)
-            })
-        });
-        if let Err(err) = followed {
-            tracing::warn!(file = %file.path, error = %err, "the comments of a moved slide cannot follow it");
-        }
-        Ok((file, version, previous, stale.get(), tag.into_inner()))
+        crate::slide_follow::follow_slide_order(s, &id, &file.path, &before, &after);
+        let anchors = crate::slide_follow::follow_anchors(&before, &after, &req.anchors);
+        Ok((file, version, previous, stale.get(), tag.into_inner(), anchors))
     })
     .await?;
     Ok(ApiJson(MoveSlideResponse {
@@ -262,6 +259,7 @@ async fn move_slide_route(
         previous_version_id: Some(previous.id),
         numbering_stale: stale,
         tag,
+        anchors,
     }))
 }
 

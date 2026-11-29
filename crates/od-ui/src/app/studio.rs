@@ -18,7 +18,7 @@ use super::preview_tools::{self, DrawLayer, Tool, ToolBar, ToolHints, ToolPanel,
 use super::sketch::{SketchView, is_sketch};
 use super::sse::Sse;
 use super::switcher::QuickSwitcher;
-use super::tasks::{self, Tasks};
+use super::tasks::Tasks;
 use super::terminal::{self, TermTab, TerminalView};
 use super::versions::VersionsPanel;
 use super::{Shell, api};
@@ -1345,10 +1345,11 @@ impl StudioCtx {
         if files.is_empty() {
             return;
         }
-        // Every file's version is saved, the studio left or not; nothing on
-        // screen waits for it.
+        // Every file's version is saved, the studio left or not. A turn that
+        // only reordered a deck's slides has its comments moved by the daemon
+        // as the version is saved: the comments are read again after it.
         let base = self.base();
-        tasks::detached(async move {
+        let work = async move {
             for f in files {
                 let path = format!("{base}/files/{}/versions", api::file_path(&f));
                 let req = CreateVersionRequest {
@@ -1358,7 +1359,9 @@ impl StudioCtx {
                 };
                 let _ = api::post::<_, serde_json::Value>(&path, &req).await;
             }
-        });
+        };
+        self.tasks
+            .spawn_then(work, move |()| self.reload_comments());
     }
 
     /// Closes the run stream after the current event handler returns, then

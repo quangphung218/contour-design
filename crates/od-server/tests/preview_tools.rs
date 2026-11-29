@@ -515,3 +515,221 @@ async fn a_comment_on_a_moved_slide_follows_it() {
     let now = read(&d, &project, "deck.html").await;
     assert_eq!(order(&now), ["S1", "S4", "S2", "S3", "S5"]);
 }
+
+/// The selector the bridge makes for slide `n`'s heading (1-based) in
+/// [`deck`].
+fn h1(n: u32) -> String {
+    format!("html > body:nth-of-type(1) > section:nth-of-type({n}) > h1:nth-of-type(1)")
+}
+
+/// [`deck`] with its slides in `order` (1-based numbers of the slides).
+fn deck_in(n: usize, order: &[usize]) -> String {
+    let slides: Vec<String> = order
+        .iter()
+        .map(|i| format!("<section class=\"slide\"><h1>S{i}</h1><p>0{i} / 0{n}</p></section>"))
+        .collect();
+    format!(
+        "<!doctype html><html><body>\n{}\n</body></html>",
+        slides.join("\n")
+    )
+}
+
+/// An open comment on slide `slide` (0-based) of `deck.html`, on its heading.
+async fn comment_on(d: &common::Daemon, comments: &str, slide: u32) {
+    let body = json!({
+        "filePath": "deck.html",
+        "selector": h1(slide + 1),
+        "label": "h1",
+        "text": format!("S{}", slide + 1),
+        "slideIndex": slide,
+        "note": format!("on S{}", slide + 1),
+        "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+}
+
+async fn comment_by_note(d: &common::Daemon, comments: &str, note: &str) -> Value {
+    let listed = d.get_json(comments).await;
+    listed["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["note"] == note)
+        .cloned()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn restoring_the_version_before_a_move_puts_the_comments_back() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 3, "to": 1, "count": 5}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(
+        (c["slideIndex"].clone(), c["selector"].clone()),
+        (json!(1), json!(h1(2)))
+    );
+
+    // The move undone: the version before it restored.
+    let before = body["previousVersionId"].as_str().unwrap();
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files/deck.html/versions/{before}/restore"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S1", "S2", "S3", "S4", "S5"]
+    );
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 3, "{c}");
+    assert_eq!(c["selector"], h1(4), "the heading of S4 again: {c}");
+}
+
+#[tokio::test]
+async fn an_agent_turn_that_only_reorders_the_slides_takes_the_comments_along() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    comment_on(&d, &comments, 4).await;
+
+    // The agent writes the file itself (its shell), then the app records the
+    // turn's version.
+    let path = d.data.join("projects").join(&project).join("deck.html");
+    std::fs::write(&path, deck_in(5, &[1, 4, 2, 3, 5])).unwrap();
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files/deck.html/versions"),
+            &json!({"source": "ai", "prompt": "put S4 second"}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 1, "{c}");
+    assert_eq!(c["selector"], h1(2), "{c}");
+    let c = comment_by_note(&d, &comments, "on S5").await;
+    assert_eq!(
+        (c["slideIndex"].clone(), c["selector"].clone()),
+        (json!(4), json!(h1(5)))
+    );
+
+    // Through `od files write` too: S4 back to place 4.
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 3, "{c}");
+    assert_eq!(c["selector"], h1(4), "{c}");
+
+    // A file sent whole (multipart, as the app's Upload over it): S4 second.
+    let b = "odslides";
+    let body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\ndeck.html\r\n\
+         --{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"deck.html\"\r\n\
+         Content-Type: text/html\r\n\r\n{}\r\n--{b}--\r\n",
+        deck_in(5, &[1, 4, 2, 3, 5])
+    );
+    let res = d
+        .http
+        .post(format!("{}/api/projects/{project}/files", d.base))
+        .header("content-type", format!("multipart/form-data; boundary={b}"))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(
+        (c["slideIndex"].clone(), c["selector"].clone()),
+        (json!(1), json!(h1(2)))
+    );
+    write(&d, &project, "deck.html", &deck(5)).await;
+
+    // A turn that changes a slide too is no reorder: the comments stay.
+    let changed = deck_in(5, &[1, 4, 2, 3, 5]).replace("<h1>S2</h1>", "<h1>S2 new</h1>");
+    write(&d, &project, "deck.html", &changed).await;
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 3, "{c}");
+    assert_eq!(c["selector"], h1(4), "{c}");
+}
+
+#[tokio::test]
+async fn a_move_answers_where_the_drafts_anchors_go() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({
+            "file": "deck.html", "from": 3, "to": 1, "count": 5,
+            "anchors": [
+                {"slide": 3, "selector": h1(4)},
+                {"slide": 4, "selector": h1(5)},
+                {"slide": 1, "selector": "[data-od-id=\"x\"]"},
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["anchors"],
+        json!([
+            {"slide": 1, "selector": h1(2)},
+            {"slide": 4, "selector": h1(5)},
+            {"slide": 2, "selector": "[data-od-id=\"x\"]"},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_selector_that_cannot_follow_its_slide_names_no_other_slide() {
+    // Ten sections that are no slides between slides 2 and 3: the step
+    // through slide 1 cannot be told once it moved to the end.
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    let gaps = "<section class=\"gap\"><h1>gap</h1></section>".repeat(10);
+    let html = format!(
+        "<!doctype html><html><body>\n<section class=\"slide\"><h1>S1</h1></section>\
+         <section class=\"slide\"><h1>S2</h1></section>{gaps}\
+         <section class=\"slide\"><h1>S3</h1></section>\n</body></html>"
+    );
+    write(&d, &project, "deck.html", &html).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(1), "label": "h1", "text": "S1",
+        "slideIndex": 0, "note": "on S1", "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 0, "to": 2, "count": 3}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let c = comment_by_note(&d, &comments, "on S1").await;
+    assert_eq!(c["slideIndex"], 2, "{c}");
+    // The old selector reads the heading of S2 now: not kept. Empty, the
+    // comment shows its anchor lost, to be picked again.
+    assert_eq!(c["selector"], "", "{c}");
+}
