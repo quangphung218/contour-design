@@ -304,6 +304,74 @@ pub fn moved_selector(
     None
 }
 
+/// Where each slide of `before` is in `after` (`places[old] == new`), when
+/// `after` holds the slides of `before`, each byte for byte, in another
+/// order or the same: a write that only reordered them (a move, a restore
+/// of the order before it, an agent's turn). `None` when it is no such
+/// write: a slide changed, added or gone, two slides alike (which went
+/// where cannot be told), no slides, or a source whose slides cannot be
+/// told apart.
+#[must_use]
+pub fn slide_permutation(before: &str, after: &str) -> Option<Vec<usize>> {
+    let old = slide_spans(before).ok()?;
+    let new = slide_spans(after).ok()?;
+    if old.is_empty() || old.len() != new.len() {
+        return None;
+    }
+    let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (j, &(s, e)) in new.iter().enumerate() {
+        if at.insert(&after[s..e], j).is_some() {
+            return None;
+        }
+    }
+    let mut taken = vec![false; new.len()];
+    let mut places = Vec::with_capacity(old.len());
+    for &(s, e) in &old {
+        let j = *at.get(&before[s..e])?;
+        if std::mem::replace(&mut taken[j], true) {
+            return None;
+        }
+        places.push(j);
+    }
+    Some(places)
+}
+
+/// Whether `selector` names one element in `html`, inside slide `slide`.
+fn names_one_in_slide(html: &str, selector: &str, slide: usize) -> bool {
+    let Some(&(start, end)) = slide_spans(html)
+        .ok()
+        .and_then(|s| s.get(slide).copied())
+        .as_ref()
+    else {
+        return false;
+    };
+    matches!(starts_of(html, selector).as_slice(), [one] if (start..end).contains(one))
+}
+
+/// The selector of a comment made on slide `old` of `before`, now that
+/// the slide is at place `new` of `after`: [`moved_selector`] when its step
+/// through the slide is sure; the selector as it is when it still names
+/// one element of that slide (`[data-od-id=…] > …`), or did not name one
+/// in `before` either. Otherwise empty: a selector that named the slide by
+/// its place would name an element of another slide now, and one that
+/// names nothing shows its comment's anchor lost, to be picked again.
+#[must_use]
+pub fn followed_selector(
+    before: &str,
+    after: &str,
+    selector: &str,
+    old: usize,
+    new: usize,
+) -> String {
+    if let Some(moved) = moved_selector(before, after, selector, old, new) {
+        return moved;
+    }
+    if names_one_in_slide(after, selector, new) || !names_one_in_slide(before, selector, old) {
+        return selector.to_owned();
+    }
+    String::new()
+}
+
 /// Whether a text of `slide` (its source) is `page / count` exactly, with
 /// leading zeros or not (`04 / 05`, `4/5`).
 fn reads_page_number(slide: &str, page: usize, count: usize) -> bool {
@@ -491,6 +559,112 @@ mod tests {
             moved_selector(&deck, &moved, "[data-od-id=\"t\"]", 3, 1),
             None
         );
+    }
+
+    #[test]
+    fn a_write_that_only_reorders_the_slides_gives_where_each_went() {
+        let deck = deck(5);
+        let moved = move_slide(&deck, 3, 1).unwrap().html;
+        assert_eq!(slide_permutation(&deck, &moved), Some(vec![0, 2, 3, 1, 4]));
+        // Back again: the move undone.
+        assert_eq!(slide_permutation(&moved, &deck), Some(vec![0, 3, 1, 2, 4]));
+        assert_eq!(slide_permutation(&deck, &deck), Some(vec![0, 1, 2, 3, 4]));
+        // Every other byte may change (white space, the notes, a script).
+        let elsewhere = moved
+            .replace("var s=1;", "var s=2;")
+            .replace("\n  <section", "<section");
+        assert_eq!(
+            slide_permutation(&deck, &elsewhere),
+            Some(vec![0, 2, 3, 1, 4])
+        );
+        // A slide changed, added or gone: no reorder.
+        let changed = moved.replace("<h1>S2</h1>", "<h1>S2!</h1>");
+        assert_eq!(slide_permutation(&deck, &changed), None);
+        assert_eq!(slide_permutation(&deck, &deck_of(&[1, 2, 3, 4])), None);
+        assert_eq!(slide_permutation(&deck_of(&[1, 2, 3, 4]), &deck), None);
+        // Two slides alike: which went where cannot be told.
+        assert_eq!(
+            slide_permutation(&deck_of(&[1, 1, 2]), &deck_of(&[1, 2, 1])),
+            None
+        );
+        assert_eq!(
+            slide_permutation(&deck_of(&[1, 2, 3]), &deck_of(&[1, 1, 2])),
+            None
+        );
+        assert_eq!(
+            slide_permutation(&deck_of(&[1, 1, 2]), &deck_of(&[1, 2, 3])),
+            None,
+            "two slides of before on one of after"
+        );
+        // No slides: no deck.
+        assert_eq!(slide_permutation("<p>a</p>", "<p>a</p>"), None);
+    }
+
+    /// [`deck`] with slides numbered `order` (1-based), out of 5.
+    fn deck_of(order: &[usize]) -> String {
+        let slides: Vec<String> = order
+            .iter()
+            .map(|i| {
+                format!(
+                    "  <section class=\"slide\"><h1>S{i}</h1><p class=\"n\">0{i} / 05</p></section>"
+                )
+            })
+            .collect();
+        format!(
+            "<!doctype html><html><body>\n<main>\n{}\n</main>\n<script>var s=1;</script></body></html>",
+            slides.join("\n")
+        )
+    }
+
+    #[test]
+    fn a_selector_that_cannot_follow_its_slide_names_no_other_one() {
+        // Ten sections that are no slides between slides 2 and 3: further
+        // than the numbers `moved_selector` tries.
+        let gaps = "<section class=\"gap\">gap</section>".repeat(10);
+        let before = format!(
+            "<html><body>\
+            <section class=\"slide\"><h1>A</h1></section>\
+            <section class=\"slide\"><h1 data-od-id=\"b\">B</h1></section>{gaps}\
+            <section class=\"slide\"><h1>C</h1></section></body></html>"
+        );
+        let before = before.as_str();
+        let after = move_slide(before, 0, 2).unwrap().html;
+        let h1 = |n| {
+            format!("html > body:nth-of-type(1) > section:nth-of-type({n}) > h1:nth-of-type(1)")
+        };
+        assert_eq!(moved_selector(before, &after, &h1(1), 0, 2), None);
+        // `h1(1)` reads B now: dropped, not kept.
+        assert_eq!(followed_selector(before, &after, &h1(1), 0, 2), "");
+        // Each slide in a wrapper: the slide moved goes into the first
+        // wrapper, and its step there is sure.
+        let wrapped = "<html><body>\
+            <div class=\"w\"><section class=\"slide\"><h1>A</h1></section></div>\
+            <div class=\"w\"><section class=\"slide\"><h1>B</h1></section></div>\
+            <div class=\"w\"><section class=\"slide\"><h1>C</h1></section></div></body></html>";
+        let moved = move_slide(wrapped, 2, 0).unwrap().html;
+        let w = |d, n| {
+            format!(
+                "html > body:nth-of-type(1) > div:nth-of-type({d}) > section:nth-of-type({n}) > h1:nth-of-type(1)"
+            )
+        };
+        assert_eq!(followed_selector(wrapped, &moved, &w(1, 1), 0, 1), w(1, 2));
+        // C's wrapper is empty now: its old selector names nothing, and
+        // no step names it again.
+        assert_eq!(followed_selector(wrapped, &moved, &w(3, 1), 2, 0), "");
+        // One that names no place still names its element: kept.
+        let by_id = "[data-od-id=\"b\"]";
+        assert_eq!(followed_selector(before, &after, by_id, 1, 0), by_id);
+        // One that named nothing of its slide before is no worse: kept.
+        assert_eq!(followed_selector(before, &after, "h2", 0, 2), "h2");
+        // A sure step is taken.
+        let deck = deck(5);
+        let moved = move_slide(&deck, 3, 1).unwrap().html;
+        let sec = |n| {
+            format!(
+                "html > body:nth-of-type(1) > main:nth-of-type(1) > section:nth-of-type({n}) > h1:nth-of-type(1)"
+            )
+        };
+        assert_eq!(followed_selector(&deck, &moved, &sec(4), 3, 1), sec(2));
     }
 
     #[test]

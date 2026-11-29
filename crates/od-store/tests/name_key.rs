@@ -264,7 +264,7 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
     ),
     (
         "crates/od-store/src/store.rs",
-        "pub fn write_file(",
+        "pub fn write_file_seen(",
         Rule::DecidedApart,
         "decides on `name` sanitized and spelled; `files::write_file` \
          sanitizes and spells `name` the same way itself (`UnspelledName` \

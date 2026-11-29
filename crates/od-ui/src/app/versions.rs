@@ -130,6 +130,8 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
                     ctx.tools.saved(&r.file.path, r.version.version);
                     ctx.back_to_live();
                     ctx.reload_preview();
+                    // A restore of another slide order moved the comments.
+                    ctx.reload_comments();
                 }
                 Err(e) => ctx.notice.set(Some(ctx.failed_to(T::RestoreFailed, &e))),
             }

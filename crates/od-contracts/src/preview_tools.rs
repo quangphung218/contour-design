@@ -127,6 +127,21 @@ pub struct MoveSlideRequest {
     /// Version label; defaults to "Move slide {from} → {to}" (1-based).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Elements picked on slides of `file` that the daemon keeps no record
+    /// of (a comment draft being typed): the answer says where each is once
+    /// the slides moved ([`MoveSlideResponse::anchors`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<SlideAnchor>,
+}
+
+/// An element picked on a deck's slide: the slide's place (0-based) and
+/// the bridge's selector.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlideAnchor {
+    pub slide: u32,
+    /// Empty once it cannot follow its slide: it names no element of
+    /// another slide; the element is picked again.
+    pub selector: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142,6 +157,9 @@ pub struct MoveSlideResponse {
     pub numbering_stale: bool,
     /// The tag of the file as written (the next move's `If-Match`).
     pub tag: String,
+    /// [`MoveSlideRequest::anchors`] where they are now, in the same order.
+    #[serde(default)]
+    pub anchors: Vec<SlideAnchor>,
 }
 
 /// `POST /api/projects/:id/source-element`: one element as the source
