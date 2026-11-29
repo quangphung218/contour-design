@@ -897,7 +897,7 @@ messages! {
     FilesAttached => "Files sent with the next message", "File gửi kèm tin nhắn sau";
     DeliverableNoArtifact => "The run ended without writing any file.", "Run đã xong nhưng không ghi file nào.";
     DeliverableNotTouched => "The run did not update the entry file {0}.", "Run không cập nhật file chính {0}.";
-    DeliverableEntryMissing => "No entry file found for this project.", "Không tìm thấy file chính của project.";
+    DeliverableEntryMissing => "Open the file to preview from Files.", "Mở file cần xem trong khung File.";
     DeliverableTypeMismatch => "The entry file {0} is not the kind this project delivers.", "File chính {0} không đúng loại mà project cần.";
     DeliverableUnreadable => "The entry file {0} cannot be read.", "Không đọc được file chính {0}.";
     DeliverableProjectMissing => "The project folder is missing.", "Không thấy thư mục project.";
