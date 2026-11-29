@@ -31,7 +31,7 @@ pub use data_dir::{
 pub use error::{Result, StoreError};
 pub use files::ProjectRoot;
 pub use memory::memory_from_message;
-pub use store::{PROJECT_MANIFEST_PATH, Store};
+pub use store::{PROJECT_MANIFEST_PATH, Store, VersionSeen};
 
 /// Current time as Unix epoch milliseconds.
 #[must_use]

@@ -91,6 +91,11 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
     }
     ctx.slide_moving.set(true);
     let path = source.path.clone();
+    // The draft being typed on a slide goes with it: the daemon answers
+    // where its element is once the slides moved.
+    let draft = ctx
+        .comment_drafts
+        .with_untracked(|d| super::preview_comments::draft_anchors(d, &path));
     let req = MoveSlideRequest {
         file: path.clone(),
         from,
@@ -100,6 +105,7 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
             T::MoveSlideLabel,
             &[&(from + 1).to_string(), &(to + 1).to_string()],
         )),
+        anchors: draft.as_ref().map(|(_, a)| a.clone()).unwrap_or_default(),
     };
     let url = format!("{}/slides/move", ctx.base());
     let tag = source.tag;
@@ -134,7 +140,13 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
                     }
                 });
                 // The daemon moved the comments of the slides moved: their
-                // pins show on the slides they were made on.
+                // pins show on the slides they were made on. The draft goes
+                // by id: the file may have been renamed meanwhile.
+                if let Some((id, sent)) = &draft {
+                    ctx.comment_drafts.update(|d| {
+                        super::preview_comments::follow_moved_draft(d, *id, sent, &r.anchors);
+                    });
+                }
                 ctx.reload_comments();
                 ctx.reload_preview();
             }

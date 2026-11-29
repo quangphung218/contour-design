@@ -208,6 +208,9 @@ impl Store {
         if req.selector.trim().is_empty() {
             return Err(StoreError::BadRequest("selector required".into()));
         }
+        if req.slide_index.is_some() {
+            self.keep_page_commented(&root, &file_path);
+        }
         let attachments = self.comment_images(project_id, &req.attachments)?;
         let now = crate::now_ms();
         let comment = PreviewComment {
@@ -343,6 +346,21 @@ impl Store {
             )?;
             Ok(comment)
         })
+    }
+
+    /// The page a comment on a slide is made on goes in its history first,
+    /// as it is on disk: an agent writes the page itself, and a turn that
+    /// is cancelled or fails records no version, so the history's current
+    /// page may be one before the page the user sees. The version after
+    /// the next turn compares with the history's page
+    /// (`create_version_seen`), and the comment's slide is a place on the
+    /// page seen. A page that cannot be kept (not text, a linked history)
+    /// is logged, never a comment refused.
+    fn keep_page_commented(&self, root: &files::ProjectRoot, name: &str) {
+        let _guard = self.versions_guard();
+        if let Ok((_, bytes)) = files::read_file(root, name) {
+            crate::store::snapshot_written(root, name, &bytes);
+        }
     }
 
     /// After the slides of `file_path` were reordered: each comment still

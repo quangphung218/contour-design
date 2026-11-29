@@ -228,13 +228,30 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     whose slide count is not the preview's (slides a script makes) is a 409; a place out of range a 400.
     What goes by slide place moves with the slide: the `<script id="speaker-notes">` JSON entry in the same write
     (`od_contracts::speaker_notes::move_json_note`, shared with the UI), and after it the open or attached comments
-    of the file (`slide_index`, and the selector's `:nth-of-type` step through the slide only when it names that slide
-    alone before and after: `od_preview::slide_order::moved_selector`; `Store::move_comment_slides`).
-    - `tests/preview_tools.rs::speaker_notes_kept_as_json_move_with_their_slide`, `::a_comment_on_a_moved_slide_follows_it`
+    of the file, and the drafts' anchors the request sends (`anchors`, answered in the same order).
     - `tests/preview_tools.rs::a_slide_moves_as_one_manual_version_over_the_source_it_was_read_from`
     - `tests/preview_tools.rs::a_move_out_of_range_or_over_a_changed_file_writes_nothing`
     - `../od-preview/src/slide_order.rs::tests`; e2e `../od-ui/e2e/preview.e2e.mjs` (`deckReorder`)
-19. `GET /api/runs/{id}/deliverable` only reads. The entry is the declared `entryFile` while that file is there, else
+19. Every write of a page the daemon sees before and after (slide move, Restore and Manual edit undo
+    (`…/versions/{id}/restore`), the version after an agent's turn (`POST …/versions`: the history's current page
+    against the file), `POST …/files` (`od files write`), source edits) calls `src/slide_follow.rs:follow_slide_order`:
+    when the page written holds the slides of the page before, each byte for byte, in another order
+    (`od_preview::slide_order::slide_permutation`), the open or attached comments of the file get the place of their
+    slide by that order (`slide_index`), and the selector `followed_selector` gives: the `:nth-of-type` step through
+    the slide renumbered when sure (`moved_selector`), the selector kept when it still names one element of that
+    slide, else empty (it names no element of another slide; the comment shows its anchor lost). Any other write
+    (a slide changed, added or gone, two slides alike) leaves them. A move knows its places (`moved_place`) and passes
+    them (`known`): slides alike follow there too. The store reads the page before under the same
+    lock (`Store::restore_version_seen`, `create_version_seen`, `write_file_seen`). A comment on a slide puts the page
+    on disk in the history first (`Store::create_comment` → `keep_page_commented`): the version after a turn compares
+    with the page the comment was made on, not an older one a cancelled turn or an outside edit left.
+    - `tests/preview_tools.rs::speaker_notes_kept_as_json_move_with_their_slide`, `::a_comment_on_a_moved_slide_follows_it`
+    - `tests/preview_tools.rs::restoring_the_version_before_a_move_puts_the_comments_back`,
+      `::an_agent_turn_that_only_reorders_the_slides_takes_the_comments_along`, `::a_move_answers_where_the_drafts_anchors_go`,
+      `::a_selector_that_cannot_follow_its_slide_names_no_other_slide`, `::a_move_follows_slides_alike_by_the_places_it_knows`,
+      `::a_comment_holds_on_to_the_page_it_was_made_on`
+    - `../od-preview/src/slide_order.rs::a_write_that_only_reorders_the_slides_gives_where_each_went`, `::a_selector_that_cannot_follow_its_slide_names_no_other_one`
+20. `GET /api/runs/{id}/deliverable` only reads. The entry is the declared `entryFile` while that file is there, else
     inferred, else the file of the right kind this run wrote (an `index.html`, else the newest). When the run ends
     (`src/routes/runs.rs:persist_run` → `src/routes/preview_tools.rs:pin_entry`, `next_entry`): a valid run whose entry is
     not `entryFile` (none, or a file gone) keeps it, marked `entryPinned` (a root `index.html` with nothing declared stays

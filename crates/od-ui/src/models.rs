@@ -11,65 +11,95 @@ use serde_json::{Map, Value, json};
 #[must_use]
 pub fn models_for(agent: &str) -> &'static [&'static str] {
     match agent {
-        "claude" => &["default", "opus", "sonnet", "haiku"],
-        "codex" => &["default", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini"],
-        "opencode" => &["default", "anthropic/claude-sonnet-4-6", "openai/gpt-5.5"],
-        "aider" => &[
+        // `claude --help` (2.1.332, 2026-11-29): "Use an alias for the latest
+        // model (e.g. 'fable', 'opus', or 'sonnet') or a model's full name".
+        "claude" => &["default", "fable", "opus", "sonnet", "haiku"],
+        // The picker's `visibility: list` models in priority order:
+        // openai/codex codex-rs/models-manager/models.json (2026-11-17).
+        "codex" => &[
             "default",
-            "sonnet",
-            "gpt-4o",
-            "deepseek/deepseek-chat",
-            "gemini/gemini-2.0-flash",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6.1-sol",
+            "gpt-6-astra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-5.6-sol",
+            "gpt-5.6-terra",
+            "gpt-5.6-luna",
+            "gpt-5.5",
+        ],
+        // `-m provider/model`; ids from models.dev, the catalog OpenCode
+        // 2.4.1 reads (https://models.dev/api.json, 2026-11-29).
+        "opencode" => &[
+            "default",
+            "anthropic/claude-fable-5-2",
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-sonnet-5-5",
+            "anthropic/claude-haiku-5-5",
+            "openai/gpt-6.2-sol",
+        ],
+        // Gemini CLI's aliases, the same in 0.24 (installed) and 0.71.1:
+        // google-gemini/gemini-cli packages/core/src/config/models.ts
+        // (2026-11-24). Sent over ACP as `session/set_model`.
+        "gemini" => &["default", "auto", "pro", "flash", "flash-lite"],
+        // Aider's aliases in its latest release, 0.86.2 (2026-02-12):
+        // MODEL_ALIASES in Aider-AI/aider aider/models.py.
+        "aider" => &[
+            "default", "sonnet", "opus", "haiku", "gemini", "flash", "deepseek", "r1",
         ],
         // Amp's picker selects its agent mode (`--mode`).
         "amp" => &["default", "smart", "deep", "rush"],
+        // `--model provider/id`. Pi's catalog takes the providers' own ids;
+        // current ones from https://models.dev/api.json (2026-11-29).
         "pi" => &[
             "default",
-            "anthropic/claude-sonnet-4-5",
-            "anthropic/claude-opus-4-5",
-            "openai/gpt-5",
-            "openai/o4-mini",
-            "google/gemini-2.5-pro",
-            "google/gemini-2.5-flash",
+            "anthropic/claude-fable-5-2",
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-sonnet-5-5",
+            "anthropic/claude-haiku-5-5",
+            "openai/gpt-6.2-sol",
+            "google/gemini-4-neon",
+            "google/gemini-3.8-flash",
         ],
-        "qoder" => &[
-            "default",
-            "lite",
-            "efficient",
-            "auto",
-            "performance",
-            "ultimate",
-        ],
+        // Tiers in https://docs.qoder.com/cli/model.md (2026-11-29);
+        // `lite` was removed on 2026-09-18.
+        "qoder" => &["default", "auto", "ultimate", "performance", "efficient"],
+        // `--model` swaps the provider's model id: CodingPlan's ids and
+        // Anthropic's current ones (https://atomcode.atomgit.com/docs/en/login.html,
+        // configuration.html, 2026-11-29; models.dev for the Claude ids).
         "atomcode" => &[
             "default",
-            "claude-sonnet-4-6",
-            "claude-sonnet-4-5",
-            "gpt-5.2",
-            "glm-5.2",
-            "deepseek-v4",
+            "deepseek-v4-flash",
+            "GLM-5.2",
+            "Qwen/Qwen3-VL-8B-Instruct",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
         ],
-        "grok-build" => &[
-            "default",
-            "grok-build",
-            "grok-4.3",
-            "grok-4.20-reasoning",
-            "grok-4.20-non-reasoning",
-            "grok-4.20-multi-agent",
-        ],
-        // agy reads the label from its settings file; these are the ones
-        // its Switch Model picker lists.
+        // `grok models` (1.0.92, 2026-11-29): grok-4.6 (default), grok-4.5.
+        "grok-build" => &["default", "grok-4.6", "grok-4.5"],
+        // agy reads the label from its settings file: the labels `agy models`
+        // prints (https://antigravity.google/docs/cli/headless.md) and the
+        // Claude ones in its model selector (docs/models.md), 2026-11-29.
+        // Gemini 4 Argon, 3.8 Flash and Claude 4.6 go on 2026-11-30.
         "antigravity" => &[
             "default",
-            "Gemini 3.1 Pro (High)",
-            "Gemini 3.1 Pro (Low)",
-            "Gemini 3.5 Flash (High)",
-            "Gemini 3.5 Flash (Medium)",
-            "Gemini 3.5 Flash (Low)",
-            "Claude Sonnet 4.6 (Thinking)",
-            "Claude Opus 4.6 (Thinking)",
-            "GPT-OSS 120B (Medium)",
+            "Gemini 4 Neon (High)",
+            "Gemini 4 Neon (Medium)",
+            "Gemini 4 Neon (Low)",
+            "Gemini 4 Carbon (High)",
+            "Gemini 4 Carbon (Medium)",
+            "Gemini 4 Carbon (Low)",
+            "Gemini 4 Hydrogen (High)",
+            "Gemini 4 Hydrogen (Medium)",
+            "Gemini 4 Hydrogen (Low)",
+            "Claude Opus 5.5 (Thinking)",
+            "Claude Sonnet 5.5 (Thinking)",
         ],
-        "deepseek" => &["default", "deepseek-v4-pro", "deepseek-v4-flash"],
+        // codewhale-hq/Codewhale docs/PROVIDERS.md (2026-11-26):
+        // `deepseek-flash` (V4.1 Flash) is the default; v4-flash is retired.
+        "deepseek" => &["default", "deepseek-flash", "deepseek-v4-pro"],
         _ => &["default"],
     }
 }
@@ -78,16 +108,22 @@ pub fn models_for(agent: &str) -> &'static [&'static str] {
 #[must_use]
 pub fn reasoning_for(agent: &str) -> &'static [&'static str] {
     match agent {
-        "codex" => &[
-            "default", "none", "minimal", "low", "medium", "high", "xhigh",
-        ],
+        // `claude --help` (2.1.332): `--effort` low, medium, high, xhigh, max.
+        "claude" => &["default", "low", "medium", "high", "xhigh", "max"],
+        // `supported_reasoning_levels` of the models above (models.json,
+        // 2026-11-17); none lists `none` or `minimal` any more.
+        "codex" => &["default", "low", "medium", "high", "xhigh", "max", "ultra"],
+        // `pi --help` (0.84.3): `--thinking` off … xhigh, max.
         "pi" => &[
-            "default", "off", "minimal", "low", "medium", "high", "xhigh",
+            "default", "off", "minimal", "low", "medium", "high", "xhigh", "max",
         ],
+        // CodeBuddy Code 2.187.0 cli-reference.md (2026-11-26): `--effort`.
         "codebuddy" => &[
             "default", "minimal", "low", "medium", "high", "xhigh", "max",
         ],
-        "grok-build" => &["default", "low", "medium", "high", "xhigh", "max"],
+        // Grok's bundled docs (1.0.92): "Levels are `low`, `medium`, `high`,
+        // and `xhigh`".
+        "grok-build" => &["default", "low", "medium", "high", "xhigh"],
         _ => &[],
     }
 }
@@ -179,13 +215,85 @@ mod tests {
         assert_eq!(selection(&c, "claude").model.as_deref(), Some("opus"));
         assert_eq!(selection(&c, "qwen"), Selection::default());
         let odd = config(
-            json!({ "agentModels": { "claude": { "model": "default", "reasoning": "high" } } }),
+            json!({ "agentModels": { "claude": { "model": "default", "reasoning": "ultra" } } }),
         );
         assert_eq!(
             selection(&odd, "claude"),
             Selection::default(),
-            "default is no model; claude takes no effort"
+            "default is no model; claude takes no ultra effort"
         );
+    }
+
+    #[test]
+    fn claude_list_has_fable() {
+        let claude = models_for("claude");
+        assert_eq!(
+            claude[..2],
+            ["default", "fable"],
+            "fable right after default"
+        );
+        for alias in ["opus", "sonnet", "haiku"] {
+            assert!(claude.contains(&alias), "{alias} kept");
+        }
+    }
+
+    #[test]
+    fn claude_takes_the_efforts_its_cli_lists() {
+        assert_eq!(
+            reasoning_for("claude"),
+            ["default", "low", "medium", "high", "xhigh", "max"]
+        );
+        let c = config(
+            json!({ "agentModels": { "claude": { "model": "fable", "reasoning": "xhigh" } } }),
+        );
+        assert_eq!(
+            selection(&c, "claude"),
+            Selection {
+                model: Some("fable".into()),
+                reasoning: Some("xhigh".into())
+            }
+        );
+    }
+
+    #[test]
+    fn a_codex_effort_no_current_model_takes_falls_back_to_default() {
+        for gone in ["none", "minimal"] {
+            let c = config(
+                json!({ "agentModels": { "codex": { "model": "gpt-6.2-sol", "reasoning": gone } } }),
+            );
+            assert_eq!(selection(&c, "codex").reasoning, None, "{gone}");
+        }
+        assert!(reasoning_for("codex").contains(&"ultra"));
+    }
+
+    #[test]
+    fn every_list_starts_with_default_and_has_no_repeats() {
+        for agent in [
+            "claude",
+            "codex",
+            "opencode",
+            "gemini",
+            "aider",
+            "amp",
+            "pi",
+            "qoder",
+            "atomcode",
+            "grok-build",
+            "antigravity",
+            "deepseek",
+            "codebuddy",
+        ] {
+            for list in [models_for(agent), reasoning_for(agent)] {
+                if list.is_empty() {
+                    continue;
+                }
+                assert_eq!(list[0], "default", "{agent}");
+                let mut seen = list.to_vec();
+                seen.sort_unstable();
+                seen.dedup();
+                assert_eq!(seen.len(), list.len(), "{agent}: {list:?}");
+            }
+        }
     }
 
     #[test]

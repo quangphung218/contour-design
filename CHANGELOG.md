@@ -17,13 +17,15 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
-- A design named after its content beside older pages no longer warns "No entry file found"; the newest page the run wrote becomes the entry.
+- A design named after its content beside older pages no longer warns "No entry file found"; the newest page the run wrote becomes the entry. (#385)
+- Model pickers list current models for every agent CLI, Fable for Claude Code, Gemini CLI aliases, and Claude Code effort levels.
 - Home opens on your designs once you have some; Export on a Motion film offers MP4 and reuses the unchanged film; export names drop "…".
 - Settings is two columns: each section's title and note sit above its content instead of in a third column.
 - A duplicated project is named "Copy of …", numbered when taken, keeps every page's version history, and opens ready to rename (#379).
 - A deck stays on the slide shown after an image upload, a text edit or a restored version; the presenter opens on that slide.
 - Editable PPTX keeps the deck's real font, one-sided borders, list bullets and the page language instead of `-apple-system`, closed frames and en-US.
 - First-run setup keeps Continue in view on short windows (#376).
+- Comments stay on their slide after Restore, undo or an agent reordering a deck; the comment being typed follows a moved slide.
 - A comment added on the preview says it goes with your next message, with a Send button; comment mode turns off once it is sent.
 - Saving an export over an existing file writes a new copy first, so a failed save keeps the old file whole (#371).
 - A memory config.json that cannot be read now turns memory off, and Settings ▸ Memory says so.
