@@ -2028,22 +2028,34 @@ exec sleep 60
     #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_browser_that_launch_services_starts_late_is_ended() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = bundle(dir.path());
-        let (open, profile_file, late) = late_open(dir.path());
+        // Under a loaded `make check` the stand-in `open` can be killed at
+        // the 1 s deadline before its shell ran at all: no profile named,
+        // nothing started late, so that attempt tests nothing. Try again.
+        let mut attempt = 0;
+        let (dir, late, profile) = loop {
+            attempt += 1;
+            let dir = tempfile::tempdir().unwrap();
+            let exe = bundle(dir.path());
+            let (open, profile_file, late) = late_open(dir.path());
 
-        let started = std::time::Instant::now();
-        match Session::launch_detached(&open, Duration::from_secs(1), &exe, false).await {
-            Detached::Failed(_) => {}
-            Detached::Skipped => return eprintln!("skipping: `ps` cannot run here"),
-            Detached::Started(_) => panic!("a hung `open` connected"),
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
-        let profile = PathBuf::from(std::fs::read_to_string(&profile_file).unwrap());
+            let started = std::time::Instant::now();
+            match Session::launch_detached(&open, Duration::from_secs(1), &exe, false).await {
+                Detached::Failed(_) => {}
+                Detached::Skipped => return eprintln!("skipping: `ps` cannot run here"),
+                Detached::Started(_) => panic!("a hung `open` connected"),
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                started.elapsed()
+            );
+            match std::fs::read_to_string(&profile_file) {
+                Ok(profile) => break (dir, late, PathBuf::from(profile)),
+                Err(e) if attempt < 3 => eprintln!("the stand-in `open` never ran ({e}); again"),
+                Err(e) => panic!("the stand-in `open` never ran in {attempt} attempts: {e}"),
+            }
+        };
+        let _dir = dir;
         assert!(
             !late_start_left_running(&late, &profile).await,
             "the browser that started late was left running"
