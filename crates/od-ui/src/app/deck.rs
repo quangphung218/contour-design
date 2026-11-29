@@ -39,6 +39,15 @@ pub struct SlideSource {
     pub count: u32,
 }
 
+impl SlideSource {
+    /// The tag of the page read, as a comment's `pageTag` names it (the
+    /// `ETag` without its quotes).
+    #[must_use]
+    pub fn page_tag(&self) -> String {
+        self.tag.trim_matches('"').to_owned()
+    }
+}
+
 /// Reads the shown deck's slide count and tag for a move. Only when the
 /// source has the slides the preview shows (no slides a script makes):
 /// else no move is offered.
@@ -144,7 +153,9 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
                 // by id: the file may have been renamed meanwhile.
                 if let Some((id, sent)) = &draft {
                     ctx.comment_drafts.update(|d| {
-                        super::preview_comments::follow_moved_draft(d, *id, sent, &r.anchors);
+                        super::preview_comments::follow_moved_draft(
+                            d, *id, sent, &r.anchors, &r.tag,
+                        );
                     });
                 }
                 ctx.reload_comments();
@@ -724,7 +735,19 @@ pub fn NotesPanel(ctx: StudioCtx) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{should_announce, step_to};
+    use super::{SlideSource, should_announce, step_to};
+
+    #[test]
+    fn the_page_tag_is_the_etag_without_its_quotes() {
+        let at = |tag: &str| SlideSource {
+            path: "deck.html".into(),
+            tag: tag.into(),
+            count: 3,
+        };
+        // As `GET …/slides` answers it, and as a move sets it again.
+        assert_eq!(at("\"ab12\"").page_tag(), "ab12");
+        assert_eq!(at("ab12").page_tag(), "ab12");
+    }
 
     #[test]
     fn a_slide_steps_up_or_down_within_the_deck() {

@@ -26,6 +26,8 @@
 # icon, a lint finding) and about.html, then stops. A "Save as skill" turn
 # (`generated-skill/`) writes a skill and installs it with curl.
 # `inflight` streams the page's Write arguments first (see below).
+# `reorder:<file>` writes <file> from reorder-next.html, then waits for
+# reorder-go (see below).
 
 case "$1" in --version) echo "mock-claude 1.0.0"; exit 0;; esac
 if [ "$1" = "-p" ] && [ "$2" = "--help" ]; then echo "usage: mock"; exit 0; fi
@@ -197,6 +199,24 @@ case "$req" in *slow*)
   while [ $i -lt 40 ]; do say "step$i "; i=$((i + 1)); sleep 0.25; done
 ;; esac
 case "$req" in *rapid*) rapid;; esac
+
+# `reorder:<file>`: the agent writes <file> itself (no daemon route) with
+# what the test left in reorder-next.html (its slides in another order),
+# then waits for reorder-go (at most 20 s) before the turn ends: the test
+# looks at the preview while the turn still goes.
+reorder=$(printf '%s' "$req" | sed -n 's/.*reorder:\([A-Za-z0-9._-]*\).*/\1/p')
+if [ -n "$reorder" ] && [ -f reorder-next.html ]; then
+  printf '{"type":"assistant","message":{"id":"m%s-ro","role":"assistant","content":[{"type":"tool_use","id":"ro-%s","name":"Write","input":{"file_path":"%s/%s","content":"..."}}]}}\n' "$$" "$$" "$PWD" "$reorder"
+  cat reorder-next.html > "$reorder"
+  rm -f reorder-next.html
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"ro-%s","content":"File written"}]}}\n' "$$"
+  say "Reordered $reorder. "
+  i=0
+  while [ ! -f reorder-go ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
+  rm -f reorder-go
+  say "Reorder turn over."
+  end_turn
+fi
 
 # `motion film`: the motion-design route through the host, as the skill
 # says: `media scaffold`, write the composition, `media generate`. The MP4
