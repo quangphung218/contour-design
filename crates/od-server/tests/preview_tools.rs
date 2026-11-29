@@ -733,3 +733,75 @@ async fn a_selector_that_cannot_follow_its_slide_names_no_other_slide() {
     // comment shows its anchor lost, to be picked again.
     assert_eq!(c["selector"], "", "{c}");
 }
+
+#[tokio::test]
+async fn a_move_follows_slides_alike_by_the_places_it_knows() {
+    // Two dividers alike: which went where cannot be told from the pages,
+    // but the move knows its places.
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    let slide = |t: &str| format!("<section class=\"slide\"><h1>{t}</h1></section>");
+    let html = format!(
+        "<!doctype html><html><body>\n{}\n</body></html>",
+        [slide("Divider"), slide("Divider"), slide("S3"), slide("S4")].join("\n")
+    );
+    write(&d, &project, "deck.html", &html).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(4), "label": "h1", "text": "S4",
+        "slideIndex": 3, "note": "on S4", "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({
+            "file": "deck.html", "from": 3, "to": 1, "count": 4,
+            "anchors": [{"slide": 3, "selector": h1(4)}],
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["Divider", "S4", "Divider", "S3"]
+    );
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 1, "{c}");
+    assert_eq!(c["selector"], h1(2), "{c}");
+    assert_eq!(body["anchors"], json!([{"slide": 1, "selector": h1(2)}]));
+}
+
+#[tokio::test]
+async fn a_comment_holds_on_to_the_page_it_was_made_on() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    // A turn reorders the slides on disk, then is cancelled: no version.
+    let path = d.data.join("projects").join(&project).join("deck.html");
+    let reordered = deck_in(5, &[1, 4, 2, 3, 5]);
+    std::fs::write(&path, &reordered).unwrap();
+    // The user comments on S4 where it shows now: place 2.
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(2), "label": "h1", "text": "S4",
+        "slideIndex": 1, "note": "on S4", "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+    // The next turn only sets the page's language, and records its version.
+    std::fs::write(&path, reordered.replace("<html>", "<html lang=\"en\">")).unwrap();
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files/deck.html/versions"),
+            &json!({"source": "ai", "prompt": "set the language"}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 1, "the slides did not move since: {c}");
+    assert_eq!(c["selector"], h1(2), "{c}");
+}

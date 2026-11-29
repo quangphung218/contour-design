@@ -1266,7 +1266,7 @@ fn close_history(root: &ProjectRoot, name: &str) {
 /// The version every HTML save records ([`versions::ensure_current_version`]),
 /// after the write: a linked history folder was refused before it, so what
 /// fails here is logged, not reported as the write failing.
-fn snapshot_written(root: &ProjectRoot, name: &str, bytes: &[u8]) {
+pub(crate) fn snapshot_written(root: &ProjectRoot, name: &str, bytes: &[u8]) {
     if is_html_name(name)
         && let Ok(text) = std::str::from_utf8(bytes)
         && let Err(err) = versions::ensure_current_version(&root.dir, name, text, manual())

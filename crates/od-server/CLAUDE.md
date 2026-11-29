@@ -240,12 +240,16 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     slide by that order (`slide_index`), and the selector `followed_selector` gives: the `:nth-of-type` step through
     the slide renumbered when sure (`moved_selector`), the selector kept when it still names one element of that
     slide, else empty (it names no element of another slide; the comment shows its anchor lost). Any other write
-    (a slide changed, added or gone, two slides alike) leaves them. The store reads the page before under the same
-    lock (`Store::restore_version_seen`, `create_version_seen`, `write_file_seen`).
+    (a slide changed, added or gone, two slides alike) leaves them. A move knows its places (`moved_place`) and passes
+    them (`known`): slides alike follow there too. The store reads the page before under the same
+    lock (`Store::restore_version_seen`, `create_version_seen`, `write_file_seen`). A comment on a slide puts the page
+    on disk in the history first (`Store::create_comment` → `keep_page_commented`): the version after a turn compares
+    with the page the comment was made on, not an older one a cancelled turn or an outside edit left.
     - `tests/preview_tools.rs::speaker_notes_kept_as_json_move_with_their_slide`, `::a_comment_on_a_moved_slide_follows_it`
     - `tests/preview_tools.rs::restoring_the_version_before_a_move_puts_the_comments_back`,
       `::an_agent_turn_that_only_reorders_the_slides_takes_the_comments_along`, `::a_move_answers_where_the_drafts_anchors_go`,
-      `::a_selector_that_cannot_follow_its_slide_names_no_other_slide`
+      `::a_selector_that_cannot_follow_its_slide_names_no_other_slide`, `::a_move_follows_slides_alike_by_the_places_it_knows`,
+      `::a_comment_holds_on_to_the_page_it_was_made_on`
     - `../od-preview/src/slide_order.rs::a_write_that_only_reorders_the_slides_gives_where_each_went`, `::a_selector_that_cannot_follow_its_slide_names_no_other_one`
 
 ## Traps

@@ -25,7 +25,7 @@ use od_contracts::{
     SlidesResponse, SourceEditRequest, SourceEditResponse,
 };
 use od_preview::lint::{lint_artifact, render_for_agent};
-use od_preview::slide_order::{move_slide, slide_count};
+use od_preview::slide_order::{move_slide, moved_place, slide_count};
 use od_preview::source_patch::{PatchError, apply_edits};
 use od_store::Store;
 use std::collections::HashSet;
@@ -162,7 +162,7 @@ async fn source_edits(
         // An element's HTML may hold slides in another order.
         if let Ok((file, _, _)) = &res {
             let (before, after) = pages.into_inner();
-            crate::slide_follow::follow_slide_order(s, &id, &file.path, &before, &after);
+            crate::slide_follow::follow_slide_order(s, &id, &file.path, &before, &after, None);
         }
         res
     })
@@ -247,9 +247,15 @@ async fn move_slide_route(
         // through the slide): after the page is written, as od-store does,
         // so one that cannot follow is logged, not a failed move. So do the
         // anchors of the drafts the app keeps.
+        // The move knows where each slide went: slides alike follow by place.
         let (before, after) = pages.into_inner();
-        crate::slide_follow::follow_slide_order(s, &id, &file.path, &before, &after);
-        let anchors = crate::slide_follow::follow_anchors(&before, &after, &req.anchors);
+        let (from, to) = (req.from as usize, req.to as usize);
+        let places: Vec<usize> = (0..req.count as usize)
+            .map(|i| moved_place(i, from, to))
+            .collect();
+        crate::slide_follow::follow_slide_order(s, &id, &file.path, &before, &after, Some(&places));
+        let anchors =
+            crate::slide_follow::follow_anchors(&before, &after, Some(&places), &req.anchors);
         Ok((file, version, previous, stale.get(), tag.into_inner(), anchors))
     })
     .await?;

@@ -125,7 +125,7 @@ pub async fn post(
                 .blocking(move |s| {
                     let seen = s.create_version_seen(&id, &file, req)?;
                     if let Some(before) = &seen.before {
-                        follow_slide_order(s, &id, &seen.path, before, &seen.after);
+                        follow_slide_order(s, &id, &seen.path, before, &seen.after, None);
                     }
                     Ok(seen.version)
                 })
@@ -146,7 +146,7 @@ pub async fn post(
                     )?;
                     // The order before a move restored: its comments go back.
                     if let Some(before) = &seen.before {
-                        follow_slide_order(s, &id, &seen.path, before, &seen.after);
+                        follow_slide_order(s, &id, &seen.path, before, &seen.after, None);
                     }
                     Ok((file, seen.version))
                 })

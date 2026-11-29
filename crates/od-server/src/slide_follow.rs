@@ -16,17 +16,26 @@ use od_store::Store;
 use std::cell::OnceCell;
 
 /// The places of a reorder from `before` to `after`, when it is one and
-/// moves a slide (not the order as it was).
-fn reorder(before: &str, after: &str) -> Option<Vec<usize>> {
-    if before == after {
-        return None;
-    }
-    slide_permutation(before, after).filter(|p| p.iter().enumerate().any(|(i, &j)| i != j))
+/// moves a slide (not the order as it was): `known` when the write knows
+/// them (a move: slides alike are told apart by place), else found from
+/// the pages ([`slide_permutation`]).
+fn reorder(before: &str, after: &str, known: Option<&[usize]>) -> Option<Vec<usize>> {
+    let places = match known {
+        Some(known) => known.to_vec(),
+        None if before == after => return None,
+        None => slide_permutation(before, after)?,
+    };
+    places
+        .iter()
+        .enumerate()
+        .any(|(i, &j)| i != j)
+        .then_some(places)
 }
 
 /// Carries the open or attached comments of `file_path` along when
-/// `after`, written over `before`, only reordered its slides. After the
-/// page is written: one that cannot follow is logged, not a failed write
+/// `after`, written over `before`, only reordered its slides (`known`: the
+/// places, when the write knows them; see [`reorder`]). After the page is
+/// written: one that cannot follow is logged, not a failed write
 /// (od-store invariant 5). Returns how many changed.
 pub fn follow_slide_order(
     s: &Store,
@@ -34,11 +43,14 @@ pub fn follow_slide_order(
     file_path: &str,
     before: &str,
     after: &str,
+    known: Option<&[usize]>,
 ) -> usize {
     // Parsed only for a file with a comment on a slide.
     let places: OnceCell<Option<Vec<usize>>> = OnceCell::new();
     let followed = s.move_comment_slides(project_id, file_path, |slide, selector| {
-        let places = places.get_or_init(|| reorder(before, after)).as_ref()?;
+        let places = places
+            .get_or_init(|| reorder(before, after, known))
+            .as_ref()?;
         let old = slide as usize;
         let new = *places.get(old)?;
         (new != old).then(|| {
@@ -67,18 +79,23 @@ pub fn follow_write(
     after: &[u8],
 ) {
     if let (Some(before), Ok(after)) = (before, std::str::from_utf8(after)) {
-        follow_slide_order(s, project_id, file_path, before, after);
+        follow_slide_order(s, project_id, file_path, before, after, None);
     }
 }
 
 /// `anchors` (picked on slides of `before`, kept by no record of the
 /// daemon: a comment draft) where they are in `after`, by the same rule.
 #[must_use]
-pub fn follow_anchors(before: &str, after: &str, anchors: &[SlideAnchor]) -> Vec<SlideAnchor> {
+pub fn follow_anchors(
+    before: &str,
+    after: &str,
+    known: Option<&[usize]>,
+    anchors: &[SlideAnchor],
+) -> Vec<SlideAnchor> {
     let places = if anchors.is_empty() {
         None
     } else {
-        reorder(before, after)
+        reorder(before, after, known)
     };
     anchors
         .iter()
