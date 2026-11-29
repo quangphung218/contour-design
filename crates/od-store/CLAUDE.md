@@ -97,14 +97,17 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     `create_version_seen`, `restore_version_seen`, `edit_html_tracked`) reads the page before and the
     history's current page before it writes, and after it rebases each open or attached comment of the file
     from its own page, in one transaction under `versions_guard` (`Store::follow_comments`): found or kept,
-    the page written is its page; lost, it stays on its page. Reads rebase without writing
+    the page written is its page; lost, it is rebased again from the page its pin showed on (the page before
+    the write, else the history's current page), and lost there too it stays on its own page. A comment from
+    before `page_digest` takes the history's current page read before the write, on every such write. Reads rebase without writing
     (`Store::comments_on_disk`). The rule comes from od-server (`slide_follow::rebase`); od-store parses no HTML.
     Those reads never wait on the history folder an agent's shell can change: a snapshot is read with
     `od_fs::nofollow` (`versions::read_snapshot`: no link, no FIFO, at most `MAX_SNAPSHOT_BYTES`), the manifest
     opened `O_NONBLOCK` and read only when it is a regular file; what cannot be read is no page, and the comment
     stays as stored.
     - `src/comment_pages.rs::tests` (one per case; `a_comment_on_a_page_changed_twice_outside_is_listed_on_its_slide`
-      holds the snapshot of the page commented; `a_fifo_snapshot_never_holds_a_read`, `a_fifo_manifest_never_holds_a_read`),
+      holds the snapshot of the page commented; `a_fifo_snapshot_never_holds_a_read`, `a_fifo_manifest_never_holds_a_read`;
+      `a_comment_from_before_page_digest_follows_od_files_write`, `…_follows_an_edit`, `…_follows_a_restore`),
       `src/versions.rs::a_manifest_that_is_no_file_is_not_read`, `tests/store.rs::a_database_from_before_page_digest_keeps_its_comments`
 
 ## Traps

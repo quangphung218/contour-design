@@ -238,8 +238,10 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     other page that reads as it did byte for byte (`known`, a move's places, instead when the comment's page
     is the page moved: slides alike); found, its selector is `followed_selector`'s (the `:nth-of-type` step
     renumbered when sure, kept when it still names one element of that slide, else empty). Not found: kept
-    where it was when the slide count is the same, else it stays a place on its page (`Lost`, found again
-    when its slide reads as one). The rule is passed as `follow_slides(known)` to:
+    where it was when the slide count is the same, else `Lost`: its pin shows at its place on the page the user
+    sees, so it is rebased again from that page (the page before a write, else the history's current one; a move's
+    `known` applies when it is the page moved). Found or kept from there, the page now is its page; lost there too, it
+    stays a place on its own page and is found again when its slide reads as one (a Restore of that page). The rule is passed as `follow_slides(known)` to:
     - every write of a page the daemon sees (slide move, source edits: `edit_html_tracked`; Restore and
       Manual edit undo: `restore_version_seen`; the version after an agent's turn: `create_version_seen`;
       `POST …/files`: `write_file_seen`), which rebase the open or attached comments of the file to the page
@@ -257,7 +259,10 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `::a_comment_holds_on_to_the_page_it_was_made_on`, `::probe_restore_after_an_unrecorded_reorder`,
       `::probe_older_comment_after_a_new_one_on_an_unrecorded_reorder`, `::probe_move_with_two_alike_slides_after_an_unrecorded_reorder`,
       `::od_files_write_after_an_agents_own_write_follows_from_the_page_commented`, `::the_comments_listed_show_where_their_slide_is_on_disk`,
-      `::a_comment_made_on_an_older_page_lands_where_its_slide_is_now`, `::a_source_edit_that_reorders_the_slides_takes_the_comments_along`;
+      `::a_comment_made_on_an_older_page_lands_where_its_slide_is_now`, `::a_source_edit_that_reorders_the_slides_takes_the_comments_along`,
+      `::probe_added_slide_renumbers_then_move`, `::probe_lost_comment_then_move`, `::probe_lost_comment_then_agent_reorder`,
+      `::the_list_follows_a_lost_comment_reordered_outside`, `::a_lost_comment_is_found_again_when_its_page_is_restored`,
+      `::a_lost_comment_on_one_of_two_slides_alike_follows_the_move`;
       `tests/w2_ui.rs::the_prompt_names_the_slide_where_it_is_on_disk`
     - `src/slide_follow.rs::tests`; `tests/slide_follow_sites.rs` (source scan: every such call passes `follow_slides`;
       no `restore_version`, `create_version`, `create_comment`, `list_comments` in `src/`)
