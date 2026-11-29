@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Comments on deck slides stay on their slide after Restore, undo, an agent's turn or an outside edit reorders the slides.
+
 ## [0.2.0-beta.78] - 2026-11-29
 
 ### Added

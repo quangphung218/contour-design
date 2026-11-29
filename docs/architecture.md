@@ -118,8 +118,9 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
   Slide order: `crates/od-ui/src/app/deck.rs:ThumbRail` (drag, menu) → `move_slide`
   → `POST /api/projects/{id}/slides/move` with the `If-Match` of `GET …/slides/<path>`
   (`crates/od-server/src/routes/preview_tools.rs:move_slide_route`) → `crates/od-preview/src/slide_order.rs:move_slide`.
-  Comments kept by slide place follow any write that only reorders a deck's slides (move, restore, an agent's turn,
-  `od files write`): `crates/od-server/src/slide_follow.rs:follow_slide_order`.
+  A comment on a slide keeps the page it was made on (`page_digest`, `crates/od-store/src/comment_pages.rs`); every write
+  the daemon sees (move, restore, an agent's turn, `od files write`, source edit) and every read (list, prompt) finds
+  its slide on the page now by its bytes: `crates/od-server/src/slide_follow.rs:rebase`.
 
 ### 6. Export
 

@@ -584,8 +584,9 @@ fn a_database_from_before_turn_skills_opens_with_none() {
     drop(store);
     let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
     conn.execute_batch(&format!(
-        "ALTER TABLE messages DROP COLUMN skills_json; PRAGMA user_version = {};",
-        db::schema_version() - 1
+        "ALTER TABLE messages DROP COLUMN skills_json; \
+         ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
+        db::schema_version() - 2
     ))
     .unwrap();
     drop(conn);
@@ -605,5 +606,67 @@ fn a_database_from_before_turn_skills_opens_with_none() {
     assert_eq!(
         store.list_messages(&conversation).unwrap()[3].skills.len(),
         1
+    );
+}
+
+/// A database from before `page_digest`: comments are kept, on no page
+/// (NULL: the history's current page), and new ones get theirs.
+#[test]
+fn a_database_from_before_page_digest_keeps_its_comments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let (project, conversation) = store
+        .create_project(CreateProjectRequest {
+            name: "Old".to_owned(),
+            ..CreateProjectRequest::default()
+        })
+        .unwrap();
+    store
+        .write_file(&project.id, "deck.html", b"<p>1</p>", true, None)
+        .unwrap();
+    let on_slide = || od_contracts::CreateCommentRequest {
+        file_path: "deck.html".into(),
+        selector: "p".into(),
+        slide_index: Some(0),
+        note: "n".into(),
+        ..od_contracts::CreateCommentRequest::default()
+    };
+    store
+        .create_comment(&project.id, &conversation, on_slide())
+        .unwrap();
+    drop(store);
+    let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
+    conn.execute_batch(&format!(
+        "ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
+        db::schema_version() - 1
+    ))
+    .unwrap();
+    drop(conn);
+
+    let store = open(tmp.path());
+    assert_eq!(
+        store
+            .list_comments(&project.id, &conversation)
+            .unwrap()
+            .len(),
+        1
+    );
+    store
+        .create_comment(&project.id, &conversation, on_slide())
+        .unwrap();
+    let pages: Vec<Option<String>> = store
+        .with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT page_digest FROM preview_comments ORDER BY created_at, rowid")?;
+            Ok(stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap();
+    let page = od_store::versions::content_digest("<p>1</p>");
+    assert_eq!(
+        pages,
+        [Some(page.clone()), Some(page)],
+        "the old one got the current page when the new one was made"
     );
 }

@@ -1,12 +1,13 @@
 //! Preview comments (`preview_comments`, spec 3.3), scoped to a conversation.
 
+use crate::comment_pages::{Rebased, SlideFollow};
 use crate::error::{Result, StoreError};
 use crate::files;
 use crate::paths::{as_on_disk, validate_project_path};
 use crate::store::Store;
 use od_contracts::{
     CommentImage, CommentRect, CommentStatus, CreateCommentRequest, FileKind, MAX_COMMENT_IMAGES,
-    PreviewComment, UpdateCommentRequest,
+    PreviewComment, SlideAnchor, UpdateCommentRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -187,14 +188,41 @@ impl Store {
         })
     }
 
+    /// A new comment, its slide (if any) on the page on disk: a `pageTag`
+    /// of a page the history holds is taken as the page it was made on,
+    /// and stays its page (no rule here finds its slide on another page;
+    /// [`Self::create_comment_seen`] does).
+    ///
     /// # Errors
-    /// [`StoreError::BadRequest`] for an empty note or selector, path errors,
-    /// [`StoreError::ConversationNotFound`], SQLite errors.
+    /// As [`Self::create_comment_seen`].
     pub fn create_comment(
         &self,
         project_id: &str,
         conversation_id: &str,
         req: CreateCommentRequest,
+    ) -> Result<PreviewComment> {
+        let lost: &crate::comment_pages::Rebase = &|_, _, _, _| Rebased::Lost;
+        let follow = SlideFollow {
+            rebase: lost,
+            known: None,
+        };
+        self.create_comment_seen(project_id, conversation_id, req, &follow)
+    }
+
+    /// A new comment. One on a slide is made on the page on disk, kept in
+    /// the history first; one picked on another page the preview showed
+    /// (`pageTag`) gets the place of its slide on the page on disk
+    /// ([`Self::place_commented`]).
+    ///
+    /// # Errors
+    /// [`StoreError::BadRequest`] for an empty note or selector, path errors,
+    /// [`StoreError::ConversationNotFound`], SQLite errors.
+    pub fn create_comment_seen(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        req: CreateCommentRequest,
+        follow: &SlideFollow<'_>,
     ) -> Result<PreviewComment> {
         self.get_conversation(project_id, conversation_id)?;
         let root = self.root_for(project_id)?;
@@ -208,10 +236,25 @@ impl Store {
         if req.selector.trim().is_empty() {
             return Err(StoreError::BadRequest("selector required".into()));
         }
-        if req.slide_index.is_some() {
-            self.keep_page_commented(&root, &file_path);
-        }
         let attachments = self.comment_images(project_id, &req.attachments)?;
+        let (slide_index, selector, page_digest) = match req.slide_index {
+            Some(slide) => {
+                let picked = SlideAnchor {
+                    slide,
+                    selector: req.selector,
+                };
+                let (anchor, page) = self.place_commented(
+                    &root,
+                    project_id,
+                    &file_path,
+                    picked,
+                    req.page_tag.as_deref(),
+                    follow,
+                );
+                (Some(anchor.slide), anchor.selector, page)
+            }
+            None => (None, req.selector, None),
+        };
         let now = crate::now_ms();
         let comment = PreviewComment {
             id: uuid::Uuid::new_v4().to_string(),
@@ -219,12 +262,12 @@ impl Store {
             conversation_id: conversation_id.to_owned(),
             file_path,
             element_id: req.element_id,
-            selector: req.selector,
+            selector,
             label: clip(&req.label, 64),
             text: clip(&req.text, MAX_TEXT),
             position: req.position,
             html_hint: clip(&req.html_hint, MAX_HINT),
-            slide_index: req.slide_index,
+            slide_index,
             note,
             status: req.status.unwrap_or_default(),
             attachments,
@@ -244,8 +287,8 @@ impl Store {
             }
             conn.execute(
                 &format!(
-                    "INSERT INTO preview_comments ({COLUMNS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)"
+                    "INSERT INTO preview_comments ({COLUMNS}, page_digest) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15)"
                 ),
                 params![
                     comment.id,
@@ -262,6 +305,7 @@ impl Store {
                     comment.note,
                     comment.status.as_str(),
                     now,
+                    page_digest,
                 ],
             )?;
             for (i, image) in comment.attachments.iter().enumerate() {
@@ -345,75 +389,6 @@ impl Store {
                 ],
             )?;
             Ok(comment)
-        })
-    }
-
-    /// The page a comment on a slide is made on goes in its history first,
-    /// as it is on disk: an agent writes the page itself, and a turn that
-    /// is cancelled or fails records no version, so the history's current
-    /// page may be one before the page the user sees. The version after
-    /// the next turn compares with the history's page
-    /// (`create_version_seen`), and the comment's slide is a place on the
-    /// page seen. A page that cannot be kept (not text, a linked history)
-    /// is logged, never a comment refused.
-    fn keep_page_commented(&self, root: &files::ProjectRoot, name: &str) {
-        let _guard = self.versions_guard();
-        if let Ok((_, bytes)) = files::read_file(root, name) {
-            crate::store::snapshot_written(root, name, &bytes);
-        }
-    }
-
-    /// After the slides of `file_path` were reordered: each comment still
-    /// open or attached to a slide of it (`slide_index` set) gets the place
-    /// and selector `remap` gives for its slide and selector (`None`: left
-    /// as it is), in one transaction. A resolved or sent comment is history
-    /// and stays. Returns how many changed.
-    ///
-    /// # Errors
-    /// SQLite errors (nothing changed then).
-    pub fn move_comment_slides(
-        &self,
-        project_id: &str,
-        file_path: &str,
-        remap: impl Fn(u32, &str) -> Option<(u32, String)>,
-    ) -> Result<usize> {
-        self.with_conn(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            let rows: Vec<(String, u32, String)> = {
-                let mut stmt = tx.prepare(
-                    "SELECT id, slide_index, selector FROM preview_comments \
-                     WHERE project_id = ?1 AND file_path = ?2 AND slide_index IS NOT NULL \
-                     AND status IN (?3, ?4)",
-                )?;
-                stmt.query_map(
-                    params![
-                        project_id,
-                        file_path,
-                        CommentStatus::Open.as_str(),
-                        CommentStatus::Attached.as_str()
-                    ],
-                    |r| {
-                        let slide: i64 = r.get(1)?;
-                        Ok((
-                            r.get(0)?,
-                            u32::try_from(slide).unwrap_or(u32::MAX),
-                            r.get(2)?,
-                        ))
-                    },
-                )?
-                .collect::<rusqlite::Result<_>>()?
-            };
-            let mut changed = 0;
-            for (id, slide, selector) in rows {
-                if let Some((to, sel)) = remap(slide, &selector) {
-                    changed += tx.execute(
-                        "UPDATE preview_comments SET slide_index = ?2, selector = ?3 WHERE id = ?1",
-                        params![id, i64::from(to), sel],
-                    )?;
-                }
-            }
-            tx.commit()?;
-            Ok(changed)
         })
     }
 

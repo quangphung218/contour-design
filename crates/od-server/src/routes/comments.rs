@@ -30,7 +30,7 @@ async fn list(
     Path((project_id, conversation_id)): Path<(String, String)>,
 ) -> ApiResult<ApiJson<CommentsResponse>> {
     let comments = state
-        .blocking(move |s| s.list_comments(&project_id, &conversation_id))
+        .blocking(move |s| crate::slide_follow::listed_comments(s, &project_id, &conversation_id))
         .await?;
     Ok(ApiJson(CommentsResponse { comments }))
 }
@@ -41,7 +41,10 @@ async fn create(
     ApiJson(req): ApiJson<CreateCommentRequest>,
 ) -> ApiResult<ApiJson<CommentResponse>> {
     let comment = state
-        .blocking(move |s| s.create_comment(&project_id, &conversation_id, req))
+        .blocking(move |s| {
+            let follow = crate::slide_follow::follow_slides(None);
+            s.create_comment_seen(&project_id, &conversation_id, req, &follow)
+        })
         .await?;
     Ok(ApiJson(CommentResponse { comment }))
 }

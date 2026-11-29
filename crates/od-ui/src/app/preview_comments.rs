@@ -615,6 +615,7 @@ fn add_comment(
         note: note.clone(),
         status: Some(CommentStatus::Attached),
         attachments: d.images.clone(),
+        page_tag: None,
     };
     let sent = d.images;
     // By id: a rename while it is sent moves it to another file.
