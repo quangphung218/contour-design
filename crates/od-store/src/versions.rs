@@ -967,6 +967,24 @@ mod tests {
         assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
     }
 
+    /// A manifest that is no regular file (a link to a device an agent's
+    /// shell made: `/dev/zero` would be read forever) is refused as such,
+    /// not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_that_is_no_file_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p");
+        fs::create_dir(&dir).unwrap();
+        create_version(&dir, "a.html", "x", NewVersion::default()).unwrap();
+        let manifest = history_dir(&dir, "a.html").join(MANIFEST);
+        fs::remove_file(&manifest).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &manifest).unwrap();
+        let err = list_versions(&dir, "a.html").unwrap_err().to_string();
+        assert!(err.contains("not a file"), "{err}");
+        assert_eq!(read_current(&dir, "a.html").ok(), None);
+    }
+
     /// No file could be read as the page left (nor as it came back): not
     /// known to be the page, so its history stays closed.
     #[test]
