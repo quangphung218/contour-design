@@ -17,7 +17,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
-- A design named after its content beside older pages no longer warns "No entry file found"; the page the run wrote opens and stays.
+- A design named after its content beside older pages no longer warns "No entry file found"; the newest page the run wrote becomes the entry.
 - Home opens on your designs once you have some; Export on a Motion film offers MP4 and reuses the unchanged film; export names drop "…".
 - Settings is two columns: each section's title and note sit above its content instead of in a third column.
 - A duplicated project is named "Copy of …", numbered when taken, keeps every page's version history, and opens ready to rename (#379).
