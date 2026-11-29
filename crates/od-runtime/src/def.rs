@@ -152,6 +152,9 @@ pub struct RuntimeDef {
 /// Capability flag that makes Claude stream partial messages.
 pub const CLAUDE_PARTIAL_FLAG: &str = "--include-partial-messages";
 
+/// Claude's reasoning effort flag; sent only when its help lists it.
+pub const CLAUDE_EFFORT_FLAG: &str = "--effort";
+
 pub const CLAUDE: RuntimeDef = RuntimeDef {
     id: "claude",
     name: "Claude Code",
@@ -162,7 +165,7 @@ pub const CLAUDE: RuntimeDef = RuntimeDef {
     session: SessionIdSource::Minted,
     version_args: &["--version"],
     help_args: &["-p", "--help"],
-    help_flags: &[CLAUDE_PARTIAL_FLAG],
+    help_flags: &[CLAUDE_PARTIAL_FLAG, CLAUDE_EFFORT_FLAG],
     extra_env: &[("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")],
     idle_timeout: Duration::from_secs(600),
     resume_failure_markers: &[
@@ -1052,11 +1055,17 @@ fn claude_args(input: &ArgvInput<'_>) -> Vec<String> {
     ]
     .map(str::to_owned)
     .to_vec();
-    if input.capabilities.iter().any(|c| c == CLAUDE_PARTIAL_FLAG) {
+    let has = |flag: &str| input.capabilities.iter().any(|c| c == flag);
+    if has(CLAUDE_PARTIAL_FLAG) {
         args.push(CLAUDE_PARTIAL_FLAG.to_owned());
     }
     if let Some(model) = non_default(input.model) {
         args.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if let Some(effort) = non_default(input.reasoning)
+        && has(CLAUDE_EFFORT_FLAG)
+    {
+        args.extend([CLAUDE_EFFORT_FLAG.to_owned(), effort.to_owned()]);
     }
     for dir in input.extra_dirs {
         args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
@@ -1185,6 +1194,37 @@ mod tests {
                 .ends_with("--resume s-1 --permission-mode acceptEdits")
         );
         assert!(!resumed.iter().any(|a| a == "--model"));
+    }
+
+    #[test]
+    fn claude_takes_fable_and_an_effort_its_help_lists() {
+        let caps = vec![CLAUDE_EFFORT_FLAG.to_owned()];
+        let args = CLAUDE.build_args(&ArgvInput {
+            model: Some("fable"),
+            reasoning: Some("xhigh"),
+            capabilities: &caps,
+            ..ArgvInput::default()
+        });
+        assert_eq!(
+            args.join(" "),
+            "-p --input-format stream-json --output-format stream-json --verbose \
+             --model fable --effort xhigh --permission-mode bypassPermissions"
+        );
+        let old_cli = CLAUDE.build_args(&ArgvInput {
+            model: Some("fable"),
+            reasoning: Some("xhigh"),
+            ..ArgvInput::default()
+        });
+        assert!(
+            !old_cli.iter().any(|a| a == CLAUDE_EFFORT_FLAG),
+            "a CLI whose help lacks --effort never gets it: {old_cli:?}"
+        );
+        let default = CLAUDE.build_args(&ArgvInput {
+            reasoning: Some("default"),
+            capabilities: &caps,
+            ..ArgvInput::default()
+        });
+        assert!(!default.iter().any(|a| a == CLAUDE_EFFORT_FLAG));
     }
 
     #[test]

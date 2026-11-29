@@ -355,7 +355,11 @@ try {
   await page.goto(BASE + '/settings');
   await page.getByTestId('agent-test').click();
   await page.locator('[data-testid="agent-test-result"] [data-ok="true"]').waitFor({ timeout: 20_000 });
-  assert.equal(await page.getByTestId('reasoning').count(), 0, 'claude has no reasoning picker');
+  assert.deepEqual(
+    await page.getByTestId('reasoning').locator('option').evaluateAll((os) => os.map((o) => o.value)),
+    ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+    'claude offers the efforts `claude --help` lists',
+  );
   await page.getByTestId('advanced-env').locator('summary').click();
   await page.getByTestId('env-ANTHROPIC_BASE_URL').fill('http://127.0.0.1:9/proxy');
   await page.getByTestId('advanced-env-save').click();
