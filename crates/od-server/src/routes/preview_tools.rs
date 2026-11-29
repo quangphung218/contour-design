@@ -278,43 +278,119 @@ async fn deliverable(
     })?;
     let end = run.end_payload();
     let project_id = run.meta().project_id.clone();
-    let run_id = id;
     let res = blocking(&state, move |s| {
-        let succeeded = end
-            .as_ref()
-            .is_some_and(|e| e.status == RunStatus::Succeeded);
-        let mut touched = end.map(|e| e.artifact_paths).unwrap_or_default();
-        // What its media tasks rendered (`od media generate`) is the run's
-        // output too: a Motion run delivers the MP4.
-        for path in crate::routes::w3::media_tasks::run_outputs(s, &run_id) {
-            if !touched.contains(&path) {
-                touched.push(path);
-            }
-        }
-        let project = project_id.and_then(|p| s.get_project(&p).ok());
-        let listing = project.as_ref().and_then(|p| {
-            let dir = s.project_root(p).ok()?.dir;
-            let files = s.list_files(&p.id).ok()?;
-            Some((dir, files))
-        });
-        let res = validate(&RunFacts {
-            succeeded,
-            touched: &touched,
-            project: project.as_ref(),
-            listing: listing.as_ref().map(|(d, f)| (d.as_path(), f.as_slice())),
-        });
+        let checked = check_run(s, &id, project_id.as_deref(), end);
         // Local log only: how often a run writes another page than its
         // entry (the Studio then opens that page instead of warning).
         let other_page = wrote_other_page(
-            &touched,
-            listing.as_ref().map(|(d, _)| d.as_path()),
-            res.entry_file.as_deref(),
+            &checked.touched,
+            checked.dir.as_deref(),
+            checked.res.entry_file.as_deref(),
         );
-        tracing::info!(validation = ?res.validation, other_page, "deliverable checked");
-        Ok(res)
+        tracing::info!(validation = ?checked.res.validation, other_page, "deliverable checked");
+        Ok(checked.res)
     })
     .await?;
     Ok(ApiJson(res))
+}
+
+/// A finished run's deliverable check with what it read.
+struct Checked {
+    res: DeliverableResponse,
+    project: Option<Project>,
+    dir: Option<PathBuf>,
+    touched: Vec<String>,
+}
+
+/// The deliverable check of run `run_id`, from its end and the project
+/// folder as it is now.
+fn check_run(
+    s: &Store,
+    run_id: &str,
+    project_id: Option<&str>,
+    end: Option<od_contracts::RunEndPayload>,
+) -> Checked {
+    let succeeded = end
+        .as_ref()
+        .is_some_and(|e| e.status == RunStatus::Succeeded);
+    let mut touched = end.map(|e| e.artifact_paths).unwrap_or_default();
+    // What its media tasks rendered (`od media generate`) is the run's
+    // output too: a Motion run delivers the MP4.
+    for path in crate::routes::w3::media_tasks::run_outputs(s, run_id) {
+        if !touched.contains(&path) {
+            touched.push(path);
+        }
+    }
+    let project = project_id.and_then(|p| s.get_project(p).ok());
+    let listing = project.as_ref().and_then(|p| {
+        let dir = s.project_root(p).ok()?.dir;
+        let files = s.list_files(&p.id).ok()?;
+        Some((dir, files))
+    });
+    let res = validate(&RunFacts {
+        succeeded,
+        touched: &touched,
+        project: project.as_ref(),
+        listing: listing.as_ref().map(|(d, f)| (d.as_path(), f.as_slice())),
+    });
+    Checked {
+        res,
+        project,
+        dir: listing.map(|(d, _)| d),
+        touched,
+    }
+}
+
+/// When a run ends: a project with no `entryFile` (or one naming a file
+/// gone since) takes the entry this run delivered, so the next turns, the
+/// cover, export and handoff all open that page, not a guess among several.
+/// Here, not in `GET …/deliverable`: a GET only reads.
+pub(crate) fn pin_entry(
+    s: &Store,
+    run_id: &str,
+    project_id: &str,
+    end: Option<od_contracts::RunEndPayload>,
+) {
+    let Checked { res, project, .. } = check_run(s, run_id, Some(project_id), end);
+    let (Some(entry), Some(project)) = (res.entry_file.filter(|_| res.valid), project) else {
+        return;
+    };
+    let seen = project.metadata.and_then(|m| m.entry_file);
+    if seen.as_deref() == Some(entry.as_str()) {
+        return;
+    }
+    // A declared entry still there is the one `validate` picked: only a
+    // missing or gone one gets here. Read again so that metadata changed
+    // during the check is kept, and an entry set meanwhile is not replaced.
+    let Ok(fresh) = s.get_project(project_id) else {
+        return;
+    };
+    let Some(meta) = with_entry(fresh.metadata, seen.as_deref(), entry) else {
+        return;
+    };
+    let patch = od_contracts::UpdateProjectRequest {
+        metadata: Some(Some(meta)),
+        ..od_contracts::UpdateProjectRequest::default()
+    };
+    if let Err(err) = s.update_project(project_id, patch) {
+        tracing::warn!(run = %run_id, error = %err, "could not keep the entry file");
+    }
+}
+
+/// `fresh` (the project's metadata read again) with `entry` as its entry
+/// file; `None` when its entry file is no longer `seen` (what the check
+/// read): set meanwhile, it is kept.
+fn with_entry(
+    fresh: Option<od_contracts::ProjectMetadata>,
+    seen: Option<&str>,
+    entry: String,
+) -> Option<od_contracts::ProjectMetadata> {
+    let mut meta = fresh.unwrap_or_default();
+    if meta.entry_file.as_deref() != seen {
+        return None;
+    }
+    meta.entry_file = Some(entry);
+    Some(meta)
 }
 
 /// What the deliverable check reads about a finished run.
@@ -384,6 +460,28 @@ fn inferred_entry<'f>(
                 .and_then(|kinds| only(files.iter().filter(|f| kinds.contains(&f.kind)).collect()))
         })
         .or_else(|| only(files.iter().collect()))
+}
+
+/// The entry when inference finds none (pages named after their content
+/// beside older ones, pages only in folders): the file of an accepted kind
+/// (any HTML page when the project names no kind) that this run wrote. Of
+/// several, an `index.html`, else the one written last, else by path.
+fn written_entry<'f>(
+    files: &'f [ProjectFile],
+    accepted: Option<&[FileKind]>,
+    touched: &HashSet<String>,
+) -> Option<&'f ProjectFile> {
+    let fits = |f: &ProjectFile| accepted.map_or(f.kind == FileKind::Html, |k| k.contains(&f.kind));
+    let is_index = |f: &ProjectFile| f.path == "index.html" || f.path.ends_with("/index.html");
+    files
+        .iter()
+        .filter(|f| fits(f) && touched.contains(&f.path))
+        .max_by(|a, b| {
+            is_index(a)
+                .cmp(&is_index(b))
+                .then(a.mtime.total_cmp(&b.mtime))
+                .then_with(|| b.path.cmp(&a.path))
+        })
 }
 
 /// `path` relative to `dir`, both resolved through symlinks (macOS temp
@@ -464,19 +562,21 @@ fn validate(facts: &RunFacts<'_>) -> DeliverableResponse {
         } else {
             Vec::new()
         };
-    let selected = match &declared {
-        Some(d) => files.iter().find(|f| &f.path == d),
-        None if motion.len() == 1 => Some(motion[0]),
-        None => inferred_entry(files, accepted),
-    };
-    let Some(entry) = selected else {
-        return verdict(V::EntryMissing, None);
-    };
     let touched: HashSet<String> = facts
         .touched
         .iter()
         .filter_map(|t| relative_to(dir, t))
         .collect();
+    // A declared entry renamed or deleted since is found again.
+    let selected = declared
+        .as_ref()
+        .and_then(|d| files.iter().find(|f| &f.path == d))
+        .or_else(|| (motion.len() == 1).then(|| motion[0]))
+        .or_else(|| inferred_entry(files, accepted))
+        .or_else(|| written_entry(files, accepted, &touched));
+    let Some(entry) = selected else {
+        return verdict(V::EntryMissing, None);
+    };
     if !touched.contains(&entry.path) {
         let prototype = meta.and_then(|m| m.kind) == Some(ProjectKind::Prototype);
         let linked = prototype
@@ -662,11 +762,9 @@ mod tests {
             fx.check(&declared, &[fx.abs("deck.html")]).validation,
             V::Valid
         );
+        // A declared entry gone: inference picks deck.html.
         let gone = project(Some(ProjectKind::Deck), Some("missing.html"));
-        assert_eq!(
-            fx.check(&gone, &[fx.abs("deck.html")]).validation,
-            V::EntryMissing
-        );
+        assert_eq!(fx.check(&gone, &[fx.abs("deck.html")]).validation, V::Valid);
         let escape = project(Some(ProjectKind::Deck), Some("../deck.html"));
         // An unsafe declared entry is ignored: inference picks deck.html.
         assert_eq!(
@@ -688,10 +786,145 @@ mod tests {
             ("a.html", FileKind::Html, "a"),
             ("b.html", FileKind::Html, "b"),
         ]);
+        // Two root pages and nothing declared: the one the run wrote.
         assert_eq!(
             two.check(&project(None, None), &[two.abs("a.html")])
-                .validation,
-            V::EntryMissing
+                .entry_file
+                .as_deref(),
+            Some("a.html")
+        );
+    }
+
+    /// A prototype named after its content next to older pages (no
+    /// `index.html`, no `entryFile`): the page the run wrote is the entry.
+    #[test]
+    fn of_several_root_pages_the_one_the_run_wrote_is_the_entry() {
+        let fx = Fixture::new(&[
+            ("may-cafe-investor-deck.html", FileKind::Html, "deck"),
+            ("draft.html", FileKind::Html, "draft"),
+            ("old-version.html", FileKind::Html, "old"),
+            ("style.css", FileKind::Code, "p{}"),
+        ]);
+        let p = project(Some(ProjectKind::Prototype), None);
+        let res = fx.check(
+            &p,
+            &[fx.abs("may-cafe-investor-deck.html"), fx.abs("style.css")],
+        );
+        assert_eq!(res.validation, V::Valid, "{res:?}");
+        assert_eq!(
+            res.entry_file.as_deref(),
+            Some("may-cafe-investor-deck.html")
+        );
+        // No kind on the project: still the page it wrote.
+        let res = fx.check(&project(None, None), &[fx.abs("draft.html")]);
+        assert_eq!(res.entry_file.as_deref(), Some("draft.html"));
+        // A run that wrote only CSS names no page: still nothing to pick.
+        let res = fx.check(&p, &[fx.abs("style.css")]);
+        assert_eq!(res.validation, V::EntryMissing);
+    }
+
+    /// `entryFile` names a page renamed or deleted since: the entry is
+    /// found again, never "missing" while the run wrote a page.
+    #[test]
+    fn a_declared_entry_gone_is_found_again() {
+        let fx = Fixture::new(&[
+            ("deck-v2.html", FileKind::Html, "v2"),
+            ("notes.html", FileKind::Html, "notes"),
+        ]);
+        let p = project(Some(ProjectKind::Deck), Some("deck.html"));
+        let res = fx.check(&p, &[fx.abs("deck-v2.html")]);
+        assert_eq!(res.validation, V::Valid, "{res:?}");
+        assert_eq!(res.entry_file.as_deref(), Some("deck-v2.html"));
+        // One page left: inference takes it.
+        let one = Fixture::new(&[("renamed.html", FileKind::Html, "x")]);
+        let res = one.check(&p, &[one.abs("renamed.html")]);
+        assert_eq!(res.entry_file.as_deref(), Some("renamed.html"));
+        assert_eq!(res.validation, V::Valid);
+    }
+
+    /// Pages only in folders (`site/`, `old/`): the one the run wrote.
+    #[test]
+    fn a_page_the_run_wrote_in_a_folder_is_the_entry() {
+        let fx = Fixture::new(&[
+            ("site/about.html", FileKind::Html, "about"),
+            ("old/index.html", FileKind::Html, "old"),
+            ("site/app.js", FileKind::Code, "1"),
+        ]);
+        let p = project(Some(ProjectKind::Prototype), None);
+        let res = fx.check(&p, &[fx.abs("site/about.html"), fx.abs("site/app.js")]);
+        assert_eq!(res.validation, V::Valid, "{res:?}");
+        assert_eq!(res.entry_file.as_deref(), Some("site/about.html"));
+    }
+
+    /// Several pages written in one run: an `index.html` among them, else
+    /// the one written last, else by path (the listing's order is not).
+    #[test]
+    fn of_several_pages_written_index_then_the_newest() {
+        let mut fx = Fixture::new(&[
+            ("site/about.html", FileKind::Html, "a"),
+            ("site/index.html", FileKind::Html, "i"),
+            ("site/contact.html", FileKind::Html, "c"),
+        ]);
+        let p = project(Some(ProjectKind::Prototype), None);
+        let all = ["site/about.html", "site/index.html", "site/contact.html"].map(|f| fx.abs(f));
+        let res = fx.check(&p, &all);
+        assert_eq!(res.entry_file.as_deref(), Some("site/index.html"));
+        let two = [fx.abs("site/about.html"), fx.abs("site/contact.html")];
+        assert_eq!(
+            fx.check(&p, &two).entry_file.as_deref(),
+            Some("site/about.html"),
+            "same time: by path"
+        );
+        fx.files[2].mtime = 5.0;
+        assert_eq!(
+            fx.check(&p, &two).entry_file.as_deref(),
+            Some("site/contact.html"),
+            "the newest"
+        );
+        // A page of the wrong kind is not picked for an image project.
+        let img = Fixture::new(&[
+            ("a.png", FileKind::Image, "a"),
+            ("b.png", FileKind::Image, "b"),
+            ("page.html", FileKind::Html, "p"),
+            ("other.html", FileKind::Html, "o"),
+        ]);
+        let image = project(Some(ProjectKind::Image), None);
+        let res = img.check(&image, &[img.abs("page.html"), img.abs("b.png")]);
+        assert_eq!(res.entry_file.as_deref(), Some("b.png"));
+        assert_eq!(res.validation, V::Valid);
+    }
+
+    /// The entry is kept over metadata read again: other fields changed
+    /// meanwhile stay, an entry set meanwhile (a Motion render) is not
+    /// replaced.
+    #[test]
+    fn keeping_the_entry_changes_nothing_set_meanwhile() {
+        let meta = |entry: Option<&str>, kind| ProjectMetadata {
+            kind,
+            entry_file: entry.map(str::to_owned),
+            ..ProjectMetadata::default()
+        };
+        let kept = with_entry(
+            Some(meta(None, Some(ProjectKind::Deck))),
+            None,
+            "deck.html".into(),
+        )
+        .unwrap();
+        assert_eq!(kept.entry_file.as_deref(), Some("deck.html"));
+        assert_eq!(kept.kind, Some(ProjectKind::Deck));
+        let gone = with_entry(
+            Some(meta(Some("old.html"), None)),
+            Some("old.html"),
+            "new.html".into(),
+        );
+        assert_eq!(gone.unwrap().entry_file.as_deref(), Some("new.html"));
+        assert!(with_entry(Some(meta(Some("film.mp4"), None)), None, "a.html".into()).is_none());
+        assert_eq!(
+            with_entry(None, None, "a.html".into())
+                .unwrap()
+                .entry_file
+                .as_deref(),
+            Some("a.html")
         );
     }
 

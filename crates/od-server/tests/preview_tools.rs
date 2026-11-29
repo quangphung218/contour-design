@@ -515,3 +515,84 @@ async fn a_comment_on_a_moved_slide_follows_it() {
     let now = read(&d, &project, "deck.html").await;
     assert_eq!(order(&now), ["S1", "S4", "S2", "S3", "S5"]);
 }
+
+/// Mock claude that writes the page its prompt names (`deck`, `other`,
+/// `v2`) through a Write tool call.
+fn named_page_mock() -> String {
+    let write = |name: &str| {
+        format!(
+            r#"  printf '{{"type":"assistant","message":{{"id":"w","content":[{{"type":"tool_use","id":"t1","name":"Write","input":{{"file_path":"%s/{name}","content":"x"}}}}]}}}}\n' "$PWD"
+  printf '<h1>Hi</h1>' > {name}
+  printf '{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t1","content":"ok"}}]}}}}\n'
+"#
+        )
+    };
+    format!(
+        r#"{PROBES}
+IFS= read -r line
+case "$line" in
+*deck*)
+{deck};;
+*other*)
+{other};;
+*v2*)
+{v2};;
+esac
+printf '{{"type":"assistant","message":{{"id":"m","content":[{{"type":"text","text":"done"}}]}}}}\n'
+printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}}\n'
+cat >/dev/null
+"#,
+        deck = write("may-cafe-investor-deck.html"),
+        other = write("other.html"),
+        v2 = write("deck-v2.html"),
+    )
+}
+
+/// Pages named after their content beside older ones (no `index.html`):
+/// the run's page is the entry, and it is kept as `entryFile` for the next
+/// turns; once that file is gone, the next page a run writes takes its place.
+#[cfg(unix)] // the mock agent is a `sh` script
+#[tokio::test]
+async fn the_entry_a_run_delivered_is_kept_for_the_next_turns() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &named_page_mock());
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "draft.html", "<p>draft</p>").await;
+    write(&d, &project, "old-version.html", "<p>old</p>").await;
+    let turn = |msg: &str| {
+        let body = json!({"agentId": "claude", "projectId": project, "conversationId": conversation, "message": msg});
+        let d = &d;
+        let (project, conversation) = (project.clone(), conversation.clone());
+        async move {
+            let run = d.start(body).await;
+            let end = end_of(&d.events(&run.run_id, None).await).clone();
+            assert_eq!(end["status"], "succeeded", "{end}");
+            d.settled_messages(&project, &conversation).await;
+            d.get_json(&format!("/api/runs/{}/deliverable", run.run_id))
+                .await
+        }
+    };
+    let entry = || async {
+        d.get_json(&format!("/api/projects/{project}")).await["project"]["metadata"]["entryFile"]
+            .clone()
+    };
+
+    let body = turn("write the deck").await;
+    assert_eq!(body["validation"], "valid", "{body}");
+    assert_eq!(body["entryFile"], "may-cafe-investor-deck.html");
+    assert_eq!(entry().await, "may-cafe-investor-deck.html");
+
+    // Another page next turn: the entry stays (the Studio opens that page).
+    let body = turn("write the other page").await;
+    assert_eq!(body["validation"], "entry_not_touched", "{body}");
+    assert_eq!(body["entryFile"], "may-cafe-investor-deck.html");
+    assert_eq!(entry().await, "may-cafe-investor-deck.html");
+
+    // The entry deleted outside Contour: the page written next takes over.
+    let dir = d.data.join("projects").join(&project);
+    std::fs::remove_file(dir.join("may-cafe-investor-deck.html")).unwrap();
+    let body = turn("write v2").await;
+    assert_eq!(body["validation"], "valid", "{body}");
+    assert_eq!(body["entryFile"], "deck-v2.html");
+    assert_eq!(entry().await, "deck-v2.html");
+}
