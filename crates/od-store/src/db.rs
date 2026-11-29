@@ -116,6 +116,12 @@ ALTER TABLE messages ADD COLUMN prepared_message TEXT;
     r"
 ALTER TABLE messages ADD COLUMN skills_json TEXT;
 ",
+    // The page a comment's slide and selector are places on: the digest
+    // of its text (`versions::content_digest`), which its history holds.
+    // NULL for a comment made before, on the history's current page.
+    r"
+ALTER TABLE preview_comments ADD COLUMN page_digest TEXT;
+",
 ];
 
 /// Tables that must exist after migration. Used by tests.

@@ -662,8 +662,14 @@ fn a_page_edited_by_a_name_alike_keeps_its_history() {
     type Op = fn(&Project, &str);
     let ops: [(&str, Op); 3] = [
         ("edit", |p, sent| {
+            let follow = crate::SlideFollow {
+                rebase: &|_, _, _, _| crate::Rebased::Kept,
+                known: None,
+            };
             p.store
-                .edit_html_tracked::<StoreError>(&p.id, sent, "edit", |_| Ok("<p>3</p>".into()))
+                .edit_html_tracked::<StoreError>(&p.id, sent, "edit", &follow, |_| {
+                    Ok("<p>3</p>".into())
+                })
                 .map(drop)
                 .unwrap_or_else(|e| panic!("{sent}: {e}"));
         }),

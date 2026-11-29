@@ -317,6 +317,33 @@ pub fn read_version(
     ))
 }
 
+/// The text of the newest version of `file_name` whose snapshot has
+/// `digest` ([`content_digest`]); `None` when the open history holds none
+/// (a closed one is not the file's now). The snapshot read is checked
+/// against the digest: one changed on disk is no such version.
+///
+/// # Errors
+/// [`StoreError::NotHtml`], [`StoreError::BadRequest`] for a linked
+/// history folder, or I/O and JSON errors of the manifest.
+pub fn read_by_digest(project_dir: &Path, file_name: &str, digest: &str) -> Result<Option<String>> {
+    let (dir, manifest) = open_for_read(project_dir, file_name)?;
+    let Some(manifest) = manifest else {
+        return Ok(None);
+    };
+    for entry in manifest.entries.iter().rev() {
+        if entry.content_digest.as_deref().is_some_and(|d| d != digest) {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(dir.join(safe_content_path(entry))) else {
+            continue;
+        };
+        if content_digest(&content) == digest {
+            return Ok(Some(content));
+        }
+    }
+    Ok(None)
+}
+
 /// Snapshot file name, ignoring anything that could leave the store folder.
 fn safe_content_path(entry: &Entry) -> String {
     let p = &entry.content_path;

@@ -1,5 +1,5 @@
 use crate::error::{ApiErr, ApiJson, ApiResult};
-use crate::slide_follow::{follow_slide_order, follow_write};
+use crate::slide_follow::follow_slides;
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Multipart, Path, Request, State};
@@ -122,13 +122,7 @@ pub async fn post(
             // An agent writes the page itself; the version after its turn is
             // where its reorder of the slides is seen.
             let version = state
-                .blocking(move |s| {
-                    let seen = s.create_version_seen(&id, &file, req)?;
-                    if let Some(before) = &seen.before {
-                        follow_slide_order(s, &id, &seen.path, before, &seen.after, None);
-                    }
-                    Ok(seen.version)
-                })
+                .blocking(move |s| s.create_version_seen(&id, &file, req, &follow_slides(None)))
                 .await?;
             Ok(ApiJson(VersionResponse { version }).into_response())
         }
@@ -137,18 +131,15 @@ pub async fn post(
             let (file, vid) = (file.to_owned(), vid.to_owned());
             let (file, version) = state
                 .blocking(move |s| {
-                    let (file, seen) = s.restore_version_seen(
+                    // The order before a move restored: its comments go back.
+                    s.restore_version_seen(
                         &id,
                         &file,
                         &vid,
                         req.prompt,
                         req.expect_version_id.as_deref(),
-                    )?;
-                    // The order before a move restored: its comments go back.
-                    if let Some(before) = &seen.before {
-                        follow_slide_order(s, &id, &seen.path, before, &seen.after, None);
-                    }
-                    Ok((file, seen.version))
+                        &follow_slides(None),
+                    )
                 })
                 .await?;
             Ok(ApiJson(RestoreVersionResponse { file, version }).into_response())
@@ -223,8 +214,8 @@ pub async fn write(
                     .stat_file(&project, &target)
                     .ok()
                     .map(|(f, _)| (f.size, f.mtime));
-                let (file, before) = s.write_file_seen(&project, &target, &bytes, true, None)?;
-                follow_write(s, &project, &file.path, before.as_deref(), &bytes);
+                let file =
+                    s.write_file_seen(&project, &target, &bytes, true, None, &follow_slides(None))?;
                 Ok((prior, file))
             })
             .await?;
@@ -248,9 +239,14 @@ pub async fn write(
                 .stat_file(&project, &name)
                 .ok()
                 .map(|(f, _)| (f.size, f.mtime));
-            let (file, before) =
-                s.write_file_seen(&project, &name, &bytes, overwrite, manifest.as_ref())?;
-            follow_write(s, &project, &file.path, before.as_deref(), &bytes);
+            let file = s.write_file_seen(
+                &project,
+                &name,
+                &bytes,
+                overwrite,
+                manifest.as_ref(),
+                &follow_slides(None),
+            )?;
             Ok((prior, file))
         })
         .await?;

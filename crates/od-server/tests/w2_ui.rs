@@ -45,6 +45,73 @@ async fn send(
 
 #[cfg(unix)] // the mock agent is a `sh` script
 #[tokio::test]
+async fn the_prompt_names_the_slide_where_it_is_on_disk() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &claude_echo(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let h1 = |n: u32| {
+        format!("html > body:nth-of-type(1) > section:nth-of-type({n}) > h1:nth-of-type(1)")
+    };
+    let deck = |order: &[u32]| {
+        let slides: String = order
+            .iter()
+            .map(|i| format!("<section class=\"slide\"><h1>S{i}</h1></section>\n"))
+            .collect();
+        format!("<!doctype html><html><body>\n{slides}</body></html>")
+    };
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files"),
+            &json!({"name": "deck.html", "content": deck(&[1, 2, 3, 4])}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let base = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let (status, made) = send(
+        &d,
+        reqwest::Method::POST,
+        &base,
+        Some(json!({
+            "filePath": "deck.html", "selector": h1(4), "label": "h1", "text": "S4",
+            "slideIndex": 3, "note": "Make it green"
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{made}");
+    let id = made["comment"]["id"].as_str().unwrap().to_owned();
+    // An agent's earlier turn moved S4 first on disk; the app sends the
+    // comment as it listed it before that.
+    let path = d.data.join("projects").join(&project).join("deck.html");
+    std::fs::write(&path, deck(&[4, 1, 2, 3])).unwrap();
+    let attachment = json!({
+        "id": id, "order": 1, "filePath": "deck.html", "selector": h1(4),
+        "label": "h1", "currentText": "S4", "slideIndex": 3, "comment": "Make it green"
+    });
+    let run = d
+        .start(
+            json!({"agentId": "claude", "projectId": project, "conversationId": conversation,
+                      "message": "apply", "commentAttachments": [attachment]}),
+        )
+        .await;
+    assert_eq!(
+        end_of(&d.events(&run.run_id, None).await)["status"],
+        "succeeded"
+    );
+    let prompt: Value = serde_json::from_str(
+        std::fs::read_to_string(d.mocks.join("prompts.log"))
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let text = prompt["message"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(&format!("selector: {}\n", h1(1))), "{text}");
+    assert!(text.contains("slide: 1\n"), "{text}");
+}
+
+#[cfg(unix)] // the mock agent is a `sh` script
+#[tokio::test]
 async fn comments_round_trip_and_reach_the_prompt() {
     let d = daemon().await;
     write_mock(&d.mocks, "claude", &claude_echo(&d.mocks));

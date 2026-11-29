@@ -659,12 +659,27 @@ async fn an_agent_turn_that_only_reorders_the_slides_takes_the_comments_along() 
     );
     write(&d, &project, "deck.html", &deck(5)).await;
 
-    // A turn that changes a slide too is no reorder: the comments stay.
+    // A turn that changes another slide too: S4 reads as it did, and is
+    // found where it went.
     let changed = deck_in(5, &[1, 4, 2, 3, 5]).replace("<h1>S2</h1>", "<h1>S2 new</h1>");
     write(&d, &project, "deck.html", &changed).await;
     let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 1, "{c}");
+    assert_eq!(c["selector"], h1(2), "{c}");
+    // One that changes S4 itself and adds a slide: where it went cannot
+    // be told, and the comment stays a place on the page it was made on.
+    let lost = deck_in(5, &[6, 1, 4, 2, 3, 5]).replace("<h1>S4</h1>", "<h1>S4 new</h1>");
+    write(&d, &project, "deck.html", &lost).await;
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 1, "{c}");
+    // The page it was made on back: it is found there again.
+    write(&d, &project, "deck.html", &changed).await;
+    let c = comment_by_note(&d, &comments, "on S4").await;
+    assert_eq!(c["slideIndex"], 1, "{c}");
+    assert_eq!(c["selector"], h1(2), "{c}");
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let c = comment_by_note(&d, &comments, "on S4").await;
     assert_eq!(c["slideIndex"], 3, "{c}");
-    assert_eq!(c["selector"], h1(4), "{c}");
 }
 
 #[tokio::test]
@@ -804,6 +819,254 @@ async fn a_comment_holds_on_to_the_page_it_was_made_on() {
     let c = comment_by_note(&d, &comments, "on S4").await;
     assert_eq!(c["slideIndex"], 1, "the slides did not move since: {c}");
     assert_eq!(c["selector"], h1(2), "{c}");
+}
+
+/// The id of the first version of `name`: the page as first written.
+async fn first_version(d: &common::Daemon, project: &str, name: &str) -> String {
+    d.get_json(&format!("/api/projects/{project}/files/{name}/versions"))
+        .await["versions"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// An agent writes `deck.html` itself (its shell): the daemon does not see
+/// it, and no version records it (a turn cancelled, or still running).
+fn agent_writes(d: &common::Daemon, project: &str, html: &str) {
+    let path = d.data.join("projects").join(project).join("deck.html");
+    std::fs::write(path, html).unwrap();
+}
+
+async fn place_of(d: &common::Daemon, comments: &str, note: &str) -> (Value, Value) {
+    let c = comment_by_note(d, comments, note).await;
+    (c["slideIndex"].clone(), c["selector"].clone())
+}
+
+#[tokio::test]
+async fn probe_restore_after_an_unrecorded_reorder() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    // A turn moves S4 up to place 2, then is cancelled: no version.
+    agent_writes(&d, &project, &deck_in(5, &[1, 4, 2, 3, 5]));
+    // The user restores the page as it was before that turn.
+    let p0 = first_version(&d, &project, "deck.html").await;
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files/deck.html/versions/{p0}/restore"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S1", "S2", "S3", "S4", "S5"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(3), json!(h1(4))),
+        "the comment was made on that page: S4 is where it was"
+    );
+}
+
+#[tokio::test]
+async fn probe_older_comment_after_a_new_one_on_an_unrecorded_reorder() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    // A turn moves S4 up to place 2 on disk, no version yet.
+    agent_writes(&d, &project, &deck_in(5, &[1, 4, 2, 3, 5]));
+    // A second comment, on S5 as the page shows it now.
+    comment_on(&d, &comments, 4).await;
+    // The turn's version is recorded.
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files/deck.html/versions"),
+            &json!({"source": "ai", "prompt": "put S4 second"}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(1), json!(h1(2))),
+        "the older comment goes with S4"
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on S5").await,
+        (json!(4), json!(h1(5)))
+    );
+}
+
+#[tokio::test]
+async fn probe_move_with_two_alike_slides_after_an_unrecorded_reorder() {
+    // Two dividers alike, and the page on disk is not the one the comment
+    // was made on: the move's places are those of the page on disk.
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    let slide = |t: &str| format!("<section class=\"slide\"><h1>{t}</h1></section>");
+    let page = |titles: &[&str]| {
+        let slides: Vec<String> = titles.iter().map(|t| slide(t)).collect();
+        format!(
+            "<!doctype html><html><body>\n{}\n</body></html>",
+            slides.join("\n")
+        )
+    };
+    write(&d, &project, "deck.html", &page(&["D", "D", "S3", "S4"])).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(4), "label": "h1", "text": "S4",
+        "slideIndex": 3, "note": "on S4", "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+    agent_writes(&d, &project, &page(&["S4", "D", "D", "S3"]));
+    let (_, tag) = slides_tag(&d, &project, "deck.html").await;
+    let (status, body) = move_slide(
+        &d,
+        &project,
+        Some(&tag),
+        &json!({"file": "deck.html", "from": 0, "to": 3, "count": 4}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["D", "D", "S3", "S4"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(3), json!(h1(4)))
+    );
+}
+
+#[tokio::test]
+async fn od_files_write_after_an_agents_own_write_follows_from_the_page_commented() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    agent_writes(&d, &project, &deck_in(5, &[1, 4, 2, 3, 5]));
+    // Then through `od files write`: S4 first.
+    write(&d, &project, "deck.html", &deck_in(5, &[4, 1, 2, 3, 5])).await;
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(0), json!(h1(1)))
+    );
+}
+
+#[tokio::test]
+async fn the_comments_listed_show_where_their_slide_is_on_disk() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    comment_on(&d, &comments, 3).await;
+    // Written outside the daemon (an agent's shell, an editor): no write
+    // the daemon saw, yet the pin shows where S4 is now.
+    agent_writes(&d, &project, &deck_in(5, &[1, 4, 2, 3, 5]));
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(1), json!(h1(2)))
+    );
+    // And back.
+    agent_writes(&d, &project, &deck(5));
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(3), json!(h1(4)))
+    );
+    // A slide added before it: S4 is found still.
+    agent_writes(&d, &project, &deck_in(5, &[6, 1, 2, 3, 4, 5]));
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(4), json!(h1(5)))
+    );
+}
+
+#[tokio::test]
+async fn a_comment_made_on_an_older_page_lands_where_its_slide_is_now() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    write(&d, &project, "deck.html", &deck(5)).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    // The preview shows this page when the user picks S4's heading.
+    let (_, shown) = slides_tag(&d, &project, "deck.html").await;
+    // Meanwhile a turn moves S4 up to place 2.
+    agent_writes(&d, &project, &deck_in(5, &[1, 4, 2, 3, 5]));
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(4), "label": "h1", "text": "S4",
+        "slideIndex": 3, "note": "on S4", "status": "open", "pageTag": shown,
+    });
+    let (code, made) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{made}");
+    assert_eq!(made["comment"]["slideIndex"], 1, "{made}");
+    assert_eq!(made["comment"]["selector"], h1(2), "{made}");
+    assert_eq!(
+        place_of(&d, &comments, "on S4").await,
+        (json!(1), json!(h1(2)))
+    );
+    // A tag of no page the history holds: the page on disk is taken.
+    let body = json!({
+        "filePath": "deck.html", "selector": h1(5), "label": "h1", "text": "S5",
+        "slideIndex": 4, "note": "on S5", "status": "open", "pageTag": "f00d",
+    });
+    let (code, made) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{made}");
+    assert_eq!(made["comment"]["slideIndex"], 4, "{made}");
+}
+
+#[tokio::test]
+async fn a_source_edit_that_reorders_the_slides_takes_the_comments_along() {
+    let d = daemon().await;
+    let (project, conversation) = d.project().await;
+    let slides = |order: &[usize]| {
+        order
+            .iter()
+            .map(|i| format!("<section class=\"slide\"><h1>S{i}</h1></section>"))
+            .collect::<String>()
+    };
+    let page = format!(
+        "<!doctype html><html><body><main>{}</main></body></html>",
+        slides(&[1, 2, 3])
+    );
+    let h = |n: u32| {
+        format!(
+            "html > body:nth-of-type(1) > main:nth-of-type(1) > section:nth-of-type({n}) > h1:nth-of-type(1)"
+        )
+    };
+    write(&d, &project, "deck.html", &page).await;
+    let comments = format!("/api/projects/{project}/conversations/{conversation}/comments");
+    let body = json!({
+        "filePath": "deck.html", "selector": h(3), "label": "h1", "text": "S3",
+        "slideIndex": 2, "note": "on S3", "status": "open",
+    });
+    let (code, body) = status_and_json(d.post(&comments, &body).await).await;
+    assert_eq!(code, 200, "{body}");
+    // Manual edit's Html tab on the wrapper: S3 first.
+    let (status, body) = status_and_json(
+        d.post(
+            &format!("/api/projects/{project}/source-edits"),
+            &json!({"file": "deck.html", "edits": [{
+                "selector": "html > body:nth-of-type(1) > main:nth-of-type(1)",
+                "outerHtml": format!("<main>{}</main>", slides(&[3, 1, 2])),
+            }]}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        order(&read(&d, &project, "deck.html").await),
+        ["S3", "S1", "S2"]
+    );
+    assert_eq!(
+        place_of(&d, &comments, "on S3").await,
+        (json!(0), json!(h(1)))
+    );
 }
 
 /// Mock claude that writes the page its prompt names (`first`, `second`,

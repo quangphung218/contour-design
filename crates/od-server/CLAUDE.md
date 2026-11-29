@@ -232,25 +232,35 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/preview_tools.rs::a_slide_moves_as_one_manual_version_over_the_source_it_was_read_from`
     - `tests/preview_tools.rs::a_move_out_of_range_or_over_a_changed_file_writes_nothing`
     - `../od-preview/src/slide_order.rs::tests`; e2e `../od-ui/e2e/preview.e2e.mjs` (`deckReorder`)
-19. Every write of a page the daemon sees before and after (slide move, Restore and Manual edit undo
-    (`…/versions/{id}/restore`), the version after an agent's turn (`POST …/versions`: the history's current page
-    against the file), `POST …/files` (`od files write`), source edits) calls `src/slide_follow.rs:follow_slide_order`:
-    when the page written holds the slides of the page before, each byte for byte, in another order
-    (`od_preview::slide_order::slide_permutation`), the open or attached comments of the file get the place of their
-    slide by that order (`slide_index`), and the selector `followed_selector` gives: the `:nth-of-type` step through
-    the slide renumbered when sure (`moved_selector`), the selector kept when it still names one element of that
-    slide, else empty (it names no element of another slide; the comment shows its anchor lost). Any other write
-    (a slide changed, added or gone, two slides alike) leaves them. A move knows its places (`moved_place`) and passes
-    them (`known`): slides alike follow there too. The store reads the page before under the same
-    lock (`Store::restore_version_seen`, `create_version_seen`, `write_file_seen`). A comment on a slide puts the page
-    on disk in the history first (`Store::create_comment` → `keep_page_commented`): the version after a turn compares
-    with the page the comment was made on, not an older one a cancelled turn or an outside edit left.
-    - `tests/preview_tools.rs::speaker_notes_kept_as_json_move_with_their_slide`, `::a_comment_on_a_moved_slide_follows_it`
-    - `tests/preview_tools.rs::restoring_the_version_before_a_move_puts_the_comments_back`,
+19. A comment on a slide is a place (`slide_index`) and a selector on one page: the page it was made on,
+    `page_digest` (od-store `src/comment_pages.rs`; NULL: made before, on the history's current page). Every
+    comment is rebased from its own page by `src/slide_follow.rs:rebase`: its slide is the one slide of the
+    other page that reads as it did byte for byte (`known`, a move's places, instead when the comment's page
+    is the page moved: slides alike); found, its selector is `followed_selector`'s (the `:nth-of-type` step
+    renumbered when sure, kept when it still names one element of that slide, else empty). Not found: kept
+    where it was when the slide count is the same, else it stays a place on its page (`Lost`, found again
+    when its slide reads as one). The rule is passed as `follow_slides(known)` to:
+    - every write of a page the daemon sees (slide move, source edits: `edit_html_tracked`; Restore and
+      Manual edit undo: `restore_version_seen`; the version after an agent's turn: `create_version_seen`;
+      `POST …/files`: `write_file_seen`), which rebase the open or attached comments of the file to the page
+      written under the history's lock, and record it as their page;
+    - a new comment (`create_comment_seen`): the page on disk goes in the history first, moving no other
+      comment; `pageTag` (the tag of the page the preview showed when the element was picked) of another
+      page the history holds rebases its anchor to the page on disk;
+    - every read: `GET …/comments` (`listed_comments`, open or attached) and a turn's prompt (`sent_on_disk`,
+      the comments it sends) show each comment where its slide is on the page on disk, writing nothing:
+      a page an agent's shell or an editor wrote is seen too.
+    A move also answers where the drafts' anchors it was sent go (`follow_anchors`).
+    - `tests/preview_tools.rs::a_comment_on_a_moved_slide_follows_it`, `::restoring_the_version_before_a_move_puts_the_comments_back`,
       `::an_agent_turn_that_only_reorders_the_slides_takes_the_comments_along`, `::a_move_answers_where_the_drafts_anchors_go`,
       `::a_selector_that_cannot_follow_its_slide_names_no_other_slide`, `::a_move_follows_slides_alike_by_the_places_it_knows`,
-      `::a_comment_holds_on_to_the_page_it_was_made_on`
-    - `../od-preview/src/slide_order.rs::a_write_that_only_reorders_the_slides_gives_where_each_went`, `::a_selector_that_cannot_follow_its_slide_names_no_other_one`
+      `::a_comment_holds_on_to_the_page_it_was_made_on`, `::probe_restore_after_an_unrecorded_reorder`,
+      `::probe_older_comment_after_a_new_one_on_an_unrecorded_reorder`, `::probe_move_with_two_alike_slides_after_an_unrecorded_reorder`,
+      `::od_files_write_after_an_agents_own_write_follows_from_the_page_commented`, `::the_comments_listed_show_where_their_slide_is_on_disk`,
+      `::a_comment_made_on_an_older_page_lands_where_its_slide_is_now`, `::a_source_edit_that_reorders_the_slides_takes_the_comments_along`;
+      `tests/w2_ui.rs::the_prompt_names_the_slide_where_it_is_on_disk`
+    - `src/slide_follow.rs::tests`; `tests/slide_follow_sites.rs` (source scan: every such call passes `follow_slides`;
+      no `restore_version`, `create_version`, `create_comment`, `list_comments` in `src/`)
 20. `GET /api/runs/{id}/deliverable` only reads. The entry is the declared `entryFile` while that file is there, else
     inferred, else the file of the right kind this run wrote (an `index.html`, else the newest). When the run ends
     (`src/routes/runs.rs:persist_run` → `src/routes/preview_tools.rs:pin_entry`, `next_entry`): a valid run whose entry is

@@ -2,6 +2,7 @@
 //! 1.2): one read-modify-write under the version lock, recorded as a
 //! manual version.
 
+use crate::comment_pages::{Around, SlideFollow};
 use crate::error::{Result, StoreError};
 use crate::files;
 use crate::paths::{as_on_disk, validate_project_path};
@@ -38,12 +39,16 @@ impl Store {
         label: &str,
         edit: impl FnOnce(&str) -> Result<String, E>,
     ) -> Result<(ProjectFile, FileVersion), E> {
-        self.edit_html_tracked(project_id, name, label, edit)
+        self.edit_html_followed(project_id, name, label, None, edit)
             .map(|(file, version, _)| (file, version))
     }
 
     /// [`Self::edit_html`], also returning the version that holds the text
-    /// from before the edit (manual edit's undo restores it).
+    /// from before the edit (manual edit's undo restores it). An edit the
+    /// daemon sees (a slide move, a source edit) may reorder the slides:
+    /// the comments on them follow, each from its own page, under the same
+    /// lock ([`Self::follow_comments`]; a move knows its places,
+    /// `follow.known`).
     ///
     /// # Errors
     /// As [`Self::edit_html`].
@@ -52,6 +57,18 @@ impl Store {
         project_id: &str,
         name: &str,
         label: &str,
+        follow: &SlideFollow<'_>,
+        edit: impl FnOnce(&str) -> Result<String, E>,
+    ) -> Result<(ProjectFile, FileVersion, FileVersion), E> {
+        self.edit_html_followed(project_id, name, label, Some(follow), edit)
+    }
+
+    fn edit_html_followed<E: From<StoreError>>(
+        &self,
+        project_id: &str,
+        name: &str,
+        label: &str,
+        follow: Option<&SlideFollow<'_>>,
         edit: impl FnOnce(&str) -> Result<String, E>,
     ) -> Result<(ProjectFile, FileVersion, FileVersion), E> {
         let root = self.root_for(project_id)?;
@@ -60,6 +77,9 @@ impl Store {
         let safe = as_on_disk(&root.dir, &validate_project_path(name)?);
         let (_, bytes) = files::read_file(&root, &safe)?;
         let before = utf8(&bytes)?;
+        // Before the page on disk is kept: the page of the comments made
+        // before `page_digest`.
+        let around = follow.map(|_| Around::of(&root, &safe, Some(before.to_owned())));
         let previous = versions::ensure_current_version(&root.dir, &safe, before, manual())?;
         let after = edit(before)?;
         let file = files::write_file_exact(&root, &safe, after.as_bytes())?;
@@ -76,6 +96,9 @@ impl Store {
                 },
             )
         })?;
+        if let (Some(around), Some(follow)) = (around, follow) {
+            self.follow_comments(&root, project_id, &file.name, &around, &after, follow);
+        }
         Ok((file, version, previous))
     }
 }

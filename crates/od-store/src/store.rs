@@ -1,3 +1,4 @@
+use crate::comment_pages::{Around, SlideFollow, history_current};
 use crate::data_dir::DataDir;
 use crate::db;
 use crate::error::{Result, StoreError};
@@ -453,13 +454,12 @@ impl Store {
         overwrite: bool,
         artifact_manifest: Option<&Value>,
     ) -> Result<ProjectFile> {
-        self.write_file_seen(project_id, name, bytes, overwrite, artifact_manifest)
-            .map(|(file, _)| file)
+        self.write_file_followed(project_id, name, bytes, overwrite, artifact_manifest, None)
     }
 
-    /// [`Self::write_file`], with the page it wrote over (`None`: none, or
-    /// not a page the history keeps), read under the same lock: what the
-    /// caller needs to carry along what goes by slide place.
+    /// [`Self::write_file`] by a write the daemon sees (`od files write`):
+    /// the comments on the slides of the page it writes over follow it,
+    /// each from its own page, under the same lock ([`Self::follow_comments`]).
     ///
     /// # Errors
     /// As [`Self::write_file`].
@@ -470,7 +470,27 @@ impl Store {
         bytes: &[u8],
         overwrite: bool,
         artifact_manifest: Option<&Value>,
-    ) -> Result<(ProjectFile, Option<String>)> {
+        follow: &SlideFollow<'_>,
+    ) -> Result<ProjectFile> {
+        self.write_file_followed(
+            project_id,
+            name,
+            bytes,
+            overwrite,
+            artifact_manifest,
+            Some(follow),
+        )
+    }
+
+    fn write_file_followed(
+        &self,
+        project_id: &str,
+        name: &str,
+        bytes: &[u8],
+        overwrite: bool,
+        artifact_manifest: Option<&Value>,
+        follow: Option<&SlideFollow<'_>>,
+    ) -> Result<ProjectFile> {
         let root = self.root_for(project_id)?;
         let _guard = self.versions_guard();
         // As the file is written: over `Logo.png` when sent as `logo.png`.
@@ -490,10 +510,14 @@ impl Store {
             Some(safe) if existed => self.away_before(&root, safe),
             _ => None,
         };
-        let page_before = match &safe {
-            Some(safe) if existed && records_version(safe, bytes) => files::read_file(&root, safe)
-                .ok()
-                .and_then(|(_, b)| String::from_utf8(b).ok()),
+        // The pages the comments on its slides may stand on, before it.
+        let around = match (&safe, follow) {
+            (Some(safe), Some(_)) if existed && records_version(safe, bytes) => {
+                let before = files::read_file(&root, safe)
+                    .ok()
+                    .and_then(|(_, b)| String::from_utf8(b).ok());
+                Some(Around::of(&root, safe, before))
+            }
             _ => None,
         };
         let file = files::write_file(&root, name, bytes, overwrite, artifact_manifest)?;
@@ -504,7 +528,12 @@ impl Store {
         note_write(&root, &file.name, before.as_deref(), bytes);
         // Like the original app, every HTML save lands in the history.
         snapshot_written(&root, &file.name, bytes);
-        Ok((file, page_before))
+        if let (Some(around), Some(follow), Ok(after)) =
+            (around, follow, std::str::from_utf8(bytes))
+        {
+            self.follow_comments(&root, project_id, &file.name, &around, after, follow);
+        }
+        Ok(file)
     }
 
     /// A new file at exactly `name` (see [`files::create_file_exact`]);
@@ -1013,14 +1042,13 @@ impl Store {
         name: &str,
         req: CreateVersionRequest,
     ) -> Result<FileVersion> {
-        self.create_version_seen(project_id, name, req)
-            .map(|seen| seen.version)
+        self.create_version_followed(project_id, name, req, None)
     }
 
-    /// [`Self::create_version`], with the page the history held as current
-    /// before it and the page snapshotted, read under the same lock: an
-    /// agent writes the file itself, and this is where the app learns what
-    /// its turn changed.
+    /// [`Self::create_version`] after an agent's turn: an agent writes the
+    /// file itself, and this is where the app learns what its turn
+    /// changed. The comments on the page's slides follow it, each from its
+    /// own page, under the same lock ([`Self::follow_comments`]).
     ///
     /// # Errors
     /// As [`Self::create_version`].
@@ -1029,7 +1057,18 @@ impl Store {
         project_id: &str,
         name: &str,
         req: CreateVersionRequest,
-    ) -> Result<VersionSeen> {
+        follow: &SlideFollow<'_>,
+    ) -> Result<FileVersion> {
+        self.create_version_followed(project_id, name, req, Some(follow))
+    }
+
+    fn create_version_followed(
+        &self,
+        project_id: &str,
+        name: &str,
+        req: CreateVersionRequest,
+        follow: Option<&SlideFollow<'_>>,
+    ) -> Result<FileVersion> {
         let root = self.root_for(project_id)?;
         let _guard = self.versions_guard();
         let name = crate::paths::as_on_disk(&root.dir, &validate_project_path(name)?);
@@ -1037,11 +1076,8 @@ impl Store {
         if !is_html_name(&file.name) {
             return Err(StoreError::NotHtml);
         }
-        let before = versions::list_versions(&root.dir, &file.name)
-            .ok()
-            .and_then(|list| list.into_iter().find(|v| v.current))
-            .and_then(|v| versions::read_version(&root.dir, &file.name, &v.id).ok())
-            .map(|(_, text)| text);
+        // The page on disk before the turn is not known: the agent wrote it.
+        let around = Around::of(&root, &file.name, None);
         let source = req.source.unwrap_or(VersionSource::Manual);
         let prompt_source = match source {
             VersionSource::Restore => Some(PromptSource::Restore),
@@ -1062,12 +1098,10 @@ impl Store {
                 restore_from_version_id: None,
             },
         )?;
-        Ok(VersionSeen {
-            path: file.path,
-            version,
-            before,
-            after: after.to_owned(),
-        })
+        if let Some(follow) = follow {
+            self.follow_comments(&root, project_id, &file.name, &around, after, follow);
+        }
+        Ok(version)
     }
 
     /// # Errors
@@ -1114,13 +1148,13 @@ impl Store {
         prompt: Option<String>,
         expect: Option<&str>,
     ) -> Result<(ProjectFile, FileVersion)> {
-        self.restore_version_seen(project_id, name, version_id, prompt, expect)
-            .map(|(file, seen)| (file, seen.version))
+        self.restore_version_followed(project_id, name, version_id, prompt, expect, None)
     }
 
-    /// [`Self::restore_version_if`], with the page it wrote over and the
-    /// page restored: what the caller needs to carry along what goes by
-    /// slide place (a restore of the order before a move).
+    /// [`Self::restore_version_if`] from History or a manual edit's undo:
+    /// the comments on the page's slides follow it, each from its own
+    /// page, under the same lock ([`Self::follow_comments`]). A comment
+    /// made on the page restored is where it was made.
     ///
     /// # Errors
     /// As [`Self::restore_version_if`].
@@ -1131,7 +1165,20 @@ impl Store {
         version_id: &str,
         prompt: Option<String>,
         expect: Option<&str>,
-    ) -> Result<(ProjectFile, VersionSeen)> {
+        follow: &SlideFollow<'_>,
+    ) -> Result<(ProjectFile, FileVersion)> {
+        self.restore_version_followed(project_id, name, version_id, prompt, expect, Some(follow))
+    }
+
+    fn restore_version_followed(
+        &self,
+        project_id: &str,
+        name: &str,
+        version_id: &str,
+        prompt: Option<String>,
+        expect: Option<&str>,
+        follow: Option<&SlideFollow<'_>>,
+    ) -> Result<(ProjectFile, FileVersion)> {
         let root = self.root_for(project_id)?;
         let _guard = self.versions_guard();
         // One name for every step: the version read, the page kept and
@@ -1147,6 +1194,9 @@ impl Store {
                 ));
             }
         }
+        // The history's current page before the one on disk is kept: the
+        // page of the comments made before `page_digest`.
+        let current = follow.and_then(|_| history_current(&root, &safe));
         // What the file holds now is kept in the history before it is
         // overwritten (as an edit does): a change made outside the app
         // since the last version is not lost to the restore. A page that is
@@ -1183,26 +1233,15 @@ impl Store {
                 },
             )
         })?;
-        let seen = VersionSeen {
-            path: file.path.clone(),
-            version,
-            before: before.and_then(|b| String::from_utf8(b).ok()),
-            after: content,
-        };
-        Ok((file, seen))
+        if let Some(follow) = follow {
+            let around = Around {
+                before: before.and_then(|b| String::from_utf8(b).ok()),
+                current,
+            };
+            self.follow_comments(&root, project_id, &file.name, &around, &content, follow);
+        }
+        Ok((file, version))
     }
-}
-
-/// A version recorded, with the page before it and the page it holds.
-#[derive(Debug, Clone)]
-pub struct VersionSeen {
-    /// The file's project path as on disk.
-    pub path: String,
-    pub version: FileVersion,
-    /// The page before: the file a restore wrote over, or the history's
-    /// current page before a new version. `None`: none, or not text.
-    pub before: Option<String>,
-    pub after: String,
 }
 
 /// Records the version an operation returns after it wrote `name` (a

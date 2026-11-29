@@ -149,20 +149,15 @@ async fn source_edits(
         // rather than released. Only a write that failed before that gives
         // them back.
         let made = std::cell::Cell::new(false);
-        let pages = std::cell::RefCell::new((String::new(), String::new()));
-        let res = s.edit_html_tracked(&id, &req.file, &label, |html| {
+        // An element's HTML may hold slides in another order.
+        let follow = crate::slide_follow::follow_slides(None);
+        let res = s.edit_html_tracked(&id, &req.file, &label, &follow, |html| {
             let out = apply_edits(html, &req.edits).map_err(patch_err)?;
             made.set(true);
-            *pages.borrow_mut() = (html.to_owned(), out.clone());
             Ok(out)
         });
         if res.is_err() && !made.get() {
             s.give_back_draft_uploads(&id, taken);
-        }
-        // An element's HTML may hold slides in another order.
-        if let Ok((file, _, _)) = &res {
-            let (before, after) = pages.into_inner();
-            crate::slide_follow::follow_slide_order(s, &id, &file.path, &before, &after, None);
         }
         res
     })
@@ -218,7 +213,16 @@ async fn move_slide_route(
         let stale = std::cell::Cell::new(false);
         let tag = std::cell::RefCell::new(String::new());
         let pages = std::cell::RefCell::new((String::new(), String::new()));
-        let (file, version, previous) = s.edit_html_tracked(&id, &req.file, &label, |html| {
+        // The comments on its slides follow (place, and the selector's step
+        // through the slide) under the history's lock, each from the page
+        // it was made on. The move knows where each slide of the page on
+        // disk went: slides alike follow by place.
+        let (from, to) = (req.from as usize, req.to as usize);
+        let places: Vec<usize> = (0..req.count as usize)
+            .map(|i| moved_place(i, from, to))
+            .collect();
+        let follow = crate::slide_follow::follow_slides(Some(&places));
+        let (file, version, previous) = s.edit_html_tracked(&id, &req.file, &label, &follow, |html| {
             // Under the history's lock: nothing lands between this compare
             // and the write.
             if_match.check(&cas::tag_of(html.as_bytes()))?;
@@ -243,17 +247,8 @@ async fn move_slide_route(
             *pages.borrow_mut() = (html.to_owned(), written.clone());
             Ok(written)
         })?;
-        // The comments on its slides follow (place, and the selector's step
-        // through the slide): after the page is written, as od-store does,
-        // so one that cannot follow is logged, not a failed move. So do the
-        // anchors of the drafts the app keeps.
-        // The move knows where each slide went: slides alike follow by place.
+        // So do the anchors of the drafts the app keeps.
         let (before, after) = pages.into_inner();
-        let (from, to) = (req.from as usize, req.to as usize);
-        let places: Vec<usize> = (0..req.count as usize)
-            .map(|i| moved_place(i, from, to))
-            .collect();
-        crate::slide_follow::follow_slide_order(s, &id, &file.path, &before, &after, Some(&places));
         let anchors =
             crate::slide_follow::follow_anchors(&before, &after, Some(&places), &req.anchors);
         Ok((file, version, previous, stale.get(), tag.into_inner(), anchors))

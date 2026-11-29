@@ -3,6 +3,7 @@
 //! path resolution every file operation goes through.
 
 pub mod chat;
+pub mod comment_pages;
 pub mod comments;
 pub mod data_dir;
 pub mod db;
@@ -25,13 +26,14 @@ pub mod usage;
 pub mod versions;
 
 pub use chat::{AgentSession, NewTurn};
+pub use comment_pages::{Rebase, Rebased, SlideFollow};
 pub use data_dir::{
     DATA_DIR_ENV, DATA_DIR_NAME, DataDir, LEGACY_DATA_DIR_NAME, migrate_legacy_root,
 };
 pub use error::{Result, StoreError};
 pub use files::ProjectRoot;
 pub use memory::memory_from_message;
-pub use store::{PROJECT_MANIFEST_PATH, Store, VersionSeen};
+pub use store::{PROJECT_MANIFEST_PATH, Store};
 
 /// Current time as Unix epoch milliseconds.
 #[must_use]

@@ -102,6 +102,12 @@ pub struct CreateCommentRequest {
     /// [`MAX_COMMENT_IMAGES`]); each must be an image file in the project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// The tag of the page the preview showed when the element was picked
+    /// (`GET …/slides/<path>`, sha256 hex of its text). When the page on
+    /// disk is another one the history holds, the daemon moves
+    /// `slideIndex` and `selector` to where that slide is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_tag: Option<String>,
 }
 
 /// Most images one comment carries.

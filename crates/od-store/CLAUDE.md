@@ -8,7 +8,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 - `src/files.rs`: raw disk ops inside one project folder (`ProjectRoot`).
 - `src/versions.rs`: per-page history, `.file-versions/<hash>/manifest.json` plus snapshots.
   `enum History` has the states `Linked`, `Absent`, `Open`, `Closed`.
-- `src/paths.rs`: path validation and link checks. `src/drafts.rs`: draft image ledger. `src/comments.rs`: comments.
+- `src/paths.rs`: path validation and link checks. `src/drafts.rs`: draft image ledger. `src/comments.rs`: comments; `src/comment_pages.rs`: the page each comment on a slide stands on.
 - Schema: `src/db.rs:migrate`; some modules create their own tables (`drafts.rs`, `comments.rs`).
 
 ## Entry points
@@ -87,6 +87,19 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/duplicate.rs` (six versions kept and restored, original unchanged; names; chat; closed history; links;
       too large; a copy cut short reads as no history,
       then saved or left marked, duplicates again)
+
+14. A comment on a slide stands on the page it was made on: `page_digest` (sha256 hex of its text,
+    `versions::content_digest`; NULL for one made before the column: the history's current page). That page
+    is always in the file's history: a new comment keeps the page on disk there first, and a history keeps
+    every version (`versions::read_by_digest`, `Store::read_version_by_digest`). Before the history takes a
+    current page for a new comment, NULL comments of the file get the current page's digest
+    (`src/comment_pages.rs:pin_to_current`). A write given a `SlideFollow` (`write_file_seen`,
+    `create_version_seen`, `restore_version_seen`, `edit_html_tracked`) reads the page before and the
+    history's current page before it writes, and after it rebases each open or attached comment of the file
+    from its own page, in one transaction under `versions_guard` (`Store::follow_comments`): found or kept,
+    the page written is its page; lost, it stays on its page. Reads rebase without writing
+    (`Store::comments_on_disk`). The rule comes from od-server (`slide_follow::rebase`); od-store parses no HTML.
+    - `src/comment_pages.rs::tests` (one per case), `tests/store.rs::a_database_from_before_page_digest_keeps_its_comments`
 
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell

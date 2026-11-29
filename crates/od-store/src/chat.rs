@@ -955,6 +955,7 @@ mod tests {
                         note: "bigger".into(),
                         status: Some(status),
                         attachments: Vec::new(),
+                        page_tag: None,
                     },
                 )
                 .unwrap_or_else(|e| panic!("{e}"))

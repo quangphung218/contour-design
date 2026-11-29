@@ -607,8 +607,14 @@ async fn prepare_and_launch(
                 })
                 .collect();
             let transcript = prompt::transcript(&turns);
-            let request =
-                prompt::with_comment_attachments(&req2.message, &req2.comment_attachments);
+            // Each comment at its slide on the page the agent will read.
+            let sent = crate::slide_follow::sent_on_disk(
+                s,
+                &project2.id,
+                &conversation,
+                &req2.comment_attachments,
+            )?;
+            let request = prompt::with_comment_attachments(&req2.message, &sent);
             let turn = prompt::next_steps_block(&next_step_key, req2.locale.as_deref());
             let full = prompt::compose_user_message(
                 Some(&instructions),
