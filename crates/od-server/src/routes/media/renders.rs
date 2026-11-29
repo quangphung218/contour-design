@@ -24,8 +24,11 @@ use std::sync::Mutex;
 /// What one MP4 in the project was rendered from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Record {
-    /// [`render_key`] of the render that wrote it.
-    pub key: String,
+    /// [`render_key`] of the render that wrote it; `None` when what it
+    /// mixed is not known for sure (a track changed during the render):
+    /// still a film of `source`, never handed over.
+    #[serde(default)]
+    pub key: Option<String>,
     /// sha256 of the MP4 written.
     pub mp4: String,
     /// The composition (`…/index.html`) it was rendered from.
@@ -128,10 +131,36 @@ pub(crate) fn note(
     Ok(())
 }
 
-/// The composition `mp4` was rendered from, as recorded.
-pub(crate) fn source_of(data_root: &Path, project: &str, mp4: &str) -> Option<String> {
+/// The composition `mp4` was rendered from, while the file there is still
+/// the film recorded (its sha256): an upload or a copy put at that path
+/// since is not that film.
+pub(crate) fn rendered_from(
+    data_root: &Path,
+    root: &ProjectRoot,
+    project: &str,
+    mp4: &str,
+) -> Option<String> {
     let path = book_path(data_root, project)?;
-    read_book(&path).remove(mp4).map(|r| r.source)
+    let record = read_book(&path).remove(mp4)?;
+    let (_, bytes) = od_store::files::read_file(root, mp4).ok()?;
+    (tag_of(&bytes) == record.mp4).then_some(record.source)
+}
+
+/// Drops a project's records (the project was deleted).
+///
+/// # Errors
+/// The book could not be removed.
+pub(crate) fn forget(data_root: &Path, project: &str) -> io::Result<()> {
+    let Some(path) = book_path(data_root, project) else {
+        return Ok(());
+    };
+    let _held = BOOK_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// An MP4 of the project rendered with `key` and unchanged since: its path
@@ -145,7 +174,7 @@ pub(crate) fn reusable(
     let path = book_path(data_root, project)?;
     read_book(&path)
         .into_iter()
-        .filter(|(_, r)| r.key == key)
+        .filter(|(_, r)| r.key.as_deref() == Some(key))
         .find_map(|(mp4, r)| {
             let (_, bytes) = od_store::files::read_file(root, &mp4).ok()?;
             (tag_of(&bytes) == r.mp4).then_some((mp4, bytes))
@@ -154,7 +183,7 @@ pub(crate) fn reusable(
 
 #[cfg(test)]
 mod tests {
-    use super::{Record, audio_digest, note, render_key, reusable, source_of};
+    use super::{Record, audio_digest, forget, note, render_key, rendered_from, reusable};
     use od_export::hyperframes::Composition;
     use od_render_cdp::ffmpeg::AudioTrack;
     use od_store::ProjectRoot;
@@ -226,13 +255,13 @@ mod tests {
         };
         std::fs::write(project.path().join("film.mp4"), b"film bytes").unwrap();
         let record = Record {
-            key: "k1".into(),
+            key: Some("k1".into()),
             mp4: crate::cas::tag_of(b"film bytes"),
             source: "motion-source/film/index.html".into(),
         };
         note(data.path(), "p1", "film.mp4", Some(record)).unwrap();
         assert_eq!(
-            source_of(data.path(), "p1", "film.mp4").as_deref(),
+            rendered_from(data.path(), &root, "p1", "film.mp4").as_deref(),
             Some("motion-source/film/index.html")
         );
         let (path, bytes) = reusable(data.path(), &root, "p1", "k1").unwrap();
@@ -247,24 +276,58 @@ mod tests {
         // The MP4 replaced by other means (an upload, a restore): render.
         std::fs::write(project.path().join("film.mp4"), b"other bytes").unwrap();
         assert!(reusable(data.path(), &root, "p1", "k1").is_none());
+        // ...and is no film of that source any more.
+        assert!(rendered_from(data.path(), &root, "p1", "film.mp4").is_none());
         // Gone: render.
         std::fs::remove_file(project.path().join("film.mp4")).unwrap();
         assert!(reusable(data.path(), &root, "p1", "k1").is_none());
+        // Rendered with a sound not known for sure: a film of its source,
+        // never handed over.
+        std::fs::write(project.path().join("film.mp4"), b"film bytes").unwrap();
+        let unsure = Record {
+            key: None,
+            mp4: crate::cas::tag_of(b"film bytes"),
+            source: "motion-source/film/index.html".into(),
+        };
+        note(data.path(), "p1", "film.mp4", Some(unsure)).unwrap();
+        assert!(rendered_from(data.path(), &root, "p1", "film.mp4").is_some());
+        assert!(reusable(data.path(), &root, "p1", "k1").is_none());
         // Dropped: nothing left.
+        std::fs::write(project.path().join("film.mp4"), b"film bytes").unwrap();
         note(data.path(), "p1", "film.mp4", None).unwrap();
-        assert!(source_of(data.path(), "p1", "film.mp4").is_none());
+        assert!(rendered_from(data.path(), &root, "p1", "film.mp4").is_none());
+    }
+
+    #[test]
+    fn a_deleted_projects_records_go() {
+        let data = tempfile::tempdir().unwrap();
+        let record = Record {
+            key: Some("k".into()),
+            mp4: "m".into(),
+            source: "s".into(),
+        };
+        note(data.path(), "p1", "film.mp4", Some(record.clone())).unwrap();
+        note(data.path(), "p2", "film.mp4", Some(record)).unwrap();
+        let book = |p: &str| data.path().join("media-renders").join(format!("{p}.json"));
+        assert!(book("p1").exists());
+        forget(data.path(), "p1").unwrap();
+        assert!(!book("p1").exists());
+        assert!(book("p2").exists(), "another project's records stay");
+        forget(data.path(), "p1").unwrap();
+        forget(data.path(), "../p2").unwrap();
+        assert!(book("p2").exists());
     }
 
     #[test]
     fn a_project_id_that_is_no_file_name_keeps_no_book() {
         let data = tempfile::tempdir().unwrap();
         let record = Record {
-            key: "k".into(),
+            key: Some("k".into()),
             mp4: "m".into(),
             source: "s".into(),
         };
         note(data.path(), "../x", "film.mp4", Some(record)).unwrap();
         assert!(!data.path().join("x.json").exists());
-        assert!(source_of(data.path(), "../x", "film.mp4").is_none());
+        assert!(!data.path().join("media-renders").exists());
     }
 }

@@ -803,6 +803,15 @@ fn KindView(ctx: StudioCtx, ui: FilesUi) -> impl IntoView {
     }
 }
 
+/// The name a selection ZIP is saved as: the project's name without the cut
+/// mark a long one ends in, else `files`.
+fn selection_zip_name(project: Option<&str>) -> String {
+    format!(
+        "{}.zip",
+        super::export_menu::uncut(project.unwrap_or_default(), "files")
+    )
+}
+
 /// What the selection can do: ZIP, move, delete, clear.
 #[component]
 fn SelectionBar(ctx: StudioCtx, ui: FilesUi) -> impl IntoView {
@@ -813,12 +822,10 @@ fn SelectionBar(ctx: StudioCtx, ui: FilesUi) -> impl IntoView {
             let req = ArchiveSelectionRequest { files };
             match api::post_bytes(&format!("{}/archive/selection", ctx.base()), &req).await {
                 Ok(bytes) => {
-                    let name = ctx
-                        .project
-                        .with_untracked(|p| p.as_ref().map(|p| p.name.clone()))
-                        .unwrap_or_else(|| "files".to_owned());
-                    let name = super::export_menu::uncut(&name, "files");
-                    download(&bytes, &format!("{name}.zip"), "application/zip");
+                    let name = ctx.project.with_untracked(|p| {
+                        selection_zip_name(p.as_ref().map(|p| p.name.as_str()))
+                    });
+                    download(&bytes, &name, "application/zip");
                     super::export_menu::mark_exported(&ctx.base()).await;
                 }
                 Err(e) => ctx.notice.set(Some(ctx.failed_to(T::DownloadFailed, &e))),
@@ -1515,5 +1522,21 @@ pub fn on_studio_key(ctx: StudioCtx, ui: FilesUi, ev: &web_sys::KeyboardEvent) {
     };
     if handled {
         ev.prevent_default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selection_zip_name;
+
+    #[test]
+    fn a_selection_zip_is_named_after_the_project_without_its_cut_mark() {
+        assert_eq!(
+            selection_zip_name(Some("Deck 5 slide … Sli…")),
+            "Deck 5 slide.zip"
+        );
+        assert_eq!(selection_zip_name(Some("Tea shop")), "Tea shop.zip");
+        assert_eq!(selection_zip_name(Some("…")), "files.zip");
+        assert_eq!(selection_zip_name(None), "files.zip");
     }
 }

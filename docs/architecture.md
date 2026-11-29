@@ -138,7 +138,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 | Run files | `<data>/runs/<id>/events.jsonl`, `state.json` | `od-runs` (`Run::emit`, `write_state`); read back by `Runs::load` |
 | Daemon lock | `<data>/daemon.lock` | `DaemonLock::acquire`, `record_url` (CLI daemon and app) |
 | App URL | `<data>/daemon-app.url` | desktop only, `apps/desktop/src/data_lock.rs:record_app_url` |
-| MP4 render records | `<data>/media-renders/<project>.json` (film path → render key, sha256, source) | `crates/od-server/src/routes/media/renders.rs:note` (Motion render, MP4 export with `output`) |
+| MP4 render records | `<data>/media-renders/<project>.json` (film path → render key, sha256, source) | `crates/od-server/src/routes/media/renders.rs:note` (Motion render, MP4 export with `output`); `forget` on project delete |
 | Chrome profiles | temp dir, one per render | `crates/od-render-cdp/src/lib.rs:Profile::new`; cleaned by `sweep_stale_profiles` |
 
 `localStorage` in od-ui holds UI state only (layout, tabs, unsent text). The daemon never reads it.

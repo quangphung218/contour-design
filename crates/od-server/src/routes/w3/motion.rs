@@ -761,7 +761,7 @@ async fn render_task(
             let file = s.write_file(&pid, &output, &bytes, true, None)?;
             // What it was rendered from, so an MP4 export hands it over
             // instead of capturing the same film again.
-            let record = key.map(|key| renders::Record { key, mp4, source });
+            let record = Some(renders::Record { key, mp4, source });
             if let Err(e) = renders::note(s.data_dir().root(), &pid, &file.name, record) {
                 tracing::warn!(error = %e, "could not record the film rendered");
             }

@@ -328,8 +328,10 @@ try {
           .map(({ e, b }) => `${e.getAttribute('aria-label') || e.textContent.trim()} ${Math.round(b.width)}×${Math.round(b.height)}`),
       );
       assert.deepEqual(small, [], 'touch targets under 44 px');
-      // Home's gallery links too.
+      // Home's gallery links too. Projects exist by now, so Home opens on
+      // Designs: the gallery is one tab over.
       await page.goto(BASE + '/');
+      await page.getByTestId('home-tab-templates').click();
       const all = page.getByTestId('home-all-templates');
       await all.waitFor();
       assert.ok((await all.boundingBox()).height >= 44, 'All templates link is a 44 px target');

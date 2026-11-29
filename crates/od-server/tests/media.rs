@@ -401,15 +401,21 @@ async fn an_mp4_export_hands_over_the_film_rendered_from_the_same_source() {
     assert!(res.headers.get("x-od-mp4-reused").is_none());
     assert_eq!(renders(), 2);
 
-    // The film replaced by other means: rendered again.
+    // Another video put at the film's path (an upload): no film of the
+    // composition any more, so not offered and not rendered under its name.
     h.file(&id, "film.mp4", b"not the film");
+    let res = h
+        .get(&format!(
+            "/api/projects/{id}/export/mp4-source?file=film.mp4"
+        ))
+        .await;
+    assert_eq!(res.json()["fileName"], Value::Null);
     let res = export("film.mp4").await;
-    assert_eq!(res.status, StatusCode::OK);
-    assert!(res.headers.get("x-od-mp4-reused").is_none());
-    assert_eq!(renders(), 3);
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(renders(), 2);
     h.file(&id, "film.mp4", &film);
     assert_eq!(export("film.mp4").await.headers["x-od-mp4-reused"], "1");
-    assert_eq!(renders(), 3);
+    assert_eq!(renders(), 2);
 
     // The source edited since: rendered again.
     h.file(
@@ -420,7 +426,7 @@ async fn an_mp4_export_hands_over_the_film_rendered_from_the_same_source() {
     let res = export("film.mp4").await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.headers.get("x-od-mp4-reused").is_none());
-    assert_eq!(renders(), 4);
+    assert_eq!(renders(), 3);
 }
 
 /// A track changed while the film was made: what was mixed is not known,
@@ -518,6 +524,82 @@ async fn a_film_whose_source_is_gone_renders_the_projects_composition() {
         "{}",
         String::from_utf8_lossy(&res.body)
     );
+}
+
+/// Reviewer 29/11: a clip the user uploaded beside a composition (or a
+/// reference video the agent saved) is not a film of it. Its tab offers no
+/// "MP4 video", and an export naming it renders nothing.
+#[tokio::test]
+async fn a_clip_beside_a_composition_is_no_film_of_it() {
+    let h = harness();
+    let id = h.project("Motion");
+    h.file(&id, "comp/index.html", COMPOSITION);
+    h.file(&id, "comp/assets/clip.mp4", b"the user's clip");
+    h.file(&id, "reference/brand/intro.mp4", b"a reference video");
+    for clip in ["comp/assets/clip.mp4", "reference/brand/intro.mp4"] {
+        let res = h
+            .get(&format!("/api/projects/{id}/export/mp4-source?file={clip}"))
+            .await;
+        assert_eq!(res.json()["fileName"], Value::Null, "{clip}");
+        let res = h
+            .post(
+                &format!("/api/projects/{id}/export/mp4"),
+                json!({ "fileName": clip }),
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{clip}");
+        assert!(String::from_utf8_lossy(&res.body).contains(clip));
+    }
+    assert_eq!(h.frames.seen.lock().unwrap().len(), 0);
+}
+
+/// A Motion film rendered before the records (no record) is still the
+/// project's film when it is the entry file Motion set.
+#[tokio::test]
+async fn the_entry_film_of_a_motion_project_is_offered_without_a_record() {
+    let h = harness();
+    let id = h.project("Motion");
+    h.file(&id, "motion-source/film/index.html", COMPOSITION);
+    h.file(&id, "film.mp4", b"an older render");
+    let mut meta = h
+        .state
+        .store
+        .get_project(&id)
+        .unwrap()
+        .metadata
+        .unwrap_or_default();
+    meta.entry_file = Some("film.mp4".into());
+    h.state
+        .store
+        .update_project(
+            &id,
+            od_contracts::UpdateProjectRequest {
+                metadata: Some(Some(meta)),
+                ..od_contracts::UpdateProjectRequest::default()
+            },
+        )
+        .unwrap();
+    let res = h
+        .get(&format!(
+            "/api/projects/{id}/export/mp4-source?file=film.mp4"
+        ))
+        .await;
+    assert_eq!(res.json()["fileName"], "motion-source/film/index.html");
+    // No `fileName`: the entry film, so its composition.
+    let res = h
+        .post(&format!("/api/projects/{id}/export/mp4"), json!({}))
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    assert!(
+        res.headers.get("x-od-mp4-reused").is_none(),
+        "no record: rendered"
+    );
+    assert_eq!(h.frames.seen.lock().unwrap().len(), 1);
 }
 
 /// A film no composition renders is refused by name, and the menu is told

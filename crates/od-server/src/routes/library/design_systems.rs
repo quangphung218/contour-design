@@ -873,10 +873,7 @@ pub async fn archive(State(state): State<AppState>, Path(id): Path<String>) -> A
     .await
     .map_err(|err| ApiErr::internal(err.to_string()))?
     .map_err(ApiErr::io)?;
-    let filename = format!(
-        "{}.zip",
-        od_export::archive::sanitize_filename(&entry(&state, &id)?.summary.title)
-    );
+    let filename = zip_name(&entry(&state, &id)?.summary.title);
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip".to_owned()),
@@ -1690,12 +1687,34 @@ pub async fn workspace(
     ))
 }
 
+/// The download name of a design system's ZIP: its title, else
+/// `design-system` (a title of only cut marks or slashes leaves nothing).
+fn zip_name(title: &str) -> String {
+    let base = od_export::archive::sanitize_filename(title);
+    format!(
+        "{}.zip",
+        if base.is_empty() {
+            "design-system"
+        } else {
+            &base
+        }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn new_asset(raw: &str) -> Option<String> {
         safe_asset_name(raw)
+    }
+
+    #[test]
+    fn a_design_system_zip_always_has_a_name() {
+        assert_eq!(super::zip_name("Acme Coffee"), "Acme Coffee.zip");
+        assert_eq!(super::zip_name("Acme Coff…"), "Acme.zip");
+        assert_eq!(super::zip_name("…"), "design-system.zip");
+        assert_eq!(super::zip_name("///"), "design-system.zip");
     }
 
     #[test]

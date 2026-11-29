@@ -377,11 +377,18 @@ fn download_name(base: &str, format: Format) -> String {
     )
 }
 
-/// `name` without cut marks (`…`, `...`) and the spaces around them;
-/// `fallback` when nothing is left. For a file named after a project.
+/// `name` without cut marks (`…`, `...`) and the spaces around them, and
+/// without the word a final cut mark ends (`Sli…`, cut mid-way) unless it
+/// is the only one; `fallback` when nothing is left. For a file named
+/// after a project (as the daemon's `sanitize_filename` names them).
 pub(super) fn uncut(name: &str, fallback: &str) -> String {
+    let name = name.trim();
+    let cut_short = name.ends_with('…') || name.ends_with("...");
     let spaced = name.replace("...", " ").replace('…', " ");
-    let words: Vec<&str> = spaced.split_whitespace().collect();
+    let mut words: Vec<&str> = spaced.split_whitespace().collect();
+    if cut_short && words.len() > 1 {
+        words.pop();
+    }
     let joined = words.join(" ");
     let kept = joined.trim_matches(['.', '-', ' ']);
     if kept.is_empty() { fallback } else { kept }.to_owned()
@@ -918,9 +925,16 @@ mod tests {
         use super::{Format, download_name};
         assert_eq!(
             download_name("Deck 5 slide … Sli…", Format::Zip),
-            "Deck 5 slide Sli.zip"
+            "Deck 5 slide.zip"
         );
-        assert_eq!(download_name("Tea shop...", Format::Pdf), "Tea shop.pdf");
+        assert_eq!(
+            download_name("Tea shop for Hanoi st...", Format::Pdf),
+            "Tea shop for Hanoi.pdf"
+        );
+        assert_eq!(
+            download_name("Deck … about tea", Format::Pdf),
+            "Deck about tea.pdf"
+        );
         assert_eq!(download_name("…", Format::Zip), "project.zip");
         assert_eq!(
             download_name("Deck…", Format::PptxEditable),

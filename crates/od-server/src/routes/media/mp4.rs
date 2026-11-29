@@ -22,7 +22,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use od_contracts::ErrorCode;
+use od_contracts::{ErrorCode, Project};
 use od_export::hyperframes::{self, Composition, CompositionError, MAX_FPS};
 use od_export::renderer::frame_file_name;
 use od_export::standalone::MAX_ENTRY_BYTES;
@@ -169,8 +169,8 @@ pub const REUSED_HEADER: &str = "x-od-mp4-reused";
 
 /// The composition to render when the export names an MP4 (the film open
 /// in the Studio, or a Motion project's entry file when no `fileName` is
-/// given): the one recorded as its source, else the project's composition.
-/// `None` when an HTML page is named.
+/// given): see [`source_in`]. `None` when an HTML page is named; a video
+/// no composition renders is a 422.
 async fn film_source(
     state: &AppState,
     id: &str,
@@ -197,7 +197,7 @@ async fn film_source(
             let root = s.project_root(&project)?;
             Ok(Some((
                 film.clone(),
-                source_in(s.data_dir().root(), &root, &id, &film),
+                source_in(s.data_dir().root(), &root, &project, &film),
             )))
         })
         .await?;
@@ -214,17 +214,30 @@ async fn film_source(
     }
 }
 
-/// The composition `film` comes from: its recorded source while that page
-/// is still there, else the project's composition ([`composition_file`]).
+/// The composition `film` comes from, only when it is a film rendered
+/// here: a render recorded for it (its recorded page while still there,
+/// else the project's composition), or the project's entry file (a Motion
+/// film from before the records). Any other video in the project (a clip
+/// the user uploaded, a reference video the agent saved) gets `None`:
+/// "MP4 video" there would hand over another video under the clip's name.
 fn source_in(
     data: &std::path::Path,
     root: &ProjectRoot,
-    project: &str,
+    project: &Project,
     film: &str,
 ) -> Option<String> {
-    renders::source_of(data, project, film)
-        .filter(|src| od_store::files::stat_file(root, src).is_ok())
-        .or_else(|| composition_file(root))
+    if let Some(source) = renders::rendered_from(data, root, &project.id, film) {
+        return Some(source)
+            .filter(|src| od_store::files::stat_file(root, src).is_ok())
+            .or_else(|| composition_file(root));
+    }
+    let entry = project
+        .metadata
+        .as_ref()
+        .and_then(|m| m.entry_file.as_deref());
+    (entry == Some(film))
+        .then(|| composition_file(root))
+        .flatten()
 }
 
 /// `GET /api/projects/:id/export/mp4-source?file=<film.mp4>`: the
@@ -241,8 +254,9 @@ pub async fn film_source_route(
 ) -> ApiResult<Json<Value>> {
     let source = state
         .blocking(move |s| {
-            let root = s.project_root(&s.get_project(&id)?)?;
-            Ok(source_in(s.data_dir().root(), &root, &id, &q.file))
+            let project = s.get_project(&id)?;
+            let root = s.project_root(&project)?;
+            Ok(source_in(s.data_dir().root(), &root, &project, &q.file))
         })
         .await?;
     Ok(Json(json!({ "fileName": source })))
@@ -478,7 +492,7 @@ pub async fn export_mp4(
         .blocking(move |s| {
             let mp4 = crate::cas::tag_of(&bytes);
             let file = s.write_file(&project_id, &output, &bytes, true, None)?;
-            let record = key.map(|key| renders::Record { key, mp4, source });
+            let record = Some(renders::Record { key, mp4, source });
             if let Err(e) = renders::note(s.data_dir().root(), &project_id, &file.name, record) {
                 tracing::warn!(error = %e, "could not record the film rendered");
             }
