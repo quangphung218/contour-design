@@ -688,6 +688,8 @@ impl StudioCtx {
                 Ok(r) => {
                     // The banner names the version the restore wrote.
                     self.tools.saved(&r.file.path, r.version.version);
+                    // A restore of another slide order moved the comments.
+                    self.reload_comments();
                     if shown {
                         m.history
                             .update(|h| if undo { h.undone() } else { h.redone() });
