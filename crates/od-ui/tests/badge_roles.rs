@@ -70,7 +70,7 @@ fn badge_starts(line: &str) -> Vec<usize> {
 
 /// The text a badge starting at `at` shows: up to its `</span>` (or the end
 /// of the line and the next two, for a view written over lines).
-fn badge_body<'a>(lines: &[&'a str], n: usize, at: usize) -> String {
+fn badge_body(lines: &[&str], n: usize, at: usize) -> String {
     let mut text = lines[n][at..].to_owned();
     for more in lines.iter().skip(n + 1).take(2) {
         if text.contains("</span>") {
