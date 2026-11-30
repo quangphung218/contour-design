@@ -30,15 +30,23 @@ replace `od` with `cargo run -q -p od-cli --bin od --`.
 **Home** is where a design starts. Type a brief and press Enter: Contour
 creates the project and sends the first turn to the agent.
 
-- **Output type** chips: Prototype, Website clone, Wireframe, Mobile app,
-  Slide deck, Document, Image, Video, Audio.
+- **Output type** chips: Prototype, Slide deck and Motion in the row; Website
+  clone, Wireframe, Mobile app, Document, Image, Video, Audio, HyperFrames,
+  WebGL and Live artifact under **More**.
 - **Design system** and **template** pickers, plus a *Start from a
   template* gallery.
 - **"+" menu** and **@ search** to attach files, plugins, skills and MCP
   servers as context.
 - **Working directory** picker to point a project at an existing folder.
-- **Recent projects**, *Recommended for you*, the message center, and the
-  language and theme switchers.
+- **Designs** (your recent projects) and **Templates** tabs under the brief,
+  and *Try an example* prompts.
+
+The left sidebar groups the screens: **Create** (Home, Projects, Templates),
+**Library** (Design systems, Skills, Plugins, Media) and **Automate**
+(Automations, Integrations). **Settings** sits at the bottom. The **bell**
+next to the search box opens **Messages**: finished, failed or canceled
+runs, automations included, with a badge for unread ones; **View all** opens
+the full list with Active and Archived.
 
 **Projects** (left rail) lists every project as a grid, list or kanban board
 by run status. Rename, duplicate, delete (also several at once), filter and
@@ -258,13 +266,14 @@ curl -s -X PUT http://127.0.0.1:7456/api/app-config \
 Settings (Cmd/Ctrl+,): agent and model (reasoning effort, service tier),
 connection test, proxy and custom paths, BYOK, permissions, language (20),
 theme, notifications (sound, desktop), project locations, global rules,
-global memory (hooks, import, `MEMORY.md`), media providers, and About
-(version, diagnostics export, reset onboarding).
+global memory (hooks, import, `MEMORY.md`) and About (version, diagnostics
+export, reset onboarding). MCP servers are set up on **Integrations** and
+media providers on **Media ▸ Providers**, where they are used.
 
 ## Media
 
 Image, video and audio projects use your own keys for OpenAI Images, fal.ai,
-ElevenLabs and the other providers in Settings ▸ Media (or
+ElevenLabs and the other providers in Media ▸ Providers (or
 `OD_OPENAI_API_KEY`, `OD_FAL_KEY`, `OD_ELEVENLABS_API_KEY`). The chat shows
 a progress row per task and an audio player. The **Library** collects every
 generated or uploaded asset; *Chat to design* starts a project from one.

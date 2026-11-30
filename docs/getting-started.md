@@ -1,9 +1,22 @@
 # Getting started
 
-This guide takes you from nothing to a first design. It is for people using
+This guide takes you from nothing to a first exported design in about 10
+minutes. Each step says what you should see. It is for people using
 Contour; contributors want [development.md](development.md).
 
-## 1. Install
+## Contents
+
+1. [Install Contour](#1-install-contour)
+2. [Connect an agent](#2-connect-an-agent)
+3. [Make your first design](#3-make-your-first-design)
+4. [Change it: comment or edit](#4-change-it-comment-or-edit)
+5. [Export](#5-export)
+- [Find your way around](#find-your-way-around)
+- [Where your work lives](#where-your-work-lives)
+- [Run the installed app's daemon without its window](#run-the-installed-apps-daemon-without-its-window)
+- [Next](#next)
+
+## 1. Install Contour
 
 ### Download a release
 
@@ -40,15 +53,33 @@ Applications ▸ **Open**, then **Open** in the dialog.
 xattr -dr com.apple.quarantine /Applications/Contour.app
 ```
 
-Check a download against `SHA256SUMS` from the same release:
+#### Check a download
+
+Every release has a `SHA256SUMS` file. Put it next to your download, then:
 
 ```bash
-shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS
+shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS: your file prints "OK"
 sha256sum -c SHA256SUMS --ignore-missing        # Linux
 ```
 
 On Windows, compare `Get-FileHash .\Contour_<version>_x64_en-US.msi`
 (PowerShell) with the line in `SHA256SUMS`.
+
+On macOS you can also check the app's signature. It is signed ad-hoc, and
+the signature seals the whole app, so macOS remembers a permission such as
+Documents access once you allow it:
+
+```sh
+codesign --verify --deep --strict --verbose=2 /Applications/Contour.app
+# /Applications/Contour.app: valid on disk
+# /Applications/Contour.app: satisfies its Designated Requirement
+codesign -dv /Applications/Contour.app 2>&1 | grep -E 'Signature|Sealed'
+# Signature=adhoc
+# Sealed Resources version=2 …
+```
+
+Any other output means the app changed after it was built: download it
+again.
 
 #### Install on Ubuntu
 
@@ -184,11 +215,23 @@ release (install the new `.deb`, or `git pull` and rebuild). A release
 built without the updater key has no `latest.json`; Update now then says
 to download it from the release page.
 
-## 2. Give Contour an agent
+## 2. Connect an agent
 
-Contour does not call a model itself. It drives a coding agent that is
-already installed on your machine and writes HTML into the project folder.
-Install one of these and sign in to it once in a terminal:
+Contour does not call a model itself. It drives a coding agent installed on
+your machine, and the agent writes the files into the project folder.
+
+1. Install an agent and sign in to it once in a terminal. For Claude Code:
+   `npm install -g @anthropic-ai/claude-code`, then run `claude`.
+2. Open Contour. The first screen, **Choose your coding agent**, lists every
+   agent it found, each marked **Installed** with its version.
+3. Pick one and press **Continue**.
+
+**You see:** Home, with the brief box ready.
+
+Installed an agent while Contour was open? Press **Check again**. An agent
+that is missing shows an **Install guide** with the command to copy.
+
+Contour knows 26 agent CLIs. The common ones:
 
 | Agent | Command on `PATH` |
 |---|---|
@@ -198,27 +241,86 @@ Install one of these and sign in to it once in a terminal:
 | GitHub Copilot CLI | `copilot` |
 | OpenCode | `opencode-cli`, then `opencode` |
 | Qwen Code | `qwen` |
+| Gemini CLI | `gemini` |
 
-Nine more agents speak ACP (Kimi, Hermes, Kiro, Kilo, Mistral Vibe, Trae,
-DeepSeek Reasonix, Devin for Terminal, Gemini CLI), and DeepSeek Harness has
-its own stdio protocol; see [features.md](features.md#agents).
+The rest (Kimi, Kiro, Devin, Amp, Aider and more) are listed in
+[features.md](features.md#agents).
 
-No agent? Choose **API key (BYOK)** on the first screen and paste an
-Anthropic, OpenAI-compatible or Azure OpenAI key. The model then answers
-with a single HTML file, without tools.
+**No agent?** Choose **API key** on the first screen (or **Use an API key
+instead**) and paste a key for Anthropic, OpenAI, Azure OpenAI or one of the
+other 28 provider presets. The model then answers with one HTML file and
+uses no tools.
 
-## 3. Make a first design
+To change the agent or model later, open **Settings ▸ Models & providers**
+and press **Test** to check the connection.
 
-1. Open Contour. The first screen lists the agents it found; pick one (or
-   press **Refresh** after installing one).
-2. On Home, type a brief, for example *"Landing page for a tea shop, warm
-   colours, menu and opening hours"*. Choose the kind (prototype or slide
-   deck), optionally a design system and a template, then **Create**.
-3. The Studio opens. The agent's messages stream on the left; the preview
-   on the right reloads whenever it writes a file. Click **Comment** on any
-   element to ask for a change, or edit text and styles directly.
-4. **Export** (top right of the preview) saves HTML, PDF, PNG, PPTX, ZIP or
-   MP4. PDF, image, PPTX and MP4 need Chrome, Edge or Chromium installed.
+## 3. Make your first design
+
+1. On **Home**, type a brief in the box under *Let's create a prototype*,
+   for example *"Landing page for a tea shop, warm colours"*.
+2. Optional: pick the output type (**Prototype**, **Slide deck**, **Motion**,
+   or more under **More**), a design system and a template.
+3. Press **Enter** or **Create**.
+
+**You see:** the Studio. The agent's plan and reply stream in the chat on
+the left. The preview in the middle shows *The agent is working*, then the
+page as soon as the first HTML file is written. The file list is on the
+right. When the turn ends, the chat says **Done** with the files it wrote.
+
+## 4. Change it: comment or edit
+
+**Ask the agent with a comment.**
+
+1. Press **Add comment** in the preview toolbar. The bar says *Click an
+   element to comment*.
+2. Click the element, type what to change and press **Add comment**.
+3. Above the composer, *1 comment goes with your next message* appears.
+   Press **Send** there, or write a message and send it.
+
+**You see:** the agent's next turn, and the preview reloads with the change.
+
+**Change it yourself.** Open **Edit** in the preview toolbar:
+
+- **Edit text**: click a text and type.
+- **Edit element**: a layer tree and Content, Style, Attributes and HTML
+  panels.
+
+**You see:** the change in the preview at once. It is written back to the
+source file.
+
+**Go back to an earlier version.** Press **History** (the clock button) in
+the top bar, open a version and restore it. Every agent write, manual edit
+and restore is kept.
+
+## 5. Export
+
+1. Press **Export** at the top right.
+2. Pick a format, for example **HTML (single file)**.
+
+**You see:** *Exported index.html*. In the desktop app, a Save dialog asks
+where to put it first.
+
+The menu also has ZIP, PDF, images (PNG, JPEG, WebP), PowerPoint (images or
+editable shapes), MP4 and Markdown. PDF, images, PowerPoint and MP4 need
+Chrome, Edge or Chromium installed; MP4 also needs `ffmpeg`. Details in
+[features.md](features.md#export).
+
+## Find your way around
+
+- **Sidebar.** **Create**: Home, Projects, Templates. **Library**: Design
+  systems, Skills, Plugins, Media. **Automate**: Automations, Integrations.
+  **Settings** is at the bottom.
+- **Messages.** The bell next to the search box shows finished, failed or
+  canceled runs, with a badge for unread ones. **View all** opens the full
+  list.
+- **Search or run a command.** Press Cmd/Ctrl+K to find a project, a
+  conversation or a command.
+- **Side chat.** The round button at the bottom right of the preview asks
+  the same agent on the side; the main chat keeps its place.
+- **Settings.** Models & providers, permissions, appearance (light, dark,
+  system), language (20), notifications, project locations, rules, memory
+  and About. MCP servers are on **Integrations**; media providers on
+  **Media**.
 
 ## Where your work lives
 
