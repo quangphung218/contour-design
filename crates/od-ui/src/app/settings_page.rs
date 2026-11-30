@@ -752,7 +752,7 @@ fn GlobalMemory() -> impl IntoView {
                         };
                         view! {
                             <li class="memory-item" data-testid="global-memory-item">
-                                <span class="badge">{memory_kind_label(m["kind"].as_str().unwrap_or_default())}</span>
+                                <span class="badge outline">{memory_kind_label(m["kind"].as_str().unwrap_or_default())}</span>
                                 <span class="grow">{m["text"].as_str().unwrap_or_default().to_owned()}</span>
                                 <button class="icon-btn small danger" aria-label=t(T::Delete) data-tip=t(T::Delete) on:click=remove>{icon(Glyph::Delete)}</button>
                             </li>

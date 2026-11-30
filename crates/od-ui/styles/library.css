@@ -8,6 +8,10 @@
 .lib-search { display: inline-flex; align-items: center; gap: var(--space-1-5); color: var(--color-text-tertiary); }
 .lib-search .input { width: 240px; }
 .lib-chips { flex-wrap: wrap; margin-bottom: var(--space-4); }
+/* The category chips and, after them, "Show N more" (not a radio of the group). */
+.lib-chip-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-1-5); margin-bottom: var(--space-4); }
+.lib-chip-row > .lib-chips { margin-bottom: 0; }
+.more-chip { background: transparent; }
 .dialog.lib-wide { width: min(980px, 100%); }
 .callout { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2-5) var(--space-3); border-radius: var(--radius-md); background: var(--color-accent-soft); color: var(--color-accent-text); font-size: var(--text-sm); }
 .code-block { max-height: 320px; overflow: auto; padding: var(--space-3); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--text-xs); white-space: pre-wrap; }
@@ -49,7 +53,6 @@
 .ds-proposal summary { cursor: pointer; font-size: var(--text-sm); color: var(--color-accent-text); }
 .ds-proposal .strong { font-weight: var(--weight-semibold); margin: var(--space-2) 0 var(--space-1); }
 .kit-tabs { margin: 0; align-items: center; }
-.kit-keys { white-space: nowrap; }
 .kit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3-5); }
 .kit-module { display: flex; flex-direction: column; gap: var(--space-2-5); min-width: 0; }
 .kit-module.wide { grid-column: 1 / -1; }

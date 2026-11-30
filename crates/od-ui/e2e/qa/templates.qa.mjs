@@ -85,7 +85,7 @@ test('TPL-01', 'The Motion industry lists all 31 films, each filed as a Video', 
   await page.getByTestId('tpl-scenario').selectOption('motion');
   await until(async () => (await page.getByTestId('tpl-card').count()) === 31, '31 cards under Motion');
   assert.deepEqual((await cardNames(page)).sort(), films.map(nameOf).sort());
-  const metas = await page.locator('[data-testid="tpl-card"] .template-meta').allInnerTexts();
+  const metas = await page.locator('[data-testid="tpl-card"] .kind-label').allInnerTexts();
   assert.ok(metas.every((m) => m.trim() === 'Video'), `types shown: ${[...new Set(metas)]}`);
 });
 
@@ -309,7 +309,7 @@ test('TPL-16', 'A remixed film is tagged like one started with Use template (Mot
   await page.goto(d.base + '/');
   const card = page.locator('.project-card', { hasText: 'Remixed end screen' });
   await card.waitFor();
-  const badge = (await card.locator('.badge').first().innerText()).trim();
+  const badge = (await card.locator('.kind-label').first().innerText()).trim();
   // Films started from the Motion chip or Use template are tagged Motion
   // since 3e39debd (UI-013); the remix must read the same.
   assert.equal(badge, 'Motion', `the remixed film's card says "${badge}"`);

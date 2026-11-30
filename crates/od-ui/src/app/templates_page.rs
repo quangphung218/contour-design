@@ -7,7 +7,7 @@ use super::api;
 use super::export_menu::download;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::{Modal, copy_text, query_param};
+use super::lib_ui::{KindLabel, Modal, copy_text, query_param};
 use super::tasks::{Tasks, live};
 use crate::i18n::{T, locale, t, tf};
 use leptos::prelude::*;
@@ -57,6 +57,20 @@ pub struct Saved {
 /// The type a template is filed under. A `template`-mode template (a
 /// dashboard) is a page that opens as a prototype project, so it is filed
 /// under Prototype: a "Template" type on a page of templates says nothing.
+/// A template's kind as the cards show it (Templates and Home alike):
+/// its label and icon.
+pub(crate) fn kind_of(m: SkillMode) -> (Glyph, String) {
+    let key = mode_key(m);
+    let glyph = match key.as_str() {
+        "deck" => Glyph::Deck,
+        "image" => Glyph::FileImage,
+        "video" => Glyph::Film,
+        "audio" => Glyph::Audio,
+        _ => Glyph::Prototype,
+    };
+    (glyph, mode_label(&key))
+}
+
 fn mode_key(m: SkillMode) -> String {
     if m == SkillMode::Template {
         return "prototype".to_owned();
@@ -284,7 +298,7 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
                             <span class="template-body">
                                 <span class="template-name">{name}</span>
                                 <span class="template-desc">{description_of(&s)}</span>
-                                <span class="template-meta">{mode_label(&mode_key(s.info.mode))}</span>
+                                {let (glyph, kind) = kind_of(s.info.mode); view! { <KindLabel glyph=glyph text=kind/> }}
                             </span>
                         </div>
                     }
@@ -404,7 +418,7 @@ fn TemplatePreview(template: SkillSummary, on_close: Callback<()>) -> impl IntoV
                 </div>
                 <aside class="tpl-side">
                     <div class="row wrap">
-                        <span class="badge outline">{mode_label(&mode_key(template.info.mode))}</span>
+                        {let (glyph, kind) = kind_of(template.info.mode); view! { <KindLabel glyph=glyph text=kind/> }}
                         {(!template.info.scenario.is_empty()).then(|| view! { <span class="badge outline">{scenario_label(&template.info.scenario)}</span> })}
                     </div>
                     {(!prompt.is_empty()).then(|| view! {

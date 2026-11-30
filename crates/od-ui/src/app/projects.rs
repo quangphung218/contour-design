@@ -7,7 +7,7 @@
 
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::CardCheck;
+use super::lib_ui::{CardCheck, KindLabel};
 use super::manage::{self, RunState, Sort, Tag};
 use super::new_project::NewProjectPanel;
 use super::tasks::{Tasks, live};
@@ -609,7 +609,7 @@ fn SearchHits(hits: RwSignal<Vec<Hit>>, query: RwSignal<String>) -> impl IntoVie
                                         </span>
                                         {h.snippet.clone().map(|s| view! { <span class="hit-snippet">{s}</span> })}
                                     </span>
-                                    <span class="badge outline">{kind}</span>
+                                    <KindLabel text=kind/>
                                     <span class="subtle small">{ago(h.updated_at)}</span>
                                 </A>
                             </li>
@@ -813,7 +813,7 @@ pub fn ProjectCard(project: Project, #[prop(optional)] status: Option<RunState>)
             <span class="project-body">
                 <span class="project-name">{project.name.clone()}</span>
                 <span class="project-meta">
-                    <span class="badge">{tag.label()}</span>
+                    <KindLabel glyph=tag.glyph() text=tag.label()/>
                     {status.filter(|s| *s != RunState::NotStarted).map(|s| view! { <StatusBadge state=s/> })}
                     <span>{ago(project.updated_at)}</span>
                 </span>
@@ -985,7 +985,7 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                     }
                 }}
                 <span class="project-meta">
-                    <span class="badge" data-testid="project-tag">{tag.label()}</span>
+                    <KindLabel glyph=tag.glyph() text=tag.label() testid="project-tag"/>
                     <StatusBadge state=state/>
                     <span>{ago(updated)}</span>
                 </span>
@@ -1168,13 +1168,13 @@ fn BoardCard(project: Project, page: Page) -> impl IntoView {
         .clone()
         .unwrap_or_else(|| t(T::Freeform).to_owned());
     let state = page.status(&project.id).as_str();
-    let tag = Tag::of(&project).label();
+    let tag = Tag::of(&project);
     view! {
         <article class=format!("board-card card interactive {state}") data-testid="board-card">
             <A href=format!("/projects/{}", project.id) attr:class="board-link">
                 <span class="project-name">{project.name.clone()}</span>
                 <span class="project-meta">
-                    <span class="badge">{tag}</span>
+                    <KindLabel glyph=tag.glyph() text=tag.label()/>
                     <span class="truncate">{system}</span>
                     <span>{ago(project.updated_at)}</span>
                 </span>
