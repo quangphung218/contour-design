@@ -10,7 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Added
 
-- Messages moved behind a bell beside search in the sidebar, with an unread count; its popup lists the latest runs and opens their project.
+- Messages moved behind a bell beside search in the sidebar, with an unread count; its popup lists the latest runs and opens their project (#397).
 
 ### Fixed
 
