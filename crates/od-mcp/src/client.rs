@@ -3,6 +3,8 @@
 
 use reqwest::{Method, StatusCode, Url};
 use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 /// Default daemon URL (spec 2.5: after `--daemon-url` and `OD_DAEMON_URL`).
@@ -42,9 +44,14 @@ pub struct Raw {
     pub bytes: Vec<u8>,
 }
 
+/// Clones share the base URL, so a switch to the app's new port
+/// ([`Daemon::following`]) holds for every tool afterwards.
 #[derive(Debug, Clone)]
 pub struct Daemon {
-    base: Url,
+    base: Arc<RwLock<Url>>,
+    /// The data dir's `daemon.lock`, read again when the daemon stops
+    /// answering.
+    lock: Option<Arc<PathBuf>>,
     http: reqwest::Client,
 }
 
@@ -74,18 +81,40 @@ impl Daemon {
             .no_proxy()
             .default_headers(headers)
             .build()?;
-        Ok(Self { base, http })
+        Ok(Self {
+            base: Arc::new(RwLock::new(base)),
+            lock: None,
+            http,
+        })
+    }
+
+    /// When a request cannot connect (the app quit, or restarted on
+    /// another port), reads `lock` (the data dir's `daemon.lock`) and,
+    /// when it names another URL, switches to it and sends the request
+    /// there once. Only a refused connection switches: the request never
+    /// reached the old daemon, so sending it again does nothing twice.
+    #[must_use]
+    pub fn following(mut self, lock: PathBuf) -> Self {
+        self.lock = Some(Arc::new(lock));
+        self
+    }
+
+    fn base_url(&self) -> Url {
+        self.base
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     #[must_use]
-    pub fn base(&self) -> &str {
-        self.base.as_str().trim_end_matches('/')
+    pub fn base(&self) -> String {
+        self.base_url().as_str().trim_end_matches('/').to_owned()
     }
 
     /// `segments` are percent-encoded one by one.
     #[must_use]
     pub fn url(&self, segments: &[&str]) -> Url {
-        let mut url = self.base.clone();
+        let mut url = self.base_url();
         if let Ok(mut path) = url.path_segments_mut() {
             path.pop_if_empty().extend(segments);
         }
@@ -100,6 +129,28 @@ impl Daemon {
         self.url(&segs).to_string()
     }
 
+    /// `url` moved onto the URL in `daemon.lock`, when that is another
+    /// daemon; the base is switched to it for the requests after. The
+    /// daemon is found by origin: the lock records the app's
+    /// `http://127.0.0.1:<port>`. A request that failed on the old base
+    /// after another one switched it is moved too.
+    fn follow_lock(&self, url: &Url) -> Option<Url> {
+        let text = std::fs::read_to_string(self.lock.as_deref()?).ok()?;
+        let new = Url::parse(text.trim().trim_end_matches('/')).ok()?;
+        let mut moved = url.clone();
+        moved.set_scheme(new.scheme()).ok()?;
+        moved.set_host(new.host_str()).ok()?;
+        moved.set_port(new.port()).ok()?;
+        let mut base = self.base.write().unwrap_or_else(PoisonError::into_inner);
+        if base.origin() != new.origin() {
+            let (old, now) = (base.as_str(), new.as_str());
+            let (old, now) = (old.trim_end_matches('/'), now.trim_end_matches('/'));
+            eprintln!("mcp: no daemon at {old}; using the running app's {now} from daemon.lock");
+            *base = new;
+        }
+        Some(moved)
+    }
+
     async fn send(
         &self,
         method: Method,
@@ -107,13 +158,23 @@ impl Daemon {
         body: Option<&Value>,
     ) -> DaemonResult<reqwest::Response> {
         let path = url.path().to_owned();
-        let mut req = self.http.request(method, url);
-        if let Some(body) = body {
-            req = req.json(body);
+        let request = |url: Url| {
+            let mut req = self.http.request(method.clone(), url);
+            if let Some(body) = body {
+                req = req.json(body);
+            }
+            req.send()
+        };
+        let mut sent = request(url.clone()).await;
+        if let Err(e) = &sent
+            && e.is_connect()
+            && let Some(moved) = self.follow_lock(&url)
+        {
+            sent = request(moved).await;
         }
-        let res = req.send().await.map_err(|e| {
+        let res = sent.map_err(|e| {
             if e.is_connect() || e.is_timeout() {
-                DaemonError::Unreachable(self.base().to_owned())
+                DaemonError::Unreachable(self.base())
             } else {
                 DaemonError::Other(e.to_string())
             }
@@ -341,6 +402,68 @@ mod tests {
         let sse = "event: agent\ndata: {}\n\nid: 9\nevent: end\ndata: {\"status\":\"succeeded\",\"artifactPaths\":[\"/p/index.html\",\"/p/a.css\"]}\n\n";
         assert_eq!(end_artifact_paths(sse), ["/p/index.html", "/p/a.css"]);
         assert!(end_artifact_paths("event: end\ndata: {}\n\n").is_empty());
+    }
+
+    /// A loopback server that answers each request with `body`, or, when
+    /// `body` is `None`, accepts and closes without answering.
+    fn server(body: Option<&'static str>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().map_while(Result::ok) {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && conn.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                if let Some(body) = body {
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            }
+        });
+        url
+    }
+
+    /// Nothing listens on port 0: every connection is refused.
+    const GONE: &str = "http://127.0.0.1:0";
+
+    #[tokio::test]
+    async fn a_refused_daemon_gives_way_to_daemon_lock_for_every_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("daemon.lock");
+        let b = server(Some(r#"{"at":"b"}"#));
+        std::fs::write(&lock, format!("{b}/\n")).unwrap();
+        let daemon = Daemon::new(GONE).unwrap().following(lock);
+        let other = daemon.clone();
+        assert_eq!(daemon.get(&["api", "x"]).await.unwrap()["at"], "b");
+        assert_eq!(other.base(), b);
+        assert!(other.raw_url("p", "a.html").starts_with(&b));
+    }
+
+    /// A request that reached a daemon which then failed may have done its
+    /// work: it is not sent again elsewhere.
+    #[tokio::test]
+    async fn a_daemon_that_drops_the_request_is_not_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("daemon.lock");
+        let a = server(None);
+        std::fs::write(&lock, server(Some(r#"{"at":"b"}"#))).unwrap();
+        let daemon = Daemon::new(&a).unwrap().following(lock);
+        assert!(daemon.post(&["api", "x"], &Value::Null).await.is_err());
+        assert_eq!(daemon.base(), a);
+    }
+
+    /// Without `following`, `daemon.lock` is never read.
+    #[tokio::test]
+    async fn a_daemon_not_following_stays_put() {
+        let daemon = Daemon::new(GONE).unwrap();
+        let err = daemon.get(&["api", "x"]).await.unwrap_err();
+        assert!(matches!(err, DaemonError::Unreachable(_)), "{err}");
     }
 
     #[test]
