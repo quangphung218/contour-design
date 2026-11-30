@@ -3,6 +3,7 @@
 
 use super::api;
 use super::icons::{Glyph, icon};
+use super::lazy_frame::Near;
 use super::menu_scrim::MenuScrim;
 use super::presenter::{DeckChannel, channel_name};
 use super::studio::StudioCtx;
@@ -450,8 +451,9 @@ pub fn sync_deck(ctx: StudioCtx) {
     });
 }
 
-/// One small live copy of the deck per slide; each copy is moved to its
-/// slide once its bridge reports the deck (see `StudioCtx::on_bridge`).
+/// One small live copy of the deck per slide near the rail's view (see
+/// `lazy_frame::Near`); each copy is moved to its slide once its bridge
+/// reports the deck (see `StudioCtx::on_bridge`).
 /// A thumbnail dragged onto another moves its slide there; its menu
 /// (right click, the context menu key or Shift+F10) moves it up or down.
 #[component]
@@ -502,6 +504,7 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
                 {(0..count)
                     .map(|i| {
                         let label = tf(T::SlideN, &[&(i + 1).to_string()]);
+                        let thumb_src = format!("{url}&thumb={i}");
                         view! {
                             <button
                                 class="thumb"
@@ -555,13 +558,20 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
                                     over.set(None);
                                 }
                             >
-                                <iframe
-                                    data-thumb=i.to_string()
-                                    src=format!("{url}&thumb={i}")
-                                    sandbox="allow-scripts"
-                                    tabindex="-1"
-                                    aria-hidden="true"
-                                ></iframe>
+                                // Live near the rail's view only (a deck of
+                                // 40 slides held 40 copies of itself). It
+                                // keeps its script: the bridge in it moves
+                                // the copy to its slide (`on_bridge`); a
+                                // still page shows the first slide.
+                                <Near>
+                                    <iframe
+                                        data-thumb=i.to_string()
+                                        src=thumb_src.clone()
+                                        sandbox="allow-scripts"
+                                        tabindex="-1"
+                                        aria-hidden="true"
+                                    ></iframe>
+                                </Near>
                                 <span class="thumb-n">{i + 1}</span>
                             </button>
                         }
