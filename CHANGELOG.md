@@ -8,8 +8,6 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.2.0-beta.80] - 2026-11-30
-
 ### Changed
 
 - Deck thumbnails and project covers load only near what is shown and unload far from it, so long decks and project lists use less memory.
@@ -1610,8 +1608,7 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.80...HEAD
-[0.2.0-beta.80]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.79...v0.2.0-beta.80
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.79...HEAD
 [0.2.0-beta.79]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.78...v0.2.0-beta.79
 [0.2.0-beta.78]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.77...v0.2.0-beta.78
 [0.2.0-beta.77]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.76...v0.2.0-beta.77
