@@ -107,17 +107,17 @@ async function run(engine, name, deck) {
   // Every console error or warning, for the report of a step that fails.
   const said = [];
   try {
+    // No `context.route`: these pages fetch nothing from outside (the raw
+    // pages' CSP allows no network), and on the Linux runner WebKit's
+    // intercepted requests left the Studio with no file list (#404 CI).
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await context.route('**/*', (route) => {
-      const url = new URL(route.request().url());
-      if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['data:', 'blob:', 'about:'].includes(url.protocol)) {
-        return route.continue();
-      }
-      return route.abort();
-    });
     page = await context.newPage();
     page.on('console', (m) => {
       if (['error', 'warning'].includes(m.type())) said.push(`${m.type()}: ${m.text().slice(0, 300)}`);
+    });
+    page.on('requestfailed', (r) => said.push(`failed: ${r.method()} ${r.url()} ${r.failure()?.errorText ?? ''}`));
+    page.on('response', (r) => {
+      if (r.status() >= 400 && r.url().includes('/api/')) said.push(`${r.status()}: ${r.request().method()} ${r.url()}`);
     });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
