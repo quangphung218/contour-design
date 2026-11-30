@@ -97,6 +97,10 @@ export function findSystemChromiumExecutable({
   ], env, platform);
 }
 
+// macOS: without a mock keychain, headless Chrome asks the login keychain for
+// its "Chrome Safe Storage" key and the system shows a password prompt.
+const HEADLESS_ARGS = ["--use-mock-keychain"];
+
 export async function launchChromium(chromium, options = {}) {
   // A staged skill can still see Playwright from a source checkout (notably in
   // CI). That must not bypass the product path: agent sandboxes frequently
@@ -124,7 +128,7 @@ export async function launchChromium(chromium, options = {}) {
   let systemBrowserError = null;
   if (executablePath) {
     try {
-      return await chromium.launch({ headless: true, executablePath });
+      return await chromium.launch({ headless: true, executablePath, args: HEADLESS_ARGS });
     } catch (error) {
       systemBrowserError = error;
     }
@@ -133,7 +137,7 @@ export async function launchChromium(chromium, options = {}) {
   // Source checkouts may already have a Playwright-managed browser. Trying it
   // is safe: launch never downloads a browser; it only uses an existing one.
   try {
-    return await chromium.launch({ headless: true });
+    return await chromium.launch({ headless: true, args: HEADLESS_ARGS });
   } catch (error) {
     throw new Error(
       "No compatible Chrome, Edge, or Chromium executable is available. " +
