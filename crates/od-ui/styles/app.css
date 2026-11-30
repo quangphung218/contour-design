@@ -1407,8 +1407,9 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
 .bell-trigger { width: var(--control-md); height: var(--control-md); }
 /* The unread count over the bell's corner; on the rail, a dot. */
 .bell-badge {
-  position: absolute; top: 2px; right: 2px;
-  min-width: 16px; height: 16px; padding: 0 4px;
+  /* Out on the button's corner, ringed by the canvas, so "9+" leaves the bell readable. */
+  position: absolute; top: -3px; right: -5px;
+  min-width: 16px; height: 16px; padding: 0 4px; box-shadow: 0 0 0 2px var(--color-canvas);
   border-radius: var(--radius-full); background: var(--color-accent); color: var(--color-on-accent);
   font-size: 10px; font-weight: var(--weight-semibold); line-height: 16px; text-align: center;
   pointer-events: none;
