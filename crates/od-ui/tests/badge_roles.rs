@@ -116,7 +116,13 @@ fn sources() -> Vec<(String, String)> {
     files
         .into_iter()
         .map(|p| {
-            let name = p.strip_prefix(&src).unwrap().display().to_string();
+            // `/` on every OS: KEPT names files the Unix way (Windows CI, #402).
+            let name = p
+                .strip_prefix(&src)
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\\', "/");
             (name, std::fs::read_to_string(&p).unwrap())
         })
         .collect()
