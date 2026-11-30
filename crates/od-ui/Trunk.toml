@@ -20,6 +20,8 @@ backend = "http://127.0.0.1:7456/api/"
 stage = "post_build"
 command = "sh"
 command_arguments = ["-c", "f=\"$TRUNK_STAGING_DIR/index.html\" && sed -i.bak 's|<link rel=\"preload\" href=\"[^\"]*_bg\\.wasm\"[^>]*>||' \"$f\" && rm \"$f.bak\""]
+# The double download is WebKit's (macOS app, Safari); on Windows trunk's
+# PowerShell hook gets no TRUNK_STAGING_DIR (CI #402): keep the preload.
 [hooks.windows]
-command = "powershell"
-command_arguments = ["-NoProfile", "-Command", "$f = Join-Path $env:TRUNK_STAGING_DIR 'index.html'; $s = [IO.File]::ReadAllText($f) -replace '<link rel=\"preload\" href=\"[^\"]*_bg\\.wasm\"[^>]*>', ''; [IO.File]::WriteAllText($f, $s)"]
+command = "cmd"
+command_arguments = ["/C", "exit 0"]
