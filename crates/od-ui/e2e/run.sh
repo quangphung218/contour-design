@@ -111,6 +111,7 @@ specs=(
   "OD_E2E_ROUTES_PORT routes.e2e.mjs"        # + 18; screens left through the router
   "OD_E2E_NEXT_PORT next-steps.e2e.mjs"      # + 19; suggestions under a turn
   "OD_E2E_IDLE_PORT idle.e2e.mjs"            # + 20; a hidden window stops its work
+  "OD_E2E_INBOX_PORT inbox.e2e.mjs"          # + 21; the messages' bell
 )
 # For scripts/tests/e2e_cleanup_test.sh: other scenarios, one spec a line.
 if [ -n "${OD_E2E_SCENARIOS:-}" ]; then

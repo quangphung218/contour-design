@@ -10,7 +10,13 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Changed
 
-- The app opens faster: start-up work runs in parallel, finished runs are not read again, and the agent list is kept between requests.
+- The app opens faster: start-up work runs in parallel, finished runs are not read again, and the agent list is kept between requests (#398).
+
+## [0.2.0-beta.79] - 2026-11-30
+
+### Added
+
+- Messages moved behind a bell beside search in the sidebar, with an unread count; its popup lists the latest runs and opens their project (#397).
 
 ### Fixed
 
@@ -1590,7 +1596,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.78...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.79...HEAD
+[0.2.0-beta.79]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.78...v0.2.0-beta.79
 [0.2.0-beta.78]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.77...v0.2.0-beta.78
 [0.2.0-beta.77]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.76...v0.2.0-beta.77
 [0.2.0-beta.76]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.75...v0.2.0-beta.76

@@ -370,6 +370,8 @@ pub fn App() -> impl IntoView {
 fn Shelled() -> impl IntoView {
     let mac = is_mac_desktop();
     let shell = Shell::get();
+    // Before the run watcher, which feeds it.
+    inbox::Feed::provide();
     // App-wide keys: Cmd/Ctrl+K palette, `?` shortcuts help.
     let keys = window_event_listener(leptos::ev::keydown, move |ev| {
         let modifier = ev.ctrl_key() || ev.meta_key();
@@ -658,22 +660,26 @@ fn Sidebar() -> impl IntoView {
                     {move || icon(if rail() { Glyph::SidebarUnfold } else { Glyph::SidebarFold })}
                 </button>
             </div>
-            <button
-                class="palette-trigger"
-                data-testid="open-palette"
-                // The name holds the shown text and shortcut (WCAG 2.5.3);
-                // the rail and a narrow window hide them, so it stays set.
-                aria-label=format!("{} {}K", t(T::PaletteTrigger), shortcuts::modifier())
-                data-tip=tip(t(T::CommandPalette))
-                data-tip-pos="right"
-                on:click=move |_| shell.palette.set(true)
-            >
-                {icon(Glyph::Search)}
-                <span class="nav-label">{t(T::PaletteTrigger)}</span>
-                // Keeps "command Ctrl+K" apart in the read text.
-                {" "}
-                <kbd class="nav-label">{format!("{}K", shortcuts::modifier())}</kbd>
-            </button>
+            // Search and the messages' bell side by side; stacked on the rail.
+            <div class="sidebar-search">
+                <button
+                    class="palette-trigger"
+                    data-testid="open-palette"
+                    // The name holds the shown text and shortcut (WCAG 2.5.3);
+                    // the rail and a narrow window hide them, so it stays set.
+                    aria-label=format!("{} {}K", t(T::PaletteTrigger), shortcuts::modifier())
+                    data-tip=tip(t(T::CommandPalette))
+                    data-tip-pos="right"
+                    on:click=move |_| shell.palette.set(true)
+                >
+                    {icon(Glyph::Search)}
+                    <span class="nav-label">{t(T::PaletteTrigger)}</span>
+                    // Keeps "command Ctrl+K" apart in the read text.
+                    {" "}
+                    <kbd class="nav-label">{format!("{}K", shortcuts::modifier())}</kbd>
+                </button>
+                <inbox::Bell rail=Signal::derive(rail)/>
+            </div>
             <nav class="sidenav" aria-label=t(T::MainNavigation)>
                 {group(T::NavGroupCreate, view! {
                     {link("/", Glyph::Home, T::NavHome, true)}
@@ -689,7 +695,6 @@ fn Sidebar() -> impl IntoView {
                 {group(T::NavGroupAutomate, view! {
                     {link("/automations", Glyph::Automations, T::NavAutomations, false)}
                     {link("/integrations", Glyph::Mcp, T::NavIntegrations, false)}
-                    {link("/inbox", Glyph::Inbox, T::NavInbox, false)}
                 }.into_any())}
             </nav>
             // Settings and everything around it (theme, language, shortcuts,

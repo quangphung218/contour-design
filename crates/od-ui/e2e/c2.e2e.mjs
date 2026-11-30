@@ -571,7 +571,7 @@ try {
   assert.equal(await page.locator('.sidebar a[href="/settings"]').count(), 0, 'no separate Settings link');
   const groups = () => page.locator('nav.sidenav .nav-group').evaluateAll((gs) =>
     gs.map((g) => [g.getAttribute('aria-label'), g.querySelector('.nav-group-label').textContent, [...g.querySelectorAll('a')].map((a) => a.getAttribute('href'))]));
-  const hrefs = [['/', '/projects', '/templates'], ['/design-systems', '/skills', '/plugins', '/media'], ['/automations', '/integrations', '/inbox']];
+  const hrefs = [['/', '/projects', '/templates'], ['/design-systems', '/skills', '/plugins', '/media'], ['/automations', '/integrations']];
   assert.deepEqual(await groups(), [['Create', 'Create', hrefs[0]], ['Library', 'Library', hrefs[1]], ['Automate', 'Automate', hrefs[2]]]);
   // Keyboard: focus goes in, the arrows move, Esc closes the menu and
   // nothing under it, focus goes back to the button.
@@ -650,17 +650,17 @@ try {
       return { bottom: b.bottom, side: side.bottom, top: b.top, onTop: !!hit?.closest('[data-testid=quick-menu]') };
     });
     assert.ok(fit.bottom <= fit.side && fit.top >= 0 && fit.onTop, `Settings button in view at ${height}: ${JSON.stringify(fit)}`);
-    const inbox = page.locator('.sidenav a[href="/inbox"]');
-    await inbox.scrollIntoViewIfNeeded();
+    const lastPage = page.locator('.sidenav a[href="/integrations"]');
+    await lastPage.scrollIntoViewIfNeeded();
     // Scrolled to, the last page sits whole above the button, not under it.
     const last = await page.evaluate(() => {
-      const a = document.querySelector('.sidenav a[href="/inbox"]').getBoundingClientRect();
+      const a = document.querySelector('.sidenav a[href="/integrations"]').getBoundingClientRect();
       const b = document.querySelector('[data-testid=quick-menu]').getBoundingClientRect();
       return { bottom: a.bottom, button: b.top };
     });
-    assert.ok(last.bottom <= last.button, `Inbox above the Settings button at ${height}: ${JSON.stringify(last)}`);
-    await inbox.click();
-    await page.waitForURL(BASE + '/inbox');
+    assert.ok(last.bottom <= last.button, `Integrations above the Settings button at ${height}: ${JSON.stringify(last)}`);
+    await lastPage.click();
+    await page.waitForURL(BASE + '/integrations');
     await trigger.click();
     await pop.waitFor();
     const popBox = await pop.boundingBox();
