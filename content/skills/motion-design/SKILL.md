@@ -405,11 +405,42 @@ disagree, follow this section.
 - To revise, edit the same source and render to the same `--output`: the new
   MP4 replaces the old one.
 
+#### Changing one element of a rendered film
+
+A request to change one thing in a film that already exists (a word, a
+colour, a logo, the length of one shot) is a narrow edit, not a new film.
+
+- Find the element in the film's current source: by its `id`, by its key in
+  the composition's settings (a `data-*` attribute or a field of a script
+  object), or by the text it shows on screen. Read the source; do not
+  rewrite it from memory.
+- Change that element and only the timing that must move with it. Keep the
+  change inside the element's own beat when you can; if the beat has to grow,
+  shift the beats after it by the same amount and keep each sound on the beat
+  it marks. Every other element, the pacing and the audio stay as they were.
+- If several elements match (the same word in two scenes, two shapes of that
+  colour), change the most prominent one, the largest on screen or the
+  longest held, and say in your reply which one you changed and in which
+  scene, so the user can ask for another.
+- An image the user attached for the change (a new logo, a photo) is copied
+  into the composition's `assets/` folder and referenced with a relative
+  path, never from where the attachment lives.
+- Render to the same `--output` as the film you changed, so the new MP4
+  replaces it, and link it again.
+
 #### When the user attaches a reference video
 
 A reference film tells you its pacing, cuts and framing far better than a
 description of it. Contour reads it for you with two host commands; the "no
 `ffmpeg` of your own" rule above still holds.
+
+- A reference video asks for a film. Deliver an MP4 rendered with
+  `media generate` together with its editable composition, as in "Video
+  production" above, even when the user only writes "make one like this" and
+  never says "video". An interactive HTML page alone does not finish the
+  task. Build a web page or prototype instead only when the user asked for
+  one; if they only asked you to watch or describe the video, answer and make
+  nothing.
 
 - Before planning, break the attachment down:
   `"$OD_NODE_BIN" "$OD_BIN" media reference "<attached path>" --project "$OD_PROJECT_ID"`.
