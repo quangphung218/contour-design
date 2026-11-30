@@ -10,7 +10,7 @@
 
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -171,6 +171,25 @@ try {
   await until(async () => { const s = (await src()) || ''; return /bridge=1/.test(s) && !/still=1/.test(s); }, 'the live design once shown').catch(() => {});
   results.liveAgain = await src();
 
+  // 5. Text being typed in the design when the window hides is saved, though
+  // no focusout comes (screen locked) and the frame turns still.
+  const hideAll = async (h) => {
+    for (const f of page.frames()) await f.evaluate((h) => window.__hide && window.__hide(h), h).catch(() => {});
+  };
+  const onDisk = () => readFileSync(join(data, 'projects', project.id, 'index.html'), 'utf8');
+  await page.getByTestId('edit-mode').click();
+  await sleep(150);
+  await page.frameLocator('[data-testid="preview"]').locator('#hi').click();
+  // A click selects the text: typing replaces it.
+  await page.keyboard.type(' typed');
+  await hideAll(true);
+  await page.clock.fastForward(31_000);
+  await until(async () => /still=1/.test((await src()) || ''), 'still while typing').catch(() => {});
+  await hideAll(false);
+  await until(async () => />\s*typed<\/h1>/.test(onDisk()), 'the typed text saved').catch(() => {});
+  results.typedSaved = />\s*typed<\/h1>/.test(onDisk());
+  await page.getByTestId('edit-mode').click();
+
   log(JSON.stringify(results));
   assert.deepEqual(results.whileHidden, { routines: 0, runs: 0 }, 'polls went on while hidden');
   assert.deepEqual(results.shownAgain, { routines: 1, runs: 1 }, 'shown again: one read each');
@@ -181,6 +200,7 @@ try {
   assert.equal(results.stillAfter31s, true, 'the design did not turn still while hidden');
   assert.match(results.liveAgain || '', /bridge=1/);
   assert.doesNotMatch(results.liveAgain || '', /still=1/);
+  assert.equal(results.typedSaved, true, 'text typed in the design was lost when the window hid');
   assert.deepEqual(pageErrors, [], 'page errors');
   log('PASS');
 } catch (e) {

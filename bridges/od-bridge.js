@@ -1949,6 +1949,12 @@
     }
   }, true);
 
+  // Hidden (screen locked or off with Contour in front: no focusout), the
+  // host may swap this page for its still after a while: keep what was typed
+  // as a blur would (#389).
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && editing) finishEdit(true);
+  });
   document.addEventListener('focusout', function (e) {
     if (editing && e.target === editing.el) finishEdit(true);
   }, true);
