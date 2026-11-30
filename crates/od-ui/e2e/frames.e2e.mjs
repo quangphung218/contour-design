@@ -119,7 +119,7 @@ async function run(engine, name, deck) {
       if (['error', 'warning'].includes(m.type())) said.push(`${m.type()}: ${m.text().slice(0, 300)}`);
     });
     page.on('requestfailed', (r) => said.push(`failed: ${r.method()} ${r.url()} ${r.failure()?.errorText ?? ''}`));
-    page.on('request', (r) => { if (r.url().includes('/api/')) open.set(r, `${r.method()} ${r.url().replace(BASE, '')} @${Date.now() % 100000}`); });
+    page.on('request', (r) => { if (r.url().startsWith(BASE)) open.set(r, `${r.method()} ${r.url().replace(BASE, '')} @${Date.now() % 100000}`); });
     page.on('requestfinished', (r) => open.delete(r));
     page.on('requestfailed', (r) => open.delete(r));
     page.on('response', (r) => {
