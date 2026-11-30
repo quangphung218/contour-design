@@ -456,6 +456,10 @@ try {
     const stage = await page.locator('.preview-stage').boundingBox();
     const slide = await page.getByTestId('preview').boundingBox();
     assert.ok(slide.y - stage.y <= 12, `slide ${slide.y - stage.y}px below the stage top at 390`);
+    // Two rows at most: the arrows, then Notes and Present beside the
+    // chat button (#400 review: 145 px, 3 rows).
+    const deckBar = await page.getByTestId('deck-bar').boundingBox();
+    assert.ok(deckBar.height <= 110, `the deck bar is ${deckBar.height} px high at 390`);
     await page.setViewportSize(viewport);
   }
   assert.equal(await page.getByTestId('deck-thumb').count(), 3);
@@ -557,6 +561,23 @@ try {
     await page.keyboard.press('Escape');
     await page.getByTestId('edit-menu-list').waitFor({ state: 'detached' });
     await until(async () => (await page.evaluate(() => document.activeElement?.dataset?.testid)) === 'edit-menu', 'focus back on Edit');
+    // ⋯ from the keyboard: Down goes past the palette to the screenshots
+    // (#400 review: it stopped on the palette), whose name shows whole.
+    await page.getByTestId('tool-more').focus();
+    await page.keyboard.press('Enter');
+    const panel = page.getByTestId('tool-more-panel');
+    await panel.waitFor();
+    const palette = panel.getByTestId('palette');
+    assert.ok(await palette.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the palette name is whole');
+    const walked = [];
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('ArrowDown');
+      walked.push(await page.evaluate(() => document.activeElement?.dataset?.testid));
+    }
+    assert.ok(walked.includes('screenshot-copy'), `Down reaches the screenshots: ${walked.join(', ')}`);
+    assert.ok(walked.every((id, i) => i === 0 || id !== walked[i - 1]), `every Down moves on: ${walked.join(', ')}`);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'detached' });
     // Back to the page the steps below work on.
     await page.locator('[data-testid="tab"]', { hasText: 'index.html' }).click();
     await page.locator('[data-testid="tab"].active', { hasText: 'index.html' }).waitFor();

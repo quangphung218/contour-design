@@ -1617,7 +1617,10 @@ fn NextSteps(turn: RwSignal<AssistantTurn>, item_id: String) -> impl IntoView {
     };
     let skill_loop = Memo::new(move |_| ctx.items.with(|items| SkillLoop::of(&loop_rows(items))));
     let installed = use_context::<SkillInstalled>();
-    move || {
+    // What the row shows. The lint runs again on every preview reload and
+    // lands the same answer: an equal row is not built again, so `⋯` open
+    // stays open (#400 review).
+    let row = Memo::new(move |_| {
         let (steps, holding) = lint.with(|l| {
             let state = page.with(|p| l.state(p.as_deref()));
             let holding = page.with(Option::is_some) && state == PageLint::Pending;
@@ -1634,16 +1637,30 @@ fn NextSteps(turn: RwSignal<AssistantTurn>, item_id: String) -> impl IntoView {
                 chip_dismissed,
             )
         }) && !holding;
-        (!steps.is_empty() || offer_skill).then(|| {
+        (steps, holding, steps_wrote, wrote_page, offer_skill)
+    });
+    // Outside the row: a row built again (a step changed) keeps `⋯` open.
+    let more_open = RwSignal::new(false);
+    move || {
+        let (steps, holding, steps_wrote, wrote_page, offer_skill) = row.get();
+        if steps.is_empty() && !offer_skill {
+            more_open.set(false);
+            return None;
+        }
+        Some({
             // While the page's lint runs, an empty row keeps the buttons'
             // place: nothing moves when they come with the fix first.
             if holding {
-                return view! {
-                    <div class="next-steps" data-testid="next-steps" aria-label=t(T::NextSteps)>
-                        <div class="next-row next-chips-pending" data-testid="next-chips" data-pending="true" aria-hidden="true"></div>
-                    </div>
-                }
-                .into_any();
+                // No `⋯` now: it does not open by itself when it is back.
+                more_open.set(false);
+                return Some(
+                    view! {
+                        <div class="next-steps" data-testid="next-steps" aria-label=t(T::NextSteps)>
+                            <div class="next-row next-chips-pending" data-testid="next-chips" data-pending="true" aria-hidden="true"></div>
+                        </div>
+                    }
+                    .into_any(),
+                );
             }
             let (shown, more) = split_steps(steps);
             let extra = steps_wrote || wrote_page || offer_skill || !more.is_empty();
@@ -1652,16 +1669,23 @@ fn NextSteps(turn: RwSignal<AssistantTurn>, item_id: String) -> impl IntoView {
                 move |step: &NextStep| match step {
                     NextStep::Fix(fix) => fill(fix.prompt.clone()),
                     NextStep::Suggest(text) => fill(text.clone()),
-                    NextStep::Prompt(f) => fill(match f {
-                        Followup::Mobile => t(T::FollowupMobile),
-                        Followup::Variations => t(T::FollowupVariations),
-                    }.to_owned()),
+                    NextStep::Prompt(f) => fill(
+                        match f {
+                            Followup::Mobile => t(T::FollowupMobile),
+                            Followup::Variations => t(T::FollowupVariations),
+                        }
+                        .to_owned(),
+                    ),
                     NextStep::Retry => match asked() {
                         Some(Retry::Own { text, files }) => {
-                            ctx.tools.attachments.update(|a| crate::workspace::add_missing(a, files));
+                            ctx.tools
+                                .attachments
+                                .update(|a| crate::workspace::add_missing(a, files));
                             ctx.send(text, shell);
                         }
-                        Some(Retry::Prepared { text, shown }) => ctx.send_prepared(text, shown, shell),
+                        Some(Retry::Prepared { text, shown }) => {
+                            ctx.send_prepared(text, shown, shell)
+                        }
                         None => {}
                     },
                     NextStep::Comment => ctx.set_comment_mode(true),
@@ -1698,10 +1722,13 @@ fn NextSteps(turn: RwSignal<AssistantTurn>, item_id: String) -> impl IntoView {
                     .into_any()
                 })
                 .collect_view();
+            if !extra {
+                more_open.set(false);
+            }
             let menu = extra.then(|| {
                 let run_step = run_step.clone();
                 view! {
-                    <NextMore more=more run_step=run_step export=steps_wrote toolbox=wrote_page offer_skill=offer_skill/>
+                    <NextMore open=more_open more=more run_step=run_step export=steps_wrote toolbox=wrote_page offer_skill=offer_skill/>
                 }
             });
             view! {
@@ -1769,8 +1796,10 @@ fn step_face(step: &NextStep) -> (Glyph, String, &'static str) {
 
 /// `⋯` after the next-step buttons: the steps past them, Export, the
 /// toolbox's featured actions and Save as skill. Each item closes the menu.
+/// `open` is the caller's: this is built again when the steps change.
 #[component]
 fn NextMore<F>(
+    open: RwSignal<bool>,
     more: Vec<NextStep>,
     run_step: F,
     export: bool,
@@ -1783,7 +1812,6 @@ where
     let ctx = expect_context::<StudioCtx>();
     let sources = use_context::<Sources>();
     let shell = Shell::get();
-    let open = RwSignal::new(false);
     let more = StoredValue::new(more);
     let run_step = StoredValue::new_local(run_step);
     view! {

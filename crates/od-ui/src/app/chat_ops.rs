@@ -305,16 +305,48 @@ pub fn result_file(turn: &AssistantTurn) -> Option<(String, FileOp)> {
     (turn.folder_files(&path).is_none() && !is_audio(&path)).then_some((path, op))
 }
 
+/// The page a finished turn of several files wrote, opened from its Done
+/// line: the list under it may put the page behind "+N more" (#400 review).
+/// `None` when [`result_file`] names the one file.
+#[must_use]
+pub fn result_page(turn: &AssistantTurn) -> Option<String> {
+    result_file(turn)
+        .is_none()
+        .then(|| guide::written_page(turn))
+        .flatten()
+}
+
 /// Open and Download of [`result_file`], beside the Done line that names
 /// it. Same test ids as a row of "Files from this turn". Nothing for a
-/// file deleted since (the line still names it).
+/// file deleted since (the line still names it). A turn of several files
+/// gets "View page.html" there instead ([`result_page`]).
 #[component]
 pub fn ResultFile(turn: RwSignal<AssistantTurn>) -> impl IntoView {
     let ctx = expect_context::<StudioCtx>();
     let file = Memo::new(move |_| turn.with(result_file));
+    let page = Memo::new(move |_| turn.with(result_page));
+    let exists = move |path: &str| ctx.files.with(|f| f.iter().any(|x| x.path == path));
     move || {
+        if let Some(path) = page.get().filter(|p| exists(p)) {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            let open_path = path.clone();
+            return Some(
+                view! {
+                    <span class="result-file" data-testid="turn-page" data-path=path>
+                        <button class="btn ghost small" data-testid="turn-page-open"
+                            on:click=move |_| {
+                                ctx.open_file(&open_path);
+                                ctx.show_code.set(false);
+                            }>
+                            {icon(Glyph::Eye)}{tf(T::NextOpen, &[&name])}
+                        </button>
+                    </span>
+                }
+                .into_any(),
+            );
+        }
         let (path, op) = file.get()?;
-        if !ctx.files.with(|f| f.iter().any(|x| x.path == path)) {
+        if !exists(&path) {
             return None;
         }
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
@@ -337,7 +369,8 @@ pub fn ResultFile(turn: RwSignal<AssistantTurn>) -> impl IntoView {
                     {icon(Glyph::Download)}
                 </a>
             </span>
-        })
+        }
+        .into_any())
     }
 }
 
@@ -984,6 +1017,31 @@ mod tests {
         ] {
             assert_eq!(result_file(&t), None, "{why}");
         }
+        // Several files: the page, even listed last, has its View on the
+        // Done line; one file has its Open there instead.
+        let many = turn(
+            done,
+            vec![
+                call("styles.css", "Write", None),
+                call("app.js", "Write", None),
+                call("a.png", "Write", None),
+                call("b.png", "Write", None),
+                call("c.png", "Write", None),
+                call("index.html", "Write", None),
+            ],
+        );
+        assert_eq!(result_page(&many), Some("index.html".to_owned()));
+        assert_eq!(
+            result_page(&turn(done, vec![call("deck.html", "Write", None)])),
+            None
+        );
+        assert_eq!(
+            result_page(&turn(
+                TurnState::Running,
+                vec![call("a.css", "Write", None), call("a.html", "Write", None)]
+            )),
+            None
+        );
     }
 
     #[test]

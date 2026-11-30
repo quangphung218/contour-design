@@ -1241,7 +1241,7 @@ pub fn ToolMore(ctx: StudioCtx) -> impl IntoView {
                 <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
                 // Not a `menu`: the palette is a native select.
                 <div class="popover tool-more-pop" role="group" data-testid="tool-more-panel" aria-label=t(T::MoreActions)
-                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item, select")>
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, "button.menu-item, select")>
                     <super::comments_panel::CommentsToggle ctx=ctx on_pick=close/>
                     {lint_item}
                     <Show when=move || tools.tweaks.with(|t| !t.is_empty())>
@@ -1261,8 +1261,11 @@ pub fn ToolMore(ctx: StudioCtx) -> impl IntoView {
                     <label class="menu-item palette-pick" class:active=move || tools.palette.with(Option::is_some)>
                         {icon(Glyph::Palette)}
                         <span class="grow">{t(T::PaletteLabel)}</span>
+                        // Up and Down go on to the next item (the label is
+                        // not one): the list opens with Alt+Down or Space.
                         <select
                             data-testid="palette"
+                            data-menu-arrows="true"
                             prop:value=move || tools.palette.get().unwrap_or_default()
                             on:change=live(move |ev| {
                                 let v = event_target_value(&ev);

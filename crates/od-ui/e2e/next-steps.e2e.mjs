@@ -36,6 +36,15 @@ async function until(fn, label, timeout = 30_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+/** `fn` holds for `ms`: what must not happen after an answer lands. */
+async function stays(fn, label, ms = 1500) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (!(await fn().catch(() => false))) throw new Error(`${label}: it changed`);
+    await sleep(50);
+  }
+}
+
 mkdirSync(OUT, { recursive: true });
 const data = mkdtempSync(join(tmpdir(), 'od-e2e-next-'));
 const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
@@ -119,6 +128,21 @@ try {
   await assistant.last().locator('[data-testid=run-state][data-phase=done]').getByText('index.html').waitFor();
   await assistant.last().getByTestId('turn-file-open').waitFor();
   assert.equal(await assistant.last().getByTestId('turn-files').count(), 0, 'no "Files from this turn" card for one file');
+  // ⋯ stays open over a preview reload: the lint runs again and lands the
+  // same answer (#400 review: the menu closed, library.e2e red on CI).
+  {
+    const turn = assistant.last();
+    await turn.getByTestId('next-more').click();
+    const menu = turn.getByTestId('next-more-menu');
+    await menu.waitFor();
+    const linted = page.waitForResponse((r) => r.url().includes('/lint/'));
+    // From script: the menu's scrim covers the button, as it should.
+    await page.evaluate(() => document.querySelector('.reload-preview').click());
+    await linted;
+    await stays(async () => (await menu.count()) === 1, '⋯ open after the reload');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+  }
 
   // 2. The prose shows no marker; the fenced one is the agent's code.
   const prose = async () => assistant.last().locator('.md').evaluateAll((els) => els
@@ -182,6 +206,11 @@ try {
   await send('twopages', 3);
   await assistant.last().getByTestId('next-fix').waitFor();
   assert.equal((await assistant.last().getByTestId('next-fix').textContent()).trim(), 'Fix 1 issue in index.html: emoji icon');
+  // Two files: the Done line counts them and opens the page (#400 review:
+  // it was only in the list, maybe behind "+N more").
+  const viewPage = assistant.last().getByTestId('turn-page-open');
+  assert.equal((await viewPage.textContent()).trim(), 'View index.html');
+  assert.equal(await assistant.last().locator('.turn-result [data-testid=turn-file]').count(), 0, 'no one-file Open on the Done line');
   await composer.fill('Keep the footer');
   await assistant.last().getByTestId('next-fix').click();
   assert.match(await composer.inputValue(), /^Keep the footer\nIn `index\.html`:\n<artifact-lint>/, 'appended, with the page');
