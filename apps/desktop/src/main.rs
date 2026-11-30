@@ -47,6 +47,9 @@ use shell_state::{Action, RESTART_GRACE, ShellEvent, ShellState};
 /// Run in every frame of the main window: Backspace outside a text field
 /// does not go Back (QA-093).
 const KEYS_JS: &str = include_str!("keys.js");
+/// The main window's page while hidden: slowed, not stopped (#389).
+const BACKGROUND_THROTTLING: tauri::utils::config::BackgroundThrottlingPolicy =
+    tauri::utils::config::BackgroundThrottlingPolicy::Throttle;
 const OPEN_FOLDER_MENU_ID: &str = "open-folder";
 const SHORTCUTS_MENU_ID: &str = "help-shortcuts";
 const PALETTE_MENU_ID: &str = "help-palette";
@@ -1773,7 +1776,13 @@ fn main() -> anyhow::Result<()> {
                 .min_inner_size(900.0, 600.0)
                 // Files dropped on the window reach the page as HTML5 drops
                 // (files panel, Markdown editor) instead of Tauri events.
-                .disable_drag_drop_handler();
+                .disable_drag_drop_handler()
+                // Hidden or minimised, WebKit slows the page down but keeps
+                // its timers (macOS 14+): the page stops its own polls and
+                // the design's scripts (od-ui `visible.rs`) and still polls
+                // runs, so a run that ends in the background is announced.
+                // `Suspend` would stop that poll too (#389).
+                .background_throttling(BACKGROUND_THROTTLING);
             // The UI draws its own title strip under the traffic lights
             // (od-ui `data-shell="mac"`, dragged via data-tauri-drag-region).
             #[cfg(target_os = "macos")]
@@ -2816,6 +2825,22 @@ mod tests {
         close_event(handle, CloseEvent::Unsaved(true));
         step_and_run(handle, ShellEvent::PageStarted(page));
         assert!(!hold_close(handle, Way::Quit));
+    }
+
+    /// Hidden, the page is slowed, not stopped: its run poll still
+    /// announces a run that ends in the background (#389). No test runs
+    /// the real window, so this reads the builder.
+    #[test]
+    fn the_main_window_is_throttled_not_suspended_when_hidden() {
+        use tauri::utils::config::BackgroundThrottlingPolicy;
+        assert_eq!(BACKGROUND_THROTTLING, BackgroundThrottlingPolicy::Throttle);
+        let code = shipped(include_str!("main.rs"))
+            .split_whitespace()
+            .collect::<String>();
+        assert!(
+            code.contains(".background_throttling(BACKGROUND_THROTTLING);"),
+            "the main window builder sets the policy"
+        );
     }
 
     #[test]

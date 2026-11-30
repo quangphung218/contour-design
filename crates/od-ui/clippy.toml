@@ -18,4 +18,14 @@ disallowed-methods = [
     { path = "reactive_graph::spawn", reason = "spawn through app::tasks (Tasks::here() or tasks::detached)" },
     { path = "any_spawner::Executor::spawn", reason = "spawn through app::tasks (Tasks::here() or tasks::detached)" },
     { path = "wasm_bindgen_futures::future_to_promise", reason = "a promise through app::tasks (Tasks::promise)" },
+    # A timer that repeats runs while the window is hidden (#389): repeat
+    # through `app::visible` (`every`, `every_shown`); only it sets timers.
+    { path = "leptos::prelude::set_interval", reason = "repeat through app::visible::every (stops while hidden, #389)" },
+    { path = "leptos::prelude::set_interval_with_handle", reason = "repeat through app::visible::every (stops while hidden, #389)" },
+    { path = "web_sys::Window::set_interval_with_callback", reason = "repeat through app::visible::every (stops while hidden, #389)" },
+    { path = "web_sys::Window::set_interval_with_callback_and_timeout_and_arguments_0", reason = "repeat through app::visible::every (stops while hidden, #389)" },
+    { path = "gloo_timers::callback::Interval::new", reason = "repeat through app::visible::every (stops while hidden, #389)" },
+    # A running AudioContext is never collected and renders on its own
+    # audio thread until closed (#389): play through `notify::play`.
+    { path = "web_sys::AudioContext::new", reason = "play through notify::play: one shared context, closed after the last note (#389)" },
 ]

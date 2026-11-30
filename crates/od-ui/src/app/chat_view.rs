@@ -1203,7 +1203,8 @@ impl RunClock {
             now: RwSignal::new(now_ms()),
         };
         let live = Memo::new(move |_| turn.with(|t| t.state.is_live()));
-        let ticker = StoredValue::new(None::<IntervalHandle>);
+        // Stops while the window is hidden; shown again, it ticks at once (#389).
+        let ticker = StoredValue::new(None::<super::visible::Ticker>);
         Effect::new(move |_| {
             let at = now_ms();
             if live.get() {
@@ -1213,9 +1214,10 @@ impl RunClock {
                 clock.now.set(at);
                 if ticker.get_value().is_none() {
                     let tick = move || clock.now.set(now_ms());
-                    ticker.set_value(
-                        set_interval_with_handle(tick, std::time::Duration::from_secs(1)).ok(),
-                    );
+                    ticker.set_value(Some(super::visible::every_shown(
+                        std::time::Duration::from_secs(1),
+                        tick,
+                    )));
                 }
             } else {
                 if clock
@@ -1225,14 +1227,14 @@ impl RunClock {
                     clock.seen.update(|s| s.1 = Some(at));
                 }
                 if let Some(h) = ticker.get_value() {
-                    h.clear();
+                    h.stop();
                     ticker.set_value(None);
                 }
             }
         });
         on_cleanup(move || {
             if let Some(h) = ticker.get_value() {
-                h.clear();
+                h.stop();
             }
         });
         clock

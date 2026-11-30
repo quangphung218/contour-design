@@ -207,19 +207,16 @@ pub fn MediaPage() -> impl IntoView {
     reload_assets();
     reload_tasks();
     reload_projects();
-    if let Ok(handle) = set_interval_with_handle(
-        move || {
-            if tasks.with_untracked(|l| {
-                l.iter()
-                    .any(|t| matches!(t.status.as_str(), "queued" | "running"))
-            }) {
-                reload_tasks();
-            }
-        },
-        QUEUE_POLL,
-    ) {
-        on_cleanup(move || handle.clear());
-    }
+    // Stops while the window is hidden; shown again, it reads at once (#389).
+    super::visible::every_shown(QUEUE_POLL, move || {
+        if tasks.with_untracked(|l| {
+            l.iter()
+                .any(|t| matches!(t.status.as_str(), "queued" | "running"))
+        }) {
+            reload_tasks();
+        }
+    })
+    .until_cleanup();
     let active = move || {
         tasks.with(|l| {
             l.iter()

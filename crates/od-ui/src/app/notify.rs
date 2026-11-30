@@ -5,6 +5,7 @@
 
 use super::icons::{Glyph, icon};
 use super::tasks::{Tasks, live};
+use super::visible;
 use super::{Shell, api};
 use crate::i18n::{T, t};
 use leptos::prelude::*;
@@ -16,6 +17,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_secs(3);
+/// The poll while the window is hidden and no run is going (#389).
+const HIDDEN_POLL: Duration = Duration::from_secs(30);
 pub const SUCCESS_SOUNDS: [&str; 4] = ["ding", "chime", "two-tone-up", "pluck"];
 pub const FAILURE_SOUNDS: [&str; 3] = ["buzz", "two-tone-down", "thud"];
 
@@ -87,11 +90,89 @@ fn notes(sound: &str) -> &'static [(f32, f64, f64)] {
     }
 }
 
+/// One item shared by overlapping uses, given back after the last: each
+/// use takes a turn, and only the latest turn's release returns it.
+#[derive(Debug)]
+struct Lease<T> {
+    item: Option<T>,
+    turn: u64,
+}
+
+impl<T: Clone> Lease<T> {
+    const fn new() -> Self {
+        Self {
+            item: None,
+            turn: 0,
+        }
+    }
+
+    /// The item (made when there is none) and this use's turn.
+    fn take(&mut self, make: impl FnOnce() -> Option<T>) -> Option<(T, u64)> {
+        if self.item.is_none() {
+            self.item = make();
+        }
+        let item = self.item.clone()?;
+        self.turn += 1;
+        Some((item, self.turn))
+    }
+
+    /// Ends use `turn`: the item, to close, when no later use came.
+    fn release(&mut self, turn: u64) -> Option<T> {
+        if turn == self.turn {
+            self.item.take()
+        } else {
+            None
+        }
+    }
+}
+
+thread_local! {
+    /// The one `AudioContext` all sounds play in. A running context is
+    /// never collected: it renders silence on an audio thread until closed,
+    /// and one per sound piled up over a long session (#389).
+    static AUDIO: RefCell<Lease<web_sys::AudioContext>> = const { RefCell::new(Lease::new()) };
+}
+
+/// The context is closed this long after its last note ends.
+const CLOSE_AFTER_S: f64 = 0.25;
+
+/// Seconds from the first note's start to the last one's end.
+fn length(sound: &str) -> f64 {
+    notes(sound)
+        .iter()
+        .map(|&(_, start, len)| start + len + 0.05)
+        .fold(0.0, f64::max)
+}
+
 /// Plays `sound` with the Web Audio API; silent when unavailable.
 pub fn play(sound: &str) {
-    let Ok(ctx) = web_sys::AudioContext::new() else {
+    // The one place that makes a context (clippy.toml).
+    #[allow(clippy::disallowed_methods)]
+    let fresh = || web_sys::AudioContext::new().ok();
+    let Some((ctx, turn)) = AUDIO.with(|a| {
+        let mut a = a.borrow_mut();
+        // Closed from elsewhere: a new one.
+        if a.item
+            .as_ref()
+            .is_some_and(|c| c.state() == web_sys::AudioContextState::Closed)
+        {
+            a.item = None;
+        }
+        a.take(fresh)
+    }) else {
         return;
     };
+    if ctx.state() == web_sys::AudioContextState::Suspended {
+        let _ = ctx.resume();
+    }
+    set_timeout(
+        move || {
+            if let Some(ctx) = AUDIO.with(|a| a.borrow_mut().release(turn)) {
+                let _ = ctx.close();
+            }
+        },
+        Duration::from_secs_f64(length(sound) + CLOSE_AFTER_S),
+    );
     let now = ctx.current_time();
     let wave = if matches!(sound, "buzz" | "thud") {
         web_sys::OscillatorType::Square
@@ -195,9 +276,24 @@ pub fn RunWatcher() -> impl IntoView {
         });
     };
     tick();
-    if let Ok(handle) = set_interval_with_handle(tick, POLL) {
-        on_cleanup(move || handle.clear());
-    }
+    // Hidden with nothing running: slower; a run that starts then is still
+    // announced. Hidden with a run on: as often, so its desktop
+    // notification comes on time (what this watcher is for).
+    visible::every(
+        move |shown| {
+            let busy = running
+                .try_with_value(|r| r.as_ref().is_some_and(|r| !r.is_empty()))
+                .unwrap_or(false);
+            Some(poll_pace(shown, busy))
+        },
+        tick,
+    )
+    .until_cleanup();
+}
+
+/// How often runs are polled: hidden with none running, every [`HIDDEN_POLL`].
+fn poll_pace(shown: bool, busy: bool) -> Duration {
+    if shown || busy { POLL } else { HIDDEN_POLL }
 }
 
 /// One control's change to the notification settings.
@@ -352,6 +448,49 @@ mod tests {
             ("ding", "thud")
         );
         assert_eq!(Prefs::from_config(Some(&p.to_value())), p);
+    }
+
+    /// Sounds one over another share one context; only the last one's end
+    /// closes it, and the next sound makes a new one (#389).
+    #[test]
+    fn many_sounds_keep_at_most_one_context_alive() {
+        let made = std::cell::Cell::new(0u32);
+        let mut lease = Lease::<u32>::new();
+        let make = || {
+            made.set(made.get() + 1);
+            Some(made.get())
+        };
+        let turns: Vec<u64> = (0..5).map(|_| lease.take(make).unwrap().1).collect();
+        assert_eq!(made.get(), 1, "five sounds, one context");
+        for &t in &turns[..4] {
+            assert_eq!(
+                lease.release(t),
+                None,
+                "an earlier sound ends: still in use"
+            );
+        }
+        assert_eq!(
+            lease.release(turns[4]),
+            Some(1),
+            "the last sound ends: closed"
+        );
+        assert_eq!(lease.release(turns[4]), None);
+        let (c, t) = lease.take(make).unwrap();
+        assert_eq!((c, made.get()), (2, 2), "the next sound opens a new one");
+        let (_, later) = lease.take(make).unwrap();
+        assert_eq!(lease.release(t), None, "a sound after it keeps it open");
+        assert_eq!(lease.release(later), Some(2));
+        let mut none = Lease::<u32>::new();
+        assert!(none.take(|| None).is_none(), "no Web Audio: silent");
+    }
+
+    #[test]
+    fn a_hidden_window_polls_slower_unless_a_run_is_on() {
+        assert_eq!(poll_pace(true, false), POLL);
+        assert_eq!(poll_pace(true, true), POLL);
+        assert_eq!(poll_pace(false, true), POLL, "its notification on time");
+        assert_eq!(poll_pace(false, false), HIDDEN_POLL);
+        assert!(length("chime") > 0.6 && length("pluck") < 0.3);
     }
 
     /// Nothing stored yet: picking a failure sound must not send the

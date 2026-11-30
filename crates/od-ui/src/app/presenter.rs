@@ -156,11 +156,11 @@ pub fn Presenter() -> impl IntoView {
             }
         });
     }
-    let ticker = leptos::prelude::set_interval_with_handle(
-        move || now.set(js_sys::Date::now()),
-        std::time::Duration::from_secs(1),
-    )
-    .ok();
+    // Stops while the window is hidden; the elapsed time is read from the
+    // clock, so shown again it is right at once (#389).
+    let ticker = super::visible::every_shown(std::time::Duration::from_secs(1), move || {
+        now.set(js_sys::Date::now());
+    });
 
     let messages = window_event_listener(leptos::ev::message, move |ev| {
         let Some((source, msg)) = bridge::decode(&ev) else {
@@ -237,9 +237,7 @@ pub fn Presenter() -> impl IntoView {
     on_cleanup(move || {
         messages.remove();
         keys.remove();
-        if let Some(t) = ticker {
-            t.clear();
-        }
+        ticker.stop();
         channel.set_value(None);
     });
 

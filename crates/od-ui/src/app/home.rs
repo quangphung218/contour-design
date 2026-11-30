@@ -194,31 +194,24 @@ pub fn Home() -> impl IntoView {
             .map(|k| t(*k).to_owned())
             .unwrap_or_default()
     };
-    let frame = leptos::prelude::set_interval_with_handle(
-        move || {
-            if reduced {
-                return;
-            }
-            if carousel_on() {
-                let text = scenario_text();
-                let step = typed.get_untracked().map_or(0, |s| s + 1);
-                match typewriter(&text, step) {
-                    Some(_) => typed.set(Some(step)),
-                    None => {
-                        typed.set(Some(0));
-                        scenario.update(|n| *n += 1);
-                    }
+    // Stops while the window is hidden (#389): each step restyles the page.
+    super::visible::every_shown(std::time::Duration::from_millis(42), move || {
+        if reduced {
+            return;
+        }
+        if carousel_on() {
+            let text = scenario_text();
+            let step = typed.get_untracked().map_or(0, |s| s + 1);
+            match typewriter(&text, step) {
+                Some(_) => typed.set(Some(step)),
+                None => {
+                    typed.set(Some(0));
+                    scenario.update(|n| *n += 1);
                 }
             }
-        },
-        std::time::Duration::from_millis(42),
-    )
-    .ok();
-    on_cleanup(move || {
-        if let Some(h) = frame {
-            h.clear();
         }
-    });
+    })
+    .until_cleanup();
     let placeholder = Signal::derive(move || {
         if !carousel_on() {
             return t(T::BriefPlaceholder).to_owned();
