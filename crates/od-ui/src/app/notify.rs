@@ -227,7 +227,7 @@ const SINCE_MARGIN_MS: i64 = 60_000;
 /// What a read of one run (`GET /api/runs/{id}`) gave.
 #[derive(Debug, Clone, PartialEq)]
 enum Read {
-    Run(RunInfo),
+    Run(Box<RunInfo>),
     /// 404: the daemon knows no such run any more.
     Gone,
     /// No answer: asked again on the next poll.
@@ -284,7 +284,7 @@ impl Watch {
         let mut retry = BTreeSet::new();
         for (id, read) in reads {
             match read {
-                Read::Run(run) => seen.push(run),
+                Read::Run(run) => seen.push(*run),
                 Read::Failed => {
                     retry.insert(id);
                 }
@@ -345,7 +345,7 @@ pub fn RunWatcher() -> impl IntoView {
             for id in missing {
                 let read =
                     match api::get::<RunResponse>(&format!("/api/runs/{}", api::seg(&id))).await {
-                        Ok(one) => Read::Run(one.run),
+                        Ok(one) => Read::Run(Box::new(one.run)),
                         Err(e) if e.status == 404 => Read::Gone,
                         Err(_) => Read::Failed,
                     };
@@ -600,8 +600,6 @@ mod tests {
     use super::super::visible::{self, clock};
     use std::cell::RefCell;
 
-    const S: Duration = Duration::from_secs(1);
-
     fn info(id: &str, status: RunStatus, created_at: i64) -> RunInfo {
         RunInfo {
             id: id.to_owned(),
@@ -646,7 +644,7 @@ mod tests {
             self.runs
                 .iter()
                 .find(|r| r.id == id)
-                .map_or(Read::Gone, |r| Read::Run(r.clone()))
+                .map_or(Read::Gone, |r| Read::Run(Box::new(r.clone())))
         }
 
         fn set(&mut self, id: &str, status: RunStatus) {
