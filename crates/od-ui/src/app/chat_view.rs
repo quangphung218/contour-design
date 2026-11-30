@@ -1080,7 +1080,9 @@ fn RunLine(turn: RwSignal<AssistantTurn>, clock: RunClock, quiet: Signal<bool>) 
                 // One file: its name, with Open and Download beside the
                 // line (`ResultFile`), not a card of one row.
                 match (super::chat_ops::result_file(tn), files) {
-                    (Some((path, _)), _) => Some(path.rsplit('/').next().unwrap_or(&path).to_owned()),
+                    (Some((path, _)), _) => {
+                        Some(path.rsplit('/').next().unwrap_or(&path).to_owned())
+                    }
                     (None, 0) => None,
                     (None, 1) => Some(t(T::RunFileWritten).to_owned()),
                     (None, n) => Some(tf(T::RunFilesWritten, &[&n.to_string()])),
@@ -1725,7 +1727,11 @@ fn split_steps(steps: Vec<NextStep>) -> (Vec<NextStep>, Vec<NextStep>) {
         .into_iter()
         .filter(|s| !matches!(s, NextStep::Open(_) | NextStep::Comment))
         .collect();
-    let room = if comment { SHOWN_STEPS - 1 } else { SHOWN_STEPS };
+    let room = if comment {
+        SHOWN_STEPS - 1
+    } else {
+        SHOWN_STEPS
+    };
     let more = chips.split_off(room.min(chips.len()));
     if comment {
         chips.push(NextStep::Comment);
@@ -1738,19 +1744,39 @@ fn step_face(step: &NextStep) -> (Glyph, String, &'static str) {
     match step {
         NextStep::Fix(fix) => (Glyph::Warning, fix_label(fix), "next-fix"),
         NextStep::Suggest(text) => (Glyph::ArrowRight, text.clone(), "next-suggestion"),
-        NextStep::Prompt(Followup::Mobile) => (Glyph::Phone, t(T::NextMobile).to_owned(), "next-mobile"),
-        NextStep::Prompt(Followup::Variations) => (Glyph::Sparkle, t(T::NextVariations).to_owned(), "next-variations"),
+        NextStep::Prompt(Followup::Mobile) => {
+            (Glyph::Phone, t(T::NextMobile).to_owned(), "next-mobile")
+        }
+        NextStep::Prompt(Followup::Variations) => (
+            Glyph::Sparkle,
+            t(T::NextVariations).to_owned(),
+            "next-variations",
+        ),
         NextStep::Retry => (Glyph::Refresh, t(T::NextRetry).to_owned(), "next-retry"),
-        NextStep::Settings => (Glyph::Settings, t(T::NextSettings).to_owned(), "next-settings"),
+        NextStep::Settings => (
+            Glyph::Settings,
+            t(T::NextSettings).to_owned(),
+            "next-settings",
+        ),
         NextStep::Comment => (Glyph::Comment, t(T::NextComment).to_owned(), "next-comment"),
-        NextStep::Open(path) => (Glyph::Eye, tf(T::NextOpen, &[path.rsplit('/').next().unwrap_or(path)]), "next-open"),
+        NextStep::Open(path) => (
+            Glyph::Eye,
+            tf(T::NextOpen, &[path.rsplit('/').next().unwrap_or(path)]),
+            "next-open",
+        ),
     }
 }
 
 /// `⋯` after the next-step buttons: the steps past them, Export, the
 /// toolbox's featured actions and Save as skill. Each item closes the menu.
 #[component]
-fn NextMore<F>(more: Vec<NextStep>, run_step: F, export: bool, toolbox: bool, offer_skill: bool) -> impl IntoView
+fn NextMore<F>(
+    more: Vec<NextStep>,
+    run_step: F,
+    export: bool,
+    toolbox: bool,
+    offer_skill: bool,
+) -> impl IntoView
 where
     F: Fn(&NextStep) + Clone + 'static,
 {
@@ -1758,8 +1784,6 @@ where
     let sources = use_context::<Sources>();
     let shell = Shell::get();
     let open = RwSignal::new(false);
-    // Fixed at the button: the chat list scrolls and would clip it.
-    let pos = RwSignal::new(String::new());
     let more = StoredValue::new(more);
     let run_step = StoredValue::new_local(run_step);
     view! {
@@ -1767,15 +1791,13 @@ where
             <button class="icon-btn small" data-testid="next-more" aria-haspopup="menu"
                 aria-label=t(T::MoreActions) data-tip=t(T::MoreActions)
                 aria-expanded=move || open.get().to_string() class:active=move || open.get()
-                on:click=move |ev| {
-                    pos.set(super::files_panel::anchor_style(&ev, true));
-                    open.update(|o| *o = !*o);
-                }>
+                on:click=move |_| open.update(|o| *o = !*o)>
                 {icon(Glyph::More)}
             </button>
             <Show when=move || open.get()>
                 <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
-                <div class="menu left" role="menu" data-testid="next-more-menu" aria-label=t(T::MoreActions) style=pos
+                // Up, over the turn it belongs to: the latest turn ends the list.
+                <div class="menu up left" role="menu" data-testid="next-more-menu" aria-label=t(T::MoreActions)
                     on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
                     {more.get_value().into_iter().map(|step| {
                         let (glyph, label, testid) = step_face(&step);
@@ -2141,8 +2163,8 @@ fn QuestionField(q: Question, answers: RwSignal<Answers>, active: Signal<bool>) 
 #[cfg(test)]
 mod tests {
     use super::{
-        ChatItem, LoopRow, Retry, SkillLoop, ToolCall, process_summary, saved_skill_id, split_steps,
-        tool_label, tool_texts,
+        ChatItem, LoopRow, Retry, SkillLoop, ToolCall, process_summary, saved_skill_id,
+        split_steps, tool_label, tool_texts,
     };
 
     #[test]

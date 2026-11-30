@@ -532,6 +532,9 @@ try {
   {
     const viewport = page.viewportSize();
     await page.setViewportSize({ width: 1440, height: 900 });
+    // Open on the Done line shows the deck the turn wrote.
+    await assistant.last().getByTestId('turn-file-open').click();
+    await page.locator('[data-testid="tab"].active', { hasText: 'deck.html' }).waitFor();
     await page.getByTestId('deck-bar').waitFor();
     const top = await page.evaluate(() => {
       const pane = document.querySelector('[data-testid=preview-pane]');
@@ -553,7 +556,10 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement?.dataset?.testid), 'edit-mode');
     await page.keyboard.press('Escape');
     await page.getByTestId('edit-menu-list').waitFor({ state: 'detached' });
-    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.testid), 'edit-menu', 'focus back on Edit');
+    await until(async () => (await page.evaluate(() => document.activeElement?.dataset?.testid)) === 'edit-menu', 'focus back on Edit');
+    // Back to the page the steps below work on.
+    await page.locator('[data-testid="tab"]', { hasText: 'index.html' }).click();
+    await page.locator('[data-testid="tab"].active', { hasText: 'index.html' }).waitFor();
     await page.setViewportSize(viewport);
   }
   // The mock deck lacks a slide theme (a P0 lint finding): the first chip

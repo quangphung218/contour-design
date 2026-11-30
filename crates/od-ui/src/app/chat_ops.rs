@@ -936,20 +936,50 @@ mod tests {
         );
         // Written then edited is one file, written.
         assert_eq!(
-            result_file(&turn(done, vec![call("a.html", "Write", None), call("a.html", "Edit", None)])),
+            result_file(&turn(
+                done,
+                vec![call("a.html", "Write", None), call("a.html", "Edit", None)]
+            )),
             Some(("a.html".to_owned(), FileOp::Write))
         );
         for (why, t) in [
-            ("two files", turn(done, vec![call("a.html", "Write", None), call("b.css", "Edit", None)])),
-            ("a folder row", turn(done, vec![call("frames/", "Write", Some(1000))])),
-            ("audio plays in the list", turn(done, vec![call("voice.mp3", "Write", None)])),
+            (
+                "two files",
+                turn(
+                    done,
+                    vec![call("a.html", "Write", None), call("b.css", "Edit", None)],
+                ),
+            ),
+            (
+                "a folder row",
+                turn(done, vec![call("frames/", "Write", Some(1000))]),
+            ),
+            (
+                "audio plays in the list",
+                turn(done, vec![call("voice.mp3", "Write", None)]),
+            ),
             (
                 "files the engine did not list",
-                turn(done, vec![call("a.html", "Write", None), call("", crate::chat::MORE_FILES_TOOL, Some(3))]),
+                turn(
+                    done,
+                    vec![
+                        call("a.html", "Write", None),
+                        call("", crate::chat::MORE_FILES_TOOL, Some(3)),
+                    ],
+                ),
             ),
-            ("still running", turn(TurnState::Running, vec![call("a.html", "Write", None)])),
-            ("failed", turn(TurnState::Failed, vec![call("a.html", "Write", None)])),
-            ("stopped", turn(TurnState::Canceled, vec![call("a.html", "Write", None)])),
+            (
+                "still running",
+                turn(TurnState::Running, vec![call("a.html", "Write", None)]),
+            ),
+            (
+                "failed",
+                turn(TurnState::Failed, vec![call("a.html", "Write", None)]),
+            ),
+            (
+                "stopped",
+                turn(TurnState::Canceled, vec![call("a.html", "Write", None)]),
+            ),
             ("no file", turn(done, vec![])),
         ] {
             assert_eq!(result_file(&t), None, "{why}");

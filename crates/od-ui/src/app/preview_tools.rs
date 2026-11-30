@@ -1074,9 +1074,24 @@ pub fn ToolBar(ctx: StudioCtx) -> impl IntoView {
 
 /// The tools under Edit ▾, with the test ids their own buttons had.
 const EDIT_TOOLS: [(Tool, T, Glyph, &str); 3] = [
-    (Tool::Inspect, T::ToolInspect, Glyph::Inspect, "inspect-mode"),
-    (Tool::EditText, T::ToolEditText, Glyph::EditText, "edit-mode"),
-    (Tool::Manual, T::ToolManualEdit, Glyph::ManualEdit, "manual-edit-mode"),
+    (
+        Tool::Inspect,
+        T::ToolInspect,
+        Glyph::Inspect,
+        "inspect-mode",
+    ),
+    (
+        Tool::EditText,
+        T::ToolEditText,
+        Glyph::EditText,
+        "edit-mode",
+    ),
+    (
+        Tool::Manual,
+        T::ToolManualEdit,
+        Glyph::ManualEdit,
+        "manual-edit-mode",
+    ),
 ];
 
 /// Edit ▾: one of [`EDIT_TOOLS`] at a time. The button shows the open
@@ -1146,9 +1161,11 @@ pub fn ToolMore(ctx: StudioCtx) -> impl IntoView {
     let tasks = Tasks::here();
     let close = Callback::new(move |()| open.set(false));
     let findings = move || {
-        tools
-            .lint
-            .with(|l| l.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, |r| r.findings.len()))
+        tools.lint.with(|l| {
+            l.as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map_or(0, |r| r.findings.len())
+        })
     };
     let unread = move || {
         let file = ctx.active().unwrap_or_default();

@@ -320,7 +320,6 @@ fn present_in_tab(ctx: StudioCtx) {
 #[component]
 fn PresentMenu(ctx: StudioCtx) -> impl IntoView {
     let open = RwSignal::new(false);
-    let pos = RwSignal::new(String::new());
     let fullscreen = move || {
         present_in_tab(ctx);
         let stage = web_sys::window().and_then(|w| w.document()).and_then(|d| {
@@ -353,12 +352,15 @@ fn PresentMenu(ctx: StudioCtx) -> impl IntoView {
             </button>
             <button class="btn small primary split-caret" aria-label=t(T::PresentOptions) aria-haspopup="menu"
                 aria-expanded=move || open.get().to_string() data-testid="deck-present-menu"
-                on:click=move |ev| { pos.set(super::files_panel::anchor_style(&ev, false)); open.update(|o| *o = !*o); }>
+                on:click=move |_| open.update(|o| *o = !*o)>
                 {icon(Glyph::ChevronUp)}
             </button>
             <Show when=move || open.get()>
                 <MenuScrim on_close=move || open.set(false)/>
-                <div class="menu" role="menu" data-testid="present-menu" style=move || pos.get()>
+                // Above the caret: the deck bar sits under the slide, and a
+                // fixed menu would be placed against `.preview`, a size
+                // container, not the window.
+                <div class="menu up" role="menu" data-testid="present-menu">
                     <button class="menu-item" role="menuitem" data-testid="present-tab" on:click=move |_| { open.set(false); present_in_tab(ctx); }>
                         {icon(Glyph::Present)}{t(T::PresentInTab)}
                     </button>

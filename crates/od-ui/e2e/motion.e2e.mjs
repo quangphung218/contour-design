@@ -111,7 +111,7 @@ try {
   const assistant = page.getByTestId('assistant-msg');
   // By path: a turn that wrote one file names it on its Done line, and
   // its row there holds only Open and Download.
-  const turnFile = (n, name) => assistant.nth(n).locator(`[data-testid="turn-file"][data-path="${name}"]`);
+  const turnFile = (n, name) => assistant.nth(n).locator(`[data-testid="turn-file"]:is([data-path="${name}"], [data-path$="/${name}"])`);
 
   // 1. First turn: scaffold, write, render.
   await page.goto(`${BASE}/projects/${pid}`);
