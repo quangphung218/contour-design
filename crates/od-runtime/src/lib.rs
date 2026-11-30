@@ -6,6 +6,7 @@
 //! [`od_contracts::AgentEvent`], steering, cancel escalation, idle timeout,
 //! retry, resume fallback and the tool-loop guard.
 
+pub mod agent_cache;
 pub mod antigravity;
 pub mod artifact;
 pub mod byok;

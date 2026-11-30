@@ -75,7 +75,11 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 
 - UI: `crates/od-ui/src/app/mod.rs:Shell::reload_agents` (`GET /api/agents`), `Shell::rescan_agents`;
   picker `crates/od-ui/src/app/onboarding.rs:AgentPicker`; choice saved by `Shell::save_config`.
-- Server: `crates/od-server/src/routes/runs.rs:agents` → `crates/od-runtime/src/detect.rs:detect_all_in`
+- Server: `crates/od-server/src/routes/runs.rs:agents` → `crates/od-runtime/src/agent_cache.rs:AgentCache::detect_all`
+  (in memory, per agent, keyed by PATH, the binary's path, link target, mtime and size, and for DeepSeek Harness
+  its profile; an answer from memory is followed by a background detection; `rescan` and
+  `POST /api/agents/{id}/detect` probe at once; the first detection starts with the daemon, `detect_agents_early`)
+  → `detect.rs:detect_in`
   → `resolve_bin` (PATH, plus the login-shell PATH from `EngineConfig::with_login_path`).
 - Connection test: `crates/od-server/src/routes/manage/settings.rs:test_connection`.
 

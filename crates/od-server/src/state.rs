@@ -2,6 +2,7 @@ use crate::error::{ApiErr, ApiResult};
 use od_content::ContentStore;
 use od_preview::{EditKeys, PreviewScopes, ProjectEvents};
 use od_runs::Runs;
+use od_runtime::agent_cache::AgentCache;
 use od_runtime::{EngineConfig, RunEngine, ToolTokens};
 use od_store::{Store, StoreError};
 use std::collections::HashSet;
@@ -40,6 +41,8 @@ pub struct ServerConfig {
 pub struct RunContext {
     pub registry: Arc<Runs>,
     pub engine: RunEngine,
+    /// `GET /api/agents` answers from it (`od_runtime::agent_cache`).
+    pub agents: Arc<AgentCache>,
     pub tokens: ToolTokens,
     /// Runs canceled after registering but before their agent launched.
     pending_cancels: Mutex<HashSet<String>>,
@@ -66,6 +69,7 @@ impl RunContext {
         Self {
             registry,
             engine: RunEngine::new(engine),
+            agents: Arc::default(),
             tokens: ToolTokens::default(),
             pending_cancels: Mutex::default(),
             shutdown_cut: Mutex::default(),

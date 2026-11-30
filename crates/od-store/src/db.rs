@@ -122,6 +122,12 @@ ALTER TABLE messages ADD COLUMN skills_json TEXT;
     r"
 ALTER TABLE preview_comments ADD COLUMN page_digest TEXT;
 ",
+    // Start-up looks for the turns still marked running
+    // (`Store::fail_interrupted_messages`): only those rows, not the table.
+    r"
+CREATE INDEX IF NOT EXISTS idx_messages_running ON messages(run_status)
+  WHERE run_status = 'running';
+",
 ];
 
 /// Tables that must exist after migration. Used by tests.
