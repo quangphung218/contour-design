@@ -11,6 +11,18 @@ use serde::de::DeserializeOwned;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
+/// What kind of thing a card is (Prototype, Slide, Video): secondary text
+/// with its icon, no fill. A badge is a status (`.badge` in a color) or a
+/// tag (`.badge.outline`), never a kind (`tests/badge_roles.rs`).
+#[component]
+pub fn KindLabel(
+    #[prop(optional)] glyph: Option<Glyph>,
+    #[prop(into)] text: String,
+    #[prop(optional)] testid: Option<&'static str>,
+) -> impl IntoView {
+    view! { <span class="kind-label" data-testid=testid>{glyph.map(icon)}{text}</span> }
+}
+
 /// A modal dialog: Esc and a click on the backdrop close it.
 ///
 /// While it is open the rest of the page is `inert` ([`ModalStack`]) and Tab

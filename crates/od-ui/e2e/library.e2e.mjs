@@ -188,12 +188,33 @@ try {
   await page.getByTestId('media-page').waitFor();
   await page.goto(`${BASE}/plugins?skill=ad-creative`);
   await page.waitForURL(`${BASE}/skills?skill=ad-creative`);
-  await page.getByTestId('skill-detail').locator('h2', { hasText: 'ad-creative' }).waitFor();
+  await page.getByTestId('skill-detail').locator('h2', { hasText: 'Ad creative' }).waitFor();
   await page.goBack();
   await page.waitForURL(`${BASE}/media`);
   await page.goto(`${BASE}/plugins?skill=`);
   await page.waitForURL(`${BASE}/skills?skill=`);
   await page.getByTestId('skill-row').first().waitFor();
+  // The category chips: near-duplicates in one chip each, words not slugs,
+  // one row at 1360 px; a chip past the row waits behind "Show N more".
+  {
+    const chipRow = page.locator('.lib-chip-row');
+    const chipTexts = await chipRow.locator('[data-testid="plugin-category"]').allInnerTexts();
+    assert.ok(chipTexts.length > 0 && chipTexts.length <= 8, `chips shown: ${chipTexts}`);
+    assert.ok(chipTexts.every((c) => !/[a-z0-9]-[a-z0-9]/.test(c)), `a slug on a chip: ${chipTexts}`);
+    assert.equal(new Set(chipTexts).size, chipTexts.length, `one chip per meaning: ${chipTexts}`);
+    const tops = await chipRow.locator('.chip').evaluateAll((l) => [...new Set(l.map((c) => Math.round(c.getBoundingClientRect().top)))]);
+    assert.equal(tops.length, 1, `the chips on one row: ${tops}`);
+    // A row's name is never its bare slug.
+    const names = await page.locator('[data-testid="skill-row"] .lib-row-title').evaluateAll((l) => l.map((e) => e.firstChild.textContent));
+    assert.ok(names.every((n) => !/^[a-z0-9]+(-[a-z0-9]+)+$/.test(n)), `a slug shown as a name: ${names.filter((n) => /^[a-z0-9]+(-[a-z0-9]+)+$/.test(n))}`);
+    const more = page.getByTestId('category-more');
+    if (await more.count()) {
+      await more.click();
+      await until(async () => (await chipRow.locator('[data-testid="plugin-category"]').count()) > chipTexts.length, 'the chips past the row show');
+      assert.equal(await more.getAttribute('aria-expanded'), 'true');
+      await more.click();
+    }
+  }
   // From Home picking a skill (`/?skill=`): the Plugins are the Plugins.
   // The browser's address still has that query while the page mounts.
   await page.goto(`${BASE}/?skill=ad-creative`);
@@ -221,6 +242,13 @@ try {
   const rows = page.getByTestId('ds-row');
   await until(async () => (await rows.count()) > 100, 'preset list');
   results.presets = await rows.count();
+  // Every preset is for the Web: a platform filter would filter nothing.
+  const platforms = await page.evaluate(async () => {
+    const r = await fetch('/api/design-systems');
+    const list = await r.json();
+    return [...new Set((Array.isArray(list) ? list : list.designSystems ?? []).map((s) => s.surface))].length;
+  });
+  if (platforms <= 1) assert.equal(await page.getByTestId('ds-surfaces').count(), 0, 'no filter with one platform');
   // Clear search goes with the empty list: focus to the search box.
   await page.getByTestId('ds-search').fill('zzzz-no-such-system');
   await page.getByTestId('ds-clear-search').click();
@@ -251,6 +279,9 @@ try {
   await page.getByTestId('kit-tokens').locator('code', { hasText: '--accent' }).first().waitFor();
   await page.getByTestId('kit-tab-design-md').click();
   await page.getByTestId('ds-md').waitFor();
+  // The keys live in the buttons' tips and the shortcuts sheet, not in a line beside the tabs.
+  assert.equal(await page.getByTestId('ds-md-copy').getAttribute('aria-keyshortcuts'), 'C');
+  assert.equal(await page.locator('.kit-keys').count(), 0, 'no key line beside the tabs');
   await detail.focus();
   await page.keyboard.press('c');
   await until(async () => (await clipboard()).includes('Airbnb'), 'C copies DESIGN.md');
@@ -604,12 +635,12 @@ try {
   await page.getByTestId('skill-triggers').fill('voice, tone');
   await page.getByTestId('skill-body-input').fill('Write like a friendly barista.');
   await page.getByTestId('skill-save').click();
-  await page.getByTestId('skill-detail').locator('h2', { hasText: 'brand-voice' }).waitFor();
+  await page.getByTestId('skill-detail').locator('h2', { hasText: 'Brand Voice' }).waitFor();
   releaseDelete();
   await deleteDone;
   await page.unroute(deleteRoute);
   await sleep(300);
-  await page.getByTestId('skill-detail').locator('h2', { hasText: 'brand-voice' }).waitFor({ timeout: 1_000 });
+  await page.getByTestId('skill-detail').locator('h2', { hasText: 'Brand Voice' }).waitFor({ timeout: 1_000 });
   await page.getByTestId('skill-use').click();
   await page.getByTestId('home-skill').waitFor();
   results.skills = 'ok';
@@ -646,7 +677,7 @@ try {
   writeFileSync(join(home, 'tea-tilde', 'SKILL.md'), '---\nname: tea-tilde\n---\nFrom home.\n');
   await pathInput.fill('~/tea-tilde');
   await page.getByTestId('plugin-install').click();
-  await page.getByTestId('skill-detail').locator('h2', { hasText: 'tea-tilde' }).waitFor();
+  await page.getByTestId('skill-detail').locator('h2', { hasText: 'Tea tilde' }).waitFor();
   // A skill made from the Plugins opens on the Skills.
   await page.waitForURL(`${BASE}/skills?skill=tea-tilde&scope=personal`);
   assert.equal(await page.locator('nav a[href="/skills"]').getAttribute('aria-current'), 'page');
@@ -662,7 +693,7 @@ try {
   await page.getByTestId('create-folder').click();
   await page.getByTestId('plugin-path').fill(bare);
   await page.getByTestId('plugin-install').click();
-  await page.getByTestId('skill-detail').locator('h2', { hasText: 'tea-bare' }).waitFor();
+  await page.getByTestId('skill-detail').locator('h2', { hasText: 'Tea bare' }).waitFor();
   assert.ok(existsSync(join(data, 'skills', 'tea-bare', 'SKILL.md')), 'in the skills');
   assert.ok(!existsSync(join(data, 'plugins', 'tea-bare')), 'not in the plugins');
   results.bareSkill = 'ok';

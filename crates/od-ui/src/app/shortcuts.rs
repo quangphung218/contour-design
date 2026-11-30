@@ -14,7 +14,7 @@ pub fn modifier() -> &'static str {
 }
 
 /// Groups of (keys, what they do); `{m}` is the platform modifier.
-const GROUPS: [(T, &[(&str, T)]); 4] = [
+const GROUPS: [(T, &[(&str, T)]); 5] = [
     (
         T::ShortcutsGeneral,
         &[
@@ -59,6 +59,18 @@ const GROUPS: [(T, &[(&str, T)]); 4] = [
             ("←", T::ShortcutPrevSlide),
             ("Home / End", T::ShortcutFirstLast),
             ("R", T::ShortcutDeckReset),
+        ],
+    ),
+    (
+        // A design system's page (`ds_page.rs` `keydown`); its buttons
+        // carry the same keys in their tooltips.
+        T::NavDesignSystems,
+        &[
+            ("E", T::Edit),
+            ("C", T::Copy),
+            ("U", T::UploadLogoOrFont),
+            ("R", T::RebuildTokens),
+            ("⌫", T::Delete),
         ],
     ),
 ];

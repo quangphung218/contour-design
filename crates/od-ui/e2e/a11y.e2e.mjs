@@ -193,6 +193,13 @@ try {
         const found = await axe(page);
         report.axe[key] = found;
         assert.deepEqual(found, [], `${found.length} critical/serious`);
+        // WCAG 2.2 · 2.5.8: every icon button is a 24×24 target at least
+        // (Close tab was 20, zoom and More 22).
+        const small = await page.locator('.icon-btn, .tab-close').evaluateAll((l) => l
+          .map((b) => [b.getAttribute('aria-label') || b.className, b.getBoundingClientRect()])
+          .filter(([, r]) => r.width > 0 && r.height > 0 && (r.width < 23.5 || r.height < 23.5))
+          .map(([n, r]) => `${n} ${Math.round(r.width)}×${Math.round(r.height)}`));
+        assert.deepEqual(small, [], `icon buttons under 24×24 on ${key}`);
       });
     }
     await page.context().close();
