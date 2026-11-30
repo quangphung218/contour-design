@@ -231,6 +231,11 @@ pub(super) fn restore_due(
         && matches!((last, shown), (Some((p, i)), Some(cur)) if p == cur && *i > 0)
 }
 
+/// A window hidden this long shows the design still (`still=1`) until it
+/// is shown again (#389). A short look away keeps the live page, with its
+/// scroll and what is typed in it.
+const STILL_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// `localStorage` key of the files panel state.
 const FILES_OPEN_KEY: &str = "od.studio.files-open";
 /// Below this window width the file column starts closed (until the user
@@ -2421,6 +2426,7 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
         Some(scale) => slide_frame(scale),
         None => zoomed(device.get(), zoom.get()),
     };
+    let still = super::visible::hidden_for(STILL_AFTER);
     let src = Memo::new(move |_| {
         let path = ctx.active()?;
         let rev = ctx.preview_rev.get();
@@ -2553,7 +2559,13 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             // edit-key id (od-preview `edit_key`).
             let frame_url = move || {
                 src.get().map(|url| {
-                    if url.contains("bridge=1") {
+                    if url.contains("bridge=1") && still.get() {
+                        // Hidden a while: the page without its scripts, so
+                        // a design's own animation or WebGL loop stops. Shown
+                        // again, the live page loads and its slide comes back
+                        // as after a live reload (#389).
+                        super::lazy_frame::still_url(&url)
+                    } else if url.contains("bridge=1") {
                         // A new load: its deck is not announced yet.
                         ctx.unannounced.set_value(Some(RESTORE_PATIENCE));
                         format!("{url}&key={}", ctx.tools.new_frame_kid())

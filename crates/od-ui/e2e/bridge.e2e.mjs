@@ -582,6 +582,69 @@ async function runFonts(name) {
   }
 }
 
+// A deck whose first slide animates its content with inline styles every
+// frame (GSAP and the like), slides side by side in a strip moved by its
+// own inline style. The frame counts every getBoundingClientRect: reading
+// where the deck is measures each slide (#389).
+const idleDeck = `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
+<style>html,body{margin:0;overflow:hidden}#deck{display:flex;width:300vw;height:100vh}.slide{width:100vw;height:100vh;flex:none}</style></head>
+<body><div id="deck"><section class="slide"><h1 id="spin">One</h1></section><section class="slide"><h1>Two</h1></section><section class="slide"><h1>Three</h1></section></div>
+<script>
+window.__rects = 0;
+const real = Element.prototype.getBoundingClientRect;
+Element.prototype.getBoundingClientRect = function () { window.__rects++; return real.call(this); };
+let turn = 0;
+setInterval(() => { document.getElementById('spin').style.transform = 'rotate(' + (turn++ % 360) + 'deg)'; }, 16);
+let hidden = false;
+Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+window.__hide = (h) => { hidden = h; document.dispatchEvent(new Event('visibilitychange')); return true; };
+window.__go = (i) => { document.getElementById('deck').style.transform = 'translateX(' + (-100 * i) + 'vw)'; return true; };
+</script></body></html>`;
+
+async function runDeckIdle(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 800, height: 450 } });
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.hostname !== 'deck.test') return route.abort();
+      if (url.pathname === '/deck.html') return route.fulfill({ contentType: 'text/html', body: idleDeck });
+      return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="border:0;width:800px;height:450px" src="http://deck.test/deck.html"></iframe>
+<script>window.msgs = []; addEventListener('message', (e) => { if (e.data && e.data.type) window.msgs.push(e.data); });</script></body>` });
+    });
+    const page = await context.newPage();
+    await page.goto('http://deck.test/host.html');
+    const states = () => page.evaluate(() => window.msgs.filter((m) => m.type === 'od:slide-state').map((m) => m.active));
+    await page.waitForFunction(() => window.msgs.some((m) => m.type === 'od:deck-ready'), null, { timeout: 10000 });
+    const frame = page.frames().find((f) => f.url().endsWith('/deck.html'));
+    const got = {};
+    // Let the first report settle, then watch the animation alone.
+    await page.waitForFunction(() => window.msgs.some((m) => m.type === 'od:slide-state'), null, { timeout: 10000 });
+    await sleep(300);
+    await frame.evaluate(() => { window.__rects = 0; return true; });
+    await sleep(1000);
+    got.rectsWhileAnimating = await frame.evaluate(() => window.__rects);
+    // The strip moved by its own style still counts as a slide change.
+    const before = (await states()).length;
+    await frame.evaluate(() => window.__go(1));
+    await page.waitForFunction((n) => window.msgs.filter((m) => m.type === 'od:slide-state').length > n, before, { timeout: 5000 }).catch(() => {});
+    got.moved = (await states()).slice(before);
+    // Hidden: a move is not read, nor posted, until the window shows.
+    await frame.evaluate(() => window.__hide(true));
+    const hiddenAt = (await states()).length;
+    await frame.evaluate(() => { window.__rects = 0; return window.__go(2); });
+    await sleep(700);
+    got.whileHidden = { states: (await states()).slice(hiddenAt), rects: await frame.evaluate(() => window.__rects) };
+    await frame.evaluate(() => window.__hide(false));
+    await page.waitForFunction((n) => window.msgs.filter((m) => m.type === 'od:slide-state').length > n, hiddenAt, { timeout: 5000 }).catch(() => {});
+    got.shownAgain = (await states()).slice(hiddenAt);
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
 const results = {};
 try {
   // The press table alone, in node, before the browsers.
@@ -592,6 +655,7 @@ try {
     assert.ok(name === 'chromium' || name === 'webkit', `unknown engine ${name}`);
     results[name] = await runEngine(name);
     results[name].fonts = await runFonts(name);
+    results[name].deckIdle = await runDeckIdle(name);
   }
   for (const name of engines) {
     const wrong = cases.filter(([id, want, , only]) => (!only || only.includes(name)) && JSON.stringify(results[name][id]) !== JSON.stringify(want));
@@ -604,6 +668,11 @@ try {
     assert.equal(results[name].frameName, true, `${name} nested frame lost its name`);
     assert.deepEqual(results[name].syncLoads, [1, true], `${name} the page read the bridge's copy back from srcdoc`);
     assert.deepEqual(results[name].fonts, { 'with.html': [...FONT_URLS].sort(), 'without.html': [] }, `${name} blocked web fonts`);
+    const idle = results[name].deckIdle;
+    assert.equal(idle.rectsWhileAnimating, 0, `${name} a slide's own animation made the bridge measure the deck`);
+    assert.deepEqual(idle.moved, [1], `${name} the deck strip moved by its style`);
+    assert.deepEqual(idle.whileHidden, { states: [], rects: 0 }, `${name} the bridge read the deck while hidden`);
+    assert.deepEqual(idle.shownAgain, [2], `${name} shown again, the move is reported once`);
   }
   console.log(`[e2e:bridge] PASS ${JSON.stringify(results)}`);
 } catch (e) {

@@ -417,9 +417,8 @@ pub fn Automations() -> impl IntoView {
             projects.set(r.projects);
         }
     });
-    if let Ok(handle) = set_interval_with_handle(reload, POLL) {
-        on_cleanup(move || handle.clear());
-    }
+    // Stops while the window is hidden; shown again, it reads at once (#389).
+    super::visible::every_shown(POLL, reload).until_cleanup();
 
     let first_project = move || projects.with_untracked(|l| l.first().map(|p| p.id.clone()));
     // A POST in flight: a second press (a double-click) waits for it
