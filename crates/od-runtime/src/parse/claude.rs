@@ -67,6 +67,9 @@ pub struct ClaudeParser {
     pending_task_lists: HashSet<String>,
     canonical_task_tool_ids: HashSet<String>,
     next_task_id: u64,
+    /// The last `result` closed the turn (an error, or a `stop_reason`
+    /// other than `tool_use`): the agent has nothing left to say.
+    turn_over: bool,
 }
 
 /// `tool_in_flight` for a file-writing call whose arguments grew by
@@ -122,6 +125,12 @@ impl StreamParser for ClaudeParser {
             Err(_) => out.push(raw_event(line)),
         }
     }
+
+    /// Claude in `-p` mode waits for a pending background task after its
+    /// last `result` instead of exiting (#391); the engine then stops it.
+    fn completed(&self) -> bool {
+        self.turn_over
+    }
 }
 
 impl ClaudeParser {
@@ -161,7 +170,7 @@ impl ClaudeParser {
             }
             ("assistant", _) => self.assistant(obj, parent, out),
             ("user", _) => self.user(obj, out),
-            ("result", _) => Self::result(obj, out),
+            ("result", _) => self.result(obj, out),
             _ => {}
         }
     }
@@ -464,12 +473,14 @@ impl ClaudeParser {
         }
     }
 
-    fn result(obj: &Value, out: &mut Vec<AgentEvent>) {
+    fn result(&mut self, obj: &Value, out: &mut Vec<AgentEvent>) {
         let is_error = obj.get("is_error").and_then(Value::as_bool) == Some(true);
         let stop_reason = str_field(obj, "stop_reason")
             .filter(|s| !s.is_empty())
             .or_else(|| str_field(obj, "terminal_reason").filter(|s| !s.is_empty()))
             .map(str::to_owned);
+        // The same rule the engine closes stdin by.
+        self.turn_over = is_error || stop_reason.as_deref() != Some("tool_use");
         out.push(AgentEvent::Usage {
             usage: obj.get("usage").cloned(),
             cost_usd: obj.get("total_cost_usd").and_then(Value::as_f64),
@@ -868,6 +879,90 @@ mod tests {
             main.iter()
                 .any(|e| matches!(e, AgentEvent::Error { message, .. } if message == "Overloaded"))
         );
+    }
+
+    /// `completed()` after each kind of last frame (#391): only a `result`
+    /// that closes the turn completes it, and a later `tool_use` result
+    /// opens it again.
+    #[test]
+    fn only_a_result_that_closes_the_turn_completes_it() {
+        let result = |stop: Option<&str>, is_error: bool| {
+            let mut r = json!({"type":"result","subtype":"success","is_error":is_error});
+            if let Some(stop) = stop {
+                r["stop_reason"] = json!(stop);
+            }
+            r
+        };
+        let turn_end = |stop: &str| json!({"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":stop}}});
+        let text = json!({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"hi"}]}});
+        let cases: Vec<(&str, Vec<Value>, bool)> = vec![
+            ("nothing yet", vec![], false),
+            ("text, no result", vec![text.clone()], false),
+            (
+                "turn_end end_turn, no result",
+                vec![turn_end("end_turn")],
+                false,
+            ),
+            (
+                "turn_end tool_use, no result",
+                vec![turn_end("tool_use")],
+                false,
+            ),
+            (
+                "result end_turn",
+                vec![text.clone(), result(Some("end_turn"), false)],
+                true,
+            ),
+            (
+                "result tool_use",
+                vec![result(Some("tool_use"), false)],
+                false,
+            ),
+            (
+                "result without stop_reason",
+                vec![result(None, false)],
+                true,
+            ),
+            (
+                "error result tool_use",
+                vec![result(Some("tool_use"), true)],
+                true,
+            ),
+            (
+                "error result end_turn",
+                vec![result(Some("end_turn"), true)],
+                true,
+            ),
+            (
+                "terminal_reason only",
+                vec![json!({"type":"result","is_error":false,"terminal_reason":"max_turns"})],
+                true,
+            ),
+            (
+                "end_turn then tool_use",
+                vec![
+                    result(Some("end_turn"), false),
+                    result(Some("tool_use"), false),
+                ],
+                false,
+            ),
+            (
+                "tool_use then end_turn",
+                vec![
+                    result(Some("tool_use"), false),
+                    result(Some("end_turn"), false),
+                ],
+                true,
+            ),
+        ];
+        for (name, lines, want) in cases {
+            let mut parser = ClaudeParser::default();
+            let mut out = Vec::new();
+            for line in &lines {
+                parser.line(&line.to_string(), &mut out);
+            }
+            assert_eq!(parser.completed(), want, "{name}");
+        }
     }
 
     #[test]
