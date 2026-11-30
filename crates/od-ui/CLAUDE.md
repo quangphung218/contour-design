@@ -81,6 +81,9 @@ Paths below are relative to this folder.
     - `src/app/visible.rs::a_poll_stops_while_hidden_and_runs_once_when_shown_again`, `::hidden_for_turns_on_after_its_wait_and_off_when_shown`
     - `src/app/notify.rs::many_sounds_keep_at_most_one_context_alive`, `::a_hidden_window_polls_slower_unless_a_run_is_on`
     - e2e `e2e/idle.e2e.mjs`; `e2e/bridge.e2e.mjs` (`deckIdle`, Chromium and WebKit)
+    The messages (`/inbox` and the sidebar's bell) are one `inbox::Feed`, fed by `RunWatcher`'s poll: no poll of
+    their own; project names are read on opening either, or for a project not asked for yet.
+    - `src/app/inbox.rs::names_are_read_for_a_new_project_only`; e2e `e2e/inbox.e2e.mjs` (hidden: no reads)
 
 ## Traps
 - Reading a disposed signal after an `await` panics; `Tasks::spawn` drops all work after its first await,
