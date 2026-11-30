@@ -229,7 +229,8 @@ input[type="range"] { accent-color: var(--color-accent); }
   grid-area: 1 / 1; appearance: none; -webkit-appearance: none; margin: 0;
   width: 20px; height: 20px; border-radius: var(--radius-full);
   border: 2px solid var(--color-on-media); background: var(--color-media-veil);
-  box-shadow: var(--shadow-sm); cursor: pointer;
+  /* Dark hairline outside the white ring: the box stays ≥ 3:1 on white pictures too. */
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45), var(--shadow-sm); cursor: pointer;
   transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
 }
 .card-check:hover > input[type="checkbox"]:not(:checked) { background: var(--color-media-veil-strong); }
