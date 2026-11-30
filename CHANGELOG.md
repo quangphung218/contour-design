@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Changed
 
+- Deck thumbnails and project covers load only near what is shown and unload far from it, so long decks and project lists use less memory.
 - Contour asks only for running and recent runs, and every poll pauses while the window is hidden; terminals load on first use (#402).
 - The app opens faster: start-up work runs in parallel, finished runs are not read again, and the agent list is kept between requests (#398).
 - Every page header shares one layout, and a card's kind shows as an icon with text instead of a badge. (#401)

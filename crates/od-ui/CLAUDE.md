@@ -96,6 +96,11 @@ Paths below are relative to this folder.
 13. A first load downloads the wasm once and no terminal code: `Trunk.toml` drops trunk's wasm preload
     (WebKit fetched the wasm twice); xterm.js loads on the first terminal opened (`terminal.rs:xterm_ready`).
     - e2e `e2e/bundle.e2e.mjs` (Chromium and WebKit; not the desktop's WKWebView)
+14. A list of frames keeps only those near the view live: project covers, template thumbnails (`LazyFrame`) and
+    a deck's slide thumbnails sit in `lazy_frame::Near`, which loads within 200px of the nearest scroll box and drops
+    the frame more than two boxes away (its box keeps its size). A deck thumbnail keeps its script: the bridge in it
+    moves the copy to its slide; a still page (`still=1`) would show slide 1.
+    - `src/app/lazy_frame.rs::only_a_box_that_scrolls_is_a_root`; e2e `e2e/frames.e2e.mjs` (Chromium and WebKit)
 
 ## Traps
 - Reading a disposed signal after an `await` panics; `Tasks::spawn` drops all work after its first await,
