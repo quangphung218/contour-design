@@ -14,6 +14,8 @@ All notable changes to Contour are recorded here. The format follows
 - Every page header shares one layout, and a card's kind shows as an icon with text instead of a badge. (#401)
 - Skills show the name typed when they were made, and their category chips fold into eight groups on one row. (#401)
 - Below 1200 px the sidebar starts as icons unless you chose otherwise; small icon buttons are at least 24 px. (#401)
+- Project cards keep their actions in one ⋯ menu and show a status only when it needs a look; Home shows the same cards. (#403)
+- Library pages use the same tabs: Personal before Official, filters as chips, and Templates' device and industry in one Filters menu. (#403)
 
 ## [0.2.0-beta.79] - 2026-11-30
 
