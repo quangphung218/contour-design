@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The app opens faster: start-up work runs in parallel, finished runs are not read again, and the agent list is kept between requests (#398).
+
 ## [0.2.0-beta.79] - 2026-11-30
 
 ### Added

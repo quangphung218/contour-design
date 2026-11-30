@@ -216,3 +216,101 @@ fn a_run_saved_with_the_whole_message_lists_only_its_first_line() {
         Some("A tea shop landing page")
     );
 }
+
+/// Writes run `id` with three events and, when `finished`, an `end`; the
+/// log is flushed as at a crash or a clean stop.
+fn saved_run(root: &std::path::Path, id: &str, finished: bool) -> std::path::PathBuf {
+    let runs = Runs::new(root);
+    let (run, _) = runs.create_or_reuse(meta(id)).unwrap();
+    run.emit(sse::START, json!({"runId": id}));
+    for i in 0..2 {
+        run.emit(
+            sse::AGENT,
+            json!({"type": "text_delta", "delta": i.to_string()}),
+        );
+    }
+    if finished {
+        run.finish(end(RunStatus::Succeeded));
+    } else {
+        std::thread::sleep(od_runs::FLUSH_INTERVAL);
+        run.flush_if_due();
+    }
+    root.join(id).join("events.jsonl")
+}
+
+fn append(path: &std::path::Path, text: &str) {
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
+/// Start-up with a long history: a finished run's id comes from its
+/// `state.json`, its log is not read (a line after `end`, which no daemon
+/// writes, shows whether it was).
+#[tokio::test]
+async fn a_finished_runs_log_is_not_read_at_start_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = saved_run(tmp.path(), "done", true);
+    append(&log, "{\"id\":999,\"event\":\"agent\",\"data\":{}}\n");
+    let (runs, report) = Runs::load(tmp.path()).unwrap();
+    assert!(report.interrupted.is_empty());
+    let run = runs.get("done").unwrap();
+    assert_eq!(run.status(), RunStatus::Succeeded);
+    assert_eq!(run.info().last_event_id, 4);
+    assert_eq!(drain_ids(&run, 0).await, [1, 2, 3, 4]);
+}
+
+/// A finished run whose log ends in a cut line gets the line ended; its
+/// events stay as they were.
+#[tokio::test]
+async fn a_finished_run_with_a_torn_last_line_gets_it_ended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = saved_run(tmp.path(), "torn", true);
+    append(&log, "{\"id\":5,\"ev");
+    let (runs, _) = Runs::load(tmp.path()).unwrap();
+    let bytes = std::fs::read(&log).unwrap();
+    assert!(bytes.ends_with(b"{\"id\":5,\"ev\n"), "{bytes:?}");
+    let run = runs.get("torn").unwrap();
+    assert_eq!(run.info().last_event_id, 4);
+    assert_eq!(drain_ids(&run, 0).await, [1, 2, 3, 4]);
+    // Ended once: a second start-up adds nothing.
+    drop(runs);
+    Runs::load(tmp.path()).unwrap();
+    assert_eq!(std::fs::read(&log).unwrap(), bytes);
+}
+
+/// A finished run with an empty log, or none, loads as it is.
+#[tokio::test]
+async fn a_finished_run_with_no_log_loads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = saved_run(tmp.path(), "empty", true);
+    std::fs::write(&log, b"").unwrap();
+    saved_run(tmp.path(), "none", true);
+    std::fs::remove_file(tmp.path().join("none").join("events.jsonl")).unwrap();
+    let (runs, report) = Runs::load(tmp.path()).unwrap();
+    assert_eq!(report.loaded, 2);
+    assert_eq!(std::fs::read(&log).unwrap(), b"");
+    assert_eq!(runs.get("none").unwrap().info().last_event_id, 4);
+}
+
+/// A run still running at a crash, its last line cut: the log is still
+/// read whole, the line ended, and `error` + `end` follow its last id.
+#[tokio::test]
+async fn a_running_run_with_a_torn_last_line_is_read_whole_and_ended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = saved_run(tmp.path(), "live", false);
+    // A full line past `state.json`'s id (written on `start` only), then a cut one.
+    append(
+        &log,
+        "{\"id\":4,\"event\":\"agent\",\"data\":{}}\n{\"id\":5,\"ev",
+    );
+    let (runs, report) = Runs::load(tmp.path()).unwrap();
+    assert_eq!(report.interrupted.len(), 1);
+    let run = runs.get("live").unwrap();
+    assert_eq!(run.status(), RunStatus::Failed);
+    assert_eq!(drain_ids(&run, 0).await, [1, 2, 3, 4, 5, 6]);
+}

@@ -14,8 +14,10 @@ Paths below are relative to this folder.
 
 ## Entry points
 - `src/main.rs:main`: command-line dispatch, then the Tauri builder (single-instance plugin first) and `.setup`.
-- `src/main.rs:start_daemon`: `data_lock::acquire_waiting` → `Store::open` → bind `127.0.0.1:0`
-  → `data_lock::record` → `od_server::router`. Then `ui_capability(origin)` and the window navigates there.
+- `src/main.rs:start_daemon`: `data_lock::acquire_waiting` → bind `127.0.0.1:0` → `data_lock::record`
+  → `tokio::join!` of (`Store::open` → `open_runs`), `ContentStore::load`, `with_login_path` (they start together,
+  `src/main.rs::start_up_work_runs_together`) → `detect_agents_early` → `od_server::router`.
+  Then `ui_capability(origin)` and the window navigates there.
 - `src/main.rs:on_run_event` → `hold_close` on close; `src/main.rs:before_exit` on exit.
 
 ## Adding a Tauri command (all five together)
