@@ -6,6 +6,8 @@
 //! the env, the running app's `daemon.lock` (so Install registers no
 //! `--daemon-url`), the CLI default; a flag or env URL with no daemon
 //! behind it gives way to `daemon.lock`.
+//! A daemon that stops answering later (the app restarted on another port)
+//! gives way to the one `daemon.lock` names then.
 //! On Windows the app is a GUI-subsystem binary with no console, but the
 //! agent starts it with pipes for stdin and stdout, which it inherits.
 
@@ -20,21 +22,17 @@ use std::ffi::OsString;
 pub fn run(args: &[OsString]) -> anyhow::Result<()> {
     let flag = parse_args(args)?;
     let data = od_store::DataDir::from_env();
-    let lock = std::fs::read_to_string(data.root().join(od_server::lock::LOCK_FILE)).ok();
+    let lock_path = data.root().join(od_server::lock::LOCK_FILE);
+    let lock = std::fs::read_to_string(&lock_path).ok();
     let (url, fallback) = daemon_urls(
         flag.as_deref(),
         std::env::var("OD_DAEMON_URL").ok().as_deref(),
         lock.as_deref(),
     );
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .context("starting the async runtime")?
-        .block_on(async {
-            let url = reachable(url, fallback).await?;
-            od_mcp::serve_stdio(&url).await
-        })
+    od_mcp::run_stdio(async {
+        let url = reachable(url, fallback).await?;
+        od_mcp::serve_stdio(&url, Some(lock_path)).await
+    })
 }
 
 /// `--daemon-url URL` or `--daemon-url=URL`, as `od` takes it.

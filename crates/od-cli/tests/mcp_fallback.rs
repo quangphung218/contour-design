@@ -151,3 +151,115 @@ fn without_a_url_od_mcp_reaches_the_running_app() {
     let (result, _) = list_projects(data.path(), &["mcp"], None);
     assert!(result.to_string().contains("p-from-the-lock"), "{result}");
 }
+
+/// `od mcp` started on `data` with stdin kept open, initialized; its
+/// stdout lines and the child.
+fn started(data: &Path, env: &[(&str, &str)]) -> (std::process::Child, mpsc::Receiver<String>) {
+    let mut cmd = Command::new(OD);
+    cmd.arg("mcp")
+        .env("OD_DATA_DIR", data)
+        .env_remove("OD_DAEMON_URL")
+        .env_remove("OD_MCP_IDLE_EXIT_SECS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let stdin = child.stdin.as_mut().unwrap();
+    for msg in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    ] {
+        writeln!(stdin, "{msg}").unwrap();
+    }
+    stdin.flush().unwrap();
+    (child, rx)
+}
+
+/// The answer to request `id` (sent with `params` to `tools/call`).
+fn call(
+    child: &mut std::process::Child,
+    rx: &mpsc::Receiver<String>,
+    id: u64,
+    params: &Value,
+) -> Value {
+    let stdin = child.stdin.as_mut().unwrap();
+    let msg = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params});
+    writeln!(stdin, "{msg}").unwrap();
+    stdin.flush().unwrap();
+    loop {
+        let line = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        let msg: Value = serde_json::from_str(&line).unwrap();
+        if msg["id"] == id {
+            return msg["result"].clone();
+        }
+    }
+}
+
+/// #390: `od mcp` ends after its idle exit although the agent keeps
+/// stdin open (it used to wait forever for the blocking stdin read).
+#[test]
+fn an_idle_od_mcp_exits_while_stdin_stays_open() {
+    let data = tempfile::tempdir().unwrap();
+    let (mut child, _rx) = started(data.path(), &[("OD_MCP_IDLE_EXIT_SECS", "1")]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("od mcp still running 20 s after its 1 s idle exit");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(child.stdin.is_some(), "stdin was kept open");
+}
+
+/// #390: the app restarted on another port. The next tool call reaches the
+/// daemon `daemon.lock` names now.
+#[test]
+fn od_mcp_follows_the_app_to_its_new_port() {
+    let data = tempfile::tempdir().unwrap();
+    // A's port: a listener that answers one request, then closes.
+    let a = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a_url = format!("http://{}", a.local_addr().unwrap());
+    std::fs::write(data.path().join("daemon.lock"), &a_url).unwrap();
+    let served = std::thread::spawn(move || {
+        let (mut conn, _) = a.accept().unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && conn.read(&mut byte).is_ok_and(|n| n == 1) {
+            head.push(byte[0]);
+        }
+        let body = json!({"projects": [{"id": "p-on-a", "name": "A"}]}).to_string();
+        let _ = write!(
+            conn,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    let (mut child, rx) = started(data.path(), &[]);
+    let list = json!({"name": "list_projects", "arguments": {}});
+    let first = call(&mut child, &rx, 2, &list);
+    assert!(first.to_string().contains("p-on-a"), "{first}");
+    served.join().unwrap(); // A's listener is closed now.
+
+    let b = stub_daemon(json!({"projects": [{"id": "p-on-b", "name": "B"}]}));
+    std::fs::write(data.path().join("daemon.lock"), &b).unwrap();
+    let next = call(&mut child, &rx, 3, &list);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_ne!(next["isError"], true, "{next}");
+    assert!(next.to_string().contains("p-on-b"), "{next}");
+}
