@@ -766,6 +766,7 @@ cat >/dev/null
         "OD_BIN=",
         "OD_NODE_BIN=",
         "CLAUDE_CODE_ENABLE_TODO_TOOLS=1",
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
     ] {
         assert!(env.contains(key), "missing {key} in {env}");
     }

@@ -116,5 +116,9 @@ mod tests {
             "the CLI found for the run, never an inherited value"
         );
         assert_eq!(get("CLAUDE_CODE_ENABLE_TODO_TOOLS").as_deref(), Some("1"));
+        assert_eq!(
+            get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS").as_deref(),
+            Some("1")
+        );
     }
 }
