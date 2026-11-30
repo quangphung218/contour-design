@@ -166,7 +166,13 @@ pub const CLAUDE: RuntimeDef = RuntimeDef {
     version_args: &["--version"],
     help_args: &["-p", "--help"],
     help_flags: &[CLAUDE_PARTIAL_FLAG, CLAUDE_EFFORT_FLAG],
-    extra_env: &[("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")],
+    // A Contour run is one turn: no `<task-notification>` turn follows, so a
+    // command left in the background would keep `claude -p` alive after its
+    // answer (#391). Long commands run in the foreground instead.
+    extra_env: &[
+        ("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"),
+        ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+    ],
     idle_timeout: Duration::from_secs(600),
     resume_failure_markers: &[
         "No conversation found with session ID",

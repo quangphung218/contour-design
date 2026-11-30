@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -42,6 +42,16 @@ const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(500);
 /// may take to exit before it is stopped (ACP agents wait for the next
 /// prompt instead of exiting).
 const EXIT_AFTER_COMPLETION: Duration = Duration::from_millis(500);
+/// After a stream-json CLI's last `result` (Claude), how long it may take to
+/// exit on its own before it is stopped: it exits once stdin closes, after
+/// its session-end hooks and MCP servers, unless a background task keeps it
+/// waiting (#391).
+const EXIT_AFTER_RESULT: Duration = Duration::from_secs(5);
+/// Silence allowed on top of the idle timeout while a tool call has no
+/// result yet: a foreground command may run that long without printing.
+/// Claude Code's Bash tool stops one after 10 minutes at most
+/// (`BASH_MAX_TIMEOUT_MS`, 600000 by default).
+pub const OPEN_TOOL_GRACE: Duration = Duration::from_secs(600);
 /// Default [`EngineConfig::probe_retry_after`].
 const PROBE_RETRY_AFTER: Duration = Duration::from_secs(60);
 
@@ -68,6 +78,10 @@ pub struct EngineConfig {
     /// and stdin closed, before it is stopped (tests on a loaded machine
     /// give it longer).
     pub exit_after_completion: Duration,
+    /// [`EXIT_AFTER_RESULT`]; shorter in tests.
+    pub exit_after_result: Duration,
+    /// [`OPEN_TOOL_GRACE`]; shorter in tests.
+    pub open_tool_grace: Duration,
     /// Shell asked again for its `PATH` when the agents are rescanned (the
     /// desktop app); `None` keeps `path` as it is.
     pub login_shell: Option<OsString>,
@@ -94,6 +108,8 @@ impl EngineConfig {
             probe_timeout: detect::PROBE_TIMEOUT,
             probe_retry_after: PROBE_RETRY_AFTER,
             exit_after_completion: EXIT_AFTER_COMPLETION,
+            exit_after_result: EXIT_AFTER_RESULT,
+            open_tool_grace: OPEN_TOOL_GRACE,
             login_shell: None,
             rescan_install_dirs: std::env::var_os(RESCAN_INSTALL_DIRS_ENV).is_none_or(|v| v != "0"),
         }
@@ -203,6 +219,8 @@ struct Active {
     /// (QA-114).
     closing: AtomicBool,
     pgid: AtomicI32,
+    /// Steer lines written to stdin, over every attempt.
+    steers: AtomicUsize,
 }
 
 /// Runs agents. Cheap to clone.
@@ -312,6 +330,7 @@ impl RunEngine {
             canceled: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             pgid: AtomicI32::new(0),
+            steers: AtomicUsize::new(0),
         });
         self.active()
             .insert(spec.run.id().to_owned(), Arc::clone(&active));
@@ -445,6 +464,9 @@ impl RunEngine {
             *stdin = None;
             return Err(SteerError::StdinClosed);
         }
+        // Counted under the stdin lock: the turn's last `result` closes
+        // stdin under it too, so a steer is counted or refused, never lost.
+        active.steers.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -807,7 +829,17 @@ impl RunEngine {
 
         let mut guard = ToolLoopGuard::new(self.config().tool_loop);
         let idle = self.config().idle_timeout.unwrap_or(def.idle_timeout);
-        let mut deadline = tokio::time::Instant::now() + idle;
+        let tool_grace = self.config().open_tool_grace;
+        // The silence allowed now, and when it runs out.
+        let mut limit = idle;
+        let mut deadline = tokio::time::Instant::now() + limit;
+        // Each steer of this attempt asks for one more turn (and `result`).
+        let steers_before = active.steers.load(Ordering::SeqCst);
+        let exit_grace = if def.prompt_input == PromptInput::Rpc {
+            self.config().exit_after_completion
+        } else {
+            self.config().exit_after_result
+        };
         let mut events = Vec::new();
         let mut stop: Option<(FailureCategory, String)> = None;
         let mut exit: Option<std::process::ExitStatus> = None;
@@ -830,7 +862,6 @@ impl RunEngine {
                         streams_open = false;
                         continue;
                     };
-                    deadline = tokio::time::Instant::now() + idle;
                     match line {
                         Line::Stdout(text) => {
                             parser.line(&text, &mut events);
@@ -844,11 +875,14 @@ impl RunEngine {
                                     let abort = parser.abort_line();
                                     escalation = Some(self.escalate(active, pgid, abort).await);
                                 }
-                            if parser.completed() && !att.protocol_completed {
+                            let steers = active.steers.load(Ordering::SeqCst) - steers_before;
+                            let answered = def.prompt_input != PromptInput::StreamJsonStdin
+                                || att.final_results > steers;
+                            if parser.completed() && answered && !att.protocol_completed {
                                 att.protocol_completed = true;
                                 *active.stdin.lock().await = None;
                                 completion_deadline =
-                                    Some(tokio::time::Instant::now() + self.config().exit_after_completion);
+                                    Some(tokio::time::Instant::now() + exit_grace);
                             }
                         }
                         Line::Stderr(text) => {
@@ -856,6 +890,8 @@ impl RunEngine {
                             run.emit_json(sse::STDERR, &RunChunkPayload { chunk: format!("{text}\n") });
                         }
                     }
+                    limit = if att.open_tools.is_empty() { idle } else { idle + tool_grace };
+                    deadline = tokio::time::Instant::now() + limit;
                 }
                 status = &mut wait, if exit.is_none() => {
                     exit = Some(status.unwrap_or_else(|_| std::process::ExitStatus::default()));
@@ -879,12 +915,12 @@ impl RunEngine {
                         continue;
                     }
                     if stop.is_none() && escalation.is_none() {
-                        let message = format!("no output for {} s; stopping the agent", idle.as_secs());
+                        let message = format!("no output for {} s; stopping the agent", limit.as_secs());
                         stop = Some((FailureCategory::Timeout, message));
                         let abort = parser.abort_line();
                         escalation = Some(self.escalate(active, pgid, abort).await);
                     }
-                    deadline = tokio::time::Instant::now() + idle;
+                    deadline = tokio::time::Instant::now() + limit;
                 }
             }
         }
@@ -1036,7 +1072,11 @@ impl RunEngine {
                 {
                     continue;
                 }
-                AgentEvent::ToolUse { name, input, .. } => {
+                AgentEvent::ToolResult { tool_use_id, .. } => {
+                    att.open_tools.remove(tool_use_id);
+                }
+                AgentEvent::ToolUse { id, name, input } => {
+                    att.open_tools.insert(id.clone());
                     if matches!(name.as_str(), "Write" | "Edit" | "MultiEdit")
                         && let Some(path) = input.get("file_path").and_then(Value::as_str)
                         && !att.written_files.iter().any(|p| p == path)
@@ -1060,8 +1100,14 @@ impl RunEngine {
                     if *is_error {
                         att.result_error = true;
                     }
+                    // A turn's tool calls all have results by its end.
+                    att.open_tools.clear();
+                    let turn_over = *is_error || stop_reason.as_deref() != Some("tool_use");
+                    if turn_over {
+                        att.final_results += 1;
+                    }
                     let steerable = active.def.prompt_input == PromptInput::StreamJsonStdin;
-                    if steerable && (*is_error || stop_reason.as_deref() != Some("tool_use")) {
+                    if steerable && turn_over {
                         *active.stdin.lock().await = None;
                     }
                 }
@@ -1322,6 +1368,11 @@ struct Attempt {
     failure: Option<(FailureCategory, String)>,
     /// Spaces `tool_in_flight` updates in time.
     in_flight: InFlightGate,
+    /// Tool calls without a result yet: the silence allowed grows by
+    /// [`EngineConfig::open_tool_grace`] while there is one.
+    open_tools: HashSet<String>,
+    /// `usage` events that closed a turn (error, or not `tool_use`).
+    final_results: usize,
 }
 
 impl Attempt {

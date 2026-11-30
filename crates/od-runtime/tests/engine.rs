@@ -658,3 +658,293 @@ cat "{}"
         rows.len()
     );
 }
+
+/// What one mock Claude run of the #391 table did.
+struct Ended {
+    outcome: od_runtime::RunOutcome,
+    took: Duration,
+    /// The run's `error` events.
+    errors: Vec<String>,
+    /// The mock's process group is gone after the run.
+    group_gone: bool,
+}
+
+/// Runs `body` as a mock `claude` (after the help probes) with short
+/// limits; `steer` is sent once stdin is open.
+async fn run_claude_mock(
+    body: &str,
+    tune: impl FnOnce(&mut EngineConfig),
+    steer: Option<&str>,
+) -> Ended {
+    let tmp = tempfile::tempdir().unwrap();
+    let mocks = tmp.path().join("mocks");
+    std::fs::create_dir_all(&mocks).unwrap();
+    let pid_file = tmp.path().join("pid");
+    write_mock(
+        &mocks,
+        "claude",
+        &format!(
+            "case \"$1\" in --version|-p) [ \"$2\" = \"--help\" ] && exit 0;; esac\n\
+             echo $$ > \"{}\"\n{body}",
+            pid_file.display()
+        ),
+    );
+    let runs = Runs::new(tmp.path().join("runs"));
+    let (run, _) = runs
+        .create_or_reuse(RunMeta {
+            run_id: "r391".into(),
+            agent_id: "claude".into(),
+            ..RunMeta::default()
+        })
+        .unwrap();
+    let mut config = EngineConfig::from_env().with_path_prefix(&mocks);
+    config.kill_grace = Duration::from_millis(300);
+    tune(&mut config);
+    let engine = RunEngine::new(config);
+    let started = std::time::Instant::now();
+    let handle = engine.launch(LaunchSpec {
+        run: run.clone(),
+        def: &CLAUDE,
+        cwd: tmp.path().to_path_buf(),
+        prompt: "go".into(),
+        fallback_prompt: None,
+        model: None,
+        reasoning: None,
+        service_tier: None,
+        bin: None,
+        extra_dirs: Vec::new(),
+        resume_session_id: None,
+        permission: PermissionMode::Auto,
+        env: vec![("PATH".into(), engine.config().path.clone())],
+        project_id: None,
+        byok: None,
+        mcp: od_runtime::McpLaunch::default(),
+        next_step_key: None,
+    });
+    if let Some(message) = steer {
+        // Stdin opens right after the spawn.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while engine.steer(&run, message).await.is_err() {
+            assert!(std::time::Instant::now() < deadline, "stdin never opened");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let outcome = handle.await.unwrap();
+    let took = started.elapsed();
+    let mut sub = run.subscribe(0);
+    let mut errors = Vec::new();
+    while let Some(ev) = sub.next().await {
+        if ev.event == "error" {
+            errors.push(ev.data.to_string());
+        }
+    }
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    Ended {
+        outcome,
+        took,
+        errors,
+        group_gone: !group_alive(pid),
+    }
+}
+
+const INIT: &str = r#"{"type":"system","subtype":"init","session_id":"s","model":"mock"}"#;
+
+fn tool_use_line(id: &str) -> String {
+    serde_json::json!({"type": "assistant", "message": {"id": format!("m-{id}"), "content": [
+        {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "make test"}}]}})
+    .to_string()
+}
+
+fn tool_result_line(id: &str) -> String {
+    serde_json::json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id, "content": "ok"}]}})
+    .to_string()
+}
+
+fn result_line(stop_reason: &str) -> String {
+    serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+        "stop_reason": stop_reason, "usage": {"input_tokens": 1}})
+    .to_string()
+}
+
+/// `printf` lines for a `sh` mock.
+fn print(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|l| format!("printf '%s\\n' '{l}'\n"))
+        .collect()
+}
+
+/// #391: Claude answers, then stays alive and silent (a background task it
+/// waits for). The run ends succeeded soon after the answer, not on the
+/// idle timeout, and the agent's group is stopped.
+#[tokio::test]
+async fn a_claude_that_stays_after_its_answer_ends_succeeded() {
+    let body = format!(
+        "IFS= read -r line\n{}sleep 60\n",
+        print(&[
+            INIT.to_owned(),
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"done"}]}}"#
+                .to_owned(),
+            result_line("end_turn"),
+        ])
+    );
+    let idle = Duration::from_secs(20);
+    let ended = run_claude_mock(
+        &body,
+        |c| {
+            c.idle_timeout = Some(idle);
+            c.exit_after_result = Duration::from_millis(300);
+        },
+        None,
+    )
+    .await;
+    assert_eq!(
+        ended.outcome.status,
+        RunStatus::Succeeded,
+        "{:?}",
+        ended.errors
+    );
+    assert_eq!(ended.outcome.failure_category, None);
+    assert!(ended.errors.is_empty(), "{:?}", ended.errors);
+    assert_eq!(ended.outcome.text, "done");
+    assert!(
+        ended.took < idle,
+        "waited for the idle timeout: {:?}",
+        ended.took
+    );
+    assert!(ended.group_gone, "the agent was left running");
+}
+
+/// A Bash call with no result yet is a command still running: silence past
+/// the idle timeout but within the open-tool grace does not stop it.
+#[tokio::test]
+async fn a_long_foreground_command_is_not_taken_for_a_hang() {
+    let body = format!(
+        "IFS= read -r line\n{}sleep 2\n{}",
+        print(&[INIT.to_owned(), tool_use_line("t1")]),
+        print(&[tool_result_line("t1"), result_line("end_turn")])
+    );
+    let ended = run_claude_mock(
+        &body,
+        |c| {
+            c.idle_timeout = Some(Duration::from_millis(500));
+            c.open_tool_grace = Duration::from_secs(20);
+        },
+        None,
+    )
+    .await;
+    assert_eq!(
+        ended.outcome.status,
+        RunStatus::Succeeded,
+        "{:?}",
+        ended.errors
+    );
+    assert!(ended.errors.is_empty(), "{:?}", ended.errors);
+}
+
+/// A steer written before the first `result` gets its own turn: the run
+/// waits for the second `result` instead of stopping after the first.
+#[tokio::test]
+async fn a_steer_before_the_answer_gets_its_turn() {
+    let body = format!(
+        "IFS= read -r line\n{}IFS= read -r steer\n{}sleep 1\n{}sleep 60\n",
+        print(&[INIT.to_owned()]),
+        print(&[result_line("end_turn")]),
+        print(&[
+            r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"second"}]}}"#
+                .to_owned(),
+            result_line("end_turn"),
+        ])
+    );
+    let ended = run_claude_mock(
+        &body,
+        |c| {
+            c.idle_timeout = Some(Duration::from_secs(20));
+            c.exit_after_result = Duration::from_millis(200);
+        },
+        Some("also add a footer"),
+    )
+    .await;
+    assert_eq!(
+        ended.outcome.status,
+        RunStatus::Succeeded,
+        "{:?}",
+        ended.errors
+    );
+    assert_eq!(ended.outcome.text, "second");
+    assert!(ended.took < Duration::from_secs(20), "{:?}", ended.took);
+}
+
+/// The #391 table: last `result` (none, `tool_use`, `end_turn`) × the
+/// process exits or stays silent × a tool call left open or closed.
+#[tokio::test]
+async fn how_a_claude_run_ends_for_each_last_frame() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Want {
+        /// Ends as the process exits (the old behaviour).
+        Exits(RunStatus),
+        /// Stopped after its answer: succeeded, well before the idle timeout.
+        StoppedAfterAnswer,
+        /// Idle timeout, without the open-tool grace.
+        Idle,
+        /// Idle timeout after the open-tool grace.
+        IdlePlusGrace,
+    }
+    let idle = Duration::from_millis(400);
+    let grace = Duration::from_secs(4);
+    let mut failures = Vec::new();
+    for result in [None, Some("tool_use"), Some("end_turn")] {
+        for exits in [true, false] {
+            for open in [true, false] {
+                let mut lines = vec![INIT.to_owned(), tool_use_line("t1")];
+                if !open {
+                    lines.push(tool_result_line("t1"));
+                }
+                if let Some(stop) = result {
+                    lines.push(result_line(stop));
+                }
+                let tail = if exits { "exit 0\n" } else { "sleep 60\n" };
+                let body = format!("IFS= read -r line\n{}{tail}", print(&lines));
+                let want = match (result, exits, open) {
+                    (_, true, _) => Want::Exits(RunStatus::Succeeded),
+                    (Some("end_turn"), false, _) => Want::StoppedAfterAnswer,
+                    // A `usage` ends the turn's tool calls.
+                    (Some(_), false, _) | (None, false, false) => Want::Idle,
+                    (None, false, true) => Want::IdlePlusGrace,
+                };
+                let ended = run_claude_mock(
+                    &body,
+                    |c| {
+                        c.idle_timeout = Some(idle);
+                        c.open_tool_grace = grace;
+                        c.exit_after_result = Duration::from_millis(100);
+                    },
+                    None,
+                )
+                .await;
+                let timed_out = ended.outcome.failure_category == Some(FailureCategory::Timeout);
+                let got = match (ended.outcome.status, timed_out) {
+                    (RunStatus::Failed, true) if ended.took >= idle + grace => Want::IdlePlusGrace,
+                    (RunStatus::Failed, true) => Want::Idle,
+                    (RunStatus::Succeeded, _) if !exits && ended.took < idle + grace => {
+                        Want::StoppedAfterAnswer
+                    }
+                    (status, _) => Want::Exits(status),
+                };
+                if got != want || !ended.group_gone {
+                    failures.push(format!(
+                        "result={result:?} exits={exits} open={open}: want {want:?}, got {got:?} \
+                         in {:?}, group gone {}, errors {:?}",
+                        ended.took, ended.group_gone, ended.errors
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

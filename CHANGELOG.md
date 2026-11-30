@@ -15,6 +15,7 @@ All notable changes to Contour are recorded here. The format follows
 - Contour's MCP server now exits after 30 idle minutes and follows the app to its new port after a restart (#390).
 - A hidden or idle window no longer uses CPU: polls, animations and the design pause, and finished-run sounds no longer pile up (Fixes #389).
 - Select boxes on Media and Projects cards share one round style and show only on hover, focus or while picking.
+- A finished Claude run ends as succeeded instead of failing after 10 silent minutes; long commands are no longer stopped as hung (Fixes #391).
 
 ## [0.2.0-beta.78] - 2026-11-29
 
