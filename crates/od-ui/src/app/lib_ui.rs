@@ -2,6 +2,7 @@
 //! Templates): a modal, an initials tile, uploads, clipboard, file reads.
 
 use super::icons::{Glyph, icon};
+use super::tasks::live;
 use crate::i18n::{T, t};
 use gloo_net::http::Request;
 use leptos::prelude::*;
@@ -235,6 +236,30 @@ pub fn ConfirmBar(
             <button class="btn small" on:click=move |_| on_cancel.run(())>{t(T::Cancel)}</button>
             <button class="btn small danger" data-testid=format!("{testid}-yes") on:click=move |_| on_confirm.run(())>{t(T::Delete)}</button>
         </div>
+    }
+}
+
+/// The select box in the corner of a card in a grid (Media, Projects).
+/// A real checkbox, drawn by `.card-check`: hidden until the card is
+/// hovered or holds focus, shown once checked and, with `shown` on (one
+/// card or more picked), on every card. The label is the 24 px target.
+#[component]
+pub fn CardCheck(
+    /// The box's accessible name.
+    label: &'static str,
+    #[prop(into)] testid: &'static str,
+    #[prop(into)] checked: Signal<bool>,
+    /// Picking mode: show the box on every card, not only on hover.
+    #[prop(into)]
+    shown: Signal<bool>,
+    on_toggle: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <label class="card-check" class:shown=move || shown.get()>
+            <input type="checkbox" aria-label=label data-testid=testid prop:checked=move || checked.get()
+                on:change=live(move |_| on_toggle.run(()))/>
+            {icon(Glyph::Check)}
+        </label>
     }
 }
 

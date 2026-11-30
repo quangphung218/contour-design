@@ -523,8 +523,6 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 }
 .project-card, .project-row { position: relative; }
 .project-card.selected, .project-row.selected { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
-.select-check { position: absolute; top: var(--space-2); left: var(--space-2); z-index: var(--z-raised); display: inline-flex; padding: var(--space-1); border-radius: var(--radius-sm); background: var(--color-surface-raised); box-shadow: var(--shadow-sm); cursor: pointer; }
-.select-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--color-accent); cursor: pointer; }
 .project-meta { flex-wrap: wrap; }
 .run-status { gap: var(--space-1); }
 .status-dot { width: 6px; height: 6px; border-radius: var(--radius-full); background: currentColor; animation: pulse 1.4s var(--ease-in-out) infinite; }
@@ -537,8 +535,10 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .project-row .project-cover { height: 52px; aspect-ratio: auto; }
 .project-row .project-body { padding: 0; }
 .project-row .project-actions { padding: 0; }
-.project-row .select-check { position: static; box-shadow: none; }
-.project-row:has(.select-check) { grid-template-columns: auto 128px minmax(0, 1fr) auto; }
+.project-row .card-check { position: static; }
+/* Unchecked, the box sits on the card, not on a picture. */
+.project-row .card-check > input[type="checkbox"]:not(:checked) { border-color: var(--color-text-tertiary); background: var(--color-surface-raised); box-shadow: none; }
+.project-row:has(.card-check) { grid-template-columns: auto 128px minmax(0, 1fr) auto; }
 .search-hits { padding: var(--space-3); margin-bottom: var(--space-5); display: flex; flex-direction: column; gap: var(--space-2); animation: rise-in var(--duration-base) var(--ease-emphasized); }
 .search-hits ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .search-hit { display: flex; align-items: center; gap: var(--space-2-5); padding: var(--space-2) var(--space-2-5); border-radius: var(--radius-md); color: inherit; transition: background-color var(--duration-fast) var(--ease-out); }
