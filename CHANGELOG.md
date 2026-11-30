@@ -13,6 +13,7 @@ All notable changes to Contour are recorded here. The format follows
 - Comments on deck slides stay on their slide after Restore, undo, an agent's turn or an outside edit reorders the slides.
 - A comment typed on a deck slide lands on that slide when sent after a Restore or agent reorder; pins follow while the agent writes.
 - A hidden or idle window no longer uses CPU: polls, animations and the design pause, and finished-run sounds no longer pile up (Fixes #389).
+- A finished Claude run ends as succeeded instead of failing after 10 silent minutes; long commands are no longer stopped as hung (Fixes #391).
 
 ## [0.2.0-beta.78] - 2026-11-29
 
