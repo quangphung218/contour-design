@@ -232,7 +232,8 @@ try {
       await page.goto(BASE + '/settings');
       await page.getByTestId('save-settings').waitFor();
     });
-    await shot('settings-mcp', async () => {
+    await shot('integrations-mcp', async () => {
+      await page.goto(BASE + '/integrations');
       await page.getByTestId('mcp-add').click();
       await page.getByTestId('mcp-server').last().scrollIntoViewIfNeeded();
     });
@@ -287,7 +288,7 @@ try {
       await page.getByTestId('media-card').first().waitFor();
     });
     await shot('media-generate', async () => {
-      await page.getByTestId('media-tab-generate').click();
+      await page.getByTestId('media-new').click();
       await page.getByTestId('media-generate').waitFor();
     });
     await shot('templates', async () => {

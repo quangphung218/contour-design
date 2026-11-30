@@ -1324,7 +1324,7 @@ pub fn PlusMenu(
     let wrap = NodeRef::<Div>::new();
     close_outside(open, wrap);
     let open_page = super::leave_guard::use_open_after_click();
-    let to_mcp = Callback::new(move |()| open_page("/settings#settings-mcp"));
+    let to_mcp = Callback::new(move |()| open_page("/integrations"));
     let children = StoredValue::new(children);
     let add = move |c: Candidate| {
         open.set(false);

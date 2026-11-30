@@ -370,7 +370,7 @@ pub fn ChatPane(ctx: StudioCtx) -> impl IntoView {
     });
 
     let open_page = super::leave_guard::use_open_after_click();
-    let to_mcp = Callback::new(move |()| open_page("/settings#settings-mcp"));
+    let to_mcp = Callback::new(move |()| open_page("/integrations"));
     let send = move || {
         if ctx
             .chat

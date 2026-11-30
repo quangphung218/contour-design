@@ -213,6 +213,9 @@ CreateLiveArtifact = Utwórz aktywny artefakt
 CreateFromTemplate = Utwórz z szablonu
 # Settings
 SettingsSections = Sekcje ustawień
+ManageIn = Zarządzaj w: {0}
+SettingsElsewhere = Na własnych stronach
+SettingsElsewhereHint = Ustawiane tam, gdzie są używane.
 SettingsModels = Modele i dostawcy
 SettingsModelsHint = Uruchom agenta programistycznego zainstalowanego na tym komputerze albo połącz się z dostawcą modelu za pomocą własnego klucza API.
 ExecutionMode = Tryb wykonywania
@@ -385,6 +388,7 @@ Credits = Podziękowania
 MetricActive = Aktywne
 MetricPaused = Wstrzymane
 MetricTemplates = Szablony
+RoutinesCounts = {0} aktywne · {1} wstrzymane
 EditRoutine = Edytuj automatyzację
 UseTemplate = Użyj szablonu
 RoutineNamePlaceholder = Poranny briefing
@@ -1137,6 +1141,8 @@ McpSignedIn = Zalogowano
 McpSignOut = Wyloguj się
 McpFinishInBrowser = Dokończ logowanie w przeglądarce, a potem przetestuj ponownie.
 McpNoServers = Brak serwerów MCP.
+McpNotSavedYet = Jeszcze nie zapisano: {0} wymaga polecenia lub URL.
+McpUsedBy = Agenci używający tych serwerów:
 Remove = Usuń
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = Nawigacja główna

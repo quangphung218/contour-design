@@ -170,19 +170,22 @@ try {
   // No project yet: Home starts from the templates.
   await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'templates', 'a new user opens on Templates');
   assert.equal(await page.getByTestId('recommended').count(), 0, 'a second "start creating" next to the composer');
-  for (const tab of ['designs', 'templates', 'design-systems', 'image', 'video']) {
+  // Two tabs: Design systems and image or video templates have their pages
+  // and the composer's pickers (one place per job).
+  assert.equal(await page.locator('[data-testid="home-tabs"] [role="tab"]').count(), 2, 'Designs and Templates only');
+  for (const tab of ['designs', 'templates']) {
     await page.getByTestId(`home-tab-${tab}`).click();
     await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === tab, `tab ${tab}`);
+    // Designs is the recent projects: "Recent projects" shows under Templates only.
+    assert.equal(await page.getByTestId('recent-projects').count(), tab === 'designs' ? 0 : 1, `Recent projects on ${tab}`);
   }
-  await page.getByTestId('home-tab-design-systems').click();
-  await page.locator(`[data-testid="home-ds-card"][data-id="${dsId}"]`).click();
-  assert.equal(await page.getByTestId('design-system').inputValue(), dsId, 'a card picks the system');
-  await page.getByTestId('home-tab-image').click();
-  await page.getByTestId('home-prompt').first().click();
-  await until(async () => (await page.getByTestId('brief').inputValue()).length > 20, 'prompt template fills the brief');
-  await page.locator('[data-testid="chip"][data-chip="image"][aria-checked="true"]').waitFor();
+  await page.getByTestId('home-tab-designs').click();
   await page.reload();
-  await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'image', 'tab remembered');
+  await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'designs', 'tab remembered');
+  // A tab remembered from before (Image templates) opens as none picked.
+  await page.evaluate(() => localStorage.setItem('od.home.tab', 'image'));
+  await page.reload();
+  await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'templates', 'an old tab opens on the default');
   await page.getByTestId('home-tab-templates').click();
   await page.getByTestId('brief').fill('');
   await shot('home-tabs', async () => page.getByTestId('home-tabs').scrollIntoViewIfNeeded());

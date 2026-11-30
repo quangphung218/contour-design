@@ -1928,7 +1928,7 @@ try {
   // Generation must reach the loopback fake, never the real provider.
   const media = await api('/api/media/config');
   assert.equal(media.providers.openai.baseUrl, PROVIDER, 'base URL saved');
-  await page.getByTestId('media-tab-generate').click();
+  await page.getByTestId('media-new').click();
   await page.getByTestId('gen-surface-image').click();
   await until(async () => (await page.getByTestId('gen-model').inputValue()) !== '', 'a model is picked');
   assert.equal(await page.getByTestId('gen-no-key').count(), 0, 'the provider has a key now');

@@ -4,7 +4,7 @@
 //! for claude, codex and cursor); "Use everywhere" (CLI, MCP, HTTP API).
 
 use super::icons::{Glyph, icon};
-use super::mcp_settings::McpSection;
+use super::mcp_settings::{McpSection, McpServers};
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
 use crate::i18n::{T, t, tf};
@@ -40,6 +40,8 @@ fn copy(text: &str) {
 #[component]
 pub fn Integrations() -> impl IntoView {
     let tab = RwSignal::new(Tab::Mcp);
+    // One list for the editor and the catalog's Add, kept across the tabs.
+    let mcp = McpServers::new();
     let tab_button = move |tb: Tab, glyph: Glyph, label: T, hint: T, testid: &'static str| {
         view! {
             <button class="seg" role="tab" data-testid=testid data-tip=t(hint)
@@ -65,9 +67,11 @@ pub fn Integrations() -> impl IntoView {
             </div>
             {move || match tab.get() {
                 Tab::Mcp => view! {
-                    <ForwardedNote/>
-                    <section class="settings-section"><McpSection/></section>
-                    <McpCatalog/>
+                    <section class="settings-section">
+                        <McpSection list=mcp/>
+                        <ForwardedNote/>
+                    </section>
+                    <McpCatalog list=mcp/>
                 }.into_any(),
                 Tab::Agents => view! { <InstallIntoAgents/> }.into_any(),
                 Tab::Everywhere => view! { <UseEverywhere/> }.into_any(),
@@ -76,8 +80,9 @@ pub fn Integrations() -> impl IntoView {
     }
 }
 
-/// "Forwarded to: Claude Code · Kimi (stdio only)" from the installed agents,
-/// with the notes on stdio only and the agents not forwarded to folded away.
+/// "Agents that use these servers: Claude Code · Kimi (stdio only)" from the
+/// installed agents, a line under the list, with the notes on stdio only and
+/// the agents not forwarded to folded away.
 #[component]
 fn ForwardedNote() -> impl IntoView {
     let shell = Shell::get();
@@ -114,18 +119,18 @@ fn ForwardedNote() -> impl IntoView {
             to.join(" · ")
         };
         let summary = view! {
-            <strong>{t(T::ForwardedTo)}</strong>" "<span data-testid="mcp-forwarded-to">{forwarded_to}</span>
+            {t(T::McpUsedBy)}" "<span data-testid="mcp-forwarded-to">{forwarded_to}</span>
         };
         // One line; the why behind stdio only and the agents left out
         // wait behind Details.
         if !acp && not.is_empty() {
-            return Some(view! { <p class="card padded forwarded" data-testid="mcp-forwarded">{summary}</p> }.into_any());
+            return Some(view! { <p class="muted small forwarded" data-testid="mcp-forwarded">{summary}</p> }.into_any());
         }
         Some(view! {
-            <details class="card padded forwarded" data-testid="mcp-forwarded">
+            <details class="muted small forwarded" data-testid="mcp-forwarded">
                 <summary>
                     <span class="grow">{summary}</span>
-                    <span class="muted">{t(T::ForwardedDetails)}</span>
+                    <span>{t(T::ForwardedDetails)}</span>
                     {icon(Glyph::ChevronDown)}
                 </summary>
                 {acp.then(|| view! { <p class="muted small">{t(T::ForwardedAcpNote)}</p> })}
@@ -151,9 +156,9 @@ fn group_label(group: &str) -> &'static str {
     })
 }
 
-/// Template servers; "Add" appends one to the saved list.
+/// Template servers; "Add" appends one to the list, which saves it.
 #[component]
-fn McpCatalog() -> impl IntoView {
+fn McpCatalog(list: McpServers) -> impl IntoView {
     let catalog = LocalResource::new(|| async {
         api::get::<Value>("/api/mcp/catalog")
             .await
@@ -161,43 +166,18 @@ fn McpCatalog() -> impl IntoView {
             .and_then(|v| v["templates"].as_array().cloned())
             .unwrap_or_default()
     });
-    let tasks = Tasks::here();
     let state = RwSignal::new(None::<Result<String, String>>);
-    // Read, then write the list: the write goes through even if the page
-    // is left in between.
     let add = move |entry: Value| {
-        let work = async move {
-            let current = api::get::<Value>("/api/mcp/servers")
-                .await
-                .unwrap_or(Value::Null);
-            let mut servers: Vec<Value> =
-                current["servers"].as_array().cloned().unwrap_or_default();
-            for s in &mut servers {
-                if let Some(o) = s.as_object_mut() {
-                    o.remove("oauth");
-                }
-            }
-            let id = entry["id"].as_str().unwrap_or_default().to_owned();
-            if servers.iter().any(|s| s["id"] == id.as_str()) {
-                return Err(tf(T::McpAlreadyAdded, &[&id]));
-            }
-            let mut server = entry["server"].clone();
-            server["id"] = json!(id);
-            server["enabled"] = json!(true);
-            servers.push(server);
-            match api::put::<_, Value>("/api/mcp/servers", &json!({ "servers": servers })).await {
-                Ok(_) => Ok(tf(T::McpAdded, &[&id])),
-                Err(e) => Err(api::failure(T::InstallFailed, &e)),
-            }
-        };
-        tasks.spawn_then(work, move |res| {
-            let added = res.is_ok();
-            state.set(Some(res));
-            // The editor above reads the list once: show the new row.
-            if added && let Some(w) = web_sys::window() {
-                let _ = w.location().reload();
-            }
-        });
+        let id = entry["id"].as_str().unwrap_or_default().to_owned();
+        if list.has(&id) {
+            state.set(Some(Err(tf(T::McpAlreadyAdded, &[&id]))));
+            return;
+        }
+        let mut server = entry["server"].clone();
+        server["id"] = json!(id);
+        server["enabled"] = json!(true);
+        list.add(server);
+        state.set(Some(Ok(tf(T::McpAdded, &[&id]))));
     };
     view! {
         <section class="settings-section" data-testid="mcp-catalog">
@@ -227,7 +207,7 @@ fn McpCatalog() -> impl IntoView {
                                 <span class="badge outline">{group_label(e["group"].as_str().unwrap_or_default())}</span>
                             </div>
                             <code class="small truncate">{line}</code>
-                            <button class="btn small" data-testid="mcp-template-add" on:click=move |_| add(entry.clone())>{icon(Glyph::Add)}{t(T::Add)}</button>
+                            <button class="btn small" data-testid="mcp-template-add" disabled=move || !list.loaded() on:click=move |_| add(entry.clone())>{icon(Glyph::Add)}{t(T::Add)}</button>
                         </div>
                     }
                 }).collect_view()}

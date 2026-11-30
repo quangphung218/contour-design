@@ -213,6 +213,9 @@ CreateLiveArtifact = Buat live artifact
 CreateFromTemplate = Buat dari templat
 # Settings
 SettingsSections = Bagian pengaturan
+ManageIn = Kelola di {0}
+SettingsElsewhere = Di halaman sendiri
+SettingsElsewhereHint = Diatur di tempat dipakai.
 SettingsModels = Model & penyedia
 SettingsModelsHint = Jalankan agen coding yang terpasang di komputer ini, atau panggil penyedia model dengan API key Anda sendiri.
 ExecutionMode = Mode eksekusi
@@ -385,6 +388,7 @@ Credits = Kredit
 MetricActive = Aktif
 MetricPaused = Dijeda
 MetricTemplates = Templat
+RoutinesCounts = {0} aktif · {1} dijeda
 EditRoutine = Edit otomatisasi
 UseTemplate = Gunakan templat
 RoutineNamePlaceholder = Briefing pagi
@@ -1138,6 +1142,8 @@ McpSignedIn = Sudah masuk
 McpSignOut = Keluar
 McpFinishInBrowser = Selesaikan proses masuk di browser, lalu tes lagi.
 McpNoServers = Belum ada server MCP.
+McpNotSavedYet = Belum disimpan: {0} perlu perintah atau URL.
+McpUsedBy = Agen yang memakai server ini:
 Remove = Hapus
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = Navigasi utama

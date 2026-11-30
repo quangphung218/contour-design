@@ -213,6 +213,9 @@ CreateLiveArtifact = สร้าง live artifact
 CreateFromTemplate = สร้างจากเทมเพลต
 # Settings
 SettingsSections = หมวดการตั้งค่า
+ManageIn = จัดการใน {0}
+SettingsElsewhere = ในหน้าของตัวเอง
+SettingsElsewhereHint = ตั้งค่าในที่ที่ใช้งาน
 SettingsModels = โมเดลและผู้ให้บริการ
 SettingsModelsHint = ใช้เอเจนต์เขียนโค้ดที่ติดตั้งในเครื่อง หรือเรียกผู้ให้บริการโมเดลด้วย API key ของคุณเอง
 ExecutionMode = โหมดการทำงาน
@@ -385,6 +388,7 @@ Credits = เครดิต
 MetricActive = ใช้งานอยู่
 MetricPaused = หยุดชั่วคราว
 MetricTemplates = เทมเพลต
+RoutinesCounts = ใช้งาน {0} · หยุดชั่วคราว {1}
 EditRoutine = แก้ไขระบบอัตโนมัติ
 UseTemplate = ใช้เทมเพลต
 RoutineNamePlaceholder = สรุปประจำเช้า
@@ -1138,6 +1142,8 @@ McpSignedIn = ลงชื่อเข้าใช้แล้ว
 McpSignOut = ออกจากระบบ
 McpFinishInBrowser = ลงชื่อเข้าใช้ให้เสร็จในเบราว์เซอร์ แล้วทดสอบอีกครั้ง
 McpNoServers = ยังไม่มีเซิร์ฟเวอร์ MCP
+McpNotSavedYet = ยังไม่บันทึก: {0} ต้องมีคำสั่งหรือ URL
+McpUsedBy = เอเจนต์ที่ใช้เซิร์ฟเวอร์เหล่านี้:
 Remove = ลบออก
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = การนำทางหลัก

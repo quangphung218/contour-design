@@ -152,20 +152,22 @@ test('LIB-11', 'An upload to the media library does not add a "Media library" pr
 test('LIB-09', 'Generating an image with no provider key points the user to Providers', async ({ d, newPage }) => {
   const { page } = await newPage();
   await page.goto(d.base + '/media');
-  await page.getByTestId('media-tab-generate').click();
+  await page.getByTestId('media-new').click();
   await page.getByTestId('gen-prompt').fill('A cup of green tea');
   await page.getByTestId('gen-no-key').waitFor({ timeout: 8000 });
   await page.getByTestId('gen-no-key').getByRole('button').click();
-  await page.getByTestId('media-providers').or(page.getByTestId('media-provider')).first().waitFor();
+  await page.getByTestId('media-providers').waitFor();
 });
 
 test('LIB-14', 'Media and Templates say "Audio", Generate has one way in, real selects and a Set up providers button', async ({ d, newPage }) => {
   const { page } = await newPage();
   await page.goto(d.base + '/media');
   assert.equal(await page.getByTestId('media-kind-audio').innerText(), 'Audio');
-  await page.getByTestId('media-tab-generate').click();
+  // One way in: the page's Generate button; no Generate tab beside it.
+  assert.equal(await page.getByTestId('media-tab-generate').count(), 0, 'a Generate tab next to the Generate button');
+  await page.getByTestId('media-new').click();
   await page.getByTestId('media-generate').waitFor();
-  assert.equal(await page.getByTestId('media-new').count(), 0, 'a Generate button next to the Generate tab');
+  assert.equal(await page.getByTestId('media-new').getAttribute('aria-pressed'), 'true');
   assert.equal((await page.getByTestId('gen-surface-audio').innerText()).trim(), 'Audio');
   for (const id of ['gen-model', 'gen-aspect', 'gen-target']) {
     const arrow = await page.getByTestId(id).evaluate((e) => getComputedStyle(e).backgroundImage);
@@ -224,7 +226,7 @@ async function fakeFalRefusing() {
 }
 
 async function generate(page, prompt, model) {
-  await page.getByTestId('media-tab-generate').click();
+  await page.getByTestId('media-new').click();
   await page.getByTestId('gen-surface-image').click();
   await until(async () => (await page.getByTestId('gen-model').inputValue()) !== '', 'a model is picked');
   if (model) await page.getByTestId('gen-model').selectOption(model);

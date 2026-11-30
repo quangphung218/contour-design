@@ -108,13 +108,36 @@ try {
   await page.goto(BASE + '/');
   await page.getByTestId('brief').waitFor();
   await page.getByTestId('quick-menu').click();
-  await page.getByTestId('quick-section-mcp').click();
-  await page.waitForURL('**/settings#settings-mcp');
-  await opensAt(page, 'mcp', 'quick menu');
+  await page.getByTestId('quick-section-memory').click();
+  await page.waitForURL('**/settings#settings-memory');
+  await opensAt(page, 'memory', 'quick menu');
   // From the quick menu while Settings is open: only the hash changes.
   await page.getByTestId('quick-menu').click();
-  await page.getByTestId('quick-section-memory').click();
-  await opensAt(page, 'memory', 'quick menu on Settings');
+  await page.getByTestId('quick-section-execution').click();
+  await opensAt(page, 'execution', 'quick menu on Settings');
+  // MCP servers and media providers have a page of their own (one place
+  // per job): the quick menu opens it, and so does an old link to their
+  // Settings section, in place of the address (Back skips it).
+  await page.getByTestId('quick-menu').click();
+  await page.getByTestId('quick-section-mcp').click();
+  await page.waitForURL('**/integrations');
+  await page.getByTestId('mcp-servers').waitFor();
+  await page.getByTestId('quick-menu').click();
+  await page.getByTestId('quick-section-media').click();
+  await page.waitForURL('**/media?tab=providers');
+  await page.getByTestId('media-providers').waitFor();
+  for (const [old, now, shown] of [['mcp', '/integrations', 'mcp-servers'], ['media', '/media?tab=providers', 'media-providers']]) {
+    await page.goto(BASE + '/projects');
+    await page.locator('h1').first().waitFor();
+    await page.goto(BASE + `/settings#settings-${old}`);
+    await page.waitForURL(`**${now}`);
+    await page.getByTestId(shown).waitFor();
+    await page.goBack();
+    await page.waitForURL('**/projects');
+  }
+  await page.goto(BASE + '/settings');
+  assert.equal(await page.getByTestId('settings-nav-mcp').getAttribute('href'), '/integrations');
+  assert.equal(await page.getByTestId('settings-nav-media').getAttribute('href'), '/media?tab=providers');
   // A link from another page, through the router.
   await page.goto(BASE + '/projects');
   await page.locator('h1').first().waitFor();
@@ -134,12 +157,12 @@ try {
   await opensAt(page, 'notifications', 'fresh load');
   await page.reload();
   await opensAt(page, 'notifications', 'reload');
-  // Home's `/mcp` loads Settings anew (`location.set_href`).
+  // Home's `/mcp` opens Integrations (`location.set_href`).
   await page.goto(BASE + '/');
   await page.getByTestId('brief').fill('/mcp');
   await page.getByTestId('brief').press('Enter');
-  await page.waitForURL('**/settings#settings-mcp');
-  await opensAt(page, 'mcp', 'Home /mcp');
+  await page.waitForURL('**/integrations');
+  await page.getByTestId('mcp-servers').waitFor();
   // No section: Settings opens at its top, not where the last page was.
   await page.goto(BASE + '/');
   await page.getByTestId('brief').waitFor();
@@ -174,29 +197,54 @@ try {
   });
   await until(async () => (await current(page)).join() === 'settings-nav-about', 'about marked at the bottom');
 
-  log('2b. MCP Save only with a change');
-  // The list loads after the page shows: an Add before it lands is undone.
-  const listed = page.waitForResponse((r) => r.url().endsWith('/api/mcp/servers') && r.request().method() === 'GET');
+  log('2b. MCP servers save as they change');
+  const servers = async () => (await api('/api/mcp/servers')).body.servers;
+  const puts = [];
+  page.on('request', (r) => { if (r.url().endsWith('/api/mcp/servers') && r.method() === 'PUT') puts.push(r.postDataJSON()); });
+  // The list loads after the page shows: Add waits for it.
   await page.goto(BASE + '/integrations');
-  const save = page.getByTestId('mcp-save');
-  await save.waitFor();
-  await listed;
-  assert.equal(await save.isDisabled(), true, 'Save disabled with nothing to save');
-  assert.equal(await save.evaluate((b) => b.classList.contains('primary')), false, 'Save not primary');
   await page.getByTestId('mcp-add').click();
-  await until(async () => !(await save.isDisabled()), 'Save enabled after Add');
-  assert.equal(await save.evaluate((b) => b.classList.contains('primary')), true, 'Save primary after Add');
-  // A stdio server needs a command: the daemon refuses an empty one (400)
-  // and Save stays on. Save is also off while the request is in flight, so
-  // "off" alone does not prove the save landed: wait for "Saved".
+  assert.equal(await page.getByTestId('mcp-save').count(), 0, 'no Save button');
+  assert.equal(await page.locator('[data-testid="integrations"] h2', { hasText: /^MCP servers$/ }).count(), 0, 'no heading that repeats the tab');
+  // A stdio server needs a command (the daemon refuses an empty one): it
+  // waits for it, and says so, with nothing sent.
+  await page.getByTestId('mcp-waiting').waitFor();
+  assert.equal(puts.length, 0, 'nothing sent for a server without its command');
   await page.getByTestId('mcp-command').fill('mcp-echo');
   await page.getByTestId('mcp-command').press('Tab');
-  await save.click();
-  await page.locator('.row.end > .ok-text').waitFor();
+  await page.getByTestId('mcp-saved').waitFor();
   assert.equal(await page.getByTestId('mcp-error').count(), 0, 'no save error');
-  assert.equal(await save.isDisabled(), true, 'Save disabled again once saved');
-  assert.equal(await save.evaluate((b) => b.classList.contains('primary')), false, 'Save not primary once saved');
-  assert.equal((await api('/api/mcp/servers')).body.servers.length, 1, 'the server saved');
+  assert.equal((await servers()).length, 1, 'the server saved');
+  // A failed save says so and keeps what was typed.
+  await page.route('**/api/mcp/servers', (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"disk full"}}' }) : route.continue()));
+  await page.getByTestId('mcp-args').fill('--loud');
+  await page.getByTestId('mcp-args').press('Tab');
+  await page.getByTestId('mcp-error').waitFor();
+  assert.equal(await page.getByTestId('mcp-args').inputValue(), '--loud', 'what was typed stays');
+  assert.deepEqual((await servers())[0].args ?? [], [], 'nothing saved');
+  await page.unroute('**/api/mcp/servers');
+  // A save on its way does not set back a field typed in meanwhile.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/mcp/servers', async (route) => {
+    if (route.request().method() === 'PUT') await held;
+    await route.continue();
+  });
+  await page.getByTestId('mcp-args').fill('--loud\n-v');
+  await page.getByTestId('mcp-args').press('Tab');
+  // The first save, the refused one, and this one.
+  await until(async () => puts.length >= 3, 'the save after the failed one is sent');
+  await page.getByTestId('mcp-id').fill('echo-typed');
+  release();
+  await page.getByTestId('mcp-saved').waitFor();
+  assert.equal(await page.getByTestId('mcp-id').inputValue(), 'echo-typed', 'the id typed during the save stays');
+  await page.getByTestId('mcp-id').press('Tab');
+  await page.unroute('**/api/mcp/servers');
+  await until(async () => (await servers())[0]?.id === 'echo-typed', 'the id saved once left');
+  assert.deepEqual((await servers())[0].args, ['--loud', '-v'], 'the args saved');
+  // Remove saves too.
+  await page.getByTestId('mcp-remove').click();
+  await until(async () => (await servers()).length === 0, 'the removed server is gone');
 
   log('3. the chat shows the Next chips when a run ends');
   // OD_E2E_CPU_THROTTLE=4 slows the page's CPU 4× (Chromium), as a loaded

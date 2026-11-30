@@ -419,7 +419,7 @@ pub fn Home() -> impl IntoView {
                         on_files=stage_files
                         on_mcp_settings=Callback::new(move |()| {
                             if let Some(w) = web_sys::window() {
-                                let _ = w.location().set_href("/settings#settings-mcp");
+                                let _ = w.location().set_href("/integrations");
                             }
                         })
                         on_notice=Callback::new(move |m: String| error.set(Some(m)))
@@ -593,14 +593,7 @@ pub fn Home() -> impl IntoView {
                             pick=pick_template
                         />
                     }
-                    systems=systems
-                    design_system=design_system
-                    brief=brief
-                    set_chip=Callback::new(set_chip)
-                    brief_ref=brief_ref
                 />
-
-                <super::projects::RecentStrip/>
             </div>
             // Same dialog as the Design systems page: every source, not
             // only a description.

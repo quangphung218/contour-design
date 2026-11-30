@@ -161,8 +161,11 @@ const AUDIO_DURATIONS: [u32; 6] = [5, 10, 15, 30, 60, 120];
 pub fn MediaPage() -> impl IntoView {
     let screen = Tasks::here();
     let template = query_param("template");
+    // `?tab=providers`: Settings and the quick menu send media providers here.
     let tab = RwSignal::new(if template.is_some() {
         Tab::Generate
+    } else if query_param("tab").as_deref() == Some("providers") {
+        Tab::Providers
     } else {
         Tab::Library
     });
@@ -227,7 +230,10 @@ pub fn MediaPage() -> impl IntoView {
 
     let tab_button = move |k: Tab, label: T, glyph: Glyph, key: &'static str| {
         view! {
-            <button class="seg" role="tab" data-testid=format!("media-tab-{key}") class:active=move || tab.get() == k aria-selected=move || (tab.get() == k).to_string() tabindex=move || super::focus::roving(tab.get() == k) on:click=move |_| tab.set(k)>
+            // Generate has no tab (its button is the page's main action):
+            // while it shows, Library takes the Tab key into the tabs.
+            <button class="seg" role="tab" data-testid=format!("media-tab-{key}") class:active=move || tab.get() == k aria-selected=move || (tab.get() == k).to_string()
+                tabindex=move || super::focus::roving(tab.get() == k || (tab.get() == Tab::Generate && k == Tab::Library)) on:click=move |_| tab.set(k)>
                 <span class="seg-label">{icon(glyph)}{t(label)}
                     {(k == Tab::Queue).then(|| view! { <Show when=move || { active() > 0 }><span class="badge accent">{active}</span></Show> })}
                 </span>
@@ -242,14 +248,12 @@ pub fn MediaPage() -> impl IntoView {
                     <h1>{t(T::NavMedia)}</h1>
                     <p class="page-sub">{t(T::MediaPageSub)}</p>
                 </div>
-                // The Generate tab is the same place: no second way in from it.
-                <Show when=move || tab.get() != Tab::Generate>
-                    <button class="btn primary" data-testid="media-new" on:click=move |_| tab.set(Tab::Generate)>{icon(Glyph::Sparkle)}{t(T::GenerateMedia)}</button>
-                </Show>
+                // The one way in to Generate: it has no tab of its own.
+                <button class="btn primary" data-testid="media-new" aria-pressed=move || (tab.get() == Tab::Generate).to_string()
+                    on:click=move |_| tab.set(Tab::Generate)>{icon(Glyph::Sparkle)}{t(T::GenerateMedia)}</button>
             </header>
             <div class="segmented lib-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {tab_button(Tab::Library, T::Library, Glyph::Grid, "library")}
-                {tab_button(Tab::Generate, T::Generate, Glyph::Sparkle, "generate")}
                 {tab_button(Tab::Queue, T::MediaQueue, Glyph::Queue, "queue")}
                 {tab_button(Tab::Providers, T::Providers, Glyph::Settings, "providers")}
                 {tab_button(Tab::Mp4, T::HyperframesMp4, Glyph::Video, "mp4")}
@@ -902,6 +906,7 @@ fn ProvidersView() -> impl IntoView {
     let config = RwSignal::new(None::<Value>);
     let keys = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let urls = RwSignal::new(std::collections::HashMap::<String, String>::new());
+    let models = RwSignal::new(std::collections::HashMap::<String, String>::new());
     let status = RwSignal::new(None::<Result<(), String>>);
     // Providers whose saved key the daemon dropped on the last save.
     let dropped = RwSignal::new(Vec::<String>::new());
@@ -909,30 +914,34 @@ fn ProvidersView() -> impl IntoView {
         screen.spawn(async move {
             if let Ok(v) = api::get::<Value>("/api/media/config").await {
                 // Keep what was typed before the config arrived.
-                urls.update(|u| {
-                    for (id, _, _) in PROVIDERS {
-                        u.entry(id.to_owned()).or_insert_with(|| {
-                            v["providers"][id]["baseUrl"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_owned()
-                        });
-                    }
-                });
+                for (field, key) in [(urls, "baseUrl"), (models, "model")] {
+                    field.update(|u| {
+                        for (id, _, _) in PROVIDERS {
+                            u.entry(id.to_owned()).or_insert_with(|| {
+                                v["providers"][id][key]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_owned()
+                            });
+                        }
+                    });
+                }
                 config.set(Some(v));
             }
         });
     };
     load();
-    let save = move |_| {
+    // `clear`: a provider left out of the map (Clear): its key, URL and
+    // model go.
+    let save = move |clear: Option<&'static str>| {
         let mut providers = serde_json::Map::new();
         for (id, _, _) in PROVIDERS {
+            if clear == Some(id) {
+                continue;
+            }
             let key = keys.with_untracked(|k| k.get(id).cloned().unwrap_or_default());
             let url = urls.with_untracked(|u| u.get(id).cloned().unwrap_or_default());
-            let model = config.with_untracked(|c| {
-                c.as_ref()
-                    .and_then(|c| c["providers"][id]["model"].as_str().map(str::to_owned))
-            });
+            let model = models.with_untracked(|m| m.get(id).cloned().unwrap_or_default());
             providers.insert(id.to_owned(), json!({ "apiKey": key, "preserveApiKey": key.is_empty(), "baseUrl": url, "model": model }));
         }
         let body = json!({ "providers": providers });
@@ -940,6 +949,14 @@ fn ProvidersView() -> impl IntoView {
             match api::put::<_, Value>("/api/media/config", &body).await {
                 Ok(v) => {
                     keys.set(Default::default());
+                    if let Some(id) = clear {
+                        urls.update(|u| {
+                            u.insert(id.to_owned(), String::new());
+                        });
+                        models.update(|m| {
+                            m.insert(id.to_owned(), String::new());
+                        });
+                    }
                     dropped.set(key_dropped(&v));
                     config.set(Some(v));
                     status.set(Some(Ok(())));
@@ -960,10 +977,11 @@ fn ProvidersView() -> impl IntoView {
                         <div class="row">
                             <h3 class="grow">{name}</h3>
                             {move || if configured() {
-                                view! { <span class="badge success">{if from_env() { t(T::KeyFromEnv).to_owned() } else { tf(T::KeySaved, &[&tail()]) }}</span> }.into_any()
+                                view! { <span class="badge success" data-testid=format!("provider-configured-{id}")>{if from_env() { t(T::KeyFromEnv).to_owned() } else { tf(T::KeySaved, &[&tail()]) }}</span> }.into_any()
                             } else {
                                 view! { <span class="badge outline">{t(T::NoKey)}</span> }.into_any()
                             }}
+                            <button class="btn small ghost danger" data-testid=format!("provider-clear-{id}") on:click=move |_| save(Some(id))>{t(T::ClearConfiguration)}</button>
                         </div>
                         <div class="gen-options">
                             <label class="field">
@@ -981,6 +999,12 @@ fn ProvidersView() -> impl IntoView {
                                     prop:value=move || urls.with(|u| u.get(id).cloned().unwrap_or_default())
                                     on:input=live(move |ev| { let v = event_target_value(&ev); urls.update(|u| { u.insert(id.to_owned(), v); }); })/>
                             </label>
+                            <label class="field">
+                                <span>{t(T::Model)}</span>
+                                <input class="input mono" data-testid=format!("provider-model-{id}") placeholder=t(T::ProviderDefault)
+                                    prop:value=move || models.with(|m| m.get(id).cloned().unwrap_or_default())
+                                    on:input=live(move |ev| { let v = event_target_value(&ev); models.update(|m| { m.insert(id.to_owned(), v); }); })/>
+                            </label>
                         </div>
                     </section>
                 }
@@ -994,7 +1018,7 @@ fn ProvidersView() -> impl IntoView {
                     Some(Err(e)) => view! { <span class="error-text">{e}</span> }.into_any(),
                     None => ().into_any(),
                 }}
-                <button class="btn primary" data-testid="providers-save" on:click=save>{t(T::Save)}</button>
+                <button class="btn primary" data-testid="providers-save" on:click=move |_| save(None)>{t(T::Save)}</button>
             </div>
         </div>
     }

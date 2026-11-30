@@ -11,6 +11,8 @@ async function form(newPage, d, { name, prompt, project, eachRun = false }) {
   const p = await newPage();
   const { page } = p;
   await page.goto(d.base + '/automations');
+  // The list comes first: the form opens on New routine.
+  await page.getByTestId('routine-new').click();
   await page.getByTestId('routine-form').waitFor();
   // A new routine starts on "New project each run", not on some project.
   assert.equal(await page.getByTestId('routine-each-run').isChecked(), true, 'new routine targets an existing project');
@@ -28,6 +30,7 @@ test('AUT-01', 'A new routine runs on "Run now" and its run shows as succeeded',
   await page.getByTestId('routine-add').click();
   const routine = page.getByTestId('routine').filter({ hasText: 'Daily summary' });
   await routine.waitFor();
+  await routine.getByTestId('routine-history-toggle').click();
   await routine.getByTestId('routine-run').click();
   await routine.locator('[data-testid="routine-run-row"][data-status="succeeded"]').waitFor({ timeout: 30_000 });
   const files = (await api(`/api/projects/${pid}/files`)).body.files.map((f) => f.path);
@@ -38,6 +41,7 @@ test('AUT-02', 'A schedule that is not a valid cron line is refused with a messa
   const pid = await createProject(d, 'Cron target');
   const before = (await routines(api)).length;
   const { page } = await form(newPage, d, { name: 'Bad cron', prompt: 'Do it', project: pid });
+  await page.getByTestId('schedule-custom').click();
   await page.getByTestId('routine-schedule').fill('61 * * * *');
   await page.getByTestId('routine-add').click();
   const err = page.getByTestId('routine-error');
@@ -76,6 +80,7 @@ test('AUT-05', 'Running a routine whose project was deleted fails with a readabl
   await api(`/api/projects/${pid}`, { method: 'DELETE' });
   await page.reload();
   await routine.waitFor();
+  await routine.getByTestId('routine-history-toggle').click();
   await routine.getByTestId('routine-run').click();
   // Either the run is refused with a message or it is recorded as failed.
   const refused = page.locator('[data-testid="routine-error"], [role="alert"], .error-text').first();
@@ -92,16 +97,19 @@ test('AUT-06', 'After saving or cancelling an edit of a routine on a project, th
   await page.getByTestId('routine-add').click();
   const routine = page.getByTestId('routine').filter({ hasText: 'On a project' });
   await routine.waitFor();
+  // The form closes after a save or a cancel; New routine opens it fresh.
   const fresh = async (label) => {
+    await until(async () => (await page.getByTestId('routine-form').count()) === 0, `form closed ${label}`);
+    await page.getByTestId('routine-new').click();
     assert.equal(await page.getByTestId('routine-each-run').isChecked(), true, `${label}: the form kept "Existing project"`);
     assert.equal(await page.getByTestId('routine-name').inputValue(), '', `${label}: the name stayed`);
+    await page.getByTestId('routine-cancel-edit').click();
   };
   await fresh('after adding');
   for (const how of ['save', 'cancel']) {
     await routine.getByTestId('routine-edit').click();
     await until(async () => (await page.getByTestId('routine-reuse').isChecked()), `edit fills ${how}`);
     await page.getByTestId(how === 'save' ? 'routine-add' : 'routine-cancel-edit').click();
-    await until(async () => (await page.getByTestId('routine-name').inputValue()) === '', `form cleared after ${how}`);
     await fresh(`after ${how}`);
   }
 });
@@ -116,7 +124,7 @@ test('AUT-07', 'Add pressed twice quickly saves one routine, not two that each r
   });
   await page.getByTestId('routine-add').dblclick();
   await page.getByTestId('routine').filter({ hasText: 'Twice pressed' }).first().waitFor();
-  await until(async () => (await page.getByTestId('routine-name').inputValue()) === '', 'form cleared');
+  await until(async () => (await page.getByTestId('routine-form').count()) === 0, 'form closed once saved');
   await Promise.all(sent);
   assert.equal((await routines(api)).length, before + 1, `${sent.length} saves sent for one press`);
 });

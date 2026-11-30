@@ -213,6 +213,9 @@ CreateLiveArtifact = 라이브 아티팩트 만들기
 CreateFromTemplate = 템플릿으로 생성
 # Settings
 SettingsSections = 설정 섹션
+ManageIn = {0}에서 관리
+SettingsElsewhere = 전용 페이지
+SettingsElsewhereHint = 쓰는 곳에서 설정합니다.
 SettingsModels = 모델 및 제공업체
 SettingsModelsHint = 이 컴퓨터에 설치된 코딩 에이전트를 실행하거나, 직접 발급한 API 키로 모델 제공업체를 호출하세요.
 ExecutionMode = 실행 모드
@@ -385,6 +388,7 @@ Credits = 크레딧
 MetricActive = 활성
 MetricPaused = 일시 정지
 MetricTemplates = 템플릿
+RoutinesCounts = 활성 {0} · 일시 중지 {1}
 EditRoutine = 자동화 편집
 UseTemplate = 템플릿 사용
 RoutineNamePlaceholder = 아침 브리핑
@@ -1138,6 +1142,8 @@ McpSignedIn = 로그인됨
 McpSignOut = 로그아웃
 McpFinishInBrowser = 브라우저에서 로그인을 마친 후 다시 테스트하세요.
 McpNoServers = 아직 MCP 서버가 없습니다.
+McpNotSavedYet = 아직 저장 안 됨: {0}에 명령 또는 URL이 필요합니다.
+McpUsedBy = 이 서버를 쓰는 에이전트:
 Remove = 제거
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = 기본 탐색

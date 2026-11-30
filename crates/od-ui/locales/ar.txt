@@ -213,6 +213,9 @@ CreateLiveArtifact = إنشاء عنصر حيّ
 CreateFromTemplate = إنشاء من قالب
 # Settings
 SettingsSections = أقسام الإعدادات
+ManageIn = الإدارة في {0}
+SettingsElsewhere = في صفحاتها الخاصة
+SettingsElsewhereHint = تُضبط حيث تُستخدم.
 SettingsModels = النماذج والمزودون
 SettingsModelsHint = شغّل وكيل برمجة مثبّتًا على هذا الجهاز، أو استدعِ مزوّد نماذج بمفتاح API الخاص بك.
 ExecutionMode = وضع التنفيذ
@@ -385,6 +388,7 @@ Credits = شكر وتقدير
 MetricActive = نشط
 MetricPaused = متوقّف مؤقتًا
 MetricTemplates = قوالب
+RoutinesCounts = {0} نشط · {1} متوقف
 EditRoutine = تعديل الأتمتة
 UseTemplate = استخدام القالب
 RoutineNamePlaceholder = الإحاطة الصباحية
@@ -1138,6 +1142,8 @@ McpSignedIn = تم تسجيل الدخول
 McpSignOut = تسجيل الخروج
 McpFinishInBrowser = أكمل تسجيل الدخول في المتصفح ثم اختبر مجددًا.
 McpNoServers = لا توجد خوادم MCP بعد.
+McpNotSavedYet = لم يُحفظ بعد: {0} يحتاج إلى أمر أو URL.
+McpUsedBy = الوكلاء الذين يستخدمون هذه الخوادم:
 Remove = إزالة
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = التنقل الرئيسي

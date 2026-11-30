@@ -330,6 +330,8 @@ try {
     return runs[0]?.status === 'succeeded';
   }, 'routine run succeeded', 30_000);
   await page.goto(`${BASE}/automations`);
+  // The run history is closed at first.
+  await page.getByTestId('routine-history-toggle').click();
   const crystallize = page.getByTestId('routine-crystallize');
   await crystallize.waitFor();
   await crystallize.click();

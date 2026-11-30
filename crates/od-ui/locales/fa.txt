@@ -213,6 +213,9 @@ CreateLiveArtifact = ایجاد آرتیفکت زنده
 CreateFromTemplate = ایجاد از قالب
 # Settings
 SettingsSections = بخش‌های تنظیمات
+ManageIn = مدیریت در {0}
+SettingsElsewhere = در صفحه‌های خودشان
+SettingsElsewhereHint = همان‌جا که استفاده می‌شوند تنظیم کنید.
 SettingsModels = مدل‌ها و ارائه‌دهندگان
 SettingsModelsHint = یک agent کدنویسی نصب‌شده روی این دستگاه را اجرا کنید، یا با کلید API خودتان یک ارائه‌دهنده مدل را فراخوانی کنید.
 ExecutionMode = حالت اجرا
@@ -385,6 +388,7 @@ Credits = قدردانی
 MetricActive = فعال
 MetricPaused = متوقف‌شده موقت
 MetricTemplates = قالب‌ها
+RoutinesCounts = {0} فعال · {1} متوقف
 EditRoutine = ویرایش اتوماسیون
 UseTemplate = استفاده از قالب
 RoutineNamePlaceholder = خلاصه صبحگاهی
@@ -1138,6 +1142,8 @@ McpSignedIn = وارد شده
 McpSignOut = خروج
 McpFinishInBrowser = ورود را در مرورگر کامل کنید، سپس دوباره آزمایش کنید.
 McpNoServers = هنوز سرور MCP‌ای نیست.
+McpNotSavedYet = هنوز ذخیره نشده: {0} به دستور یا URL نیاز دارد.
+McpUsedBy = ایجنت‌هایی که از این سرورها استفاده می‌کنند:
 Remove = حذف
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = ناوبری اصلی

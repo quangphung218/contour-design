@@ -239,40 +239,46 @@ try {
   await page.getByTestId('assistant-msg').first().getByText('Qoder says hello from the mock.').waitFor();
   results.qoderChat = 'ok';
 
-  // 4. Settings ▸ media providers: every added provider has a card, and a
-  // save keeps the keys of the others.
-  await page.goto(BASE + '/settings');
-  const providers = page.locator('[data-testid="media-provider"]');
+  // 4. Media ▸ Providers (their one place; Settings links there): every
+  // added provider has a card, a save keeps the keys of the others, and a
+  // model is set and cleared there too.
+  await page.goto(BASE + '/media?tab=providers');
+  const providers = page.locator('[data-testid^="provider-key-"]:not([data-testid^="provider-key-dropped"])');
   await providers.first().waitFor();
-  const ids = await providers.evaluateAll((els) => els.map((e) => e.getAttribute('data-provider')));
+  const ids = await providers.evaluateAll((els) => els.map((e) => e.dataset.testid.replace('provider-key-', '')));
   for (const id of ['volcengine', 'grok', 'nanobanana', 'imagerouter', 'openrouter', 'custom-image', 'leonardo', 'minimax', 'fishaudio', 'senseaudio', 'aihubmix', 'tavily']) {
     assert.ok(ids.includes(id), `${id} card`);
   }
-  const tav = page.locator('[data-testid="media-provider"][data-provider="tavily"]');
-  await tav.getByTestId('media-key').fill('tvly-e2e-1');
-  await tav.getByTestId('media-base-url').fill(TAVILY);
-  const grok = page.locator('[data-testid="media-provider"][data-provider="grok"]');
-  await grok.getByTestId('media-key').fill('xai-e2e-5678');
-  await page.getByTestId('media-save').click();
-  await tav.getByTestId('media-configured').waitFor();
-  await grok.getByTestId('media-key').fill('');
-  await page.getByTestId('media-save').click();
-  await sleep(300);
-  const cfg = (await api('/api/media/config')).body.providers;
+  await page.getByTestId('provider-key-tavily').fill('tvly-e2e-1');
+  await page.getByTestId('provider-url-tavily').fill(TAVILY);
+  await page.getByTestId('provider-key-grok').fill('xai-e2e-5678');
+  await page.getByTestId('provider-model-grok').fill('grok-2-image');
+  await page.getByTestId('providers-save').click();
+  await page.getByTestId('provider-configured-tavily').waitFor();
+  await page.getByTestId('providers-save').click();
+  await page.getByTestId('providers-saved').waitFor();
+  let cfg = (await api('/api/media/config')).body.providers;
   assert.equal(cfg.grok.apiKeyTail, '5678', 'a second save keeps the stored key');
+  assert.equal(cfg.grok.model, 'grok-2-image', 'the model saved');
   assert.equal(cfg.tavily.configured, true);
   results.mediaProviders = 'ok';
-  // QA-069 in Settings: a new base URL with the key left empty drops the
-  // saved key; the card and the save message say so, not a plain "Saved",
-  // and the next save has nothing more to report.
-  await grok.getByTestId('media-base-url').fill('http://127.0.0.1:9/v1');
-  await page.getByTestId('media-save').click();
-  await grok.getByTestId('media-key-dropped').waitFor();
-  assert.match(await page.getByTestId('media-saved-key-dropped').textContent(), /Grok/);
+  // QA-069: a new base URL with the key left empty drops the saved key;
+  // the card and the save message say so, not a plain "Saved", and the
+  // next save has nothing more to report.
+  await page.getByTestId('provider-url-grok').fill('http://127.0.0.1:9/v1');
+  await page.getByTestId('providers-save').click();
+  await page.getByTestId('provider-key-dropped-grok').waitFor();
+  assert.match(await page.getByTestId('providers-key-dropped').textContent(), /Grok/);
   assert.equal((await api('/api/media/config')).body.providers.grok.configured, false, 'the daemon dropped the key');
-  await page.getByTestId('media-save').click();
-  await until(async () => (await page.getByTestId('media-saved-key-dropped').count()) === 0, 'plain Saved');
-  assert.equal(await grok.getByTestId('media-key-dropped').count(), 0, 'notice gone once nothing was dropped');
+  await page.getByTestId('providers-save').click();
+  await until(async () => (await page.getByTestId('providers-key-dropped').count()) === 0, 'plain Saved');
+  assert.equal(await page.getByTestId('provider-key-dropped-grok').count(), 0, 'notice gone once nothing was dropped');
+  // Clear takes its URL and model away, and keeps the others.
+  await page.getByTestId('provider-clear-grok').click();
+  await until(async () => (await api('/api/media/config')).body.providers.grok?.model !== 'grok-2-image', 'grok cleared');
+  cfg = (await api('/api/media/config')).body.providers;
+  assert.equal(cfg.tavily.configured, true, 'Clear keeps the other providers');
+  assert.equal(await page.getByTestId('provider-model-grok').inputValue(), '', 'the model field emptied');
   results.settingsKeyDropped = 'ok';
 
   // 5. Research through the daemon with the stored Tavily key.
@@ -329,11 +335,8 @@ try {
       await p.getByTestId('deepseek-harness-setup-detect').click();
       await p.getByTestId('deepseek-harness-setup-error').waitFor();
     });
-    await shot('settings-media-providers', async (p) => {
-      await p.keyboard.press('Escape');
-      await p.locator('[data-testid="media-provider"][data-provider="volcengine"]').scrollIntoViewIfNeeded();
-    });
     await shot('media-page-providers', async (p) => {
+      await p.keyboard.press('Escape');
       await p.goto(BASE + '/media');
       await p.getByTestId('media-tab-providers').click();
       await p.locator('[data-testid="provider-volcengine"]').scrollIntoViewIfNeeded();

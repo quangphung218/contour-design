@@ -222,8 +222,8 @@ try {
   // Quick menu ▸ Settings section, from the Studio.
   await go(studio);
   await page.getByTestId('quick-menu').click();
-  await leavesAfterClick(() => page.getByTestId('quick-section-mcp').click(), (u) => u === '/settings#settings-mcp', 'quick menu section');
-  await page.locator('#settings-mcp').waitFor();
+  await leavesAfterClick(() => page.getByTestId('quick-section-memory').click(), (u) => u === '/settings#settings-memory', 'quick menu section');
+  await page.locator('#settings-memory').waitFor();
   // Templates ▸ an image prompt ▸ Generate opens Media with it.
   await page.goto(`${BASE}/templates?tab=image`);
   await page.getByTestId('prompt-card').first().waitFor({ timeout: 15_000 });
