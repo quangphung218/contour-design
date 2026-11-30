@@ -241,10 +241,10 @@ Contour knows 26 agent CLIs. The common ones:
 | GitHub Copilot CLI | `copilot` |
 | OpenCode | `opencode-cli`, then `opencode` |
 | Qwen Code | `qwen` |
-| Gemini CLI | `gemini` |
 
-The rest (Kimi, Kiro, Devin, Amp, Aider and more) are listed in
-[features.md](features.md#agents).
+Nine more agents speak ACP (Kimi, Hermes, Kiro, Kilo, Mistral Vibe, Trae,
+DeepSeek Reasonix, Devin for Terminal, Gemini CLI). The rest, such as Amp,
+Aider and DeepSeek Harness, are listed in [features.md](features.md#agents).
 
 **No agent?** Choose **API key** on the first screen (or **Use an API key
 instead**) and paste a key for Anthropic, OpenAI, Azure OpenAI or one of the
