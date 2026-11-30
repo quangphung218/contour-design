@@ -18,9 +18,10 @@
     <!-- Strings of the languages beyond en/vi, fetched when picked (src/i18n.rs). -->
     <link data-trunk rel="copy-dir" href="locales" />
     <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin />
-    <!-- Terminal tab (vendored, see vendor/xterm/README.md): globals Terminal, FitAddon. -->
-    <script data-trunk src="vendor/xterm/xterm.js"></script>
-    <script data-trunk src="vendor/xterm/addon-fit.js"></script>
+    <!-- Terminal tab (vendored, see vendor/xterm/README.md): globals Terminal, FitAddon,
+         served at /xterm/ and loaded on the first terminal opened (src/app/terminal.rs). -->
+    <link data-trunk rel="copy-dir" href="vendor/xterm" />
+    <!-- Trunk.toml drops the wasm preload trunk adds: WebKit downloaded the wasm twice. -->
     <link data-trunk rel="rust" data-bin="od-ui" data-wasm-opt="z" />
   </head>
   <body></body>

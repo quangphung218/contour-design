@@ -1096,6 +1096,16 @@ pub struct ListQuery {
     project_id: Option<String>,
     #[serde(default)]
     conversation_id: Option<String>,
+    /// What the UI's run watcher asks on each poll (`od-ui` `notify.rs`):
+    /// the runs still going and the runs made at or after `since` (ms),
+    /// not the whole history again.
+    #[serde(default)]
+    since: Option<i64>,
+}
+
+/// Whether `since` lists a run: still going, or made at or after it.
+fn since_keeps(since: Option<i64>, status: RunStatus, created_at: i64) -> bool {
+    since.is_none_or(|s| !status.is_terminal() || created_at >= s)
 }
 
 pub async fn list(
@@ -1116,6 +1126,7 @@ pub async fn list(
                     .is_none_or(|c| r.meta().conversation_id.as_deref() == Some(c))
         })
         .map(|r| r.info())
+        .filter(|r| since_keeps(q.since, r.status, r.created_at))
         .collect();
     ApiJson(RunsResponse { runs })
 }
@@ -1276,6 +1287,18 @@ mod tests {
             .iter()
             .map(|s| (s.id.as_str(), s.source, s.found))
             .collect()
+    }
+
+    /// The run watcher's poll: a run going is listed however old, an ended
+    /// one only when made at or after `since`; no `since` lists them all.
+    #[test]
+    fn since_lists_the_runs_going_and_the_ones_made_since() {
+        assert!(since_keeps(Some(100), RunStatus::Running, 5));
+        assert!(since_keeps(Some(100), RunStatus::Succeeded, 100));
+        assert!(since_keeps(Some(100), RunStatus::Failed, 150));
+        assert!(!since_keeps(Some(100), RunStatus::Succeeded, 99));
+        assert!(!since_keeps(Some(100), RunStatus::Canceled, 0));
+        assert!(since_keeps(None, RunStatus::Failed, 0));
     }
 
     const ALL: fn(&str) -> Option<TurnSkillKind> = |_| Some(TurnSkillKind::Skill);

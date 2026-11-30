@@ -3,7 +3,8 @@
 //! drops the socket; switching back reattaches and the daemon replays the
 //! scrollback. Closing the tab ends the shell. The screen is xterm.js
 //! (vendored in `vendor/xterm`), so full-screen programs like vim and top
-//! draw as in a native terminal.
+//! draw as in a native terminal. It is loaded on the first terminal
+//! opened ([`xterm_ready`]), not with the app: 489 KB most sessions never use.
 
 use super::api;
 use super::studio::StudioCtx;
@@ -119,6 +120,50 @@ fn socket_url(id: &str) -> Option<String> {
 
 /// The bits of the xterm.js API the tab uses (globals from
 /// `vendor/xterm/*.js`).
+/// Where `index.html` copies `vendor/xterm` (`copy-dir`), in load order.
+const XTERM_SCRIPTS: [&str; 2] = ["/xterm/xterm.js", "/xterm/addon-fit.js"];
+
+thread_local! {
+    /// The load of each of [`XTERM_SCRIPTS`], shared by every terminal;
+    /// dropped if one fails, so the next terminal opened tries again.
+    static XTERM: std::cell::RefCell<[Option<js_sys::Promise>; 2]> = const { std::cell::RefCell::new([None, None]) };
+}
+
+/// A `<script src>` added to the page; resolves once it has run.
+fn load_script(src: &'static str) -> js_sys::Promise {
+    js_sys::Promise::new(&mut |resolve, reject| {
+        let el = document()
+            .create_element("script")
+            .ok()
+            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+        let (Some(el), Some(head)) = (el, document().head()) else {
+            let _ = reject.call0(&JsValue::NULL);
+            return;
+        };
+        let _ = el.set_attribute("src", src);
+        el.set_onload(Some(&resolve));
+        el.set_onerror(Some(&reject));
+        let _ = head.append_child(&el);
+    })
+}
+
+/// Resolves once xterm.js and its fit addon (`Terminal`, `FitAddon`) are
+/// there; the first call loads them, one after the other.
+async fn xterm_ready() -> bool {
+    for (i, src) in XTERM_SCRIPTS.into_iter().enumerate() {
+        let load = XTERM.with(|x| {
+            x.borrow_mut()[i]
+                .get_or_insert_with(|| load_script(src))
+                .clone()
+        });
+        if wasm_bindgen_futures::JsFuture::from(load).await.is_err() {
+            XTERM.with(|x| *x.borrow_mut() = [None, None]);
+            return false;
+        }
+    }
+    true
+}
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_name = Terminal)]
@@ -264,12 +309,24 @@ pub fn TerminalView(id: String) -> impl IntoView {
     let exited = RwSignal::new(None::<u64>);
     let conn: StoredValue<Option<SendWrapper<Conn>>> = StoredValue::new(None);
     let host = NodeRef::<html::Div>::new();
+    let tasks = tasks::Tasks::here();
+    let loading = StoredValue::new(false);
 
     Effect::new(move |_| {
         if let Some(el) = host.get()
             && conn.with_value(Option::is_none)
+            && !loading.get_value()
         {
-            conn.set_value(connect(&id, &el, exited).map(SendWrapper::new));
+            loading.set_value(true);
+            let (id, el) = (id.clone(), SendWrapper::new(el));
+            // Gone by then (tab switched): the task stops, nothing connects.
+            tasks.spawn(async move {
+                let ready = xterm_ready().await;
+                loading.set_value(false);
+                if ready && conn.with_value(Option::is_none) {
+                    conn.set_value(connect(&id, &el, exited).map(SendWrapper::new));
+                }
+            });
         }
     });
     let resize = window_event_listener(ev::resize, move |_| {

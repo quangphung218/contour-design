@@ -10,3 +10,16 @@ filehash = true
 port = 8080
 [[proxy]]
 backend = "http://127.0.0.1:7456/api/"
+
+# No preload of the wasm (trunk adds one, with no option to leave it out):
+# WebKit (Safari, the desktop app's WKWebView) does not match it to the
+# loader's fetch and downloaded the 15 MB wasm twice; without it each
+# engine downloads it once (perf audit 30/11). Checked by
+# `e2e/bridge.e2e.mjs` (`firstLoad`, WebKit).
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["-c", "f=\"$TRUNK_STAGING_DIR/index.html\" && sed -i.bak 's|<link rel=\"preload\" href=\"[^\"]*_bg\\.wasm\"[^>]*>||' \"$f\" && rm \"$f.bak\""]
+[hooks.windows]
+command = "powershell"
+command_arguments = ["-NoProfile", "-Command", "$f = Join-Path $env:TRUNK_STAGING_DIR 'index.html'; $s = [IO.File]::ReadAllText($f) -replace '<link rel=\"preload\" href=\"[^\"]*_bg\\.wasm\"[^>]*>', ''; [IO.File]::WriteAllText($f, $s)"]
