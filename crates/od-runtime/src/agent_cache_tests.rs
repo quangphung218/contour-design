@@ -232,7 +232,8 @@ async fn a_request_during_a_detection_waits_for_it() {
     }
     let asked = cache.detect_all(&path, &no_env(), false).await;
     warm.await.unwrap();
-    assert!(asked.cached, "read the first detection's result");
+    // Just probed: not `cached`, so the handler does not start a 2nd probe.
+    assert!(!asked.cached, "read the first detection's result as fresh");
     assert!(claude(&asked.agents).available);
     let once = starts(dir.path());
     AgentCache::default()

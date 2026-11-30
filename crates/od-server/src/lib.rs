@@ -276,20 +276,18 @@ pub async fn serve(opts: ServeOptions) -> anyhow::Result<()> {
     let local = listener.local_addr()?;
     // Before the daemon is announced: a signal right after is not missed.
     let stop = shutdown_signal()?;
-    lock.record_url(&format!("http://{local}"))
-        .context("recording the daemon url")?;
     // The store (then the runs it ends), the content index and the agents'
     // `PATH` need nothing of each other: started together.
     let data_dir = opts.data_dir.clone();
     let roots = ContentRoots::bundled(&opts.resource_root).with_user_root(opts.data_dir.root());
-    let lock = &lock;
+    let lock_ref = &lock;
     let (store_and_runs, content, engine) = tokio::join!(
         async move {
             // Start-up, before any request: no span to keep (tests/spawn_in_span.rs).
             let store = tokio::task::spawn_blocking(move || Store::open(data_dir))
                 .await?
                 .context("opening the data store")?;
-            let runs = open_runs(&store, lock).await?;
+            let runs = open_runs(&store, lock_ref).await?;
             anyhow::Ok((store, runs))
         },
         // Start-up, before any request: no span to keep (tests/spawn_in_span.rs).
@@ -305,6 +303,10 @@ pub async fn serve(opts: ServeOptions) -> anyhow::Result<()> {
     );
     let (store, runs) = store_and_runs?;
     let content = content?;
+    // Announced once the store is migrated: a client (or the next daemon,
+    // tests/daemon_lock.rs) that sees the URL finds the DB ready.
+    lock.record_url(&format!("http://{local}"))
+        .context("recording the daemon url")?;
     let mut ports = vec![local.port()];
     if let Some(web) = std::env::var("OD_WEB_PORT")
         .ok()

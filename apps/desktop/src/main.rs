@@ -162,7 +162,6 @@ async fn start_daemon(data_dir: DataDir, resource_root: PathBuf) -> anyhow::Resu
     // collides on the port (the data dir lock above refuses a second daemon).
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let local = listener.local_addr()?;
-    data_lock::record(&mut lock, data_dir.root(), &format!("http://{local}"))?;
     // The store (then the runs it ends), the content index and the login
     // shell's `PATH` (up to 3 s) need nothing of each other: started together.
     let roots = ContentRoots::bundled(&resource_root).with_user_root(data_dir.root());
@@ -180,6 +179,8 @@ async fn start_daemon(data_dir: DataDir, resource_root: PathBuf) -> anyhow::Resu
     );
     let (store, runs) = store_and_runs?;
     let content = content?;
+    // Announced once the store is migrated: whoever reads the URL finds the DB ready.
+    data_lock::record(&mut lock, data_dir.root(), &format!("http://{local}"))?;
     let state = AppState {
         store: Arc::new(store),
         content: Arc::new(content),
@@ -2883,6 +2884,12 @@ mod tests {
             assert_eq!(start.matches(part).count(), 1, "{part}");
         }
         assert!(!start.contains("with_login_path().await"), "{start}");
+        // The URL is recorded after the store is migrated (a reader of the
+        // lock may open the DB at once).
+        let record = start
+            .find("data_lock::record(&mutlock,")
+            .expect("the URL recorded");
+        assert!(end < record, "the URL is recorded after the join: {start}");
         assert!(
             start.contains("detect_agents_early(&state);"),
             "the agents are detected before the window asks"

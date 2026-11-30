@@ -128,11 +128,12 @@ impl AgentCache {
             };
         }
         let _one = self.gate.lock().await;
-        // A detection that held the gate may have found them meanwhile.
+        // A detection that held the gate found them meanwhile: just probed, so
+        // not `cached` (else the caller refreshes again, a 2nd full probe at start).
         if let Some(agents) = self.all_cached(path, env, byok_configured).await {
             return Detected {
                 agents,
-                cached: true,
+                cached: false,
             };
         }
         let agents = self.probe(path, env, byok_configured, false).await;
