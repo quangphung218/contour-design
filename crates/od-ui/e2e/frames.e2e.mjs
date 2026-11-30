@@ -276,6 +276,16 @@ async function run(engine, name, deck) {
       log(name, 'failed; page:', JSON.stringify(state));
       log(name, 'console:', JSON.stringify(said.slice(-20)));
       log(name, 'open requests:', JSON.stringify([...open.values()]));
+      // Is the daemon stuck, or only this browser's requests? Ask both.
+      const probe = async (how, go) => {
+        const t = Date.now();
+        const got = await go().catch((err) => err.name ?? String(err));
+        log(name, `${how}: ${got} in ${Date.now() - t} ms`);
+      };
+      await probe('daemon from node', () => fetch(`${BASE}/api/projects/${deck.id}`, { signal: AbortSignal.timeout(5000) }).then((r) => r.status));
+      await probe('daemon from the page', () =>
+        page.evaluate((u) => fetch(u, { signal: AbortSignal.timeout(5000) }).then((r) => r.status).catch((e) => e.name), `/api/projects/${deck.id}`),
+      );
     }
     throw e;
   } finally {
