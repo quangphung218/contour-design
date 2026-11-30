@@ -38,7 +38,7 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
 | `make test` | tests only |
 | `make lint` | fmt, clippy native and clippy for `wasm32` |
 | `make e2e` | Playwright e2e (real daemon, mock agent, loopback only) |
-| `make demo-gif` | record `docs/images/demo.gif` for the README (scripted demo agent, needs ffmpeg) |
+| `make demo-gif` | record `docs/images/demo.gif` and the README screenshots (`home.png`, `studio.png`, `studio-dark.png`) with the scripted demo agent; needs ffmpeg |
 | `make deny` | cargo-deny: licences, advisories, bans, sources |
 | `make links` | relative links and anchors in Markdown |
 | `make commitlint` | commit messages since `main` |
@@ -270,8 +270,10 @@ Scenarios: `studio`, `design-system`, `library`, `manage`, `chat`, `files`,
 of failures go to `crates/od-ui/e2e/test-results/`. `screens.mjs` captures
 every main screen in light and dark for design review.
 `demo.mjs` (`make demo-gif`, or `run.sh demo.mjs`) records the README demo with
-the scripted agent in `e2e/demo-agent`, which streams a short plan and writes
-a finished page, so every recording is the same.
+the scripted agent in `e2e/demo-agent`, which streams a short plan, writes a
+finished page and applies one pinned comment, so every recording is the same.
+It keeps the GIF under 4 MB (smaller, fewer colours, then slower) and takes the
+README screenshots of the same project in `docs/images/`.
 
 After changing `content/skills` or `content/design-templates`, regenerate the
 golden files the content tests compare against with
