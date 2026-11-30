@@ -270,15 +270,6 @@ pub async fn serve(opts: ServeOptions) -> anyhow::Result<()> {
     }
     let started = std::time::Instant::now();
     let mut lock = DaemonLock::acquire(opts.data_dir.root())?;
-    let data_dir = opts.data_dir.clone();
-    // Start-up, before any request: no span to keep (tests/spawn_in_span.rs).
-    let store = tokio::task::spawn_blocking(move || Store::open(data_dir))
-        .await?
-        .context("opening the data store")?;
-    let roots = ContentRoots::bundled(&opts.resource_root).with_user_root(opts.data_dir.root());
-    // Start-up, before any request: no span to keep (tests/spawn_in_span.rs).
-    let content = tokio::task::spawn_blocking(move || ContentStore::load(roots)).await?;
-
     let listener = tokio::net::TcpListener::bind((opts.host.as_str(), opts.port))
         .await
         .with_context(|| format!("binding {}:{}", opts.host, opts.port))?;
@@ -287,13 +278,33 @@ pub async fn serve(opts: ServeOptions) -> anyhow::Result<()> {
     let stop = shutdown_signal()?;
     lock.record_url(&format!("http://{local}"))
         .context("recording the daemon url")?;
-    let runs = open_runs(&store, &lock).await?;
-    let engine = od_runtime::EngineConfig::from_env();
-    let engine = if opts.login_path {
-        engine.with_login_path().await
-    } else {
-        engine
-    };
+    // The store (then the runs it ends), the content index and the agents'
+    // `PATH` need nothing of each other: started together.
+    let data_dir = opts.data_dir.clone();
+    let roots = ContentRoots::bundled(&opts.resource_root).with_user_root(opts.data_dir.root());
+    let lock = &lock;
+    let (store_and_runs, content, engine) = tokio::join!(
+        async move {
+            // Start-up, before any request: no span to keep (tests/spawn_in_span.rs).
+            let store = tokio::task::spawn_blocking(move || Store::open(data_dir))
+                .await?
+                .context("opening the data store")?;
+            let runs = open_runs(&store, lock).await?;
+            anyhow::Ok((store, runs))
+        },
+        // Start-up, before any request: no span to keep (tests/spawn_in_span.rs).
+        tokio::task::spawn_blocking(move || ContentStore::load(roots)),
+        async {
+            let engine = od_runtime::EngineConfig::from_env();
+            if opts.login_path {
+                engine.with_login_path().await
+            } else {
+                engine
+            }
+        },
+    );
+    let (store, runs) = store_and_runs?;
+    let content = content?;
     let mut ports = vec![local.port()];
     if let Some(web) = std::env::var("OD_WEB_PORT")
         .ok()
@@ -319,6 +330,7 @@ pub async fn serve(opts: ServeOptions) -> anyhow::Result<()> {
         platform: Platform::from_env(),
     };
     let _flusher = runs.spawn_flusher();
+    routes::runs::detect_agents_early(&state);
     tracing::info!(
         url = %format!("http://{local}"),
         data_dir = %opts.data_dir.root().display(),

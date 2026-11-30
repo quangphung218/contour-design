@@ -11,9 +11,9 @@ use futures_util::stream;
 use od_content::prompt::{self, PromptInput, TranscriptTurn};
 use od_content::skills::skill_cwd_alias_segment;
 use od_contracts::{
-    AgentsResponse, ChatRequest, CommentStatus, CreateRunResponse, ErrorCode, MessageRole,
-    RunActionResponse, RunResponse, RunStatus, RunsResponse, SkillSource, SteerRequest, TurnSkill,
-    TurnSkillKind, UpdateCommentRequest, sse,
+    AgentInfo, AgentsResponse, ChatRequest, CommentStatus, CreateRunResponse, ErrorCode,
+    MessageRole, RunActionResponse, RunResponse, RunStatus, RunsResponse, SkillSource,
+    SteerRequest, TurnSkill, TurnSkillKind, UpdateCommentRequest, sse,
 };
 use od_runs::{Run, RunMeta, RunsError};
 use od_runtime::env::{RunEnv, agent_env};
@@ -1180,7 +1180,6 @@ pub async fn steer(
     }
 }
 
-/// `GET /api/agents`: fresh detection, never cached on disk.
 /// Whether a BYOK key is saved, which makes the BYOK agent available.
 pub(crate) fn byok_configured(state: &AppState) -> bool {
     state
@@ -1191,37 +1190,65 @@ pub(crate) fn byok_configured(state: &AppState) -> bool {
         .is_some()
 }
 
+/// `GET /api/agents`: from the daemon's memory while each agent's binary
+/// and `PATH` are as they were (`od_runtime::agent_cache`), the others
+/// probed now. An answer all from memory is followed by a detection in the
+/// background, for the next request.
 pub async fn agents(State(state): State<AppState>) -> ApiJson<AgentsResponse> {
     let config = state.runs.engine.config();
-    let agents = od_runtime::detect::detect_all_in(
-        config.path.clone(),
-        config.base_env.clone(),
-        byok_configured(&state),
-    )
-    .await;
+    let env = Arc::new(config.base_env.clone());
+    let byok = byok_configured(&state);
+    let detected = state.runs.agents.detect_all(&config.path, &env, byok).await;
+    if detected.cached {
+        let cache = Arc::clone(&state.runs.agents);
+        crate::spawn::spawn_in_span(async move {
+            cache.refresh_if_idle(&config.path, &env, byok).await;
+        });
+    }
+    found(&state, detected.agents).await
+}
+
+/// Records setup step 2 when an agent CLI is available.
+async fn found(state: &AppState, agents: Vec<AgentInfo>) -> ApiJson<AgentsResponse> {
     if agents
         .iter()
         .any(|a| a.available && a.id != od_runtime::def::BYOK.id)
     {
-        crate::routes::manage::usage::record_setup(&state, od_contracts::SetupStep::AgentFound)
+        crate::routes::manage::usage::record_setup(state, od_contracts::SetupStep::AgentFound)
             .await;
     }
     ApiJson(AgentsResponse { agents })
+}
+
+/// Start-up: the first detection runs before the window asks, so its
+/// `GET /api/agents` waits for this one instead of starting its own.
+pub fn detect_agents_early(state: &AppState) {
+    let config = state.runs.engine.config();
+    let byok = byok_configured(state);
+    let cache = Arc::clone(&state.runs.agents);
+    crate::spawn::spawn_in_span(async move {
+        let env = Arc::new(config.base_env.clone());
+        cache.refresh(&config.path, &env, byok).await;
+    });
 }
 
 /// Onboarding ▸ Check again: the login shell's `PATH` is read again (an
 /// agent installed while the app runs), then every agent is detected.
 pub async fn rescan_agents(State(state): State<AppState>) -> ApiJson<AgentsResponse> {
     let path_changed = state.runs.engine.rescan_path().await;
-    let res = agents(State(state)).await;
-    let available = res
-        .0
+    let config = state.runs.engine.config();
+    let env = Arc::new(config.base_env.clone());
+    let agents = state
+        .runs
         .agents
+        .refresh(&config.path, &env, byok_configured(&state))
+        .await;
+    let available = agents
         .iter()
         .filter(|a| a.available && a.id != od_runtime::def::BYOK.id)
         .count();
     tracing::info!(path_changed, available, "agents rescanned");
-    res
+    found(&state, agents).await
 }
 
 #[cfg(test)]
