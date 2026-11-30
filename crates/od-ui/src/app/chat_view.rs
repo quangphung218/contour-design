@@ -286,7 +286,8 @@ fn saved_skill_id(
 }
 
 /// `localStorage` key: the user dismissed the "Save as skill" chip of
-/// this project's next-step card.
+/// this project's next-step card, when it was a chip with a ×; it now
+/// waits behind `⋯`, and stays away for those who dismissed it.
 fn skill_chip_key(project: &str) -> String {
     format!("od.skillChipDismissed.{project}")
 }
@@ -296,12 +297,6 @@ fn skill_chip_dismissed(project: &str) -> bool {
         .and_then(|w| w.local_storage().ok().flatten())
         .and_then(|s| s.get_item(&skill_chip_key(project)).ok().flatten())
         .is_some()
-}
-
-fn dismiss_skill_chip(project: &str) {
-    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = s.set_item(&skill_chip_key(project), "1");
-    }
 }
 
 /// `localStorage` key: a Save as skill turn of this project installed its
@@ -1019,10 +1014,15 @@ fn AssistantView(
                 <Process turn=turn layout=layout clock=clock is_last=is_last/>
             </Show>
             {move || blocks(|l| &l.reply)}
-            <super::chat_ops::TurnFiles turn=turn/>
+            // One result line: the status, and for a turn that wrote one
+            // file its name, Open and Download. More files list under it.
             // With a process, its line shows the run's progress and clock;
             // the status line then speaks only to screen readers.
-            <RunLine turn=turn clock=clock quiet=Signal::derive(move || layout.with(|l| !l.process.is_empty()))/>
+            <div class="turn-result">
+                <RunLine turn=turn clock=clock quiet=Signal::derive(move || layout.with(|l| !l.process.is_empty()))/>
+                <super::chat_ops::ResultFile turn=turn/>
+            </div>
+            <super::chat_ops::TurnFiles turn=turn/>
             <TurnSkills turn=turn/>
             // After "Done", as the next-step card's actions are.
             <SavedSkillActions turn=turn/>
@@ -1077,10 +1077,15 @@ fn RunLine(turn: RwSignal<AssistantTurn>, clock: RunClock, quiet: Signal<bool>) 
                 "done",
                 Some(Glyph::CheckCircle),
                 t(T::RunDone).to_owned(),
-                match files {
-                    0 => None,
-                    1 => Some(t(T::RunFileWritten).to_owned()),
-                    n => Some(tf(T::RunFilesWritten, &[&n.to_string()])),
+                // One file: its name, with Open and Download beside the
+                // line (`ResultFile`), not a card of one row.
+                match (super::chat_ops::result_file(tn), files) {
+                    (Some((path, _)), _) => {
+                        Some(path.rsplit('/').next().unwrap_or(&path).to_owned())
+                    }
+                    (None, 0) => None,
+                    (None, 1) => Some(t(T::RunFileWritten).to_owned()),
+                    (None, n) => Some(tf(T::RunFilesWritten, &[&n.to_string()])),
                 },
             ),
             RunPhase::Failed => (
@@ -1603,15 +1608,19 @@ fn NextSteps(turn: RwSignal<AssistantTurn>, item_id: String) -> impl IntoView {
         ctx.draft.update(|d| *d = crate::chat::seed_draft(d, &text));
         focus_composer();
     };
-    // "Save as skill" offered from the second turn that wrote a page on,
-    // until one succeeded or the chip is dismissed (this project).
-    let chip_dismissed = RwSignal::new({
+    // "Save as skill" offered (behind `⋯`) from the second turn that wrote
+    // a page on, until one succeeded or, before it moved there, its chip
+    // was dismissed (this project).
+    let chip_dismissed = {
         let project = ctx.project_id.get_value();
         skill_chip_dismissed(&project) || skill_saved(&project)
-    });
+    };
     let skill_loop = Memo::new(move |_| ctx.items.with(|items| SkillLoop::of(&loop_rows(items))));
     let installed = use_context::<SkillInstalled>();
-    move || {
+    // What the row shows. The lint runs again on every preview reload and
+    // lands the same answer: an equal row is not built again, so `⋯` open
+    // stays open (#400 review).
+    let row = Memo::new(move |_| {
         let (steps, holding) = lint.with(|l| {
             let state = page.with(|p| l.state(p.as_deref()));
             let holding = page.with(Option::is_some) && state == PageLint::Pending;
@@ -1625,129 +1634,246 @@ fn NextSteps(turn: RwSignal<AssistantTurn>, item_id: String) -> impl IntoView {
                 wrote_page && turn.with(|tn| tn.state == crate::chat::TurnState::Succeeded),
                 l.succeeded,
                 installed.is_some_and(|i| i.0.get()),
-                chip_dismissed.get(),
+                chip_dismissed,
             )
         }) && !holding;
-        (!steps.is_empty() || offer_skill).then(|| {
-            let open_page = open_page.clone();
-            let (chips, actions): (Vec<NextStep>, Vec<NextStep>) =
-                steps.into_iter().partition(|s| s.is_chip() || matches!(s, NextStep::Retry | NextStep::Settings));
+        (steps, holding, steps_wrote, wrote_page, offer_skill)
+    });
+    // Outside the row: a row built again (a step changed) keeps `⋯` open.
+    let more_open = RwSignal::new(false);
+    move || {
+        let (steps, holding, steps_wrote, wrote_page, offer_skill) = row.get();
+        if steps.is_empty() && !offer_skill {
+            more_open.set(false);
+            return None;
+        }
+        Some({
+            // While the page's lint runs, an empty row keeps the buttons'
+            // place: nothing moves when they come with the fix first.
+            if holding {
+                // No `⋯` now: it does not open by itself when it is back.
+                more_open.set(false);
+                return Some(
+                    view! {
+                        <div class="next-steps" data-testid="next-steps" aria-label=t(T::NextSteps)>
+                            <div class="next-row next-chips-pending" data-testid="next-chips" data-pending="true" aria-hidden="true"></div>
+                        </div>
+                    }
+                    .into_any(),
+                );
+            }
+            let (shown, more) = split_steps(steps);
+            let extra = steps_wrote || wrote_page || offer_skill || !more.is_empty();
+            let run_step = {
+                let open_page = open_page.clone();
+                move |step: &NextStep| match step {
+                    NextStep::Fix(fix) => fill(fix.prompt.clone()),
+                    NextStep::Suggest(text) => fill(text.clone()),
+                    NextStep::Prompt(f) => fill(
+                        match f {
+                            Followup::Mobile => t(T::FollowupMobile),
+                            Followup::Variations => t(T::FollowupVariations),
+                        }
+                        .to_owned(),
+                    ),
+                    NextStep::Retry => match asked() {
+                        Some(Retry::Own { text, files }) => {
+                            ctx.tools
+                                .attachments
+                                .update(|a| crate::workspace::add_missing(a, files));
+                            ctx.send(text, shell);
+                        }
+                        Some(Retry::Prepared { text, shown }) => {
+                            ctx.send_prepared(text, shown, shell)
+                        }
+                        None => {}
+                    },
+                    NextStep::Comment => ctx.set_comment_mode(true),
+                    NextStep::Open(path) => {
+                        ctx.open_file(path);
+                        ctx.show_code.set(false);
+                    }
+                    NextStep::Settings => open_page("/settings"),
+                }
+            };
+            let buttons = shown
+                .into_iter()
+                .map(|step| {
+                    let run_step = run_step.clone();
+                    let (glyph, label, testid) = step_face(&step);
+                    if step == NextStep::Comment {
+                        return view! {
+                            <button class="btn ghost small next-action" data-testid=testid on:click=move |_| run_step(&step)>
+                                {icon(glyph)}{label}
+                            </button>
+                        }
+                        .into_any();
+                    }
+                    // Retry waits for Contour to be back, then turns on by
+                    // itself (UI-008).
+                    let offline = matches!(step, NextStep::Retry);
+                    view! {
+                        <button class="chip next-step" data-testid=testid on:click=move |_| run_step(&step)
+                            disabled=move || offline && ctx.link_down.get()
+                            title=move || (offline && ctx.link_down.get()).then(|| t(T::RetryWaitsForLink))>
+                            {icon(glyph)}<span class="next-text">{label}</span>
+                        </button>
+                    }
+                    .into_any()
+                })
+                .collect_view();
+            if !extra {
+                more_open.set(false);
+            }
+            let menu = extra.then(|| {
+                let run_step = run_step.clone();
+                view! {
+                    <NextMore open=more_open more=more run_step=run_step export=steps_wrote toolbox=wrote_page offer_skill=offer_skill/>
+                }
+            });
             view! {
                 <div class="next-steps" data-testid="next-steps" aria-label=t(T::NextSteps)>
-                    {(!actions.is_empty() || wrote_page).then(|| view! {
-                        <div class="next-actions" data-testid="next-actions">
-                            {actions.into_iter().map(|step| {
-                                let (glyph, label, testid) = match &step {
-                                    NextStep::Open(path) => (Glyph::Eye, tf(T::NextOpen, &[path.rsplit('/').next().unwrap_or(path)]), "next-open"),
-                                    _ => (Glyph::Comment, t(T::NextComment).to_owned(), "next-comment"),
-                                };
-                                let run = move |_| match &step {
-                                    NextStep::Open(path) => {
-                                        ctx.open_file(path);
-                                        ctx.show_code.set(false);
-                                    }
-                                    _ => ctx.set_comment_mode(true),
-                                };
-                                view! {
-                                    <button class="btn ghost small next-action" data-testid=testid on:click=run>
-                                        {icon(glyph)}{label}
-                                    </button>
-                                }
-                            }).collect_view()}
-                            // The way out: on a phone the Export menu sits on the
-                            // Preview pane, so this opens it there.
-                            {steps_wrote.then(|| view! {
-                                <button class="btn ghost small next-action" data-testid="next-export"
-                                    on:click=move |_| {
-                                        ctx.pane.set(super::studio::NarrowPane::Preview);
-                                        ctx.export_open.set(true);
-                                    }>
-                                    {icon(Glyph::Export)}{t(T::Export)}
-                                </button>
-                            })}
-                            {wrote_page.then(|| crate::toolbox::FEATURED.iter().filter_map(|id| crate::toolbox::find(id)).map(|a| view! {
-                                <button class="btn ghost small next-action" data-testid="next-toolbox" data-action=a.id
-                                    on:click=move |_| if let Some(sources) = sources {
-                                        super::composer::apply_toolbox(a, sources, ctx.chat.context, ctx.draft);
-                                    }>
-                                    {icon(Glyph::Sparkle)}{t(a.title)}
-                                </button>
-                            }).collect_view())}
-                        </div>
-                    })}
-                    // While the page's lint runs, an empty row keeps the
-                    // chips' place: nothing moves when they come.
-                    {holding.then(|| view! {
-                        <div class="next-chips next-chips-pending" data-testid="next-chips" data-pending="true" aria-hidden="true"></div>
-                    })}
-                    {(!chips.is_empty() || offer_skill).then(|| view! {
-                        <div class="next-chips" data-testid="next-chips">
-                            <span class="next-label">{t(T::NextSteps)}</span>
-                            {chips
-                                .into_iter()
-                                .map(|step| {
-                                    let open_page = open_page.clone();
-                                    // Retry waits for Contour to be back, then turns on
-                                    // by itself (UI-008).
-                                    let offline = matches!(step, NextStep::Retry);
-                                    let (glyph, label, testid) = match &step {
-                                        NextStep::Fix(fix) => (Glyph::Warning, fix_label(fix), "next-fix"),
-                                        NextStep::Suggest(text) => (Glyph::ArrowRight, text.clone(), "next-suggestion"),
-                                        NextStep::Prompt(Followup::Mobile) => (Glyph::Phone, t(T::NextMobile).to_owned(), "next-mobile"),
-                                        NextStep::Prompt(Followup::Variations) => (Glyph::Sparkle, t(T::NextVariations).to_owned(), "next-variations"),
-                                        NextStep::Retry => (Glyph::Refresh, t(T::NextRetry).to_owned(), "next-retry"),
-                                        _ => (Glyph::Settings, t(T::NextSettings).to_owned(), "next-settings"),
-                                    };
-                                    let run = move |_| match &step {
-                                        NextStep::Fix(fix) => fill(fix.prompt.clone()),
-                                        NextStep::Suggest(text) => fill(text.clone()),
-                                        NextStep::Prompt(f) => fill(match f {
-                                            Followup::Mobile => t(T::FollowupMobile),
-                                            Followup::Variations => t(T::FollowupVariations),
-                                        }.to_owned()),
-                                        NextStep::Retry => {
-                                            match asked() {
-                                                Some(Retry::Own { text, files }) => {
-                                                    ctx.tools.attachments.update(|a| crate::workspace::add_missing(a, files));
-                                                    ctx.send(text, shell);
-                                                }
-                                                Some(Retry::Prepared { text, shown }) => ctx.send_prepared(text, shown, shell),
-                                                None => {}
-                                            }
-                                        }
-                                        _ => open_page("/settings"),
-                                    };
-                                    view! {
-                                        <button class="chip next-step" data-testid=testid on:click=run
-                                            disabled=move || offline && ctx.link_down.get()
-                                            title=move || (offline && ctx.link_down.get()).then(|| t(T::RetryWaitsForLink))>
-                                            {icon(glyph)}<span class="next-text">{label}</span>
-                                        </button>
-                                    }
-                                })
-                                .collect_view()}
-                            {offer_skill.then(|| view! {
-                                <span class="chip next-step skill-suggestion" data-testid="next-save-skill">
-                                    // The name comes from the visible text (WCAG 2.5.3).
-                                    <button type="button" class="skill-suggestion-take" data-testid="next-save-skill-take"
-                                        on:click=move |_| super::chat_ops::save_as_skill(ctx, shell)>
-                                        {icon(Glyph::Sparkle)}<span class="next-text">{t(T::SaveAsSkill)}</span>
-                                    </button>
-                                    <button type="button" class="chip-x" data-testid="next-save-skill-dismiss"
-                                        aria-label=tf(T::DismissNamed, &[t(T::SaveAsSkill)])
-                                        on:click=move |_| {
-                                            dismiss_skill_chip(&ctx.project_id.get_value());
-                                            chip_dismissed.set(true);
-                                        }>
-                                        {icon(Glyph::Close)}
-                                    </button>
-                                </span>
-                            })}
-                        </div>
-                    })}
+                    <div class="next-row" data-testid="next-chips">{buttons}{menu}</div>
                 </div>
             }
+            .into_any()
         })
+    }
+}
+
+/// Next-step buttons under a turn, at most.
+const SHOWN_STEPS: usize = 3;
+
+/// Which next steps show as buttons and which wait behind `⋯`: the chips
+/// first, in [`next_steps`]'s order (the lint fix leads), then Comment, at
+/// most [`SHOWN_STEPS`] in all. Open is neither: the Done line opens the
+/// file the turn wrote (designer audit 30/11, 7 actions in a row).
+fn split_steps(steps: Vec<NextStep>) -> (Vec<NextStep>, Vec<NextStep>) {
+    let comment = steps.contains(&NextStep::Comment);
+    let mut chips: Vec<NextStep> = steps
+        .into_iter()
+        .filter(|s| !matches!(s, NextStep::Open(_) | NextStep::Comment))
+        .collect();
+    let room = if comment {
+        SHOWN_STEPS - 1
+    } else {
+        SHOWN_STEPS
+    };
+    let more = chips.split_off(room.min(chips.len()));
+    if comment {
+        chips.push(NextStep::Comment);
+    }
+    (chips, more)
+}
+
+/// A next step's icon, label and test id, as a button or a menu item.
+fn step_face(step: &NextStep) -> (Glyph, String, &'static str) {
+    match step {
+        NextStep::Fix(fix) => (Glyph::Warning, fix_label(fix), "next-fix"),
+        NextStep::Suggest(text) => (Glyph::ArrowRight, text.clone(), "next-suggestion"),
+        NextStep::Prompt(Followup::Mobile) => {
+            (Glyph::Phone, t(T::NextMobile).to_owned(), "next-mobile")
+        }
+        NextStep::Prompt(Followup::Variations) => (
+            Glyph::Sparkle,
+            t(T::NextVariations).to_owned(),
+            "next-variations",
+        ),
+        NextStep::Retry => (Glyph::Refresh, t(T::NextRetry).to_owned(), "next-retry"),
+        NextStep::Settings => (
+            Glyph::Settings,
+            t(T::NextSettings).to_owned(),
+            "next-settings",
+        ),
+        NextStep::Comment => (Glyph::Comment, t(T::NextComment).to_owned(), "next-comment"),
+        NextStep::Open(path) => (
+            Glyph::Eye,
+            tf(T::NextOpen, &[path.rsplit('/').next().unwrap_or(path)]),
+            "next-open",
+        ),
+    }
+}
+
+/// `⋯` after the next-step buttons: the steps past them, Export, the
+/// toolbox's featured actions and Save as skill. Each item closes the menu.
+/// `open` is the caller's: this is built again when the steps change.
+#[component]
+fn NextMore<F>(
+    open: RwSignal<bool>,
+    more: Vec<NextStep>,
+    run_step: F,
+    export: bool,
+    toolbox: bool,
+    offer_skill: bool,
+) -> impl IntoView
+where
+    F: Fn(&NextStep) + Clone + 'static,
+{
+    let ctx = expect_context::<StudioCtx>();
+    let sources = use_context::<Sources>();
+    let shell = Shell::get();
+    let more = StoredValue::new(more);
+    let run_step = StoredValue::new_local(run_step);
+    view! {
+        <div class="menu-wrap next-more">
+            <button class="icon-btn small" data-testid="next-more" aria-haspopup="menu"
+                aria-label=t(T::MoreActions) data-tip=t(T::MoreActions)
+                aria-expanded=move || open.get().to_string() class:active=move || open.get()
+                on:click=move |_| open.update(|o| *o = !*o)>
+                {icon(Glyph::More)}
+            </button>
+            <Show when=move || open.get()>
+                <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
+                // Up, over the turn it belongs to: the latest turn ends the list.
+                <div class="menu up left" role="menu" data-testid="next-more-menu" aria-label=t(T::MoreActions)
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                    {more.get_value().into_iter().map(|step| {
+                        let (glyph, label, testid) = step_face(&step);
+                        view! {
+                            <button class="menu-item" role="menuitem" data-testid=testid
+                                on:click=move |_| {
+                                    open.set(false);
+                                    run_step.with_value(|run| run(&step));
+                                }>
+                                {icon(glyph)}<span class="next-text">{label}</span>
+                            </button>
+                        }
+                    }).collect_view()}
+                    // The way out: on a phone the Export menu sits on the
+                    // Preview pane, so this opens it there.
+                    {export.then(|| view! {
+                        <button class="menu-item" role="menuitem" data-testid="next-export"
+                            on:click=move |_| {
+                                open.set(false);
+                                ctx.pane.set(super::studio::NarrowPane::Preview);
+                                ctx.export_open.set(true);
+                            }>
+                            {icon(Glyph::Export)}{t(T::Export)}
+                        </button>
+                    })}
+                    {toolbox.then(|| crate::toolbox::FEATURED.iter().filter_map(|id| crate::toolbox::find(id)).map(|a| view! {
+                        <button class="menu-item" role="menuitem" data-testid="next-toolbox" data-action=a.id
+                            on:click=move |_| {
+                                open.set(false);
+                                if let Some(sources) = sources {
+                                    super::composer::apply_toolbox(a, sources, ctx.chat.context, ctx.draft);
+                                }
+                            }>
+                            {icon(Glyph::Sparkle)}{t(a.title)}
+                        </button>
+                    }).collect_view())}
+                    {offer_skill.then(|| view! {
+                        <button class="menu-item" role="menuitem" data-testid="next-save-skill"
+                            on:click=move |_| {
+                                open.set(false);
+                                super::chat_ops::save_as_skill(ctx, shell);
+                            }>
+                            {icon(Glyph::Sparkle)}{t(T::SaveAsSkill)}
+                        </button>
+                    })}
+                </div>
+            </Show>
+        </div>
     }
 }
 
@@ -2065,9 +2191,52 @@ fn QuestionField(q: Question, answers: RwSignal<Answers>, active: Signal<bool>) 
 #[cfg(test)]
 mod tests {
     use super::{
-        ChatItem, LoopRow, Retry, SkillLoop, ToolCall, process_summary, saved_skill_id, tool_label,
-        tool_texts,
+        ChatItem, LoopRow, Retry, SkillLoop, ToolCall, process_summary, saved_skill_id,
+        split_steps, tool_label, tool_texts,
     };
+
+    #[test]
+    fn at_most_three_next_steps_show_the_fix_first_and_the_rest_wait_behind_more() {
+        use crate::guide::{FixStep, Followup, NextStep};
+        let fix = NextStep::Fix(FixStep {
+            count: 1,
+            rules: vec!["slide-theme-missing".to_owned()],
+            page: "deck.html".to_owned(),
+            names_page: false,
+            prompt: "fix it".to_owned(),
+        });
+        let say = |s: &str| NextStep::Suggest(s.to_owned());
+        // As `next_steps` gives them for a turn that wrote a page.
+        let steps = vec![
+            NextStep::Open("deck.html".to_owned()),
+            NextStep::Comment,
+            fix.clone(),
+            say("a"),
+            say("b"),
+        ];
+        assert_eq!(
+            split_steps(steps),
+            (vec![fix, say("a"), NextStep::Comment], vec![say("b")]),
+            "the fix leads, Comment ends the row, Open is on the Done line"
+        );
+        let steps = vec![
+            NextStep::Open("p.html".to_owned()),
+            NextStep::Comment,
+            NextStep::Prompt(Followup::Mobile),
+            NextStep::Prompt(Followup::Variations),
+        ];
+        let (shown, more) = split_steps(steps);
+        assert_eq!(shown.len(), 3);
+        assert!(more.is_empty());
+        // A failed turn: Retry and Settings, nothing behind More.
+        assert_eq!(
+            split_steps(vec![NextStep::Retry, NextStep::Settings]),
+            (vec![NextStep::Retry, NextStep::Settings], vec![])
+        );
+        // No page: up to three chips, no Comment.
+        let (shown, more) = split_steps(vec![say("a"), say("b"), say("c"), say("d")]);
+        assert_eq!((shown.len(), more), (3, vec![say("d")]));
+    }
 
     #[test]
     fn a_file_being_written_reads_with_its_size_and_is_not_also_the_last_file() {

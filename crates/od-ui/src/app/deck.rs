@@ -320,7 +320,6 @@ fn present_in_tab(ctx: StudioCtx) {
 #[component]
 fn PresentMenu(ctx: StudioCtx) -> impl IntoView {
     let open = RwSignal::new(false);
-    let pos = RwSignal::new(String::new());
     let fullscreen = move || {
         present_in_tab(ctx);
         let stage = web_sys::window().and_then(|w| w.document()).and_then(|d| {
@@ -353,12 +352,15 @@ fn PresentMenu(ctx: StudioCtx) -> impl IntoView {
             </button>
             <button class="btn small primary split-caret" aria-label=t(T::PresentOptions) aria-haspopup="menu"
                 aria-expanded=move || open.get().to_string() data-testid="deck-present-menu"
-                on:click=move |ev| { pos.set(super::files_panel::anchor_style(&ev, false)); open.update(|o| *o = !*o); }>
+                on:click=move |_| open.update(|o| *o = !*o)>
                 {icon(Glyph::ChevronUp)}
             </button>
             <Show when=move || open.get()>
                 <MenuScrim on_close=move || open.set(false)/>
-                <div class="menu" role="menu" data-testid="present-menu" style=move || pos.get()>
+                // Above the caret: the deck bar sits under the slide, and a
+                // fixed menu would be placed against `.preview`, a size
+                // container, not the window.
+                <div class="menu up" role="menu" data-testid="present-menu">
                     <button class="menu-item" role="menuitem" data-testid="present-tab" on:click=move |_| { open.set(false); present_in_tab(ctx); }>
                         {icon(Glyph::Present)}{t(T::PresentInTab)}
                     </button>
@@ -489,13 +491,12 @@ pub fn ThumbRail(ctx: StudioCtx, src: Memo<Option<String>>) -> impl IntoView {
         let count = shown.get()?;
         let url = src.get_untracked()?;
         // Built again after a move from the menu: the focus goes back to
-        // the thumbnail moved, once it is in the page.
-        // The Studio's: gone meanwhile, nothing runs (no state read after
-        // the wait).
-        ctx.tasks
-            .spawn_then(gloo_timers::future::TimeoutFuture::new(0), move |()| {
-                refocus_thumb(ctx);
-            });
+        // the thumbnail moved, once it is in the page. An effect runs as a
+        // microtask, right after the rail is in the page: a timeout ran a
+        // task later, and in between the focus was on the body (#400 review,
+        // preview.e2e "the focus stays on the thumbnail moved"). Disposed
+        // with the rail, so nothing runs once the Studio is gone.
+        Effect::new(move |_| refocus_thumb(ctx));
         Some(view! {
             <nav class="thumb-rail" aria-label=t(T::Slides) data-testid="thumb-rail">
                 {(0..count)

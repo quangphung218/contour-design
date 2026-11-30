@@ -135,7 +135,9 @@ pub fn group_keys(ev: &web_sys::KeyboardEvent, select: bool) {
 
 /// Up, Down, Home and End inside an open menu (the handler on the menu):
 /// focus the next of its `items` (a selector), wrapping, as in the WAI-ARIA
-/// menu pattern. A `<select>` keeps its own arrows; Tab still leaves.
+/// menu pattern. A `<select>` keeps its own arrows, unless it is marked
+/// `data-menu-arrows`: then Up and Down go on to the item beside it, and
+/// Alt+Down (or Space) opens its list. Tab still leaves.
 pub fn menu_keys(ev: &web_sys::KeyboardEvent, items: &str) {
     let key = ev.key();
     if !is_menu_key(&key) {
@@ -146,7 +148,11 @@ pub fn menu_keys(ev: &web_sys::KeyboardEvent, items: &str) {
     let (Some(menu), Some(from)) = (element(ev.current_target()), element(ev.target())) else {
         return;
     };
-    if from.tag_name().eq_ignore_ascii_case("select") && key != "Home" && key != "End" {
+    if from.tag_name().eq_ignore_ascii_case("select")
+        && key != "Home"
+        && key != "End"
+        && (ev.alt_key() || !from.has_attribute("data-menu-arrows"))
+    {
         return;
     }
     let Ok(found) = menu.query_selector_all(items) else {

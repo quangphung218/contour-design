@@ -1601,6 +1601,7 @@ ToolRead = 读取
 ToolRan = 运行
 ToolSearched = 搜索
 OpenNamed = 打开 {0}
+OpenFile = 打开
 DownloadNamed = 下载 {0}
 MoreN = +{0} 项
 FolderFiles = {0}（{1} 个文件）

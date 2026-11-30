@@ -1601,6 +1601,7 @@ ToolRead = Dibaca
 ToolRan = Dijalankan
 ToolSearched = Dicari
 OpenNamed = Buka {0}
+OpenFile = Buka
 DownloadNamed = Unduh {0}
 MoreN = +{0} lagi
 FolderFiles = {0} ({1} file)

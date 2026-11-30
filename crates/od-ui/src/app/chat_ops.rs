@@ -287,19 +287,109 @@ fn is_audio(path: &str) -> bool {
         .any(|e| lower.ends_with(e))
 }
 
+/// The one file a finished turn wrote or edited, when its Done line can
+/// name it and carry its Open and Download (designer audit 30/11: one
+/// file was told three times). `None` for a turn still running, failed or
+/// stopped, one with more rows, a folder row (`frames/`), files the engine
+/// did not list, or audio (it plays inline in the list).
+#[must_use]
+pub fn result_file(turn: &AssistantTurn) -> Option<(String, FileOp)> {
+    if turn.state != TurnState::Succeeded || turn.unlisted_files() > 0 {
+        return None;
+    }
+    let mut ops = turn.file_ops();
+    if ops.len() != 1 {
+        return None;
+    }
+    let (path, op) = ops.pop()?;
+    (turn.folder_files(&path).is_none() && !is_audio(&path)).then_some((path, op))
+}
+
+/// The page a finished turn of several files wrote, opened from its Done
+/// line: the list under it may put the page behind "+N more" (#400 review).
+/// `None` when [`result_file`] names the one file.
+#[must_use]
+pub fn result_page(turn: &AssistantTurn) -> Option<String> {
+    result_file(turn)
+        .is_none()
+        .then(|| guide::written_page(turn))
+        .flatten()
+}
+
+/// Open and Download of [`result_file`], beside the Done line that names
+/// it. Same test ids as a row of "Files from this turn". Nothing for a
+/// file deleted since (the line still names it). A turn of several files
+/// gets "View page.html" there instead ([`result_page`]).
+#[component]
+pub fn ResultFile(turn: RwSignal<AssistantTurn>) -> impl IntoView {
+    let ctx = expect_context::<StudioCtx>();
+    let file = Memo::new(move |_| turn.with(result_file));
+    let page = Memo::new(move |_| turn.with(result_page));
+    let exists = move |path: &str| ctx.files.with(|f| f.iter().any(|x| x.path == path));
+    move || {
+        if let Some(path) = page.get().filter(|p| exists(p)) {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+            let open_path = path.clone();
+            return Some(
+                view! {
+                    <span class="result-file" data-testid="turn-page" data-path=path>
+                        <button class="btn ghost small" data-testid="turn-page-open"
+                            on:click=move |_| {
+                                ctx.open_file(&open_path);
+                                ctx.show_code.set(false);
+                            }>
+                            {icon(Glyph::Eye)}{tf(T::NextOpen, &[&name])}
+                        </button>
+                    </span>
+                }
+                .into_any(),
+            );
+        }
+        let (path, op) = file.get()?;
+        if !exists(&path) {
+            return None;
+        }
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        let raw = format!("{}/raw/{}", ctx.base(), api::file_path(&path));
+        let open_path = path.clone();
+        Some(view! {
+            <span class="result-file" data-testid="turn-file" data-path=path.clone() data-op=if op == FileOp::Write { "write" } else { "edit" }>
+                // The name comes from the visible "Open" (WCAG 2.5.3); the
+                // path goes to the description.
+                <button class="btn ghost small" data-testid="turn-file-open" title=tf(T::OpenNamed, &[&path])
+                    on:click=move |_| {
+                        ctx.open_file(&open_path);
+                        ctx.show_code.set(false);
+                    }>
+                    {t(T::OpenFile)}
+                </button>
+                <a class="icon-btn small" href=raw download=name.clone()
+                    aria-label=tf(T::DownloadNamed, &[&name]) data-tip=tf(T::DownloadNamed, &[&name])
+                    data-testid="turn-file-download">
+                    {icon(Glyph::Download)}
+                </a>
+            </span>
+        }
+        .into_any())
+    }
+}
+
 /// "Files from this turn": what the turn wrote or edited, each with Open
-/// and Download; audio plays inline.
+/// and Download; audio plays inline. A finished turn with one file shows
+/// none: its Done line names it ([`ResultFile`]). Once the turn is done
+/// the list has no head, as the Done line above counts the files.
 #[component]
 pub fn TurnFiles(turn: RwSignal<AssistantTurn>) -> impl IntoView {
     let ctx = expect_context::<StudioCtx>();
     let expanded = RwSignal::new(false);
     move || {
         let ops = turn.with(AssistantTurn::file_ops);
-        if ops.is_empty() {
+        if ops.is_empty() || turn.with(result_file).is_some() {
             return None;
         }
         let (writes, edits, hidden) = turn.with(|t| file_counts(t, &ops));
         let live = turn.with(|t| t.state.is_live());
+        let done = turn.with(|t| t.state == TurnState::Succeeded);
         let unlisted = turn.with(AssistantTurn::unlisted_files);
         let total = ops.len();
         let shown = if expanded.get() { total } else { FILES_SHOWN };
@@ -312,10 +402,12 @@ pub fn TurnFiles(turn: RwSignal<AssistantTurn>) -> impl IntoView {
         }
         Some(view! {
             <div class="turn-files" data-testid="turn-files">
-                <div class="turn-files-head">
-                    <strong>{t(T::FilesFromTurn)}</strong>
-                    <span class="subtle">{counts.join(" · ")}</span>
-                </div>
+                {(!done).then(|| view! {
+                    <div class="turn-files-head" data-testid="turn-files-head">
+                        <strong>{t(T::FilesFromTurn)}</strong>
+                        <span class="subtle">{counts.join(" · ")}</span>
+                    </div>
+                })}
                 <ul>
                     {ops
                         .into_iter()
@@ -332,7 +424,7 @@ pub fn TurnFiles(turn: RwSignal<AssistantTurn>) -> impl IntoView {
                             let audio = is_audio(&path).then(|| raw.clone());
                             let op_label = if op == FileOp::Write { t(T::OpWrite) } else { t(T::OpEdit) };
                             view! {
-                                <li class="turn-file" data-testid="turn-file" data-op=if op == FileOp::Write { "write" } else { "edit" }>
+                                <li class="turn-file" data-testid="turn-file" data-path=path.clone() data-op=if op == FileOp::Write { "write" } else { "edit" }>
                                     <button
                                         class="turn-file-open"
                                         // No aria-label: the name is the shown "file badge"
@@ -850,6 +942,107 @@ pub fn DesignSystemSwitch(ctx: StudioCtx) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_file_of_a_finished_turn_goes_on_its_done_line_and_nothing_else_does() {
+        use crate::chat::{Block, ToolCall};
+        let call = |path: &str, name: &str, files: Option<u64>| {
+            Block::Tool(ToolCall {
+                id: path.to_owned(),
+                name: name.to_owned(),
+                summary: path.to_owned(),
+                path: Some(path.to_owned()),
+                result: Some(false),
+                files,
+                edited: None,
+            })
+        };
+        let turn = |state: TurnState, blocks: Vec<Block>| AssistantTurn {
+            state,
+            blocks,
+            ..AssistantTurn::new()
+        };
+        let done = TurnState::Succeeded;
+        assert_eq!(
+            result_file(&turn(done, vec![call("deck.html", "Write", None)])),
+            Some(("deck.html".to_owned(), FileOp::Write))
+        );
+        // Written then edited is one file, written.
+        assert_eq!(
+            result_file(&turn(
+                done,
+                vec![call("a.html", "Write", None), call("a.html", "Edit", None)]
+            )),
+            Some(("a.html".to_owned(), FileOp::Write))
+        );
+        for (why, t) in [
+            (
+                "two files",
+                turn(
+                    done,
+                    vec![call("a.html", "Write", None), call("b.css", "Edit", None)],
+                ),
+            ),
+            (
+                "a folder row",
+                turn(done, vec![call("frames/", "Write", Some(1000))]),
+            ),
+            (
+                "audio plays in the list",
+                turn(done, vec![call("voice.mp3", "Write", None)]),
+            ),
+            (
+                "files the engine did not list",
+                turn(
+                    done,
+                    vec![
+                        call("a.html", "Write", None),
+                        call("", crate::chat::MORE_FILES_TOOL, Some(3)),
+                    ],
+                ),
+            ),
+            (
+                "still running",
+                turn(TurnState::Running, vec![call("a.html", "Write", None)]),
+            ),
+            (
+                "failed",
+                turn(TurnState::Failed, vec![call("a.html", "Write", None)]),
+            ),
+            (
+                "stopped",
+                turn(TurnState::Canceled, vec![call("a.html", "Write", None)]),
+            ),
+            ("no file", turn(done, vec![])),
+        ] {
+            assert_eq!(result_file(&t), None, "{why}");
+        }
+        // Several files: the page, even listed last, has its View on the
+        // Done line; one file has its Open there instead.
+        let many = turn(
+            done,
+            vec![
+                call("styles.css", "Write", None),
+                call("app.js", "Write", None),
+                call("a.png", "Write", None),
+                call("b.png", "Write", None),
+                call("c.png", "Write", None),
+                call("index.html", "Write", None),
+            ],
+        );
+        assert_eq!(result_page(&many), Some("index.html".to_owned()));
+        assert_eq!(
+            result_page(&turn(done, vec![call("deck.html", "Write", None)])),
+            None
+        );
+        assert_eq!(
+            result_page(&turn(
+                TurnState::Running,
+                vec![call("a.css", "Write", None), call("a.html", "Write", None)]
+            )),
+            None
+        );
+    }
 
     #[test]
     fn counts_are_files_not_rows() {

@@ -54,6 +54,32 @@ async function until(fn, label, timeout = 10_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// 30/11): `openTool` opens the menu that holds `id` unless it is open,
+// `pickTool` clicks it there, `toolAttr` reads it and closes the menu
+// again (its scrim takes the clicks while it is open).
+const TOOL_MENUS = {
+  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
+  'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
+};
+async function openTool(scope, id) {
+  const item = scope.getByTestId(id);
+  if (!(await item.isVisible().catch(() => false))) await scope.getByTestId(TOOL_MENUS[id] || 'tool-more').click();
+  await item.waitFor({ timeout: 3000 });
+  return item;
+}
+async function pickTool(scope, id) {
+  await (await openTool(scope, id)).click();
+}
+async function toolAttr(scope, id, attr) {
+  try {
+    const item = await openTool(scope, id);
+    return attr === 'text' ? await item.textContent() : await item.getAttribute(attr);
+  } finally {
+    if (await scope.locator('.menu-scrim').count()) await scope.keyboard.press('Escape');
+  }
+}
+
 /** The box of `locator` once it is laid out: `boundingBox()` is null until
  * the element is attached and visible, which lags a click under load. */
 async function boxOf(locator, label) {
@@ -430,6 +456,10 @@ try {
     const stage = await page.locator('.preview-stage').boundingBox();
     const slide = await page.getByTestId('preview').boundingBox();
     assert.ok(slide.y - stage.y <= 12, `slide ${slide.y - stage.y}px below the stage top at 390`);
+    // Two rows at most: the arrows, then Notes and Present beside the
+    // chat button (#400 review: 145 px, 3 rows).
+    const deckBar = await page.getByTestId('deck-bar').boundingBox();
+    assert.ok(deckBar.height <= 110, `the deck bar is ${deckBar.height} px high at 390`);
     await page.setViewportSize(viewport);
   }
   assert.equal(await page.getByTestId('deck-thumb').count(), 3);
@@ -494,7 +524,65 @@ try {
   // 11b. Run status and next steps, files panel, code view, zoom, then the
   // command palette (Ctrl/Cmd+K) and the shortcuts help (?).
   assert.equal(await assistant.last().getByTestId('run-state').getAttribute('data-phase'), 'done');
-  await assistant.last().getByTestId('next-steps').getByTestId('next-open').waitFor();
+  // One result line: the file named on the Done line, with Open beside it.
+  await assistant.last().getByTestId('next-steps').getByTestId('next-comment').waitFor();
+  assert.match(await assistant.last().getByTestId('run-state').innerText(), /Done\s+deck\.html/);
+  assert.equal(await assistant.last().getByTestId('turn-files').count(), 0, 'no card for the one file');
+  assert.equal(await assistant.last().getByTestId('next-open').count(), 0, 'Open is on the Done line');
+  await assistant.last().getByTestId('turn-file-open').waitFor();
+  // The preview's top at 1440: at most 20 controls in its first 140 px
+  // (40 in the window, 20 in the preview's tool row before, designer
+  // audit 30/11), and the slide controls under the slide, not a third bar.
+  {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Open on the Done line shows the deck the turn wrote.
+    await assistant.last().getByTestId('turn-file-open').click();
+    await page.locator('[data-testid="tab"].active', { hasText: 'deck.html' }).waitFor();
+    await page.getByTestId('deck-bar').waitFor();
+    const top = await page.evaluate(() => {
+      const pane = document.querySelector('[data-testid=preview-pane]');
+      const paneTop = pane.getBoundingClientRect().top;
+      return [...pane.querySelectorAll('button, a, select, [role=radio], [role=tab]')].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.top < paneTop + 140;
+      }).map((e) => e.dataset.testid || e.getAttribute('aria-label') || e.textContent.trim());
+    });
+    assert.ok(top.length <= 20, `${top.length} controls in the preview's top 140 px: ${top.join(', ')}`);
+    const [bar, body] = await Promise.all([page.getByTestId('deck-bar').boundingBox(), page.locator('.preview-body').boundingBox()]);
+    assert.ok(bar.y >= body.y + body.height - 1, 'the deck bar sits under the slide');
+    // Edit ▾ from the keyboard: the first tool takes the focus, Esc
+    // closes the menu only and gives the focus back to its button.
+    await page.getByTestId('edit-menu').focus();
+    await page.keyboard.press('Enter');
+    await until(async () => (await page.evaluate(() => document.activeElement?.dataset?.testid)) === 'inspect-mode', 'the first tool focused');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.testid), 'edit-mode');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('edit-menu-list').waitFor({ state: 'detached' });
+    await until(async () => (await page.evaluate(() => document.activeElement?.dataset?.testid)) === 'edit-menu', 'focus back on Edit');
+    // ⋯ from the keyboard: Down goes past the palette to the screenshots
+    // (#400 review: it stopped on the palette), whose name shows whole.
+    await page.getByTestId('tool-more').focus();
+    await page.keyboard.press('Enter');
+    const panel = page.getByTestId('tool-more-panel');
+    await panel.waitFor();
+    const palette = panel.getByTestId('palette');
+    assert.ok(await palette.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the palette name is whole');
+    const walked = [];
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('ArrowDown');
+      walked.push(await page.evaluate(() => document.activeElement?.dataset?.testid));
+    }
+    assert.ok(walked.includes('screenshot-copy'), `Down reaches the screenshots: ${walked.join(', ')}`);
+    assert.ok(walked.every((id, i) => i === 0 || id !== walked[i - 1]), `every Down moves on: ${walked.join(', ')}`);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'detached' });
+    // Back to the page the steps below work on.
+    await page.locator('[data-testid="tab"]', { hasText: 'index.html' }).click();
+    await page.locator('[data-testid="tab"].active', { hasText: 'index.html' }).waitFor();
+    await page.setViewportSize(viewport);
+  }
   // The mock deck lacks a slide theme (a P0 lint finding): the first chip
   // asks to fix it, in the lint's own words.
   assert.equal((await assistant.last().getByTestId('next-fix').textContent()).trim(), 'Fix 1 issue: slide theme missing');
@@ -515,10 +603,11 @@ try {
   assert.equal(await page.getByTestId('comment-mode').getAttribute('aria-pressed'), 'true');
   await page.getByTestId('comment-mode').click();
   await frame.locator('#title').waitFor();
-  await page.getByTestId('zoom-in').click();
-  assert.equal(await page.getByTestId('zoom-reset').textContent(), '125%');
+  await pickTool(page, 'zoom-in');
+  assert.equal(await page.getByTestId('zoom-menu').textContent(), '125%');
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Control+0');
-  assert.equal(await page.getByTestId('zoom-reset').textContent(), '100%');
+  assert.equal(await page.getByTestId('zoom-menu').textContent(), '100%');
 
   const palette = async (query) => {
     // A command closes the palette on the next task: Cmd/Ctrl+K pressed
@@ -776,15 +865,15 @@ try {
   await page.getByTestId('side-chat-close').click();
   // Esc from a button of the panel closes the panel only: the open tool
   // (here Inspect) stays, as the Studio's own Esc would close it.
-  await page.getByTestId('inspect-mode').click();
+  await pickTool(page, 'inspect-mode');
   await page.getByTestId('tool-panel').waitFor();
   await fab.click();
   await page.getByTestId('side-chat-close').focus();
   await page.keyboard.press('Escape');
   await sidePanel.waitFor({ state: 'detached' });
   assert.equal(await page.getByTestId('tool-panel').count(), 1, 'Esc in the side chat closed the tool panel');
-  assert.equal(await page.getByTestId('inspect-mode').getAttribute('aria-pressed'), 'true', 'Esc in the side chat left Inspect');
-  await page.getByTestId('inspect-mode').click();
+  assert.equal(await toolAttr(page, 'inspect-mode', 'aria-checked'), 'true', 'Esc in the side chat left Inspect');
+  await pickTool(page, 'inspect-mode');
   await page.getByTestId('tool-panel').waitFor({ state: 'detached' });
   results.sideChat = 'ok';
 
@@ -960,9 +1049,9 @@ try {
 
   // Lint: the badge counts findings, the panel lists them, the report goes
   // to the agent as the next message.
-  await until(async () => Number(await page.getByTestId('lint-badge').getAttribute('data-count')) > 0, 'lint badge');
-  assert.match(await page.getByTestId('lint-badge').getAttribute('class'), /p0/);
-  await page.getByTestId('lint-badge').click();
+  await until(async () => Number(await toolAttr(page, 'lint-badge', 'data-count')) > 0, 'lint badge');
+  assert.match(await toolAttr(page, 'lint-badge', 'class'), /p0/);
+  await pickTool(page, 'lint-badge');
   await page.locator('[data-testid="lint-finding"][data-rule="emoji-icon"]').waitFor();
   await page.getByTestId('lint-send').click();
   await until(async () => runBodies[runBodies.length - 1].message.startsWith('<artifact-lint>'), 'lint sent');
@@ -995,21 +1084,21 @@ try {
   await queueNote.locator('.chip-x').click();
   await until(async () => (await page.getByTestId('attachment-chip').count()) === 0, 'draft file removed');
   results.lintQueued = 'ok';
-  await page.getByTestId('lint-badge').click();
+  await pickTool(page, 'lint-badge');
 
   // Palette: electric moves chromatic paint to hue ~262; original restores.
   const ctaBefore = await css(cta, 'background-color');
   assert.equal(ctaBefore, 'rgb(201, 100, 66)');
-  await page.getByTestId('palette').selectOption('electric');
+  await (await openTool(page, 'palette')).selectOption('electric');
   await until(async () => Math.abs(hue(await css(cta, 'background-color')) - 262) < 3, 'electric palette');
-  await page.getByTestId('palette').selectOption('mono-noir');
+  await (await openTool(page, 'palette')).selectOption('mono-noir');
   await until(async () => /^rgb\((\d+), \1, \1\)$/.test(await css(cta, 'background-color')), 'mono palette');
-  await page.getByTestId('palette').selectOption('');
+  await (await openTool(page, 'palette')).selectOption('');
   await until(async () => (await css(cta, 'background-color')) === ctaBefore, 'palette restored');
   results.palette = 'ok';
 
   // Tweaks the page declares: accent color and a dark toggle.
-  await page.getByTestId('tweaks-toggle').click();
+  await pickTool(page, 'tweaks-toggle');
   await page.getByTestId('tweaks-panel').waitFor();
   await page.getByTestId('tweak-accent').fill('#0a7d3b');
   await until(async () => (await css(cta, 'background-color')) === 'rgb(10, 125, 59)', 'accent tweak');
@@ -1017,12 +1106,12 @@ try {
   await until(async () => (await frame.locator('html').getAttribute('data-theme')) === 'dark', 'dark tweak');
   await page.getByTestId('tweaks-reset').click();
   await until(async () => (await css(cta, 'background-color')) === ctaBefore, 'tweaks reset');
-  await page.getByTestId('tweaks-toggle').click();
+  await pickTool(page, 'tweaks-toggle');
   results.tweaks = 'ok';
 
   // Inspect: override color and font size, reset one, extract, save.
   const title = frame.locator('#title');
-  await page.getByTestId('inspect-mode').click();
+  await pickTool(page, 'inspect-mode');
   await page.waitForTimeout(150);
   await title.click();
   await page.getByTestId('inspect-color').waitFor();
@@ -1065,12 +1154,12 @@ try {
   // A style saved from Inspect says so, in the UI's language (Vietnamese
   // since the step above); index.html is no deck: no slide.
   assert.ok(['Style', 'Kiểu'].includes(latest.label), latest.label);
-  await page.getByTestId('inspect-mode').click();
+  await pickTool(page, 'inspect-mode');
   results.inspect = 'ok';
 
   // Text edit in place, written back as another manual version.
   await until(async () => (await css(title, 'color')) === 'rgb(10, 125, 59)', 'reloaded with saved style');
-  await page.getByTestId('edit-mode').click();
+  await pickTool(page, 'edit-mode');
   await page.waitForTimeout(150);
   await title.click();
   await page.keyboard.type('Tea house');
@@ -1080,7 +1169,7 @@ try {
   history = await (await fetch(`${BASE}/api/projects/${pid}/files/index.html/versions`)).json();
   latest = history.versions[history.versions.length - 1];
   assert.equal(latest.source, 'manual');
-  await page.getByTestId('edit-mode').click();
+  await pickTool(page, 'edit-mode');
   results.textEdit = 'ok';
 
   // Draw over the preview; the image rides along with the next message.
@@ -1110,7 +1199,7 @@ try {
   await until(async () => (await page.getByTestId('attachment-chip').count()) === 0, 'chip cleared after send');
   await turnEnd('annotation turn end');
   // The rewritten page has no slop left: the lint follows the reload.
-  await until(async () => (await page.getByTestId('lint-badge').getAttribute('data-count')) === '0', 'lint clean after rewrite');
+  await until(async () => (await toolAttr(page, 'lint-badge', 'data-count')) === '0', 'lint clean after rewrite');
   await page.screenshot({ path: OUT + 'preview-tools.png' });
   results.annotation = 'ok';
   // 16c. Copilot or Qwen in "Ask first" mode can hang: the UI says so.

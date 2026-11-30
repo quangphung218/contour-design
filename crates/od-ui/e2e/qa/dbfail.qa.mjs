@@ -15,7 +15,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, run, createProject, until, listFiles, diskFiles } from './lib.mjs';
+import { test, run, createProject, until, listFiles, diskFiles, pickTool, openTool, toolAttr } from './lib.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const CPAGE = (t) => `<!doctype html><html><body><p id="pick" style="font-size:24px">${t}</p><p id="next">Next one</p></body></html>`;
@@ -116,8 +116,7 @@ async function sendComment(page, note) {
 
 /** The notes the Comments tab lists (no reload: what the Studio holds). */
 async function commentsListed(page) {
-  const tab = page.getByTestId('comments-tab');
-  if ((await tab.getAttribute('aria-pressed')) !== 'true') await tab.click();
+  if ((await toolAttr(page, 'comments-tab', 'aria-pressed')) !== 'true') await pickTool(page, 'comments-tab');
   await page.getByTestId('comments-panel').waitFor();
   // The list is read once the Studio opens; give it the time a read takes.
   await page.waitForLoadState('networkidle').catch(() => {});

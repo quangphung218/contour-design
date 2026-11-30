@@ -114,6 +114,9 @@ Paths below are relative to this folder.
 - A new exit (menu item, toast link, restart, Open Folder) skips the guard unless it uses `leave_then` (#193).
 - Release racing a send deleted the images the comment was saving (#198).
 - The file watcher can list a renamed path before the rename answers; `StudioCtx.moving` covers it (#198).
+- `.preview` is a size container (`container: preview / inline-size`), so it is the containing block of a
+  `position: fixed` menu inside it: a style from `files_panel::anchor_style` (window coordinates) lands off by the
+  pane's offset, off screen under the slide. Menus in the preview use `.menu` / `.menu.up` (deck Present menu).
 - Deck live reload passes through slide 0; read the restore target, not the live slide (#189).
 - A deck that speaks the deck protocol itself (the agent's deck framework) posts slide 0 as its script runs,
   before the bridge's `deck-ready`: every reload (live, manual save, upload, restore) and the presenter's start

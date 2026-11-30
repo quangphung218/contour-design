@@ -1601,6 +1601,7 @@ ToolRead = 読み込み
 ToolRan = 実行
 ToolSearched = 検索
 OpenNamed = {0} を開く
+OpenFile = 開く
 DownloadNamed = {0} をダウンロード
 MoreN = 他{0}件
 FolderFiles = {0}（{1} ファイル）

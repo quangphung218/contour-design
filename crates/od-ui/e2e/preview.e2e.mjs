@@ -48,6 +48,32 @@ async function until(fn, label, timeout = 10_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// 30/11): `openTool` opens the menu that holds `id` unless it is open,
+// `pickTool` clicks it there, `toolAttr` reads it and closes the menu
+// again (its scrim takes the clicks while it is open).
+const TOOL_MENUS = {
+  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
+  'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
+};
+async function openTool(scope, id) {
+  const item = scope.getByTestId(id);
+  if (!(await item.isVisible().catch(() => false))) await scope.getByTestId(TOOL_MENUS[id] || 'tool-more').click();
+  await item.waitFor({ timeout: 3000 });
+  return item;
+}
+async function pickTool(scope, id) {
+  await (await openTool(scope, id)).click();
+}
+async function toolAttr(scope, id, attr) {
+  try {
+    const item = await openTool(scope, id);
+    return attr === 'text' ? await item.textContent() : await item.getAttribute(attr);
+  } finally {
+    if (await scope.locator('.menu-scrim').count()) await scope.keyboard.press('Escape');
+  }
+}
+
 /** `fn` holds for `ms`: what must not happen after an answer lands. */
 async function stays(fn, label, ms = 1500) {
   const end = Date.now() + ms;
@@ -138,12 +164,13 @@ try {
     await put('b.html', '<!doctype html><html lang="en"><head><title>Two</title></head><body><h3 id="two">🚀 Fast</h3></body></html>');
     await page.goto(`${BASE}/projects/${lp}`);
     await frame.locator('#one').waitFor();
-    const badge = page.getByTestId('lint-badge');
-    await until(async () => (await badge.getAttribute('data-count')) === '0', 'the Lint button of the page just opened');
+    const badge = (attr) => toolAttr(page, 'lint-badge', attr);
+    await until(async () => (await badge('data-count')) === '0', 'the Lint button of the page just opened');
     await page.locator('[data-testid="file-row"][data-path="b.html"]').click();
     await frame.locator('#two').waitFor();
-    await until(async () => Number(await badge.getAttribute('data-count')) > 0, 'the Lint button of the page switched to');
-    assert.match(await badge.getAttribute('class'), /p0/, 'b.html\'s emoji icon, not index.html\'s clean result');
+    await until(async () => Number(await badge('data-count')) > 0, 'the Lint button of the page switched to');
+    assert.match(await badge('class'), /p0/, 'b.html\'s emoji icon, not index.html\'s clean result');
+    assert.equal(await page.getByTestId('tool-more-dot').count(), 1, 'the findings show as a dot on ⋯');
     results.lintOnOpen = 'shown on opening and on switching, no turn';
   }
 
@@ -237,7 +264,7 @@ try {
   await row('page.html').click();
   await page.getByTestId('view-preview').click();
   await frame.locator('h1', { hasText: 'Hello tea' }).waitFor();
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   const layer = (selector) => panel.locator(`[data-testid="manual-layer"][title="${selector.replace(/"/g, '\\"')}"]`);
   await layer(H1).waitFor();
@@ -344,7 +371,7 @@ try {
   const labelled = versions.filter((v) => v.source === 'manual' && ['Text', 'Content', 'Style', 'Attributes', 'HTML', 'Delete element'].includes(v.label) || /^Image → /.test(v.label));
   assert.ok(labelled.length >= 7, `manual versions: ${versions.map((v) => v.label)}`);
   results.manualDelete = 'deleted; undo over a newer change refused (409)';
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
 
   // 4. Comments tab: a comment with an image, its anchor moving then lost.
   await page.getByTestId('comment-mode').click();
@@ -363,14 +390,14 @@ try {
   assert.equal(await page.getByTestId('draft-image').count(), 1, 'the image kept over a reload');
   await page.getByTestId('comment-add').click();
   await page.getByTestId('comment-pin').first().waitFor();
-  await page.getByTestId('comments-tab').click();
+  await pickTool(page, 'comments-tab');
   const item = page.getByTestId('comment-item').first();
   await item.waitFor();
   await item.getByText('Make the title bigger').waitFor();
   await item.getByTestId('comment-image').waitFor();
   assert.equal(await item.getAttribute('data-status'), 'attached');
   await until(async () => (await item.getAttribute('data-anchor')) === 'anchored', 'anchored');
-  assert.equal(await page.getByTestId('comments-count').textContent(), '1');
+  assert.equal(await toolAttr(page, 'comments-count', 'text'), '1');
   // The page hears every outline request from here on.
   await frame.locator('body').evaluate(() => {
     window.__odMarks = [];
@@ -518,7 +545,7 @@ try {
   // is applied there only.
   await write('draft.html', DRAFT);
   await frame.locator('#pick').waitFor();
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
   await frame.locator('#pick').click();
   await element.and(page.locator('[data-tag="p"]')).waitFor();
   await panel.getByTestId('manual-tab-content').click();
@@ -586,7 +613,7 @@ try {
   await stays(async () => (await element.count()) === 1, "other.html's pick cleared by draft.html's delete");
   assert.ok(await page.getByTestId('manual-undo').isDisabled(), "other.html offers to undo draft.html's delete");
   results.manualLate = 'an undo and a delete answering after a switch leave the file shown alone';
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
 
   // Comments on a deck: sent with the slide they were picked on, the box
   // shown over that slide only; within the deck and across decks.
@@ -889,7 +916,7 @@ paint();
     assert.deepEqual(seen.filter((e) => !/:(4 \/ 5|ABSENT)$/.test(e)), [], `${label}: no other slide shown on the way: ${seen}`);
   };
   // Upload an image in Manual edit.
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
   await frame.locator('.slide.active img').click();
   await element.and(page.locator('[data-tag="img"]')).waitFor();
   await panel.getByTestId('manual-tab-content').click();
@@ -899,9 +926,9 @@ paint();
   await until(async () => (await fileText('five.html')).includes('src="assets/slide-four.png"'), 'deck image swapped');
   await reloaded('upload');
   await keeps('upload');
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
   // Edit text in place.
-  await page.getByTestId('edit-mode').click();
+  await pickTool(page, 'edit-mode');
   await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
   await watchCounter();
   await frame.getByRole('heading', { name: 'Five 4' }).click();
@@ -911,7 +938,7 @@ paint();
   await until(async () => (await fileText('five.html')).includes('Five 4 edited'), 'deck text saved');
   await reloaded('text edit');
   await keeps('text edit');
-  await page.getByTestId('edit-mode').click();
+  await pickTool(page, 'edit-mode');
   // Restore the first version (the deck as written).
   await page.getByTestId('history').click();
   await page.locator('[data-testid="version"][data-version="1"]').waitFor();
@@ -1075,11 +1102,11 @@ paint();
   await onSlide('Six 4', '4 / 5');
   await pin.waitFor();
   // Kept out of the turn (open): one sent with it applies, with no pin.
-  await page.getByTestId('comments-tab').click();
+  await pickTool(page, 'comments-tab');
   const sixItem = page.getByTestId('comment-item').filter({ hasText: 'Footer of six 4' });
   await sixItem.getByTestId('comment-send-toggle').click();
   await until(async () => (await sixItem.getAttribute('data-status')) === 'open', 'the comment kept out of the turn');
-  await page.getByTestId('comments-tab').click();
+  await pickTool(page, 'comments-tab');
   await pin.waitFor();
   await write('reorder-next.html', SIX([4, 1, 2, 3, 5]));
   if (await page.getByTestId('comment-mode').getAttribute('aria-pressed') === 'true') await page.getByTestId('comment-mode').click();
@@ -1099,7 +1126,7 @@ paint();
   results.deckPinFollowsAgent = 'the agent writes Six 4 first itself: its pin on slide 1 before the turn ends';
 
   // The Comments tab again, as the steps below expect it.
-  await page.getByTestId('comments-tab').click();
+  await pickTool(page, 'comments-tab');
   results.manualDrafts = 'kept over Ctrl+Tab, applied to its own file';
 
   // 4b. Reload guard: a page that loads itself under a fresh edit-key id
@@ -1372,7 +1399,7 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await desk.locator('[data-testid="file-row"][data-path="reload.html"]').click();
   const deskPage = desk.frameLocator('iframe[data-testid="preview"]');
   await deskPage.locator('h1').waitFor();
-  await desk.getByTestId('manual-edit-mode').click();
+  await pickTool(desk, 'manual-edit-mode');
   await until(async () => {
     await deskPage.locator('h1').click();
     return (await desk.getByTestId('manual-text').count()) > 0;
@@ -1414,7 +1441,7 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await until(async () => (await answers()).at(-1) === 'close_answer go', 'with nothing unsaved the close goes at once');
   assert.equal(await desk.getByTestId('leave-dialog').count(), 0, 'no question with nothing unsaved');
   // A manual edit typed: the shell is told, a quit asks.
-  await desk.getByTestId('manual-edit-mode').click();
+  await pickTool(desk, 'manual-edit-mode');
   await until(async () => {
     await deskPage.locator('h1').click();
     return (await desk.getByTestId('manual-text').count()) > 0;
@@ -1788,9 +1815,9 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await fetch(`${BASE}/api/app-config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'vi' }) });
   await page.reload();
   await row('page.html').click();
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
   await page.getByTestId('manual-edit-panel').getByText('Bấm một phần tử trên preview hoặc chọn một layer.').waitFor();
-  assert.equal(await page.getByTestId('comments-tab').getAttribute('aria-label'), 'Mọi bình luận');
+  assert.match(await toolAttr(page, 'comments-tab', 'text'), /^Mọi bình luận/);
   await shot('manual-edit-vi');
   results.vi = 'ok';
 
@@ -1807,7 +1834,7 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
     return [last.getBoundingClientRect().right, head.getBoundingClientRect().right];
   });
   assert.ok(edges[0] <= edges[1], `toolbar button cut at 1024: ${edges}`);
-  assert.ok(await page.getByTestId('zoom-reset').isVisible(), 'zoom level and reset stay at 1024');
+  assert.ok(await page.getByTestId('zoom-menu').isVisible(), 'zoom level and its menu stay at 1024');
   assert.equal(await page.locator('.sidebar a.nav-link:not([aria-label])').count(), 0, 'rail links have a name');
   await shot('toolbar-1024');
   await page.setViewportSize({ width: 390, height: 844 });

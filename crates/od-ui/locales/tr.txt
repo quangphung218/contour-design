@@ -1600,6 +1600,7 @@ ToolRead = Okudu
 ToolRan = Çalıştırdı
 ToolSearched = Aradı
 OpenNamed = {0} dosyasını aç
+OpenFile = Aç
 DownloadNamed = {0} dosyasını indir
 MoreN = +{0} tane daha
 FolderFiles = {0} ({1} dosya)

@@ -206,10 +206,11 @@ test('CHAT-13', 'The chat says what the agent did in words, not tool names', asy
   assert.match(await turn.locator('details.plan').innerText(), /Write the page/);
   assert.ok(tools.includes('Wrote'), `tools: ${tools}`);
   assert.doesNotMatch(await turn.innerText(), /TodoWrite|Write \d/);
-  const files = await turn.getByTestId('turn-files').innerText();
-  assert.match(files, /1 new/);
-  assert.doesNotMatch(files, /\bWrite\b/);
-  assert.match(await turn.getByTestId('run-state').innerText(), /1 file written/);
+  // One file: named on the Done line, no "Files from this turn" card.
+  assert.equal(await turn.getByTestId('turn-files').count(), 0);
+  const done = await turn.getByTestId('run-state').innerText();
+  assert.match(done, /index\.html/);
+  assert.doesNotMatch(done, /\bWrite\b/);
 });
 
 await run('chat');

@@ -1634,10 +1634,21 @@ try {
   await page.getByTestId('send').click();
   await until(async () => (await page.getByTestId('assistant-msg').last().getAttribute('data-state')) === 'succeeded', 'first tea turn ends', 30_000);
   // One turn that wrote the page: the next-step card does not offer it yet.
-  const saveChip = page.getByTestId('next-save-skill');
+  // It waits behind the card's ⋯ with the toolbox's actions.
+  const saveChip = {
+    count: async () => {
+      const turn = page.getByTestId('assistant-msg').last();
+      await turn.getByTestId('next-more').click();
+      await turn.getByTestId('next-more-menu').waitFor();
+      const n = await turn.getByTestId('next-save-skill').count();
+      await page.keyboard.press('Escape');
+      await turn.getByTestId('next-more-menu').waitFor({ state: 'detached' });
+      return n;
+    },
+  };
   // The card is whole once the page's lint has answered.
   const cardSettled = async (turn) =>
-    until(async () => (await turn.getByTestId('next-toolbox').count()) > 0 && (await turn.locator('[data-pending="true"]').count()) === 0, 'the next-step card settles');
+    until(async () => (await turn.getByTestId('next-more').count()) > 0 && (await turn.locator('[data-pending="true"]').count()) === 0, 'the next-step card settles');
   await cardSettled(page.getByTestId('assistant-msg').last());
   assert.equal(await saveChip.count(), 0, 'no Save as skill chip after one turn');
   // A second turn running after a finished one: still off.
@@ -1654,7 +1665,8 @@ try {
   await plusMenu.click();
   await until(async () => (await teaTurn.getAttribute('data-state')) === 'succeeded', 'second tea turn ends', 30_000);
   // The second turn that wrote the page: the card offers it.
-  await teaTurn.getByTestId('next-save-skill').waitFor();
+  await cardSettled(teaTurn);
+  assert.equal(await saveChip.count(), 1, 'the second page turn offers Save as skill');
   // The user's own draft: text, an @ skill chip, a file and a comment
   // attached on the preview. Saving as a skill is not that message: it
   // leaves all four where they are, and so does its Retry after a reload.
@@ -1716,7 +1728,8 @@ try {
   // The chip sends the same prepared turn as the menu item (the menu item
   // sends it in the second project below).
   const runReq = page.waitForRequest((r) => r.url().endsWith('/api/runs') && r.method() === 'POST');
-  await page.getByTestId('next-save-skill-take').click();
+  await page.getByTestId('assistant-msg').last().getByTestId('next-more').click();
+  await page.getByTestId('assistant-msg').last().getByTestId('next-save-skill').click();
   const sentBody = JSON.parse((await runReq).postData());
   checkPrepared(sentBody, 'first try (the chip)');
   // The chat shows the action's name, not the instructions to the agent.
@@ -1833,9 +1846,11 @@ try {
   await teaComposer.fill('slow warmer greens');
   await page.getByTestId('send').click();
   await until(async () => (await page.getByTestId('assistant-msg').count()) === 2 && (await page.getByTestId('assistant-msg').last().getAttribute('data-state')) === 'succeeded', 'second project, second turn ends', 30_000);
-  // Dismissed, the chip stays away in this project, after a reload too.
-  await page.getByTestId('next-save-skill-dismiss').click();
-  await saveChip.waitFor({ state: 'detached' });
+  // Dismissed when it was a chip with a ×, it stays away in this project
+  // now that it waits behind ⋯, after a reload too.
+  await cardSettled(page.getByTestId('assistant-msg').last());
+  assert.equal(await saveChip.count(), 1, 'offered before the old dismissal');
+  await page.evaluate((k) => localStorage.setItem(k, '1'), `od.skillChipDismissed.${teaProject2}`);
   await settleStudio(false);
   await page.reload();
   await cardSettled(page.getByTestId('assistant-msg').last());

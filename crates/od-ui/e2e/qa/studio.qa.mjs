@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, run, createProject, listFiles, until, writeFile, waitTurn } from './lib.mjs';
+import { test, run, createProject, listFiles, until, writeFile, waitTurn, pickTool, openTool, toolAttr } from './lib.mjs';
 
 // 1×1 PNGs, red and blue.
 const RED = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
@@ -160,7 +160,7 @@ async function settledDrawn(page, label = 'the frame to stop resizing') {
     return same && now;
   }, label, 5000);
 }
-const zoomLabel = async (page) => parseInt(await page.getByTestId('zoom-reset').innerText(), 10);
+const zoomLabel = async (page) => parseInt(await page.getByTestId('zoom-menu').innerText(), 10);
 
 test('STU-14', 'With Tablet shrunk to fit the pane, the zoom label shows the real size, also after +', async ({ d, newPage }) => {
   const { page } = await studio(newPage, d);
@@ -169,7 +169,7 @@ test('STU-14', 'With Tablet shrunk to fit the pane, the zoom label shows the rea
   const at = await settledDrawn(page, 'Tablet shrunk to fit');
   assert.ok(at < 100, `Tablet is drawn at ${at}%, not shrunk to fit a 1360 px window`);
   assert.ok(Math.abs((await zoomLabel(page)) - at) <= 1, `the label says ${await zoomLabel(page)}% while the page is drawn at ${at}%`);
-  const plus = page.getByTestId('zoom-in');
+  const plus = await openTool(page, 'zoom-in');
   if (await plus.isEnabled()) {
     await plus.click();
     const after = await settledDrawn(page, 'the frame to settle after +');
@@ -189,7 +189,7 @@ test('STU-15', 'On a phone-width window, Tablet can still be zoomed in to read, 
   const fit = await settledDrawn(page, 'Tablet shrunk to fit');
   // At phone width the zoom tools wait behind More (one-row preview head).
   await page.getByTestId('preview-more').click();
-  const plus = page.getByTestId('zoom-in');
+  const plus = await openTool(page, 'zoom-in');
   assert.equal(await plus.isEnabled(), true, `+ is off at ${fit}% (label ${await zoomLabel(page)}%): the page cannot be made readable`);
   await plus.click();
   const bigger = await settledDrawn(page, 'the frame to settle after +');
@@ -203,15 +203,16 @@ test('STU-16', 'When + is off, its tooltip says why', async ({ d, newPage }) => 
   await frame(page).locator('#title').waitFor();
   await device(page, 'Tablet');
   await settledDrawn(page, 'Tablet shrunk to fit');
-  const plus = page.getByTestId('zoom-in');
+  const plus = await openTool(page, 'zoom-in');
   // At the fit + is off; if not, step up to the largest zoom.
   for (let i = 0; i < 12 && (await plus.isEnabled()); i++) {
     await plus.click();
     await settledDrawn(page);
   }
   assert.equal(await plus.isEnabled(), false, '+ never turns off');
-  const tip = (await plus.getAttribute('data-tip')) || (await plus.getAttribute('title')) || '';
-  assert.notEqual(tip.trim(), await plus.getAttribute('aria-label'), `+ is off and its tooltip only says "${tip}", not why`);
+  // In the zoom menu the item's own words say why.
+  const tip = (await plus.innerText()).trim();
+  assert.notEqual(tip, 'Zoom in', `+ is off and it only says "${tip}", not why`);
 });
 
 test('STU-17', 'The Studio names the project at the top of the chat, the conversation under it', async ({ d, newPage }) => {
@@ -301,7 +302,7 @@ const CARDS = '<!doctype html><html><body>' +
 test('STU-19', 'Manual edit: clicking a paragraph inside a marked section picks that paragraph, so its text can be edited', async ({ d, newPage }) => {
   const { page } = await studio(newPage, d, { 'index.html': CARDS });
   await frame(page).locator('p.desc').first().waitFor();
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   const picked = async () => panel.getByTestId('manual-element').getAttribute('data-tag', { timeout: 3000 });
   // The section without data-od-id behaves: the paragraph is picked.
@@ -459,7 +460,7 @@ test('STU-23', 'Opening a page, and then another, shows the Lint button with the
   const frame = page.frameLocator('[data-testid="preview"]');
   await frame.locator('#title', { hasText: 'One' }).waitFor();
   await until(() => answered > 0, 'the lint answered');
-  const badge = page.getByTestId('lint-badge');
+  const badge = { waitFor: () => toolAttr(page, 'lint-badge', 'data-count') };
   assert.ok(await badge.waitFor({ timeout: 4000 }).then(() => true, () => false), 'the lint answered, yet no Lint button on the page just opened');
   await page.locator('[data-testid="file-row"][data-path="b.html"]').click();
   await frame.locator('#title', { hasText: 'Two' }).waitFor();

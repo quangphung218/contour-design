@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, run, createProject, listFiles, listProjects, until, waitTurn, zip } from './lib.mjs';
+import { test, run, createProject, listFiles, listProjects, until, waitTurn, zip, pickTool, openTool, toolAttr } from './lib.mjs';
 
 const PAGE = '<!doctype html><html><body><h1 id="title">Hello failures</h1><p id="lead">Lead text</p></body></html>';
 
@@ -160,7 +160,7 @@ test('FAIL-04', 'Comments: a list that could not load says so with Retry, and Re
   await page.goto(`${d.base}/projects/${id}`);
   await frame(page).locator('#title').waitFor();
   await until(() => brk.hits > 0, 'the comments load failed');
-  await page.getByTestId('comments-tab').click();
+  await pickTool(page, 'comments-tab');
   const error = page.getByTestId('comments-refresh-error');
   await error.waitFor();
   const said = await error.innerText();
@@ -175,7 +175,7 @@ test('FAIL-04', 'Comments: a list that could not load says so with Retry, and Re
 
 async function editTitle(page) {
   await frame(page).locator('#title').waitFor();
-  await page.getByTestId('manual-edit-mode').click();
+  await pickTool(page, 'manual-edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   await panel.waitFor();
   await frame(page).locator('#title').click();
@@ -220,7 +220,7 @@ test('FAIL-07', 'Lint: a check that could not run says so, and Retry in the Lint
   await page.goto(`${d.base}/projects/${id}`);
   await frame(page).locator('#title').waitFor();
   await until(() => brk.hits > 0, 'the lint call failed');
-  const badge = page.getByTestId('lint-badge');
+  const badge = { waitFor: () => openTool(page, 'lint-badge'), click: () => pickTool(page, 'lint-badge') };
   const shown = await badge.waitFor({ timeout: 3000 }).then(() => true, () => false);
   let said = '';
   assert.ok(shown, 'a failed lint leaves no trace: the Lint button is gone, nothing says the check could not run');
@@ -505,7 +505,7 @@ test('FAIL-16', 'Text tool: an edit that could not be written stays on the page,
   let brk = await failing();
   const title = frame(page).locator('#title');
   await title.waitFor();
-  await page.getByTestId('edit-mode').click();
+  await pickTool(page, 'edit-mode');
   await editInPlace(page, title);
   await page.keyboard.type('Tieu de moi');
   await page.keyboard.press('Enter');

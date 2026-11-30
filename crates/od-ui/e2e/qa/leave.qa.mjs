@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { test, run, createProject, writeFile, listFiles, until } from './lib.mjs';
+import { test, run, createProject, writeFile, listFiles, until, pickTool, openTool, toolAttr } from './lib.mjs';
 
 const PAGE = '<!doctype html><html><body><h1 id="title">Hello leave</h1></body></html>';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
@@ -347,7 +347,7 @@ test('LV-20', 'Text typed in the preview before its edit key came is saved even 
   const { page, id } = await studio(newPage, d, 'Text then leave');
   const title = frame(page).locator('#title');
   await title.waitFor();
-  await page.getByTestId('edit-mode').click();
+  await pickTool(page, 'edit-mode');
   // The next load's key waits: what is typed now waits with it.
   const h = await hold(page, (u, r) => u.pathname.startsWith(`/api/projects/${id}/edit-keys/`) && r.method() === 'POST');
   await writeFile(d, id, 'index.html', PAGE.replace('Hello leave', 'Hello again'));

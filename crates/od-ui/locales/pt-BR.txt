@@ -1600,6 +1600,7 @@ ToolRead = Leu
 ToolRan = Executou
 ToolSearched = Pesquisou
 OpenNamed = Abrir {0}
+OpenFile = Abrir
 DownloadNamed = Baixar {0}
 MoreN = +{0} mais
 FolderFiles = {0} ({1} arquivos)

@@ -39,8 +39,16 @@ async function shell(page, n, shape) {
 /** What the turn shows: header counts, rows ({name, op}), the more button, the Done line. */
 async function readTurn(msg) {
   const box = msg.getByTestId('turn-files');
-  await box.waitFor();
-  const head = (await box.locator('.turn-files-head .subtle').innerText()).trim();
+  // A finished turn with one file names it on its Done line: no list.
+  const one = msg.locator('.result-file[data-testid="turn-file"]');
+  await until(async () => (await box.count()) + (await one.count()) > 0, 'the turn shows its files');
+  if (!(await box.count())) {
+    const done = (await msg.getByTestId('run-state').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+    const name = (await one.getAttribute('data-path')).split('/').pop();
+    return { head: null, rows: [{ name, op: await one.getAttribute('data-op') }], more: null, done };
+  }
+  // Done, the list has no head: the Done line above counts the files.
+  const head = (await box.locator('.turn-files-head .subtle').count()) ? (await box.locator('.turn-files-head .subtle').innerText()).trim() : null;
   const rows = await box.getByTestId('turn-file').evaluateAll((els) =>
     els.map((e) => ({ name: e.querySelector('.file-name').textContent.trim(), op: e.dataset.op })));
   const more = (await box.getByTestId('turn-files-more').count()) ? (await box.getByTestId('turn-files-more').innerText()).trim() : null;
@@ -56,9 +64,10 @@ async function expandAll(msg) {
 test('TF-01', 'A file the agent makes with a shell command is listed as new and opens from the turn', async ({ d, newPage }) => {
   const { page } = await studio(newPage, d, 'Shell file');
   const msg = await shell(page, 0, 'name');
-  const t = await readTurn(msg);
-  assert.deepEqual(t.rows, [{ name: 'báo cáo 🍜.txt', op: 'write' }]);
-  assert.equal(t.head, '1 new');
+  // One file: the Done line names it, with Open and Download; no list.
+  await msg.locator('[data-testid="run-state"][data-phase="done"]').getByText('báo cáo 🍜.txt').waitFor();
+  assert.equal(await msg.getByTestId('turn-files').count(), 0);
+  assert.equal(await msg.getByTestId('turn-file').getAttribute('data-op'), 'write');
   const open = msg.getByTestId('turn-file-open').first();
   await until(async () => !(await open.isDisabled()), 'Open enabled');
   await open.click();
@@ -72,9 +81,8 @@ test('TF-01', 'A file the agent makes with a shell command is listed as new and 
 test('TF-02', 'A file changed with a shell command is listed as edited, not new', async ({ d, newPage }) => {
   const { page } = await studio(newPage, d, 'Shell edit', { 'notes.txt': 'first line' });
   const msg = await shell(page, 0, 'edit');
-  const t = await readTurn(msg);
-  assert.deepEqual(t.rows, [{ name: 'notes.txt', op: 'edit' }]);
-  assert.equal(t.head, '1 edited');
+  await msg.locator('[data-testid="run-state"][data-phase="done"]').getByText('notes.txt').waitFor();
+  assert.equal(await msg.getByTestId('turn-file').getAttribute('data-op'), 'edit');
 });
 
 test('TF-03', '30 frames from ffmpeg show as one folder row, the film beside them keeps its own row, and every count is in files', async ({ d, newPage }) => {
@@ -85,7 +93,7 @@ test('TF-03', '30 frames from ffmpeg show as one folder row, the film beside the
   assert.ok(names.includes('frames/ (30 files)'), `rows: ${names.join(' | ')}`);
   assert.ok(names.includes('film.mp4'), `film.mp4 has no row: ${names.join(' | ')}`);
   assert.equal(t.rows.length, 2, `rows: ${names.join(' | ')}`);
-  assert.equal(t.head, '31 new');
+  assert.equal(t.head, null, 'no head once done');
   assert.match(t.done, /31 files written/);
   // The film opens; the folder row has nothing to open.
   const film = msg.locator('[data-testid="turn-file"]', { hasText: 'film.mp4' }).getByTestId('turn-file-open');
@@ -97,7 +105,7 @@ test('TF-04', 'Exactly 20 frames of one kind stay single rows; the "+N more" cou
   const msg = await shell(page, 0, 'frames-20');
   const t = await readTurn(msg);
   assert.ok(!t.rows.some((r) => r.name.startsWith('frames/')), 'grouped at 20 (group only past 20)');
-  assert.equal(t.head, '21 new');
+  assert.equal(t.head, null, 'no head once done');
   assert.match(t.done, /21 files written/);
   assert.equal(t.more, `+${21 - t.rows.length} more`);
   await expandAll(msg);
@@ -110,7 +118,7 @@ test('TF-05', 'A folder with 11 PNG and 10 JPG (no kind past 20) is not grouped'
   await expandAll(msg);
   const t = await readTurn(msg);
   assert.equal(t.rows.length, 21, `rows: ${t.rows.map((r) => r.name).join(' | ')}`);
-  assert.equal(t.head, '21 new');
+  assert.equal(t.head, null, 'no head once done');
 });
 
 test('TF-06', '60 files in 60 folders: the turn lists 50 rows and one "+N more" counts the other 10', async ({ d, newPage }) => {
@@ -125,7 +133,7 @@ test('TF-06', '60 files in 60 folders: the turn lists 50 rows and one "+N more" 
   const note = await msg.getByTestId('turn-files-unlisted').innerText();
   assert.match(note, /\+10 more files not listed/);
   // The header counts files too: it must not say fewer than the Done line.
-  assert.equal(t.head, '60 new', `header "${t.head}" beside "${t.done}"`);
+  assert.equal(t.head, null, 'no head once done');
 });
 
 test('TF-07', 'After a reload the turn still shows the folder row and its file count', async ({ d, newPage }) => {
@@ -134,7 +142,7 @@ test('TF-07', 'After a reload the turn still shows the folder row and its file c
   await openStudio(page, d, id);
   const t = await readTurn(page.getByTestId('assistant-msg').nth(0));
   assert.ok(t.rows.some((r) => r.name === 'frames/ (25 files)'), `rows: ${t.rows.map((r) => r.name).join(' | ')}`);
-  assert.equal(t.head, '26 new');
+  assert.equal(t.head, null, 'no head once done');
   assert.match(t.done, /26 files written/);
 });
 
@@ -146,7 +154,7 @@ test('TF-08', 'Vietnamese UI: the folder row and the counts read in Vietnamese',
     const msg = await shell(page, 0, 'frames-22');
     const t = await readTurn(msg);
     assert.ok(t.rows.some((r) => r.name === 'frames/ (22 file)'), `rows: ${t.rows.map((r) => r.name).join(' | ')}`);
-    assert.equal(t.head, '23 mới');
+    assert.equal(t.head, null, 'no head once done');
     assert.match(t.done, /Đã ghi 23 file/);
   } finally {
     await api('/api/app-config', { method: 'PUT', body: { ...cur, locale: 'en' } });
@@ -187,7 +195,7 @@ test('TF-10', 'Two runs at once, both writing with shell: neither turn lists the
   await send(b, 'qa-sh late-b.txt-6');
   assert.equal(await waitTurn(a, 0, 30_000), 'succeeded');
   assert.equal(await waitTurn(b, 0, 30_000), 'succeeded');
-  const listed = async (page) => ((await page.getByTestId('turn-files').count()) ? rowNames(page) : []);
+  const listed = async (page) => ((await page.locator('[data-testid="turn-files"], .result-file').count()) ? rowNames(page) : []);
   const inA = await listed(a);
   const inB = await listed(b);
   assert.ok(!inA.includes('b.txt'), `run A lists B's file: ${inA.join(' | ')}`);

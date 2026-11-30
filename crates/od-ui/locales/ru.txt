@@ -1601,6 +1601,7 @@ ToolRead = Прочитал
 ToolRan = Выполнил
 ToolSearched = Искал
 OpenNamed = Открыть {0}
+OpenFile = Открыть
 DownloadNamed = Скачать {0}
 MoreN = ещё {0}
 FolderFiles = {0} ({1} файлов)

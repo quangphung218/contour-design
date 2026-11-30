@@ -1876,6 +1876,7 @@ messages! {
     ToolRan => "Ran", "Đã chạy";
     ToolSearched => "Searched", "Đã tìm";
     OpenNamed => "Open {0}", "Mở {0}";
+    OpenFile => "Open", "Mở";
     DownloadNamed => "Download {0}", "Tải {0}";
     MoreN => "+{0} more", "+{0} file nữa";
     FolderFiles => "{0} ({1} files)", "{0} ({1} file)";

@@ -53,6 +53,32 @@ async function until(fn, label, timeout = 10_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// 30/11): `openTool` opens the menu that holds `id` unless it is open,
+// `pickTool` clicks it there, `toolAttr` reads it and closes the menu
+// again (its scrim takes the clicks while it is open).
+const TOOL_MENUS = {
+  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
+  'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
+};
+async function openTool(scope, id) {
+  const item = scope.getByTestId(id);
+  if (!(await item.isVisible().catch(() => false))) await scope.getByTestId(TOOL_MENUS[id] || 'tool-more').click();
+  await item.waitFor({ timeout: 3000 });
+  return item;
+}
+async function pickTool(scope, id) {
+  await (await openTool(scope, id)).click();
+}
+async function toolAttr(scope, id, attr) {
+  try {
+    const item = await openTool(scope, id);
+    return attr === 'text' ? await item.textContent() : await item.getAttribute(attr);
+  } finally {
+    if (await scope.locator('.menu-scrim').count()) await scope.keyboard.press('Escape');
+  }
+}
+
 const json = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const DECK = `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;font:40px system-ui}.slide{display:none;width:100vw;height:100vh;padding:40px;box-sizing:border-box}
@@ -415,13 +441,11 @@ try {
   // 10. Screenshot of the page: clipboard, chat, PNG.
   await row('index.html').click();
   await frame.locator('#title').waitFor();
-  await page.getByTestId('screenshot').click();
-  await page.getByTestId('screenshot-copy').click();
+  await pickTool(page, 'screenshot-copy');
   await toast.filter({ hasText: 'Screenshot copied' }).waitFor();
   const clipTypes = await page.evaluate(async () => (await navigator.clipboard.read()).flatMap((i) => i.types));
   assert.ok(clipTypes.includes('image/png'), `clipboard holds an image: ${clipTypes}`);
-  await page.getByTestId('screenshot').click();
-  await page.getByTestId('screenshot-chat').click();
+  await pickTool(page, 'screenshot-chat');
   await toast.filter({ hasText: 'Screenshot goes with the next message' }).waitFor();
   // Its folder row lands above deck.html, clicked below (see the sketch).
   await folder('screenshots').waitFor();
@@ -431,8 +455,7 @@ try {
   assert.equal(shotPng.subarray(1, 4).toString(), 'PNG');
   assert.equal(await page.getByTestId('attachment-chip').count(), 2, 'sketch and screenshot attached');
   download = page.waitForEvent('download');
-  await page.getByTestId('screenshot').click();
-  await page.getByTestId('screenshot-save').click();
+  await pickTool(page, 'screenshot-save');
   assert.equal((await download).suggestedFilename(), 'index.png');
   results.screenshot = 'clipboard, chat, png';
 

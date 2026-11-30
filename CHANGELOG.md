@@ -18,6 +18,10 @@ All notable changes to Contour are recorded here. The format follows
 - Project cards keep their actions in one ⋯ menu and show a status only when it needs a look; Home shows the same cards. (#403)
 - Library pages use the same tabs: Personal before Official, filters as chips, and Templates' device and industry in one Filters menu. (#403)
 
+### Fixed
+
+- Studio shows one result line per finished turn, at most three next steps, and groups preview tools under Edit, zoom and More menus.
+
 ## [0.2.0-beta.79] - 2026-11-30
 
 ### Added

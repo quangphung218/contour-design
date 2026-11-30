@@ -1601,6 +1601,7 @@ ToolRead = 읽음
 ToolRan = 실행
 ToolSearched = 검색
 OpenNamed = {0} 열기
+OpenFile = 열기
 DownloadNamed = {0} 다운로드
 MoreN = +{0}개 더
 FolderFiles = {0} (파일 {1}개)

@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, run, createProject, until, listFiles, diskFiles, unzip } from './lib.mjs';
+import { test, run, createProject, until, listFiles, diskFiles, unzip, pickTool, openTool, toolAttr } from './lib.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const CPAGE = (t) => `<!doctype html><html><body><p id="pick" style="font-size:24px">${t}</p><p id="next">Next one</p></body></html>`;
@@ -102,7 +102,7 @@ async function brokenImages(d, id) {
 
 /** The images the Comments tab shows (no reload: what the Studio holds) that do not load. */
 async function brokenShown(page) {
-  await page.getByTestId('comments-tab').click();
+  await pickTool(page, 'comments-tab');
   await page.getByTestId('comment-image').first().waitFor();
   const bad = [];
   for (const href of await page.getByTestId('comment-image').evaluateAll((els) => els.map((e) => e.href))) {
@@ -376,8 +376,7 @@ const removeOutside = (d, id, path) => rmSync(join(d.data, 'projects', id, path)
 
 /** The comments the Comments tab lists for the file shown (no reload: what the Studio holds). */
 async function listed(page) {
-  const tab = page.getByTestId('comments-tab');
-  if ((await tab.getAttribute('aria-pressed')) !== 'true') await tab.click();
+  if ((await toolAttr(page, 'comments-tab', 'aria-pressed')) !== 'true') await pickTool(page, 'comments-tab');
   await page.getByTestId('comments-panel').waitFor();
   return page.getByTestId('comment-item').count();
 }

@@ -1601,6 +1601,7 @@ ToolRead = قرأ
 ToolRan = شغّل
 ToolSearched = بحث
 OpenNamed = فتح {0}
+OpenFile = فتح
 DownloadNamed = تحميل {0}
 MoreN = +{0} أخرى
 FolderFiles = {0} ({1} ملفات)

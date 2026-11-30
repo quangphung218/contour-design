@@ -1035,29 +1035,157 @@ fn lint_failure(e: &api::HttpError) -> String {
     }
 }
 
-/// The tool buttons, palette pick and lint badge, one row of icons with
-/// tooltips in the preview head (HTML files only). [`ToolHints`] shows the
-/// open tool's hint and status under the head.
+/// The tools that act on the page, grouped by job (designer audit 30/11:
+/// 20 controls in one row): Comment, Edit ▾ (Inspect, Edit text, Edit
+/// element) and Draw, in the preview head (HTML files only). The rest
+/// waits behind [`ToolMore`]. [`ToolHints`] shows the open tool's hint
+/// and status under the head. Shortcuts call the tools, not the buttons.
 #[component]
 pub fn ToolBar(ctx: StudioCtx) -> impl IntoView {
     let tools = ctx.tools;
-    let tool_button = move |tool: Tool, label: T, glyph: Glyph, testid: &'static str| {
-        view! {
+    view! {
+        <div class="tool-bar" data-testid="tool-bar" role="toolbar" aria-label=t(T::Annotate)>
             <button
                 class="icon-btn"
-                class:active=move || tools.tool.get() == Some(tool)
-                data-testid=testid
-                aria-label=t(label)
-                data-tip=t(label)
-                aria-pressed=move || (tools.tool.get() == Some(tool)).to_string()
-                on:click=move |_| ctx.toggle_tool(tool)
+                class:active=move || ctx.comment_mode.get()
+                data-testid="comment-mode"
+                aria-label=t(T::CommentMode)
+                data-tip=t(T::CommentMode)
+                aria-pressed=move || ctx.comment_mode.get().to_string()
+                on:click=move |_| ctx.set_comment_mode(!ctx.comment_mode.get_untracked())
             >
-                {icon(glyph)}
+                {icon(Glyph::Comment)}
             </button>
-        }
+            <EditMenu ctx=ctx/>
+            <button
+                class="icon-btn"
+                class:active=move || tools.tool.get() == Some(Tool::Draw)
+                data-testid="draw-mode"
+                aria-label=t(T::ToolDraw)
+                data-tip=t(T::ToolDraw)
+                aria-pressed=move || (tools.tool.get() == Some(Tool::Draw)).to_string()
+                on:click=move |_| ctx.toggle_tool(Tool::Draw)
+            >
+                {icon(Glyph::Sketch)}
+            </button>
+        </div>
+    }
+}
+
+/// The tools under Edit ▾, with the test ids their own buttons had.
+const EDIT_TOOLS: [(Tool, T, Glyph, &str); 3] = [
+    (
+        Tool::Inspect,
+        T::ToolInspect,
+        Glyph::Inspect,
+        "inspect-mode",
+    ),
+    (
+        Tool::EditText,
+        T::ToolEditText,
+        Glyph::EditText,
+        "edit-mode",
+    ),
+    (
+        Tool::Manual,
+        T::ToolManualEdit,
+        Glyph::ManualEdit,
+        "manual-edit-mode",
+    ),
+];
+
+/// Edit ▾: one of [`EDIT_TOOLS`] at a time. The button shows the open
+/// one's icon and is pressed while one is open.
+#[component]
+fn EditMenu(ctx: StudioCtx) -> impl IntoView {
+    let tools = ctx.tools;
+    let open = RwSignal::new(false);
+    let current = move || {
+        let tool = tools.tool.get()?;
+        EDIT_TOOLS.iter().find(|e| e.0 == tool).copied()
     };
-    let lint_badge = move || {
-        // A lint that could not run keeps its button, which opens the
+    view! {
+        <div class="menu-wrap">
+            <button
+                class="btn ghost small tool-menu"
+                class:active=move || current().is_some() || open.get()
+                data-testid="edit-menu"
+                aria-haspopup="menu"
+                aria-expanded=move || open.get().to_string()
+                // The name is the shown word, also when narrow hides it.
+                aria-label=t(T::Edit)
+                data-tip=move || current().map_or_else(|| t(T::Edit), |e| t(e.1))
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                {move || icon(current().map_or(Glyph::EditText, |e| e.2))}
+                <span class="btn-label">{t(T::Edit)}</span>
+                {icon(Glyph::ChevronDown)}
+            </button>
+            <Show when=move || open.get()>
+                <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
+                <div class="menu left" role="menu" data-testid="edit-menu-list" aria-label=t(T::Edit)
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                    {EDIT_TOOLS
+                        .into_iter()
+                        .map(|(tool, label, glyph, testid)| view! {
+                            <button
+                                class="menu-item"
+                                role="menuitemradio"
+                                data-testid=testid
+                                aria-checked=move || (tools.tool.get() == Some(tool)).to_string()
+                                on:click=move |_| {
+                                    open.set(false);
+                                    ctx.toggle_tool(tool);
+                                }
+                            >
+                                {icon(glyph)}{t(label)}
+                                <span class="menu-hint">{move || (tools.tool.get() == Some(tool)).then(|| icon(Glyph::Check))}</span>
+                            </button>
+                        })
+                        .collect_view()}
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+/// `⋯` at the end of the preview head: All comments, Lint, Tweaks, the
+/// palette pick and the screenshot. A dot on it tells of lint findings or
+/// unread comments, which their own buttons showed before. It owns the
+/// screenshot's tasks and busy state, so a capture outlives the panel.
+#[component]
+pub fn ToolMore(ctx: StudioCtx) -> impl IntoView {
+    let tools = ctx.tools;
+    let open = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let tasks = Tasks::here();
+    let close = Callback::new(move |()| open.set(false));
+    let findings = move || {
+        tools.lint.with(|l| {
+            l.as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map_or(0, |r| r.findings.len())
+        })
+    };
+    let unread = move || {
+        let file = ctx.active().unwrap_or_default();
+        ctx.comments
+            .with(|l| ctx.comment_feed.with(|f| f.has_unread(l, &file)))
+    };
+    // What the dot stands for, in the button's name.
+    let label = move || {
+        let mut parts = vec![t(T::MoreActions).to_owned()];
+        match findings() {
+            0 => {}
+            n => parts.push(tf(T::LintBadge, &[&n.to_string()])),
+        }
+        if unread() {
+            parts.push(t(T::CommentsNew).to_owned());
+        }
+        parts.join(" · ")
+    };
+    let lint_item = move || {
+        // A lint that could not run keeps its item, which opens the
         // panel's error and retry (QA-083); it has no count.
         let (label, count, p0) = tools.lint.with(|l| match l {
             Some(Ok(r)) => {
@@ -1073,78 +1201,87 @@ pub fn ToolBar(ctx: StudioCtx) -> impl IntoView {
             Some(Err(why)) => Some((why.clone(), None, true)),
             None => None,
         })?;
-        let n = count.unwrap_or(0);
         Some(view! {
             <button
-                class="btn small ghost lint-badge"
+                class="menu-item lint-badge"
                 class:p0=p0
                 class:active=move || tools.tool.get() == Some(Tool::Lint)
                 data-testid="lint-badge"
                 data-count=count.map(|n| n.to_string())
                 data-failed=count.is_none().then_some("true")
-                aria-label=label.clone()
-                data-tip=label
-                data-tip-pos="left"
-                on:click=move |_| ctx.toggle_tool(Tool::Lint)
+                aria-pressed=move || (tools.tool.get() == Some(Tool::Lint)).to_string()
+                on:click=move |_| {
+                    open.set(false);
+                    ctx.toggle_tool(Tool::Lint);
+                }
             >
                 {icon(if count == Some(0) { Glyph::LintOk } else { Glyph::Warning })}
-                {(n > 0).then(|| view! { <span class="lint-count">{n}</span> })}
+                <span class="grow">{label}</span>
             </button>
         })
     };
-    let palette_tip = move || {
-        let name = tools.palette.get().map_or_else(
-            || t(T::PaletteOriginal).to_owned(),
-            |id| palette_label(&id).to_owned(),
-        );
-        format!("{}: {name}", t(T::PaletteLabel))
-    };
     view! {
-        <div class="tool-bar" data-testid="tool-bar" role="toolbar" aria-label=t(T::Annotate)>
+        <div class="menu-wrap tool-more">
             <button
                 class="icon-btn"
-                class:active=move || ctx.comment_mode.get()
-                data-testid="comment-mode"
-                aria-label=t(T::CommentMode)
-                data-tip=t(T::CommentMode)
-                aria-pressed=move || ctx.comment_mode.get().to_string()
-                on:click=move |_| ctx.set_comment_mode(!ctx.comment_mode.get_untracked())
+                class:active=move || open.get()
+                data-testid="tool-more"
+                aria-haspopup="true"
+                aria-expanded=move || open.get().to_string()
+                aria-label=label
+                data-tip=t(T::MoreActions)
+                data-tip-pos="left"
+                disabled=move || busy.get()
+                on:click=move |_| open.update(|o| *o = !*o)
             >
-                {icon(Glyph::Comment)}
+                {move || if busy.get() { view! { <span class="spinner"></span> }.into_any() } else { icon(Glyph::More).into_any() }}
+                {move || (findings() > 0 || unread()).then(|| view! { <span class="unread-dot" data-testid="tool-more-dot"></span> })}
             </button>
-            <super::comments_panel::CommentsToggle ctx=ctx/>
-            {tool_button(Tool::Inspect, T::ToolInspect, Glyph::Inspect, "inspect-mode")}
-            {tool_button(Tool::EditText, T::ToolEditText, Glyph::EditText, "edit-mode")}
-            {tool_button(Tool::Manual, T::ToolManualEdit, Glyph::ManualEdit, "manual-edit-mode")}
-            {tool_button(Tool::Draw, T::ToolDraw, Glyph::Sketch, "draw-mode")}
-            <super::capture::ScreenshotMenu ctx=ctx/>
-            <Show when=move || tools.tweaks.with(|t| !t.is_empty())>
-                {tool_button(Tool::Tweaks, T::ToolTweaks, Glyph::Tweaks, "tweaks-toggle")}
+            <Show when=move || open.get()>
+                <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
+                // Not a `menu`: the palette is a native select.
+                <div class="popover tool-more-pop" role="group" data-testid="tool-more-panel" aria-label=t(T::MoreActions)
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, "button.menu-item, select")>
+                    <super::comments_panel::CommentsToggle ctx=ctx on_pick=close/>
+                    {lint_item}
+                    <Show when=move || tools.tweaks.with(|t| !t.is_empty())>
+                        <button
+                            class="menu-item"
+                            class:active=move || tools.tool.get() == Some(Tool::Tweaks)
+                            data-testid="tweaks-toggle"
+                            aria-pressed=move || (tools.tool.get() == Some(Tool::Tweaks)).to_string()
+                            on:click=move |_| {
+                                open.set(false);
+                                ctx.toggle_tool(Tool::Tweaks);
+                            }
+                        >
+                            {icon(Glyph::Tweaks)}{t(T::ToolTweaks)}
+                        </button>
+                    </Show>
+                    <label class="menu-item palette-pick" class:active=move || tools.palette.with(Option::is_some)>
+                        {icon(Glyph::Palette)}
+                        <span class="grow">{t(T::PaletteLabel)}</span>
+                        // Up and Down go on to the next item (the label is
+                        // not one): the list opens with Alt+Down or Space.
+                        <select
+                            data-testid="palette"
+                            data-menu-arrows="true"
+                            prop:value=move || tools.palette.get().unwrap_or_default()
+                            on:change=live(move |ev| {
+                                let v = event_target_value(&ev);
+                                ctx.set_palette((!v.is_empty()).then_some(v));
+                            })
+                        >
+                            <option value="">{t(T::PaletteOriginal)}</option>
+                            {pb::PALETTES
+                                .into_iter()
+                                .map(|id| view! { <option value=id>{palette_label(id)}</option> })
+                                .collect_view()}
+                        </select>
+                    </label>
+                    <super::capture::ScreenshotItems ctx=ctx tasks=tasks busy=busy on_pick=close/>
+                </div>
             </Show>
-            // The select covers the icon: one control, the native list.
-            <label
-                class="palette-pick icon-btn"
-                class:active=move || tools.palette.with(Option::is_some)
-                data-tip=palette_tip
-            >
-                {icon(Glyph::Palette)}
-                <select
-                    data-testid="palette"
-                    aria-label=palette_tip
-                    prop:value=move || tools.palette.get().unwrap_or_default()
-                    on:change=live(move |ev| {
-                        let v = event_target_value(&ev);
-                        ctx.set_palette((!v.is_empty()).then_some(v));
-                    })
-                >
-                    <option value="">{t(T::PaletteOriginal)}</option>
-                    {pb::PALETTES
-                        .into_iter()
-                        .map(|id| view! { <option value=id>{palette_label(id)}</option> })
-                        .collect_view()}
-                </select>
-            </label>
-            {lint_badge}
         </div>
     }
 }

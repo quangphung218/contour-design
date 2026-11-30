@@ -1601,6 +1601,7 @@ ToolRead = Letto
 ToolRan = Eseguito
 ToolSearched = Cercato
 OpenNamed = Apri {0}
+OpenFile = Apri
 DownloadNamed = Scarica {0}
 MoreN = +{0} altri
 FolderFiles = {0} ({1} file)

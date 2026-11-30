@@ -36,6 +36,15 @@ async function until(fn, label, timeout = 30_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+/** `fn` holds for `ms`: what must not happen after an answer lands. */
+async function stays(fn, label, ms = 1500) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (!(await fn().catch(() => false))) throw new Error(`${label}: it changed`);
+    await sleep(50);
+  }
+}
+
 mkdirSync(OUT, { recursive: true });
 const data = mkdtempSync(join(tmpdir(), 'od-e2e-next-'));
 const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
@@ -82,26 +91,58 @@ try {
     await until(async () => (await assistant.count()) === turns
       && (await assistant.last().getAttribute('data-state')) === 'succeeded', `turn ${turns} done`);
   };
-  // The steps (three at most); "Save as skill", offered from the second
-  // page turn on, sits after them and is not one of them.
-  const chips = () => assistant.last().getByTestId('next-chips').locator('.next-step:not([data-testid=next-save-skill])');
-  const saveSkill = () => assistant.last().getByTestId('next-save-skill');
+  // Three buttons at most under a turn: the chips, then Comment. The rest
+  // (more chips, Export, the toolbox, "Save as skill" from the second page
+  // turn on) waits behind ⋯.
+  const chips = () => assistant.last().getByTestId('next-chips').locator('.next-step');
   const chipTexts = async () => (await chips().allTextContents()).map((s) => s.trim());
+  const moreItems = async () => {
+    const turn = assistant.last();
+    await turn.getByTestId('next-more').click();
+    const menu = turn.getByTestId('next-more-menu');
+    await menu.waitFor();
+    const items = await menu.locator('.menu-item').evaluateAll((els) => els.map((e) => [e.dataset.testid, e.textContent.trim()]));
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    return items;
+  };
+  const saveSkillOffered = async () => (await moreItems()).some(([id]) => id === 'next-save-skill');
 
   // 1. The agent's keyed markers: three chips, in order.
   log('1. markers become chips');
   await send('nextsteps for the tea shop', 1);
   const suggested = ['Add a pricing table', 'Make the hero shorter', 'Add a dark mode'];
-  await until(async () => (await chips().count()) === 3, 'three chips');
-  assert.deepEqual(await chipTexts(), suggested);
-  assert.equal(await assistant.last().getByTestId('next-suggestion').count(), 3);
-  assert.equal(await saveSkill().count(), 0, 'one turn: no Save as skill yet');
+  await until(async () => (await chips().count()) === 2, 'two chips beside Comment');
+  assert.deepEqual(await chipTexts(), suggested.slice(0, 2));
+  // Comment ends the row; the third chip waits behind ⋯.
+  const row = assistant.last().getByTestId('next-chips');
+  assert.deepEqual(await row.locator(':scope > button, :scope > .menu-wrap > button').evaluateAll((els) => els.map((e) => e.dataset.testid)),
+    ['next-suggestion', 'next-suggestion', 'next-comment', 'next-more'], 'at most three steps, then ⋯');
+  const more = await moreItems();
+  assert.deepEqual(more.filter(([id]) => id === 'next-suggestion').map(([, t]) => t), [suggested[2]]);
+  assert.ok(!more.some(([id]) => id === 'next-save-skill'), 'one turn: no Save as skill yet');
+  assert.ok(more.some(([id]) => id === 'next-export'), 'Export behind ⋯');
   assert.equal(await assistant.last().getByTestId('next-mobile').count(), 0, 'no fixed follow-ups');
-  // Open and Comment are small actions, not chips.
-  const actions = assistant.last().getByTestId('next-actions');
-  await actions.getByTestId('next-open').waitFor();
-  await actions.getByTestId('next-comment').waitFor();
-  assert.equal(await assistant.last().getByTestId('next-chips').getByTestId('next-open').count(), 0);
+  // Open is on the Done line, not a next step: one result line.
+  assert.equal(await assistant.last().getByTestId('next-open').count(), 0);
+  await assistant.last().locator('[data-testid=run-state][data-phase=done]').getByText('index.html').waitFor();
+  await assistant.last().getByTestId('turn-file-open').waitFor();
+  assert.equal(await assistant.last().getByTestId('turn-files').count(), 0, 'no "Files from this turn" card for one file');
+  // ⋯ stays open over a preview reload: the lint runs again and lands the
+  // same answer (#400 review: the menu closed, library.e2e red on CI).
+  {
+    const turn = assistant.last();
+    await turn.getByTestId('next-more').click();
+    const menu = turn.getByTestId('next-more-menu');
+    await menu.waitFor();
+    const linted = page.waitForResponse((r) => r.url().includes('/lint/'));
+    // From script: the menu's scrim covers the button, as it should.
+    await page.evaluate(() => document.querySelector('.reload-preview').click());
+    await linted;
+    await stays(async () => (await menu.count()) === 1, '⋯ open after the reload');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+  }
 
   // 2. The prose shows no marker; the fenced one is the agent's code.
   const prose = async () => assistant.last().locator('.md').evaluateAll((els) => els
@@ -140,18 +181,18 @@ try {
   log('4. reload keeps the chips');
   await page.reload();
   await composer.waitFor({ timeout: 60_000 });
-  await until(async () => (await chips().count()) === 3, 'chips after reload');
-  assert.deepEqual(await chipTexts(), suggested);
+  await until(async () => (await chips().count()) === 2, 'chips after reload');
+  assert.deepEqual(await chipTexts(), suggested.slice(0, 2));
   assert.ok(!(await prose()).includes('od-next'), 'no marker after reload');
 
   // 5. A page with a lint finding (emoji icon, P0): the fix chip first,
-  // then the agent's chips, three in all.
+  // then the agent's chip and Comment; the rest behind ⋯.
   log('5. lint fix chip');
   await send('tweak nextsteps', 2);
   await assistant.last().getByTestId('next-fix').waitFor();
   const withFix = await chipTexts();
-  assert.deepEqual(withFix, ['Fix 1 issue: emoji icon', 'Add a pricing table', 'Make the hero shorter']);
-  assert.equal(await saveSkill().count(), 1, 'the second page turn offers Save as skill');
+  assert.deepEqual(withFix, ['Fix 1 issue: emoji icon', 'Add a pricing table']);
+  assert.ok(await saveSkillOffered(), 'the second page turn offers Save as skill');
   await page.screenshot({ path: join(OUT, 'next-steps-fix.png') });
   await assistant.last().getByTestId('next-fix').click();
   const fix = await composer.inputValue();
@@ -165,6 +206,11 @@ try {
   await send('twopages', 3);
   await assistant.last().getByTestId('next-fix').waitFor();
   assert.equal((await assistant.last().getByTestId('next-fix').textContent()).trim(), 'Fix 1 issue in index.html: emoji icon');
+  // Two files: the Done line counts them and opens the page (#400 review:
+  // it was only in the list, maybe behind "+N more").
+  const viewPage = assistant.last().getByTestId('turn-page-open');
+  assert.equal((await viewPage.textContent()).trim(), 'View index.html');
+  assert.equal(await assistant.last().locator('.turn-result [data-testid=turn-file]').count(), 0, 'no one-file Open on the Done line');
   await composer.fill('Keep the footer');
   await assistant.last().getByTestId('next-fix').click();
   assert.match(await composer.inputValue(), /^Keep the footer\nIn `index\.html`:\n<artifact-lint>/, 'appended, with the page');
@@ -177,7 +223,7 @@ try {
   const lintHeld = new Promise((r) => { releaseLint = r; });
   await page.route('**/lint/**', async (route) => { await lintHeld; await route.continue(); });
   await send('tweak nextsteps again', 4);
-  const open = assistant.last().getByTestId('next-open');
+  const open = assistant.last().locator('[data-testid=run-state][data-phase=done]');
   await open.waitFor();
   await assistant.last().locator('[data-testid=next-chips][data-pending=true]').waitFor({ state: 'attached' });
   assert.equal(await assistant.last().getByTestId('next-suggestion').count(), 0, 'agent chips wait for the lint');
@@ -192,7 +238,7 @@ try {
   releaseLint();
   await assistant.last().getByTestId('next-fix').waitFor();
   await page.unroute('**/lint/**');
-  assert.deepEqual(await chipTexts(), ['Fix 1 issue: emoji icon', 'Add a pricing table', 'Make the hero shorter']);
+  assert.deepEqual(await chipTexts(), ['Fix 1 issue: emoji icon', 'Add a pricing table']);
   const viewAfter = await inTurn();
   // Sub-pixel rounding aside (1e-5 px seen).
   assert.ok(Math.abs(viewAfter.x - viewBefore.x) < 1 && Math.abs(viewAfter.y - viewBefore.y) < 1,
