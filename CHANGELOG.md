@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Studio shows one result line per finished turn, at most three next steps, and groups preview tools under Edit, zoom and More menus.
+
 ## [0.2.0-beta.79] - 2026-11-30
 
 ### Added
