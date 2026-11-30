@@ -225,6 +225,8 @@ pub fn desktop(title: &str, body: &str) {
 pub fn RunWatcher() -> impl IntoView {
     let shell = Shell::get();
     let running = StoredValue::new(None::<BTreeSet<String>>);
+    // The message center's count follows this poll; it polls nothing itself.
+    let feed = super::inbox::Feed::get();
     let tasks = Tasks::here();
     let tick = move || {
         tasks.spawn(async move {
@@ -243,6 +245,7 @@ pub fn RunWatcher() -> impl IntoView {
                 return;
             };
             running.try_set_value(Some(now.clone()));
+            feed.take_runs(&r.runs);
             // First poll: only learn what is running.
             let Some(before) = before else { return };
             let p = prefs(shell);

@@ -731,6 +731,9 @@ messages! {
     InboxRunIn => "in {0}", "trong {0}";
     DeletedProject => "a deleted project", "project đã xoá";
     OpenProject => "Open", "Mở";
+    // The sidebar's bell: its name with the unread count ("9+" past nine).
+    MessagesUnread => "Messages, {0} unread", "Tin báo, {0} chưa đọc";
+    ViewAllMessages => "View all", "Xem tất cả";
     DesignSystemsIntro => "Installed design systems. Pick one when creating a project.", "Các design system đã cài. Chọn khi tạo project.";
     PluginsIntro => "Installed plugins. Apply one from the CLI or a project.", "Các plugin đã cài. Áp dụng từ CLI hoặc trong project.";
     PluginInputs => "{0} inputs", "{0} trường nhập";
