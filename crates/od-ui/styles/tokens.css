@@ -132,6 +132,10 @@
   --color-inverse: #262420;
   --color-on-inverse: #f4f3ef;
   --color-scrim: rgb(30 26 20 / 0.34);
+  /* On a picture, the same in every theme: a white rim on a dark veil. */
+  --color-on-media: #ffffff;
+  --color-media-veil: rgb(20 18 16 / 0.36);
+  --color-media-veil-strong: rgb(20 18 16 / 0.54);
   --color-stage: #e9e7e1;
   --color-paper: #ffffff;
   --color-terminal: #171614;

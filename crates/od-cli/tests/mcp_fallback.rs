@@ -8,11 +8,29 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
+
+/// Held while a listener is made and while a child is spawned. On macOS
+/// std makes a socket and only then marks it close-on-exec, and spawns do
+/// not close the other descriptors: an `od mcp` another test spawned in
+/// between kept a copy of the listener. A port the test closed then took
+/// connections and reset them when that child went (4 runs in 120 under load).
+static FDS: Mutex<()> = Mutex::new(());
+
+/// A loopback listener on a free port, never copied into a child.
+fn listener() -> TcpListener {
+    let _fds = FDS.lock().unwrap_or_else(PoisonError::into_inner);
+    TcpListener::bind("127.0.0.1:0").unwrap()
+}
+
+fn spawn(cmd: &mut Command) -> Child {
+    let _fds = FDS.lock().unwrap_or_else(PoisonError::into_inner);
+    cmd.spawn().unwrap()
+}
 
 /// Runs `od <args>` on `data` (with `env` set), calls `list_projects` and
 /// returns its result and the server's stderr.
@@ -27,7 +45,7 @@ fn list_projects(data: &Path, args: &[&str], env: Option<&str>) -> (Value, Strin
     if let Some(url) = env {
         cmd.env("OD_DAEMON_URL", url);
     }
-    let mut child = cmd.spawn().unwrap();
+    let mut child = spawn(&mut cmd);
     let mut stdin = child.stdin.take().unwrap();
     for msg in [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -76,7 +94,7 @@ fn list_projects(data: &Path, args: &[&str], env: Option<&str>) -> (Value, Strin
 
 /// A daemon that answers every request with `body` (JSON).
 fn stub_daemon(body: Value) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = listener();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for mut conn in listener.incoming().map_while(Result::ok) {
@@ -166,7 +184,7 @@ fn started(data: &Path, env: &[(&str, &str)]) -> (std::process::Child, mpsc::Rec
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().unwrap();
+    let mut child = spawn(&mut cmd);
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -232,7 +250,7 @@ fn an_idle_od_mcp_exits_while_stdin_stays_open() {
 fn od_mcp_follows_the_app_to_its_new_port() {
     let data = tempfile::tempdir().unwrap();
     // A's port: a listener that answers one request, then closes.
-    let a = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = listener();
     let a_url = format!("http://{}", a.local_addr().unwrap());
     std::fs::write(data.path().join("daemon.lock"), &a_url).unwrap();
     let served = std::thread::spawn(move || {
@@ -262,4 +280,22 @@ fn od_mcp_follows_the_app_to_its_new_port() {
     let _ = child.wait();
     assert_ne!(next["isError"], true, "{next}");
     assert!(next.to_string().contains("p-on-b"), "{next}");
+}
+
+/// Every listener and every spawn in this file goes through [`listener`]
+/// and [`spawn`], or a closed port may still answer (see [`FDS`]).
+#[test]
+fn listeners_and_spawns_take_the_fd_lock() {
+    let src = include_str!("mcp_fallback.rs");
+    let (bind, spawn) = (concat!("TcpListener::", "bind("), concat!(".", "spawn()"));
+    assert_eq!(
+        src.matches(bind).count(),
+        1,
+        "a listener made outside `listener()`"
+    );
+    assert_eq!(
+        src.matches(spawn).count(),
+        1,
+        "a child spawned outside `spawn()`"
+    );
 }

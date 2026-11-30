@@ -160,6 +160,10 @@ try {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
   form.append('file', new Blob([png], { type: 'image/png' }), 'mood.png');
   await fetch(`${BASE}/api/library/upload`, { method: 'POST', body: form });
+  // A second one: picking one card shows the select box on the other.
+  const form2 = new FormData();
+  form2.append('file', new Blob([png], { type: 'image/png' }), 'mood-2.png');
+  await fetch(`${BASE}/api/library/upload`, { method: 'POST', body: form2 });
   await page.context().close();
 
   // At 390 the Studio opens on the chat; the preview is one switch away.
@@ -449,6 +453,68 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'pane-files');
     await page.keyboard.press('ArrowLeft');
     await until(async () => (await page.getByTestId('pane-preview').getAttribute('aria-checked')) === 'true', 'ArrowLeft picks Preview');
+  });
+  await page.context().close();
+
+  // The card select box (lib_ui::CardCheck): hidden until its card is
+  // hovered or holds focus, shown on every card once one is picked; the
+  // mouse and the keyboard pick as before; a 24 px target round a 20 px box.
+  page = await newPage(1440, 900, 'light');
+  await check('card select box', async () => {
+    await page.goto(BASE + '/media');
+    const cards = page.getByTestId('media-card');
+    await until(async () => (await cards.count()) === 2, 'two media cards');
+    const box = (i) => cards.nth(i).getByTestId('media-select');
+    // Opacity once the fade is over.
+    const shown = (i) => cards.nth(i).locator('.card-check').evaluate((el) => getComputedStyle(el).opacity);
+    const rest = async () => {
+      await page.mouse.move(1, 1);
+      await page.evaluate(() => document.activeElement?.blur());
+    };
+    await rest();
+    await until(async () => (await shown(0)) === '0' && (await shown(1)) === '0', 'boxes hidden with no hover and nothing picked');
+    assert.equal(await page.getByTestId('media-selection').count(), 0);
+    const target = await cards.nth(0).locator('.card-check').boundingBox();
+    const drawn = await box(0).boundingBox();
+    assert.deepEqual([target.width, target.height, drawn.width, drawn.height], [24, 24, 20, 20], 'target 24 px, box 20 px');
+    await cards.nth(0).hover();
+    await until(async () => (await shown(0)) === '1', 'box shown on hover');
+    assert.equal(await shown(1), '0', 'hovering one card shows the box of another');
+    // Keyboard: Tab from the thumbnail reaches the hidden box, which shows
+    // with a focus ring; Space picks.
+    await rest();
+    await cards.nth(0).locator('.media-thumb').focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'media-select', 'Tab reaches the box');
+    await until(async () => (await shown(0)) === '1', 'box shown on focus');
+    assert.notEqual(await box(0).evaluate((el) => getComputedStyle(el).outlineStyle), 'none', 'focus ring');
+    await page.keyboard.press('Space');
+    await page.getByTestId('media-selection').getByText('1 selected').waitFor();
+    assert.ok(await box(0).isChecked());
+    // Picking: every box shows, with no hover and no focus.
+    await rest();
+    await until(async () => (await shown(0)) === '1' && (await shown(1)) === '1', 'every box shown while one is picked');
+    await shot(page, 'card-check-media-picking');
+    // Mouse: a click picks the other, and unpicks both.
+    await box(1).click();
+    await page.getByTestId('media-selection').getByText('2 selected').waitFor();
+    await box(1).click();
+    await box(0).click();
+    await page.getByTestId('media-selection').waitFor({ state: 'detached' });
+    await rest();
+    await until(async () => (await shown(0)) === '0' && (await shown(1)) === '0', 'boxes hidden again once nothing is picked');
+    // Projects: the boxes come with select mode, so they all show.
+    await page.goto(BASE + '/projects');
+    await page.getByTestId('select-mode').click();
+    const projectBox = page.getByTestId('project-select').first();
+    await projectBox.waitFor();
+    await rest();
+    await until(async () => (await page.locator('[data-testid="project-card"] .card-check').first().evaluate((el) => getComputedStyle(el).opacity)) === '1', 'project boxes shown in select mode');
+    await projectBox.focus();
+    await page.keyboard.press('Space');
+    await page.getByTestId('selection-bar').getByText('1 selected').waitFor();
+    const found = await axe(page);
+    assert.deepEqual(found, [], `${found.length} critical/serious on Projects in select mode`);
   });
   await page.context().close();
 } catch (e) {

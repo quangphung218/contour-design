@@ -212,6 +212,38 @@ textarea.input { height: auto; padding: var(--space-2) var(--space-2-5); resize:
 .input.small, select.small, .small > select { height: var(--control-sm); font-size: var(--text-sm); border-radius: var(--radius-sm); }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--color-accent); width: 15px; height: 15px; margin: 0; cursor: pointer; }
 input[type="range"] { accent-color: var(--color-accent); }
+/* The select box in a card's corner (lib_ui::CardCheck): a real checkbox
+   drawn as a 20 px round box, dark veil and white rim so it stands out on
+   any picture; checked, the accent with a tick. The label around it is
+   the 24 px target (WCAG 2.5.8). Hidden until the card is hovered or
+   holds focus, checked, or picking is on (.shown); always shown without
+   a hover. Hidden by opacity, so Tab still reaches it. */
+.card-check {
+  position: absolute; top: var(--space-2); left: var(--space-2); z-index: var(--z-raised);
+  display: inline-grid; place-items: center; width: 24px; height: 24px; cursor: pointer;
+  opacity: 0; transition: opacity var(--duration-fast) var(--ease-out);
+}
+:hover > .card-check, :focus-within > .card-check, .card-check.shown, .card-check:has(:checked) { opacity: 1; }
+@media (hover: none) { .card-check { opacity: 1; } }
+.card-check > input[type="checkbox"] {
+  grid-area: 1 / 1; appearance: none; -webkit-appearance: none; margin: 0;
+  width: 20px; height: 20px; border-radius: var(--radius-full);
+  border: 2px solid var(--color-on-media); background: var(--color-media-veil);
+  /* Dark hairline outside the white ring: the box stays ≥ 3:1 on white pictures too. */
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45), var(--shadow-sm); cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+.card-check:hover > input[type="checkbox"]:not(:checked) { background: var(--color-media-veil-strong); }
+.card-check > input[type="checkbox"]:checked { border-color: var(--color-accent); background: var(--color-accent); }
+.card-check > input[type="checkbox"]:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; box-shadow: 0 0 0 5px var(--color-focus-ring); }
+.card-check > .ico { grid-area: 1 / 1; width: 14px; height: 14px; color: var(--color-on-accent); pointer-events: none; opacity: 0; }
+.card-check > input[type="checkbox"]:checked + .ico { opacity: 1; }
+@media (forced-colors: active) {
+  .card-check > input[type="checkbox"] { border-color: CanvasText; background: Canvas; forced-color-adjust: none; }
+  .card-check > input[type="checkbox"]:checked { border-color: Highlight; background: Highlight; }
+  .card-check > .ico { color: HighlightText; forced-color-adjust: none; }
+  .card-check > input[type="checkbox"]:focus-visible { outline-color: Highlight; }
+}
 input[type="color"].swatch { cursor: pointer; }
 /* A transparent color: a checkerboard instead of the input's (black) swatch. */
 input[type="color"].swatch.transparent {

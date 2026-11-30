@@ -6,7 +6,7 @@
 
 use super::export_menu::download;
 use super::icons::{Glyph, icon};
-use super::lib_ui::{Modal, query_param, size_label, upload};
+use super::lib_ui::{CardCheck, Modal, query_param, size_label, upload};
 use super::tasks::{self, Tasks, live};
 use super::{ago, api};
 use crate::i18n::{T, t, tf};
@@ -467,9 +467,9 @@ fn LibraryView(
                         view! {
                             <figure class="media-card" class:selected=is_sel data-testid="media-card" data-kind=a.kind.clone() data-path=a.path.clone()>
                                 <button class="media-thumb" aria-label=a.file_name() on:click=move |_| preview.set(Some(i))>{thumb}</button>
-                                <label class="media-check" aria-label=t(T::SelectItem)>
-                                    <input type="checkbox" data-testid="media-select" prop:checked=is_sel2 on:change=live(move |_| toggle(key.clone()))/>
-                                </label>
+                                <CardCheck label=t(T::SelectItem) testid="media-select" checked=Signal::derive(is_sel2)
+                                    shown=Signal::derive(move || selected.with(|s| !s.is_empty()))
+                                    on_toggle=Callback::new(move |()| toggle(key.clone()))/>
                                 <figcaption>
                                     <span class="media-name">{icon(kind_glyph(&a.kind))}{a.file_name()}</span>
                                     <span class="subtle small">{a.origin()}" · "{size_label(a.size)}</span>
