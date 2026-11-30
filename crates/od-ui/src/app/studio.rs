@@ -2698,36 +2698,23 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                 >
                     {icon(Glyph::More)}
                 </button>
-                <span class="pane-title path-title mono" title=move || ctx.active().unwrap_or_default()>
-                    {move || ctx.active().unwrap_or_default()}
-                </span>
+                // No file name here: the tab above names the file.
+                <span class="spacer"></span>
                 <Show when=move || is_html() && !ctx.is_viewing() && !ctx.show_code.get()>
                     <span class="head-divider" aria-hidden="true"></span>
                     <ToolBar ctx=ctx/>
                     <span class="head-divider" aria-hidden="true"></span>
                 </Show>
-                <div class="zoom" role="group" aria-label=t(T::Zoom)>
-                    <button class="icon-btn small" aria-label=t(T::ZoomOut) data-tip=t(T::ZoomOut) data-testid="zoom-out"
-                        disabled=move || ctx.show_code.get() || !ctx.can_zoom(false)
-                        on:click=move |_| ctx.zoom_by(false)>{icon(Glyph::ZoomOut)}</button>
-                    <button class="zoom-value" data-tip=t(T::ZoomReset) aria-label=t(T::ZoomReset) data-testid="zoom-reset"
-                        disabled=move || ctx.show_code.get()
-                        on:click=move |_| ctx.reset_zoom()>{move || format!("{}%", zoom.get())}</button>
-                    <button class="icon-btn small" aria-label=t(T::ZoomIn) data-testid="zoom-in"
-                        data-tip=move || {
-                            let fits = fit_stops_zoom_in(ctx.zoom.get(), ctx.zoom_cap.get(), ctx.past_fit.get());
-                            t(if fits { T::ZoomFitsPane } else { T::ZoomIn })
-                        }
-                        disabled=move || ctx.show_code.get() || !ctx.can_zoom(true)
-                        on:click=move |_| ctx.zoom_by(true)>{icon(Glyph::ZoomIn)}</button>
-                </div>
+                <ZoomMenu ctx=ctx zoom=zoom/>
+                <Show when=move || is_html() && !ctx.is_viewing() && !ctx.show_code.get()>
+                    <preview_tools::ToolMore ctx=ctx/>
+                </Show>
                 <Show when=move || !ctx.files_open.get()>
                     <button class="icon-btn" aria-label=t(T::ShowFiles) data-tip=t(T::ShowFiles) data-tip-pos="left" data-testid="show-files" on:click=move |_| ctx.toggle_files()>
                         {icon(Glyph::FilesPanel)}
                     </button>
                 </Show>
             </div>
-            <DeckBar ctx=ctx/>
             <Show when=move || is_html() && !ctx.is_viewing() && !ctx.show_code.get()>
                 <ToolHints ctx=ctx/>
             </Show>
@@ -2760,11 +2747,57 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                     <ToolPanel ctx=ctx/>
                 </Show>
             </div>
+            // Under the slide, not a third bar over it (designer audit 30/11).
+            <DeckBar ctx=ctx/>
             <NotesPanel ctx=ctx/>
             </div>
             </StackFrame>
             <SideChatFab ctx=ctx/>
         </section>
+    }
+}
+
+/// The zoom level as a button; it opens zoom out, back to 100% and zoom
+/// in. The panel stays open while they are pressed again and again.
+/// Cmd/Ctrl +, - and 0 still zoom without it.
+#[component]
+fn ZoomMenu(ctx: StudioCtx, zoom: Memo<u32>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let level = move || format!("{}%", zoom.get());
+    view! {
+        <div class="menu-wrap zoom">
+            <button class="zoom-value" data-testid="zoom-menu" aria-haspopup="true"
+                aria-expanded=move || open.get().to_string() class:active=move || open.get()
+                // The shown level is part of the name (WCAG 2.5.3).
+                aria-label=move || format!("{}: {}", t(T::Zoom), level())
+                data-tip=t(T::Zoom)
+                disabled=move || ctx.show_code.get()
+                on:click=move |_| open.update(|o| *o = !*o)>
+                {level}{icon(Glyph::ChevronDown)}
+            </button>
+            <Show when=move || open.get()>
+                <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
+                <div class="popover zoom-pop" role="group" data-testid="zoom-panel" aria-label=t(T::Zoom)
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                    <button class="menu-item" data-testid="zoom-out"
+                        disabled=move || ctx.show_code.get() || !ctx.can_zoom(false)
+                        on:click=move |_| ctx.zoom_by(false)>{icon(Glyph::ZoomOut)}{t(T::ZoomOut)}</button>
+                    <button class="menu-item" data-testid="zoom-in"
+                        disabled=move || ctx.show_code.get() || !ctx.can_zoom(true)
+                        on:click=move |_| ctx.zoom_by(true)>
+                        {icon(Glyph::ZoomIn)}
+                        {move || {
+                            let fits = fit_stops_zoom_in(ctx.zoom.get(), ctx.zoom_cap.get(), ctx.past_fit.get());
+                            t(if fits { T::ZoomFitsPane } else { T::ZoomIn })
+                        }}
+                    </button>
+                    <button class="menu-item" data-testid="zoom-reset"
+                        on:click=move |_| { open.set(false); ctx.reset_zoom(); }>
+                        {icon(Glyph::Refresh)}{t(T::ZoomReset)}
+                    </button>
+                </div>
+            </Show>
+        </div>
     }
 }
 

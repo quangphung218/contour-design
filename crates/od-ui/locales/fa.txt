@@ -1592,6 +1592,7 @@ ToolRead = خواند
 ToolRan = اجرا کرد
 ToolSearched = جست‌وجو کرد
 OpenNamed = باز کردن {0}
+OpenFile = باز کردن
 DownloadNamed = دانلود {0}
 MoreN = +{0} مورد دیگر
 FolderFiles = {0} ({1} فایل)

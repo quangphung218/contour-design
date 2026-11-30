@@ -1592,6 +1592,7 @@ ToolRead = Olvasta
 ToolRan = Futtatta
 ToolSearched = Keresett
 OpenNamed = {0} megnyitása
+OpenFile = Megnyitás
 DownloadNamed = {0} letöltése
 MoreN = +{0} további
 FolderFiles = {0} ({1} fájl)

@@ -1592,6 +1592,7 @@ ToolRead = 讀取
 ToolRan = 執行
 ToolSearched = 搜尋
 OpenNamed = 開啟 {0}
+OpenFile = 開啟
 DownloadNamed = 下載 {0}
 MoreN = 另外 {0} 個
 FolderFiles = {0}（{1} 個檔案）

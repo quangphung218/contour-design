@@ -1592,6 +1592,7 @@ ToolRead = Lu
 ToolRan = Exécuté
 ToolSearched = Recherché
 OpenNamed = Ouvrir {0}
+OpenFile = Ouvrir
 DownloadNamed = Télécharger {0}
 MoreN = +{0} de plus
 FolderFiles = {0} ({1} fichiers)

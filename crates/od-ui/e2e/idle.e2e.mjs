@@ -35,6 +35,32 @@ async function until(fn, label, timeout = 15_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// 30/11): `openTool` opens the menu that holds `id` unless it is open,
+// `pickTool` clicks it there, `toolAttr` reads it and closes the menu
+// again (its scrim takes the clicks while it is open).
+const TOOL_MENUS = {
+  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
+  'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
+};
+async function openTool(scope, id) {
+  const item = scope.getByTestId(id);
+  if (!(await item.isVisible().catch(() => false))) await scope.getByTestId(TOOL_MENUS[id] || 'tool-more').click();
+  await item.waitFor({ timeout: 3000 });
+  return item;
+}
+async function pickTool(scope, id) {
+  await (await openTool(scope, id)).click();
+}
+async function toolAttr(scope, id, attr) {
+  try {
+    const item = await openTool(scope, id);
+    return attr === 'text' ? await item.textContent() : await item.getAttribute(attr);
+  } finally {
+    if (await scope.locator('.menu-scrim').count()) await scope.keyboard.press('Escape');
+  }
+}
+
 // Before the app: the window's visibility in the page's hands, and every
 // AudioContext counted, made and closed.
 const initScript = () => {
@@ -177,7 +203,7 @@ try {
     for (const f of page.frames()) await f.evaluate((h) => window.__hide && window.__hide(h), h).catch(() => {});
   };
   const onDisk = () => readFileSync(join(data, 'projects', project.id, 'index.html'), 'utf8');
-  await page.getByTestId('edit-mode').click();
+  await pickTool(page, 'edit-mode');
   await sleep(150);
   await page.frameLocator('[data-testid="preview"]').locator('#hi').click();
   // A click selects the text: typing replaces it.
@@ -188,7 +214,7 @@ try {
   await hideAll(false);
   await until(async () => />\s*typed<\/h1>/.test(onDisk()), 'the typed text saved').catch(() => {});
   results.typedSaved = />\s*typed<\/h1>/.test(onDisk());
-  await page.getByTestId('edit-mode').click();
+  await pickTool(page, 'edit-mode');
 
   log(JSON.stringify(results));
   assert.deepEqual(results.whileHidden, { routines: 0, runs: 0 }, 'polls went on while hidden');

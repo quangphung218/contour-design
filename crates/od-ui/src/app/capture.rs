@@ -5,7 +5,6 @@
 use super::export_menu::download;
 use super::files_panel::FilesUi;
 use super::icons::{Glyph, icon};
-use super::menu_scrim::MenuScrim;
 use super::preview_tools::{page_png, save_png};
 use super::studio::StudioCtx;
 use super::tasks::Tasks;
@@ -126,35 +125,30 @@ fn save_file(ctx: StudioCtx, tasks: Tasks, busy: RwSignal<bool>) {
     });
 }
 
+/// Screenshot of the shown page: copy, attach to the chat, save. Items of
+/// the preview's `⋯` (`preview_tools::ToolMore`), which owns `tasks` and
+/// `busy`: they outlive the menu, which closes as an item is picked.
 #[component]
-pub fn ScreenshotMenu(ctx: StudioCtx) -> impl IntoView {
+pub fn ScreenshotItems(
+    ctx: StudioCtx,
+    tasks: Tasks,
+    busy: RwSignal<bool>,
+    #[prop(into)] on_pick: Callback<()>,
+) -> impl IntoView {
     let ui = FilesUi::get();
-    let open = RwSignal::new(false);
-    let busy = RwSignal::new(false);
-    let tasks = Tasks::here();
     view! {
-        <div class="menu-wrap">
-            <button class="icon-btn" data-testid="screenshot" aria-haspopup="menu"
-                aria-label=t(T::Screenshot) data-tip=t(T::Screenshot)
-                aria-expanded=move || open.get().to_string() class:active=move || open.get()
-                disabled=move || busy.get()
-                on:click=move |_| open.update(|o| *o = !*o)>
-                {move || if busy.get() { view! { <span class="spinner"></span> }.into_any() } else { icon(Glyph::Screenshot).into_any() }}
-            </button>
-            <Show when=move || open.get()>
-                <MenuScrim on_close=move || open.set(false)/>
-                <div class="menu" role="menu" data-testid="screenshot-menu">
-                    <button class="menu-item" role="menuitem" data-testid="screenshot-copy" on:click=move |_| { open.set(false); copy_to_clipboard(ctx, ui); }>
-                        {icon(Glyph::Clipboard)}{t(T::ScreenshotCopy)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="screenshot-chat" on:click=move |_| { open.set(false); to_chat(ctx, ui, tasks, busy); }>
-                        {icon(Glyph::Attachment)}{t(T::ScreenshotToChat)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="screenshot-save" on:click=move |_| { open.set(false); save_file(ctx, tasks, busy); }>
-                        {icon(Glyph::Download)}{t(T::ScreenshotSave)}
-                    </button>
-                </div>
-            </Show>
-        </div>
+        <div class="menu-sep" role="presentation">{icon(Glyph::Screenshot)}{t(T::Screenshot)}</div>
+        <button class="menu-item" data-testid="screenshot-copy" disabled=move || busy.get()
+            on:click=move |_| { on_pick.run(()); copy_to_clipboard(ctx, ui); }>
+            {icon(Glyph::Clipboard)}{t(T::ScreenshotCopy)}
+        </button>
+        <button class="menu-item" data-testid="screenshot-chat" disabled=move || busy.get()
+            on:click=move |_| { on_pick.run(()); to_chat(ctx, ui, tasks, busy); }>
+            {icon(Glyph::Attachment)}{t(T::ScreenshotToChat)}
+        </button>
+        <button class="menu-item" data-testid="screenshot-save" disabled=move || busy.get()
+            on:click=move |_| { on_pick.run(()); save_file(ctx, tasks, busy); }>
+            {icon(Glyph::Download)}{t(T::ScreenshotSave)}
+        </button>
     }
 }

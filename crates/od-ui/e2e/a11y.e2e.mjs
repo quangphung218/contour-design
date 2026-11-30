@@ -43,6 +43,32 @@ async function until(fn, label, timeout = 15_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// 30/11): `openTool` opens the menu that holds `id` unless it is open,
+// `pickTool` clicks it there, `toolAttr` reads it and closes the menu
+// again (its scrim takes the clicks while it is open).
+const TOOL_MENUS = {
+  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
+  'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
+};
+async function openTool(scope, id) {
+  const item = scope.getByTestId(id);
+  if (!(await item.isVisible().catch(() => false))) await scope.getByTestId(TOOL_MENUS[id] || 'tool-more').click();
+  await item.waitFor({ timeout: 3000 });
+  return item;
+}
+async function pickTool(scope, id) {
+  await (await openTool(scope, id)).click();
+}
+async function toolAttr(scope, id, attr) {
+  try {
+    const item = await openTool(scope, id);
+    return attr === 'text' ? await item.textContent() : await item.getAttribute(attr);
+  } finally {
+    if (await scope.locator('.menu-scrim').count()) await scope.keyboard.press('Escape');
+  }
+}
+
 const data = mkdtempSync(join(tmpdir(), 'od-a11y-e2e-'));
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
@@ -297,7 +323,7 @@ try {
     assert.ok(await tabs.nth(1).evaluate((t) => t === document.activeElement));
   });
   await check('Inspect: panel takes focus, transparent shows a checker', async () => {
-    await page.getByTestId('inspect-mode').click();
+    await pickTool(page, 'inspect-mode');
     await page.getByTestId('tool-panel').waitFor();
     await until(() => page.getByTestId('tool-panel').evaluate((p) => p.contains(document.activeElement)), 'focus in the tool panel', 3000);
     await preview(page).locator('#title').click();
@@ -319,7 +345,7 @@ try {
     assert.ok(await onTop(fab), 'side chat button is covered');
     // A narrow preview: History lies over its right side.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByTestId('inspect-mode').click();
+    await pickTool(page, 'inspect-mode');
     await page.getByTestId('tool-panel').waitFor({ state: 'detached' });
     await page.getByTestId('history').click();
     await page.getByTestId('versions').waitFor();
@@ -334,7 +360,7 @@ try {
   page = await newPage(1024, 768, 'light');
   await openStudio(page);
   await check('1024: Edit element panel leaves the page clickable', async () => {
-    await page.getByTestId('manual-edit-mode').click();
+    await pickTool(page, 'manual-edit-mode');
     await preview(page).locator('#title').click();
     await page.getByTestId('tool-panel').waitFor();
     await sleep(400);

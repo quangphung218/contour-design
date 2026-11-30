@@ -402,11 +402,13 @@ try {
   assert.match(await composer.inputValue(), /^@emilkowalski-motion Add entrance/);
   await page.locator('[data-testid="context-chip"][data-kind="skill"]', { hasText: 'emilkowalski-motion' }).waitFor();
   await clearContext();
+  await page.getByTestId('assistant-msg').last().getByTestId('next-more').click();
   await page.locator('[data-testid="next-toolbox"][data-action="visual-polish"]').click();
   assert.match(await composer.inputValue(), /^@impeccable-design-polish Audit visual hierarchy/);
   await clearContext();
   // Something typed first: the action goes under it.
   await composer.fill('Keep the green');
+  await page.getByTestId('assistant-msg').last().getByTestId('next-more').click();
   await page.locator('[data-testid="next-toolbox"][data-action="visual-polish"]').click();
   assert.match(await composer.inputValue(), /^Keep the green\n@impeccable-design-polish Audit visual hierarchy/);
   await clearContext();
@@ -679,15 +681,9 @@ try {
       window.__roRestore();
       delete window.__probe;
     });
-    // The preview's file name ends in an ellipsis when it does not fit,
-    // and goes (the tab names the file) where it would be cut to a letter.
-    const pathTitle = page.locator('.preview-head .path-title');
-    assert.deepEqual(
-      await pathTitle.evaluate((e) => [getComputedStyle(e).textOverflow, getComputedStyle(e).whiteSpace, getComputedStyle(e).overflow]),
-      ['ellipsis', 'nowrap', 'hidden'],
-    );
+    // The preview head does not name the file again: the tab above does.
+    assert.equal(await page.locator('.preview-head .path-title').count(), 0, 'no file name in the preview head');
     await page.setViewportSize({ width: 1100, height: 760 });
-    await until(async () => !(await pathTitle.isVisible()), 'file name hidden at 1100');
     await page.screenshot({ path: OUT + 'chat-1100.png' });
     await page.setViewportSize(size);
     results.stickToBottom = 'ok';

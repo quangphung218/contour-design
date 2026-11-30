@@ -1592,6 +1592,7 @@ ToolRead = Прочитав
 ToolRan = Виконав
 ToolSearched = Шукав
 OpenNamed = Відкрити {0}
+OpenFile = Відкрити
 DownloadNamed = Завантажити {0}
 MoreN = +ще {0}
 FolderFiles = {0} ({1} файлів)

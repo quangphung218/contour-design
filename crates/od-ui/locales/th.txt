@@ -1592,6 +1592,7 @@ ToolRead = อ่าน
 ToolRan = รัน
 ToolSearched = ค้นหา
 OpenNamed = เปิด {0}
+OpenFile = เปิด
 DownloadNamed = ดาวน์โหลด {0}
 MoreN = +{0} เพิ่มเติม
 FolderFiles = {0} ({1} ไฟล์)

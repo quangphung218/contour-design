@@ -52,6 +52,32 @@ async function until(fn, label, timeout = 20_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// 30/11): `openTool` opens the menu that holds `id` unless it is open,
+// `pickTool` clicks it there, `toolAttr` reads it and closes the menu
+// again (its scrim takes the clicks while it is open).
+const TOOL_MENUS = {
+  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
+  'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
+};
+async function openTool(scope, id) {
+  const item = scope.getByTestId(id);
+  if (!(await item.isVisible().catch(() => false))) await scope.getByTestId(TOOL_MENUS[id] || 'tool-more').click();
+  await item.waitFor({ timeout: 3000 });
+  return item;
+}
+async function pickTool(scope, id) {
+  await (await openTool(scope, id)).click();
+}
+async function toolAttr(scope, id, attr) {
+  try {
+    const item = await openTool(scope, id);
+    return attr === 'text' ? await item.textContent() : await item.getAttribute(attr);
+  } finally {
+    if (await scope.locator('.menu-scrim').count()) await scope.keyboard.press('Escape');
+  }
+}
+
 const api = async (path, opts = {}) => {
   const r = await fetch(BASE + path, {
     ...opts,
@@ -382,8 +408,7 @@ try {
   // 6. Saving a screenshot of the preview as PNG is an export too.
   await page.goto(`${BASE}/projects/${c}`);
   await page.frameLocator('iframe[data-testid="preview"]').locator('p').waitFor();
-  await page.getByTestId('screenshot').click();
-  const [png] = await Promise.all([page.waitForEvent('download'), page.getByTestId('screenshot-save').click()]);
+  const [png] = await Promise.all([page.waitForEvent('download'), pickTool(page, 'screenshot-save')]);
   assert.match(png.suggestedFilename(), /\.png$/);
   await until(async () => (await api('/api/usage')).body.engaged.engaged === 3, 'screenshot recorded as an export');
   results.screenshotExport = 'counted';
