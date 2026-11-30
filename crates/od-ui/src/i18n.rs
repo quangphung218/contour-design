@@ -437,6 +437,8 @@ messages! {
     // Settings
     SettingsSections => "Settings sections", "Các mục cài đặt";
     ManageIn => "Manage in {0}", "Quản lý ở {0}";
+    SettingsElsewhere => "On their own pages", "Ở trang riêng";
+    SettingsElsewhereHint => "Set up where they are used.", "Thiết lập ngay nơi dùng chúng.";
     SettingsModels => "Models & providers", "Model và provider";
     SettingsModelsHint => "Run a coding agent installed on this machine, or call a model provider with your own API key.", "Chạy agent CLI cài trên máy, hoặc gọi provider model bằng API key riêng.";
     ExecutionMode => "Execution mode", "Chế độ chạy";

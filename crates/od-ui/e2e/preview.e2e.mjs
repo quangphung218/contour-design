@@ -1851,7 +1851,9 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   });
   assert.equal(cut, 0, 'example chips show whole or not at all');
   const quick = page.getByTestId('quick-menu');
-  assert.ok((await quick.innerText()).includes(await quick.getAttribute('aria-label')), 'open sidebar: the quick menu name contains its visible text');
+  // The sidebar opens from its rail once the window is wide again: on its
+  // own frame, after the examples show (the CSS answers the width first).
+  await until(async () => (await quick.innerText()).includes(await quick.getAttribute('aria-label')), 'open sidebar: the quick menu name contains its visible text');
   results.narrow = 'ok';
 
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(' | ')}`);

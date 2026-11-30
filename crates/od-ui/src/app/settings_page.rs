@@ -567,6 +567,7 @@ pub fn SettingsPage() -> impl IntoView {
                     </section>
                     // Set up on their own pages: a line each, to that page.
                     <section class="settings-section" id="settings-elsewhere" data-testid="settings-elsewhere">
+                        {section_head(Glyph::ExternalLink, T::SettingsElsewhere, T::SettingsElsewhereHint)}
                         <div class="card padded">
                             {ELSEWHERE.into_iter().map(|(id, label, to, page)| view! {
                                 <p class="row elsewhere-row">

@@ -214,6 +214,8 @@ CreateFromTemplate = テンプレートから作成
 # Settings
 SettingsSections = 設定セクション
 ManageIn = {0} で管理
+SettingsElsewhere = 専用ページ
+SettingsElsewhereHint = 使う場所で設定します。
 SettingsModels = モデルとプロバイダー
 SettingsModelsHint = このマシンにインストールされたコーディングエージェントを実行するか、自分の API キーでモデルプロバイダーを呼び出します。
 ExecutionMode = 実行モード

@@ -214,6 +214,8 @@ CreateFromTemplate = Crear desde plantilla
 # Settings
 SettingsSections = Secciones de ajustes
 ManageIn = Gestionar en {0}
+SettingsElsewhere = En sus propias páginas
+SettingsElsewhereHint = Se configuran donde se usan.
 SettingsModels = Modelos y proveedores
 SettingsModelsHint = Usa un agente de programación instalado en este equipo o llama a un proveedor de modelos con tu propia clave de API.
 ExecutionMode = Modo de ejecución

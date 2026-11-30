@@ -214,6 +214,8 @@ CreateFromTemplate = إنشاء من قالب
 # Settings
 SettingsSections = أقسام الإعدادات
 ManageIn = الإدارة في {0}
+SettingsElsewhere = في صفحاتها الخاصة
+SettingsElsewhereHint = تُضبط حيث تُستخدم.
 SettingsModels = النماذج والمزودون
 SettingsModelsHint = شغّل وكيل برمجة مثبّتًا على هذا الجهاز، أو استدعِ مزوّد نماذج بمفتاح API الخاص بك.
 ExecutionMode = وضع التنفيذ

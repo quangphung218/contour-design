@@ -214,6 +214,8 @@ CreateFromTemplate = Создать из шаблона
 # Settings
 SettingsSections = Разделы настроек
 ManageIn = Управление: {0}
+SettingsElsewhere = На своих страницах
+SettingsElsewhereHint = Настраиваются там, где используются.
 SettingsModels = Модели и провайдеры
 SettingsModelsHint = Запустите кодового агента, установленного на этом компьютере, или обратитесь к провайдеру моделей со своим API-ключом.
 ExecutionMode = Режим запуска

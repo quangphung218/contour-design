@@ -214,6 +214,8 @@ CreateFromTemplate = ایجاد از قالب
 # Settings
 SettingsSections = بخش‌های تنظیمات
 ManageIn = مدیریت در {0}
+SettingsElsewhere = در صفحه‌های خودشان
+SettingsElsewhereHint = همان‌جا که استفاده می‌شوند تنظیم کنید.
 SettingsModels = مدل‌ها و ارائه‌دهندگان
 SettingsModelsHint = یک agent کدنویسی نصب‌شده روی این دستگاه را اجرا کنید، یا با کلید API خودتان یک ارائه‌دهنده مدل را فراخوانی کنید.
 ExecutionMode = حالت اجرا

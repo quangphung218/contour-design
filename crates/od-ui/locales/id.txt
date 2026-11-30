@@ -214,6 +214,8 @@ CreateFromTemplate = Buat dari templat
 # Settings
 SettingsSections = Bagian pengaturan
 ManageIn = Kelola di {0}
+SettingsElsewhere = Di halaman sendiri
+SettingsElsewhereHint = Diatur di tempat dipakai.
 SettingsModels = Model & penyedia
 SettingsModelsHint = Jalankan agen coding yang terpasang di komputer ini, atau panggil penyedia model dengan API key Anda sendiri.
 ExecutionMode = Mode eksekusi

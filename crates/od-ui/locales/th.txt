@@ -214,6 +214,8 @@ CreateFromTemplate = สร้างจากเทมเพลต
 # Settings
 SettingsSections = หมวดการตั้งค่า
 ManageIn = จัดการใน {0}
+SettingsElsewhere = ในหน้าของตัวเอง
+SettingsElsewhereHint = ตั้งค่าในที่ที่ใช้งาน
 SettingsModels = โมเดลและผู้ให้บริการ
 SettingsModelsHint = ใช้เอเจนต์เขียนโค้ดที่ติดตั้งในเครื่อง หรือเรียกผู้ให้บริการโมเดลด้วย API key ของคุณเอง
 ExecutionMode = โหมดการทำงาน

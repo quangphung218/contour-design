@@ -214,6 +214,8 @@ CreateFromTemplate = Létrehozás sablonból
 # Settings
 SettingsSections = Beállítások szakaszai
 ManageIn = Kezelés itt: {0}
+SettingsElsewhere = Saját oldalukon
+SettingsElsewhereHint = Ott állítható, ahol használod.
 SettingsModels = Modellek és szolgáltatók
 SettingsModelsHint = Futtass a gépen telepített kódoló agentet, vagy hívj meg egy modellszolgáltatót a saját API-kulcsoddal.
 ExecutionMode = Végrehajtási mód

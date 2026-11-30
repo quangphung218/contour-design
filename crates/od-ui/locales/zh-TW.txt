@@ -214,6 +214,8 @@ CreateFromTemplate = 從範本建立
 # Settings
 SettingsSections = 設定區段
 ManageIn = 在{0}中管理
+SettingsElsewhere = 在各自頁面
+SettingsElsewhereHint = 在使用的地方設定。
 SettingsModels = 模型與供應商
 SettingsModelsHint = 執行安裝在這台電腦上的程式設計 Agent，或使用自己的 API 金鑰呼叫模型供應商。
 ExecutionMode = 執行模式

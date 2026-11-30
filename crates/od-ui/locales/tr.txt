@@ -213,6 +213,8 @@ CreateFromTemplate = Şablondan oluştur
 # Settings
 SettingsSections = Ayar bölümleri
 ManageIn = {0} içinde yönet
+SettingsElsewhere = Kendi sayfalarında
+SettingsElsewhereHint = Kullanıldıkları yerde ayarlanır.
 SettingsModels = Modeller ve sağlayıcılar
 SettingsModelsHint = Bu bilgisayarda kurulu bir kodlama agent'ı çalıştırın veya kendi API anahtarınızla bir model sağlayıcısını kullanın.
 ExecutionMode = Çalıştırma modu
