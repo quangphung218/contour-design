@@ -7,6 +7,7 @@
 
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
+use super::lib_ui::CardCheck;
 use super::manage::{self, RunState, Sort, Tag};
 use super::new_project::NewProjectPanel;
 use super::tasks::{Tasks, live};
@@ -942,9 +943,9 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
             data-fresh=fresh.then_some("true")
         >
             <Show when=move || page.selecting.get()>
-                <label class="select-check" aria-label=t(T::SelectProject)>
-                    <input type="checkbox" data-testid="project-select" prop:checked=checked on:change=live(move |_| toggle_select())/>
-                </label>
+                // Only in select mode, so the box shows on every card.
+                <CardCheck label=t(T::SelectProject) testid="project-select" checked=Signal::derive(checked)
+                    shown=true on_toggle=Callback::new(move |()| toggle_select())/>
             </Show>
             <A href=href attr:class="cover-link" attr:tabindex="-1" attr:aria-hidden="true">
                 <ProjectCover project=project.clone()/>
