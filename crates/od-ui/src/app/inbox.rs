@@ -93,6 +93,28 @@ fn messages_of(runs: &[RunInfo], names: &BTreeMap<String, String>) -> Vec<Messag
     list
 }
 
+/// The ended runs of `before` and `runs`, one per id (the later read
+/// wins), newest first, at most [`MAX_MESSAGES`]: the messages show no
+/// more.
+fn with_ended(before: Option<&[RunInfo]>, runs: &[RunInfo]) -> Vec<RunInfo> {
+    let mut by_id: BTreeMap<&str, &RunInfo> = BTreeMap::new();
+    for r in before.unwrap_or_default().iter().chain(runs) {
+        if r.status.is_terminal() {
+            by_id.insert(&r.id, r);
+        }
+    }
+    let mut list: Vec<RunInfo> = by_id.into_values().cloned().collect();
+    list.sort_by_key(|r| std::cmp::Reverse(r.ended_at.unwrap_or(r.created_at)));
+    list.truncate(MAX_MESSAGES);
+    list
+}
+
+/// [`with_ended`] for the run watcher's tests.
+#[cfg(test)]
+pub(crate) fn with_ended_for_tests(before: &[RunInfo], runs: &[RunInfo]) -> Vec<RunInfo> {
+    with_ended(Some(before), runs)
+}
+
 /// Messages neither read nor archived.
 fn unread_in(list: &[Message], read: &BTreeSet<String>, archived: &BTreeSet<String>) -> usize {
     list.iter()
@@ -176,14 +198,16 @@ impl Feed {
         expect_context::<Self>()
     }
 
-    /// One poll's runs (the run watcher). A run of a project not asked
-    /// for yet reads the names.
+    /// The ended runs one poll saw (the run watcher), added to those
+    /// before: a poll lists only the runs made lately (`notify.rs:Watch`).
+    /// A run of a project not asked for yet reads the names.
     pub fn take_runs(self, runs: &[RunInfo]) {
-        let ended: Vec<RunInfo> = runs
-            .iter()
-            .filter(|r| r.status.is_terminal())
-            .cloned()
-            .collect();
+        let Some(ended) = self
+            .runs
+            .try_with_untracked(|before| with_ended(before.as_deref(), runs))
+        else {
+            return;
+        };
         let new_project = self
             .asked
             .try_with_value(|a| !unasked(&ended, a).is_empty())
@@ -607,6 +631,46 @@ mod tests {
         assert_eq!(badge_text(10), "9+");
         assert_eq!(parse_ids(Some("a,,b")), set(&["a", "b"]));
         assert_eq!(parse_ids(None), set(&[]));
+    }
+
+    /// A poll lists only the runs made lately: the ones before stay, a
+    /// run read again replaces its copy, a run going is no message.
+    #[test]
+    fn ended_runs_add_up_over_polls() {
+        let first = [
+            run("a", RunStatus::Succeeded, None, 10),
+            run("b", RunStatus::Running, None, 0),
+        ];
+        let kept = with_ended(None, &first);
+        assert_eq!(
+            kept.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["a"]
+        );
+        let next = [
+            run("b", RunStatus::Failed, None, 20),
+            run("a", RunStatus::Succeeded, Some("p1"), 10),
+        ];
+        let kept = with_ended(Some(&kept), &next);
+        assert_eq!(
+            kept.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        assert_eq!(
+            kept[1].project_id.as_deref(),
+            Some("p1"),
+            "the later read wins"
+        );
+        assert_eq!(
+            with_ended(Some(&kept), &[]),
+            kept,
+            "an empty poll keeps all"
+        );
+        let many: Vec<RunInfo> = (0..150)
+            .map(|i| run(&i.to_string(), RunStatus::Succeeded, None, i))
+            .collect();
+        let kept = with_ended(None, &many);
+        assert_eq!(kept.len(), MAX_MESSAGES);
+        assert_eq!(kept[0].id, "149", "the newest stay");
     }
 
     /// Only a project never asked for reads the names: a deleted one,

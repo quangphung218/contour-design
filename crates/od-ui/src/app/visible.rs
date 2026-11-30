@@ -107,6 +107,71 @@ pub fn every_shown(period: Duration, run: impl Fn() + 'static) -> Ticker {
     every(move |shown| shown.then_some(period), run)
 }
 
+/// How often a job is asked about while the window is hidden: nobody
+/// sees its progress, and a window shown again asks at once.
+pub const HIDDEN_JOB_POLL: Duration = Duration::from_secs(10);
+
+/// The pace of a poll of a job (a design system made): every `shown`
+/// while shown, every [`HIDDEN_JOB_POLL`] while hidden.
+pub fn job_pace(shown: Duration) -> impl Fn(bool) -> Option<Duration> + 'static {
+    move |on| Some(if on { shown } else { HIDDEN_JOB_POLL })
+}
+
+/// One beat of `pace`, as [`every`] runs: a loop in a task waits with it
+/// instead of a raw timer, so it stops or slows while hidden. `None`
+/// waits for the window to show; a window shown again ends the wait at
+/// once. Dropped before it ends (the task stopped), its ticker goes.
+pub fn pause(pace: impl Fn(bool) -> Option<Duration> + 'static) -> Pause {
+    let state = Rc::new(RefCell::new(Beat::default()));
+    let s = state.clone();
+    let ticker = every(pace, move || {
+        let waker = {
+            let mut s = s.borrow_mut();
+            s.done = true;
+            s.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    });
+    Pause { state, ticker }
+}
+
+#[derive(Default)]
+struct Beat {
+    done: bool,
+    waker: Option<std::task::Waker>,
+}
+
+/// The wait [`pause`] gives.
+pub struct Pause {
+    state: Rc<RefCell<Beat>>,
+    ticker: Ticker,
+}
+
+impl std::future::Future for Pause {
+    type Output = ();
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        let mut s = self.state.borrow_mut();
+        if s.done {
+            std::task::Poll::Ready(())
+        } else {
+            s.waker = Some(cx.waker().clone());
+            std::task::Poll::Pending
+        }
+    }
+}
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        self.ticker.stop();
+    }
+}
+
 /// Calls `f(shown)` on each change.
 pub fn watch(f: impl Fn(bool) + 'static) -> Ticker {
     add(Entry::Watch(Rc::new(f)))
@@ -360,6 +425,17 @@ mod timer {
     }
 }
 
+/// The test clock and window, for tests of other modules' paces.
+#[cfg(test)]
+pub(crate) mod clock {
+    pub use super::timer::{advance, pending};
+
+    /// The window turns shown (true) or hidden.
+    pub fn turn(shown: bool) {
+        super::turn(shown);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::timer::{advance, leak_cancels, pending};
@@ -430,6 +506,49 @@ mod tests {
             advance(15 * S);
             assert!(still.get_untracked());
         });
+    }
+
+    /// Whether `p` has ended (polled once, as a task's wake-up would).
+    fn ended(p: &mut Pause) -> bool {
+        use std::future::Future;
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        std::pin::Pin::new(p).poll(&mut cx).is_ready()
+    }
+
+    #[test]
+    fn a_pause_ends_on_its_beat_and_waits_for_the_window_while_hidden() {
+        // Shown: one beat.
+        let mut p = pause(|shown| shown.then_some(S));
+        assert!(!ended(&mut p));
+        advance(S);
+        assert!(ended(&mut p), "shown: ends after its beat");
+        drop(p);
+        assert_eq!(pending(), 0, "ended and dropped: no timer left");
+        // Hidden with `None`: no timer, nothing ends until shown.
+        turn(false);
+        let mut p = pause(|shown| shown.then_some(S));
+        assert_eq!(pending(), 0, "hidden: no timer");
+        advance(60 * S);
+        assert!(!ended(&mut p));
+        turn(true);
+        assert!(ended(&mut p), "shown again: ends at once");
+        drop(p);
+        // A job's pace: slower while hidden, never stopped.
+        turn(false);
+        let mut p = pause(job_pace(S));
+        advance(HIDDEN_JOB_POLL - S);
+        assert!(!ended(&mut p), "hidden: not on the shown beat");
+        advance(S);
+        assert!(ended(&mut p), "hidden: on the hidden beat");
+        drop(p);
+        turn(true);
+        // Dropped before its end (the task stopped): its ticker goes.
+        let p = pause(|shown| shown.then_some(S));
+        drop(p);
+        assert_eq!(pending(), 0, "dropped: its timer is gone");
+        turn(false);
+        turn(true);
+        assert_eq!(pending(), 0, "and it is not armed again when shown");
     }
 
     #[test]

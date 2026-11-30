@@ -113,6 +113,41 @@ async fn the_run_list_names_what_was_asked() {
 /// Recent projects (spec L6): a rename or a scheduled run (no `sentAt`)
 /// keeps the order; a send moves the project up at the time it was sent,
 /// so a queued message sent late does not pass a later send elsewhere.
+/// `?since=` (the UI's run watcher) leaves out a run that ended before
+/// it was made; without it the list is whole.
+#[tokio::test]
+async fn the_run_list_since_leaves_out_runs_ended_before() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &claude_logging(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let run = d
+        .start(
+            json!({"agentId": "claude", "projectId": project, "conversationId": conversation,
+            "message": "A tea shop"}),
+        )
+        .await;
+    end_of(&d.events(&run.run_id, None).await);
+    let one: Value = d.get_json(&format!("/api/runs/{}", run.run_id)).await;
+    let made = one["run"]["createdAt"].as_i64().unwrap();
+    let ids = |v: Value| -> Vec<String> {
+        v["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let all = ids(d.get_json("/api/runs").await);
+    let from = ids(d.get_json(&format!("/api/runs?since={made}")).await);
+    let after = ids(d.get_json(&format!("/api/runs?since={}", made + 1)).await);
+    assert!(all.contains(&run.run_id));
+    assert!(from.contains(&run.run_id), "made at `since`: listed");
+    assert!(
+        !after.contains(&run.run_id),
+        "ended, made before `since`: left out"
+    );
+}
+
 #[tokio::test]
 async fn only_a_send_moves_a_project_up_recent_projects() {
     let d = daemon().await;

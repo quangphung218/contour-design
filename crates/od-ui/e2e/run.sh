@@ -112,6 +112,7 @@ specs=(
   "OD_E2E_NEXT_PORT next-steps.e2e.mjs"      # + 19; suggestions under a turn
   "OD_E2E_IDLE_PORT idle.e2e.mjs"            # + 20; a hidden window stops its work
   "OD_E2E_INBOX_PORT inbox.e2e.mjs"          # + 21; the messages' bell
+  "OD_E2E_BUNDLE_PORT bundle.e2e.mjs"        # + 22; what a first load downloads
 )
 # For scripts/tests/e2e_cleanup_test.sh: other scenarios, one spec a line.
 if [ -n "${OD_E2E_SCENARIOS:-}" ]; then

@@ -50,7 +50,9 @@ pub fn MediaRows(turn: RwSignal<AssistantTurn>) -> impl IntoView {
         ticking.set_value(true);
         tasks.spawn(async move {
             loop {
-                gloo_timers::future::TimeoutFuture::new(1_000).await;
+                // Stops while hidden; shown again, the clock is right at once.
+                super::visible::pause(|shown| shown.then_some(std::time::Duration::from_secs(1)))
+                    .await;
                 now.set(js_sys::Date::now() as i64);
                 if !turn.with_untracked(|t| t.media.iter().any(|m| !m.status.is_terminal())) {
                     break;

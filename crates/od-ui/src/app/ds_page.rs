@@ -542,7 +542,10 @@ fn DsDetail(
                 kit_tag.set_value(res.as_ref().ok().and_then(|k| k.tag.clone()));
                 kit.set(Some(res.map(|k| k.value)));
                 if running {
-                    gloo_timers::future::TimeoutFuture::new(POLL_MS).await;
+                    super::visible::pause(super::visible::job_pace(
+                        std::time::Duration::from_millis(POLL_MS.into()),
+                    ))
+                    .await;
                     // Refetch until the agent's revision is ready.
                     if let Ok(k) = api::get_tagged::<Kit>(&ds_url(&id, "kit")).await {
                         kit_tag.set_value(k.tag);
@@ -562,7 +565,10 @@ fn DsDetail(
         if running {
             let poll = poll.clone();
             detail.spawn(async move {
-                gloo_timers::future::TimeoutFuture::new(POLL_MS).await;
+                super::visible::pause(super::visible::job_pace(std::time::Duration::from_millis(
+                    POLL_MS.into(),
+                )))
+                .await;
                 poll();
             });
         }
