@@ -174,12 +174,10 @@ fn DesignsTab(projects: LocalResource<Vec<Project>>) -> impl IntoView {
             .into_any();
         }
         view! {
-            <div class="home-ds-grid">
+            // The Projects card, small: one look for a project everywhere.
+            <div class="project-grid small home-designs">
                 {list.into_iter().take(12).map(|p| view! {
-                    <a class="card interactive home-ds-card" data-testid="home-design" href=format!("/projects/{}", p.id)>
-                        <strong>{p.name.clone()}</strong>
-                        <span class="muted small">{super::ago(p.updated_at)}</span>
-                    </a>
+                    <super::projects::ProjectCard project=p testid="home-design"/>
                 }).collect_view()}
                 <a class="btn ghost small home-all" href="/projects">{t(T::HomeAllDesigns)}{icon(Glyph::ArrowRight)}</a>
             </div>

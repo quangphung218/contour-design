@@ -729,6 +729,8 @@ try {
   await until(async () => (await back.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'designs', 'a returning user opens on Designs');
   assert.equal(await back.getByTestId('home-tab-designs').getAttribute('aria-selected'), 'true');
   const card = await back.getByTestId('home-design').first().boundingBox();
+  // The Projects card, small: a cover, not a name alone.
+  assert.equal(await back.getByTestId('home-design').first().locator('.project-cover').count(), 1, 'a design on Home shows its cover');
   assert.ok(card && card.y + card.height <= 900, `first design in view: ${JSON.stringify(card)}`);
   await back.locator('[data-testid="chip"][data-chip="prototype"][aria-checked="true"]').waitFor();
   assert.equal((await back.getByTestId('home-title').innerText()).trim(), 'Let’s create a prototype');

@@ -636,14 +636,17 @@ fn LibraryPage(kind: Kind) -> impl IntoView {
                 }
                 Some(Open::Skill(id)) => view! { <SkillDetailView id=id on_back=Callback::new(move |()| open.set(None)) on_removed=on_removed page=tasks held=held landed=landed/> }.into_any(),
                 None => view! {
+                    // The page's tabs, as on Design systems: the user's own first.
+                    <div class="segmented lib-tabs" role="tablist" aria-label=t(T::Source) on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                        {[(Scope::Personal, T::ScopePersonal, "scope-personal"), (Scope::Official, T::ScopeOfficial, "scope-official")].into_iter().map(|(sc, label, id)| view! {
+                            <button class="seg" role="tab" data-testid=id class:active=move || scope.get() == sc
+                                aria-selected=move || (scope.get() == sc).to_string() tabindex=move || super::focus::roving(scope.get() == sc)
+                                on:click=move |_| { pick_scope(sc); category.set(String::new()); }>
+                                <span class="seg-label">{t(label)}<span class="count-badge">{move || count(sc)}</span></span>
+                            </button>
+                        }).collect_view()}
+                    </div>
                     <div class="lib-toolbar">
-                        <div class="segmented small" role="group" aria-label=t(T::Source)>
-                            {[(Scope::Official, T::ScopeOfficial, "scope-official"), (Scope::Personal, T::ScopePersonal, "scope-personal")].into_iter().map(|(sc, label, id)| view! {
-                                <button class="seg" data-testid=id aria-pressed=move || (scope.get() == sc).to_string() on:click=move |_| { pick_scope(sc); category.set(String::new()); }>
-                                    {t(label)}<span class="count-badge">{move || count(sc)}</span>
-                                </button>
-                            }).collect_view()}
-                        </div>
                         <label class="lib-search">
                             {icon(Glyph::Search)}
                             <input class="input small" type="search" data-testid="plugins-search" placeholder=t(T::SearchPlugins) aria-label=t(T::SearchPlugins)

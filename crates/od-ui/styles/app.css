@@ -286,6 +286,10 @@ button.nav-link { width: 100%; border: 0; background: transparent; font: inherit
 /* ---------- project cards ---------- */
 .project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: var(--space-4); }
 .project-grid.large { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-5); }
+/* Home's Designs: the Projects card, smaller. */
+.project-grid.small { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
+.project-grid.small .project-body { padding: var(--space-2-5) var(--space-3) var(--space-3); gap: var(--space-1); }
+.project-grid.small .project-name { font-size: var(--text-sm); }
 .project-grid > .empty-state, .project-grid > .empty { grid-column: 1 / -1; }
 .project-card { display: flex; flex-direction: column; overflow: hidden; color: inherit; min-width: 0; }
 a.project-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
@@ -309,7 +313,8 @@ a.project-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-
 }
 .project-card:hover .cover-glyph { color: var(--color-accent); }
 .project-body { display: flex; flex-direction: column; gap: var(--space-1-5); min-width: 0; padding: var(--space-3) var(--space-3-5) var(--space-3-5); }
-article.project-card .project-body { padding-bottom: var(--space-1); }
+article.project-card:has(> .project-actions) .project-body { padding-bottom: var(--space-1); }
+article.project-card .project-body { padding-bottom: var(--space-2-5); }
 .project-name {
   font-weight: var(--weight-semibold); letter-spacing: var(--tracking-snug);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -320,6 +325,8 @@ a.project-name:hover { color: var(--color-accent-text); }
 .project-path .ico { width: 12px; height: 12px; }
 .project-actions { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1-5) var(--space-2) var(--space-2); }
 .project-actions .btn.ghost { padding: 0 var(--space-2); }
+/* The card's one menu: at the end of the meta line, always shown. */
+.project-more { margin-left: auto; margin-right: calc(-1 * var(--space-1-5)); }
 .confirm { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-danger); padding-left: var(--space-1-5); }
 .card-skeleton { height: 232px; border-radius: var(--radius-lg); }
 .folder-field { display: flex; gap: var(--space-3); align-items: flex-end; margin-bottom: var(--space-6); animation: rise-in var(--duration-base) var(--ease-emphasized); }

@@ -86,10 +86,43 @@ impl RunState {
     }
 }
 
+/// How long a finished run's "Completed" stays on its card.
+pub const COMPLETED_SHOWN_MS: i64 = 60 * 60 * 1000;
+
+/// What a project card shows of a run state, at `now` (ms): only what asks
+/// for a look. A run on, a question, a failure always; "Completed" for an
+/// hour after the run ended (`at`); never "Not started", "Incomplete" or
+/// "Canceled", which say nothing to act on (the board keeps every state).
+#[must_use]
+pub fn card_badge(state: RunState, at: Option<i64>, now: i64) -> Option<RunState> {
+    match state {
+        RunState::Running | RunState::AwaitingInput | RunState::Failed => Some(state),
+        RunState::Succeeded if at.is_some_and(|t| now - t < COMPLETED_SHOWN_MS) => Some(state),
+        _ => None,
+    }
+}
+
+/// A project's run state and when it last changed (ms), if it ever ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub state: RunState,
+    pub at: Option<i64>,
+}
+
+impl Status {
+    /// What its card shows now.
+    #[must_use]
+    pub fn on_card(self) -> Option<RunState> {
+        card_badge(self.state, self.at, js_sys::Date::now() as i64)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StatusEntry {
     value: String,
+    #[serde(default)]
+    updated_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,13 +131,19 @@ struct StatusResponse {
 }
 
 /// Every project's state; empty when the daemon does not answer.
-pub async fn fetch_statuses() -> BTreeMap<String, RunState> {
+pub async fn fetch_statuses() -> BTreeMap<String, Status> {
     api::get::<StatusResponse>("/api/project-status")
         .await
         .map(|r| {
             r.statuses
                 .into_iter()
-                .map(|(id, s)| (id, RunState::parse(&s.value)))
+                .map(|(id, s)| {
+                    let status = Status {
+                        state: RunState::parse(&s.value),
+                        at: s.updated_at,
+                    };
+                    (id, status)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -376,5 +415,29 @@ mod tests {
         );
         assert_eq!(RunState::parse("queued"), RunState::Running);
         assert_eq!(RunState::parse("?"), RunState::NotStarted);
+    }
+
+    #[test]
+    fn a_card_shows_a_state_only_when_it_asks_for_a_look() {
+        let now = 10 * COMPLETED_SHOWN_MS;
+        let just = Some(now - 60_000);
+        let long_ago = Some(now - COMPLETED_SHOWN_MS);
+        for s in [RunState::Running, RunState::AwaitingInput, RunState::Failed] {
+            assert_eq!(card_badge(s, long_ago, now), Some(s), "{s:?}");
+            assert_eq!(card_badge(s, None, now), Some(s), "{s:?}");
+        }
+        assert_eq!(
+            card_badge(RunState::Succeeded, just, now),
+            Some(RunState::Succeeded)
+        );
+        assert_eq!(card_badge(RunState::Succeeded, long_ago, now), None);
+        assert_eq!(card_badge(RunState::Succeeded, None, now), None);
+        for s in [
+            RunState::NotStarted,
+            RunState::Incomplete,
+            RunState::Canceled,
+        ] {
+            assert_eq!(card_badge(s, just, now), None, "{s:?}");
+        }
     }
 }

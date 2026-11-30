@@ -258,7 +258,10 @@ try {
   const newProject = () => page.getByTestId('new-project').click();
   await closesClean(newProject, 'new-project-panel', button('Close'), 'New project ▸ ×');
   await closesClean(newProject, 'new-project-panel', backdrop, 'New project ▸ backdrop');
-  const instructions = () => page.getByTestId('project-instructions').first().click();
+  const instructions = async () => {
+    await page.getByTestId('project-card-menu').first().click();
+    await page.getByTestId('project-instructions').first().click();
+  };
   await closesClean(instructions, 'instructions-dialog', button('Cancel'), 'Instructions ▸ Cancel');
   await closesClean(instructions, 'instructions-dialog', button('Close'), 'Instructions ▸ ×');
   await go(studio);

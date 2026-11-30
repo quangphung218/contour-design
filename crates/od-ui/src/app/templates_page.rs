@@ -5,9 +5,11 @@
 
 use super::api;
 use super::export_menu::download;
+use super::files_panel::anchor_style;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
 use super::lib_ui::{KindLabel, Modal, copy_text, query_param};
+use super::menu_scrim::MenuScrim;
 use super::tasks::{Tasks, live};
 use crate::i18n::{T, locale, t, tf};
 use leptos::prelude::*;
@@ -178,6 +180,8 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
     let query = RwSignal::new(String::new());
     let search_ref = NodeRef::<leptos::html::Input>::new();
     let preview = RwSignal::new(None::<SkillSummary>);
+    let filters_open = RwSignal::new(false);
+    let filters_pos = RwSignal::new(String::new());
 
     let all = move || templates.get().unwrap_or_default();
     let modes = Memo::new(move |_| {
@@ -244,18 +248,43 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
                 <input class="input small" type="search" data-testid="tpl-search" node_ref=search_ref placeholder=t(T::SearchTemplates) aria-label=t(T::SearchTemplates)
                     prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
             </label>
-            <div class="segmented small" role="group" aria-label=t(T::Platform)>
-                {[("", T::AllFilter, Glyph::Grid), ("desktop", T::Desktop, Glyph::Desktop), ("mobile", T::Mobile, Glyph::Phone)].into_iter().map(|(p, label, glyph)| view! {
-                    <button class="seg" data-testid=format!("tpl-platform-{}", if p.is_empty() { "all" } else { p }) aria-pressed=move || (platform.get() == p).to_string() on:click=move |_| platform.set(p.to_owned())>{icon(glyph)}{t(label)}</button>
-                }).collect_view()}
+            // Device and industry: one "Filters" pop-up, so the page keeps
+            // one row of type chips and one of search.
+            <div class="menu-wrap">
+                <button class="btn small" data-testid="tpl-filters" aria-haspopup="true"
+                    aria-expanded=move || filters_open.get().to_string()
+                    on:click=move |ev| { filters_pos.set(anchor_style(&ev, true)); filters_open.update(|o| *o = !*o); }>
+                    {icon(Glyph::Tweaks)}{t(T::Filters)}
+                    {move || {
+                        let n = usize::from(!platform.get().is_empty()) + usize::from(!scenario.get().is_empty());
+                        (n > 0).then(|| view! { <span class="count-badge" data-testid="tpl-filters-count">{n}</span> })
+                    }}
+                    {icon(Glyph::ChevronDown)}
+                </button>
+                <Show when=move || filters_open.get()>
+                    <MenuScrim on_close=move || filters_open.set(false)/>
+                    <div class="menu filter-pop" role="group" aria-label=t(T::Filters) data-testid="tpl-filters-pop" style=move || filters_pos.get()>
+                        <label class="field">
+                            <span>{t(T::Platform)}</span>
+                            <select class="input small" data-testid="tpl-platform" prop:value=move || platform.get() on:change=live(move |ev| platform.set(event_target_value(&ev)))>
+                                <option value="">{t(T::AllDevices)}</option>
+                                <option value="desktop">{t(T::Desktop)}</option>
+                                <option value="mobile">{t(T::Mobile)}</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>{t(T::Industry)}</span>
+                            <select class="input small" data-testid="tpl-scenario" prop:value=move || scenario.get() on:change=live(move |ev| scenario.set(event_target_value(&ev)))>
+                                <option value="">{t(T::AllIndustries)}</option>
+                                {move || scenarios.get().into_iter().map(|s| {
+                                    let label = scenario_label(&s);
+                                    view! { <option value=s.clone()>{label}</option> }
+                                }).collect_view()}
+                            </select>
+                        </label>
+                    </div>
+                </Show>
             </div>
-            <select class="select-auto small" data-testid="tpl-scenario" aria-label=t(T::Industry) prop:value=move || scenario.get() on:change=live(move |ev| scenario.set(event_target_value(&ev)))>
-                <option value="">{t(T::AllIndustries)}</option>
-                {move || scenarios.get().into_iter().map(|s| {
-                    let label = scenario_label(&s);
-                    view! { <option value=s.clone()>{label}</option> }
-                }).collect_view()}
-            </select>
             <span class="count-badge">{move || tf(T::TemplatesCount, &[&visible.with(Vec::len).to_string()])}</span>
         </div>
         <div class="template-grid lib-template-grid" data-testid="tpl-grid">
