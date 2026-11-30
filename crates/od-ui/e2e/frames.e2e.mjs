@@ -106,6 +106,9 @@ async function run(engine, name, deck) {
   let page;
   // Every console error or warning, for the report of a step that fails.
   const said = [];
+  // Requests still open when a step fails: on the Linux runner WebKit's
+  // Studio showed no files with no failed request (beta.80 release).
+  const open = new Map();
   try {
     // No `context.route`: these pages fetch nothing from outside (the raw
     // pages' CSP allows no network), and on the Linux runner WebKit's
@@ -116,9 +119,6 @@ async function run(engine, name, deck) {
       if (['error', 'warning'].includes(m.type())) said.push(`${m.type()}: ${m.text().slice(0, 300)}`);
     });
     page.on('requestfailed', (r) => said.push(`failed: ${r.method()} ${r.url()} ${r.failure()?.errorText ?? ''}`));
-    // Requests still open when a step fails: on the Linux runner WebKit's
-    // Studio showed no files with no failed request (beta.80 release).
-    const open = new Map();
     page.on('request', (r) => { if (r.url().includes('/api/')) open.set(r, `${r.method()} ${r.url().replace(BASE, '')} @${Date.now() % 100000}`); });
     page.on('requestfinished', (r) => open.delete(r));
     page.on('requestfailed', (r) => open.delete(r));
