@@ -1099,9 +1099,9 @@ messages! {
     Desktop => "Desktop", "Desktop";
     Mobile => "Mobile", "Mobile";
     Industry => "Industry", "Ngành";
+    Filters => "Filters", "Bộ lọc";
+    AllDevices => "All devices", "Mọi thiết bị";
     DsPageSub => "Brand kits the agent designs with.", "Bộ nhận diện agent dùng khi thiết kế.";
-    DsYourSystems => "Your systems", "Của tôi";
-    DsPresets => "Official presets", "Preset có sẵn";
     DsSearch => "Search design systems", "Tìm design system";
     DsEmptyMine => "No design systems yet. Create one from a brief, a website or a copy of a preset.", "Chưa có design system nào. Tạo từ mô tả, website hoặc bản sao của một preset.";
     DsNoMatch => "No design systems match the search.", "Không có design system nào khớp.";

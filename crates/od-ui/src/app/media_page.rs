@@ -403,9 +403,11 @@ fn LibraryView(
 
     view! {
         <div class="lib-toolbar">
-            <div class="segmented small" role="group" aria-label=t(T::Kind)>
+            <div class="chips" role="radiogroup" aria-label=t(T::Kind) on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {[("", T::AllFilter), ("image", T::Images), ("video", T::Videos), ("audio", T::SurfaceAudio)].into_iter().map(|(k, label)| view! {
-                    <button class="seg" data-testid=format!("media-kind-{}", if k.is_empty() { "all" } else { k }) aria-pressed=move || (kind.get() == k).to_string() on:click=move |_| kind.set(k.to_owned())>{t(label)}</button>
+                    <button class="chip" role="radio" data-testid=format!("media-kind-{}", if k.is_empty() { "all" } else { k })
+                        aria-checked=move || (kind.get() == k).to_string() tabindex=move || super::focus::roving(kind.get() == k)
+                        on:click=move |_| kind.set(k.to_owned())>{t(label)}</button>
                 }).collect_view()}
             </div>
             <label class="lib-search">

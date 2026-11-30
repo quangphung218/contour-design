@@ -22,7 +22,8 @@ async function noRawNotFound(page) {
 
 async function rename(page, id, to) {
   const c = cardOf(page, id);
-  await c.getByRole('button', { name: 'Rename' }).click();
+  await c.getByTestId('project-card-menu').click();
+  await c.getByRole('menuitem', { name: 'Rename' }).click();
   const input = c.getByRole('textbox', { name: 'Rename' });
   await input.fill(to);
   await input.press('Enter');
@@ -54,7 +55,8 @@ test('PRJ-03', 'Duplicating a project copies its files and leaves the original u
   const id = await createProject(d, 'Original', { 'index.html': '<h1 id="title">Original page</h1>', 'css/site.css': 'body{color:red}' });
   const { page } = await newPage();
   await page.goto(d.base + '/projects');
-  await card(page, 'Original').getByRole('button', { name: 'Duplicate' }).click();
+  await card(page, 'Original').getByTestId('project-card-menu').click();
+  await card(page, 'Original').getByRole('menuitem', { name: 'Duplicate' }).click();
   const copy = await until(async () => (await listProjects(d)).find((p) => p.id !== id && p.name.includes('Original')), 'the copy');
   const want = (await listFiles(d, id)).sort();
   const got = await until(async () => {
@@ -74,11 +76,13 @@ test('PRJ-04', 'Cancelling the delete confirmation keeps the project', async ({ 
   const { page } = await newPage();
   await page.goto(d.base + '/projects');
   const c = card(page, 'Do not delete');
-  await c.getByRole('button', { name: 'Delete' }).click();
+  await c.getByTestId('project-card-menu').click();
+  await c.getByRole('menuitem', { name: 'Delete' }).click();
   await c.getByText(/delete/i).first().waitFor();
   await c.getByRole('button', { name: 'Cancel' }).click();
   assert.ok((await listProjects(d)).some((p) => p.id === id));
-  await c.getByRole('button', { name: 'Rename' }).waitFor();
+  // The question goes; the card's menu is back, with the focus on it.
+  await until(() => c.getByTestId('project-card-menu').evaluate((el) => document.activeElement === el), 'the focus back on the card menu');
 });
 
 test('PRJ-05', 'Deleting a project removes it, and its old link says it is gone', async ({ d, api, newPage }) => {
@@ -86,7 +90,8 @@ test('PRJ-05', 'Deleting a project removes it, and its old link says it is gone'
   const { page } = await newPage();
   await page.goto(d.base + '/projects');
   const c = card(page, 'Delete me');
-  await c.getByRole('button', { name: 'Delete' }).click();
+  await c.getByTestId('project-card-menu').click();
+  await c.getByRole('menuitem', { name: 'Delete' }).click();
   await c.getByRole('button', { name: 'Delete' }).click();
   await until(async () => !(await listProjects(d)).some((p) => p.id === id), 'project gone from the API');
   await until(async () => (await card(page, 'Delete me').count()) === 0, 'card gone');

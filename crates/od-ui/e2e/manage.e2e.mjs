@@ -263,12 +263,63 @@ try {
   results.multiSelect = 'ok';
 
   // Project instructions.
+  await teaCard.getByTestId('project-card-menu').click();
   await teaCard.getByTestId('project-instructions').click();
   await page.getByTestId('instructions-text').fill('Always use green.');
   await page.getByTestId('instructions-save').click();
   await teaCard.getByTestId('instructions-active').waitFor();
   assert.equal((await api(`/api/projects/${tea.project.id}`)).body.project.customInstructions, 'Always use green.');
   results.instructions = 'ok';
+
+  // The card's one menu, by keyboard only: shown without a hover (a touch
+  // reaches it too), Enter opens it on its first item, the arrows move and
+  // wrap, Esc closes it back on ⋯, and Rename takes the typing at once.
+  // A project that never ran shows no "Not started" badge.
+  assert.equal(await page.locator(`[data-project="${bakery.project.id}"] [data-testid="project-status"]`).count(), 0, 'no "Not started" badge');
+  // Sorted by name, so the rename below moves the card to the top.
+  await page.getByTestId('project-sort').selectOption('name-asc');
+  const more = teaCard.getByTestId('project-card-menu');
+  await page.mouse.move(0, 0);
+  assert.ok(await more.isVisible(), 'the menu button shows without a hover');
+  const focused = () => page.evaluate(() => document.activeElement?.textContent?.trim());
+  const onMore = () => more.evaluate((el) => document.activeElement === el);
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await until(async () => (await focused()) === 'Rename', 'the first item takes the focus');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focused(), 'Project instructions');
+  await page.keyboard.press('End');
+  assert.equal(await focused(), 'Delete');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focused(), 'Rename', 'the arrows wrap');
+  await page.keyboard.press('Escape');
+  await teaCard.getByTestId('project-card-menu-list').waitFor({ state: 'detached' });
+  await until(onMore, 'Esc puts the focus back on ⋯');
+  await page.keyboard.press('Enter');
+  await until(async () => (await focused()) === 'Rename', 'the menu opens again');
+  await page.keyboard.press('Enter');
+  const box = teaCard.getByTestId('project-rename');
+  await until(() => box.evaluate((el) => document.activeElement === el && el.selectionEnd - el.selectionStart === el.value.length), 'the Rename box takes the typing, the name selected');
+  await page.keyboard.type('A tea house');
+  // The save reloads the list, which builds the cards again.
+  const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/projects' && r.request().method() === 'GET');
+  await page.keyboard.press('Enter');
+  await listed;
+  await until(async () => (await api(`/api/projects/${tea.project.id}`)).body.project.name === 'A tea house', 'renamed by keyboard');
+  await until(async () => (await page.getByTestId('project-card').first().getAttribute('data-project')) === tea.project.id, 'the renamed card first');
+  await until(onMore, 'the focus back on the renamed card\'s ⋯, now first');
+  // Esc in the box keeps the name and gives the focus back too.
+  await page.keyboard.press('Enter');
+  await until(async () => (await focused()) === 'Rename', 'the menu opens on Rename');
+  await page.keyboard.press('Enter');
+  await box.waitFor();
+  await until(() => box.evaluate((el) => document.activeElement === el), 'the Rename box has the focus again');
+  await page.keyboard.type('Not this');
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'detached' });
+  await until(onMore, 'the focus back on ⋯ after Esc');
+  assert.equal(await teaCard.locator('.project-name').textContent(), 'A tea house');
+  results.cardMenuKeys = 'ok';
 
   // Duplicate: the copy's card is told apart from the original's at a
   // glance (a long name is cut with "…"), opens with its Rename box, and
@@ -283,7 +334,8 @@ try {
   assert.equal((await versionsOf(lid)).length, 6);
   await page.reload();
   const longCard = page.locator(`[data-testid="project-card"][data-project="${lid}"]`);
-  await longCard.getByRole('button', { name: 'Duplicate' }).click();
+  await longCard.getByTestId('project-card-menu').click();
+  await longCard.getByRole('menuitem', { name: 'Duplicate' }).click();
   const copyCard = page.locator('[data-testid="project-card"][data-fresh]');
   await copyCard.waitFor();
   const copyId = await copyCard.getAttribute('data-project');
@@ -607,7 +659,7 @@ try {
     await shot('projects-select', async (p) => { await p.getByTestId('project-search').fill(''); await p.getByTestId('select-mode').click(); await p.getByTestId('project-select').first().check(); });
     await shot('new-project-panel', async (p) => { await p.reload(); await p.getByTestId('new-project').click(); await p.getByTestId('new-project-panel').waitFor(); });
     await shot('new-project-media', async (p) => { await p.getByTestId('panel-tab-media').click(); await p.getByTestId('panel-surface-video').click(); });
-    await shot('project-instructions', async (p) => { await p.keyboard.press('Escape'); await p.reload(); await p.getByTestId('project-instructions').first().click(); await p.getByTestId('instructions-dialog').waitFor(); });
+    await shot('project-instructions', async (p) => { await p.keyboard.press('Escape'); await p.reload(); await p.getByTestId('project-card-menu').first().click(); await p.getByTestId('project-instructions').first().click(); await p.getByTestId('instructions-dialog').waitFor(); });
     await shot('settings', async (p) => { await p.goto(BASE + '/settings'); await p.getByTestId('agent-test').waitFor(); });
     await shot('settings-api', async (p) => { await p.getByTestId('mode-api').click(); await p.getByTestId('byok-form').waitFor(); });
     await shot('settings-notifications', async (p) => { await p.goto(BASE + '/settings#settings-notifications'); await p.getByTestId('notifications').scrollIntoViewIfNeeded(); });

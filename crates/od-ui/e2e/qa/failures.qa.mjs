@@ -550,12 +550,16 @@ test('FAIL-17', 'Projects: a duplicate or a delete that failed says which, and t
   await card.waitFor();
   const before = (await listProjects(d)).length;
   const alert = page.locator('.error-text[role="alert"]');
+  const fromMenu = async (name) => {
+    await card.getByTestId('project-card-menu').click();
+    await card.getByRole('menuitem', { name, exact: true }).click();
+  };
   const remove = async () => {
-    await card.getByRole('button', { name: 'Delete', exact: true }).click();
+    await fromMenu('Delete');
     await card.locator('.confirm').waitFor();
     await card.getByRole('button', { name: 'Delete', exact: true }).click();
   };
-  await card.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await fromMenu('Duplicate');
   await until(() => brk.hits === 1, 'the copy failed');
   await alert.waitFor();
   const duplicateSaid = await alert.innerText();
@@ -567,7 +571,7 @@ test('FAIL-17', 'Projects: a duplicate or a delete that failed says which, and t
   brk.heal();
   // The failed delete leaves its confirmation up: Delete there tries again.
   await card.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await card.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await fromMenu('Duplicate');
   await until(async () => (await listProjects(d)).length === before + 1, 'the next Duplicate copies it');
   await remove();
   await until(async () => !(await listProjects(d)).some((p) => p.id === id), 'the next Delete deletes it');

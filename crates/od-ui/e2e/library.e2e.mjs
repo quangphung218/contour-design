@@ -551,7 +551,9 @@ try {
     await page.getByTestId('plugin-create').waitFor({ state: 'detached' });
   };
   const pressed = async (id) => (await page.getByTestId(id).getAttribute('aria-pressed')) === 'true';
-  assert.ok(await pressed('scope-official'), 'no skills of their own: Official');
+  // Personal | Official are the page's tabs.
+  const selected = async (id) => (await page.getByTestId(id).getAttribute('aria-selected')) === 'true';
+  assert.ok(await selected('scope-official'), 'no skills of their own: Official');
   await page.getByTestId('scope-personal').click();
   const foundAgentSkills = page.getByTestId('skills-empty-found');
   await foundAgentSkills.waitFor();
@@ -903,7 +905,7 @@ try {
   await page.waitForURL(`${BASE}/skills?scope=personal`);
   await createDialog.waitFor({ state: 'detached' });
   await page.locator('[data-testid="skill-row"][data-id="tea-c"]').waitFor();
-  assert.equal(await page.getByTestId('scope-personal').getAttribute('aria-pressed'), 'true', 'on Personal');
+  assert.equal(await page.getByTestId('scope-personal').getAttribute('aria-selected'), 'true', 'on Personal');
 
   // Moved to New skill while it ran: the dialog stays open on what is
   // being typed.
@@ -1320,20 +1322,20 @@ try {
   // still on Official; once the user picks a scope, it stays.
   await page.goto(`${BASE}/plugins`);
   await page.getByTestId('plugin-list').waitFor();
-  assert.ok(await pressed('scope-official'), 'the Plugins open on Official');
+  assert.ok(await selected('scope-official'), 'the Plugins open on Official');
   await page.locator('nav a[href="/skills"]').click();
-  await until(() => pressed('scope-personal'), 'the Skills open on Personal');
+  await until(() => selected('scope-personal'), 'the Skills open on Personal');
   await page.locator('[data-testid="skill-row"][data-id="tea-a"]').waitFor();
   await shots('skills-personal-default');
   await page.locator('nav a[href="/plugins"]').click();
   await page.getByTestId('plugin-row').first().waitFor();
-  assert.ok(await pressed('scope-official'), 'back on the Plugins: Official');
+  assert.ok(await selected('scope-official'), 'back on the Plugins: Official');
   await page.locator('nav a[href="/skills"]').click();
-  await until(() => pressed('scope-personal'), 'the Skills again on Personal');
+  await until(() => selected('scope-personal'), 'the Skills again on Personal');
   await page.getByTestId('scope-official').click();
   // A bundled skill listed: the Skills rendered, scope and all.
   await page.locator('[data-testid="skill-row"][data-id="ad-creative"]').waitFor();
-  assert.ok(await pressed('scope-official'), 'a scope picked stays');
+  assert.ok(await selected('scope-official'), 'a scope picked stays');
   results.skillsDefault = 'ok';
 
   // ------------------------------------------------- copy to Claude Code
@@ -2002,8 +2004,14 @@ try {
   assert.doesNotMatch(await tpl.filter({ hasText: 'Brutalist web page' }).textContent(), /Video/);
   await page.getByTestId('tpl-type').filter({ hasText: 'Slide deck' }).click();
   await until(async () => (await tpl.count()) < all && (await tpl.count()) > 0, 'type filter');
-  await page.getByTestId('tpl-platform-mobile').click();
-  await page.getByTestId('tpl-platform-all').click();
+  // Device and industry: one Filters pop-up, closed by Esc.
+  await page.getByTestId('tpl-filters').click();
+  await page.getByTestId('tpl-platform').selectOption('mobile');
+  await page.getByTestId('tpl-filters-count').waitFor();
+  await page.getByTestId('tpl-platform').selectOption('');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('tpl-filters-pop').waitFor({ state: 'detached' });
+  assert.equal(await page.getByTestId('tpl-filters-count').count(), 0);
   const cardName = await tpl.first().locator('.template-name').textContent();
   await tpl.first().click();
   await page.getByTestId('tpl-preview').waitFor();

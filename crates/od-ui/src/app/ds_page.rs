@@ -1,4 +1,4 @@
-//! Design systems (spec 1.4): browse "Your systems" and the bundled
+//! Design systems (spec 1.4): browse the Personal systems and the bundled
 //! presets (search, surface, category), and a kit view per system:
 //! palette, type, token contract, assets, showcase, tokens and DESIGN.md.
 //! User systems can be edited, reviewed (Looks good / Needs work with an
@@ -208,9 +208,9 @@ pub fn DesignSystemsPage() -> impl IntoView {
                     {icon(Glyph::Add)}{t(T::Create)}
                 </button>
             </header>
-            <div class="segmented lib-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
-                {scope_tab(Scope::Mine, T::DsYourSystems)}
-                {scope_tab(Scope::Presets, T::DsPresets)}
+            <div class="segmented lib-tabs" role="tablist" aria-label=t(T::Source) on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                {scope_tab(Scope::Mine, T::ScopePersonal)}
+                {scope_tab(Scope::Presets, T::ScopeOfficial)}
             </div>
             <div class="lib-toolbar">
                 <label class="lib-search">
@@ -229,8 +229,9 @@ pub fn DesignSystemsPage() -> impl IntoView {
                 // One platform only ("All | Web 152"): nothing to filter, no
                 // filter, unless one is picked (it stays, to be cleared).
                 <Show when=move || surface_filter_shown(SURFACES.iter().filter(|sf| surface_count(**sf) > 0).count(), surface.get().is_some())>
-                <div class="segmented small" role="group" aria-label=t(T::Surface) data-testid="ds-surfaces">
-                    <button class="seg" aria-pressed=move || surface.get().is_none().to_string() on:click=move |_| surface.set(None)>
+                <div class="chips" role="radiogroup" aria-label=t(T::Surface) data-testid="ds-surfaces" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                    <button class="chip" role="radio" aria-checked=move || surface.get().is_none().to_string()
+                        tabindex=move || super::focus::roving(surface.get().is_none()) on:click=move |_| surface.set(None)>
                         {t(T::AllFilter)}
                     </button>
                     {SURFACES
@@ -238,9 +239,11 @@ pub fn DesignSystemsPage() -> impl IntoView {
                         .map(|sf| view! {
                             <Show when=move || { surface_count(sf) > 0 }>
                                 <button
-                                    class="seg"
+                                    class="chip"
+                                    role="radio"
                                     data-testid="ds-surface"
-                                    aria-pressed=move || (surface.get() == Some(sf)).to_string()
+                                    aria-checked=move || (surface.get() == Some(sf)).to_string()
+                                    tabindex=move || super::focus::roving(surface.get() == Some(sf))
                                     on:click=move |_| surface.set(Some(sf))
                                 >
                                     {surface_label(sf)}

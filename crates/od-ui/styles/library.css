@@ -252,3 +252,8 @@
   .agent-skill-item > .grow { flex: 1 1 0; min-width: 0; }
   .agent-skill-item > .agent-skill-badges { flex-basis: 100%; padding-inline-start: calc(13px + var(--space-1-5)); }
 }
+
+/* Templates: device and industry in one "Filters" pop-up. */
+.filter-pop { display: flex; flex-direction: column; gap: var(--space-3); width: 280px; max-width: calc(100vw - 32px); padding: var(--space-3); }
+.filter-pop .field { margin: 0; }
+.filter-pop select { width: 100%; }
