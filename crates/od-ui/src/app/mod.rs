@@ -559,6 +559,23 @@ const TOGGLE_SIDEBAR_EVENT: &str = "od:toggle-sidebar";
 const SIDEBAR_KEY: &str = "od.sidebar.collapsed";
 const SIDEBAR_STUDIO_KEY: &str = "od.sidebar.studio-collapsed";
 
+/// Below this width the sidebar starts as an icon rail (it took 23% of a
+/// 1024 px window), unless the user chose otherwise.
+const RAIL_BELOW_PX: f64 = 1200.0;
+
+fn window_is_narrow() -> bool {
+    web_sys::window()
+        .and_then(|w| w.inner_width().ok())
+        .and_then(|v| v.as_f64())
+        .is_some_and(|w| w < RAIL_BELOW_PX)
+}
+
+/// Whether the sidebar is a rail: the user's saved choice, else the
+/// context's default (the Studio's, or a narrow window).
+fn rail_by_default(saved: Option<bool>, default: bool) -> bool {
+    saved.unwrap_or(default)
+}
+
 pub(super) fn stored_flag(key: &str) -> Option<bool> {
     let storage = web_sys::window()?.local_storage().ok()??;
     storage.get_item(key).ok()?.map(|v| v == "1")
@@ -597,23 +614,33 @@ fn Sidebar() -> impl IntoView {
             .pathname
             .with(|p| p.starts_with("/projects/") && p.len() > "/projects/".len())
     });
-    let collapsed = RwSignal::new(stored_flag(SIDEBAR_KEY).unwrap_or(false));
-    let studio_collapsed = RwSignal::new(stored_flag(SIDEBAR_STUDIO_KEY).unwrap_or(true));
+    // The user's own choice, once made (`None`: never toggled here).
+    let collapsed = RwSignal::new(stored_flag(SIDEBAR_KEY));
+    let studio_collapsed = RwSignal::new(stored_flag(SIDEBAR_STUDIO_KEY));
+    let narrow = RwSignal::new(window_is_narrow());
+    let resize = window_event_listener(leptos::ev::resize, move |_| {
+        let now = window_is_narrow();
+        if narrow.get_untracked() != now {
+            narrow.set(now);
+        }
+    });
+    on_cleanup(move || resize.remove());
     let rail = move || {
         if in_studio.get() {
-            studio_collapsed.get()
+            rail_by_default(studio_collapsed.get(), true)
         } else {
-            collapsed.get()
+            rail_by_default(collapsed.get(), narrow.get())
         }
     };
     let toggle = move |_: ()| {
-        let (signal, key) = if in_studio.get_untracked() {
-            (studio_collapsed, SIDEBAR_STUDIO_KEY)
+        let (signal, key, default) = if in_studio.get_untracked() {
+            (studio_collapsed, SIDEBAR_STUDIO_KEY, true)
         } else {
-            (collapsed, SIDEBAR_KEY)
+            (collapsed, SIDEBAR_KEY, narrow.get_untracked())
         };
-        let next = !signal.get_untracked();
-        signal.set(next);
+        // From what is shown: a narrow window's rail opens on the first press.
+        let next = !rail_by_default(signal.get_untracked(), default);
+        signal.set(Some(next));
         store_flag(key, next);
     };
     let toggle_key = window_event_listener(
@@ -866,4 +893,25 @@ pub(crate) fn ago(ms: i64) -> String {
 pub fn mount() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
+}
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::rail_by_default;
+
+    #[test]
+    fn a_narrow_window_starts_on_the_rail_unless_the_user_chose() {
+        // Never toggled: the window decides.
+        assert!(rail_by_default(None, true));
+        assert!(!rail_by_default(None, false));
+        // Chosen once: kept at any width.
+        assert!(
+            !rail_by_default(Some(false), true),
+            "opened by the user on a narrow window"
+        );
+        assert!(
+            rail_by_default(Some(true), false),
+            "collapsed by the user on a wide window"
+        );
+    }
 }

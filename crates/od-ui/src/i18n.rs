@@ -720,7 +720,7 @@ messages! {
     NavPlugins => "Plugins", "Plugin";
     NavInbox => "Messages", "Tin báo";
     MessageCenter => "Messages", "Tin báo";
-    MessageCenterIntro => "Runs that finished, failed or were canceled, including those started by automations.", "Các run đã xong, lỗi hoặc bị huỷ, kể cả run do automation chạy.";
+    MessageCenterIntro => "Finished, failed or canceled runs, including those from automations.", "Các run đã xong, lỗi hoặc bị huỷ, kể cả run do automation chạy.";
     Inbox => "Active", "Đang theo dõi";
     Archived => "Archived", "Đã lưu trữ";
     Archive => "Archive", "Lưu trữ";
@@ -1099,7 +1099,7 @@ messages! {
     Desktop => "Desktop", "Desktop";
     Mobile => "Mobile", "Mobile";
     Industry => "Industry", "Ngành";
-    DsPageSub => "Brand kits the agent designs with: browse the presets, create your own, and pick the default for new chats.", "Bộ nhận diện agent dùng để thiết kế: xem preset, tạo bộ riêng và chọn bộ mặc định cho chat mới.";
+    DsPageSub => "Brand kits the agent designs with.", "Bộ nhận diện agent dùng khi thiết kế.";
     DsYourSystems => "Your systems", "Của tôi";
     DsPresets => "Official presets", "Preset có sẵn";
     DsSearch => "Search design systems", "Tìm design system";
@@ -1144,8 +1144,6 @@ messages! {
     Showcase => "Showcase", "Showcase";
     Tokens => "Tokens", "Token";
     DesignMd => "DESIGN.md", "DESIGN.md";
-    KitKeys => "C copy · R refresh", "C chép · R tải lại";
-    KitKeysMine => "E edit · C copy · U upload · R rebuild · ⌫ delete asset", "E sửa · C chép · U tải lên · R dựng lại · ⌫ xoá asset";
     CopiedDesignMd => "DESIGN.md copied", "Đã chép DESIGN.md";
     TokensUpToDate => "Every token is bound; nothing to rebuild.", "Đủ token, không cần dựng lại.";
     RebuildProposed => "A rebuilt tokens.css is waiting for review.", "Bản tokens.css dựng lại đang chờ duyệt.";
@@ -1199,8 +1197,17 @@ messages! {
     PhaseDesign => "Writing DESIGN.md", "Viết DESIGN.md";
     PhaseTokens => "Writing tokens.css", "Viết tokens.css";
     PhaseChecking => "Checking and installing", "Kiểm tra và cài";
-    PluginsPageSub => "Expert workflows the agent can run. Fill a plugin's inputs and use it, or make your own.", "Quy trình agent chạy được. Điền input của plugin rồi dùng, hoặc tự tạo.";
+    PluginsPageSub => "Expert workflows the agent can run. Use one or make your own.", "Quy trình agent chạy được. Dùng sẵn hoặc tự tạo.";
     SkillsPageSub => "Instructions the agent follows for one kind of work. Use, edit or add your own.", "Hướng dẫn agent làm theo cho từng loại việc. Dùng, sửa hoặc tự thêm.";
+    SkillGroupPrototypes => "Prototypes", "Prototype";
+    SkillGroupSlides => "Slides", "Slide";
+    SkillGroupImages => "Images", "Ảnh";
+    SkillGroupVideo => "Video & audio", "Video và âm thanh";
+    SkillGroupDesignSystems => "Design systems", "Design system";
+    SkillGroupDocuments => "Documents", "Tài liệu";
+    SkillGroupCreative => "Creative", "Sáng tạo";
+    SkillGroupOther => "Other", "Khác";
+    ShowLess => "Show less", "Thu gọn";
     NavSkills => "Skills", "Skill";
     ScopeOfficial => "Official", "Chính thức";
     ScopePersonal => "Personal", "Cá nhân";
@@ -1301,7 +1308,7 @@ messages! {
     SkillCallsContour => "This skill calls Contour tools; it may not work outside Contour.", "Skill này gọi công cụ của Contour; ngoài Contour có thể không chạy.";
     CopyAnyway => "Copy anyway", "Vẫn chép";
     CopyToClaudeFailed => "Could not copy: {0}", "Không chép được: {0}";
-    MediaPageSub => "Every image, video and audio file across projects. Generate more with the providers you configured.", "Mọi ảnh, video và âm thanh trong các project. Sinh thêm bằng provider đã cấu hình.";
+    MediaPageSub => "Every image, video and audio file across your projects.", "Mọi ảnh, video và âm thanh trong các project.";
     GenerateMedia => "Generate", "Sinh media";
     Library => "Library", "Thư viện";
     MediaQueue => "Queue", "Hàng đợi";

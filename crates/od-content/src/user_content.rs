@@ -102,9 +102,15 @@ fn quoted(s: &str) -> String {
 /// Top-level keys the editor owns; every other front-matter line is kept.
 const OWNED_KEYS: [&str; 3] = ["name", "description", "triggers"];
 
-/// The front matter lines of `raw` minus the owned keys and their
+/// The key a skill's UI name is read from (`skills.rs`: `display_name`).
+/// The editor owns it only when it sends a name other than the id: a
+/// form that sends the id (the name field locked on the id) keeps the
+/// name there.
+const NAME_KEY: &str = "en_name";
+
+/// The front matter lines of `raw` minus `owned` keys and their
 /// indented continuation lines.
-fn kept_front_lines(raw: &str) -> Vec<String> {
+fn kept_front_lines(raw: &str, owned: &[&str]) -> Vec<String> {
     let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let Some(rest) = text
         .strip_prefix("---\n")
@@ -121,7 +127,7 @@ fn kept_front_lines(raw: &str) -> Vec<String> {
         let top_level = !line.starts_with([' ', '\t']) && !line.trim().is_empty();
         if top_level {
             let key = line.split(':').next().unwrap_or("").trim();
-            skipping = OWNED_KEYS.contains(&key);
+            skipping = owned.contains(&key);
         }
         if !skipping {
             out.push(line.to_owned());
@@ -132,9 +138,17 @@ fn kept_front_lines(raw: &str) -> Vec<String> {
 
 /// `SKILL.md` text for `draft`, keeping the other front-matter keys of
 /// `previous` (an override keeps the bundled `od:` block).
+///
+/// `name:` is the id (the folder's slug); the name the user typed, when
+/// it is not the id, goes in `en_name`, the name the UI shows.
 #[must_use]
 pub fn render_skill_md(draft: &SkillDraft, id: &str, previous: Option<&str>) -> String {
     let mut lines = vec!["---".to_owned(), format!("name: {}", quoted(id))];
+    let shown = draft.name.trim();
+    let named = !shown.is_empty() && shown != id;
+    if named {
+        lines.push(format!("{NAME_KEY}: {}", quoted(shown)));
+    }
     let description = draft.description.trim();
     if !description.is_empty() {
         lines.push("description: |".to_owned());
@@ -151,7 +165,11 @@ pub fn render_skill_md(draft: &SkillDraft, id: &str, previous: Option<&str>) -> 
         lines.extend(triggers.iter().map(|t| format!("  - {}", quoted(t))));
     }
     if let Some(prev) = previous {
-        lines.extend(kept_front_lines(prev));
+        let mut owned = OWNED_KEYS.to_vec();
+        if named {
+            owned.push(NAME_KEY);
+        }
+        lines.extend(kept_front_lines(prev, &owned));
     }
     lines.push("---".to_owned());
     format!("{}\n\n{}\n", lines.join("\n"), draft.body.trim())
@@ -1663,6 +1681,10 @@ mod tests {
         let text = std::fs::read_to_string(tmp.path().join("brand-voice/SKILL.md")).unwrap();
         let (front, body) = frontmatter::parse(&text).unwrap();
         assert_eq!(front["name"], "brand-voice");
+        assert_eq!(
+            front["en_name"], "Brand Voice",
+            "the name typed is the name shown"
+        );
         assert_eq!(front["description"], "Line one.\nLine two.");
         assert_eq!(front["triggers"], serde_json::json!(["brand"]));
         assert_eq!(body.trim(), "Write warmly.");
@@ -1672,6 +1694,90 @@ mod tests {
         assert!(matches!(bundled, Err(WriteError::Exists(_))));
         let empty = create_skill(tmp.path(), &draft("Ok", "  "), |_| false);
         assert!(matches!(empty, Err(WriteError::BadRequest(_))));
+    }
+
+    #[test]
+    fn the_name_typed_is_shown_and_the_slug_stays_the_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = create_skill(tmp.path(), &draft("Brand Voice", "Warm."), |_| false).unwrap();
+        let entry =
+            crate::skills::read_skill_dir(&tmp.path().join(&id), od_contracts::ContentSource::User)
+                .unwrap()
+                .remove(0);
+        assert_eq!(entry.info.id, "brand-voice");
+        assert_eq!(
+            entry
+                .info
+                .display_name
+                .as_ref()
+                .and_then(|m| m.get("en"))
+                .map(String::as_str),
+            Some("Brand Voice")
+        );
+        // A name that is its slug already writes no second name.
+        let plain = create_skill(tmp.path(), &draft("tea", "Hot."), |_| false).unwrap();
+        let text = std::fs::read_to_string(tmp.path().join(&plain).join("SKILL.md")).unwrap();
+        assert!(!text.contains("en_name"), "{text}");
+        // A skill saved before (`name:` alone) reads as it did.
+        std::fs::create_dir(tmp.path().join("old-one")).unwrap();
+        std::fs::write(
+            tmp.path().join("old-one/SKILL.md"),
+            "---\nname: old-one\n---\nBody.\n",
+        )
+        .unwrap();
+        let old = crate::skills::read_skill_dir(
+            &tmp.path().join("old-one"),
+            od_contracts::ContentSource::User,
+        )
+        .unwrap()
+        .remove(0);
+        assert_eq!(
+            (old.info.name.as_str(), old.info.display_name),
+            ("old-one", None)
+        );
+    }
+
+    #[test]
+    fn a_save_keeps_the_shown_name_unless_the_form_sends_another() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundled = tmp.path().join("bundled/deck");
+        std::fs::create_dir_all(&bundled).unwrap();
+        std::fs::write(
+            bundled.join("SKILL.md"),
+            "---\nname: deck\nen_name: Swiss Deck\nzh_name: 瑞士\nod:\n  mode: deck\n---\n\nOld.\n",
+        )
+        .unwrap();
+        let user = tmp.path().join("user");
+        let names = |dir: &Path| {
+            let text = std::fs::read_to_string(dir.join("SKILL.md")).unwrap();
+            let (front, _) = frontmatter::parse(&text).unwrap();
+            let count = text.lines().filter(|l| l.starts_with("en_name:")).count();
+            (
+                front["en_name"].as_str().unwrap_or_default().to_owned(),
+                front["zh_name"].clone(),
+                count,
+            )
+        };
+        // The form sends the id (its name locked): the name shown stays.
+        let dir = save_skill(&user, "deck", &bundled, false, &draft("deck", "New."), None).unwrap();
+        assert_eq!(
+            names(&dir),
+            ("Swiss Deck".to_owned(), serde_json::json!("瑞士"), 1)
+        );
+        // Another name: it takes the place of the one there, once.
+        let dir = save_skill(
+            &user,
+            "deck",
+            &dir,
+            false,
+            &draft("Swiss Deck 2", "New."),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            names(&dir),
+            ("Swiss Deck 2".to_owned(), serde_json::json!("瑞士"), 1)
+        );
     }
 
     #[test]
