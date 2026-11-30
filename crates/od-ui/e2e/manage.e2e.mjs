@@ -561,7 +561,8 @@ try {
   await page.getByTestId('inbox-archive').first().click();
   await until(async () => (await page.getByTestId('inbox-item').count()) === items - 1, 'archived');
   results.inbox = 'ok';
-  for (const [href, testid] of [['/design-systems', 'design-systems'], ['/skills', 'skills-page'], ['/plugins', 'plugins-page'], ['/integrations', 'integrations'], ['/inbox', 'inbox']]) {
+  // Messages left the rail for the bell (inbox.e2e step 6 opens /inbox from it).
+  for (const [href, testid] of [['/design-systems', 'design-systems'], ['/skills', 'skills-page'], ['/plugins', 'plugins-page'], ['/integrations', 'integrations']]) {
     await page.locator(`.sidenav a[href="${href}"]`).click();
     await page.getByTestId(testid).waitFor();
   }
