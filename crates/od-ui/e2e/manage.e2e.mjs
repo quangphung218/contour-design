@@ -494,10 +494,13 @@ try {
   assert.notEqual((await api('/api/project-locations')).body.defaultId, 'default', 'a save with the old copy kept the new default');
   await page.locator('[data-testid="location"]').first().getByTestId('location-default').click();
   await until(async () => (await api('/api/project-locations')).body.defaultId === 'default', 'default back again');
-  const openai = page.locator('[data-testid="media-provider"][data-provider="openai"]');
-  await openai.getByTestId('media-key').fill('sk-media-1234');
-  await page.getByTestId('media-save').click();
-  await openai.getByTestId('media-configured').waitFor();
+  // Media providers and MCP servers have their own page: a line each here
+  // (one place per job), and an old link to the section opens that page.
+  const elsewhere = page.getByTestId('settings-elsewhere');
+  assert.equal(await elsewhere.locator('a[href="/integrations"]').count(), 1, 'a link to Integrations');
+  assert.equal(await elsewhere.locator('a[href="/media?tab=providers"]').count(), 1, 'a link to Media providers');
+  assert.equal(await page.getByTestId('mcp-servers').count(), 0, 'no MCP editor in Settings');
+  assert.equal(await page.locator('[data-testid="media-provider"]').count(), 0, 'no media providers in Settings');
   await page.getByTestId('about-version').waitFor();
   // About > Licenses: the attribution line and the shipped license files.
   assert.equal(await page.getByTestId('about-built-on').textContent(), 'Built on OpenDesign by nexu-io (Apache-2.0)');
@@ -535,8 +538,26 @@ try {
   await page.waitForURL(BASE + '/');
   results.settings = 'ok';
 
-  // 4. Automations.
+  // 4. Automations. The list comes first: the form opens on New routine,
+  // takes the focus, and gives it back to the button when it closes.
   await page.goto(BASE + '/automations');
+  await page.getByTestId('routine-counts').waitFor();
+  assert.equal(await page.getByTestId('routine-form').count(), 0, 'the form is closed at first');
+  await page.getByTestId('routine-new').click();
+  await page.getByTestId('routine-form').waitFor();
+  await until(async () => page.getByTestId('routine-name').evaluate((el) => el === document.activeElement), 'the name takes the focus');
+  await page.getByTestId('routine-cancel-edit').click();
+  await until(async () => (await page.getByTestId('routine-form').count()) === 0, 'Cancel closes the form');
+  assert.equal(await page.getByTestId('routine-new').evaluate((el) => el === document.activeElement), true, 'focus back on New routine');
+  await page.getByTestId('routine-new').click();
+  // The cron line is for Custom only; typed there, a line that reads as a
+  // preset keeps the field (it must not go while typed in).
+  assert.equal(await page.getByTestId('routine-schedule').count(), 0, 'no cron line for Daily');
+  await page.getByTestId('schedule-custom').click();
+  await page.getByTestId('routine-schedule').fill('0 9 * * *');
+  await page.getByTestId('routine-schedule').press('End');
+  assert.equal(await page.getByTestId('routine-schedule').count(), 1, 'the cron line stays while typed in');
+  assert.match(await page.getByTestId('schedule-describe').textContent(), /09:00/);
   await page.getByTestId('routine-template').selectOption('release-notes');
   assert.equal(await page.getByTestId('routine-name').inputValue(), 'Weekly release notes');
   await page.getByTestId('routine-template-desc').waitFor();
@@ -545,13 +566,18 @@ try {
   await page.getByTestId('schedule-weekday-5').click();
   await page.getByTestId('schedule-time').fill('16:30');
   await page.getByTestId('schedule-timezone').selectOption('Asia/Tokyo');
-  assert.equal(await page.getByTestId('routine-schedule').inputValue(), 'CRON_TZ=Asia/Tokyo 30 16 * * 5');
+  assert.equal(await page.getByTestId('routine-schedule').count(), 0, 'no cron line for Weekly');
+  assert.match(await page.getByTestId('schedule-describe').textContent(), /Runs every Friday at 16:30 Tokyo/);
   await page.screenshot({ path: OUT + 'automations-form.png' });
   await page.getByTestId('routine-add').click();
   const routine = page.getByTestId('routine').filter({ hasText: 'Weekly release notes' });
   await routine.waitFor();
+  await until(async () => (await page.getByTestId('routine-form').count()) === 0, 'a save closes the form');
+  assert.equal((await api('/api/routines')).body.routines[0].schedule, 'CRON_TZ=Asia/Tokyo 30 16 * * 5');
   assert.match(await routine.getByTestId('routine-describe').textContent(), /Runs every Friday at 16:30 Tokyo/);
   assert.match(await routine.textContent(), /New project each run/);
+  assert.equal(await routine.locator('.routine-schedule code').count(), 0, 'no cron code on the row');
+  assert.match(await page.getByTestId('routine-counts').textContent(), /1 active · 0 paused/);
   await routine.getByTestId('routine-edit').click();
   await page.getByTestId('routine-name').fill('Friday notes');
   await page.getByTestId('schedule-hourly').click();
@@ -560,6 +586,17 @@ try {
   await edited.waitFor();
   assert.match(await edited.getByTestId('routine-describe').textContent(), /Runs every hour at :30/);
   const before = (await api('/api/projects')).body.projects.length;
+  // The history is closed at first and stays open over the 2 s refresh,
+  // which builds the rows again.
+  const history = edited.getByTestId('routine-history');
+  assert.equal(await history.isVisible(), false, 'history closed at first');
+  await edited.getByTestId('routine-history-toggle').click();
+  await history.waitFor();
+  // Three answers: the rows of the first two are built by then.
+  for (let i = 0; i < 3; i++) {
+    await page.waitForResponse((r) => r.url().endsWith('/api/routines') && r.request().method() === 'GET');
+  }
+  assert.equal(await history.isVisible(), true, 'history still open after the refreshes');
   await edited.getByTestId('routine-run').click();
   await edited.locator('[data-testid="routine-run-row"][data-status="succeeded"]').waitFor({ timeout: 20_000 });
   assert.equal((await api('/api/projects')).body.projects.length, before + 1, 'a project per run');
@@ -622,6 +659,12 @@ try {
   await until(async () => (await page.getByTestId('ds-row').count()) > 0, 'design systems listed');
   results.rail = 'ok';
   await page.goto(BASE + '/');
+  // Designs lists the recent projects already: "Recent projects" shows
+  // under Templates only.
+  await page.getByTestId('home-tab-designs').click();
+  await page.getByTestId('home-design').first().waitFor();
+  assert.equal(await page.getByTestId('recent-projects').count(), 0, 'no Recent projects under Designs');
+  await page.getByTestId('home-tab-templates').click();
   await page.getByTestId('recent-type-filter').selectOption('slide');
   await until(async () => {
     const names = await page.locator('[data-testid="recent-projects"] .project-name').allTextContents();
@@ -664,9 +707,10 @@ try {
     await shot('settings-api', async (p) => { await p.getByTestId('mode-api').click(); await p.getByTestId('byok-form').waitFor(); });
     await shot('settings-notifications', async (p) => { await p.goto(BASE + '/settings#settings-notifications'); await p.getByTestId('notifications').scrollIntoViewIfNeeded(); });
     await shot('settings-locations', async (p) => { await p.getByTestId('locations').scrollIntoViewIfNeeded(); });
-    await shot('settings-media', async (p) => { await p.locator('[data-testid="media-provider"]').first().scrollIntoViewIfNeeded(); });
+    await shot('settings-elsewhere', async (p) => { await p.getByTestId('settings-elsewhere').scrollIntoViewIfNeeded(); });
     await shot('settings-about', async (p) => { await p.getByTestId('about').scrollIntoViewIfNeeded(); });
-    await shot('automations', async (p) => { await p.goto(BASE + '/automations'); await p.getByTestId('schedule-weekly').click(); });
+    await shot('automations', async (p) => { await p.goto(BASE + '/automations'); await p.getByTestId('routine-counts').waitFor(); });
+    await shot('automations-form', async (p) => { await p.getByTestId('routine-new').click(); await p.getByTestId('schedule-weekly').click(); });
     await shot('integrations', async (p) => { await p.goto(BASE + '/integrations'); await p.getByTestId('mcp-catalog').waitFor(); });
     await shot('integrations-agents', async (p) => { await p.getByTestId('tab-agents').click(); await p.getByTestId('mcp-snippet').waitFor(); });
     await shot('integrations-everywhere', async (p) => { await p.getByTestId('tab-everywhere').click(); await p.getByTestId('use-everywhere').waitFor(); });
@@ -674,7 +718,7 @@ try {
     await shot('design-systems', async (p) => { await p.goto(BASE + '/design-systems'); await p.getByTestId('ds-row').first().waitFor(); });
     await shot('skills', async (p) => { await p.goto(BASE + '/skills'); await p.getByTestId('skills-page').waitFor(); });
     await shot('plugins', async (p) => { await p.goto(BASE + '/plugins'); await p.getByTestId('plugins-page').waitFor(); });
-    await shot('home-recent', async (p) => { await p.goto(BASE + '/'); await p.getByTestId('recent-projects').scrollIntoViewIfNeeded(); });
+    await shot('home-recent', async (p) => { await p.goto(BASE + '/'); await p.getByTestId('home-tab-templates').click(); await p.getByTestId('recent-projects').scrollIntoViewIfNeeded(); });
     await fetch(BASE + '/api/app-config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ onboardingCompleted: false }) });
     await shot('onboarding', async (p) => { await p.goto(BASE + '/onboarding'); await p.locator('[data-testid="onboarding-test"] [data-ok="true"]').waitFor({ timeout: 20_000 }); });
     await shot('onboarding-byok', async (p) => { await p.getByTestId('onboarding-byok').click(); await p.getByTestId('byok-form').waitFor(); });

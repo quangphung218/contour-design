@@ -213,6 +213,7 @@ CreateLiveArtifact = Створити живий артефакт
 CreateFromTemplate = Створити з шаблону
 # Settings
 SettingsSections = Розділи налаштувань
+ManageIn = Керування: {0}
 SettingsModels = Моделі та провайдери
 SettingsModelsHint = Запустіть кодувального агента, встановленого на цьому комп’ютері, або викличте провайдера моделей зі своїм API-ключем.
 ExecutionMode = Режим виконання
@@ -385,6 +386,7 @@ Credits = Подяки
 MetricActive = Активні
 MetricPaused = Призупинені
 MetricTemplates = Шаблони
+RoutinesCounts = {0} активні · {1} на паузі
 EditRoutine = Змінити автоматизацію
 UseTemplate = Використати шаблон
 RoutineNamePlaceholder = Ранкове зведення
@@ -1138,6 +1140,8 @@ McpSignedIn = Вхід виконано
 McpSignOut = Вийти
 McpFinishInBrowser = Завершіть вхід у браузері, потім перевірте ще раз.
 McpNoServers = MCP-серверів ще немає.
+McpNotSavedYet = Ще не збережено: {0} потрібна команда або URL.
+McpUsedBy = Агенти, що використовують ці сервери:
 Remove = Вилучити
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = Головна навігація

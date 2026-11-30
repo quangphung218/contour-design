@@ -213,6 +213,7 @@ CreateLiveArtifact = Élő artifact létrehozása
 CreateFromTemplate = Létrehozás sablonból
 # Settings
 SettingsSections = Beállítások szakaszai
+ManageIn = Kezelés itt: {0}
 SettingsModels = Modellek és szolgáltatók
 SettingsModelsHint = Futtass a gépen telepített kódoló agentet, vagy hívj meg egy modellszolgáltatót a saját API-kulcsoddal.
 ExecutionMode = Végrehajtási mód
@@ -385,6 +386,7 @@ Credits = Közreműködők
 MetricActive = Aktív
 MetricPaused = Szüneteltetve
 MetricTemplates = Sablonok
+RoutinesCounts = {0} aktív · {1} szüneteltetve
 EditRoutine = Automatizálás szerk.
 UseTemplate = Sablon használata
 RoutineNamePlaceholder = Reggeli összefoglaló
@@ -1138,6 +1140,8 @@ McpSignedIn = Bejelentkezve
 McpSignOut = Kijelentkezés
 McpFinishInBrowser = Fejezd be a bejelentkezést a böngészőben, majd teszteld újra.
 McpNoServers = Még nincs MCP-szerver.
+McpNotSavedYet = Még nincs mentve: {0} parancsot vagy URL-t igényel.
+McpUsedBy = Ezeket a szervereket használó agentek:
 Remove = Eltávolítás
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = Főnavigáció

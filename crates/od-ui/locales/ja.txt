@@ -213,6 +213,7 @@ CreateLiveArtifact = ライブアーティファクトを作成
 CreateFromTemplate = テンプレートから作成
 # Settings
 SettingsSections = 設定セクション
+ManageIn = {0} で管理
 SettingsModels = モデルとプロバイダー
 SettingsModelsHint = このマシンにインストールされたコーディングエージェントを実行するか、自分の API キーでモデルプロバイダーを呼び出します。
 ExecutionMode = 実行モード
@@ -385,6 +386,7 @@ Credits = クレジット
 MetricActive = 有効
 MetricPaused = 一時停止
 MetricTemplates = テンプレート
+RoutinesCounts = 有効 {0} · 一時停止 {1}
 EditRoutine = 自動化を編集
 UseTemplate = テンプレートを使う
 RoutineNamePlaceholder = 朝のブリーフィング
@@ -1138,6 +1140,8 @@ McpSignedIn = サインイン済み
 McpSignOut = サインアウト
 McpFinishInBrowser = ブラウザでサインインを完了してから、もう一度テストしてください。
 McpNoServers = MCP サーバーはまだありません。
+McpNotSavedYet = 未保存：{0} にはコマンドか URL が必要です。
+McpUsedBy = これらのサーバーを使うエージェント：
 Remove = 削除
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = メインナビゲーション

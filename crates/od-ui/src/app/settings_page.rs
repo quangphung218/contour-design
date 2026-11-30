@@ -31,7 +31,7 @@ fn tiers_for(agent: &str) -> &'static [(&'static str, T)] {
 }
 
 /// Sections, for the in-page navigation.
-const SECTIONS: [(&str, T); 11] = [
+const SECTIONS: [(&str, T); 9] = [
     ("execution", T::SettingsModels),
     ("permissions", T::Permissions),
     ("appearance", T::Appearance),
@@ -40,10 +40,30 @@ const SECTIONS: [(&str, T); 11] = [
     ("locations", T::ProjectLocations),
     ("instructions", T::InstructionsRules),
     ("memory", T::GlobalMemory),
-    ("media", T::MediaProviders),
-    ("mcp", T::McpTitle),
     ("about", T::About),
 ];
+
+/// Settings that have their own page (one place per job): the section id
+/// they had here, what they are, and the page, with the page's name.
+const ELSEWHERE: [(&str, T, &str, T); 2] = [
+    ("mcp", T::McpTitle, "/integrations", T::NavIntegrations),
+    (
+        "media",
+        T::MediaProviders,
+        "/media?tab=providers",
+        T::NavMedia,
+    ),
+];
+
+/// Where an old link to a section that moved out of Settings goes now
+/// (`/settings#settings-mcp`, kept in bookmarks and older builds).
+fn moved_to(hash: &str) -> Option<&'static str> {
+    let id = hash.strip_prefix("#settings-")?;
+    ELSEWHERE
+        .iter()
+        .find(|(s, ..)| *s == id)
+        .map(|(_, _, to, _)| *to)
+}
 
 /// How far below the top of `<main>` a section counts as the one being read.
 const READ_LINE: f64 = 96.0;
@@ -90,6 +110,17 @@ fn obj(v: Option<&Value>) -> Map<String, Value> {
 #[component]
 pub fn SettingsPage() -> impl IntoView {
     provide_context(super::memory_settings::MemoryRev(RwSignal::new(0)));
+    // An old link to MCP servers or Media providers opens their page. A
+    // full load that replaces the address: Back does not come here again,
+    // and nothing is typed on a page just opened.
+    let location = leptos_router::hooks::use_location();
+    Effect::new(move |_| {
+        if let Some(to) = moved_to(&location.hash.get())
+            && let Some(w) = web_sys::window()
+        {
+            let _ = w.location().replace(to);
+        }
+    });
     let shell = Shell::get();
     let tasks = Tasks::here();
     let agent = RwSignal::new(None::<String>);
@@ -322,6 +353,11 @@ pub fn SettingsPage() -> impl IntoView {
                             aria-current=move || (in_view.get() == id).then_some("location")
                         >{t(label)}</a>
                     }).collect_view()}
+                    {ELSEWHERE.into_iter().map(|(id, label, to, _)| view! {
+                        <a class="settings-nav-link out" href=to data-testid=format!("settings-nav-{id}")>
+                            {t(label)}{icon(Glyph::ArrowRight)}
+                        </a>
+                    }).collect_view()}
                 </nav>
                 <div class="settings-main">
                     <section class="settings-section" id="settings-execution">
@@ -529,13 +565,16 @@ pub fn SettingsPage() -> impl IntoView {
                         <GlobalMemory/>
                         <super::memory_settings::MemoryAdvanced/>
                     </section>
-                    <section class="settings-section" id="settings-media">
-                        {section_head(Glyph::FileImage, T::MediaProviders, T::MediaProvidersHint)}
-                        <MediaProviders/>
-                    </section>
-                    // Saved on its own: the servers live in mcp-config.json.
-                    <section class="settings-section" id="settings-mcp">
-                        <super::mcp_settings::McpSection/>
+                    // Set up on their own pages: a line each, to that page.
+                    <section class="settings-section" id="settings-elsewhere" data-testid="settings-elsewhere">
+                        <div class="card padded">
+                            {ELSEWHERE.into_iter().map(|(id, label, to, page)| view! {
+                                <p class="row elsewhere-row">
+                                    <span class="grow">{icon(if id == "mcp" { Glyph::Mcp } else { Glyph::FileImage })}" "{t(label)}</span>
+                                    <a href=to data-testid=format!("settings-goto-{id}")>{tf(T::ManageIn, &[t(page)])}{icon(Glyph::ArrowRight)}</a>
+                                </p>
+                            }).collect_view()}
+                        </div>
                     </section>
                     <section class="settings-section" id="settings-about">
                         {section_head(Glyph::Info, T::About, T::AboutHint)}
@@ -898,137 +937,6 @@ fn ProjectLocations() -> impl IntoView {
                 Ok(m) => view! { <p class="ok-text small" data-testid="location-state">{m}</p> }.into_any(),
                 Err(e) => view! { <p class="error-text small" data-testid="location-state">{e}</p> }.into_any(),
             })}
-        </div>
-    }
-}
-
-/// Media providers: key, base URL and model per provider.
-#[component]
-fn MediaProviders() -> impl IntoView {
-    let entries = super::media_page::PROVIDERS.map(|(id, label, _)| (id, label));
-    let stored = RwSignal::new(Value::Null);
-    let edits = RwSignal::new(Map::<String, Value>::new());
-    let state = RwSignal::new(None::<Result<(), String>>);
-    // Providers whose saved key the daemon dropped on the last save.
-    let dropped = RwSignal::new(Vec::<String>::new());
-    let tasks = Tasks::here();
-    tasks.spawn(async move {
-        if let Ok(v) = api::get::<Value>("/api/media/config").await {
-            stored.set(v);
-        }
-    });
-    let field = move |id: &'static str, key: &'static str| {
-        edits
-            .with(|e| {
-                e.get(id)
-                    .and_then(|p| p.get(key))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| {
-                stored.with(|s| {
-                    s["providers"][id][key]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned()
-                })
-            })
-    };
-    let set = move |id: &'static str, key: &'static str, v: String| {
-        edits.update(|e| {
-            let entry = e.entry(id.to_owned()).or_insert_with(|| json!({}));
-            entry[key] = json!(v);
-        });
-    };
-    let save = move |clear: Option<&'static str>| {
-        let mut providers = Map::new();
-        for (id, _) in entries {
-            if clear == Some(id) {
-                continue;
-            }
-            let configured = stored.with(|s| s["providers"][id]["source"] == "stored");
-            let key = edits
-                .with(|e| {
-                    e.get(id)
-                        .and_then(|p| p["apiKey"].as_str())
-                        .map(str::to_owned)
-                })
-                .unwrap_or_default();
-            providers.insert(
-                id.to_owned(),
-                json!({
-                    "apiKey": key,
-                    "preserveApiKey": key.is_empty() && configured,
-                    "baseUrl": field(id, "baseUrl"),
-                    "model": field(id, "model"),
-                }),
-            );
-        }
-        let body = json!({ "providers": providers });
-        tasks.spawn(async move {
-            match api::put::<_, Value>("/api/media/config", &body).await {
-                Ok(v) => {
-                    dropped.set(super::media_page::key_dropped(&v));
-                    stored.set(v);
-                    edits.set(Map::new());
-                    state.set(Some(Ok(())));
-                }
-                Err(e) => state.set(Some(Err(api::failure(T::MdSaveFailed, &e)))),
-            }
-        });
-    };
-    view! {
-        <div class="media-providers">
-            {entries.into_iter().map(|(id, label)| view! {
-                <div class="card padded media-provider" data-testid="media-provider" data-provider=id>
-                    <div class="row">
-                        <strong class="grow">{label}</strong>
-                        {move || if stored.with(|s| s["providers"][id]["configured"] == true) {
-                            view! { <span class="badge success" data-testid="media-configured">{t(T::Configured)}</span> }.into_any()
-                        } else {
-                            view! { <span class="badge outline">{t(T::Unset)}</span> }.into_any()
-                        }}
-                        <button class="btn small ghost danger" data-testid="media-clear" on:click=move |_| save(Some(id))>{t(T::ClearConfiguration)}</button>
-                    </div>
-                    <div class="row wrap">
-                        <label class="field grow">
-                            <span>{t(T::ApiKey)}</span>
-                            <input class="input mono" type="password" autocomplete="off" data-testid="media-key"
-                                placeholder=move || {
-                                    let tail = stored.with(|s| s["providers"][id]["apiKeyTail"].as_str().unwrap_or_default().to_owned());
-                                    if tail.is_empty() { t(T::PasteApiKey).to_owned() } else { tf(T::ApiKeyStored, &[&format!("…{tail}")]) }
-                                }
-                                on:input=live(move |ev| set(id, "apiKey", event_target_value(&ev)))/>
-                            {move || dropped.with(|d| d.iter().any(|d| d == id)).then(|| view! {
-                                <span class="error-text small" role="alert" data-testid="media-key-dropped">{t(T::KeyDroppedNewUrl)}</span>
-                            })}
-                        </label>
-                        <label class="field grow">
-                            <span>{t(T::BaseUrl)}</span>
-                            <input class="input mono" data-testid="media-base-url" placeholder=t(T::OverrideBaseUrl)
-                                prop:value=move || field(id, "baseUrl")
-                                on:input=live(move |ev| set(id, "baseUrl", event_target_value(&ev)))/>
-                        </label>
-                        <label class="field grow">
-                            <span>{t(T::Model)}</span>
-                            <input class="input mono" data-testid="media-model" placeholder=t(T::ProviderDefault)
-                                prop:value=move || field(id, "model")
-                                on:input=live(move |ev| set(id, "model", event_target_value(&ev)))/>
-                        </label>
-                    </div>
-                </div>
-            }).collect_view()}
-            <div class="row end">
-                {move || match state.get() {
-                    Some(Ok(())) if dropped.with(|d| !d.is_empty()) => view! {
-                        <span class="error-text" role="alert" data-testid="media-saved-key-dropped">{tf(T::SavedKeyDropped, &[&dropped.with(|d| super::media_page::provider_names(d))])}</span>
-                    }.into_any(),
-                    Some(Ok(())) => view! { <span class="ok-text">{t(T::Saved)}</span> }.into_any(),
-                    Some(Err(e)) => view! { <span class="error-text">{e}</span> }.into_any(),
-                    None => view! { <span class="muted small">{t(T::MediaSaveHint)}</span> }.into_any(),
-                }}
-                <button class="btn primary" data-testid="media-save" on:click=move |_| save(None)>{t(T::Save)}</button>
-            </div>
         </div>
     }
 }
@@ -1477,5 +1385,19 @@ fn Licenses() -> impl IntoView {
                 Err(e) => view! { <p class="error-text small" data-testid="license-text">{e}</p> }.into_any(),
             })}
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_to;
+
+    #[test]
+    fn an_old_link_to_a_section_that_moved_opens_its_page() {
+        assert_eq!(moved_to("#settings-mcp"), Some("/integrations"));
+        assert_eq!(moved_to("#settings-media"), Some("/media?tab=providers"));
+        assert_eq!(moved_to("#settings-memory"), None);
+        assert_eq!(moved_to("#settings-mcpx"), None);
+        assert_eq!(moved_to(""), None);
     }
 }

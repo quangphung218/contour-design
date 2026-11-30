@@ -87,7 +87,7 @@ Quick read:
 | Export JSX: preview + HTML (`final-polish`) | c2 8 | See the Verification section of the `final-polish` builder report | `shots/c2-jsx-preview-*` |
 | BYOK Azure OpenAI (`final-polish`) | manage 1 | See the Verification section of the `final-polish` builder report | — |
 | New runtimes | c3 1, 3 | PASS: new agents detected; one Qoder turn yields thinking + text | `shots/c3/shots/agent-needs-setup-*` |
-| Media provider | c3 4–5 | PASS: every new provider has a card; research via Tavily (mock) | `shots/c3/shots/settings-media-providers-*` |
+| Media provider | c3 4–5 | PASS: every new provider has a card; research via Tavily (mock) | `shots/c3/shots/media-page-providers-*` |
 | DeepSeek dialog | c3 2, 6 | PASS: dialog; guide opens before onboarding is finished | `shots/c3/shots/dsh-setup-*` |
 | 20 languages | c4 1–2 | PASS: picker with 20 entries; 19 languages × 12 screens with no layout overflow; ar/fa RTL; browser pt-PT → pt-BR | `shots/c4/settings-language-de-*`, `shots/c4/home-ar-*`, `shots/c4/automations-ja-*` |
 | Crystallize | c4 3 | PASS: crystallize one run, Apply a proposal | `shots/c4/automations-proposals-*` |
@@ -285,7 +285,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 184 | MCP | Note on which agents it is forwarded to | 0 | 100 | 100 | `crates/od-ui/src/app/integrations.rs:111-115` |
 | 185 | MCP | Connectors (Composio) | 0 | N/A | N/A | Composio connectors: N/A (settled decision) |
 | 186 | MCP | Use everywhere (CLI + MCP guide) | 0 | 100 | 100 | `crates/od-ui/src/app/integrations.rs:333-350`; `(audit run) shots/manage/shots/integrations-everywhere-light.png` |
-| 187 | Media | Media providers | 50 | 50 | 100 | `crates/od-media/src/provider.rs:70-84`: OpenAI, fal, ElevenLabs, Volcengine, Grok, Nano Banana, ImageRouter, OpenRouter, Custom Image, Leonardo, MiniMax, FishAudio, SenseAudio, AIHubMix, Tavily (+ local HyperFrames). Covers every `integrated: true` provider of the original app except `vela` (OpenDesign Cloud, cloud) and `stub`; the original app's 9 `integrated: false` providers are placeholders anyway. e2e c3 steps 4–5; `shots/c3/shots/settings-media-providers-light.png` |
+| 187 | Media | Media providers | 50 | 50 | 100 | `crates/od-media/src/provider.rs:70-84`: OpenAI, fal, ElevenLabs, Volcengine, Grok, Nano Banana, ImageRouter, OpenRouter, Custom Image, Leonardo, MiniMax, FishAudio, SenseAudio, AIHubMix, Tavily (+ local HyperFrames). Covers every `integrated: true` provider of the original app except `vela` (OpenDesign Cloud, cloud) and `stub`; the original app's 9 `integrated: false` providers are placeholders anyway. e2e c3 steps 4–5; `shots/c3/shots/media-page-providers-light.png` |
 | 188 | Media | Image/video/audio projects in the UI (model, aspect, voice) | 0 | 100 | 100 | `crates/od-ui/src/app/media_page.rs:615-734` |
 | 189 | Media | Audio player in chat | 0 | 100 | 100 | Audio in chat `crates/od-ui/src/app/chat_ops.rs:325`, library `media_page.rs:437` |
 | 190 | Media | Library (filter, upload, Chat to design) | 0 | 100 | 100 | `crates/od-ui/src/app/media_page.rs:346-404` |

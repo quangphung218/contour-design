@@ -40,8 +40,8 @@ const KEPT: &[(&str, usize, &str)] = &[
     ),
     (
         "app/integrations.rs",
-        2,
-        "`reload` reads nothing; `origin` is the same for every page of the app",
+        1,
+        "`origin` is the same for every page of the app",
     ),
     (
         "app/leave_guard.rs",
@@ -61,8 +61,9 @@ const KEPT: &[(&str, usize, &str)] = &[
     ),
     (
         "app/settings_page.rs",
-        1,
-        "`hash` read in the scroll handler, long after the page was built and the address pushed",
+        2,
+        "`hash` read in the scroll handler, long after the page was built and the address pushed; \
+         `replace` of an old link to a section that moved out (the hash comes from the router) reads nothing",
     ),
     (
         "app/terminal.rs",

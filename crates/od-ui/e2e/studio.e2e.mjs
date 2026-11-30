@@ -963,16 +963,19 @@ try {
   // 15c. Automations: a routine run now goes through the mock agent and
   // lands in the history and in its own conversation.
   await page.goto(BASE + '/automations');
+  await page.getByTestId('routine-new').click();
   await page.getByTestId('routine-name').fill('Morning refresh');
   // A new routine starts on "New project each run": pick this project.
   await page.getByTestId('routine-reuse').check();
   await page.getByTestId('routine-project').selectOption(projectId);
   await page.getByTestId('routine-prompt').fill('Routine refresh of the page');
+  await page.getByTestId('schedule-custom').click();
   await page.getByTestId('routine-schedule').fill('@daily');
   await page.getByTestId('routine-add').click();
   const routine = page.getByTestId('routine').filter({ hasText: 'Morning refresh' });
   await routine.waitFor();
   assert.match(await routine.textContent(), /Next run: /);
+  await routine.getByTestId('routine-history-toggle').click();
   await routine.getByTestId('routine-run').click();
   await routine.locator('[data-testid="routine-run-row"][data-status="succeeded"]').waitFor({ timeout: 20_000 });
   const convs = await (await fetch(`${BASE}/api/projects/${projectId}/conversations`)).json();
@@ -980,14 +983,14 @@ try {
   await page.screenshot({ path: OUT + 'automations.png' });
   results.automations = 'ok';
 
-  // 15d. MCP servers: add a stdio server (mock on PATH), save, test.
-  await page.goto(BASE + '/settings');
+  // 15d. MCP servers (Integrations): add a stdio server (mock on PATH);
+  // it saves as it is filled in. Test straight from the field: leaving it
+  // starts the save, and the test waits for it.
+  await page.goto(BASE + '/integrations');
   await page.getByTestId('mcp-add').click();
   await page.getByTestId('mcp-id').fill('echo');
   await page.getByTestId('mcp-id').press('Tab');
   await page.getByTestId('mcp-command').fill('mcp-echo');
-  await page.getByTestId('mcp-command').press('Tab');
-  await page.getByTestId('mcp-save').click();
   await page.getByTestId('mcp-test').click();
   await page.getByTestId('mcp-probe').getByText('Connected, 1 tools').waitFor();
   const mcp = await (await fetch(`${BASE}/api/mcp/servers`)).json();

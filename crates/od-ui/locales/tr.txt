@@ -212,6 +212,7 @@ CreateLiveArtifact = Canlı artifact oluştur
 CreateFromTemplate = Şablondan oluştur
 # Settings
 SettingsSections = Ayar bölümleri
+ManageIn = {0} içinde yönet
 SettingsModels = Modeller ve sağlayıcılar
 SettingsModelsHint = Bu bilgisayarda kurulu bir kodlama agent'ı çalıştırın veya kendi API anahtarınızla bir model sağlayıcısını kullanın.
 ExecutionMode = Çalıştırma modu
@@ -384,6 +385,7 @@ Credits = Katkıda bulunanlar
 MetricActive = Etkin
 MetricPaused = Duraklatıldı
 MetricTemplates = Şablonlar
+RoutinesCounts = {0} etkin · {1} duraklatıldı
 EditRoutine = Otomasyonu düzenle
 UseTemplate = Şablonu kullan
 RoutineNamePlaceholder = Sabah brifingi
@@ -1137,6 +1139,8 @@ McpSignedIn = Oturum açıldı
 McpSignOut = Oturumu kapat
 McpFinishInBrowser = Oturum açmayı tarayıcıda bitirin, sonra tekrar test edin.
 McpNoServers = Henüz MCP sunucusu yok.
+McpNotSavedYet = Henüz kaydedilmedi: {0} için komut veya URL gerekli.
+McpUsedBy = Bu sunucuları kullanan agent’lar:
 Remove = Kaldır
 # Redesign: shell, home gallery, empty states, section hints
 MainNavigation = Ana gezinme

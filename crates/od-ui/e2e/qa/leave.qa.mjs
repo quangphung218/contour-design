@@ -392,7 +392,7 @@ test('LV-09', 'Media: an image generating while the user opens the Library, then
     await page.getByTestId('provider-url-openai').fill(fake.url);
     await page.getByTestId('providers-save').click();
     await page.getByTestId('providers-saved').waitFor();
-    await page.getByTestId('media-tab-generate').click();
+    await page.getByTestId('media-new').click();
     await page.getByTestId('gen-surface-image').click();
     await until(async () => (await page.getByTestId('gen-model').inputValue()) !== '', 'a model is picked');
     await page.getByTestId('gen-prompt').fill('Cơm tấm sườn 🍚 lv09');

@@ -436,6 +436,7 @@ messages! {
     CreateFromTemplate => "Create from template", "Tạo từ template";
     // Settings
     SettingsSections => "Settings sections", "Các mục cài đặt";
+    ManageIn => "Manage in {0}", "Quản lý ở {0}";
     SettingsModels => "Models & providers", "Model và provider";
     SettingsModelsHint => "Run a coding agent installed on this machine, or call a model provider with your own API key.", "Chạy agent CLI cài trên máy, hoặc gọi provider model bằng API key riêng.";
     ExecutionMode => "Execution mode", "Chế độ chạy";
@@ -611,6 +612,7 @@ messages! {
     MetricActive => "Active", "Đang bật";
     MetricPaused => "Paused", "Tạm dừng";
     MetricTemplates => "Templates", "Template";
+    RoutinesCounts => "{0} active · {1} paused", "{0} đang bật · {1} tạm dừng";
     EditRoutine => "Edit automation", "Sửa automation";
     UseTemplate => "Use template", "Dùng template";
     RoutineNamePlaceholder => "Morning briefing", "Tóm tắt buổi sáng";
@@ -1384,6 +1386,8 @@ messages! {
     McpSignOut => "Sign out", "Đăng xuất";
     McpFinishInBrowser => "Finish signing in in the browser, then test again.", "Đăng nhập xong trong trình duyệt rồi bấm Kiểm tra lại.";
     McpNoServers => "No MCP servers yet.", "Chưa có MCP server nào.";
+    McpNotSavedYet => "Not saved yet: {0} needs a command or URL.", "Chưa lưu: {0} cần command hoặc URL.";
+    McpUsedBy => "Agents that use these servers:", "Agent dùng các server này:";
     Remove => "Remove", "Gỡ";
 
     // Redesign: shell, home gallery, empty states, section hints

@@ -71,11 +71,28 @@ pub fn request_settings() {
 /// Window event of [`request_settings`].
 const SETTINGS_EVENT: &str = "od:open-settings";
 
-const SECTIONS: [(&str, T, Glyph); 4] = [
-    ("execution", T::SettingsModels, Glyph::Agent),
-    ("memory", T::GlobalMemory, Glyph::Memory),
-    ("media", T::MediaProviders, Glyph::FileImage),
-    ("mcp", T::McpTitle, Glyph::Mcp),
+/// `(id, label, glyph, page)`: media providers and MCP servers have a page
+/// of their own (one place per job), the others are Settings sections.
+const SECTIONS: [(&str, T, Glyph, &str); 4] = [
+    (
+        "execution",
+        T::SettingsModels,
+        Glyph::Agent,
+        "/settings#settings-execution",
+    ),
+    (
+        "memory",
+        T::GlobalMemory,
+        Glyph::Memory,
+        "/settings#settings-memory",
+    ),
+    (
+        "media",
+        T::MediaProviders,
+        Glyph::FileImage,
+        "/media?tab=providers",
+    ),
+    ("mcp", T::McpTitle, Glyph::Mcp, "/integrations"),
 ];
 
 #[component]
@@ -225,10 +242,10 @@ pub fn QuickMenu(#[prop(into)] rail: Signal<bool>) -> impl IntoView {
                         }).collect_view()}
                     </select>
                     <div class="menu-sep" role="presentation">{t(T::NavSettings)}</div>
-                    {SECTIONS.into_iter().map(|(id, label, glyph)| {
+                    {SECTIONS.into_iter().map(|(id, label, glyph, page)| {
                         view! {
                             <button class="menu-item" data-testid=format!("quick-section-{id}")
-                                on:click=move |_| go.run(format!("/settings#settings-{id}"))>
+                                on:click=move |_| go.run(page.to_owned())>
                                 {icon(glyph)}{t(label)}
                             </button>
                         }

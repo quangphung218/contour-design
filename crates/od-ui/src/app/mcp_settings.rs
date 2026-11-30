@@ -1,13 +1,18 @@
-//! Settings ▸ MCP servers (spec 1.5): declare stdio or HTTP servers for the
-//! agent, test them, sign in with OAuth. Servers are edited as JSON so env
-//! and header entries (shown masked by the daemon) round-trip untouched.
+//! Integrations ▸ MCP servers (spec 1.5): declare stdio or HTTP servers for
+//! the agent, test them, sign in with OAuth. Servers are edited as JSON so
+//! env and header entries (shown masked by the daemon) round-trip untouched.
+//! A change is saved as it is made (no Save button): an add, a remove, a
+//! field left, a switch. A server still missing its command or URL waits,
+//! and a failed save keeps what was typed.
 
 use super::icons::{Glyph, icon};
 use super::tasks::{Tasks, live};
 use super::{api, desktop};
 use crate::i18n::{T, t, tf};
+use crate::turns::Turns;
 use leptos::prelude::*;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Probe {
@@ -39,57 +44,168 @@ fn same_as_saved(servers: &[Value], saved: &[Value]) -> bool {
     servers.iter().map(for_save).eq(saved.iter().map(for_save))
 }
 
-#[component]
-pub fn McpSection() -> impl IntoView {
-    let tasks = Tasks::here();
-    let servers = RwSignal::new(Vec::<Value>::new());
-    // The list as last loaded or saved: Save is for changes only.
-    let saved = RwSignal::new(Vec::<Value>::new());
-    let changed = move || servers.with(|s| saved.with(|v| !same_as_saved(s, v)));
-    let status = RwSignal::new(None::<Result<(), String>>);
-    // While a save is in flight the daemon still has the old list: a test
-    // then would probe a server it does not know yet.
-    let saving = RwSignal::new(false);
-    let reload = move || {
+/// The first server the daemon would refuse for a missing command (stdio)
+/// or URL (HTTP): one just added, or switched. Its id, or its place.
+fn first_unfinished(servers: &[Value]) -> Option<String> {
+    servers.iter().enumerate().find_map(|(i, s)| {
+        let need = if s["transport"] == "http" {
+            "url"
+        } else {
+            "command"
+        };
+        field(s, need).trim().is_empty().then(|| {
+            let id = field(s, "id");
+            if id.trim().is_empty() {
+                format!("#{}", i + 1)
+            } else {
+                id
+            }
+        })
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Status {
+    Saved,
+    /// A server is missing its command or URL: nothing sent yet.
+    Waiting(String),
+    Failed(String),
+}
+
+/// The servers of Integrations ▸ MCP, shared by the list and the catalog's
+/// Add, and saved as they change.
+#[derive(Clone, Copy)]
+pub struct McpServers {
+    servers: RwSignal<Vec<Value>>,
+    /// The list as last loaded or saved.
+    saved: RwSignal<Vec<Value>>,
+    /// The first read landed: an Add before it would be undone by it.
+    loaded: RwSignal<bool>,
+    /// Saves sent and not answered yet: the daemon may still have an older
+    /// list, so a test waits for them.
+    in_flight: RwSignal<u32>,
+    status: RwSignal<Option<Status>>,
+    /// Saves reach the daemon one at a time, in the order they were made.
+    turns: StoredValue<Arc<Turns>>,
+    tasks: Tasks,
+}
+
+impl McpServers {
+    /// Call in the page: it outlives the tabs, so a save's answer lands.
+    pub fn new() -> Self {
+        let tasks = Tasks::here();
+        let this = Self {
+            servers: RwSignal::new(Vec::new()),
+            saved: RwSignal::new(Vec::new()),
+            loaded: RwSignal::new(false),
+            in_flight: RwSignal::new(0),
+            status: RwSignal::new(None),
+            turns: StoredValue::new(Arc::new(Turns::default())),
+            tasks,
+        };
         tasks.spawn(async move {
             if let Ok(r) = api::get::<Value>("/api/mcp/servers").await {
                 let list = r["servers"].as_array().cloned().unwrap_or_default();
-                saved.set(list.clone());
-                servers.set(list);
+                this.saved.set(list.clone());
+                this.servers.set(list);
             }
+            this.loaded.set(true);
         });
-    };
-    reload();
-    let save = move |_| {
-        let body =
-            json!({"servers": servers.get_untracked().iter().map(for_save).collect::<Vec<_>>()});
-        saving.set(true);
-        tasks.spawn(async move {
-            match api::put::<_, Value>("/api/mcp/servers", &body).await {
+        this
+    }
+
+    /// Whether a server with this id is in the list.
+    pub fn has(self, id: &str) -> bool {
+        self.servers
+            .with_untracked(|s| s.iter().any(|v| v["id"] == id))
+    }
+
+    /// Adds `server` (in `PUT` shape) and saves.
+    pub fn add(self, server: Value) {
+        self.servers.update(|s| s.push(server));
+        self.commit();
+    }
+
+    pub fn loaded(self) -> bool {
+        self.loaded.get()
+    }
+
+    /// Saves the list if it changed. The work runs to its end after the
+    /// page goes; only its answer waits for the page.
+    fn commit(self) {
+        let unsaved = self
+            .servers
+            .with_untracked(|s| self.saved.with_untracked(|v| !same_as_saved(s, v)));
+        if !unsaved {
+            if matches!(self.status.get_untracked(), Some(Status::Waiting(_))) {
+                self.status.set(None);
+            }
+            return;
+        }
+        if let Some(name) = self.servers.with_untracked(|s| first_unfinished(s)) {
+            self.status.set(Some(Status::Waiting(name)));
+            return;
+        }
+        let sent: Vec<Value> = self
+            .servers
+            .with_untracked(|s| s.iter().map(for_save).collect());
+        let body = json!({ "servers": sent });
+        let turn = self.turns.with_value(|t| t.take());
+        self.in_flight.update(|n| *n += 1);
+        let work = async move {
+            turn.ready().await;
+            let res = api::put::<_, Value>("/api/mcp/servers", &body).await;
+            (turn.is_last(), res)
+        };
+        self.tasks.spawn_then(work, move |(last, res)| {
+            self.in_flight.update(|n| *n = n.saturating_sub(1));
+            // A save made after this one holds this one's change.
+            if !last {
+                return;
+            }
+            match res {
                 Ok(r) => {
                     let list = r["servers"].as_array().cloned().unwrap_or_default();
-                    saved.set(list.clone());
-                    servers.set(list);
-                    status.set(Some(Ok(())));
+                    // The fields are not set again from the answer: a field
+                    // set while another is typed in loses what is typed.
+                    // Only the sign-in state, which a new URL drops.
+                    let signed_in = |l: &[Value]| -> Vec<Value> {
+                        l.iter().map(|v| v["oauth"]["connected"].clone()).collect()
+                    };
+                    let now = self.servers.with_untracked(|s| signed_in(s));
+                    if now.len() == list.len() && now != signed_in(&list) {
+                        self.servers.update(|s| {
+                            for (v, r) in s.iter_mut().zip(&list) {
+                                v["oauth"] = r["oauth"].clone();
+                            }
+                        });
+                    }
+                    self.saved.set(list);
+                    self.status.set(Some(Status::Saved));
                 }
-                Err(e) => status.set(Some(Err(api::failure(T::MdSaveFailed, &e)))),
+                Err(e) => self
+                    .status
+                    .set(Some(Status::Failed(api::failure(T::MdSaveFailed, &e)))),
             }
-            saving.set(false);
         });
-    };
+    }
+}
+
+#[component]
+pub fn McpSection(list: McpServers) -> impl IntoView {
+    let servers = list.servers;
     let rows = Memo::new(move |_| servers.with(Vec::len));
     let add = move |_| {
         servers.update(|s| {
             let n = s.len() + 1;
             s.push(json!({"id": format!("server-{n}"), "transport": "stdio", "command": "", "enabled": true}));
         });
+        list.commit();
     };
+    let commit = Callback::new(move |()| list.commit());
 
     view! {
-        <div class="section-intro">
-            <h2>{icon(Glyph::Mcp)}{t(T::McpTitle)}</h2>
-            <p>{t(T::McpIntro)}</p>
-        </div>
+        <p class="muted section-lead">{t(T::McpIntro)}</p>
         <div class="mcp-list" data-testid="mcp-servers">
             // Rows are rebuilt only when their number changes: an edit or a
             // save must not reset a row (and the test result it shows).
@@ -100,36 +216,34 @@ pub fn McpSection() -> impl IntoView {
                         <div class="card empty-state compact">
                             <span class="empty-icon">{icon(Glyph::Mcp)}</span>
                             <p>{t(T::McpNoServers)}</p>
-                            <button class="btn" data-testid="mcp-add" on:click=add>{icon(Glyph::Add)}{t(T::McpAdd)}</button>
+                            <button class="btn" data-testid="mcp-add" disabled=move || !list.loaded() on:click=add>{icon(Glyph::Add)}{t(T::McpAdd)}</button>
                         </div>
                     }.into_any();
                 }
-                (0..count).map(|i| view! { <McpRow servers=servers index=i saving=saving section=tasks/> }).collect_view().into_any()
+                (0..count).map(|i| view! { <McpRow list=list index=i commit=commit/> }).collect_view().into_any()
             }}
         </div>
-        <div class="row end">
-            {move || match status.get() {
-                Some(Ok(())) => view! { <span class="ok-text">{t(T::Saved)}</span> }.into_any(),
-                Some(Err(e)) => view! { <span class="error-text" data-testid="mcp-error">{e}</span> }.into_any(),
-                None => ().into_any(),
-            }}
+        <div class="row end tight">
+            <span class="grow small" role="status">
+                {move || match list.status.get() {
+                    Some(Status::Saved) => view! { <span class="ok-text" data-testid="mcp-saved">{icon(Glyph::Check)}{t(T::Saved)}</span> }.into_any(),
+                    Some(Status::Waiting(name)) => view! { <span class="muted" data-testid="mcp-waiting">{tf(T::McpNotSavedYet, &[&name])}</span> }.into_any(),
+                    Some(Status::Failed(e)) => view! { <span class="error-text" data-testid="mcp-error">{e}</span> }.into_any(),
+                    None => ().into_any(),
+                }}
+            </span>
             <Show when=move || rows.get() != 0>
                 <button class="btn" data-testid="mcp-add" on:click=add>{icon(Glyph::Add)}{t(T::McpAdd)}</button>
             </Show>
-            // Primary only with something to save; the empty list has nothing.
-            <button class="btn" class:primary=changed data-testid="mcp-save" disabled=move || saving.get() || !changed() on:click=save>{t(T::Save)}</button>
         </div>
     }
 }
 
-/// `section`: the section's tasks, for work that updates only its list.
+/// `commit`: saves the list, after every change made here.
 #[component]
-fn McpRow(
-    servers: RwSignal<Vec<Value>>,
-    index: usize,
-    saving: RwSignal<bool>,
-    section: Tasks,
-) -> impl IntoView {
+fn McpRow(list: McpServers, index: usize, commit: Callback<()>) -> impl IntoView {
+    let servers = list.servers;
+    let section = list.tasks;
     let tasks = Tasks::here();
     let probe = RwSignal::new(None::<Probe>);
     let get = move |key: &'static str| {
@@ -141,6 +255,7 @@ fn McpRow(
                 o.insert(key.to_owned(), value);
             }
         });
+        commit.run(());
     };
     let id = move || get("id")();
     let is_http = move || get("transport")() == "http";
@@ -165,8 +280,9 @@ fn McpRow(
                 o.insert(if http { "url" } else { "command" }.into(), json!(""));
             }
         });
+        commit.run(());
     };
-    let test = move |_| {
+    let run_test = move || {
         let url = format!("/api/mcp/servers/{}/test", api::seg(&id()));
         tasks.spawn(async move {
             probe.set(Some(match api::post::<_, Value>(&url, &json!({})).await {
@@ -176,6 +292,24 @@ fn McpRow(
                 Err(e) => Probe::Failed(api::failure(T::TestRunFailed, &e)),
             }));
         });
+    };
+    // A test reads the daemon's list: while a save of this page is on its
+    // way, it waits for it. The button stays on, as leaving a field for it
+    // starts that save (it would turn off under the pointer).
+    let test_waiting = RwSignal::new(false);
+    Effect::new(move |_| {
+        if test_waiting.get() && list.in_flight.get() == 0 {
+            test_waiting.set(false);
+            // Not saved (a server unfinished, a failed save): the daemon
+            // does not have what is shown, so no test.
+            if matches!(list.status.get_untracked(), Some(Status::Saved) | None) {
+                run_test();
+            }
+        }
+    });
+    let test = move |_| {
+        probe.set(None);
+        test_waiting.set(true);
     };
     let sign_in = move |_| {
         let url = format!("/api/mcp/servers/{}/oauth/start", api::seg(&id()));
@@ -208,7 +342,8 @@ fn McpRow(
             if index < s.len() {
                 s.remove(index);
             }
-        })
+        });
+        commit.run(());
     };
 
     view! {
@@ -258,7 +393,7 @@ fn McpRow(
                 </label>
             </Show>
             <div class="row mcp-actions">
-                <button class="btn small" data-testid="mcp-test" disabled=move || saving.get() on:click=test>{icon(Glyph::Play)}{t(T::McpTest)}</button>
+                <button class="btn small" data-testid="mcp-test" aria-busy=move || test_waiting.get().to_string() on:click=test>{icon(Glyph::Play)}{t(T::McpTest)}</button>
                 <Show when=move || is_http() && oauth()>
                     {move || if connected() {
                         view! {
@@ -277,7 +412,7 @@ fn McpRow(
                         Probe::Failed(e) => view! { <span class="error-text">{e}</span> }.into_any(),
                     })}
                 </span>
-                <button class="btn small ghost danger" on:click=remove>{icon(Glyph::Delete)}{t(T::Remove)}</button>
+                <button class="btn small ghost danger" data-testid="mcp-remove" on:click=remove>{icon(Glyph::Delete)}{t(T::Remove)}</button>
             </div>
         </div>
     }
@@ -285,7 +420,7 @@ fn McpRow(
 
 #[cfg(test)]
 mod tests {
-    use super::same_as_saved;
+    use super::{first_unfinished, same_as_saved};
     use serde_json::json;
 
     #[test]
@@ -298,5 +433,16 @@ mod tests {
         let edited = [json!({"id": "a", "transport": "http", "url": "v"})];
         assert!(!same_as_saved(&edited, &saved));
         assert!(!same_as_saved(&[], &saved), "a removed server is a change");
+    }
+
+    #[test]
+    fn a_server_without_its_command_or_url_waits() {
+        let done = json!({"id": "a", "transport": "stdio", "command": "x"});
+        let web = json!({"id": "w", "transport": "http", "url": "https://x"});
+        assert_eq!(first_unfinished(&[done.clone(), web.clone()]), None);
+        let new = json!({"id": "server-3", "transport": "stdio", "command": " "});
+        assert_eq!(first_unfinished(&[done, new]).as_deref(), Some("server-3"));
+        let switched = json!({"id": "", "transport": "http", "url": "", "command": "x"});
+        assert_eq!(first_unfinished(&[web, switched]).as_deref(), Some("#2"));
     }
 }

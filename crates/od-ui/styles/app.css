@@ -511,7 +511,6 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .routine-icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; border-radius: var(--radius-md); background: var(--color-accent-soft); color: var(--color-accent-text); }
 .routine-schedule { display: flex; align-items: center; gap: var(--space-1-5); margin: var(--space-2) 0 0; color: var(--color-text-secondary); flex-wrap: wrap; }
 .routine-schedule .ico { width: var(--icon-sm); height: var(--icon-sm); color: var(--color-text-tertiary); }
-.routine-schedule code { padding: 1px 6px; border-radius: var(--radius-xs); background: var(--color-fill); color: var(--color-text); }
 .prompt-preview { margin: var(--space-3) 0 0; padding: var(--space-2-5) var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-sunken); color: var(--color-text-secondary); white-space: pre-wrap; }
 .routine-history { list-style: none; margin: var(--space-3) 0 0; padding: var(--space-3) 0 0; border-top: 1px solid var(--color-border-subtle); display: flex; flex-direction: column; gap: var(--space-1-5); color: var(--color-text-secondary); }
 .routine-history a { color: var(--color-accent-text); font-weight: var(--weight-medium); }
@@ -594,6 +593,13 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .settings-nav-link:hover { background: var(--color-fill); color: var(--color-text); }
 .settings-nav-link:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .settings-nav-link[aria-current] { background: var(--color-surface-raised); color: var(--color-text); font-weight: var(--weight-medium); box-shadow: var(--shadow-xs), inset 0 0 0 1px var(--color-border-subtle); }
+.settings-nav-link.out { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1-5); }
+.settings-nav-link.out .ico { width: var(--icon-sm); height: var(--icon-sm); color: var(--color-text-tertiary); }
+.elsewhere-row { margin: 0; align-items: center; }
+.elsewhere-row + .elsewhere-row { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border-subtle); }
+.elsewhere-row .ico { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -3px; }
+.elsewhere-row a { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-accent-text); font-weight: var(--weight-medium); }
+.section-lead { margin: 0; }
 .settings-main { min-width: 0; }
 /* Two columns only (nav + content): each section's title and note sit above it, not in a column of their own. */
 .settings-main .settings-section { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); scroll-margin-top: var(--space-6); }
@@ -646,9 +652,8 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 pre.license-text { margin: var(--space-3) 0 0; padding: var(--space-3); max-height: 360px; overflow: auto; border-radius: var(--radius-md); background: var(--color-surface-sunken); border: 1px solid var(--color-border-subtle); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---------- management: automations ---------- */
-.metrics { display: flex; gap: var(--space-3); margin-bottom: var(--space-5); }
-.metric { display: inline-flex; align-items: baseline; gap: var(--space-1-5); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-raised); font-size: var(--text-sm); color: var(--color-text-secondary); }
-.metric strong { font-size: var(--text-md); color: var(--color-text); font-variant-numeric: tabular-nums; }
+.list-head { align-items: baseline; margin: var(--space-6) 0 var(--space-3); }
+.list-head .list-title { margin: 0; }
 .form-card fieldset.field { border: 0; padding: 0; margin: var(--space-4) 0 0; min-width: 0; }
 .form-card .radio-row select { margin-top: var(--space-2); width: 100%; }
 .schedule-picker .segmented { align-self: flex-start; }

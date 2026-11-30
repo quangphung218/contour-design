@@ -1,16 +1,15 @@
-//! Home below the composer (track C2-chat-home): the entry tabs: Designs,
-//! Templates, Design systems, Image and Video templates. Connectors are
+//! Home below the composer (track C2-chat-home): the entry tabs, Designs
+//! and Templates. Design systems and image or video templates have their
+//! pages (and the composer's pickers): one place per job. Connectors are
 //! N/A (no cloud). The tab picked is remembered per browser; until one is,
 //! Home opens on Designs once the user has any, else on Templates.
+//! "Recent projects" shows under Templates only: Designs lists them already.
 
 use super::api;
 use super::icons::{Glyph, icon};
-use super::tasks::Tasks;
 use crate::i18n::{T, t};
-use crate::intent::Chip;
 use leptos::prelude::*;
-use od_contracts::{DesignSystemSummary, Project, ProjectsResponse};
-use serde_json::Value;
+use od_contracts::{Project, ProjectsResponse};
 
 const TAB_KEY: &str = "od.home.tab";
 
@@ -18,27 +17,15 @@ const TAB_KEY: &str = "od.home.tab";
 enum Tab {
     Designs,
     Templates,
-    Systems,
-    Image,
-    Video,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
-        Self::Designs,
-        Self::Templates,
-        Self::Systems,
-        Self::Image,
-        Self::Video,
-    ];
+    const ALL: [Self; 2] = [Self::Designs, Self::Templates];
 
     fn key(self) -> &'static str {
         match self {
             Self::Designs => "designs",
             Self::Templates => "templates",
-            Self::Systems => "design-systems",
-            Self::Image => "image",
-            Self::Video => "video",
         }
     }
 
@@ -46,9 +33,6 @@ impl Tab {
         t(match self {
             Self::Designs => T::HomeTabDesigns,
             Self::Templates => T::HomeTabTemplates,
-            Self::Systems => T::HomeTabSystems,
-            Self::Image => T::HomeTabImage,
-            Self::Video => T::HomeTabVideo,
         })
     }
 
@@ -56,9 +40,6 @@ impl Tab {
         match self {
             Self::Designs => Glyph::Projects,
             Self::Templates => Glyph::Grid,
-            Self::Systems => Glyph::DesignSystem,
-            Self::Image => Glyph::Image,
-            Self::Video => Glyph::Video,
         }
     }
 
@@ -71,16 +52,10 @@ fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-/// The tabs; `templates` is the existing gallery.
+/// The tabs; `templates` is the existing gallery. A tab remembered from
+/// before (Design systems, Image or Video templates) opens as none picked.
 #[component]
-pub fn HomeTabs(
-    #[prop(into)] templates: ViewFn,
-    systems: LocalResource<Vec<DesignSystemSummary>>,
-    design_system: RwSignal<Option<String>>,
-    brief: RwSignal<String>,
-    set_chip: Callback<Chip>,
-    brief_ref: NodeRef<leptos::html::Textarea>,
-) -> impl IntoView {
+pub fn HomeTabs(#[prop(into)] templates: ViewFn) -> impl IntoView {
     // The tab picked by hand, remembered per browser.
     let picked = RwSignal::new(
         storage()
@@ -102,11 +77,6 @@ pub fn HomeTabs(
             let _ = s.set_item(TAB_KEY, k.key());
         }
     };
-    let focus = move || {
-        if let Some(el) = brief_ref.get_untracked() {
-            let _ = el.focus();
-        }
-    };
     view! {
         <section class="home-section home-tabs" data-testid="home-tabs">
             <div class="segmented" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::HomeTabsLabel)>
@@ -125,12 +95,13 @@ pub fn HomeTabs(
                     None => view! { <div class="skeleton card-skeleton"></div> }.into_any(),
                     Some(Tab::Templates) => templates.run(),
                     Some(Tab::Designs) => view! { <DesignsTab projects=designs/> }.into_any(),
-                    Some(Tab::Systems) => view! { <SystemsTab systems=systems selected=design_system focus=Callback::new(move |()| focus())/> }.into_any(),
-                    Some(Tab::Image) => view! { <PromptsTab surface="image" brief=brief set_chip=set_chip focus=Callback::new(move |()| focus())/> }.into_any(),
-                    Some(Tab::Video) => view! { <PromptsTab surface="video" brief=brief set_chip=set_chip focus=Callback::new(move |()| focus())/> }.into_any(),
                 }}
             </div>
         </section>
+        // Designs is the recent projects already: not twice.
+        <Show when=move || tab.get() == Some(Tab::Templates)>
+            <super::projects::RecentStrip/>
+        </Show>
     }
 }
 
@@ -186,103 +157,6 @@ fn DesignsTab(projects: LocalResource<Vec<Project>>) -> impl IntoView {
     }
 }
 
-/// Design systems as cards; picking one sets the composer's system.
-#[component]
-fn SystemsTab(
-    systems: LocalResource<Vec<DesignSystemSummary>>,
-    selected: RwSignal<Option<String>>,
-    focus: Callback<()>,
-) -> impl IntoView {
-    move || {
-        let mut list = systems.get().unwrap_or_default();
-        // The user's own systems first, then the bundled ones.
-        list.sort_by_key(|s| !s.id.starts_with("user:"));
-        if list.is_empty() {
-            return view! {
-                <div class="empty-state compact">
-                    <span class="empty-icon">{icon(Glyph::DesignSystem)}</span>
-                    <p>{t(T::HomeNoSystems)}</p>
-                </div>
-            }
-            .into_any();
-        }
-        view! {
-            <div class="home-ds-grid">
-                {list.into_iter().take(24).map(|s| {
-                    let id = s.id.clone();
-                    let id_on = s.id.clone();
-                    view! {
-                        <button class="card interactive home-ds-card" data-testid="home-ds-card" data-id=s.id.clone()
-                            aria-pressed=move || (selected.get().as_deref() == Some(id_on.as_str())).to_string()
-                            on:click=move |_| { selected.set(Some(id.clone())); focus.run(()); }>
-                            <strong>{crate::i18n::rebrand(&s.title).into_owned()}</strong>
-                            <span class="muted small">{s.category.clone()}</span>
-                        </button>
-                    }
-                }).collect_view()}
-            </div>
-        }
-        .into_any()
-    }
-}
-
-/// Image or video prompt templates; picking one fills the brief.
-#[component]
-fn PromptsTab(
-    surface: &'static str,
-    brief: RwSignal<String>,
-    set_chip: Callback<Chip>,
-    focus: Callback<()>,
-) -> impl IntoView {
-    let tasks = Tasks::here();
-    let list = LocalResource::new(move || async move {
-        api::get::<Value>(&format!("/api/prompt-templates?surface={surface}"))
-            .await
-            .ok()
-            .and_then(|v| v["promptTemplates"].as_array().cloned())
-            .unwrap_or_default()
-    });
-    let use_one = move |id: String| {
-        tasks.spawn(async move {
-            let path = format!("/api/prompt-templates/{surface}/{}", api::seg(&id));
-            if let Ok(v) = api::get::<Value>(&path).await {
-                set_chip.run(if surface == "video" {
-                    Chip::Video
-                } else {
-                    Chip::Image
-                });
-                brief.set(
-                    v["promptTemplate"]["prompt"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                );
-                focus.run(());
-            }
-        });
-    };
-    move || {
-        let items = list.get().unwrap_or_default();
-        view! {
-            <div class="prompt-grid home-prompts">
-                {items.into_iter().take(12).map(|p| {
-                    let id = p["id"].as_str().unwrap_or_default().to_owned();
-                    view! {
-                        <button class="card interactive prompt-card home-prompt" data-testid="home-prompt" data-surface=surface
-                            on:click=move |_| use_one(id.clone())>
-                            <span class=format!("prompt-cover tint-{}", super::lib_ui::tint(p["id"].as_str().unwrap_or_default())) aria-hidden="true">
-                                {icon(if surface == "video" { Glyph::Video } else { Glyph::Image })}
-                            </span>
-                            <strong>{p["title"].as_str().unwrap_or_default().to_owned()}</strong>
-                            <span class="muted small">{p["summary"].as_str().unwrap_or_default().to_owned()}</span>
-                        </button>
-                    }
-                }).collect_view()}
-            </div>
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Tab, default_tab};
@@ -291,5 +165,14 @@ mod tests {
     fn a_returning_user_opens_on_their_designs() {
         assert_eq!(default_tab(true), Tab::Designs);
         assert_eq!(default_tab(false), Tab::Templates);
+    }
+
+    #[test]
+    fn a_tab_home_no_longer_has_opens_as_none_picked() {
+        assert_eq!(Tab::parse("designs"), Some(Tab::Designs));
+        assert_eq!(Tab::parse("templates"), Some(Tab::Templates));
+        for gone in ["design-systems", "image", "video"] {
+            assert_eq!(Tab::parse(gone), None, "{gone}");
+        }
     }
 }

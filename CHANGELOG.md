@@ -17,6 +17,7 @@ All notable changes to Contour are recorded here. The format follows
 - Below 1200 px the sidebar starts as icons unless you chose otherwise; small icon buttons are at least 24 px. (#401)
 - Project cards keep their actions in one ⋯ menu and show a status only when it needs a look; Home shows the same cards. (#403)
 - Library pages use the same tabs: Personal before Official, filters as chips, and Templates' device and industry in one Filters menu. (#403)
+- MCP servers save as you edit them in Integrations, media providers move to Media, and Automations lists routines before its form.
 
 ### Fixed
 

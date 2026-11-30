@@ -16,6 +16,7 @@ use leptos_router::components::A;
 use od_contracts::{Project, ProjectsResponse};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// How often the list refreshes while the page is open.
@@ -385,6 +386,12 @@ pub fn Automations() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let form = Form::new();
     let editing = RwSignal::new(None::<String>);
+    // The form opens on New routine or Edit; the list comes first.
+    let form_open = RwSignal::new(false);
+    let new_button = NodeRef::<leptos::html::Button>::new();
+    let name_input = NodeRef::<leptos::html::Input>::new();
+    // Rows are rebuilt on every poll: which histories are open is kept here.
+    let open_history = RwSignal::new(HashSet::<String>::new());
     let proposals = RwSignal::new(Vec::<Proposal>::new());
     let load_proposals = Callback::new(move |()| {
         screen.spawn(async move {
@@ -421,6 +428,19 @@ pub fn Automations() -> impl IntoView {
     super::visible::every_shown(POLL, reload).until_cleanup();
 
     let first_project = move || projects.with_untracked(|l| l.first().map(|p| p.id.clone()));
+    // Closed, focus goes back to the button that opens it.
+    let close_form = move || {
+        form_open.set(false);
+        if let Some(b) = new_button.get_untracked() {
+            let _ = b.focus();
+        }
+    };
+    // Opened, the name takes the focus (the input mounts with the form).
+    Effect::new(move |_| {
+        if let Some(el) = name_input.get() {
+            let _ = el.focus();
+        }
+    });
     // A POST in flight: a second press (a double-click) waits for it
     // instead of saving the routine twice (QA-074).
     let saving = RwSignal::new(false);
@@ -464,6 +484,7 @@ pub fn Automations() -> impl IntoView {
                     error.set(None);
                     form.reset(first_project());
                     editing.set(None);
+                    close_form();
                     reload();
                 }
                 Err(e) => error.set(Some(api::failure(T::MdSaveFailed, &e))),
@@ -483,6 +504,7 @@ pub fn Automations() -> impl IntoView {
     let on_edit = Callback::new(move |r: Routine| {
         form.fill(&r);
         editing.set(Some(r.id.clone()));
+        form_open.set(true);
         if let Some(el) = web_sys::window()
             .and_then(|w| w.document())
             .and_then(|d| d.get_element_by_id("routine-form"))
@@ -510,13 +532,21 @@ pub fn Automations() -> impl IntoView {
                     <h1>{t(T::NavAutomations)}</h1>
                     <p class="page-sub">{t(T::AutomationsIntro)}</p>
                 </div>
+                <button class="btn primary" data-testid="routine-new" node_ref=new_button
+                    aria-expanded=move || form_open.get().to_string()
+                    on:click=move |_| {
+                        if editing.get_untracked().is_some() {
+                            editing.set(None);
+                            form.reset(first_project());
+                        }
+                        error.set(None);
+                        form_open.set(true);
+                    }>
+                    {icon(Glyph::Add)}{t(T::NewRoutine)}
+                </button>
             </header>
-            <div class="metrics">
-                <span class="metric"><strong data-testid="metric-active">{active}</strong>{t(T::MetricActive)}</span>
-                <span class="metric"><strong>{paused}</strong>{t(T::MetricPaused)}</span>
-                <span class="metric"><strong>{TEMPLATES.len()}</strong>{t(T::MetricTemplates)}</span>
-            </div>
 
+            <Show when=move || form_open.get()>
             <div class="card form-card" id="routine-form" data-testid="routine-form">
                 <div class="row">
                     <h2 class="card-title grow">
@@ -535,7 +565,7 @@ pub fn Automations() -> impl IntoView {
                 {move || template_desc.get().map(|d| view! { <p class="muted small" data-testid="routine-template-desc">{d}</p> })}
                 <label class="field">
                     <span>{t(T::RoutineName)}</span>
-                    <input class="input" data-testid="routine-name" placeholder=t(T::RoutineNamePlaceholder)
+                    <input class="input" data-testid="routine-name" node_ref=name_input placeholder=t(T::RoutineNamePlaceholder)
                         prop:value=move || form.name.get() on:input=live(move |ev| form.name.set(event_target_value(&ev)))/>
                 </label>
                 <fieldset class="field">
@@ -568,20 +598,26 @@ pub fn Automations() -> impl IntoView {
                 <SchedulePicker form=form/>
                 <div class="row end">
                     {move || error.get().map(|e| view! { <span class="error-text" data-testid="routine-error">{e}</span> })}
-                    <Show when=move || editing.get().is_some()>
-                        <button class="btn ghost" data-testid="routine-cancel-edit" on:click=move |_| {
-                            editing.set(None);
-                            form.reset(first_project());
-                        }>{t(T::Cancel)}</button>
-                    </Show>
+                    <button class="btn ghost" data-testid="routine-cancel-edit" on:click=move |_| {
+                        editing.set(None);
+                        error.set(None);
+                        form.reset(first_project());
+                        close_form();
+                    }>{t(T::Cancel)}</button>
                     <button class="btn primary" data-testid="routine-add" disabled=move || saving.get() on:click=submit>
                         {icon(Glyph::Schedule)}
                         {move || if editing.get().is_some() { t(T::Save) } else { t(T::RoutineAdd) }}
                     </button>
                 </div>
             </div>
+            </Show>
 
-            <h2 class="list-title">{t(T::RoutinesTitle)}</h2>
+            <div class="row list-head">
+                <h2 class="list-title">{t(T::RoutinesTitle)}</h2>
+                <span class="muted small" data-testid="routine-counts">
+                    {move || tf(T::RoutinesCounts, &[&active().to_string(), &paused().to_string()])}
+                </span>
+            </div>
             {move || match routines.get() {
                 None => view! { <div class="skeleton routine-skeleton"></div> }.into_any(),
                 Some(list) if list.is_empty() => view! {
@@ -597,7 +633,7 @@ pub fn Automations() -> impl IntoView {
                         <ul class="routine-list">
                             {list.into_iter().map(|r| {
                                 let project_name = names.iter().find(|p| p.id == r.project_id).map(|p| p.name.clone());
-                                view! { <RoutineRow routine=r project_name=project_name reload=reload on_edit=on_edit on_crystallized=load_proposals page=screen/> }
+                                view! { <RoutineRow routine=r project_name=project_name reload=reload on_edit=on_edit on_crystallized=load_proposals page=screen open_history=open_history/> }
                             }).collect_view()}
                         </ul>
                     }.into_any()
@@ -843,17 +879,23 @@ fn SchedulePicker(form: Form) -> impl IntoView {
                     }).collect_view()}
                 </div>
             </Show>
-            <label class="field">
-                <span>{t(T::CronLine)}</span>
-                <input class="input mono" data-testid="routine-schedule"
-                    prop:value=move || form.cron.get()
-                    on:input=live(move |ev| {
-                        let v = event_target_value(&ev);
-                        form.preset.set(Preset::from_cron(&v));
-                        form.cron.set(v);
-                    })/>
-                <span class="muted">{move || describe(&form.cron.get())}" · "{t(T::RoutineScheduleHint)}</span>
-            </label>
+            // The cron line is for Custom only; the other kinds make it.
+            <Show when=move || kind() == Kind::Custom>
+                <label class="field">
+                    <span>{t(T::CronLine)}</span>
+                    // Typed here it stays Custom, even when it reads as a
+                    // preset: the field must not go away while typed in.
+                    <input class="input mono" data-testid="routine-schedule"
+                        prop:value=move || form.cron.get()
+                        on:input=live(move |ev| {
+                            let v = event_target_value(&ev);
+                            form.preset.set(Preset::Custom(v.clone()));
+                            form.cron.set(v);
+                        })/>
+                    <span class="muted small">{t(T::RoutineScheduleHint)}</span>
+                </label>
+            </Show>
+            <p class="muted small" data-testid="schedule-describe">{move || describe(&form.cron.get())}</p>
         </fieldset>
     }
 }
@@ -868,12 +910,14 @@ fn RoutineRow(
     /// The page's tasks: rows are rebuilt on every list refresh, so a
     /// change that ends in a reload runs there.
     page: Tasks,
+    /// Ids whose history is open: kept by the page, as rows are rebuilt.
+    open_history: RwSignal<HashSet<String>>,
 ) -> impl IntoView {
     let screen = Tasks::here();
     let id = StoredValue::new(routine.id.clone());
     let crystallizing = RwSignal::new(None::<String>);
     let history = RwSignal::new(None::<Vec<RoutineRun>>);
-    let show_history = RwSignal::new(true);
+    let show_history = move || open_history.with(|o| o.contains(&id.get_value()));
     let confirming = RwSignal::new(false);
     let failure = RwSignal::new(None::<String>);
     let base = move || format!("/api/routines/{}", api::seg(&id.get_value()));
@@ -983,7 +1027,6 @@ fn RoutineRow(
             <p class="routine-schedule small">
                 {icon(Glyph::Schedule)}
                 <span data-testid="routine-describe">{describe(&routine.schedule)}</span>
-                <code>{routine.schedule.clone()}</code>
                 <span class="subtle">" · "{target}" · "{next}</span>
             </p>
             <p class="small prompt-preview">{routine.prompt.clone()}</p>
@@ -994,12 +1037,17 @@ fn RoutineRow(
                     " "{tf(T::LastRunAt, &[&local_time(run.started_at)])}
                 </p>
             })}
-            <button class="btn ghost small" data-testid="routine-history-toggle" aria-expanded=move || show_history.get().to_string()
-                on:click=move |_| show_history.update(|s| *s = !*s)>
+            <button class="btn ghost small" data-testid="routine-history-toggle" aria-expanded=move || show_history().to_string()
+                on:click=move |_| open_history.update(|o| {
+                    let id = id.get_value();
+                    if !o.remove(&id) {
+                        o.insert(id);
+                    }
+                })>
                 {icon(Glyph::History)}
-                {move || if show_history.get() { t(T::HideHistory) } else { t(T::ShowHistory) }}
+                {move || if show_history() { t(T::HideHistory) } else { t(T::ShowHistory) }}
             </button>
-            <ul class="routine-history" data-testid="routine-history" class:collapsed=move || !show_history.get()>
+            <ul class="routine-history" data-testid="routine-history" class:collapsed=move || !show_history()>
                 {move || {
                     let runs = history.get().unwrap_or_default();
                     if runs.is_empty() {
