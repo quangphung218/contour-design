@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The app opens faster: start-up work runs in parallel, finished runs are not read again, and the agent list is kept between requests.
+
 ### Fixed
 
 - Comments on deck slides stay on their slide after Restore, undo, an agent's turn or an outside edit reorders the slides.
