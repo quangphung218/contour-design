@@ -52,6 +52,16 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `tests/engine.rs::tool_in_flight_goes_out_at_most_four_times_a_second`
    - `../od-server/tests/runs.rs::recorded_claude_stream_reaches_sse_as_the_golden_events`
 
+9. A run ends on its answer, not on silence after it (#391): a parser's `completed()` (ACP, dsh, Pi; Claude
+   on a `result` that closes the turn) stops the agent after `exit_after_completion` (protocols) or
+   `exit_after_result` (stream-json CLIs that exit by themselves), and the run keeps its verdict. A Claude
+   run completes only once every steer it was sent has its own `result`. A tool call with no result yet
+   adds `open_tool_grace` to the idle timeout (a foreground command); a `usage` closes the turn's calls.
+   Claude runs get `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`: no turn follows a Contour run to report one.
+   - `tests/engine.rs::how_a_claude_run_ends_for_each_last_frame`, `::a_claude_that_stays_after_its_answer_ends_succeeded`
+   - `tests/engine.rs::a_long_foreground_command_is_not_taken_for_a_hang`, `::a_steer_before_the_answer_gets_its_turn`
+   - `src/parse/claude.rs::only_a_result_that_closes_the_turn_completes_it`, `src/env.rs::api_token_never_reaches_the_agent`
+
 ## Traps
 - An agent's shell can turn any project path into a link; writing through it changes files outside the project (#206).
 - An ACP agent that says `loadSession: false` (Gemini CLI 0.24) answers `session/load` with "Method not found";
