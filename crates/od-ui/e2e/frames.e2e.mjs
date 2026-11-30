@@ -12,7 +12,7 @@
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -21,6 +21,7 @@ const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
 const PORT = Number(process.env.OD_E2E_FRAMES_PORT || Number(process.env.OD_E2E_PORT || 17461) + 23);
 const BASE = `http://127.0.0.1:${PORT}`;
+const OUT = new URL('./test-results/frames/', import.meta.url).pathname;
 assert.ok(BIN, 'OD_E2E_BIN must point at the built `od` binary');
 assert.ok(MOCK_AGENTS, 'OD_MOCK_AGENTS must point at the mock agent folder');
 
@@ -102,6 +103,9 @@ function bounds(height, pitch, columns) {
 
 async function run(engine, name, deck) {
   const browser = await engine.launch({ headless: true });
+  let page;
+  // Every console error or warning, for the report of a step that fails.
+  const said = [];
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await context.route('**/*', (route) => {
@@ -111,7 +115,10 @@ async function run(engine, name, deck) {
       }
       return route.abort();
     });
-    const page = await context.newPage();
+    page = await context.newPage();
+    page.on('console', (m) => {
+      if (['error', 'warning'].includes(m.type())) said.push(`${m.type()}: ${m.text().slice(0, 300)}`);
+    });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => {
@@ -245,6 +252,25 @@ async function run(engine, name, deck) {
     results[`${name} projects`] = `${atTop} live at the top (bound ${projectBound.open}), ≤ ${peak} of ${PROJECTS} scrolling (bound ${projectBound.any}); the first goes at the bottom, its card keeps its height, and loads again at the top`;
 
     assert.deepEqual(errors, [], `${name}: page errors`);
+  } catch (e) {
+    // What the page showed when a step failed (CI uploads test-results).
+    if (page) {
+      mkdirSync(OUT, { recursive: true });
+      await page.screenshot({ path: join(OUT, `${name}-failed.png`) }).catch(() => {});
+      const state = await page
+        .evaluate(() => ({
+          url: location.href,
+          counter: document.querySelector('[data-testid=deck-counter]')?.textContent ?? null,
+          preview: document.querySelector('iframe[data-testid=preview]')?.getAttribute('src') ?? null,
+          thumbs: document.querySelectorAll('[data-testid=deck-thumb]').length,
+          hidden: document.hidden,
+          text: document.body?.innerText.slice(0, 400) ?? null,
+        }))
+        .catch((err) => ({ unreadable: err.message }));
+      log(name, 'failed; page:', JSON.stringify(state));
+      log(name, 'console:', JSON.stringify(said.slice(-20)));
+    }
+    throw e;
   } finally {
     await browser.close();
   }
