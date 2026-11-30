@@ -122,6 +122,8 @@ pub struct Until {
 pub enum UntilError {
     #[error("empty until expression")]
     Empty,
+    #[error("missing a side of {op} in until expression {expr:?}")]
+    MissingOperand { op: &'static str, expr: String },
     #[error("expected a comparison operator in {0:?}")]
     NoOperator(String),
     #[error(
@@ -136,7 +138,7 @@ pub enum UntilError {
     ExpectedNumber { signal: String, got: String },
 }
 
-/// Splits on `sep` outside parentheses; empty parts are dropped.
+/// Splits on `sep` outside parentheses; parts are trimmed, empty ones kept.
 fn split_top_level<'a>(input: &'a str, sep: &str) -> Vec<&'a str> {
     let bytes = input.as_bytes();
     let sep = sep.as_bytes();
@@ -157,11 +159,20 @@ fn split_top_level<'a>(input: &'a str, sep: &str) -> Vec<&'a str> {
         i += 1;
     }
     parts.push(&input[cursor..]);
-    parts
-        .into_iter()
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect()
+    parts.into_iter().map(str::trim).collect()
+}
+
+/// The sides of `op` in `group`; an empty side (`a ||`, `|| a`,
+/// `a |||| b`, `() && a`) is an error naming the whole `expr`.
+fn operands<'a>(group: &'a str, op: &'static str, expr: &str) -> Result<Vec<&'a str>, UntilError> {
+    let parts = split_top_level(group, op);
+    if parts.iter().any(|p| strip_outer_parens(p).is_empty()) {
+        return Err(UntilError::MissingOperand {
+            op,
+            expr: expr.to_owned(),
+        });
+    }
+    Ok(parts)
 }
 
 /// `(a)` → `a`, only when the outer pair encloses everything.
@@ -258,18 +269,19 @@ pub fn parse_until(source: &str) -> Result<Until, UntilError> {
     if trimmed.is_empty() {
         return Err(UntilError::Empty);
     }
-    let any = split_top_level(strip_outer_parens(trimmed), "||")
+    let whole = strip_outer_parens(trimmed);
+    if whole.is_empty() {
+        return Err(UntilError::Empty);
+    }
+    let any = operands(whole, "||", trimmed)?
         .into_iter()
         .map(|or| {
-            split_top_level(strip_outer_parens(or), "&&")
+            operands(strip_outer_parens(or), "&&", trimmed)?
                 .into_iter()
                 .map(parse_comparison)
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if any.iter().all(Vec::is_empty) {
-        return Err(UntilError::Empty);
-    }
     Ok(Until { any })
 }
 
@@ -597,6 +609,7 @@ mod tests {
     #[test]
     fn until_rejects_outside_the_vocabulary() {
         assert_eq!(parse_until("  "), Err(UntilError::Empty));
+        assert_eq!(parse_until("()"), Err(UntilError::Empty));
         assert!(matches!(
             parse_until("score>=4"),
             Err(UntilError::UnknownSignal(_))
@@ -617,6 +630,41 @@ mod tests {
             parse_until("iterations>=three"),
             Err(UntilError::ExpectedNumber { .. })
         ));
+    }
+
+    #[test]
+    fn until_rejects_a_missing_side() {
+        for (expr, op) in [
+            ("iterations >= 3 ||", "||"),
+            ("|| iterations >= 3", "||"),
+            ("critique.score>=4 |||| iterations>=3", "||"),
+            ("() || iterations>=3", "||"),
+            ("(iterations>=3 ||)", "||"),
+            ("build.passing &&", "&&"),
+            ("&& build.passing", "&&"),
+            ("build.passing && && tests.passing", "&&"),
+            ("(build.passing && ) || iterations>=3", "&&"),
+            ("build.passing && ()", "&&"),
+        ] {
+            let err = parse_until(expr).unwrap_err();
+            assert_eq!(
+                err,
+                UntilError::MissingOperand {
+                    op,
+                    expr: expr.trim().to_owned()
+                },
+                "{expr}"
+            );
+            assert!(err.to_string().contains(expr.trim()), "{err}");
+        }
+        // Whitespace around the operators is still fine.
+        assert_eq!(
+            parse_until(" iterations>=3  ||  critique.score>=4 ")
+                .unwrap()
+                .any
+                .len(),
+            2
+        );
     }
 
     #[test]
