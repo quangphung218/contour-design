@@ -1,6 +1,7 @@
 //! Agent detection (spec 2.3): resolve the exact binary a run would spawn,
 //! probe `--version`, then the help flags. Each probe is isolated, so one
-//! broken CLI never empties the list. Nothing is cached on disk.
+//! broken CLI never empties the list. Nothing is cached on disk; the
+//! daemon keeps results in memory ([`crate::agent_cache`]).
 
 use crate::def::{DSH, RuntimeDef, SessionIdSource, StreamFormat};
 use od_contracts::AgentInfo;
@@ -167,7 +168,7 @@ pub async fn capabilities_from_version(
         .unwrap_or_default()
 }
 
-fn unavailable(def: &RuntimeDef, error: Option<String>) -> AgentInfo {
+pub(crate) fn unavailable(def: &RuntimeDef, error: Option<String>) -> AgentInfo {
     AgentInfo {
         id: def.id.to_owned(),
         name: def.name.to_owned(),

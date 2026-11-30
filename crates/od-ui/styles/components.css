@@ -177,7 +177,8 @@ kbd, .kbd {
 .icon-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .icon-btn:disabled { color: var(--color-text-disabled); cursor: not-allowed; }
 .icon-btn.active, .icon-btn[aria-pressed="true"], .icon-btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
-.icon-btn.small { width: var(--control-xs); height: var(--control-xs); border-radius: var(--radius-xs); }
+/* At least 24×24 (WCAG 2.2 · 2.5.8 target size), whatever --control-xs is. */
+.icon-btn.small { width: max(24px, var(--control-xs)); height: max(24px, var(--control-xs)); border-radius: var(--radius-xs); }
 .icon-btn.small .ico { width: var(--icon-sm); height: var(--icon-sm); }
 .icon-btn.danger:hover:not(:disabled) { background: var(--color-danger-soft); color: var(--color-danger); }
 
@@ -345,7 +346,15 @@ input[type="color"].swatch.transparent::-moz-color-swatch { opacity: 0; }
 .segmented.small .seg .ico { width: var(--icon-sm); height: var(--icon-sm); }
 .segmented.icons .seg { padding: 0 var(--space-1-5); }
 
-/* ---------- badges ---------- */
+/* ---------- badges ----------
+   Three roles, three looks: a kind (Prototype, Slide, Video) is `.kind-label`,
+   secondary text with its icon and no fill; a status is `.badge` in a color;
+   a tag or group is `.badge.outline`. */
+.kind-label {
+  display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0;
+  font-size: var(--text-xs); color: var(--color-text-secondary); white-space: nowrap;
+}
+.kind-label .ico { flex: none; width: var(--icon-sm); height: var(--icon-sm); color: var(--color-text-tertiary); }
 .badge {
   display: inline-flex; align-items: center; gap: 3px;
   height: 18px; padding: 0 var(--space-1-5);
@@ -399,7 +408,7 @@ input[type="color"].swatch.transparent::-moz-color-swatch { opacity: 0; }
 .tab.active .tab-name .ico { color: var(--color-accent); }
 .tab-close {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; padding: 0;
+  width: 24px; height: 24px; padding: 0;
   border: 0; border-radius: var(--radius-xs);
   background: transparent; color: var(--color-text-tertiary);
   cursor: pointer; opacity: 0;

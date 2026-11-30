@@ -835,6 +835,74 @@ async fn agents_endpoint_detects_mocks_and_missing_binaries() {
     assert_eq!(steps[1]["step"], "agent_found", "{steps}");
 }
 
+/// Puts `version` in the mock `claude` with the size and time the binary
+/// had: no key of the daemon's cache can see the change.
+#[cfg(unix)]
+fn same_stamp_claude(dir: &std::path::Path, version: &str) {
+    let bin = dir.join("claude");
+    let was = std::fs::metadata(&bin).unwrap().modified().unwrap();
+    std::fs::write(&bin, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&bin)
+        .unwrap()
+        .set_modified(was)
+        .unwrap();
+}
+
+fn claude_version(body: &Value) -> Value {
+    body["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "claude")
+        .unwrap()["version"]
+        .clone()
+}
+
+/// `GET /api/agents` answers from the daemon's memory while the binary is
+/// as it was, then detects again in the background for the next request.
+#[cfg(unix)] // the mock agent is a `sh` script
+#[tokio::test]
+async fn agents_answer_from_memory_then_detect_again_behind() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", "echo 'mock 1.0'\n");
+    assert_eq!(claude_version(&d.get_json("/api/agents").await), "mock 1.0");
+    same_stamp_claude(&d.mocks, "mock 1.1");
+    assert_eq!(
+        claude_version(&d.get_json("/api/agents").await),
+        "mock 1.0",
+        "answered from memory"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if claude_version(&d.get_json("/api/agents").await) == "mock 1.1" {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never detected again");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Check again and the setup dialog's Detect probe at once, and what they
+/// find is what `GET /api/agents` answers next.
+#[cfg(unix)]
+#[tokio::test]
+async fn rescan_and_detect_probe_now_and_keep_what_they_find() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", "echo 'mock 1.0'\n");
+    assert_eq!(claude_version(&d.get_json("/api/agents").await), "mock 1.0");
+    same_stamp_claude(&d.mocks, "mock 1.1");
+    let res = d.post("/api/agents/claude/detect", &json!({})).await;
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["agent"]["version"], "mock 1.1", "{body}");
+    assert_eq!(claude_version(&d.get_json("/api/agents").await), "mock 1.1");
+    same_stamp_claude(&d.mocks, "mock 1.2");
+    let res = d.post("/api/agents/rescan", &json!({})).await;
+    assert_eq!(claude_version(&res.json().await.unwrap()), "mock 1.2");
+    assert_eq!(claude_version(&d.get_json("/api/agents").await), "mock 1.2");
+}
+
 /// A saved API key makes BYOK available in the list, but it is not an
 /// agent found for setup: that step is for an installed CLI.
 #[tokio::test]

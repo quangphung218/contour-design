@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -167,9 +167,11 @@ impl Run {
     /// process group and binary of its last attempt, if recorded.
     pub(crate) fn load(dir: PathBuf) -> Result<(Self, Option<Option<Orphan>>)> {
         let state: RunState = serde_json::from_slice(&fs::read(dir.join(STATE_FILE))?)?;
-        let last_on_disk = repair_and_scan(&dir.join(EVENTS_FILE))?;
-        let next_id = last_on_disk.max(state.last_event_id) + 1;
         if state.status.is_terminal() {
+            // `state.json` is written after `end` is flushed, so its id is the
+            // log's last: the log is not read (start-up with a long history).
+            end_torn_line(&dir.join(EVENTS_FILE))?;
+            let next_id = state.last_event_id + 1;
             let run = Self::with_state(
                 dir,
                 state.meta,
@@ -180,6 +182,8 @@ impl Run {
             )?;
             return Ok((run, None));
         }
+        let last_on_disk = repair_and_scan(&dir.join(EVENTS_FILE))?;
+        let next_id = last_on_disk.max(state.last_event_id) + 1;
         let orphan = state.pgid.map(|pgid| Orphan {
             pgid,
             bin: state.bin.clone(),
@@ -422,6 +426,26 @@ fn read_events(path: &Path, after: u64, before: u64) -> Result<Vec<RunEvent>> {
         }
     }
     Ok(out)
+}
+
+/// Terminates a torn last line of `events.jsonl` (a crash mid-write),
+/// reading only its last byte.
+fn end_torn_line(path: &Path) -> Result<()> {
+    let mut file = match OpenOptions::new().read(true).append(true).open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    if file.seek(SeekFrom::End(0))? == 0 {
+        return Ok(());
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    if last[0] != b'\n' {
+        file.write_all(b"\n")?;
+    }
+    Ok(())
 }
 
 /// Returns the highest event id in `events.jsonl` and terminates a torn last

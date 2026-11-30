@@ -63,6 +63,21 @@ async function openPreview(page, name) {
   await page.getByTestId('tpl-preview').waitFor();
 }
 
+/** Device and industry sit in the "Filters" pop-up: open it, pick, close it. */
+async function openFilters(page) {
+  await page.getByTestId('tpl-filters').click();
+  await page.getByTestId('tpl-filters-pop').waitFor();
+}
+async function closeFilters(page) {
+  await page.keyboard.press('Escape');
+  await page.getByTestId('tpl-filters-pop').waitFor({ state: 'detached' });
+}
+async function industry(page, value) {
+  await openFilters(page);
+  await page.getByTestId('tpl-scenario').selectOption(value);
+  await closeFilters(page);
+}
+
 /** The template preview's frame once its page has loaded. */
 async function previewFrame(page) {
   const el = await page.getByTestId('tpl-frame').elementHandle();
@@ -80,12 +95,14 @@ test('TPL-01', 'The Motion industry lists all 31 films, each filed as a Video', 
   assert.equal(films.length, 31, 'the catalogue has 31 Motion templates');
   const { page } = await newPage();
   await gallery(page, d);
+  await openFilters(page);
   const label = await page.locator('[data-testid="tpl-scenario"] option[value="motion"]').innerText();
   assert.equal(label.trim(), 'Motion');
   await page.getByTestId('tpl-scenario').selectOption('motion');
+  await closeFilters(page);
   await until(async () => (await page.getByTestId('tpl-card').count()) === 31, '31 cards under Motion');
   assert.deepEqual((await cardNames(page)).sort(), films.map(nameOf).sort());
-  const metas = await page.locator('[data-testid="tpl-card"] .template-meta').allInnerTexts();
+  const metas = await page.locator('[data-testid="tpl-card"] .kind-label').allInnerTexts();
   assert.ok(metas.every((m) => m.trim() === 'Video'), `types shown: ${[...new Set(metas)]}`);
 });
 
@@ -114,18 +131,21 @@ test('TPL-03', 'Two filters that match nothing say so, and Clear filters brings 
   const all = (await templates(api)).length;
   const { page } = await newPage();
   await gallery(page, d);
-  await page.getByTestId('tpl-scenario').selectOption('motion');
+  await industry(page, 'motion');
   await page.getByTestId('tpl-type').filter({ hasText: 'Deck' }).click();
   await page.getByTestId('tpl-empty').waitFor();
   await page.getByTestId('tpl-clear-filters').click();
   await until(async () => (await page.getByTestId('tpl-card').count()) === all, `all ${all} cards back`);
+  assert.equal(await page.getByTestId('tpl-filters-count').count(), 0, 'no filter left on');
+  await openFilters(page);
   assert.equal(await page.getByTestId('tpl-scenario').inputValue(), '');
+  await closeFilters(page);
 });
 
 test('TPL-04', 'Search under Motion ignores case: "LOGO" finds Logo reveal', async ({ d, newPage }) => {
   const { page } = await newPage();
   await gallery(page, d);
-  await page.getByTestId('tpl-scenario').selectOption('motion');
+  await industry(page, 'motion');
   await page.getByTestId('tpl-search').fill('LOGO');
   await until(async () => (await cardNames(page)).includes('Logo reveal'), 'Logo reveal found');
 });
@@ -183,7 +203,7 @@ test('TPL-07', 'Every new deck shows its first slide in the sandboxed preview, i
 test('TPL-08', 'Keyboard only: Enter on a Motion card opens its preview and Esc closes it', async ({ d, newPage }) => {
   const { page } = await newPage();
   await gallery(page, d);
-  await page.getByTestId('tpl-scenario').selectOption('motion');
+  await industry(page, 'motion');
   await page.getByTestId('tpl-card').first().focus();
   await page.keyboard.press('Enter');
   await page.getByTestId('tpl-preview').waitFor();
@@ -195,7 +215,7 @@ test('TPL-09', 'On a phone the Motion gallery and a film preview fit without sid
   const film = (await byPrefix(api, 'motion-'))[0];
   const { page } = await newPage({ viewport: { width: 390, height: 844 } });
   await gallery(page, d);
-  await page.getByTestId('tpl-scenario').selectOption('motion');
+  await industry(page, 'motion');
   assert.equal(await overflowsX(page), false, 'gallery scrolls sideways');
   await openPreview(page, nameOf(film));
   assert.equal(await overflowsX(page), false, 'preview scrolls sideways');
@@ -307,12 +327,13 @@ test('TPL-16', 'A remixed film is tagged like one started with Use template (Mot
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const { page } = await newPage();
   await page.goto(d.base + '/');
+  // Home shows it twice (the Designs tab and Recent projects), one card.
   const card = page.locator('.project-card', { hasText: 'Remixed end screen' });
-  await card.waitFor();
-  const badge = (await card.locator('.badge').first().innerText()).trim();
+  await card.first().waitFor();
+  const badges = (await card.locator('.kind-label').allInnerTexts()).map((b) => b.trim());
   // Films started from the Motion chip or Use template are tagged Motion
   // since 3e39debd (UI-013); the remix must read the same.
-  assert.equal(badge, 'Motion', `the remixed film's card says "${badge}"`);
+  assert.ok(badges.length > 0 && badges.every((b) => b === 'Motion'), `the remixed film's cards say ${JSON.stringify(badges)}`);
 });
 
 const ffprobe = ['/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe', '/usr/bin/ffprobe'].find(existsSync);

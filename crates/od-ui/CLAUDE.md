@@ -81,9 +81,21 @@ Paths below are relative to this folder.
     - `src/app/visible.rs::a_poll_stops_while_hidden_and_runs_once_when_shown_again`, `::hidden_for_turns_on_after_its_wait_and_off_when_shown`
     - `src/app/notify.rs::many_sounds_keep_at_most_one_context_alive`, `::a_hidden_window_polls_slower_unless_a_run_is_on`
     - e2e `e2e/idle.e2e.mjs`; `e2e/bridge.e2e.mjs` (`deckIdle`, Chromium and WebKit)
+    A loop in a task waits with `visible::pause` (a job poll: `visible::job_pace`), never a raw timer.
+    - `src/app/visible.rs::a_pause_ends_on_its_beat_and_waits_for_the_window_while_hidden`
+    - `tests/timer_loops.rs` (source scan: a `TimeoutFuture`/`sleep` in a `loop`/`while`/`for`, or a fn that waits on
+      one, is listed in `KEPT` with why; a renamed timer fails)
     The messages (`/inbox` and the sidebar's bell) are one `inbox::Feed`, fed by `RunWatcher`'s poll: no poll of
     their own; project names are read on opening either, or for a project not asked for yet.
-    - `src/app/inbox.rs::names_are_read_for_a_new_project_only`; e2e `e2e/inbox.e2e.mjs` (hidden: no reads)
+    `RunWatcher` reads the whole `/api/runs` once, then `?since=` (runs going and runs made lately,
+    `notify.rs:Watch`); a run seen going and left out is read alone (`GET /api/runs/{id}`). The feed adds up the
+    ended runs by id (`inbox.rs:with_ended`).
+    - `src/app/inbox.rs::names_are_read_for_a_new_project_only`, `::ended_runs_add_up_over_polls`; e2e `e2e/inbox.e2e.mjs` (hidden: no reads)
+    - `src/app/notify.rs::the_watcher_announces_each_run_that_ends_shown_or_hidden` (shown/hidden × runs);
+      `../od-server/tests/run_request.rs::the_run_list_since_leaves_out_runs_ended_before`
+13. A first load downloads the wasm once and no terminal code: `Trunk.toml` drops trunk's wasm preload
+    (WebKit fetched the wasm twice); xterm.js loads on the first terminal opened (`terminal.rs:xterm_ready`).
+    - e2e `e2e/bundle.e2e.mjs` (Chromium and WebKit; not the desktop's WKWebView)
 
 ## Traps
 - Reading a disposed signal after an `await` panics; `Tasks::spawn` drops all work after its first await,

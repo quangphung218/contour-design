@@ -79,6 +79,11 @@ fn conversation_from_row(row: &Row<'_>) -> rusqlite::Result<Conversation> {
     })
 }
 
+/// The turns still marked running at start-up; the partial index
+/// `idx_messages_running` keeps it off the rest of the table.
+const INTERRUPTED_MESSAGES: &str = "SELECT id, content, last_run_event_id, run_id FROM messages \
+     WHERE run_status = 'running'";
+
 const CONVERSATION_COLUMNS: &str = "id, project_id, title, session_mode, created_at, updated_at";
 const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, agent_id, run_id, run_status, \
      last_run_event_id, position, events_json, attachments_json, started_at, ended_at, created_at, \
@@ -571,10 +576,7 @@ impl Store {
     pub fn fail_interrupted_messages(&self) -> Result<usize> {
         type Row = (String, String, Option<i64>, Option<String>);
         let ids: Vec<Row> = self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, content, last_run_event_id, run_id FROM messages \
-                 WHERE run_status = 'running'",
-            )?;
+            let mut stmt = conn.prepare(INTERRUPTED_MESSAGES)?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
@@ -699,6 +701,31 @@ mod tests {
     use crate::DataDir;
     use od_contracts::CreateProjectRequest;
     use serde_json::json;
+
+    /// Start-up's look for interrupted turns reads the partial index, not
+    /// the whole table (a 174 MB chat history took 0.49 s cold).
+    #[test]
+    fn interrupted_turns_are_found_through_their_index() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(DataDir::new(tmp.path())).unwrap_or_else(|e| panic!("{e}"));
+        let plan: Vec<String> = store
+            .with_conn(|conn| {
+                let mut stmt =
+                    conn.prepare(&format!("EXPLAIN QUERY PLAN {INTERRUPTED_MESSAGES}"))?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(3))?;
+                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            plan.iter()
+                .any(|d| d.contains("USING INDEX idx_messages_running")),
+            "{plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|d| d.starts_with("SCAN messages")),
+            "{plan:?}"
+        );
+    }
 
     #[test]
     fn fork_copies_messages_up_to_the_fork_point() {

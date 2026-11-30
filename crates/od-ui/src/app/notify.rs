@@ -9,7 +9,7 @@ use super::visible;
 use super::{Shell, api};
 use crate::i18n::{T, t};
 use leptos::prelude::*;
-use od_contracts::{RunStatus, RunsResponse};
+use od_contracts::{RunInfo, RunResponse, RunStatus, RunsResponse};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -220,40 +220,143 @@ pub fn desktop(title: &str, body: &str) {
     }
 }
 
+/// How far before the newest run seen a poll asks for runs made since: a
+/// run made just before another may be listed after it.
+const SINCE_MARGIN_MS: i64 = 60_000;
+
+/// What a read of one run (`GET /api/runs/{id}`) gave.
+#[derive(Debug, Clone, PartialEq)]
+enum Read {
+    Run(Box<RunInfo>),
+    /// 404: the daemon knows no such run any more.
+    Gone,
+    /// No answer: asked again on the next poll.
+    Failed,
+}
+
+/// What one poll found.
+#[derive(Debug, Default, PartialEq)]
+struct Found {
+    /// Runs going at the poll before and ended now: announced.
+    ended: Vec<RunInfo>,
+    /// Every ended run the poll saw: the messages take them.
+    done: Vec<RunInfo>,
+}
+
+/// What the run watcher keeps between polls. A poll asks only for the runs
+/// going and those made lately (`?since=`), not the whole history (543 KB
+/// for 1,200 runs, every 3 s); a run seen going that is not in the answer
+/// any more (made before `since`, ended since) is read on its own.
+#[derive(Debug, Default)]
+struct Watch {
+    /// The runs going at the last poll, and those whose end could not be
+    /// read yet; `None` before the first poll.
+    running: Option<BTreeSet<String>>,
+    /// The newest `created_at` seen (the daemon's clock, never this one's).
+    newest: Option<i64>,
+}
+
+impl Watch {
+    /// What this poll asks: the whole list the first time (the messages
+    /// need the runs ended before the app opened), then what is going and
+    /// what was made since the newest run seen, less [`SINCE_MARGIN_MS`].
+    fn url(&self) -> String {
+        match (&self.running, self.newest) {
+            (Some(_), Some(n)) => format!("/api/runs?since={}", n - SINCE_MARGIN_MS),
+            _ => "/api/runs".to_owned(),
+        }
+    }
+
+    /// The runs going at the last poll that `list` leaves out: each is read
+    /// on its own (`GET /api/runs/{id}`) to learn how it ended.
+    fn missing(&self, list: &[RunInfo]) -> Vec<String> {
+        self.running
+            .iter()
+            .flatten()
+            .filter(|id| !list.iter().any(|r| &r.id == *id))
+            .cloned()
+            .collect()
+    }
+
+    /// Takes a poll's `list` and the `reads` of the runs it left out.
+    fn take(&mut self, list: &[RunInfo], reads: Vec<(String, Read)>) -> Found {
+        let mut seen: Vec<RunInfo> = list.to_vec();
+        let mut retry = BTreeSet::new();
+        for (id, read) in reads {
+            match read {
+                Read::Run(run) => seen.push(*run),
+                Read::Failed => {
+                    retry.insert(id);
+                }
+                Read::Gone => {}
+            }
+        }
+        if let Some(n) = seen.iter().map(|r| r.created_at).max() {
+            self.newest = Some(self.newest.map_or(n, |m| m.max(n)));
+        }
+        let now: BTreeSet<String> = seen
+            .iter()
+            .filter(|r| r.status == RunStatus::Running)
+            .map(|r| r.id.clone())
+            .chain(retry)
+            .collect();
+        let before = self.running.replace(now);
+        let done: Vec<RunInfo> = seen
+            .into_iter()
+            .filter(|r| r.status.is_terminal())
+            .collect();
+        // First poll: only learn what is going.
+        let ended = before.map_or_else(Vec::new, |before| {
+            done.iter()
+                .filter(|r| before.contains(&r.id))
+                .cloned()
+                .collect()
+        });
+        Found { ended, done }
+    }
+
+    fn busy(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| !r.is_empty())
+    }
+}
+
 /// Watches runs app-wide and announces the ones that end.
 #[component]
 pub fn RunWatcher() -> impl IntoView {
     let shell = Shell::get();
-    let running = StoredValue::new(None::<BTreeSet<String>>);
+    let watch = StoredValue::new(Watch::default());
     // The message center's count follows this poll; it polls nothing itself.
     let feed = super::inbox::Feed::get();
     let tasks = Tasks::here();
     let tick = move || {
+        // The app rebuilds on a language switch; a poll that answers
+        // after that finds this watcher gone (`try_`).
+        let Some(url) = watch.try_with_value(Watch::url) else {
+            return;
+        };
         tasks.spawn(async move {
-            let Ok(r) = api::get::<RunsResponse>("/api/runs").await else {
+            let Ok(r) = api::get::<RunsResponse>(&url).await else {
                 return;
             };
-            let now: BTreeSet<String> = r
-                .runs
-                .iter()
-                .filter(|r| r.status == RunStatus::Running)
-                .map(|r| r.id.clone())
-                .collect();
-            // The app rebuilds on a language switch; a poll that answers
-            // after that finds this watcher gone.
-            let Some(before) = running.try_get_value() else {
+            let Some(missing) = watch.try_with_value(|w| w.missing(&r.runs)) else {
                 return;
             };
-            running.try_set_value(Some(now.clone()));
-            feed.take_runs(&r.runs);
-            // First poll: only learn what is running.
-            let Some(before) = before else { return };
+            let mut reads = Vec::with_capacity(missing.len());
+            for id in missing {
+                let read =
+                    match api::get::<RunResponse>(&format!("/api/runs/{}", api::seg(&id))).await {
+                        Ok(one) => Read::Run(Box::new(one.run)),
+                        Err(e) if e.status == 404 => Read::Gone,
+                        Err(_) => Read::Failed,
+                    };
+                reads.push((id, read));
+            }
+            let Some(found) = watch.try_update_value(|w| w.take(&r.runs, reads)) else {
+                return;
+            };
+            feed.take_runs(&found.done);
             let p = prefs(shell);
-            for run in r
-                .runs
-                .iter()
-                .filter(|r| before.contains(&r.id) && !now.contains(&r.id))
-            {
+            for run in &found.ended {
                 let ok = match run.status {
                     RunStatus::Succeeded => true,
                     RunStatus::Failed => false,
@@ -284,9 +387,7 @@ pub fn RunWatcher() -> impl IntoView {
     // notification comes on time (what this watcher is for).
     visible::every(
         move |shown| {
-            let busy = running
-                .try_with_value(|r| r.as_ref().is_some_and(|r| !r.is_empty()))
-                .unwrap_or(false);
+            let busy = watch.try_with_value(Watch::busy).unwrap_or(false);
             Some(poll_pace(shown, busy))
         },
         tick,
@@ -494,6 +595,312 @@ mod tests {
         assert_eq!(poll_pace(false, true), POLL, "its notification on time");
         assert_eq!(poll_pace(false, false), HIDDEN_POLL);
         assert!(length("chime") > 0.6 && length("pluck") < 0.3);
+    }
+
+    use super::super::visible::{self, clock};
+    use std::cell::RefCell;
+
+    fn info(id: &str, status: RunStatus, created_at: i64) -> RunInfo {
+        RunInfo {
+            id: id.to_owned(),
+            status,
+            agent_id: "claude".to_owned(),
+            project_id: None,
+            conversation_id: None,
+            assistant_message_id: None,
+            client_request_id: None,
+            created_at,
+            ended_at: status.is_terminal().then_some(created_at + 1),
+            last_event_id: 0,
+            prompt: None,
+        }
+    }
+
+    /// The daemon's runs; `fail_reads`: a `GET /api/runs/{id}` gets no answer.
+    #[derive(Default)]
+    struct Daemon {
+        runs: Vec<RunInfo>,
+        fail_reads: bool,
+        asked: Vec<String>,
+    }
+
+    impl Daemon {
+        /// `GET /api/runs[?since=]`, as `od-server` `routes/runs.rs:list`.
+        fn list(&mut self, url: &str) -> Vec<RunInfo> {
+            self.asked.push(url.to_owned());
+            let since: Option<i64> = url.split_once("?since=").map(|(_, n)| n.parse().unwrap());
+            self.runs
+                .iter()
+                .filter(|r| since.is_none_or(|s| !r.status.is_terminal() || r.created_at >= s))
+                .cloned()
+                .collect()
+        }
+
+        fn read(&mut self, id: &str) -> Read {
+            self.asked.push(format!("/api/runs/{id}"));
+            if self.fail_reads {
+                return Read::Failed;
+            }
+            self.runs
+                .iter()
+                .find(|r| r.id == id)
+                .map_or(Read::Gone, |r| Read::Run(Box::new(r.clone())))
+        }
+
+        fn set(&mut self, id: &str, status: RunStatus) {
+            let r = self.runs.iter_mut().find(|r| r.id == id).unwrap();
+            r.status = status;
+            r.ended_at = status.is_terminal().then_some(r.created_at + 1);
+        }
+    }
+
+    /// The watcher's poll, without the network: what it announced and
+    /// the messages' runs.
+    #[derive(Default)]
+    struct World {
+        daemon: Daemon,
+        watch: Watch,
+        announced: Vec<String>,
+        messages: Vec<RunInfo>,
+    }
+
+    impl World {
+        fn poll(&mut self) {
+            let list = self.daemon.list(&self.watch.url());
+            let reads = self
+                .watch
+                .missing(&list)
+                .into_iter()
+                .map(|id| {
+                    let read = self.daemon.read(&id);
+                    (id, read)
+                })
+                .collect();
+            let found = self.watch.take(&list, reads);
+            self.announced
+                .extend(found.ended.iter().map(|r| r.id.clone()));
+            self.messages = super::super::inbox::with_ended_for_tests(&self.messages, &found.done);
+        }
+
+        fn lists(&self) -> usize {
+            self.daemon
+                .asked
+                .iter()
+                .filter(|u| u.starts_with("/api/runs?") || *u == "/api/runs")
+                .count()
+        }
+    }
+
+    /// The watcher on the test clock, as `RunWatcher` sets it up.
+    fn watcher(world: &Rc<RefCell<World>>) -> visible::Ticker {
+        world.borrow_mut().poll();
+        let (w, p) = (world.clone(), world.clone());
+        visible::every(
+            move |shown| Some(poll_pace(shown, w.borrow().watch.busy())),
+            move || p.borrow_mut().poll(),
+        )
+    }
+
+    fn ids(runs: &[RunInfo]) -> Vec<&str> {
+        runs.iter().map(|r| r.id.as_str()).collect()
+    }
+
+    /// Luật 5 table: shown or hidden × no run, a run going, a run that
+    /// ends between two polls (listed, or read on its own), a run made
+    /// and ended between two polls. Each case runs shown and hidden.
+    #[test]
+    fn the_watcher_announces_each_run_that_ends_shown_or_hidden() {
+        for shown in [true, false] {
+            let label = if shown { "shown" } else { "hidden" };
+            clock::turn(true);
+            let world = Rc::new(RefCell::new(World::default()));
+            // History: 1,000 old runs, ended long ago.
+            world.borrow_mut().daemon.runs = (0..1000)
+                .map(|i| info(&format!("old{i}"), RunStatus::Succeeded, i * 100_000))
+                .collect();
+            let t = watcher(&world);
+            assert_eq!(
+                world.borrow().messages.len(),
+                100,
+                "{label}: the first poll reads the history"
+            );
+            if !shown {
+                clock::turn(false);
+            }
+            let pace = if shown { POLL } else { HIDDEN_POLL };
+
+            // No run: polls at its pace and each lists nothing old.
+            let before = world.borrow().lists();
+            clock::advance(pace * 2);
+            {
+                let mut w = world.borrow_mut();
+                assert_eq!(w.lists() - before, 2, "{label}: no run, every {pace:?}");
+                assert!(w.announced.is_empty());
+                let url = w.watch.url();
+                // Only the newest (made in the minute before it) again.
+                assert_eq!(
+                    ids(&w.daemon.list(&url)),
+                    ["old999"],
+                    "{label}: old runs not listed again"
+                );
+            }
+
+            // A run made and ended between two polls: no sound (never
+            // seen going, as before), but a message.
+            world
+                .borrow_mut()
+                .daemon
+                .runs
+                .push(info("quick", RunStatus::Failed, 200_000_000));
+            clock::advance(pace);
+            assert!(
+                world.borrow().announced.is_empty(),
+                "{label}: never seen going, no sound"
+            );
+            assert_eq!(
+                world.borrow().messages[0].id,
+                "quick",
+                "{label}: but its message is there"
+            );
+
+            // A run going: hidden, polled as often as shown.
+            world
+                .borrow_mut()
+                .daemon
+                .runs
+                .push(info("r1", RunStatus::Running, 200_100_000));
+            clock::advance(pace);
+            let before = world.borrow().lists();
+            clock::advance(POLL * 3);
+            assert_eq!(
+                world.borrow().lists() - before,
+                3,
+                "{label}: a run on, every 3 s"
+            );
+            // It ends between two polls: listed (made since), announced once.
+            world.borrow_mut().daemon.set("r1", RunStatus::Succeeded);
+            clock::advance(POLL);
+            assert_eq!(world.borrow().announced, ["r1"], "{label}: announced");
+            clock::advance(POLL * 3);
+            assert_eq!(world.borrow().announced, ["r1"], "{label}: once");
+            assert_eq!(world.borrow().messages[0].id, "r1");
+
+            // A long run (made long before the newest run seen) ends
+            // between two polls: the list leaves it out, it is read alone.
+            world
+                .borrow_mut()
+                .daemon
+                .runs
+                .push(info("long", RunStatus::Running, 200_200_000));
+            world
+                .borrow_mut()
+                .daemon
+                .runs
+                .push(info("new", RunStatus::Running, 300_000_000));
+            clock::advance(pace);
+            world.borrow_mut().daemon.set("long", RunStatus::Failed);
+            // Its read fails once: asked again on the next poll.
+            world.borrow_mut().daemon.fail_reads = true;
+            clock::advance(POLL);
+            assert_eq!(world.borrow().announced, ["r1"], "{label}: not read yet");
+            assert!(
+                world.borrow().watch.busy(),
+                "{label}: still counted as going"
+            );
+            world.borrow_mut().daemon.fail_reads = false;
+            clock::advance(POLL);
+            assert_eq!(
+                world.borrow().announced,
+                ["r1", "long"],
+                "{label}: read alone, announced"
+            );
+            assert!(
+                world
+                    .borrow()
+                    .daemon
+                    .asked
+                    .iter()
+                    .any(|u| u == "/api/runs/long")
+            );
+            assert_eq!(ids(&world.borrow().messages[..2]), ["long", "r1"]);
+
+            // A run the daemon no longer knows (404): dropped, no sound.
+            world.borrow_mut().daemon.runs.retain(|r| r.id != "new");
+            clock::advance(POLL);
+            assert_eq!(world.borrow().announced, ["r1", "long"]);
+            assert!(!world.borrow().watch.busy(), "{label}: nothing going");
+            // Nothing going: back to its pace.
+            let before = world.borrow().lists();
+            clock::advance(pace * 2);
+            assert_eq!(
+                world.borrow().lists() - before,
+                2,
+                "{label}: back to every {pace:?}"
+            );
+            t.stop();
+            clock::advance(HIDDEN_POLL);
+        }
+        clock::turn(true);
+        assert_eq!(clock::pending(), 0);
+    }
+
+    /// Hidden, then shown: one poll at once, which announces a run that
+    /// ended while hidden.
+    #[test]
+    fn shown_again_the_watcher_polls_at_once() {
+        let world = Rc::new(RefCell::new(World::default()));
+        world
+            .borrow_mut()
+            .daemon
+            .runs
+            .push(info("r", RunStatus::Running, 1));
+        let t = watcher(&world);
+        clock::turn(false);
+        world.borrow_mut().daemon.set("r", RunStatus::Succeeded);
+        let before = world.borrow().lists();
+        clock::turn(true);
+        assert_eq!(world.borrow().lists() - before, 1, "one poll at once");
+        assert_eq!(world.borrow().announced, ["r"]);
+        t.stop();
+    }
+
+    /// Two runs made close together may be listed out of order: one made
+    /// just before the newest run seen, ended before it is first listed,
+    /// still comes with a later poll (its message), as `since` asks a minute
+    /// before the newest.
+    #[test]
+    fn a_run_made_just_before_the_newest_seen_still_comes() {
+        let mut w = World::default();
+        w.daemon.runs.push(info("a", RunStatus::Succeeded, 100_000));
+        w.poll();
+        w.daemon.runs.push(info("late", RunStatus::Failed, 99_000));
+        w.poll();
+        assert_eq!(ids(&w.messages), ["a", "late"]);
+        assert!(
+            !w.daemon.asked.iter().any(|u| u == "/api/runs/late"),
+            "listed, not read alone"
+        );
+    }
+
+    /// The first poll asks for the whole list and announces nothing; then
+    /// only what is going and was made since the newest run seen.
+    #[test]
+    fn the_first_poll_reads_all_then_only_the_runs_made_lately() {
+        let mut w = Watch::default();
+        assert_eq!(w.url(), "/api/runs");
+        let found = w.take(&[info("a", RunStatus::Succeeded, 100_000)], vec![]);
+        assert!(found.ended.is_empty());
+        assert_eq!(ids(&found.done), ["a"]);
+        assert_eq!(
+            w.url(),
+            format!("/api/runs?since={}", 100_000 - SINCE_MARGIN_MS)
+        );
+        w.take(&[info("b", RunStatus::Running, 50)], vec![]);
+        assert_eq!(
+            w.url(),
+            format!("/api/runs?since={}", 100_000 - SINCE_MARGIN_MS),
+            "an older run does not move it back"
+        );
     }
 
     /// Nothing stored yet: picking a failure sound must not send the

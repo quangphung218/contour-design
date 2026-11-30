@@ -158,21 +158,29 @@ async fn start_daemon(data_dir: DataDir, resource_root: PathBuf) -> anyhow::Resu
         tokio::task::spawn_blocking(move || data_lock::acquire_waiting(&root, data_lock::APP_WAIT))
             .await??
     };
-    let store = {
-        let data_dir = data_dir.clone();
-        tokio::task::spawn_blocking(move || Store::open(data_dir))
-            .await?
-            .context("opening the data store")?
-    };
-    let roots = ContentRoots::bundled(&resource_root).with_user_root(data_dir.root());
-    let content = tokio::task::spawn_blocking(move || ContentStore::load(roots)).await?;
-    let engine = od_runtime::EngineConfig::from_env().with_login_path().await;
     // Port 0: a fresh loopback port per launch, so a CLI daemon on 7456 never
     // collides on the port (the data dir lock above refuses a second daemon).
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let local = listener.local_addr()?;
+    // The store (then the runs it ends), the content index and the login
+    // shell's `PATH` (up to 3 s) need nothing of each other: started together.
+    let roots = ContentRoots::bundled(&resource_root).with_user_root(data_dir.root());
+    let (store_and_runs, content, engine) = tokio::join!(
+        async {
+            let data_dir = data_dir.clone();
+            let store = tokio::task::spawn_blocking(move || Store::open(data_dir))
+                .await?
+                .context("opening the data store")?;
+            let runs = open_runs(&store, &lock).await?;
+            anyhow::Ok((store, runs))
+        },
+        tokio::task::spawn_blocking(move || ContentStore::load(roots)),
+        od_runtime::EngineConfig::from_env().with_login_path(),
+    );
+    let (store, runs) = store_and_runs?;
+    let content = content?;
+    // Announced once the store is migrated: whoever reads the URL finds the DB ready.
     data_lock::record(&mut lock, data_dir.root(), &format!("http://{local}"))?;
-    let runs = open_runs(&store, &lock).await?;
     let state = AppState {
         store: Arc::new(store),
         content: Arc::new(content),
@@ -190,6 +198,7 @@ async fn start_daemon(data_dir: DataDir, resource_root: PathBuf) -> anyhow::Resu
         platform: Platform::from_env(),
     };
     let _flusher = runs.spawn_flusher();
+    od_server::routes::runs::detect_agents_early(&state);
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
@@ -2840,6 +2849,50 @@ mod tests {
         assert!(
             code.contains(".background_throttling(BACKGROUND_THROTTLING);"),
             "the main window builder sets the policy"
+        );
+    }
+
+    /// Opening the window waits for the store, the runs, the content index
+    /// and the login shell's `PATH` (up to 3 s): they start together, not
+    /// one after the other. No test runs the real start-up.
+    #[test]
+    fn start_up_work_runs_together() {
+        let code = shipped(include_str!("main.rs"));
+        let start: String = fn_bodies(&code, "start_daemon")
+            .concat()
+            .split_whitespace()
+            .collect();
+        let join = start
+            .find("tokio::join!(")
+            .expect("one join of the start-up work");
+        let end = start
+            .find("let(store,runs)=store_and_runs?;")
+            .expect("the end of the join");
+        for part in [
+            "Store::open(data_dir)",
+            "open_runs(&store,&lock).await",
+            "ContentStore::load(roots)",
+            "EngineConfig::from_env().with_login_path()",
+        ] {
+            let at = start
+                .find(part)
+                .unwrap_or_else(|| panic!("{part}: {start}"));
+            assert!(
+                join < at && at < end,
+                "{part} runs inside the join: {start}"
+            );
+            assert_eq!(start.matches(part).count(), 1, "{part}");
+        }
+        assert!(!start.contains("with_login_path().await"), "{start}");
+        // The URL is recorded after the store is migrated (a reader of the
+        // lock may open the DB at once).
+        let record = start
+            .find("data_lock::record(&mutlock,")
+            .expect("the URL recorded");
+        assert!(end < record, "the URL is recorded after the join: {start}");
+        assert!(
+            start.contains("detect_agents_early(&state);"),
+            "the agents are detected before the window asks"
         );
     }
 

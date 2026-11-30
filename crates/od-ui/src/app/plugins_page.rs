@@ -56,19 +56,113 @@ fn plugin_category(p: &Value) -> String {
     s(p, "kind")
 }
 
-/// A category chip's label: plugin kinds read as what they are to the
-/// user; skill categories show as they are.
+/// Skill categories that mean one thing, filed under one chip: the
+/// group's key, its label, and the categories (or modes) it takes.
+const SKILL_GROUPS: [(&str, T, &[&str]); 8] = [
+    (
+        "prototypes",
+        T::SkillGroupPrototypes,
+        &["prototype", "web-artifacts", "design", "template"],
+    ),
+    ("slides", T::SkillGroupSlides, &["slides", "deck"]),
+    (
+        "images",
+        T::SkillGroupImages,
+        &["image-generation", "image", "assets", "screenshots"],
+    ),
+    (
+        "video",
+        T::SkillGroupVideo,
+        &[
+            "video-generation",
+            "video",
+            "animation-motion",
+            "3d-shaders",
+            "audio-music",
+            "audio",
+        ],
+    ),
+    (
+        "design-systems",
+        T::SkillGroupDesignSystems,
+        &[
+            "design-systems",
+            "design-system",
+            "figma",
+            "design-engineering",
+        ],
+    ),
+    (
+        "documents",
+        T::SkillGroupDocuments,
+        &["documents", "documentation", "diagrams"],
+    ),
+    (
+        "creative",
+        T::SkillGroupCreative,
+        &["creative-direction", "marketing-creative"],
+    ),
+    ("other", T::SkillGroupOther, &["utility", "agent-workflow"]),
+];
+
+/// Chips shown in the row; the others wait behind "Show N more".
+const CHIPS_SHOWN: usize = 8;
+
+/// The chip a skill category is filed under: its group's key, else the
+/// category itself.
+fn category_group(c: &str) -> &str {
+    SKILL_GROUPS
+        .iter()
+        .find(|(_, _, members)| members.contains(&c))
+        .map_or(c, |(key, _, _)| key)
+}
+
+/// How many category chips the row shows: all when opened, else up to
+/// [`CHIPS_SHOWN`].
+fn chips_shown(total: usize, open: bool) -> usize {
+    if open { total } else { total.min(CHIPS_SHOWN) }
+}
+
+/// Whether the chip picked is one past the row (it then stays in sight).
+fn picked_out_of_row(all: &[String], picked: &str) -> bool {
+    all.iter().skip(CHIPS_SHOWN).any(|c| c == picked)
+}
+
+/// A category chip's order: the groups first, in their order, then the
+/// rest by name.
+fn category_rank(c: &str) -> (usize, &str) {
+    let at = SKILL_GROUPS.iter().position(|(key, _, _)| *key == c);
+    (at.unwrap_or(SKILL_GROUPS.len()), c)
+}
+
+/// A category chip's label: plugin kinds and skill groups read as what
+/// they are to the user; any other category as words (`3d-shaders` →
+/// "3d shaders").
 fn category_label(c: &str) -> String {
     match c {
         "scenario" => t(T::PluginKindWorkflows).to_owned(),
         "atom" => t(T::PluginKindBlocks).to_owned(),
-        other => other.to_owned(),
+        other => SKILL_GROUPS
+            .iter()
+            .find(|(key, _, _)| *key == other)
+            .map_or_else(|| words(other), |(_, label, _)| t(*label).to_owned()),
     }
 }
 
-/// A skill's category, else its mode.
+/// `kebab-case` or `snake_case` as words, first letter capital.
+fn words(id: &str) -> String {
+    let flat = id.replace(['-', '_'], " ");
+    let mut chars = flat.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// A skill's chip: the group of its category, else of its mode.
 fn skill_category(sk: &SkillSummary) -> String {
-    sk.info
+    let raw = sk
+        .info
         .category
         .clone()
         .filter(|c| !c.is_empty())
@@ -77,16 +171,13 @@ fn skill_category(sk: &SkillSummary) -> String {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .unwrap_or_default()
-        })
+        });
+    category_group(&raw).to_owned()
 }
 
+/// The name a skill shows: never its bare slug ([`crate::intent::shown_name`]).
 fn skill_name(sk: &SkillSummary) -> String {
-    sk.info
-        .display_name
-        .as_ref()
-        .and_then(|m| m.get(locale().tag()))
-        .cloned()
-        .unwrap_or_else(|| sk.info.name.clone())
+    crate::intent::shown_name(&sk.info)
 }
 
 fn skill_description(sk: &SkillSummary) -> String {
@@ -456,10 +547,11 @@ fn LibraryPage(kind: Kind) -> impl IntoView {
             }),
         };
         c.retain(|c| !c.is_empty());
-        c.sort();
+        c.sort_by(|a, b| category_rank(a).cmp(&category_rank(b)));
         c.dedup();
         c
     });
+    let more_open = RwSignal::new(false);
 
     let list_view = move || {
         let personal = scope.get() == Scope::Personal;
@@ -544,30 +636,49 @@ fn LibraryPage(kind: Kind) -> impl IntoView {
                 }
                 Some(Open::Skill(id)) => view! { <SkillDetailView id=id on_back=Callback::new(move |()| open.set(None)) on_removed=on_removed page=tasks held=held landed=landed/> }.into_any(),
                 None => view! {
+                    // The page's tabs, as on Design systems: the user's own first.
+                    <div class="segmented lib-tabs" role="tablist" aria-label=t(T::Source) on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                        {[(Scope::Personal, T::ScopePersonal, "scope-personal"), (Scope::Official, T::ScopeOfficial, "scope-official")].into_iter().map(|(sc, label, id)| view! {
+                            <button class="seg" role="tab" data-testid=id class:active=move || scope.get() == sc
+                                aria-selected=move || (scope.get() == sc).to_string() tabindex=move || super::focus::roving(scope.get() == sc)
+                                on:click=move |_| { pick_scope(sc); category.set(String::new()); }>
+                                <span class="seg-label">{t(label)}<span class="count-badge">{move || count(sc)}</span></span>
+                            </button>
+                        }).collect_view()}
+                    </div>
                     <div class="lib-toolbar">
-                        <div class="segmented small" role="group" aria-label=t(T::Source)>
-                            {[(Scope::Official, T::ScopeOfficial, "scope-official"), (Scope::Personal, T::ScopePersonal, "scope-personal")].into_iter().map(|(sc, label, id)| view! {
-                                <button class="seg" data-testid=id aria-pressed=move || (scope.get() == sc).to_string() on:click=move |_| { pick_scope(sc); category.set(String::new()); }>
-                                    {t(label)}<span class="count-badge">{move || count(sc)}</span>
-                                </button>
-                            }).collect_view()}
-                        </div>
                         <label class="lib-search">
                             {icon(Glyph::Search)}
                             <input class="input small" type="search" data-testid="plugins-search" placeholder=t(T::SearchPlugins) aria-label=t(T::SearchPlugins)
                                 prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
                         </label>
                     </div>
-                    <div class="chips lib-chips" role="radiogroup" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Category)>
-                        <button class="chip" role="radio" aria-checked=move || category.get().is_empty().to_string() tabindex=move || super::focus::roving(category.get().is_empty()) class:active=move || category.get().is_empty() on:click=move |_| category.set(String::new())>{t(T::AllFilter)}</button>
-                        {move || categories.get().into_iter().map(|c| {
-                            let c2 = c.clone();
-                            let c3 = c.clone();
-                            let c4 = c.clone();
-                            view! {
-                                <button class="chip" role="radio" data-testid="plugin-category" aria-checked=move || (category.get() == c2).to_string() tabindex=move || super::focus::roving(category.get() == c4) class:active={ let c = c.clone(); move || category.get() == c } on:click=move |_| category.set(c3.clone())>{category_label(&c)}</button>
-                            }
-                        }).collect_view()}
+                    <div class="lib-chip-row">
+                        <div class="chips lib-chips" role="radiogroup" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Category)>
+                            <button class="chip" role="radio" aria-checked=move || category.get().is_empty().to_string() tabindex=move || super::focus::roving(category.get().is_empty()) class:active=move || category.get().is_empty() on:click=move |_| category.set(String::new())>{t(T::AllFilter)}</button>
+                            {move || {
+                                let all = categories.get();
+                                let shown = chips_shown(all.len(), more_open.get() || picked_out_of_row(&all, &category.get()));
+                                all.into_iter().take(shown).map(|c| {
+                                    let c2 = c.clone();
+                                    let c3 = c.clone();
+                                    let c4 = c.clone();
+                                    view! {
+                                        <button class="chip" role="radio" data-testid="plugin-category" data-category=c.clone() aria-checked=move || (category.get() == c2).to_string() tabindex=move || super::focus::roving(category.get() == c4) class:active={ let c = c.clone(); move || category.get() == c } on:click=move |_| category.set(c3.clone())>{category_label(&c)}</button>
+                                    }
+                                }).collect_view()
+                            }}
+                        </div>
+                        {move || {
+                            let all = categories.get();
+                            let out = all.len().saturating_sub(CHIPS_SHOWN);
+                            (out > 0 && !picked_out_of_row(&all, &category.get())).then(|| view! {
+                                <button class="chip more-chip" data-testid="category-more" aria-expanded=move || more_open.get().to_string() on:click=move |_| more_open.update(|o| *o = !*o)>
+                                    {move || if more_open.get() { t(T::ShowLess).to_owned() } else { tf(T::ShowMore, &[&out.to_string()]) }}
+                                    {move || icon(if more_open.get() { Glyph::ChevronUp } else { Glyph::ChevronDown })}
+                                </button>
+                            })
+                        }}
                     </div>
                     {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
                     <ul class="plugin-list" data-testid="plugin-list">{list_view}</ul>
@@ -666,7 +777,7 @@ fn SkillRow(skill: SkillSummary, open: RwSignal<Option<Open>>) -> impl IntoView 
         <li class="plugin-row" data-testid="skill-row" data-id=id.clone()>
             {tile(&id, initials(&name))}
             <button class="plugin-row-main" on:click=move |_| open.set(Some(Open::Skill(id_open.clone())))>
-                <span class="lib-row-title">{name.clone()}<span class="badge outline">{skill_category(&skill)}</span></span>
+                <span class="lib-row-title">{name.clone()}<span class="badge outline">{category_label(&skill_category(&skill))}</span></span>
                 <span class="lib-row-sub">{skill_description(&skill)}</span>
             </button>
             <button class="btn small" on:click=move |_| open.set(Some(Open::Skill(id_use.clone())))>{t(T::TryIt)}</button>
@@ -980,7 +1091,7 @@ fn PluginDetail(
                             <div class="grow">
                                 <h2>{title.clone()}</h2>
                                 <div class="row wrap">
-                                    <span class="badge" class:accent=!personal>{if personal { t(T::ScopePersonal) } else { t(T::ScopeOfficial) }}</span>
+                                    <span class="badge outline">{if personal { t(T::ScopePersonal) } else { t(T::ScopeOfficial) }}</span>
                                     <span class="badge outline">{format!("v{}", s(&p, "version"))}</span>
                                     {p["license"].as_str().map(|l| view! { <span class="badge outline">{l.to_owned()}</span> })}
                                     {author.map(|a| view! { <span class="subtle small">{tf(T::ByAuthor, &[&a])}</span> })}
@@ -1317,7 +1428,9 @@ fn SkillDetailView(
                 Some(Ok(d)) => {
                     let user = d.info.source == ContentSource::User;
                     let draft = SkillDraft {
-                        name: d.info.name.clone(),
+                        // The name it shows (locked: an edit sends it back and
+                        // keeps it); a skill with none sends its id.
+                        name: d.info.display_name.as_ref().and_then(|m| m.get("en")).cloned().unwrap_or_else(|| d.info.name.clone()),
                         description: d.info.description.clone(),
                         triggers: d.info.triggers.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>().join(", "),
                         body: strip_preamble(&d.body),
@@ -1329,12 +1442,12 @@ fn SkillDetailView(
                     let on_copy = move |_| start_copy.run(());
                     view! {
                         <header class="plugin-hero">
-                            {tile(&d.info.id, initials(&d.info.name))}
+                            {tile(&d.info.id, initials(&crate::intent::shown_name(&d.info)))}
                             <div class="grow">
-                                <h2>{d.info.name.clone()}</h2>
+                                <h2>{crate::intent::shown_name(&d.info)}</h2>
                                 <div class="row wrap">
-                                    <span class="badge" class:accent=!user>{if user { t(T::ScopePersonal) } else { t(T::ScopeOfficial) }}</span>
-                                    {d.info.category.clone().map(|c| view! { <span class="badge outline">{c}</span> })}
+                                    <span class="badge outline">{if user { t(T::ScopePersonal) } else { t(T::ScopeOfficial) }}</span>
+                                    {d.info.category.clone().map(|c| view! { <span class="badge outline">{category_label(category_group(&c))}</span> })}
                                 </div>
                                 <p class="muted">{for_people(in_locale(d.info.description_i18n.as_ref()).unwrap_or(&d.info.description))}</p>
                             </div>
@@ -3022,7 +3135,124 @@ mod tests {
     fn plugin_kinds_read_as_words_for_people() {
         assert_eq!(category_label("scenario"), "Workflows");
         assert_eq!(category_label("atom"), "Building blocks");
-        assert_eq!(category_label("prototype"), "prototype");
+        // A skill group reads as its label; any other category as words.
+        assert_eq!(category_label("prototypes"), "Prototypes");
+        assert_eq!(category_label("3d-thing"), "3d thing");
+        assert_eq!(category_label("my_own"), "My own");
+    }
+
+    fn skill_of(id: &str, mode: &str, category: Option<&str>, en: Option<&str>) -> SkillSummary {
+        serde_json::from_value(json!({
+            "id": id, "name": id, "description": "", "triggers": [], "mode": mode,
+            "surface": "web", "source": "user", "craftRequires": [], "platform": null,
+            "scenario": "", "category": category, "previewType": "html",
+            "designSystemRequired": false, "defaultFor": [], "upstream": null,
+            "featured": null, "fidelity": null, "speakerNotes": null, "animations": null,
+            "examplePrompt": "", "aggregatesExamples": false, "critiquePolicy": null,
+            "displayName": en.map(|n| json!({ "en": n })),
+            "hasBody": true
+        }))
+        .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_skill_shows_its_name_never_its_bare_slug() {
+        // Typed when it was made: shown as typed.
+        assert_eq!(
+            skill_name(&skill_of(
+                "brand-voice",
+                "prototype",
+                None,
+                Some("Brand Voice")
+            )),
+            "Brand Voice"
+        );
+        // Saved before it had one, or bundled without one: the slug as words.
+        assert_eq!(
+            skill_name(&skill_of("motion-design", "video", None, None)),
+            "Motion design"
+        );
+        assert_eq!(
+            skill_name(&skill_of("8-bit-orbit-video-template", "video", None, None)),
+            "8 bit orbit video template"
+        );
+        assert_eq!(
+            skill_name(&skill_of("snake_case_one", "video", None, None)),
+            "Snake case one"
+        );
+        // One word, or a blank display name: the id as it is.
+        assert_eq!(skill_name(&skill_of("tea", "prototype", None, None)), "tea");
+        assert_eq!(
+            skill_name(&skill_of("tea-time", "prototype", None, Some(" "))),
+            "Tea time"
+        );
+    }
+
+    #[test]
+    fn categories_that_mean_one_thing_share_one_chip() {
+        let chip = |category: Option<&str>, mode: &str| {
+            skill_category(&skill_of("s", mode, category, None))
+        };
+        for (a, b) in [
+            ("design-system", "design-systems"),
+            ("image", "image-generation"),
+            ("video", "video-generation"),
+            ("slides", "deck"),
+            ("documentation", "documents"),
+        ] {
+            assert_eq!(category_group(a), category_group(b), "{a} and {b}");
+        }
+        // A skill with no category goes by its mode.
+        assert_eq!(chip(None, "deck"), chip(Some("slides"), "prototype"));
+        assert_eq!(chip(Some("image-generation"), "image"), "images");
+        // One nobody filed stays its own chip, after the groups.
+        assert_eq!(chip(Some("knitting"), "prototype"), "knitting");
+        let mut all = vec![
+            "knitting".to_owned(),
+            "other".to_owned(),
+            "abc".to_owned(),
+            "prototypes".to_owned(),
+        ];
+        all.sort_by(|a, b| category_rank(a).cmp(&category_rank(b)));
+        assert_eq!(all, ["prototypes", "other", "abc", "knitting"]);
+        // Every category the bundled skills use falls in a group: about
+        // eight chips, one row.
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/skills");
+        let mut chips = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&bundled).unwrap().flatten() {
+            let Ok(text) = std::fs::read_to_string(entry.path().join("SKILL.md")) else {
+                continue;
+            };
+            // The index reads `od.category` (indented, in the front matter);
+            // a top-level `category:` is not read, the skill goes by its mode.
+            let front = text.split("\n---").next().unwrap_or_default();
+            let category = front
+                .lines()
+                .filter(|l| l.starts_with([' ', '\t']))
+                .find_map(|l| l.trim().strip_prefix("category:"))
+                .map(|c| c.trim().trim_matches(['"', '\'']).to_lowercase());
+            if let Some(c) = category {
+                chips.insert(category_group(&c).to_owned());
+            }
+        }
+        assert!(
+            chips
+                .iter()
+                .all(|c| SKILL_GROUPS.iter().any(|(k, _, _)| k == c)),
+            "a bundled category with no group: {chips:?}"
+        );
+        assert!(chips.len() <= CHIPS_SHOWN, "{chips:?}");
+    }
+
+    #[test]
+    fn the_row_shows_eight_chips_and_the_one_picked() {
+        let all: Vec<String> = (0..11).map(|i| format!("c{i}")).collect();
+        assert_eq!(chips_shown(all.len(), false), CHIPS_SHOWN);
+        assert_eq!(chips_shown(all.len(), true), 11);
+        assert_eq!(chips_shown(3, false), 3);
+        assert!(picked_out_of_row(&all, "c9"));
+        assert!(!picked_out_of_row(&all, "c2"));
+        assert!(!picked_out_of_row(&all, ""));
     }
 
     #[test]

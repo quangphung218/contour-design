@@ -5,10 +5,12 @@
 //! and "Open folder" (the native picker on desktop, a path field in a
 //! browser).
 
+use super::files_panel::anchor_style;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::CardCheck;
+use super::lib_ui::{CardCheck, KindLabel};
 use super::manage::{self, RunState, Sort, Tag};
+use super::menu_scrim::MenuScrim;
 use super::new_project::NewProjectPanel;
 use super::tasks::{Tasks, live};
 use super::{ago, api, desktop};
@@ -98,7 +100,7 @@ struct ViewsResponse {
 #[derive(Clone, Copy)]
 struct Page {
     projects: RwSignal<Option<Vec<Project>>>,
-    statuses: RwSignal<BTreeMap<String, RunState>>,
+    statuses: RwSignal<BTreeMap<String, manage::Status>>,
     live: RwSignal<BTreeMap<String, Vec<Value>>>,
     selecting: RwSignal<bool>,
     selected: RwSignal<BTreeSet<String>>,
@@ -107,6 +109,9 @@ struct Page {
     /// the Rename box, so it is told apart from the original at once.
     /// Cleared when that rename ends (saved or cancelled).
     fresh: RwSignal<Option<String>>,
+    /// The card whose rename was just saved: the reload rebuilds every
+    /// card, and this one's menu button takes the focus back.
+    refocus: RwSignal<Option<String>>,
     /// The page's tasks: a row's work that ends in a reload runs here, as
     /// the reload replaces the rows.
     tasks: Tasks,
@@ -139,7 +144,12 @@ impl Page {
 
     fn status(self, id: &str) -> RunState {
         self.statuses
-            .with(|s| s.get(id).copied().unwrap_or(RunState::NotStarted))
+            .with(|s| s.get(id).map_or(RunState::NotStarted, |s| s.state))
+    }
+
+    /// The state the card of `id` shows, if any (`manage::card_badge`).
+    fn badge(self, id: &str) -> Option<RunState> {
+        self.statuses.with(|s| s.get(id).and_then(|s| s.on_card()))
     }
 }
 
@@ -154,6 +164,7 @@ pub fn Projects() -> impl IntoView {
         selected: RwSignal::new(BTreeSet::new()),
         error: RwSignal::new(None),
         fresh: RwSignal::new(None),
+        refocus: RwSignal::new(None),
         tasks: Tasks::here(),
     };
     let tasks = page.tasks;
@@ -609,7 +620,7 @@ fn SearchHits(hits: RwSignal<Vec<Hit>>, query: RwSignal<String>) -> impl IntoVie
                                         </span>
                                         {h.snippet.clone().map(|s| view! { <span class="hit-snippet">{s}</span> })}
                                     </span>
-                                    <span class="badge outline">{kind}</span>
+                                    <KindLabel text=kind/>
                                     <span class="subtle small">{ago(h.updated_at)}</span>
                                 </A>
                             </li>
@@ -744,7 +755,7 @@ const RECENT: usize = 6;
 #[component]
 pub fn RecentStrip() -> impl IntoView {
     let projects = RwSignal::new(None::<Vec<Project>>);
-    let statuses = RwSignal::new(BTreeMap::<String, RunState>::new());
+    let statuses = RwSignal::new(BTreeMap::<String, manage::Status>::new());
     let tag = RwSignal::new(None::<Tag>);
     Tasks::here().spawn(async move {
         let list = api::get::<ProjectsResponse>("/api/projects")
@@ -790,8 +801,8 @@ pub fn RecentStrip() -> impl IntoView {
                         }
                         shown.into_iter()
                             .map(|p| {
-                                let status = statuses.with(|s| s.get(&p.id).copied());
-                                view! { <ProjectCard project=p status=status.unwrap_or(RunState::NotStarted)/> }
+                                let status = statuses.with(|s| s.get(&p.id).and_then(|s| s.on_card()));
+                                view! { <ProjectCard project=p status=status/> }
                             })
                             .collect_view()
                             .into_any()
@@ -802,19 +813,25 @@ pub fn RecentStrip() -> impl IntoView {
     }
 }
 
-/// A project card linking to its Studio (Home's recent list).
+/// A project card linking to its Studio (Home's recent list and Designs
+/// tab): the Projects card without its menu. `status` is the badge to
+/// show (`manage::card_badge`), none for a state that asks for nothing.
 #[component]
-pub fn ProjectCard(project: Project, #[prop(optional)] status: Option<RunState>) -> impl IntoView {
+pub fn ProjectCard(
+    project: Project,
+    #[prop(default = None)] status: Option<RunState>,
+    #[prop(optional)] testid: Option<&'static str>,
+) -> impl IntoView {
     let tag = Tag::of(&project);
     let href = format!("/projects/{}", project.id);
     view! {
-        <A href=href attr:class="project-card card interactive">
+        <A href=href attr:class="project-card card interactive" attr:data-testid=testid>
             <ProjectCover project=project.clone()/>
             <span class="project-body">
                 <span class="project-name">{project.name.clone()}</span>
                 <span class="project-meta">
-                    <span class="badge">{tag.label()}</span>
-                    {status.filter(|s| *s != RunState::NotStarted).map(|s| view! { <StatusBadge state=s/> })}
+                    <KindLabel glyph=tag.glyph() text=tag.label()/>
+                    {status.map(|s| view! { <StatusBadge state=s/> })}
                     <span>{ago(project.updated_at)}</span>
                 </span>
             </span>
@@ -831,18 +848,24 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
         .fresh
         .with_untracked(|f| f.as_deref() == Some(project.id.as_str()));
     let editing = RwSignal::new(fresh);
+    // Rename picked from the card's menu: the box takes the focus when it
+    // mounts, the name selected to type over.
+    let rename_asked = StoredValue::new(false);
     let rename_box = NodeRef::<leptos::html::Input>::new();
     // The copy just made: its name selected, ready to type over. Only when
-    // the focus is on nothing (the Duplicate button went with the reload),
+    // the focus is where the Duplicate left it (`focus_left_by_a_card`),
     // never taken from a field the user went to meanwhile.
     Effect::new(move |_| {
-        if let Some(input) = rename_box.get()
-            && fresh
-        {
-            let doc = document();
-            let free = doc
-                .active_element()
-                .is_none_or(|a| doc.body().is_some_and(|b| *b == a));
+        if let Some(input) = rename_box.get() {
+            if std::mem::take(&mut *rename_asked.write_value()) {
+                let _ = input.focus();
+                input.select();
+                return;
+            }
+            if !fresh {
+                return;
+            }
+            let free = focus_left_by_a_card();
             if free {
                 let _ = input.focus();
                 input.select();
@@ -866,7 +889,9 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
         page.live
             .with(|l| l.get(&id.get_value()).cloned().unwrap_or_default())
     });
-    let state = Signal::derive(move || page.status(&id.get_value()));
+    let badge = Memo::new(move |_| page.badge(&id.get_value()));
+    let menu_open = RwSignal::new(false);
+    let menu_pos = RwSignal::new(String::new());
     let checked = move || page.selected.with(|s| s.contains(&id.get_value()));
     let toggle_select = move || {
         page.selected.update(|s| {
@@ -888,6 +913,7 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
             return;
         };
         name.set(new_name.clone());
+        page.refocus.set(Some(id.get_value()));
         let path = format!("/api/projects/{}", api::seg(&id.get_value()));
         // On the page's tasks: a reload meanwhile replaces this row.
         page.tasks.spawn(async move {
@@ -909,6 +935,37 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
         });
     };
     let rename_key = rename;
+    // The rename box and the delete question go when done: the focus goes
+    // back to the card's menu button, not to the page.
+    let menu_button = NodeRef::<leptos::html::Button>::new();
+    // Built again by the reload after a rename it saved: the focus goes
+    // back to this card's menu, unless the user went elsewhere meanwhile.
+    Effect::new(move |_| {
+        if let Some(b) = menu_button.get()
+            && page
+                .refocus
+                .with_untracked(|r| r.as_deref() == Some(id.get_value().as_str()))
+        {
+            page.refocus.set(None);
+            let free = focus_left_by_a_card();
+            if free {
+                let _ = b.focus();
+            }
+        }
+    });
+    let back_to_menu = move || {
+        request_animation_frame(move || {
+            if let Some(b) = menu_button.get_untracked() {
+                let _ = b.focus();
+            }
+        });
+    };
+    let cancel_rename = move || {
+        settle();
+        name.set(saved.get_value());
+        editing.set(false);
+        back_to_menu();
+    };
     let duplicate = move |_| {
         let path = format!("/api/projects/{}/duplicate", api::seg(&id.get_value()));
         // Named in the user's language; the daemon adds " (2)" when taken.
@@ -965,10 +1022,9 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                                     move |ev: web_sys::KeyboardEvent| {
                                         if ev.key() == "Enter" {
                                             rename_key();
+                                            back_to_menu();
                                         } else if ev.key() == "Escape" {
-                                            settle();
-                                            name.set(saved.get_value());
-                                            editing.set(false);
+                                            cancel_rename();
                                         }
                                     }
                                 }
@@ -984,11 +1040,48 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                             .into_any()
                     }
                 }}
-                <span class="project-meta">
-                    <span class="badge" data-testid="project-tag">{tag.label()}</span>
-                    <StatusBadge state=state/>
+                <div class="project-meta">
+                    <KindLabel glyph=tag.glyph() text=tag.label() testid="project-tag"/>
+                    {move || badge.get().map(|s| view! { <StatusBadge state=s/> })}
                     <span>{ago(updated)}</span>
-                </span>
+                    // Always shown, so a keyboard or a touch reaches it.
+                    <div class="menu-wrap project-more">
+                        <button class="icon-btn small" data-testid="project-card-menu" node_ref=menu_button
+                            aria-label=t(T::ProjectActions) data-tip=t(T::ProjectActions)
+                            aria-haspopup="menu" aria-expanded=move || menu_open.get().to_string()
+                            on:click=move |ev| { menu_pos.set(anchor_style(&ev, false)); menu_open.update(|o| *o = !*o); }>
+                            {icon(Glyph::More)}
+                        </button>
+                        <Show when=move || menu_open.get()>
+                            <MenuScrim on_close=move || menu_open.set(false)/>
+                            <div class="menu" role="menu" data-testid="project-card-menu-list" aria-label=t(T::ProjectActions)
+                                style=move || menu_pos.get()
+                                on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                                <button class="menu-item" role="menuitem" data-testid="project-rename-item"
+                                    on:click=move |_| {
+                                        menu_open.set(false);
+                                        rename_asked.set_value(true);
+                                        editing.set(true);
+                                    }>
+                                    {icon(Glyph::Rename)}{t(T::Rename)}
+                                </button>
+                                <button class="menu-item" role="menuitem" data-testid="project-instructions" aria-haspopup="dialog"
+                                    on:click=move |_| { menu_open.set(false); instructions_open.set(true); }>
+                                    {icon(Glyph::Notes)}{t(T::ProjectInstructions)}
+                                </button>
+                                <button class="menu-item" role="menuitem" data-testid="project-duplicate"
+                                    on:click=move |ev| { menu_open.set(false); duplicate(ev); }>
+                                    {icon(Glyph::Duplicate)}{t(T::Duplicate)}
+                                </button>
+                                <div class="menu-sep"></div>
+                                <button class="menu-item danger" role="menuitem" data-testid="project-delete"
+                                    on:click=move |_| { menu_open.set(false); confirming.set(true); }>
+                                    {icon(Glyph::Delete)}{t(T::Delete)}
+                                </button>
+                            </div>
+                        </Show>
+                    </div>
+                </div>
                 {move || {
                     let l = artifacts.get();
                     view! { <LiveBadges artifacts=l/> }
@@ -1001,45 +1094,31 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                     view! { <span class="project-path mono" title=full>{icon(Glyph::FolderOpen)}{d}</span> }
                 })}
             </div>
-            <div class="project-actions">
-                {move || {
-                    if confirming.get() {
-                        view! {
-                            <span class="confirm">{t(T::ConfirmDeleteProject)}</span>
-                            <span class="spacer"></span>
-                            <button class="btn small" on:click=move |_| confirming.set(false)>{t(T::Cancel)}</button>
-                            <button class="btn small danger" on:click=delete>{t(T::Delete)}</button>
+            // Only while renaming or asking before a delete.
+            <Show when=move || editing.get() || confirming.get()>
+                <div class="project-actions">
+                    {move || {
+                        if confirming.get() {
+                            view! {
+                                <span class="confirm">{t(T::ConfirmDeleteProject)}</span>
+                                <span class="spacer"></span>
+                                <button class="btn small" on:click=move |_| { confirming.set(false); back_to_menu(); }>{t(T::Cancel)}</button>
+                                <button class="btn small danger" on:click=delete>{t(T::Delete)}</button>
+                            }
+                                .into_any()
+                        } else {
+                            view! {
+                                <span class="spacer"></span>
+                                <button class="btn small" on:click=move |_| cancel_rename()>{t(T::Cancel)}</button>
+                                <button class="btn small primary" data-testid="project-rename-save" on:click=move |_| { rename(); back_to_menu(); }>
+                                    {icon(Glyph::Check)}{t(T::Save)}
+                                </button>
+                            }
+                                .into_any()
                         }
-                            .into_any()
-                    } else {
-                        view! {
-                            <button
-                                class="btn ghost small"
-                                on:click=move |_| {
-                                    if editing.get_untracked() { rename() } else { editing.set(true) }
-                                }
-                            >
-                                {move || if editing.get() {
-                                    view! { {icon(Glyph::Check)}{t(T::Save)} }.into_any()
-                                } else {
-                                    view! { {icon(Glyph::Rename)}{t(T::Rename)} }.into_any()
-                                }}
-                            </button>
-                            <span class="spacer"></span>
-                            <button class="icon-btn" data-testid="project-instructions" aria-label=t(T::ProjectInstructions) data-tip=t(T::ProjectInstructions) aria-haspopup="dialog" on:click=move |_| instructions_open.set(true)>
-                                {icon(Glyph::Notes)}
-                            </button>
-                            <button class="icon-btn" aria-label=t(T::Duplicate) data-tip=t(T::Duplicate) on:click=duplicate>
-                                {icon(Glyph::Duplicate)}
-                            </button>
-                            <button class="icon-btn danger" aria-label=t(T::Delete) data-tip=t(T::Delete) on:click=move |_| confirming.set(true)>
-                                {icon(Glyph::Delete)}
-                            </button>
-                        }
-                            .into_any()
-                    }
-                }}
-            </div>
+                    }}
+                </div>
+            </Show>
             <Show when=move || instructions_open.get()>
                 <InstructionsDialog id=id.get_value() text=instructions open=instructions_open row=row/>
             </Show>
@@ -1168,13 +1247,13 @@ fn BoardCard(project: Project, page: Page) -> impl IntoView {
         .clone()
         .unwrap_or_else(|| t(T::Freeform).to_owned());
     let state = page.status(&project.id).as_str();
-    let tag = Tag::of(&project).label();
+    let tag = Tag::of(&project);
     view! {
         <article class=format!("board-card card interactive {state}") data-testid="board-card">
             <A href=format!("/projects/{}", project.id) attr:class="board-link">
                 <span class="project-name">{project.name.clone()}</span>
                 <span class="project-meta">
-                    <span class="badge">{tag}</span>
+                    <KindLabel glyph=tag.glyph() text=tag.label()/>
                     <span class="truncate">{system}</span>
                     <span>{ago(project.updated_at)}</span>
                 </span>
@@ -1182,6 +1261,18 @@ fn BoardCard(project: Project, page: Page) -> impl IntoView {
             <button class="icon-btn small danger" aria-label=t(T::Delete) data-tip=t(T::Delete) on:click=delete>{icon(Glyph::Close)}</button>
         </article>
     }
+}
+
+/// Whether the focus is where a card's own action left it: on nothing, or
+/// on a card's menu button (a reload builds the cards again in the same
+/// elements, so the button clicked keeps the focus). A field or a control
+/// the user went to meanwhile keeps it.
+fn focus_left_by_a_card() -> bool {
+    let doc = document();
+    doc.active_element().is_none_or(|a| {
+        doc.body().is_some_and(|b| *b == a)
+            || a.get_attribute("data-testid").as_deref() == Some("project-card-menu")
+    })
 }
 
 /// The name a rename sends: trimmed, `None` when nothing is left (the

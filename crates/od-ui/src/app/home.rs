@@ -10,7 +10,7 @@ use super::desktop;
 use super::ds_create::CreateFlow;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::query_param;
+use super::lib_ui::{KindLabel, query_param};
 use super::tasks::{Tasks, detached, live};
 use super::{Shell, api};
 use crate::i18n::{T, locale, t, tf};
@@ -1297,9 +1297,8 @@ fn TemplateCard(
     let hover = role.is_some().then(|| about.clone());
     let description = role.unwrap_or(about);
     let tint = format!("cover tint-{}", tint_of(&template.info.id));
-    let tag = Some(template.info.scenario.trim())
-        .filter(|s| !s.is_empty())
-        .map(super::templates_page::scenario_label);
+    // The same field as on the Templates page: the kind, with its icon.
+    let (kind_glyph, kind) = super::templates_page::kind_of(template.info.mode);
     let glyph = template_glyph(&template);
     let picked = template.clone();
     let picked_key = template.clone();
@@ -1342,7 +1341,7 @@ fn TemplateCard(
             <span class="template-body">
                 <span class="template-name">{name}</span>
                 <span class="template-desc">{description}</span>
-                {tag.map(|s| view! { <span class="template-meta">{s}</span> })}
+                <KindLabel glyph=kind_glyph text=kind/>
             </span>
         </div>
     }

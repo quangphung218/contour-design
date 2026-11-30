@@ -262,7 +262,7 @@ fn ImportPanel(rev: MemoryRev, advanced: Tasks) -> impl IntoView {
                                         let v = event_target_checked(&ev);
                                         found.update(|l| if let Some(row) = l.as_mut().and_then(|l| l.get_mut(i)) { row.0 = v; });
                                     })/>
-                                <span class="badge">{super::settings_page::memory_kind_label(&kind)}</span>
+                                <span class="badge outline">{super::settings_page::memory_kind_label(&kind)}</span>
                                 <span class="grow">{text}</span>
                             </li>
                         }).collect_view()}

@@ -534,13 +534,23 @@ pub fn in_locale(map: Option<&std::collections::BTreeMap<String, String>>) -> Op
 /// English, else its own name, a bare `kebab-case` id read as words.
 #[must_use]
 pub fn template_name(s: &SkillSummary) -> String {
-    let name = in_locale(s.info.display_name.as_ref())
+    shown_name(&s.info)
+}
+
+/// The name a skill or template shows: its display name in the UI
+/// language, else in English, else its id read as words
+/// (`motion-design` → "Motion design"; a skill saved before it had a
+/// display name has only its slug).
+#[must_use]
+pub fn shown_name(info: &od_contracts::SkillInfo) -> String {
+    let name = in_locale(info.display_name.as_ref())
+        .filter(|n| !n.trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| s.info.name.clone());
-    if name.contains(' ') || !name.contains('-') {
+        .unwrap_or_else(|| info.name.clone());
+    if name.contains(' ') || !name.contains(['-', '_']) {
         return name;
     }
-    let words = name.replace('-', " ");
+    let words = name.replace(['-', '_'], " ");
     let mut chars = words.chars();
     chars
         .next()

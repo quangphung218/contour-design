@@ -1,4 +1,4 @@
-//! Design systems (spec 1.4): browse "Your systems" and the bundled
+//! Design systems (spec 1.4): browse the Personal systems and the bundled
 //! presets (search, surface, category), and a kit view per system:
 //! palette, type, token contract, assets, showcase, tokens and DESIGN.md.
 //! User systems can be edited, reviewed (Looks good / Needs work with an
@@ -66,6 +66,14 @@ fn surface_label(s: Surface) -> &'static str {
     }
 }
 
+/// The platforms a design system is for, in the filter's order.
+const SURFACES: [Surface; 4] = [Surface::Web, Surface::Image, Surface::Video, Surface::Audio];
+
+/// Whether the platform filter shows: with two platforms or more to tell
+/// apart, or while one is picked (so it can be cleared).
+fn surface_filter_shown(platforms: usize, picked: bool) -> bool {
+    platforms > 1 || picked
+}
 #[component]
 pub fn DesignSystemsPage() -> impl IntoView {
     let shell = Shell::get();
@@ -200,9 +208,9 @@ pub fn DesignSystemsPage() -> impl IntoView {
                     {icon(Glyph::Add)}{t(T::Create)}
                 </button>
             </header>
-            <div class="segmented lib-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
-                {scope_tab(Scope::Mine, T::DsYourSystems)}
-                {scope_tab(Scope::Presets, T::DsPresets)}
+            <div class="segmented lib-tabs" role="tablist" aria-label=t(T::Source) on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                {scope_tab(Scope::Mine, T::ScopePersonal)}
+                {scope_tab(Scope::Presets, T::ScopeOfficial)}
             </div>
             <div class="lib-toolbar">
                 <label class="lib-search">
@@ -218,18 +226,24 @@ pub fn DesignSystemsPage() -> impl IntoView {
                         on:input=live(move |ev| query.set(event_target_value(&ev)))
                     />
                 </label>
-                <div class="segmented small" role="group" aria-label=t(T::Surface)>
-                    <button class="seg" aria-pressed=move || surface.get().is_none().to_string() on:click=move |_| surface.set(None)>
+                // One platform only ("All | Web 152"): nothing to filter, no
+                // filter, unless one is picked (it stays, to be cleared).
+                <Show when=move || surface_filter_shown(SURFACES.iter().filter(|sf| surface_count(**sf) > 0).count(), surface.get().is_some())>
+                <div class="chips" role="radiogroup" aria-label=t(T::Surface) data-testid="ds-surfaces" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                    <button class="chip" role="radio" aria-checked=move || surface.get().is_none().to_string()
+                        tabindex=move || super::focus::roving(surface.get().is_none()) on:click=move |_| surface.set(None)>
                         {t(T::AllFilter)}
                     </button>
-                    {[Surface::Web, Surface::Image, Surface::Video, Surface::Audio]
+                    {SURFACES
                         .into_iter()
                         .map(|sf| view! {
                             <Show when=move || { surface_count(sf) > 0 }>
                                 <button
-                                    class="seg"
+                                    class="chip"
+                                    role="radio"
                                     data-testid="ds-surface"
-                                    aria-pressed=move || (surface.get() == Some(sf)).to_string()
+                                    aria-checked=move || (surface.get() == Some(sf)).to_string()
+                                    tabindex=move || super::focus::roving(surface.get() == Some(sf))
                                     on:click=move |_| surface.set(Some(sf))
                                 >
                                     {surface_label(sf)}
@@ -239,6 +253,7 @@ pub fn DesignSystemsPage() -> impl IntoView {
                         })
                         .collect_view()}
                 </div>
+                </Show>
                 <select
                     class="select-auto small"
                     data-testid="ds-category"
@@ -527,7 +542,10 @@ fn DsDetail(
                 kit_tag.set_value(res.as_ref().ok().and_then(|k| k.tag.clone()));
                 kit.set(Some(res.map(|k| k.value)));
                 if running {
-                    gloo_timers::future::TimeoutFuture::new(POLL_MS).await;
+                    super::visible::pause(super::visible::job_pace(
+                        std::time::Duration::from_millis(POLL_MS.into()),
+                    ))
+                    .await;
                     // Refetch until the agent's revision is ready.
                     if let Ok(k) = api::get_tagged::<Kit>(&ds_url(&id, "kit")).await {
                         kit_tag.set_value(k.tag);
@@ -547,7 +565,10 @@ fn DsDetail(
         if running {
             let poll = poll.clone();
             detail.spawn(async move {
-                gloo_timers::future::TimeoutFuture::new(POLL_MS).await;
+                super::visible::pause(super::visible::job_pace(std::time::Duration::from_millis(
+                    POLL_MS.into(),
+                )))
+                .await;
                 poll();
             });
         }
@@ -1088,8 +1109,6 @@ fn DsDetail(
                     })
                     .collect_view()}
                 </div>
-                <span class="spacer"></span>
-                <span class="subtle small kit-keys">{if mine { t(T::KitKeysMine) } else { t(T::KitKeys) }}</span>
             </div>
             <input type="file" class="visually-hidden" aria-label=t(T::UploadFiles) multiple accept="image/*,.svg,.woff,.woff2,.ttf,.otf" node_ref=upload_ref data-testid="ds-asset-input" on:change=live(on_upload)/>
             {move || match kit.get() {
@@ -1152,8 +1171,8 @@ fn DsDetail(
                             None => view! {
                                 <div class="kit-md">
                                     <div class="row end">
-                                        <button class="btn small ghost" data-testid="ds-md-copy" on:click=move |_| copy_md()>{icon(Glyph::Duplicate)}{t(T::Copy)}</button>
-                                        {mine.then(|| view! { <button class="btn small" data-testid="ds-md-edit" on:click=move |_| start_edit()>{icon(Glyph::Rename)}{t(T::Edit)}</button> })}
+                                        <button class="btn small ghost" data-testid="ds-md-copy" aria-keyshortcuts="C" data-tip="C" on:click=move |_| copy_md()>{icon(Glyph::Duplicate)}{t(T::Copy)}</button>
+                                        {mine.then(|| view! { <button class="btn small" data-testid="ds-md-edit" aria-keyshortcuts="E" data-tip="E" on:click=move |_| start_edit()>{icon(Glyph::Rename)}{t(T::Edit)}</button> })}
                                     </div>
                                     <div class="md" data-testid="ds-md" inner_html=crate::markdown::to_html(&k.body)></div>
                                 </div>
@@ -1281,13 +1300,13 @@ fn KitOverview(
                 </p>
                 <p class="muted small">{tf(T::MissingTokens, &[&missing.to_string()])}</p>
                 {(mine && missing > 0).then(|| view! {
-                    <button class="btn small" data-testid="kit-rebuild" on:click=move |_| on_rebuild.run(())>{icon(Glyph::Refresh)}{t(T::RebuildTokens)}</button>
+                    <button class="btn small" data-testid="kit-rebuild" aria-keyshortcuts="R" data-tip="R" on:click=move |_| on_rebuild.run(())>{icon(Glyph::Refresh)}{t(T::RebuildTokens)}</button>
                 })}
             </section>
             <section class="card padded kit-module wide" data-testid="kit-assets">
                 <div class="row">
                     <h3 class="grow">{icon(Glyph::Image)}{t(T::BrandAssets)}</h3>
-                    {mine.then(|| view! { <button class="btn small" data-testid="kit-upload" on:click=move |_| on_upload.run(())>{icon(Glyph::Upload)}{t(T::UploadLogoOrFont)}</button> })}
+                    {mine.then(|| view! { <button class="btn small" data-testid="kit-upload" aria-keyshortcuts="U" data-tip="U" on:click=move |_| on_upload.run(())>{icon(Glyph::Upload)}{t(T::UploadLogoOrFont)}</button> })}
                 </div>
                 {if assets.is_empty() {
                     view! { <p class="muted small">{if mine { t(T::NoAssetsMine) } else { t(T::NoAssets) }}</p> }.into_any()
@@ -1371,6 +1390,20 @@ fn TokenTable(tokens: Vec<Token>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_platform_filter_shows_only_with_platforms_to_tell_apart() {
+        assert!(!surface_filter_shown(0, false));
+        assert!(
+            !surface_filter_shown(1, false),
+            "All | Web 152 filters nothing"
+        );
+        assert!(surface_filter_shown(2, false));
+        assert!(
+            surface_filter_shown(1, true),
+            "a picked one stays, to be cleared"
+        );
+    }
 
     #[test]
     fn bundled_package_note_is_not_shown() {

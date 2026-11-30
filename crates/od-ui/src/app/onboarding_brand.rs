@@ -55,7 +55,10 @@ pub fn BrandStep(
                 }
             };
             loop {
-                gloo_timers::future::TimeoutFuture::new(POLL_MS).await;
+                super::visible::pause(super::visible::job_pace(std::time::Duration::from_millis(
+                    POLL_MS.into(),
+                )))
+                .await;
                 let v = match api::get::<Value>(&format!(
                     "/api/design-systems/jobs/{}",
                     api::seg(&job)

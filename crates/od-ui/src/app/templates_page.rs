@@ -5,9 +5,11 @@
 
 use super::api;
 use super::export_menu::download;
+use super::files_panel::anchor_style;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::{Modal, copy_text, query_param};
+use super::lib_ui::{KindLabel, Modal, copy_text, query_param};
+use super::menu_scrim::MenuScrim;
 use super::tasks::{Tasks, live};
 use crate::i18n::{T, locale, t, tf};
 use leptos::prelude::*;
@@ -57,6 +59,20 @@ pub struct Saved {
 /// The type a template is filed under. A `template`-mode template (a
 /// dashboard) is a page that opens as a prototype project, so it is filed
 /// under Prototype: a "Template" type on a page of templates says nothing.
+/// A template's kind as the cards show it (Templates and Home alike):
+/// its label and icon.
+pub(crate) fn kind_of(m: SkillMode) -> (Glyph, String) {
+    let key = mode_key(m);
+    let glyph = match key.as_str() {
+        "deck" => Glyph::Deck,
+        "image" => Glyph::FileImage,
+        "video" => Glyph::Film,
+        "audio" => Glyph::Audio,
+        _ => Glyph::Prototype,
+    };
+    (glyph, mode_label(&key))
+}
+
 fn mode_key(m: SkillMode) -> String {
     if m == SkillMode::Template {
         return "prototype".to_owned();
@@ -164,6 +180,8 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
     let query = RwSignal::new(String::new());
     let search_ref = NodeRef::<leptos::html::Input>::new();
     let preview = RwSignal::new(None::<SkillSummary>);
+    let filters_open = RwSignal::new(false);
+    let filters_pos = RwSignal::new(String::new());
 
     let all = move || templates.get().unwrap_or_default();
     let modes = Memo::new(move |_| {
@@ -230,18 +248,43 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
                 <input class="input small" type="search" data-testid="tpl-search" node_ref=search_ref placeholder=t(T::SearchTemplates) aria-label=t(T::SearchTemplates)
                     prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
             </label>
-            <div class="segmented small" role="group" aria-label=t(T::Platform)>
-                {[("", T::AllFilter, Glyph::Grid), ("desktop", T::Desktop, Glyph::Desktop), ("mobile", T::Mobile, Glyph::Phone)].into_iter().map(|(p, label, glyph)| view! {
-                    <button class="seg" data-testid=format!("tpl-platform-{}", if p.is_empty() { "all" } else { p }) aria-pressed=move || (platform.get() == p).to_string() on:click=move |_| platform.set(p.to_owned())>{icon(glyph)}{t(label)}</button>
-                }).collect_view()}
+            // Device and industry: one "Filters" pop-up, so the page keeps
+            // one row of type chips and one of search.
+            <div class="menu-wrap">
+                <button class="btn small" data-testid="tpl-filters" aria-haspopup="true"
+                    aria-expanded=move || filters_open.get().to_string()
+                    on:click=move |ev| { filters_pos.set(anchor_style(&ev, true)); filters_open.update(|o| *o = !*o); }>
+                    {icon(Glyph::Tweaks)}{t(T::Filters)}
+                    {move || {
+                        let n = usize::from(!platform.get().is_empty()) + usize::from(!scenario.get().is_empty());
+                        (n > 0).then(|| view! { <span class="count-badge" data-testid="tpl-filters-count">{n}</span> })
+                    }}
+                    {icon(Glyph::ChevronDown)}
+                </button>
+                <Show when=move || filters_open.get()>
+                    <MenuScrim on_close=move || filters_open.set(false)/>
+                    <div class="menu filter-pop" role="group" aria-label=t(T::Filters) data-testid="tpl-filters-pop" style=move || filters_pos.get()>
+                        <label class="field">
+                            <span>{t(T::Platform)}</span>
+                            <select class="input small" data-testid="tpl-platform" prop:value=move || platform.get() on:change=live(move |ev| platform.set(event_target_value(&ev)))>
+                                <option value="">{t(T::AllDevices)}</option>
+                                <option value="desktop">{t(T::Desktop)}</option>
+                                <option value="mobile">{t(T::Mobile)}</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>{t(T::Industry)}</span>
+                            <select class="input small" data-testid="tpl-scenario" prop:value=move || scenario.get() on:change=live(move |ev| scenario.set(event_target_value(&ev)))>
+                                <option value="">{t(T::AllIndustries)}</option>
+                                {move || scenarios.get().into_iter().map(|s| {
+                                    let label = scenario_label(&s);
+                                    view! { <option value=s.clone()>{label}</option> }
+                                }).collect_view()}
+                            </select>
+                        </label>
+                    </div>
+                </Show>
             </div>
-            <select class="select-auto small" data-testid="tpl-scenario" aria-label=t(T::Industry) prop:value=move || scenario.get() on:change=live(move |ev| scenario.set(event_target_value(&ev)))>
-                <option value="">{t(T::AllIndustries)}</option>
-                {move || scenarios.get().into_iter().map(|s| {
-                    let label = scenario_label(&s);
-                    view! { <option value=s.clone()>{label}</option> }
-                }).collect_view()}
-            </select>
             <span class="count-badge">{move || tf(T::TemplatesCount, &[&visible.with(Vec::len).to_string()])}</span>
         </div>
         <div class="template-grid lib-template-grid" data-testid="tpl-grid">
@@ -284,7 +327,7 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
                             <span class="template-body">
                                 <span class="template-name">{name}</span>
                                 <span class="template-desc">{description_of(&s)}</span>
-                                <span class="template-meta">{mode_label(&mode_key(s.info.mode))}</span>
+                                {let (glyph, kind) = kind_of(s.info.mode); view! { <KindLabel glyph=glyph text=kind/> }}
                             </span>
                         </div>
                     }
@@ -404,7 +447,7 @@ fn TemplatePreview(template: SkillSummary, on_close: Callback<()>) -> impl IntoV
                 </div>
                 <aside class="tpl-side">
                     <div class="row wrap">
-                        <span class="badge outline">{mode_label(&mode_key(template.info.mode))}</span>
+                        {let (glyph, kind) = kind_of(template.info.mode); view! { <KindLabel glyph=glyph text=kind/> }}
                         {(!template.info.scenario.is_empty()).then(|| view! { <span class="badge outline">{scenario_label(&template.info.scenario)}</span> })}
                     </div>
                     {(!prompt.is_empty()).then(|| view! {

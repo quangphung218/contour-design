@@ -8,6 +8,16 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Contour asks only for running and recent runs, and every poll pauses while the window is hidden; terminals load on first use (#402).
+- The app opens faster: start-up work runs in parallel, finished runs are not read again, and the agent list is kept between requests (#398).
+- Every page header shares one layout, and a card's kind shows as an icon with text instead of a badge. (#401)
+- Skills show the name typed when they were made, and their category chips fold into eight groups on one row. (#401)
+- Below 1200 px the sidebar starts as icons unless you chose otherwise; small icon buttons are at least 24 px. (#401)
+- Project cards keep their actions in one ⋯ menu and show a status only when it needs a look; Home shows the same cards. (#403)
+- Library pages use the same tabs: Personal before Official, filters as chips, and Templates' device and industry in one Filters menu. (#403)
+
 ### Fixed
 
 - Studio shows one result line per finished turn, at most three next steps, and groups preview tools under Edit, zoom and More menus.
