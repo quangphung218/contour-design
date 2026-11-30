@@ -11,6 +11,9 @@ All notable changes to Contour are recorded here. The format follows
 ### Changed
 
 - The app opens faster: start-up work runs in parallel, finished runs are not read again, and the agent list is kept between requests (#398).
+- Every page header shares one layout, and a card's kind shows as an icon with text instead of a badge.
+- Skills show the name typed when they were made, and their category chips fold into eight groups on one row.
+- Below 1200 px the sidebar starts as icons unless you chose otherwise; small icon buttons are at least 24 px.
 
 ## [0.2.0-beta.79] - 2026-11-30
 
