@@ -586,7 +586,7 @@ fn a_database_from_before_turn_skills_opens_with_none() {
     conn.execute_batch(&format!(
         "ALTER TABLE messages DROP COLUMN skills_json; \
          ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
-        db::schema_version() - 2
+        db::schema_version() - 3
     ))
     .unwrap();
     drop(conn);
@@ -638,7 +638,7 @@ fn a_database_from_before_page_digest_keeps_its_comments() {
     let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
     conn.execute_batch(&format!(
         "ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
-        db::schema_version() - 1
+        db::schema_version() - 2
     ))
     .unwrap();
     drop(conn);
@@ -669,4 +669,30 @@ fn a_database_from_before_page_digest_keeps_its_comments() {
         [Some(page.clone()), Some(page)],
         "the old one got the current page when the new one was made"
     );
+}
+
+/// A database from before the index on running turns gets it on open.
+#[test]
+fn a_database_from_before_the_running_index_gets_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    drop(open(tmp.path()));
+    let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
+    conn.execute_batch(&format!(
+        "DROP INDEX idx_messages_running; PRAGMA user_version = {};",
+        db::schema_version() - 1
+    ))
+    .unwrap();
+    drop(conn);
+    let store = open(tmp.path());
+    let n: i64 = store
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type = 'index' AND name = 'idx_messages_running'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(n, 1);
 }
