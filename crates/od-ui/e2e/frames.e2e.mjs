@@ -131,24 +131,11 @@ async function run(engine, name, deck) {
       if (m.type() === 'error' && m.text().includes('panicked at')) errors.push(m.text().slice(0, 500));
     });
 
-    // Playwright's WebKit on the Linux runner sometimes leaves the first
-    // burst of a page's requests open for good, while the daemon answers
-    // node and a new fetch from the same page in milliseconds (logged on
-    // #407; macOS WebKit and Chromium never do). Load the page once more
-    // then, and say so, rather than fail on the runner's network process.
-    const loaded = async (first) => {
-      if (await first.waitFor({ timeout: 15000 }).then(() => true, () => false)) return;
-      log(name, 'nothing after 15 s; open requests:', JSON.stringify([...open.values()]), '- loading the page again');
-      open.clear();
-      await page.reload();
-    };
-
     // --- Deck: 40 thumbnails, the ones near the rail's view live.
     await deck.write(DECK('A'));
     await page.goto(`${BASE}/projects/${deck.id}`);
     const rail = page.getByTestId('thumb-rail');
     const thumbs = page.getByTestId('deck-thumb');
-    await loaded(thumbs.first());
     await until(async () => (await thumbs.count()) === SLIDES || `${await thumbs.count()} thumbs`, `${SLIDES} thumbnails`);
     const live = () => page.locator('iframe[data-thumb]').count();
     const copy = (i) => page.locator(`iframe[data-thumb="${i}"]`);
@@ -227,7 +214,6 @@ async function run(engine, name, deck) {
     // --- Projects: covers load near the view and go far from it.
     await page.goto(`${BASE}/projects`);
     const cards = page.getByTestId('project-card');
-    await loaded(cards.first());
     await until(async () => (await cards.count()) >= PROJECTS || `${await cards.count()} cards`, `${PROJECTS} project cards`);
     const covers = () => page.locator('iframe.cover-frame').count();
     const firstCover = cards.first().locator('iframe.cover-frame');
