@@ -975,7 +975,7 @@ fn ProvidersView() -> impl IntoView {
                 view! {
                     <section class="card padded provider-card" data-testid=format!("provider-{id}")>
                         <div class="row">
-                            <h3 class="grow">{name}</h3>
+                            <h2 class="grow">{name}</h2>
                             {move || if configured() {
                                 view! { <span class="badge success" data-testid=format!("provider-configured-{id}")>{if from_env() { t(T::KeyFromEnv).to_owned() } else { tf(T::KeySaved, &[&tail()]) }}</span> }.into_any()
                             } else {

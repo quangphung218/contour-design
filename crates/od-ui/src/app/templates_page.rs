@@ -528,7 +528,7 @@ fn PromptGallery(
                         view! {
                             <article class="card padded prompt-card" data-testid="prompt-card">
                                 <span class=format!("prompt-cover tint-{}", super::lib_ui::tint(&p.id)) aria-hidden="true">{icon(if surface == "video" { Glyph::Video } else { Glyph::Image })}</span>
-                                <h3>{p.title.clone()}</h3>
+                                <h2>{p.title.clone()}</h2>
                                 <p class="muted small">{p.summary.clone()}</p>
                                 <div class="row wrap">
                                     <span class="badge outline">{p.category.clone()}</span>

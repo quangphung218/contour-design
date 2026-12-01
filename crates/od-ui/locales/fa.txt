@@ -562,6 +562,7 @@ CloseTab = بستن تب
 QuickOpen = رفتن به فایل
 SwitcherPlaceholder = نام فایل را تایپ کنید…
 SwitcherEmpty = فایل مطابقی نیست
+SwitcherResults = فایل‌های منطبق
 RecentBadge = اخیر
 # Studio: preview
 Preview = پیش‌نمایش
@@ -1440,6 +1441,7 @@ CommandPalette = پالت فرمان
 PaletteTrigger = جست‌وجو یا اجرای یک فرمان
 PalettePlaceholder = یک فرمان، صفحه، پروژه یا فایل تایپ کنید…
 PaletteEmpty = چیزی با \"{0}\" مطابقت ندارد.
+PaletteResults = فرمان‌های منطبق
 PaletteActions = فرمان
 PaletteStudio = Studio
 PaletteMove = جابه‌جایی

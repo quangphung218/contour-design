@@ -4,6 +4,7 @@
 
 use super::icons::{Glyph, icon};
 use super::studio::{StudioCtx, file_glyph};
+use super::switcher::{active_option, option_id};
 use super::tasks;
 use super::tasks::live;
 use super::{Shell, api, terminal};
@@ -17,6 +18,9 @@ use od_contracts::ProjectsResponse;
 const MAX_RESULTS: usize = 60;
 /// Projects listed before the user types.
 const RECENT_PROJECTS: usize = 5;
+/// The results list's id: the input's `aria-controls`, and the stem of each
+/// option's id for its `aria-activedescendant`.
+const PALETTE_LIST: &str = "palette-list";
 
 #[derive(Clone)]
 enum Action {
@@ -349,7 +353,12 @@ pub fn CommandPalette() -> impl IntoView {
                         node_ref=input
                         data-testid="palette-input"
                         role="combobox"
-                        aria-expanded="true"
+                        aria-expanded=move || (!results.with(Vec::is_empty)).to_string()
+                        aria-autocomplete="list"
+                        aria-controls=PALETTE_LIST
+                        aria-activedescendant=move || {
+                            active_option(PALETTE_LIST, selected.get(), results.with(Vec::len))
+                        }
                         placeholder=t(T::PalettePlaceholder)
                         prop:value=move || query.get()
                         on:input=live(move |ev| {
@@ -360,11 +369,12 @@ pub fn CommandPalette() -> impl IntoView {
                     />
                     <kbd>"Esc"</kbd>
                 </div>
-                <ul class="switcher-list" role="listbox">
+                <ul class="switcher-list" role="listbox" id=PALETTE_LIST hidden=move || results.with(Vec::is_empty) aria-label=t(T::PaletteResults)>
                     {move || {
                         let list = results.get();
                         if list.is_empty() {
-                            return view! { <li class="empty small">{tf(T::PaletteEmpty, &[&query.get()])}</li> }.into_any();
+                            // The empty line is beside the list: a listbox holds options only.
+                            return ().into_any();
                         }
                         let run = run.clone();
                         list.into_iter()
@@ -377,6 +387,7 @@ pub fn CommandPalette() -> impl IntoView {
                                         class="switcher-item"
                                         class:selected=move || selected.get() == i
                                         role="option"
+                                        id=option_id(PALETTE_LIST, i)
                                         aria-selected=move || (selected.get() == i).to_string()
                                         data-testid="palette-item"
                                         on:mousemove=move |_| selected.set(i)
@@ -398,6 +409,7 @@ pub fn CommandPalette() -> impl IntoView {
                             .into_any()
                     }}
                 </ul>
+                {move || results.with(Vec::is_empty).then(|| view! { <p class="empty small switcher-empty">{tf(T::PaletteEmpty, &[&query.get()])}</p> })}
                 <div class="palette-foot subtle">
                     <span><kbd>"↑"</kbd><kbd>"↓"</kbd>{t(T::PaletteMove)}</span>
                     <span><kbd>"Enter"</kbd>{t(T::PaletteRun)}</span>

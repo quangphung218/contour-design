@@ -562,6 +562,7 @@ CloseTab = Lap bezárása
 QuickOpen = Ugrás fájlhoz
 SwitcherPlaceholder = Írj be egy fájlnevet…
 SwitcherEmpty = Nincs egyező fájl
+SwitcherResults = Egyező fájlok
 RecentBadge = friss
 # Studio: preview
 Preview = Előnézet
@@ -1440,6 +1441,7 @@ CommandPalette = Parancspaletta
 PaletteTrigger = Keress vagy futtass parancsot
 PalettePlaceholder = Írj be egy parancsot, oldalt, projektet vagy fájlt…
 PaletteEmpty = Nincs találat erre: \"{0}\".
+PaletteResults = Egyező parancsok
 PaletteActions = Parancs
 PaletteStudio = Studio
 PaletteMove = mozgás

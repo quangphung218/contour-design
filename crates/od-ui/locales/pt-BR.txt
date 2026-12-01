@@ -561,6 +561,7 @@ CloseTab = Fechar aba
 QuickOpen = Ir para arquivo
 SwitcherPlaceholder = Digite um nome de arquivo…
 SwitcherEmpty = Nenhum arquivo correspondente
+SwitcherResults = Arquivos correspondentes
 RecentBadge = recente
 # Studio: preview
 Preview = Prévia
@@ -1439,6 +1440,7 @@ CommandPalette = Paleta de comandos
 PaletteTrigger = Buscar ou executar um comando
 PalettePlaceholder = Digite um comando, página, projeto ou arquivo…
 PaletteEmpty = Nada corresponde a \"{0}\".
+PaletteResults = Comandos correspondentes
 PaletteActions = Comando
 PaletteStudio = Studio
 PaletteMove = mover

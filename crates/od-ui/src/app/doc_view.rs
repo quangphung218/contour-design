@@ -426,7 +426,7 @@ fn OfficeText(ctx: StudioCtx, path: String) -> impl IntoView {
                     {empty.then(|| view! { <p class="muted">{t(T::OfficeNoText)}</p> })}
                     {doc.sections.into_iter().map(|s| view! {
                         <section class="office-section">
-                            {(!s.title.is_empty()).then(|| view! { <h3 class="eyebrow">{tf(label, &[&s.title])}</h3> })}
+                            {(!s.title.is_empty()).then(|| view! { <h2 class="eyebrow">{tf(label, &[&s.title])}</h2> })}
                             <pre class="office-body">{s.text}</pre>
                         </section>
                     }).collect_view()}

@@ -561,6 +561,7 @@ CloseTab = Zamknij kartę
 QuickOpen = Przejdź do pliku
 SwitcherPlaceholder = Wpisz nazwę pliku…
 SwitcherEmpty = Brak pasujących plików
+SwitcherResults = Pasujące pliki
 RecentBadge = ostatnie
 # Studio: preview
 Preview = Podgląd
@@ -1439,6 +1440,7 @@ CommandPalette = Paleta poleceń
 PaletteTrigger = Szukaj lub uruchom polecenie
 PalettePlaceholder = Wpisz polecenie, stronę, projekt lub plik…
 PaletteEmpty = Nic nie pasuje do \"{0}\".
+PaletteResults = Pasujące polecenia
 PaletteActions = Polecenie
 PaletteStudio = Studio
 PaletteMove = wybierz

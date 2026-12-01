@@ -963,7 +963,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .composer-actions { display: flex; align-items: center; gap: var(--space-1-5); padding: var(--space-1) var(--space-1-5) var(--space-1-5); }
 .send-btn.is-queue { --btn-bg: var(--color-fill); --btn-border: transparent; box-shadow: none; }
 .qform { padding: var(--space-3-5); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface-raised); box-shadow: var(--shadow-xs); }
-.qform h3 { margin-bottom: var(--space-3); }
+.qform h2 { margin-bottom: var(--space-3); font-size: var(--text-base); letter-spacing: inherit; line-height: inherit; }
 .qfield { border: 0; padding: 0; margin: 0 0 var(--space-3-5); }
 .qfield legend { padding: 0; margin-bottom: var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .opts { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
@@ -1300,6 +1300,8 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .switcher-input { flex: 1; height: 100%; border: 0; outline: none; background: transparent; color: var(--color-text); font-size: var(--text-md); }
 .switcher-input::placeholder { color: var(--color-text-tertiary); }
 .switcher-list { list-style: none; margin: 0; padding: var(--space-1-5); max-height: 50vh; overflow-y: auto; }
+/* the no-match line sits beside the (hidden) list, where its row was */
+.switcher .switcher-empty { margin: var(--space-1-5); }
 .switcher-item { display: flex; align-items: center; gap: var(--space-2-5); height: 36px; padding: 0 var(--space-2-5); border-radius: var(--radius-md); color: var(--color-text-secondary); cursor: pointer; }
 .switcher-item .ico { width: var(--icon-sm); height: var(--icon-sm); color: var(--color-text-tertiary); }
 .switcher-item.selected { background: var(--color-accent-soft); color: var(--color-text); }
@@ -1716,7 +1718,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .brand-ready .row.tight { gap: var(--space-1-5); }
 .office-text { align-self: stretch; width: 100%; overflow: auto; padding: var(--space-4) var(--space-5); background: var(--color-surface-raised); }
 .office-section + .office-section { margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--color-border-subtle); }
-.office-section h3 { margin: 0 0 var(--space-2); }
+.office-section h2 { margin: 0 0 var(--space-2); line-height: inherit; }
 .office-body { margin: 0; white-space: pre-wrap; font-family: var(--font-sans); font-size: var(--text-sm); line-height: 1.6; tab-size: 4; }
 
 /* ---------- live artifacts ---------- */

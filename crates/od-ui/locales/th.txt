@@ -562,6 +562,7 @@ CloseTab = ปิดแท็บ
 QuickOpen = ไปที่ไฟล์
 SwitcherPlaceholder = พิมพ์ชื่อไฟล์…
 SwitcherEmpty = ไม่มีไฟล์ที่ตรงกัน
+SwitcherResults = ไฟล์ที่ตรงกัน
 RecentBadge = ล่าสุด
 # Studio: preview
 Preview = ตัวอย่าง
@@ -1440,6 +1441,7 @@ CommandPalette = พาเลตคำสั่ง
 PaletteTrigger = ค้นหาหรือรันคำสั่ง
 PalettePlaceholder = พิมพ์คำสั่ง หน้า โปรเจกต์ หรือไฟล์…
 PaletteEmpty = ไม่มีรายการที่ตรงกับ \"{0}\"
+PaletteResults = คำสั่งที่ตรงกัน
 PaletteActions = คำสั่ง
 PaletteStudio = Studio
 PaletteMove = เลื่อน

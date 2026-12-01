@@ -562,6 +562,7 @@ CloseTab = Tutup tab
 QuickOpen = Buka file
 SwitcherPlaceholder = Ketik nama file…
 SwitcherEmpty = Tidak ada file yang cocok
+SwitcherResults = File yang cocok
 RecentBadge = terbaru
 # Studio: preview
 Preview = Pratinjau
@@ -1440,6 +1441,7 @@ CommandPalette = Palet perintah
 PaletteTrigger = Cari atau jalankan perintah
 PalettePlaceholder = Ketik perintah, halaman, proyek, atau file…
 PaletteEmpty = Tidak ada yang cocok dengan \"{0}\".
+PaletteResults = Perintah yang cocok
 PaletteActions = Perintah
 PaletteStudio = Studio
 PaletteMove = pindah

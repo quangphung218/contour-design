@@ -790,6 +790,7 @@ messages! {
     QuickOpen => "Go to file", "Mở file";
     SwitcherPlaceholder => "Type a file name…", "Gõ tên file…";
     SwitcherEmpty => "No matching files", "Không có file khớp";
+    SwitcherResults => "Matching files", "File khớp";
     RecentBadge => "recent", "gần đây";
 
     // Studio: preview
@@ -1691,6 +1692,7 @@ messages! {
     PaletteTrigger => "Search or run a command", "Tìm hoặc chạy lệnh";
     PalettePlaceholder => "Type a command, a page, a project or a file…", "Gõ tên lệnh, trang, project hoặc file…";
     PaletteEmpty => "Nothing matches \"{0}\".", "Không có gì khớp với \"{0}\".";
+    PaletteResults => "Matching commands", "Lệnh khớp";
     PaletteActions => "Command", "Lệnh";
     PaletteStudio => "Studio", "Studio";
     PaletteMove => "move", "chọn";

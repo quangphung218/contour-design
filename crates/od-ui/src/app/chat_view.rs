@@ -2076,7 +2076,7 @@ fn QuestionFormView(form: QuestionForm, enabled: Signal<bool>) -> impl IntoView 
 
     view! {
         <form class="qform" data-testid="question-form" on:submit=|ev| ev.prevent_default()>
-            {form.with_value(|f| (!f.title.is_empty()).then(|| view! { <h3>{f.title.clone()}</h3> }))}
+            {form.with_value(|f| (!f.title.is_empty()).then(|| view! { <h2>{f.title.clone()}</h2> }))}
             {form
                 .with_value(|f| f.questions.clone())
                 .into_iter()
