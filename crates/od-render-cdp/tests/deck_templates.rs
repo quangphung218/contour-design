@@ -6,14 +6,17 @@
 //! (`standalone::bundle`, lenient): the renderer loads the page alone, so a
 //! template's `assets/` must be inlined first.
 //!
-//! By default a sample runs: one bundled template per way a deck printed
-//! wrong, and decks written here for what no bundled one does.
-//! `OD_DECK_TEMPLATES=all` runs every bundled deck: each `example.html` in
-//! `content/design-templates` and `content/skills` with slide markup, found
-//! as `od-preview`'s `bundled_decks_stay_decks` finds them (68 in Nov 2026,
-//! about 8 min in a debug build). A comma-separated list of folder names,
-//! or of the decks written here, runs those. `OD_DECK_DUMP=<dir>` writes
-//! each deck's PDF and slide screenshots to `<dir>/<deck>/` to look at.
+//! By default a sample runs, one test per deck so the decks print in
+//! parallel: one bundled template per way a deck printed wrong
+//! ([`SAMPLE`]), and decks written here for what no bundled one does
+//! ([`written`]). `OD_DECK_TEMPLATES=all` makes
+//! `bundled_deck_templates_print_as_their_slides_look` run every bundled
+//! deck: each `example.html` in `content/design-templates` and
+//! `content/skills` with slide markup, found as `od-preview`'s
+//! `bundled_decks_stay_decks` finds them (68 in Nov 2026, about 8 min in a
+//! debug build). A comma-separated list of folder names, or of the decks
+//! written here, runs those. `OD_DECK_DUMP=<dir>` writes each deck's PDF
+//! and slide screenshots to `<dir>/<deck>/` to look at.
 //!
 //! Needs Chrome (see `chrome.rs`); `OD_SKIP_CHROME_TESTS=1` skips it.
 
@@ -308,14 +311,82 @@ struct Deck {
     backgrounds: Vec<[u8; 3]>,
 }
 
+/// One test per deck of the default run: [`SAMPLE`] and [`written`],
+/// listed in `DECK_TESTS` (checked against both by
+/// `a_test_prints_each_sampled_and_written_deck`).
+macro_rules! deck_tests {
+    ($($test:ident => $deck:literal,)*) => {
+        /// The decks the tests below print, one each.
+        const DECK_TESTS: &[&str] = &[$($deck),*];
+        $(
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn $test() {
+                if chrome_skipped() {
+                    return;
+                }
+                print_as_their_slides_look(vec![deck($deck)]).await;
+            }
+        )*
+    };
+}
+
+deck_tests! {
+    prints_html_ppt_zhangzara_block_frame => "html-ppt-zhangzara-block-frame",
+    prints_html_ppt_zhangzara_mat => "html-ppt-zhangzara-mat",
+    prints_html_ppt_zhangzara_soft_editorial => "html-ppt-zhangzara-soft-editorial",
+    prints_html_ppt_zhangzara_pin_and_paper => "html-ppt-zhangzara-pin-and-paper",
+    prints_html_ppt_graphify_dark_graph => "html-ppt-graphify-dark-graph",
+    prints_fixed_in_contained_slides => "fixed-in-contained-slides",
+    prints_script_follows_active => "script-follows-active",
+    prints_script_keeps_one_active => "script-keeps-one-active",
+    prints_padded_slides => "padded-slides",
+    prints_framed_deck => "framed-deck",
+    prints_animated_strip => "animated-strip",
+    prints_containing_chain => "containing-chain",
+    prints_stacking_chain => "stacking-chain",
+    prints_will_change_strip => "will-change-strip",
+}
+
+/// The default run prints every deck of [`SAMPLE`] and [`written`], each
+/// once: a deck dropped from `deck_tests!` would no longer be checked.
+#[test]
+fn a_test_prints_each_sampled_and_written_deck() {
+    let mut want: Vec<String> = SAMPLE
+        .iter()
+        .map(|n| (*n).to_owned())
+        .chain(written().into_iter().map(|d| d.name))
+        .collect();
+    let mut have: Vec<String> = DECK_TESTS.iter().map(|n| (*n).to_owned()).collect();
+    want.sort();
+    have.sort();
+    assert_eq!(have, want, "decks with a test of their own");
+}
+
+/// Every bundled deck with `OD_DECK_TEMPLATES=all`, or the comma-separated
+/// decks it names, in one test. Without it the tests above cover the sample.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bundled_deck_templates_print_as_their_slides_look() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    if chrome_skipped() {
         return;
     }
+    let Some(decks) = chosen_decks() else {
+        eprintln!("OD_DECK_TEMPLATES is not set: the per-deck tests print the sample");
+        return;
+    };
+    print_as_their_slides_look(decks).await;
+}
+
+fn chrome_skipped() -> bool {
+    let skip = std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1");
+    if skip {
+        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    }
+    skip
+}
+
+/// Prints each of `decks` to PDF and compares every page with its slide.
+async fn print_as_their_slides_look(decks: Vec<Deck>) {
     let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
-    let decks = decks();
     let scratch = tempfile::tempdir().unwrap();
     let mut wrong = Vec::new();
     for Deck {
@@ -415,99 +486,106 @@ async fn bundled_deck_templates_print_as_their_slides_look() {
     );
 }
 
-/// The sample and the decks written here; every bundled deck with
-/// `OD_DECK_TEMPLATES=all`; or the comma-separated folders it names.
-fn decks() -> Vec<Deck> {
+/// Every bundled deck with `OD_DECK_TEMPLATES=all`, or the comma-separated
+/// folders (or decks written here) it names; `None` when it is unset or empty.
+fn chosen_decks() -> Option<Vec<Deck>> {
+    match std::env::var("OD_DECK_TEMPLATES").ok().as_deref() {
+        Some("all") => {
+            let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+            Some(
+                bundled(&content)
+                    .iter()
+                    .map(|(n, d)| load(n, d))
+                    .chain(written())
+                    .collect(),
+            )
+        }
+        Some(list) if !list.trim().is_empty() => {
+            Some(list.split(',').map(str::trim).map(deck).collect())
+        }
+        _ => None,
+    }
+}
+
+/// The deck written here named `name`, else the bundled deck in that folder.
+fn deck(name: &str) -> Deck {
+    if let Some(deck) = written().into_iter().find(|d| d.name == name) {
+        return deck;
+    }
     let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-    let all = bundled(&content);
-    let pick = |name: &str| {
-        all.iter()
-            .find(|(n, _)| n == name)
-            .unwrap_or_else(|| panic!("{name} is not a bundled deck"))
-            .1
-            .clone()
-    };
-    let load = |name: &str, dir: &Path| Deck {
+    let dir = bundled(&content)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("{name} is not a bundled deck"))
+        .1;
+    load(name, &dir)
+}
+
+/// The bundled deck in `dir`, as the export route bundles it.
+fn load(name: &str, dir: &Path) -> Deck {
+    Deck {
         name: name.to_owned(),
         html: bundled_html(dir),
         backgrounds: Vec::new(),
-    };
-    let written = || {
-        [
-            (
-                "fixed-in-contained-slides",
-                FIXED_IN_CONTAINED_SLIDES,
-                vec![[244, 239, 230]; 3],
-            ),
-            (
-                "script-follows-active",
-                SCRIPT_FOLLOWS_ACTIVE,
-                vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
-            ),
-            (
-                "script-keeps-one-active",
-                SCRIPT_KEEPS_ONE_ACTIVE,
-                vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
-            ),
-            (
-                "padded-slides",
-                PADDED_SLIDES,
-                vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
-            ),
-            (
-                "framed-deck",
-                FRAMED_DECK,
-                vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
-            ),
-            (
-                "animated-strip",
-                ANIMATED_STRIP,
-                vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
-            ),
-            (
-                "containing-chain",
-                CONTAINING_CHAIN,
-                vec![[244, 239, 230], [232, 240, 224], [240, 224, 232]],
-            ),
-            (
-                "stacking-chain",
-                STACKING_CHAIN,
-                vec![[244, 239, 230], [232, 240, 224], [240, 224, 232]],
-            ),
-            (
-                "will-change-strip",
-                WILL_CHANGE_STRIP,
-                vec![[244, 239, 230], [232, 240, 224], [240, 224, 232]],
-            ),
-        ]
-        .map(|(name, html, backgrounds)| Deck {
-            name: name.to_owned(),
-            html: html.to_owned(),
-            backgrounds,
-        })
-    };
-    match std::env::var("OD_DECK_TEMPLATES").ok().as_deref() {
-        Some("all") => all
-            .iter()
-            .map(|(n, d)| load(n, d))
-            .chain(written())
-            .collect(),
-        Some(list) if !list.trim().is_empty() => {
-            let written = written();
-            list.split(',')
-                .map(str::trim)
-                .map(|n| match written.iter().find(|d| d.name == n) {
-                    Some(deck) => deck.clone(),
-                    None => load(n, &pick(n)),
-                })
-                .collect()
-        }
-        _ => SAMPLE
-            .iter()
-            .map(|n| load(n, &pick(n)))
-            .chain(written())
-            .collect(),
     }
+}
+
+/// The decks written here, each slide's background with them.
+fn written() -> Vec<Deck> {
+    [
+        (
+            "fixed-in-contained-slides",
+            FIXED_IN_CONTAINED_SLIDES,
+            vec![[244, 239, 230]; 3],
+        ),
+        (
+            "script-follows-active",
+            SCRIPT_FOLLOWS_ACTIVE,
+            vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
+        ),
+        (
+            "script-keeps-one-active",
+            SCRIPT_KEEPS_ONE_ACTIVE,
+            vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
+        ),
+        (
+            "padded-slides",
+            PADDED_SLIDES,
+            vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
+        ),
+        (
+            "framed-deck",
+            FRAMED_DECK,
+            vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
+        ),
+        (
+            "animated-strip",
+            ANIMATED_STRIP,
+            vec![[27, 58, 92], [244, 239, 230], [122, 46, 46]],
+        ),
+        (
+            "containing-chain",
+            CONTAINING_CHAIN,
+            vec![[244, 239, 230], [232, 240, 224], [240, 224, 232]],
+        ),
+        (
+            "stacking-chain",
+            STACKING_CHAIN,
+            vec![[244, 239, 230], [232, 240, 224], [240, 224, 232]],
+        ),
+        (
+            "will-change-strip",
+            WILL_CHANGE_STRIP,
+            vec![[244, 239, 230], [232, 240, 224], [240, 224, 232]],
+        ),
+    ]
+    .into_iter()
+    .map(|(name, html, backgrounds)| Deck {
+        name: name.to_owned(),
+        html: html.to_owned(),
+        backgrounds,
+    })
+    .collect()
 }
 
 /// Every bundled `example.html` with slide markup, by folder name.
