@@ -267,6 +267,10 @@ the left. The preview in the middle shows *The agent is working*, then the
 page as soon as the first HTML file is written. The file list is on the
 right. When the turn ends, the chat says **Done** with the files it wrote.
 
+**Have a video to copy?** Pick **Motion**, attach the video or paste its
+link, and ask for a film like it. A link needs the network: Contour
+downloads it with yt-dlp ([details](features.md#media)).
+
 ## 4. Change it: comment or edit
 
 **Ask the agent with a comment.**

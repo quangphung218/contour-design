@@ -92,7 +92,8 @@ The full walk-through, with what you see at each step, is in [Getting started](d
   </tr>
 </table>
 
-More: decks with speaker notes, terminal tabs, automations on a schedule, an MCP server and the `od` CLI.
+More: Motion films from a video link you paste (needs the network, downloaded with yt-dlp), decks with
+speaker notes, terminal tabs, automations on a schedule, an MCP server and the `od` CLI.
 See [Features](docs/features.md).
 
 ## Download

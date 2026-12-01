@@ -1,10 +1,9 @@
 # Status
 
 What works in Contour today, how each part was checked, and what has not been checked. Last updated
-2026-11-19, for `0.2.0-beta.50`. `main` at `2064d77` (#265) adds what is under Unreleased in the
-changelog (the quit dialog for running agents, suggestions under a turn), checked by tests only so far. Each user-visible change is in
-[CHANGELOG.md](../CHANGELOG.md); the feature-by-feature comparison with OpenDesign is in
-[parity.md](parity.md).
+2026-12-01, for `0.2.0-beta.82` and what is under Unreleased in the changelog (`main` at `c557813`, #432).
+Each user-visible change is in [CHANGELOG.md](../CHANGELOG.md); the feature-by-feature comparison with
+OpenDesign is in [parity.md](parity.md).
 
 When a change makes a row here wrong, update it in the same pull request.
 
@@ -19,7 +18,7 @@ When a change makes a row here wrong, update it in the same pull request.
 | Release tag | [`release.yml`](../.github/workflows/release.yml) | every CI test on the tagged commit, the bundles, the macOS sealed-signature check, the Linux and Windows smoke tests; the draft waits for them |
 | By hand | [docs/qa/](qa/) | a person (or an agent driving the real app) runs a released build; each run is a dated note |
 
-The e2e tests start a real daemon with a mock agent and fail on any request that leaves the machine. 22
+The e2e tests start a real daemon with a mock agent and fail on any request that leaves the machine. 26
 specs live in `crates/od-ui/e2e/`.
 
 ## What works, and how it was checked
@@ -36,6 +35,8 @@ specs live in `crates/od-ui/e2e/`.
 | Other agents (26 CLIs, API key) | Detected on `PATH`; each speaks its own stream format. API key mode has 28 presets. | `crates/od-runtime/tests/` (`engine*.rs`, `golden*.rs` against recorded fixtures); e2e `c3-runtimes.e2e.mjs` runs a turn through a mock `qodercli`. Only Claude Code was run live by hand; Gemini CLI 0.24 was run live once, signed out, and stopped at sign-in. |
 | Linux (Ubuntu 22.04, 24.04 x64) | `.deb` and AppImage install and open under X11. | Each release: `linux-smoke.yml` on clean Ubuntu 22.04 and 24.04 containers under Xvfb: install, `/api/health`, an agent turn, a PDF export, the MCP server through Integrations. |
 | Windows (10, 11 x64) | `.msi` installs, opens, runs an agent turn and a PDF export, uninstalls; upgrades over the previous release. | Each release: `windows-smoke.yml` on Windows Server 2025 and 2022 runners, plus `scripts/windows-upgrade-smoke.ps1`. Every pull request that reaches Windows code runs the workspace tests on Windows. |
+| Video link as a Motion reference | A pasted link is downloaded with yt-dlp, which Contour installs once and checks against its release checksums; links inside the machine are refused. | `crates/od-cli/tests/media_reference_link.rs` against local servers playing GitHub Releases and the video site (checksum, refused links, no network, timeout, one download per link); QA spec `e2e/qa/reference.qa.mjs`. By hand once with the `od` CLI and a real YouTube clip (#413), not yet in the app on a released build. |
+| Run results without a message center | A run's result shows in its chat, on its project card, on the routine's last run, and as a notification while the window is hidden. `/inbox` opens Projects. | e2e `inbox.e2e.mjs` (no bell, redirect, a failed routine run on its card and routine) and `idle.e2e.mjs` (hidden window: polls only while a run goes); `od-ui` `notify.rs` tests announce each ended run once. Not checked by hand yet. |
 | Check for Updates | Asks GitHub Releases only when clicked. | e2e `updates.e2e.mjs` against a loopback stub; by hand on beta.20 and beta.21 ("You're up to date"). |
 | No telemetry | No analytics, crash-reporting or tracing client in the code or its dependencies. | Every e2e spec fails on a request that leaves loopback; `cargo-deny` on each code pull request. |
 | Parity with OpenDesign | 205 of 205 scored features; 22 rows left out on purpose. | Measured 2026-10-24 on `f4c455b`, 10 Playwright scenarios run live ([parity.md](parity.md)). |
@@ -56,6 +57,8 @@ specs live in `crates/od-ui/e2e/`.
   and the `.msi`. CI cannot do it; the last attempt by hand (QA run main36) was not run because the
   screen was locked.
 - **Export PPTX and MP4** on a released build by hand.
+- **A pasted video link in the app** on a released build: the Motion skill's `od media reference` with a
+  real link, through the desktop app's agent.
 - **Other Linux distributions** with WebKitGTK 4.1, and Wayland sessions.
 
 ## Known limitations

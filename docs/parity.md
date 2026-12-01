@@ -233,7 +233,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 132 | Design systems | Edit/copy/save DESIGN.md, upload font/logo | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:1009-1022,1156` edit/copy DESIGN.md, upload asset |
 | 133 | Design systems | Default for new chats | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:878` |
 | 134 | Design systems | Download DS, Edit with agent | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:872,893` |
-| 135 | Design systems | Import a DS from GitHub/shadcn in Settings | 0 | 100 | 100 | In the Create flow of the Design systems page (GitHub via agent, pasted shadcn theme); the shadcn registry is not fetched because nothing goes to the network |
+| 135 | Design systems | Import a DS from GitHub/shadcn in Settings | 0 | 100 | 100 | In the Create flow of the Design systems page (GitHub via agent, pasted shadcn theme); the shadcn registry is not fetched: you paste the theme |
 | 136 | Design systems | Rebuild token contract, quality score | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:1142-1150` score, rebuild |
 | 137 | Design systems | Publish, share/sync to team | N/A | N/A | N/A | Publish/team: DROPPED |
 | 138 | Plugins/Skills | Plugin list, plugin detail | 50 | 100 | 100 | `crates/od-ui/src/app/plugins_page.rs:234-332,552` |
