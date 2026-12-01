@@ -10,6 +10,14 @@
 //! The records live in the data folder (`media-renders/<project>.json`),
 //! never in the project: an imported folder takes no hidden files. Losing
 //! the file only costs a render.
+//!
+//! A film downloaded (not saved into the project) is kept too, in
+//! `mp4-cache/` of the data folder, by its key and this app's version: an
+//! export of the same source again hands it over (perf 01/12: 22.5 s → a
+//! file read). The renderer loads nothing but the bundled page
+//! (`od-render-cdp` `only_allow`), so the key holds every asset the film
+//! uses. The folder is kept under [`FILM_CACHE_BYTES`], the film used
+//! longest ago going first; films of a deleted project stay until then.
 
 use crate::cas::tag_of;
 use od_export::hyperframes::Composition;
@@ -17,9 +25,10 @@ use od_render_cdp::ffmpeg::AudioTrack;
 use od_store::ProjectRoot;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 /// What one MP4 in the project was rendered from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,9 +190,248 @@ pub(crate) fn reusable(
         })
 }
 
+/// The most the downloaded films kept take on disk (`mp4-cache/`).
+pub(crate) const FILM_CACHE_BYTES: u64 = 1 << 30;
+
+/// Holds a write and the clean-up after it, and a read and its touch, apart.
+static FILM_CACHE_LOCK: Mutex<()> = Mutex::new(());
+
+/// A temp file a write cut short left is removed once this old.
+const FILM_TEMP_AGE: Duration = Duration::from_secs(3600);
+
+/// Where the film rendered with `key` is kept: named by the key and this
+/// app's version (a new version may capture or encode otherwise). The key
+/// stays version-free: the films recorded in a project outlive an update.
+/// `None` for a key that is no sha256.
+fn film_cache_path(data_root: &Path, key: &str) -> Option<PathBuf> {
+    let sha = key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit());
+    sha.then(|| {
+        let name = tag_of(format!("{key}\napp {}\n", env!("CARGO_PKG_VERSION")).as_bytes());
+        data_root.join("mp4-cache").join(format!("{name}.mp4"))
+    })
+}
+
+/// An MP4 starts with its `ftyp` box; an empty or cut file does not.
+fn looks_like_mp4(bytes: &[u8]) -> bool {
+    bytes.get(4..8) == Some(b"ftyp".as_slice())
+}
+
+/// The film downloaded before with `key`, made the newest used. A file
+/// that is no MP4 (cut short) is removed and renders again.
+pub(crate) fn cached_film(data_root: &Path, key: &str) -> Option<Vec<u8>> {
+    let path = film_cache_path(data_root, key)?;
+    let _held = FILM_CACHE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let bytes = std::fs::read(&path).ok()?;
+    if !looks_like_mp4(&bytes) {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    // Write access: Windows refuses to set the time on a read-only handle.
+    let touched = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .and_then(|f| f.set_modified(SystemTime::now()));
+    if let Err(e) = touched {
+        tracing::warn!(error = %e, "could not mark the cached film as used");
+    }
+    Some(bytes)
+}
+
+/// Keeps `bytes`, the film rendered with `key`, then removes the films
+/// used longest ago until the folder holds at most `cap` bytes. A film
+/// larger than `cap` is not kept (it would push out every other).
+///
+/// # Errors
+/// The film could not be written.
+pub(crate) fn keep_film(data_root: &Path, key: &str, bytes: &[u8], cap: u64) -> io::Result<()> {
+    let Some(path) = film_cache_path(data_root, key) else {
+        return Ok(());
+    };
+    if u64::try_from(bytes.len()).map_or(true, |n| n > cap) {
+        return Ok(());
+    }
+    let dir = path.parent().unwrap_or(data_root);
+    let _held = FILM_CACHE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::fs::create_dir_all(dir)?;
+    // Written whole and synced before the rename: a stop halfway leaves
+    // no film, never part of one.
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.as_file_mut().write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).map_err(|e| e.error)?;
+    evict_films(dir, cap, SystemTime::now());
+    Ok(())
+}
+
+/// Removes the films used longest ago (oldest modified) until the `*.mp4`
+/// in `dir` take at most `cap` bytes, and temp files a write cut short left
+/// over an hour ago. A file that cannot be removed (open on Windows) is
+/// passed over.
+fn evict_films(dir: &Path, cap: u64, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut films = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if name.ends_with(".mp4") {
+            films.push((modified, meta.len(), entry.path()));
+        } else if name.starts_with(".tmp")
+            && now.duration_since(modified).unwrap_or_default() > FILM_TEMP_AGE
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let mut total: u64 = films.iter().map(|(_, len, _)| len).sum();
+    films.sort_by_key(|f| f.0);
+    for (_, len, path) in films {
+        if total <= cap {
+            break;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => total -= len,
+            Err(e) => tracing::warn!(error = %e, "could not remove a cached film"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Record, audio_digest, forget, note, render_key, rendered_from, reusable};
+    use super::{
+        FILM_TEMP_AGE, Record, audio_digest, cached_film, evict_films, film_cache_path, forget,
+        keep_film, note, render_key, rendered_from, reusable,
+    };
+    use std::time::{Duration, SystemTime};
+
+    /// An MP4-looking film of `len` bytes.
+    fn film(len: usize, fill: u8) -> Vec<u8> {
+        let mut b = vec![fill; len.max(8)];
+        b[4..8].copy_from_slice(b"ftyp");
+        b
+    }
+
+    fn key(n: u8) -> String {
+        crate::cas::tag_of(&[n])
+    }
+
+    fn set_time(path: &std::path::Path, secs_ago: u64) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(secs_ago))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_film_kept_is_handed_back_for_its_key_only() {
+        let data = tempfile::tempdir().unwrap();
+        keep_film(data.path(), &key(1), &film(100, 1), 1000).unwrap();
+        assert_eq!(cached_film(data.path(), &key(1)), Some(film(100, 1)));
+        assert_eq!(cached_film(data.path(), &key(2)), None, "another key");
+        // A key that is no sha256 names no file.
+        assert!(film_cache_path(data.path(), "../x").is_none());
+        keep_film(data.path(), "../x", &film(100, 1), 1000).unwrap();
+        assert!(cached_film(data.path(), "../x").is_none());
+    }
+
+    #[test]
+    fn the_cache_file_follows_the_app_version_not_the_key() {
+        let data = tempfile::tempdir().unwrap();
+        let path = film_cache_path(data.path(), &key(1)).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert_ne!(name, format!("{}.mp4", key(1)), "named with the version");
+        let expected = crate::cas::tag_of(
+            format!("{}\napp {}\n", key(1), env!("CARGO_PKG_VERSION")).as_bytes(),
+        );
+        assert_eq!(name, format!("{expected}.mp4"));
+    }
+
+    #[test]
+    fn a_cut_or_empty_cached_film_renders_again() {
+        let data = tempfile::tempdir().unwrap();
+        keep_film(data.path(), &key(1), &film(100, 1), 1000).unwrap();
+        let path = film_cache_path(data.path(), &key(1)).unwrap();
+        for cut in [&b""[..], &b"\0\0\0\x20ft"[..]] {
+            std::fs::write(&path, cut).unwrap();
+            assert_eq!(cached_film(data.path(), &key(1)), None);
+            assert!(!path.exists(), "removed");
+        }
+    }
+
+    #[test]
+    fn past_the_cap_the_film_used_longest_ago_goes_first() {
+        let data = tempfile::tempdir().unwrap();
+        let cap = 300;
+        for n in 1..=3 {
+            keep_film(data.path(), &key(n), &film(100, n), cap).unwrap();
+        }
+        let path = |n| film_cache_path(data.path(), &key(n)).unwrap();
+        // 1 written first, 3 last; then 1 used again: 2 is the oldest used.
+        set_time(&path(1), 30);
+        set_time(&path(2), 20);
+        set_time(&path(3), 10);
+        assert!(cached_film(data.path(), &key(1)).is_some());
+        keep_film(data.path(), &key(4), &film(100, 4), cap).unwrap();
+        assert!(!path(2).exists(), "the film used longest ago goes");
+        for n in [1, 3, 4] {
+            assert!(path(n).exists(), "film {n} stays");
+        }
+        // Two over: the two oldest go, the newest stays.
+        set_time(&path(1), 30);
+        set_time(&path(3), 20);
+        set_time(&path(4), 10);
+        keep_film(data.path(), &key(5), &film(200, 5), cap).unwrap();
+        assert!(!path(1).exists() && !path(3).exists());
+        assert!(path(4).exists() && path(5).exists());
+    }
+
+    #[test]
+    fn a_film_larger_than_the_cap_is_not_kept_and_pushes_nothing_out() {
+        let data = tempfile::tempdir().unwrap();
+        keep_film(data.path(), &key(1), &film(100, 1), 300).unwrap();
+        keep_film(data.path(), &key(2), &film(400, 2), 300).unwrap();
+        assert!(cached_film(data.path(), &key(1)).is_some());
+        assert!(cached_film(data.path(), &key(2)).is_none());
+        assert!(!film_cache_path(data.path(), &key(2)).unwrap().exists());
+    }
+
+    #[test]
+    fn eviction_removes_old_temp_files_and_keeps_other_files() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("mp4-cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_tmp = dir.join(".tmpOLD");
+        let new_tmp = dir.join(".tmpNEW");
+        let other = dir.join("notes.txt");
+        for p in [&old_tmp, &new_tmp, &other] {
+            std::fs::write(p, b"x").unwrap();
+        }
+        set_time(&old_tmp, FILM_TEMP_AGE.as_secs() + 60);
+        evict_films(&dir, 0, SystemTime::now());
+        assert!(!old_tmp.exists(), "a temp file left an hour ago goes");
+        assert!(new_tmp.exists(), "a write going on now keeps its temp file");
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn the_render_key_holds_no_app_version() {
+        // The films recorded in a project are handed over after an update.
+        assert_eq!(
+            render_key("aa", 30, &comp(), "none"),
+            "20bab0acff6adf8694cac8f7c9bd81ccf31ef6de7613953b04d624c71eeb6550"
+        );
+    }
     use od_export::hyperframes::Composition;
     use od_render_cdp::ffmpeg::AudioTrack;
     use od_store::ProjectRoot;

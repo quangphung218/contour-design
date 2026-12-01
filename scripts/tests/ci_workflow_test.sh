@@ -6,6 +6,9 @@
 # Needs ruby (YAML parsing; present on macOS and GitHub's Ubuntu runners).
 # Usage: scripts/tests/ci_workflow_test.sh   (or `make test-scripts`)
 set -uo pipefail
+# No warnings from ruby: macOS /usr/bin/ruby warns about gems with unbuilt
+# extensions on stderr, and some checks read stderr with stdout.
+export RUBYOPT="-W0${RUBYOPT:+ $RUBYOPT}"
 here="$(cd "$(dirname "$0")" && pwd)"
 workflows="$here/../../.github/workflows"
 ci="$workflows/ci.yml"

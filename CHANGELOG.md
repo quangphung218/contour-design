@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again.
+
 ### Fixed
 
 - End a turn after an internal error, keep finished turns finished after a restart, and leave the first turn alone when a message is resent (#458).
