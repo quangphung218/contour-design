@@ -87,7 +87,10 @@ fn section_in_view() -> &'static str {
             current = id;
         }
     }
-    let at_bottom = main.scroll_top() + main.client_height() >= main.scroll_height() - 2;
+    // A page with nothing to scroll (settings not arrived yet) is at its
+    // top, not its bottom.
+    let scrolls = main.scroll_height() > main.client_height() + 2;
+    let at_bottom = scrolls && main.scroll_top() + main.client_height() >= main.scroll_height() - 2;
     if at_bottom {
         let hash = web_sys::window()
             .and_then(|w| w.location().hash().ok())
@@ -142,23 +145,43 @@ pub fn SettingsPage() -> impl IntoView {
     let status = RwSignal::new(None::<Result<(), String>>);
     let api_mode = RwSignal::new(false);
 
-    // The nav marks the section in view, updated as `<main>` scrolls.
+    // The nav marks the section in view, updated as `<main>` scrolls and
+    // as its content changes: settings that arrive after the page opens
+    // make a short page long without a scroll.
     let in_view = RwSignal::new(SECTIONS[0].0);
-    let on_scroll = StoredValue::new(None::<SendWrapper<(web_sys::Element, Closure<dyn FnMut()>)>>);
+    let on_scroll = StoredValue::new(
+        None::<
+            SendWrapper<(
+                web_sys::Element,
+                Closure<dyn FnMut()>,
+                Option<web_sys::MutationObserver>,
+            )>,
+        >,
+    );
     Effect::new(move |_| {
         let Some(main) = super::element_by_id("main") else {
             return;
         };
         let track = Closure::<dyn FnMut()>::new(move || in_view.set(section_in_view()));
         let _ = main.add_event_listener_with_callback("scroll", track.as_ref().unchecked_ref());
+        let sizes = web_sys::MutationObserver::new(track.as_ref().unchecked_ref()).ok();
+        if let Some(sizes) = &sizes {
+            let init = web_sys::MutationObserverInit::new();
+            init.set_child_list(true);
+            init.set_subtree(true);
+            let _ = sizes.observe_with_options(&main, &init);
+        }
         in_view.set(section_in_view());
-        on_scroll.set_value(Some(SendWrapper::new((main, track))));
+        on_scroll.set_value(Some(SendWrapper::new((main, track, sizes))));
     });
     on_cleanup(move || {
         on_scroll.with_value(|s| {
-            if let Some((main, track)) = s.as_deref() {
+            if let Some((main, track, sizes)) = s.as_deref() {
                 let _ = main
                     .remove_event_listener_with_callback("scroll", track.as_ref().unchecked_ref());
+                if let Some(sizes) = sizes {
+                    sizes.disconnect();
+                }
             }
         });
     });

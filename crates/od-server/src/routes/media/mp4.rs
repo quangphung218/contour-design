@@ -163,8 +163,9 @@ fn frame_at(seconds: f64, frames: FrameSet) -> u32 {
 /// the Export toast and `od export` (the JSON form says `audioTracks`).
 pub const AUDIO_TRACKS_HEADER: &str = "x-od-audio-tracks";
 
-/// Response header of a downloaded MP4 that is the film already in the
-/// project ([`renders::reusable`]), not a new render: `1`.
+/// Response header of a downloaded MP4 that is not a new render: `1` for
+/// the film already in the project ([`renders::reusable`]), `cache` for the
+/// one downloaded before from the same source ([`renders::cached_film`]).
 pub const REUSED_HEADER: &str = "x-od-mp4-reused";
 
 /// The composition to render when the export names an MP4 (the film open
@@ -426,8 +427,8 @@ pub async fn export_mp4(
         })?;
     let tracks = plan.tracks.len();
     // The film already in the project, rendered from this very source and
-    // unchanged since: handed over as it is (a download only; `output`
-    // asks for a file written).
+    // unchanged since, else the one downloaded before from it: handed over
+    // as it is (a download only; `output` asks for a file written).
     if output.is_none()
         && let Some(key) = key_now(&entry, &comp, fps, &plan.tracks).await
     {
@@ -435,11 +436,19 @@ pub async fn export_mp4(
         let (root, pid) = (entry.root.clone(), entry.project.id.clone());
         let found = crate::spawn::spawn_blocking_in_span(move || {
             renders::reusable(&data, &root, &pid, &key)
+                .map(|(film, bytes)| (Some(film), bytes))
+                .or_else(|| renders::cached_film(&data, &key).map(|bytes| (None, bytes)))
         })
         .await
         .map_err(internal)?;
         if let Some((film, bytes)) = found {
-            tracing::info!(project = %entry.project.id, film, "export mp4 reused the film in the project");
+            let reused = if let Some(film) = film {
+                tracing::info!(project = %entry.project.id, film, "export mp4 reused the film in the project");
+                "1"
+            } else {
+                tracing::info!(project = %entry.project.id, "export mp4 reused the film downloaded before");
+                "cache"
+            };
             log_audio(&entry.project.id, started, policy, tracks, "reused");
             let mut res = attachment(
                 "video/mp4",
@@ -449,7 +458,7 @@ pub async fn export_mp4(
             res.headers_mut()
                 .insert(AUDIO_TRACKS_HEADER, axum::http::HeaderValue::from(tracks));
             res.headers_mut()
-                .insert(REUSED_HEADER, axum::http::HeaderValue::from_static("1"));
+                .insert(REUSED_HEADER, axum::http::HeaderValue::from_static(reused));
             return Ok(res);
         }
     }
@@ -477,6 +486,19 @@ pub async fn export_mp4(
         if tracks == 0 { "none" } else { "mixed" },
     );
     let Some(output) = output else {
+        // Kept for the next download of the same source, when what was
+        // rendered is certain (no key: a track changed during the render).
+        if let Some(key) = key {
+            let data = state.store.data_dir().root().to_path_buf();
+            let film = bytes.clone();
+            let kept = crate::spawn::spawn_blocking_in_span(move || {
+                renders::keep_film(&data, &key, &film, renders::FILM_CACHE_BYTES)
+            })
+            .await;
+            if let Err(e) = kept.map_err(internal).and_then(|r| r.map_err(internal)) {
+                tracing::warn!(error = %e.message(), "could not keep the film downloaded");
+            }
+        }
         let mut res = attachment(
             "video/mp4",
             &entry.filename(req.base.title.as_deref(), "mp4"),

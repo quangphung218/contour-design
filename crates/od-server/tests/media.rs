@@ -429,6 +429,121 @@ async fn an_mp4_export_hands_over_the_film_rendered_from_the_same_source() {
     assert_eq!(renders(), 3);
 }
 
+/// Perf 01/12: a second download of the same source is the film
+/// downloaded before (22.5 s → a file read). Any asset the page uses
+/// changed renders again; put back, the film of those bytes comes back.
+#[tokio::test]
+async fn a_second_download_of_the_same_source_is_the_film_kept() {
+    let h = harness();
+    let id = h.project("Motion");
+    h.file(&id, "comp/assets/logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"4\" height=\"4\" fill=\"red\"/></svg>");
+    h.file(
+        &id,
+        "comp/index.html",
+        COMPOSITION.replace("<body>", r#"<body><img src="assets/logo.svg">"#),
+    );
+    let renders = || h.frames.seen.lock().unwrap().len();
+    let uri = format!("/api/projects/{id}/export/mp4");
+    let download = || h.post(&uri, json!({ "fileName": "comp/index.html" }));
+    let first = download().await;
+    assert_eq!(
+        first.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&first.body)
+    );
+    assert!(first.headers.get("x-od-mp4-reused").is_none());
+    assert_eq!(renders(), 1);
+
+    let again = download().await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.headers["x-od-mp4-reused"], "cache");
+    assert_eq!(again.headers["x-od-audio-tracks"], "0");
+    assert_eq!(again.body, first.body, "the same film");
+    assert_eq!(renders(), 1, "no new capture");
+
+    // An image the page uses changed: rendered again.
+    let logo = h.project_dir(&id).join("comp/assets/logo.svg");
+    let red = std::fs::read(&logo).unwrap();
+    std::fs::write(
+        &logo,
+        String::from_utf8(red.clone())
+            .unwrap()
+            .replace("red", "blue"),
+    )
+    .unwrap();
+    let res = download().await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(
+        res.headers.get("x-od-mp4-reused").is_none(),
+        "an asset changed: rendered"
+    );
+    assert_eq!(renders(), 2);
+    assert_eq!(download().await.headers["x-od-mp4-reused"], "cache");
+    assert_eq!(renders(), 2);
+    // Put back: the film of those bytes again.
+    std::fs::write(&logo, &red).unwrap();
+    let res = download().await;
+    assert_eq!(res.headers["x-od-mp4-reused"], "cache");
+    assert_eq!(res.body, first.body);
+    // Another fps is another film.
+    let res = h
+        .post(&uri, json!({ "fileName": "comp/index.html", "fps": 15 }))
+        .await;
+    assert!(res.headers.get("x-od-mp4-reused").is_none());
+    assert_eq!(renders(), 3);
+    // Saved into the project: a file written, never the cache's bytes.
+    let res = h
+        .post(
+            &uri,
+            json!({ "fileName": "comp/index.html", "output": "film.mp4" }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(renders(), 4);
+}
+
+/// A download whose sound changed during its render is not kept: what was
+/// mixed is not known.
+#[tokio::test]
+async fn a_download_whose_sound_changed_during_its_render_is_not_kept() {
+    let h = harness();
+    let id = h.project("Motion");
+    h.file(&id, "comp/assets/music.wav", wav(3));
+    h.file(
+        &id,
+        "comp/index.html",
+        COMPOSITION.replace(
+            "</body>",
+            r#"<audio src="assets/music.wav" data-volume="0.5"></audio></body>"#,
+        ),
+    );
+    let uri = format!("/api/projects/{id}/export/mp4");
+    let track = h.project_dir(&id).join("comp/assets/music.wav");
+    let swapped = track.clone();
+    *h.frames.during.lock().unwrap() =
+        Some(Box::new(move || std::fs::write(&swapped, wav(2)).unwrap()));
+    let res = h.post(&uri, json!({ "fileName": "comp/index.html" })).await;
+    assert_eq!(
+        res.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    std::fs::write(&track, wav(3)).unwrap();
+    let res = h.post(&uri, json!({ "fileName": "comp/index.html" })).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(
+        res.headers.get("x-od-mp4-reused").is_none(),
+        "a film of unknown sound handed over"
+    );
+    assert_eq!(h.frames.seen.lock().unwrap().len(), 2);
+    // That one was certain: kept.
+    let res = h.post(&uri, json!({ "fileName": "comp/index.html" })).await;
+    assert_eq!(res.headers["x-od-mp4-reused"], "cache");
+    assert_eq!(h.frames.seen.lock().unwrap().len(), 2);
+}
+
 /// A track changed while the film was made: what was mixed is not known,
 /// so the film is never handed over, even once the track is back.
 #[tokio::test]

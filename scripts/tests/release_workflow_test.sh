@@ -5,6 +5,9 @@
 # Needs ruby (YAML parsing; present on macOS and GitHub's Ubuntu runners).
 # Usage: scripts/tests/release_workflow_test.sh   (or `make test-scripts`)
 set -uo pipefail
+# No warnings from ruby: macOS /usr/bin/ruby warns about gems with unbuilt
+# extensions on stderr, and some checks read stderr with stdout.
+export RUBYOPT="-W0${RUBYOPT:+ $RUBYOPT}"
 here="$(cd "$(dirname "$0")" && pwd)"
 workflow="$here/../../.github/workflows/release.yml"
 windows_smoke="$here/../../.github/workflows/windows-smoke.yml"

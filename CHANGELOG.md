@@ -8,8 +8,13 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again.
+
 ### Fixed
 
+- Settings marks the first section when it opens before its settings arrive, not the last one (#461).
 - End a turn after an internal error, keep finished turns finished after a restart, and leave the first turn alone when a message is resent (#458).
 - Treat names like Straße.html and STRASSE.html as one file on every OS, as macOS does (#454).
 - Tooltips show in one layer above the app, so the collapsed sidebar and the tab bar no longer cut them (#426).
