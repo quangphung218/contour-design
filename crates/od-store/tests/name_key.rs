@@ -1,6 +1,7 @@
 //! Whether a user's file or folder name is taken is decided one way, by
 //! `od_contracts::name_key` (re-exported as `od_store::paths::name_key`):
-//! NFC and case ignored, as macOS and Windows disks do. A check written by
+//! NFC and full case folding, as APFS compares names (macOS and Windows
+//! disks ignore case). A check written by
 //! hand (`to_lowercase` as a set key, `eq_ignore_ascii_case` on a path, an
 //! own NFC) differs from the disk on some OS: on Linux two files that are
 //! one on a Mac, on a Mac a file written over (#225, #242, #94).
@@ -65,6 +66,12 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "name.nfc()",
         Rule::OwnNormalization,
         "the definition of `name_key`",
+    ),
+    (
+        "crates/od-contracts/src/files.rs",
+        "folded.nfc()",
+        Rule::OwnNormalization,
+        "the definition of `name_key`: NFC again after folding",
     ),
     (
         "crates/od-store/src/paths.rs",
@@ -319,6 +326,13 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
          ident whose name differs on disk is told another file",
     ),
 ];
+
+/// Crates the scan leaves out, with why: no code that ships runs them,
+/// which [`a_test_only_crate_is_a_dev_dependency_only`] holds.
+const TEST_ONLY: &[(&str, &str)] = &[(
+    "od-testkit",
+    "builds names alike on purpose (case, folding, NFD) for property tests",
+)];
 
 /// What `rule` finds in `stmt`, one statement (comments left out and its
 /// lines joined by the caller).
@@ -858,7 +872,11 @@ fn scan(repo: &Path) -> BTreeMap<(String, Rule), Vec<String>> {
     let mut files = Vec::new();
     for top in ["crates", "apps"] {
         for member in std::fs::read_dir(repo.join(top)).unwrap() {
-            rust_files(&member.unwrap().path().join("src"), &mut files);
+            let member = member.unwrap().path();
+            if TEST_ONLY.iter().any(|(c, _)| member.ends_with(c)) {
+                continue;
+            }
+            rust_files(&member.join("src"), &mut files);
         }
     }
     assert!(files.len() > 200, "no sources under {}", repo.display());
@@ -1273,4 +1291,49 @@ fn a_test_module_is_left_out_whatever_the_line_end() {
         let lines: Vec<&str> = code_lines(&text).collect();
         assert_eq!(lines, ["fn code() {}"], "{end:?}");
     }
+}
+
+/// A crate of [`TEST_ONLY`] is named under `[dev-dependencies]` only, in
+/// every manifest of the workspace: the scan may leave it out.
+#[test]
+fn a_test_only_crate_is_a_dev_dependency_only() {
+    let repo = repo();
+    let mut manifests = vec![repo.join("Cargo.toml")];
+    for top in ["crates", "apps"] {
+        for member in std::fs::read_dir(repo.join(top)).unwrap() {
+            manifests.push(member.unwrap().path().join("Cargo.toml"));
+        }
+    }
+    let mut wrong = Vec::new();
+    let mut named = 0;
+    for manifest in manifests.iter().filter(|m| m.exists()) {
+        let text = std::fs::read_to_string(manifest).unwrap();
+        let mut section = String::new();
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                section = line.to_owned();
+                continue;
+            }
+            for (krate, _) in TEST_ONLY {
+                let names_it = line.starts_with(krate)
+                    && line[krate.len()..].trim_start().starts_with(['=', '.']);
+                if !names_it || line.starts_with('#') {
+                    continue;
+                }
+                named += 1;
+                // The workspace's table names its path; a member takes it.
+                let workspace =
+                    manifest == &repo.join("Cargo.toml") && section == "[workspace.dependencies]";
+                if !workspace && !section.contains("dev-dependencies") {
+                    wrong.push(format!("{}: {section} {line}", manifest.display()));
+                }
+            }
+        }
+    }
+    assert!(named > 1, "no manifest names {TEST_ONLY:?}");
+    assert!(
+        wrong.is_empty(),
+        "a dev-dependency only:\n{}",
+        wrong.join("\n")
+    );
 }

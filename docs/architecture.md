@@ -52,6 +52,7 @@ Guards between them:
 | `od-server` | axum HTTP API (`router`, `serve`) | all of the above except od-cli and od-job (transitive) |
 | `od-cli` | the `od` binary: daemon start and API client | server, runtime, store, … |
 | `od-ui` | Leptos CSR WASM app (built with trunk) | contracts only; talks HTTP |
+| `od-testkit` | tests only (a dev-dependency): proptest set-up, file names alike by case, folding, NFD; Windows reserved, 255 bytes | none |
 | `apps/desktop` | Tauri shell, in-process daemon, menus, dialogs, updater | cli, server, runtime, store, … |
 
 Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-server/CLAUDE.md),

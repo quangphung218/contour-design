@@ -64,15 +64,18 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `src/drafts.rs::a_draft_image_that_cannot_be_deleted_stays_a_drafts`
 11. Opening the store sweeps day-old draft images.
     - `src/drafts.rs::opening_the_store_sweeps_day_old_draft_images`
-12. A user's file names compare by `paths::name_key` (NFC, case ignored) on every disk, as on macOS:
-    every target of a write, upload, rename, move or new folder, and every source of a rename, move or delete, is
-    spelled as on disk first (`paths::as_on_disk`): `B.html` sent for `b.html` takes the history of `b.html` along.
+12. A user's file names compare by `paths::name_key` (NFC, full case folding: `ß`/`SS`, `ſ`/`s` are one) on every
+    disk, as on macOS: every target of a write, upload, rename, move or new folder, and every source of a rename, move
+    or delete, is spelled as on disk first (`paths::as_on_disk`): `B.html` sent for `b.html` takes the history of `b.html` along.
     So is every name the store is sent for a page's history (list, read, restore, version), an edit or replace,
     a comment and its images, and a draft image claimed, once at the door: no second history under the name sent.
     A step that decides on a file (what it holds, its history) and the write or delete after it use that one name.
     An upload takes `-1`, a new file or rename onto a name alike is `FileExists`, an overwrite writes the file there,
     a rename to its own name in another case is allowed.
     - `src/name_key_tests.rs` (all ops; run with `TMPDIR` on a case-sensitive volume to see Linux)
+    - `tests/name_key_prop.rs` (properties over `od_testkit::alike_pair`: write, history read, rename, move, own name
+      alike, two names alike on a disk that tells case apart, app folders spelled by folding);
+      `../od-contracts/tests/name_key_prop.rs` (every pair of U+0000–U+FFFF against APFS on macOS)
     - `tests/name_key.rs` (source scan by statement: no name check by hand in `crates/*/src`; in `src/files.rs` no write
       before `as_on_disk`/`renamed_as`; in `files.rs`, `store.rs`, `edit.rs`, `comments.rs`, `drafts.rs` no name from
       `validate_project_path`/`sanitize_path` used before it is spelled (`UnspelledName`), and decide and act on one
