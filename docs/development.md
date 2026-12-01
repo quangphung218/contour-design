@@ -57,8 +57,15 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
   target dir is unsafe across git worktrees: path crates get the same
   artifact hash in each, so cargo reuses another worktree's stale build.
   Set `CARGO_TARGET_DIR` yourself to override.
-- `CARGO_INCREMENTAL=0` and `CARGO_BUILD_JOBS=4` by default (fits a 16 GB
-  machine); override per command, e.g. `CARGO_BUILD_JOBS=2 make check`.
+- `CARGO_BUILD_JOBS=4` by default (fits a 16 GB machine); override per
+  command, e.g. `CARGO_BUILD_JOBS=2 make check`.
+- **Incremental builds** follow cargo's profiles: dev and test builds
+  (`make dev`, `make quick`, `trunk build`) are incremental, so a one-line
+  `od-ui` edit rebuilds the UI in about 20 s instead of over 2 minutes;
+  release builds are not. The incremental caches make the target dir larger
+  (`debug/incremental`, `wasm32-unknown-unknown/debug/incremental`); prefix
+  a command with `CARGO_INCREMENTAL=0` to build without them. CI sets
+  `CARGO_INCREMENTAL=0` in every workflow that builds.
 - The dev profile keeps only line tables for workspace crates and no debug
   info for dependencies, which keeps the target dir at a few GB. Set
   `CARGO_PROFILE_DEV_DEBUG=full` when you need full variable info in a
