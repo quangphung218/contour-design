@@ -7,6 +7,8 @@
 //! `od-contracts/tests/name_key_prop.rs` checks that rule against the disk
 //! itself, so a test that takes names from here does not trust it blindly.
 
+pub mod atomic;
+
 use proptest::prelude::*;
 use proptest::test_runner::Config;
 use std::collections::BTreeMap;

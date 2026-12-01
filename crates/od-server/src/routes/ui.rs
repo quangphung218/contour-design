@@ -726,6 +726,27 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The writer `write_atomic_is_found_old_or_new_whole` kills (does nothing unless asked).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_writes_when_asked() {
+        od_testkit::atomic::child(write_atomic);
+    }
+
+    /// `app-config.json` (`write_atomic`) is read whole while written over, and found whole after
+    /// its writer is killed at any moment (`od_testkit::atomic`).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_is_found_old_or_new_whole() {
+        od_testkit::atomic::check(
+            module_path!(),
+            "write_atomic_writes_when_asked",
+            16,
+            write_atomic,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
     #[test]
     fn the_home_folder_and_its_parents_are_refused() {
         let home = od_runtime::login_path::home_dir()

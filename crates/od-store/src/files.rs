@@ -785,6 +785,35 @@ pub fn move_folder(
 mod tests {
     use super::*;
 
+    /// The writer `write_atomic_is_found_old_or_new_whole` kills (does nothing unless asked).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_writes_when_asked() {
+        od_testkit::atomic::child(|path: &Path, bytes: &[u8]| {
+            let (base, name) = (path.parent().unwrap(), path.file_name().unwrap());
+            write_atomic(base, name.to_str().unwrap(), bytes, Place::Overwrite)
+                .map_err(std::io::Error::other)
+        });
+    }
+
+    /// A project file (`write_atomic`, `Place::Overwrite`) is read whole while written over, and found whole after
+    /// its writer is killed at any moment (`od_testkit::atomic`).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_is_found_old_or_new_whole() {
+        od_testkit::atomic::check(
+            module_path!(),
+            "write_atomic_writes_when_asked",
+            16,
+            |path: &Path, bytes: &[u8]| {
+                let (base, name) = (path.parent().unwrap(), path.file_name().unwrap());
+                write_atomic(base, name.to_str().unwrap(), bytes, Place::Overwrite)
+                    .map_err(std::io::Error::other)
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
     fn unsupported() -> std::io::Result<()> {
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
     }

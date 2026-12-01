@@ -2035,6 +2035,59 @@ mod tests {
         assert_eq!(listed[0].status, "running", "pending without its files");
     }
 
+    /// Any revision written over a running one, any of its files failing
+    /// (a folder took its name): listed pending only with every file it
+    /// proposes, as proposed; written, it is listed pending (1e2f2250).
+    #[test]
+    fn a_revision_cut_at_any_file_is_never_pending_without_it() {
+        use proptest::prelude::*;
+        let file = (prop::sample::select(REVISABLE.to_vec()), "[a-z :{}]{0,24}");
+        let case = (
+            prop::collection::btree_map(file.0, file.1, 1..=REVISABLE.len()),
+            any::<bool>(),
+            any::<prop::sample::Index>(),
+        );
+        let mut runner = proptest::test_runner::TestRunner::new(od_testkit::config_cases(64));
+        let result = runner.run(&case, |(files, fails, which)| {
+            let tmp = tempfile::tempdir().unwrap();
+            let d = tmp.path().join("pkg");
+            std::fs::create_dir(&d).unwrap();
+            let root = design_root(&d);
+            let mut r = new_revision("agent", None, None);
+            write_revision(&root.lock(), &d, &r).unwrap();
+            let names: Vec<&str> = files.keys().copied().collect();
+            let held = fails.then(|| names[which.index(names.len())]);
+            if let Some(name) = held {
+                let rdir = d.join(REVISIONS_DIR).join(&r.id);
+                std::fs::create_dir_all(rdir.join(name).join("held")).unwrap();
+            }
+            r.status = "pending".to_owned();
+            let proposed: Vec<(&str, &str)> = files.iter().map(|(n, c)| (*n, c.as_str())).collect();
+            r.files = revision(&proposed);
+            let written = write_revision(&root.lock(), &d, &r);
+            prop_assert_eq!(written.is_ok(), held.is_none(), "{:?}", written);
+            let listed = revisions_of(&d);
+            prop_assert_eq!(listed.len(), 1);
+            if listed[0].status == "pending" {
+                for (name, content) in &files {
+                    let found = listed[0].files.iter().find(|f| f.name == *name);
+                    prop_assert_eq!(
+                        found.map(|f| f.content.as_str()),
+                        Some(content.as_str()),
+                        "listed pending without {} as proposed",
+                        name
+                    );
+                }
+            } else {
+                prop_assert!(held.is_some(), "written, yet listed {}", listed[0].status);
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            panic!("{e}");
+        }
+    }
+
     /// A status set is written whole, beside, then renamed over
     /// `metadata.json`: a read meanwhile (the index), like an app stopped
     /// half way through, finds the old file or the new one, never a cut

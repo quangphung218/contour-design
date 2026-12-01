@@ -20,6 +20,8 @@ tracing.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+od-testkit.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]

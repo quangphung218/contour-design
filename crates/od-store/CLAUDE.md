@@ -32,6 +32,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
      write, upload, history close and save); `tests/name_key.rs` (`Rule::PathWrite`, exceptions in `KEPT`)
 2. App files are written as temp file + rename (`src/files.rs:replace_atomic`), which replaces a link.
    - `src/versions.rs::a_manifest_that_is_a_link_is_replaced_not_written_through`
+   - `src/files.rs::write_atomic_is_found_old_or_new_whole` (`od_testkit::atomic`: read while written over, writer killed; same check for the copies in od-server, od-live, od-mcp, od-media)
    The memory files (`src/memory_index.rs`: `<data>/memory/MEMORY.md`, `config.json`) go through `od_fs::user_store`
    under the folder's lock: written with `Guard::write` (random temp name, `O_EXCL|O_NOFOLLOW`, fsync, rename, over
    what was read), read with `Guard::read` (no link followed, no FIFO waited on, bounded). An index that is there but
