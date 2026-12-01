@@ -11,6 +11,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Fixed
 
 - The collapsed sidebar no longer shows a sideways scrollbar, and the file tab bar no longer shifts when swiped (#422, #423).
+- Screen readers hear the highlighted result in the command palette and Go to file, and card titles no longer skip a heading level (#427, #428).
 
 ### Changed
 
