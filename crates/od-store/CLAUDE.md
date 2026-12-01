@@ -72,6 +72,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `src/comments.rs::a_rename_takes_the_comments_pins_and_images_along`
    - `src/comments.rs::a_deleted_files_comments_do_not_come_back_on_the_next_file_at_its_name`
    - `src/drafts.rs::the_record_follows_a_rename_and_a_delete`
+   - `tests/rename_follow_prop.rs` (model-based: random renames and folder moves, some refused by a name taken or a
+     table; done, every record names the file where it is; refused, all stays under the old name)
 9. Draft claim and release run under one DB lock. An upload landing after its release is deleted at once;
    a comment on a released image is refused.
    - `src/drafts.rs::an_upload_landing_after_its_session_was_released_goes_at_once`
@@ -122,7 +124,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     history's current page before it writes, and after it rebases each open or attached comment of the file
     from its own page, in one transaction under `versions_guard` (`Store::follow_comments`): found or kept,
     the page written is its page; lost, it is rebased again from the page its pin showed on (the page before
-    the write, else the history's current page), and lost there too it stays on its own page. A comment from
+    the write, else the history's current page): kept there (its slide changed, as many slides), it stays where it
+    showed; lost there too it stays on its own page. A comment from
     before `page_digest` takes the history's current page read before the write, on every such write. Reads rebase without writing
     (`Store::comments_on_disk`). The rule comes from od-server (`slide_follow::rebase`); od-store parses no HTML.
     Those reads never wait on the history folder an agent's shell can change: a snapshot is read with
@@ -131,7 +134,10 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     stays as stored.
     - `src/comment_pages.rs::tests` (one per case; `a_comment_on_a_page_changed_twice_outside_is_listed_on_its_slide`
       holds the snapshot of the page commented; `a_fifo_snapshot_never_holds_a_read`, `a_fifo_manifest_never_holds_a_read`;
-      `a_comment_from_before_page_digest_follows_od_files_write`, `…_follows_an_edit`, `…_follows_a_restore`),
+      `a_comment_from_before_page_digest_follows_od_files_write`, `…_follows_an_edit`, `…_follows_a_restore`,
+      `a_comment_kept_on_the_page_it_shows_on_stays_where_it_showed`),
+      `tests/comment_pages_prop.rs` (model-based: random seen writes, moves, restores, versions, outside writes and
+      comments, held against `od_testkit::slides`),
       `src/versions.rs::a_manifest_that_is_no_file_is_not_read`, `tests/store.rs::a_database_from_before_page_digest_keeps_its_comments`
 
 ## Traps

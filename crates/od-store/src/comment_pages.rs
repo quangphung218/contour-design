@@ -127,7 +127,8 @@ impl<'a> Pages<'a> {
     /// is taken as a place on `shown` (the page its pin showed on: the page
     /// before a write, the history's current page) when that is another
     /// page that can be read: a comment lost once still follows the moves
-    /// and reorders after. `known(page)`: the places a move knows, for the
+    /// and reorders after; kept there (its slide changed, as many slides),
+    /// it stays where it showed. `known(page)`: the places a move knows, for the
     /// page it moved. `None`: `base` cannot be read.
     fn rebase(
         &mut self,
@@ -155,7 +156,11 @@ impl<'a> Pages<'a> {
             Rebased::Followed(a) => a,
             Rebased::Kept | Rebased::Lost => anchor.clone(),
         };
-        Some(rule(&shown_page, now, &on_shown, known(shown)))
+        Some(match rule(&shown_page, now, &on_shown, known(shown)) {
+            // Kept from there: at the place it showed, a place on `now`.
+            Rebased::Kept => Rebased::Followed(on_shown),
+            got => got,
+        })
     }
 }
 
@@ -549,6 +554,39 @@ mod tests {
         s.write_file_seen(&p, "deck.html", b"X|S3|S1", true, None, &FOLLOW)
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row(&s, &c1), (0, d("X|S3|S1")));
+    }
+
+    /// Found by `tests/comment_pages_prop.rs`: lost from its page, found
+    /// on the page it shows on, then that slide changed with the count
+    /// kept: it stays where it showed, not at its place on its own page.
+    #[test]
+    fn a_comment_kept_on_the_page_it_shows_on_stays_where_it_showed() {
+        let (_tmp, s, p, c) = store();
+        s.write_file(&p, "deck.html", b"S1|S2|S3", true, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let c1 = comment(&s, &p, &c, 2, None);
+        // Reordered and a slide added outside: S3 shows at 0.
+        outside(&s, &p, "S3|S1|S2|S4");
+        s.write_file_seen(&p, "deck.html", b"X|S1|S2|S4", true, None, &FOLLOW)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            row(&s, &c1),
+            (0, d("X|S1|S2|S4")),
+            "a write: where it showed"
+        );
+        // A read: the page it shows on is the history's current one.
+        let (_tmp, s, p, c) = store();
+        s.write_file(&p, "deck.html", b"S1|S2|S3", true, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let c1 = comment(&s, &p, &c, 2, None);
+        outside(&s, &p, "S3|S1|S2|S4");
+        comment(&s, &p, &c, 3, None);
+        outside(&s, &p, "X|S1|S2|S4");
+        let mut listed = s.list_comments(&p, &c).unwrap_or_else(|e| panic!("{e}"));
+        s.comments_on_disk(&p, &mut listed, |_| true, &FOLLOW)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let shown = listed.iter().find(|x| x.id == c1).map(|x| x.slide_index);
+        assert_eq!(shown, Some(Some(0)), "a read: where it showed");
     }
 
     #[test]

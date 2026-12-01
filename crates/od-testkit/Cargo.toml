@@ -1,6 +1,6 @@
 [package]
 name = "od-testkit"
-description = "Test-only generators: file names that differ by OS, the proptest set-up, the write_atomic property"
+description = "Test-only generators: file names that differ by OS, the proptest set-up, the write_atomic property, the slide-follow model"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
