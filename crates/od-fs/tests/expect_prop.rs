@@ -143,7 +143,12 @@ fn check(ops: &[Op]) -> Result<(), TestCaseError> {
                         let Found::File(read) = root.lock().read(Path::new(name)) else {
                             return Err(TestCaseError::fail(format!("{at}: not read back")));
                         };
-                        prop_assert_eq!(&read.tag, &tag, "{}: the tag returned is not the one read", at);
+                        prop_assert_eq!(
+                            &read.tag,
+                            &tag,
+                            "{}: the tag returned is not the one read",
+                            at
+                        );
                         seen.push((tag, Some(bytes)));
                     }
                     Err(WriteError::Stale) => {

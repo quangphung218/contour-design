@@ -56,10 +56,7 @@ fn entry() -> impl Strategy<Value = Entry> {
 /// One save: an entry for some providers; mostly known ones.
 fn save() -> impl Strategy<Value = Vec<(usize, Entry)>> {
     prop::collection::vec(
-        (
-            prop_oneof![10 => 0..2_usize, 1 => Just(2_usize)],
-            entry(),
-        ),
+        (prop_oneof![10 => 0..2_usize, 1 => Just(2_usize)], entry()),
         0..3,
     )
 }
@@ -147,9 +144,7 @@ fn check(saves: &[Vec<(usize, Entry)>]) -> Result<(), TestCaseError> {
 fn a_kept_key_stays_only_on_the_base_url_it_was_saved_with() {
     let config = od_testkit::config_cases(64);
     let mut runner = proptest::test_runner::TestRunner::new(config);
-    let result = runner.run(&prop::collection::vec(save(), 1..12), |saves| {
-        check(&saves)
-    });
+    let result = runner.run(&prop::collection::vec(save(), 1..12), |saves| check(&saves));
     if let Err(e) = result {
         panic!("{e}");
     }

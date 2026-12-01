@@ -24,14 +24,32 @@ type Env = BTreeMap<String, BTreeMap<String, String>>;
 const AGENTS: [(&str, &[&str]); 2] = [
     (
         "claude",
-        &["CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "PATH"],
+        &[
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_API_KEY",
+            "PATH",
+        ],
     ),
     (
         "codex",
-        &["CODEX_HOME", "CODEX_BIN", "OPENAI_BASE_URL", "OPENAI_API_KEY", "PATH"],
+        &[
+            "CODEX_HOME",
+            "CODEX_BIN",
+            "OPENAI_BASE_URL",
+            "OPENAI_API_KEY",
+            "PATH",
+        ],
     ),
 ];
-const TEXTS: [&str; 6] = ["", "  ", "http://127.0.0.1:9/a", " http://127.0.0.1:9/b ", "sk-1234", "a\nb"];
+const TEXTS: [&str; 6] = [
+    "",
+    "  ",
+    "http://127.0.0.1:9/a",
+    " http://127.0.0.1:9/b ",
+    "sk-1234",
+    "a\nb",
+];
 
 #[derive(Debug, Clone)]
 enum Sent {
@@ -60,7 +78,10 @@ fn save() -> impl Strategy<Value = Vec<(usize, Vec<(usize, Sent)>)>> {
             0..4,
         )
     };
-    prop::collection::vec((0..AGENTS.len()).prop_flat_map(move |a| (Just(a), keys(a))), 1..3)
+    prop::collection::vec(
+        (0..AGENTS.len()).prop_flat_map(move |a| (Just(a), keys(a))),
+        1..3,
+    )
 }
 
 fn body(save: &[(usize, Vec<(usize, Sent)>)]) -> Value {
@@ -93,7 +114,10 @@ fn model(before: &Env, body: &Value) -> Option<Env> {
         let vars = vars.as_object().unwrap();
         let stored = env.entry(agent.clone()).or_default();
         let routes = |m: &BTreeMap<String, String>| {
-            m.iter().filter(|(k, _)| routing(k)).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>()
+            m.iter()
+                .filter(|(k, _)| routing(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Vec<_>>()
         };
         let route_before = routes(stored);
         for (key, value) in vars {
@@ -117,7 +141,9 @@ fn model(before: &Env, body: &Value) -> Option<Env> {
         }
         if routes(stored) != route_before {
             // A key goes only where it was saved for, unless sent anew.
-            stored.retain(|k, _| !k.ends_with("_API_KEY") || vars.get(k).is_some_and(Value::is_string));
+            stored.retain(|k, _| {
+                !k.ends_with("_API_KEY") || vars.get(k).is_some_and(Value::is_string)
+            });
         }
         if stored.is_empty() {
             env.remove(agent);
@@ -133,7 +159,10 @@ fn stored(d: &common::Daemon) -> Env {
         .unwrap_or_default()
 }
 
-async fn check(d: &common::Daemon, saves: &[Vec<(usize, Vec<(usize, Sent)>)>]) -> Result<(), TestCaseError> {
+async fn check(
+    d: &common::Daemon,
+    saves: &[Vec<(usize, Vec<(usize, Sent)>)>],
+) -> Result<(), TestCaseError> {
     match std::fs::remove_file(d.data.join("agent-cli-env.json")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{e}"),
         _ => {}

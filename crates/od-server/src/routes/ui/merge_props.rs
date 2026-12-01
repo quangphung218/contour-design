@@ -64,7 +64,10 @@ fn diff(from: &Map<String, Value>, to: &Map<String, Value>) -> Map<String, Value
 
 /// `patch` with only the entries `keep` picks (in its order, depth first),
 /// at any depth: an object kept may lose some of its own entries.
-fn some_of(patch: &Map<String, Value>, keep: &mut impl Iterator<Item = bool>) -> Map<String, Value> {
+fn some_of(
+    patch: &Map<String, Value>,
+    keep: &mut impl Iterator<Item = bool>,
+) -> Map<String, Value> {
     let mut out = Map::new();
     for (key, value) in patch {
         if !keep.next().unwrap_or(true) {
@@ -222,7 +225,10 @@ fn route() -> impl Strategy<Value = (Option<usize>, (usize, usize))> {
     )
 }
 
-fn insert_route(byok: &mut Map<String, Value>, (protocol, (class, spelling)): (Option<usize>, (usize, usize))) {
+fn insert_route(
+    byok: &mut Map<String, Value>,
+    (protocol, (class, spelling)): (Option<usize>, (usize, usize)),
+) {
     if let Some(p) = protocol {
         byok.insert("protocol".into(), PROTOCOLS[p].0.into());
     }
@@ -261,7 +267,12 @@ fn stored() -> impl Strategy<Value = Option<Stored>> {
         prop::option::of(prop::sample::select(vec!["m-old"])),
         any::<bool>(),
     )
-        .prop_map(|(route, key, model, api_version)| Stored { route, key, model, api_version });
+        .prop_map(|(route, key, model, api_version)| Stored {
+            route,
+            key,
+            model,
+            api_version,
+        });
     prop::option::weighted(0.9, one)
 }
 
@@ -274,14 +285,16 @@ fn patch() -> impl Strategy<Value = Patch> {
         field(prop::sample::select(vec!["2024-01"])),
         prop::option::of(route()),
     )
-        .prop_map(|(protocol, base, key, model, api_version, saved_route)| Patch {
-            protocol,
-            base,
-            key,
-            model,
-            api_version,
-            saved_route,
-        })
+        .prop_map(
+            |(protocol, base, key, model, api_version, saved_route)| Patch {
+                protocol,
+                base,
+                key,
+                model,
+                api_version,
+                saved_route,
+            },
+        )
 }
 
 fn put<T>(byok: &mut Map<String, Value>, name: &str, f: &Field<T>, to: impl Fn(&T) -> Value) {
@@ -313,8 +326,12 @@ fn stored_json(s: &Stored) -> Value {
 
 fn patch_json(p: &Patch) -> Map<String, Value> {
     let mut byok = Map::new();
-    put(&mut byok, "protocol", &p.protocol, |i| PROTOCOLS[*i].0.into());
-    put(&mut byok, "baseUrl", &p.base, |(c, s)| BASES[*c][*s].map_or(Value::Null, Value::from));
+    put(&mut byok, "protocol", &p.protocol, |i| {
+        PROTOCOLS[*i].0.into()
+    });
+    put(&mut byok, "baseUrl", &p.base, |(c, s)| {
+        BASES[*c][*s].map_or(Value::Null, Value::from)
+    });
     put(&mut byok, API_KEY, &p.key, |k| (*k).into());
     put(&mut byok, MODEL, &p.model, |m| (*m).into());
     put(&mut byok, "apiVersion", &p.api_version, |v| (*v).into());
