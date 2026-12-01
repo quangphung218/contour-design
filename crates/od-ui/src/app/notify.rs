@@ -269,8 +269,6 @@ struct Found {
     /// Runs that ended since the poll before, succeeded or failed:
     /// announced. One made and ended between two polls counts too.
     ended: Vec<RunInfo>,
-    /// Every ended run the poll saw: the messages take them.
-    done: Vec<RunInfo>,
 }
 
 /// What the run watcher keeps between polls. A poll asks only for the runs
@@ -292,9 +290,9 @@ struct Watch {
 }
 
 impl Watch {
-    /// What this poll asks: the whole list the first time (the messages
-    /// need the runs ended before the app opened), then what is going and
-    /// what was made since the newest run seen, less [`SINCE_MARGIN_MS`].
+    /// What this poll asks: the whole list the first time (to learn the
+    /// runs going and the newest run), then what is going and what was
+    /// made since the newest run seen, less [`SINCE_MARGIN_MS`].
     fn url(&self) -> String {
         match (&self.running, self.since()) {
             (Some(_), Some(since)) => format!("/api/runs?since={since}"),
@@ -341,12 +339,8 @@ impl Watch {
             .chain(retry)
             .collect();
         let first = self.running.replace(now).is_none();
-        let done: Vec<RunInfo> = seen
-            .into_iter()
-            .filter(|r| r.status.is_terminal())
-            .collect();
         let mut ended = Vec::new();
-        for r in &done {
+        for r in seen.iter().filter(|r| r.status.is_terminal()) {
             let new = self.ended.insert(r.id.clone(), r.created_at).is_none();
             // First poll: only learn what is going and what ended before.
             // A canceled run was the user's own doing.
@@ -359,7 +353,7 @@ impl Watch {
         if let Some(since) = self.since() {
             self.ended.retain(|_, created| *created >= since);
         }
-        Found { ended, done }
+        Found { ended }
     }
 
     fn busy(&self) -> bool {
@@ -377,8 +371,6 @@ impl Watch {
 pub fn RunWatcher() -> impl IntoView {
     let shell = Shell::get();
     let watch = StoredValue::new(Watch::default());
-    // The message center's count follows this poll; it polls nothing itself.
-    let feed = super::inbox::Feed::get();
     let tasks = Tasks::here();
     let tick = move || {
         // The app rebuilds on a language switch; a poll that answers
@@ -406,7 +398,6 @@ pub fn RunWatcher() -> impl IntoView {
             let Some(found) = watch.try_update_value(|w| w.take(&r.runs, reads)) else {
                 return;
             };
-            feed.take_runs(&found.done);
             let p = prefs(shell);
             for run in &found.ended {
                 let ok = match run.status {
@@ -742,14 +733,12 @@ mod tests {
         }
     }
 
-    /// The watcher's poll, without the network: what it announced and
-    /// the messages' runs.
+    /// The watcher's poll, without the network: what it announced.
     #[derive(Default)]
     struct World {
         daemon: Daemon,
         watch: Watch,
         announced: Vec<String>,
-        messages: Vec<RunInfo>,
     }
 
     impl World {
@@ -767,7 +756,6 @@ mod tests {
             let found = self.watch.take(&list, reads);
             self.announced
                 .extend(found.ended.iter().map(|r| r.id.clone()));
-            self.messages = super::super::inbox::with_ended_for_tests(&self.messages, &found.done);
         }
 
         fn lists(&self) -> usize {
@@ -808,9 +796,13 @@ mod tests {
                 .collect();
             let t = watcher(&world);
             assert_eq!(
-                world.borrow().messages.len(),
-                100,
-                "{label}: the first poll reads the history"
+                world.borrow().daemon.asked,
+                ["/api/runs"],
+                "{label}: the first poll reads the whole list once"
+            );
+            assert!(
+                world.borrow().announced.is_empty(),
+                "{label}: the history is not announced"
             );
             if !shown {
                 clock::turn(false);
@@ -834,7 +826,7 @@ mod tests {
             }
 
             // A run made and ended between two polls (hidden, 30 s apart, a
-            // short run always is): announced once, and its message.
+            // short run always is): announced once.
             world
                 .borrow_mut()
                 .daemon
@@ -845,11 +837,6 @@ mod tests {
                 world.borrow().announced,
                 ["quick"],
                 "{label}: never seen going, still announced"
-            );
-            assert_eq!(
-                world.borrow().messages[0].id,
-                "quick",
-                "{label}: and its message is there"
             );
             clock::advance(pace * 3);
             assert_eq!(
@@ -882,7 +869,6 @@ mod tests {
             );
             clock::advance(POLL * 3);
             assert_eq!(world.borrow().announced, ["quick", "r1"], "{label}: once");
-            assert_eq!(world.borrow().messages[0].id, "r1");
 
             // A long run (made long before the newest run seen) ends
             // between two polls: the list leaves it out, it is read alone.
@@ -925,7 +911,6 @@ mod tests {
                     .iter()
                     .any(|u| u == "/api/runs/long")
             );
-            assert_eq!(ids(&world.borrow().messages[..2]), ["long", "r1"]);
 
             // A run the daemon no longer knows (404): dropped, no sound.
             world.borrow_mut().daemon.runs.retain(|r| r.id != "new");
@@ -969,8 +954,8 @@ mod tests {
 
     /// Two runs made close together may be listed out of order: one made
     /// just before the newest run seen, ended before it is first listed,
-    /// still comes with a later poll (its message), as `since` asks a minute
-    /// before the newest.
+    /// still comes with a later poll and is announced, as `since` asks a
+    /// minute before the newest.
     #[test]
     fn a_run_made_just_before_the_newest_seen_still_comes() {
         let mut w = World::default();
@@ -978,7 +963,6 @@ mod tests {
         w.poll();
         w.daemon.runs.push(info("late", RunStatus::Failed, 99_000));
         w.poll();
-        assert_eq!(ids(&w.messages), ["a", "late"]);
         assert_eq!(
             w.announced,
             ["late"],
@@ -1052,7 +1036,6 @@ mod tests {
         assert_eq!(w.url(), "/api/runs");
         let found = w.take(&[info("a", RunStatus::Succeeded, 100_000)], vec![]);
         assert!(found.ended.is_empty());
-        assert_eq!(ids(&found.done), ["a"]);
         assert_eq!(
             w.url(),
             format!("/api/runs?since={}", 100_000 - SINCE_MARGIN_MS)

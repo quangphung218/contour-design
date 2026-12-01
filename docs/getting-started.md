@@ -310,9 +310,10 @@ Chrome, Edge or Chromium installed; MP4 also needs `ffmpeg`. Details in
 - **Sidebar.** **Create**: Home, Projects, Templates. **Library**: Design
   systems, Skills, Plugins, Media. **Automate**: Automations, Integrations.
   **Settings** is at the bottom.
-- **Messages.** The bell next to the search box shows finished, failed or
-  canceled runs, with a badge for unread ones. **View all** opens the full
-  list.
+- **Run results.** A finished or failed run shows in its chat, on its
+  project card (**Failed** stays until the next run) and, for an automation,
+  on the routine's last run in **Automations**. A hidden window also gets a
+  desktop notification.
 - **Search or run a command.** Press Cmd/Ctrl+K to find a project, a
   conversation or a command.
 - **Side chat.** The round button at the bottom right of the preview asks

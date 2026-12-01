@@ -10,7 +10,7 @@ The README's comparison, with the source for each claim (OpenDesign as of commit
 | Account and cloud | None. Nothing to sign in to. | Optional OpenDesign Cloud with sign-in and its own model service ([README](https://github.com/nexu-io/open-design/blob/e03d5c23f308c39f4de7c057568df66c29a84385/README.md)). |
 | Network | Only the services you configure: your agent or model provider, and any MCP server, media or research provider you add, plus GitHub Releases when you click Check for Updates, and a video link you give for a Motion reference (downloaded with yt-dlp; Contour fetches yt-dlp from its GitHub release when none is installed, checked against its checksums). Nothing is sent or downloaded in the background. Contour never downloads a browser, and updates itself only when you click Update now (a signed build from that release). | Also its cloud, sharing and deploy services when you use them. |
 | Built with | Rust: axum daemon, Leptos/WASM UI, Tauri 2 shell. | TypeScript: Node daemon, Next.js UI, Electron shell. |
-| Features | **206 of 206** scored features of OpenDesign. The 20 that need an account, a cloud service or an online service of OpenDesign's own (connectors, marketplace, team sharing, cloud deploy, auto-update…) are left out on purpose, and Home drops the "Recommended for you" strip. | All of them, including the cloud features. |
+| Features | **205 of 205** scored features of OpenDesign. The 20 that need an account, a cloud service or an online service of OpenDesign's own (connectors, marketplace, team sharing, cloud deploy, auto-update…) are left out on purpose, Home drops the "Recommended for you" strip, and the message center is left out (run results show where they happen). | All of them, including the cloud features. |
 
 The rest of this page scores each feature row by row.
 
@@ -20,7 +20,7 @@ The rest of this page scores each feature row by row.
 - Two baselines: **40.7%** (`docs/parity.md` at `53f04bc`, 215 scored rows) and **90.9%** (version `cf5effa` measured at `c4fb1c7` after wave B, 214 scored rows). Same catalogue, same scoring, same row order.
 - Original app: `~/Documents/GitHub/open-design` (read-only).
 - Scoring: **100** complete, **50** partial (notes what is missing), **0** absent, **N/A** deliberately dropped. A group's % is the mean score, excluding N/A. Every row has equal weight. Available only via API/CLI, not in the UI: 50.
-- Catalogue changes: per the settled decisions (Connectors, Orbit, Figma, marketplace, pet, browser tab, Web Clipper, xAI OAuth, auto-update are N/A), **7 rows became N/A**: #18 Pet, #43 Figma import, #108 Browser tab, #142 Registry/marketplace, #191 Web Clipper, #199 Orbit, #209 Pet window. Connectors (#185) and auto-update (#210) were already N/A. Rows #3 (action chips) and #14 (entry tabs) are partly Figma/Connectors: that part is dropped and the row is scored on the rest. Hence "Now" scored **207 rows**, versus 214 in wave B. The global-beta UI polish then dropped #11 (Recommended for you) on purpose: **206 rows**.
+- Catalogue changes: per the settled decisions (Connectors, Orbit, Figma, marketplace, pet, browser tab, Web Clipper, xAI OAuth, auto-update are N/A), **7 rows became N/A**: #18 Pet, #43 Figma import, #108 Browser tab, #142 Registry/marketplace, #191 Web Clipper, #199 Orbit, #209 Pet window. Connectors (#185) and auto-update (#210) were already N/A. Rows #3 (action chips) and #14 (entry tabs) are partly Figma/Connectors: that part is dropped and the row is scored on the rest. Hence "Now" scored **207 rows**, versus 214 in wave B. The global-beta UI polish then dropped #11 (Recommended for you) on purpose: **206 rows**. On 2026-12-01 #15 (Message center) was dropped on purpose (decision #10): **205 rows**.
 - Live run: debug `od` daemon (`~/.cache/odrs-target-open-design-rs/debug/od`, built 08:52 from `f4c455b`, `CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2`) + UI bundle built with `trunk build --dist` into the run directory + mock agent, with a temporary data dir that each scenario creates and deletes. Ran the repo's 10 Playwright scenarios (exactly as `crates/od-ui/e2e/run.sh`) from a copy outside the repo, sequentially: studio, design-system, library, manage, chat, files, preview, c2, c3-runtimes, c4-depth. **10/10 PASS**, `externalRequests: 0` in every scenario that counts it. 161 screenshots (light and dark) in `shots/`, logs in `logs/`.
 - Evidence marked `e2e <scenario> step N` was actually run in this measurement; the rest is code reading (file:line at `f4c455b`). Line numbers for rows whose score did not change were mapped automatically from `c4fb1c7` to `f4c455b` via `git diff` hunks (114 rows had shifted line numbers); 22 spots were checked by hand.
 
@@ -41,13 +41,13 @@ The rest of this page scores each feature row by row.
 | Settings | 15 | 15 | 0 | 0 | 1 | 37 | 87 | 100 | +13 |
 | Desktop shell | 8 | 8 | 0 | 0 | 2 | 56 | 83 | 100 | +17 |
 | Automations | 7 | 7 | 0 | 0 | 1 | 38 | 81 | 100 | +19 |
-| Home | 16 | 16 | 0 | 0 | 4 | 39 | 81 | 100 | +19 |
+| Home | 15 | 15 | 0 | 0 | 5 | 39 | 81 | 100 | +19 |
 | Media | 5 | 5 | 0 | 0 | 1 | 17 | 75 | 100 | +25 |
 | Export | 11 | 11 | 0 | 0 | 1 | 45 | 91 | 100 | +9 |
-| **Total** | **206** | **206** | **0** | **0** | **21** | **40.7** | **90.9** | **100** | **+9.1** |
+| **Total** | **205** | **205** | **0** | **0** | **22** | **40.7** | **90.9** | **100** | **+9.1** |
 
 Quick read:
-- **Up from 90.9% to 100%** (206/206 scored rows at 100). 16/16 groups at 100%. At `f4c455b` it was 99.8%; `final-polish` finished #119.
+- **Up from 90.9% to 100%** (205/205 scored rows at 100). 16/16 groups at 100%. At `f4c455b` it was 99.8%; `final-polish` finished #119.
 - Like-for-like: dropping the 7 newly N/A rows from the wave B version puts wave B at 93.7% (19,400/207). The real gain from wave C code is **+6.1 points**; the rest comes from settling N/A.
 - **No row is below 100 any more.** #119 Export JSX has the full "Export React component as HTML", and preview renders the component as the original app does.
 - Row #177 (BYOK presets) is now 26/26: Azure OpenAI was added, so its 100 is no longer generous scoring.
@@ -111,9 +111,9 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 10 | Home | Working directory picker (choose, change, recent folders) | 0 | 100 | 100 | `crates/od-ui/src/app/home.rs:456,780-817` choose/change/recent/clear; e2e chat step 4 |
 | 11 | Home | "Recommended for you" card | 0 | 0 | N/A | Dropped in the global-beta UI polish: a second "start creating" next to the composer (designer review #11). Home keeps the composer, examples and entry tabs |
 | 12 | Home | Recent projects strip (+ owner/type filter) | 50 | 100 | 100 | `crates/od-ui/src/app/projects.rs:684-688` recent strip + type filter; owner filter does not apply since there are no teams (N/A); e2e manage step 6; `(audit run) shots/manage/shots/home-recent-light.png` |
-| 13 | Home | Left rail (Home, Projects, Automations, Plugins, Design systems, Integrations, collapse) | 50 | 100 | 100 | `crates/od-ui/src/app/mod.rs:460-473`: Home, Projects, Templates, Design systems, Plugins, Media, Automations, Integrations, Inbox, Settings + collapse |
+| 13 | Home | Left rail (Home, Projects, Automations, Plugins, Design systems, Integrations, collapse) | 50 | 100 | 100 | `crates/od-ui/src/app/mod.rs:460-473`: Home, Projects, Templates, Design systems, Plugins, Media, Automations, Integrations, Settings + collapse |
 | 14 | Home | Entry tabs (Designs, Templates, Design systems, Connectors, Image/Video templates) | 50 | 50 | 100 | `crates/od-ui/src/app/home_tabs.rs:19-25,103-114` tabs Designs, Templates, Design systems, Image, Video (tab remembered); Connectors N/A; e2e c2 step 2 |
-| 15 | Home | Message center (in-app notifications) | 0 | 100 | 100 | `crates/od-ui/src/app/inbox.rs:109` local Message center (run done/failed/cancelled, read, archive); remote platform notifications do not apply; e2e manage step 6 |
+| 15 | Home | Message center (in-app notifications) | 0 | 100 | N/A | Dropped on purpose 2026-12-01 (decision #10). The original's center carries remote platform notices, which a local app has none of; a run's result shows where it happens: the Studio chat, a desktop notification and sound when the window is hidden, the project card's state (Failed stays), and each routine's last run and history on Automations |
 | 16 | Home | Onboarding (pick agent, BYOK, connection test, brand extraction) | 50 | 50 | 100 | `crates/od-ui/src/app/onboarding.rs:25-27,79`, `onboarding_brand.rs:91-130` step 2 extracts a design system from the brand's site; e2e c2 step 1; `shots/c2-onboarding-brand-light.png` |
 | 17 | Home | Switch theme, switch language | 100 | 100 | 100 | `crates/od-ui/src/app/settings_page.rs:363` language, theme in Settings ▸ Appearance |
 | 18 | Home | Floating pet | 0 | 0 | N/A | Pet: N/A (settled decision) |

@@ -493,24 +493,10 @@ GroupUiComponents = Komponen UI
 GroupDataViz = Data viz
 GroupPublishing = Publishing
 GroupUtilities = Utilitas
-# Rail, message center, library
+# Rail, library
 NavDesignSystems = Sistem desain
 NavPlugins = Plugin
-NavInbox = Pesan
-MessageCenter = Pesan
-MessageCenterIntro = Run yang selesai, gagal, atau dibatalkan, termasuk dari otomatisasi.
-Inbox = Aktif
-Archived = Diarsipkan
-Archive = Arsipkan
-Unarchive = Kembalikan ke kotak masuk
-MarkAllRead = Tandai semua dibaca
-NoMessages = Belum ada pesan
-NoMessagesBody = Eksekusi yang selesai akan muncul di sini.
-InboxRunIn = di {0}
-DeletedProject = proyek yang dihapus
 OpenProject = Buka
-MessagesUnread = Pesan, {0} belum dibaca
-ViewAllMessages = Lihat semua
 DesignSystemsIntro = Sistem desain yang terpasang. Pilih satu saat membuat proyek.
 PluginsIntro = Plugin yang terpasang. Terapkan dari CLI atau proyek.
 PluginInputs = {0} input

@@ -719,25 +719,10 @@ messages! {
     GroupDataViz => "Data viz", "Biểu đồ dữ liệu";
     GroupPublishing => "Publishing", "Xuất bản";
     GroupUtilities => "Utilities", "Tiện ích";
-    // Rail, message center, library
+    // Rail, library
     NavDesignSystems => "Design systems", "Design system";
     NavPlugins => "Plugins", "Plugin";
-    NavInbox => "Messages", "Tin báo";
-    MessageCenter => "Messages", "Tin báo";
-    MessageCenterIntro => "Finished, failed or canceled runs, including those from automations.", "Các run đã xong, lỗi hoặc bị huỷ, kể cả run do automation chạy.";
-    Inbox => "Active", "Đang theo dõi";
-    Archived => "Archived", "Đã lưu trữ";
-    Archive => "Archive", "Lưu trữ";
-    Unarchive => "Move back to inbox", "Đưa lại hộp thư";
-    MarkAllRead => "Mark all read", "Đánh dấu đã đọc hết";
-    NoMessages => "No messages yet", "Chưa có tin báo";
-    NoMessagesBody => "Finished runs will appear here.", "Run xong sẽ hiện ở đây.";
-    InboxRunIn => "in {0}", "trong {0}";
-    DeletedProject => "a deleted project", "project đã xoá";
     OpenProject => "Open", "Mở";
-    // The sidebar's bell: its name with the unread count ("9+" past nine).
-    MessagesUnread => "Messages, {0} unread", "Tin báo, {0} chưa đọc";
-    ViewAllMessages => "View all", "Xem tất cả";
     DesignSystemsIntro => "Installed design systems. Pick one when creating a project.", "Các design system đã cài. Chọn khi tạo project.";
     PluginsIntro => "Installed plugins. Apply one from the CLI or a project.", "Các plugin đã cài. Áp dụng từ CLI hoặc trong project.";
     PluginInputs => "{0} inputs", "{0} trường nhập";

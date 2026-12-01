@@ -91,7 +91,6 @@ glyphs! {
     Keyboard => "keyboard-line",
     Language => "translate-2",
     Link => "link",
-    Inbox => "inbox-line",
     Key => "key-2-line",
     LintOk => "shield-check-line",
     List => "list-unordered",
