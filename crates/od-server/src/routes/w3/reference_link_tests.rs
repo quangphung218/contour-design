@@ -13,6 +13,8 @@ type Answer = (&'static str, Vec<(String, String)>, Vec<u8>);
 struct Server {
     url: String,
     hits: Arc<Mutex<Vec<String>>>,
+    /// Each request's head lines, as received.
+    heads: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 /// Serves `routes` (path → answer) on loopback; anything else is a 404.
@@ -21,6 +23,8 @@ fn serve_routes(routes: HashMap<String, Answer>) -> Server {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let hits = Arc::new(Mutex::new(Vec::new()));
     let seen = hits.clone();
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let got = heads.clone();
     let routes = Arc::new(routes);
     std::thread::spawn(move || {
         for conn in listener.incoming() {
@@ -34,6 +38,7 @@ fn serve_routes(routes: HashMap<String, Answer>) -> Server {
             // A proxy sends the whole URL: keep its path.
             let path = Url::parse(&target).map_or(target.clone(), |u| u.path().to_owned());
             seen.lock().unwrap().push(path.clone());
+            got.lock().unwrap().push(head.clone());
             let (status, headers, body) =
                 routes
                     .get(&path)
@@ -51,7 +56,7 @@ fn serve_routes(routes: HashMap<String, Answer>) -> Server {
             let _ = conn.write_all(&body);
         }
     });
-    Server { url, hits }
+    Server { url, hits, heads }
 }
 
 fn ok(body: &[u8]) -> Answer {
@@ -360,6 +365,13 @@ fn the_gate_passes_on_what_it_allows() {
     );
     assert!(out.starts_with("HTTP/1.1 200"), "{out}");
     assert!(out.ends_with("film bytes"), "{out}");
+    // One request per connection: a next one on it could name another host.
+    let head = site.heads.lock().unwrap()[0].clone();
+    assert!(head.iter().any(|l| l == "Connection: close"), "{head:?}");
+    assert!(
+        !head.iter().any(|l| l.starts_with("Proxy-Connection")),
+        "{head:?}"
+    );
     // A tunnel: the client speaks to the site itself after the 200.
     let out = through(
         &gate,
