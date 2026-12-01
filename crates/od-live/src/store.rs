@@ -420,3 +420,33 @@ impl LiveStore {
         write_json(&path, &p)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The writer `write_atomic_is_found_old_or_new_whole` kills (does nothing unless asked).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_writes_when_asked() {
+        od_testkit::atomic::child(|path: &Path, bytes: &[u8]| {
+            write_atomic(path, bytes).map_err(|e| std::io::Error::other(e.to_string()))
+        });
+    }
+
+    /// A live artifact's file (`write_atomic`) is read whole while written over, and found whole after
+    /// its writer is killed at any moment (`od_testkit::atomic`).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_is_found_old_or_new_whole() {
+        od_testkit::atomic::check(
+            module_path!(),
+            "write_atomic_writes_when_asked",
+            16,
+            |path: &Path, bytes: &[u8]| {
+                write_atomic(path, bytes).map_err(|e| std::io::Error::other(e.to_string()))
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+}

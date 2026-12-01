@@ -245,6 +245,29 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// The writer `write_atomic_is_found_old_or_new_whole` kills (does
+    /// nothing unless asked).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_writes_when_asked() {
+        od_testkit::atomic::child(write_private);
+    }
+
+    /// The media config (`write_private`, a fifth copy of `write_atomic`)
+    /// is read whole while written over, and found whole after its writer
+    /// is killed at any moment (`od_testkit::atomic`).
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_is_found_old_or_new_whole() {
+        od_testkit::atomic::check(
+            module_path!(),
+            "write_atomic_writes_when_asked",
+            16,
+            write_private,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
     fn no_env(_: &str) -> Option<String> {
         None
     }

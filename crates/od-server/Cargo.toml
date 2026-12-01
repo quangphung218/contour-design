@@ -50,6 +50,8 @@ zip.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+od-testkit.workspace = true
+proptest.workspace = true
 tokio-tungstenite = "0.30"
 # tests/no_path_reads.rs reads the sources as Rust (versions already in Cargo.lock).
 # Stays on syn 2: leptos 0.8's server_fn macros are syn 2 (see od-ui/Cargo.toml);
