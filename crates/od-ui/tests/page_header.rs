@@ -116,7 +116,8 @@ fn every_line_under_a_page_title_fits_one_line() {
         unknown.is_empty(),
         "a .page-sub with no key found: {unknown:?}"
     );
-    assert!(keys.len() >= 8, "too few page lines found: {keys:?}");
+    // A floor so a scan that finds nothing fails; 7 since the Messages page went (decision #10).
+    assert!(keys.len() >= 7, "too few page lines found: {keys:?}");
     let mut long = Vec::new();
     for key in &keys {
         let Some((en, vi)) = texts(i18n, key) else {
@@ -155,7 +156,8 @@ fn every_page_head_leads_with_its_title() {
             }
         }
     }
-    assert!(seen >= 10, "page heads found: {seen}");
+    // 9 since the Messages page went (decision #10).
+    assert!(seen >= 9, "page heads found: {seen}");
     assert!(
         bad.is_empty(),
         "a page-head without its page-title and <h1> first: {bad:?}"
