@@ -57,7 +57,7 @@ test-scripts: ## Tests for the release scripts (scripts/tests)
 e2e: ## Playwright e2e against a real daemon and a mock agent
 	$(UI)/e2e/run.sh
 
-demo-gif: ## Record docs/images/demo.gif with the scripted demo agent (needs ffmpeg)
+demo-gif: ## Record docs/images/demo.gif and the README screenshots with the scripted demo agent (needs ffmpeg)
 	$(UI)/e2e/run.sh demo.mjs
 
 # Not part of `ci` or `e2e`: bugs it finds stay red on purpose (docs/qa).

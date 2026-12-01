@@ -30,6 +30,19 @@ say() {
 
 case "$line" in *"Reply with only: ok"*) init; say "ok"; done_turn;; esac
 
+# Second turn: the comment pinned on the headline asks for leaf green.
+case "$line" in *"headline leaf green"*)
+  init
+  for w in "Making " "the " "headline " "leaf " "green." ; do say "$w"; sleep 0.1; done
+  tool="edit-$$"
+  printf '{"type":"assistant","message":{"id":"d%s-e","role":"assistant","content":[{"type":"tool_use","id":"%s","name":"Edit","input":{"file_path":"%s/index.html","old_string":"h1 {","new_string":"h1 { color: var(--leaf);"}}]}}\n' "$$" "$tool" "$PWD"
+  sed 's/^  h1 { /  h1 { color: var(--leaf); /' "$here/tea-shop.html" > index.html.tmp && mv index.html.tmp index.html
+  printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"%s","content":"File edited"}]}}\n' "$tool"
+  sleep 0.4
+  for w in "Done: " "the " "headline " "is " "now " "leaf " "green." ; do say "$w"; sleep 0.08; done
+  done_turn;;
+esac
+
 init
 plan() {
   printf '{"type":"assistant","message":{"id":"d%s-plan%s","role":"assistant","content":[{"type":"tool_use","id":"plan-%s-%s","name":"TodoWrite","input":{"todos":[{"content":"Pick a warm palette and type","activeForm":"Picking a palette","status":"%s"},{"content":"Write the landing page","activeForm":"Writing the page","status":"%s"},{"content":"Check contrast and layout","activeForm":"Checking the page","status":"%s"}]}}]}}\n' "$$" "$1" "$$" "$1" "$2" "$3" "$4"
