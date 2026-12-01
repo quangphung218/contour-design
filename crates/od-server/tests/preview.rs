@@ -31,6 +31,8 @@ struct App {
     data: PathBuf,
     /// One router for the whole test: scopes and watchers live in it.
     app: Router,
+    /// The router's own preview state (its scopes).
+    preview: od_server::Preview,
 }
 
 struct Reply {
@@ -71,10 +73,12 @@ fn app() -> App {
         preview: od_server::Preview::default(),
         platform: od_server::Platform::from_env(),
     };
+    let preview = state.preview.clone();
     App {
         _tmp: tmp,
         data,
         app: router(state),
+        preview,
     }
 }
 
@@ -319,6 +323,78 @@ async fn raw_bridge_skips_html_over_2_mib() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.header("x-od-bridge"), Some("skipped"));
     assert_eq!(r.body.len(), big.len());
+}
+
+/// A GET keeps nothing (od-server trap, #271): an `<img>` on any site may
+/// send one. A bridged `raw` load takes the project's live scope only when
+/// the bridge goes into its page.
+#[tokio::test]
+async fn a_bridged_load_that_serves_no_page_keeps_no_scope() {
+    let _timing = TIMING.read().await;
+    let a = app();
+    for i in 0..100 {
+        let id = match i % 4 {
+            0 => format!("nope-{i}"),
+            1 => format!("%2E%2E{i}"),
+            2 => format!("a%20b{i}"),
+            _ => "x".repeat(129 + i),
+        };
+        let r = a
+            .get(&format!(
+                "/api/projects/{id}/raw/index.html?bridge=1&key={i:08}"
+            ))
+            .await;
+        assert!(r.status.is_client_error(), "{id}: {}", r.status);
+    }
+    assert_eq!(
+        a.preview.scopes.live_count(),
+        0,
+        "unknown ids keep no scope"
+    );
+
+    let id = a.project().await;
+    a.write(&id, "app.js", "window.app=1").await;
+    let big = format!("<html><body>{}</body></html>", "x".repeat(2 * 1024 * 1024));
+    std::fs::write(a.data.join("projects").join(&id).join("big.html"), &big).unwrap();
+    for (file, status) in [
+        ("missing.html", StatusCode::NOT_FOUND),
+        ("app.js", StatusCode::OK),
+        ("big.html", StatusCode::OK),
+    ] {
+        let r = a
+            .get(&format!("/api/projects/{id}/raw/{file}?bridge=1"))
+            .await;
+        assert_eq!(r.status, status, "{file}");
+        assert_eq!(a.preview.scopes.live_count(), 0, "{file} keeps no scope");
+    }
+
+    a.write(&id, "index.html", DECK).await;
+    a.write(&id, "deck/index.html", DECK).await;
+    for file in ["index.html", "index.html", "deck/index.html"] {
+        let r = a
+            .get(&format!("/api/projects/{id}/raw/{file}?bridge=1"))
+            .await;
+        assert_eq!(r.header("x-od-bridge"), Some("injected"), "{file}");
+    }
+    assert_eq!(
+        a.preview.scopes.live_count(),
+        1,
+        "the project's pages share its one live scope"
+    );
+
+    // The id spelled with an escape is still the project's, but no scope
+    // is taken under a name the scoped route would never match.
+    let other = app();
+    let id = other.project().await;
+    other.write(&id, "index.html", DECK).await;
+    let spelled = id.replacen('-', "%2D", 1);
+    assert_ne!(spelled, id, "project ids hold a dash");
+    let r = other
+        .get(&format!("/api/projects/{spelled}/raw/index.html?bridge=1"))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.header("x-od-bridge"), None, "no bridge without a scope");
+    assert_eq!(other.preview.scopes.live_count(), 0);
 }
 
 /// Reads SSE frames until one `event:` matches, returning its data JSON.

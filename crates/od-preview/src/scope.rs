@@ -105,6 +105,13 @@ impl PreviewScopes {
         live.unwrap_or_else(|| self.create(&mut entries, project_id, true))
     }
 
+    /// How many scopes are live (not yet expired), of every project.
+    #[must_use]
+    pub fn live_count(&self) -> usize {
+        let now = od_store::now_ms();
+        self.lock().values().filter(|e| e.expires_at > now).count()
+    }
+
     /// Whether `token` is a live scope of `project_id`.
     pub fn resolve(&self, project_id: &str, token: &str) -> bool {
         let now = od_store::now_ms();
@@ -127,6 +134,19 @@ mod tests {
         assert!(!scopes.resolve("p2", &s.token));
         assert!(!scopes.resolve("p1", "nope-nope-nope"));
         assert_ne!(scopes.mint("p1").token, s.token);
+    }
+
+    #[test]
+    fn live_count_counts_the_scopes_not_expired() {
+        let scopes = PreviewScopes::default();
+        assert_eq!(scopes.live_count(), 0);
+        scopes.mint("p1");
+        scopes.acquire("p1");
+        scopes.acquire("p1");
+        assert_eq!(scopes.live_count(), 2);
+        let gone = PreviewScopes::with_ttl(Duration::ZERO);
+        gone.acquire("p1");
+        assert_eq!(gone.live_count(), 0);
     }
 
     #[test]

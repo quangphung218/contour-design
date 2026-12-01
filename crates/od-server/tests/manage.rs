@@ -1119,7 +1119,7 @@ async fn integrations_info_and_local_diagnostics() {
     .unwrap();
     let res = d
         .http
-        .get(format!("{}/api/diagnostics/export", d.base))
+        .post(format!("{}/api/diagnostics/export", d.base))
         .send()
         .await
         .unwrap();

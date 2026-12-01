@@ -39,7 +39,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/mcp/install-info", get(mcp::install_info))
         .route("/api/mcp/install/{agent}", post(mcp::install_route))
         .route("/api/mcp/catalog", get(mcp::catalog_route))
-        .route("/api/diagnostics/export", get(diagnostics::export))
+        .route("/api/diagnostics/export", post(diagnostics::export))
         .route("/api/updates/check", post(updates::check_route))
         .route("/api/usage", get(usage::usage))
         .route("/api/projects/{id}/exported", post(usage::exported))

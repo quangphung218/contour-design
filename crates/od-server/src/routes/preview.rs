@@ -30,6 +30,7 @@ use od_preview::{
     MAX_INJECT_BYTES, PREVIEW_CSP, PREVIEW_IFRAME_SANDBOX, PreviewUrlResponse, ProjectEvent,
     encode_path, encode_segment, inject_bridge_keyed, is_edit_key_id, is_scope_token,
 };
+use od_store::paths::is_safe_id;
 use od_store::usage::UsageMark;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -209,12 +210,12 @@ fn raw_target(path: &str) -> Option<(&str, &str)> {
     (!id.is_empty() && !file.is_empty()).then_some((id, file))
 }
 
-/// Rewrites a 200 HTML response to carry the bridge (and the edit key
-/// `issue` gives, asked only when the bridge goes in). Larger documents
-/// and other responses pass through.
+/// Rewrites a 200 HTML response to carry the bridge (and the `<base href>`
+/// `base_href` gives and the edit key `issue` gives, both asked only when
+/// the bridge goes in). Larger documents and other responses pass through.
 async fn with_bridge(
     res: Response,
-    base_href: Option<&str>,
+    base_href: impl FnOnce() -> Option<String>,
     issue: impl FnOnce() -> Option<String>,
 ) -> Response {
     if res.status() != StatusCode::OK || !is_html(res.headers()) {
@@ -236,7 +237,7 @@ async fn with_bridge(
         Ok(bytes) => bytes,
         Err(err) => return ApiErr::internal(format!("reading HTML: {err}")).into_response(),
     };
-    let html = match inject_bridge_keyed(&bytes, base_href, issue().as_deref()) {
+    let html = match inject_bridge_keyed(&bytes, base_href().as_deref(), issue().as_deref()) {
         Ok(html) => html,
         Err(err) => {
             tracing::warn!(error = %err, "bridge injection failed; serving the file as is");
@@ -265,39 +266,45 @@ async fn raw_bridge(State(state): State<AppState>, mut req: Request, next: Next)
     let navigation = req.method() == Method::GET
         && raw_target(req.uri().path()).is_some()
         && is_navigation(req.headers());
-    if req.method() != Method::GET || !wants_bridge(req.uri().query()) {
+    // Project ids are URL-safe (`is_safe_id`), so the encoded form is the
+    // id; any other is no project's and gets no bridge.
+    let target = raw_target(req.uri().path())
+        .filter(|(id, _)| is_safe_id(id))
+        .map(|(id, file)| (id.to_owned(), file.to_owned()));
+    let Some((id, file)) =
+        target.filter(|_| req.method() == Method::GET && wants_bridge(req.uri().query()))
+    else {
         let res = next.run(req).await;
         return if navigation {
             as_error_page(res).await
         } else {
             res
         };
-    }
-    let Some((id, file)) = raw_target(req.uri().path()) else {
-        return next.run(req).await;
     };
     let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
-    // Project ids are URL-safe (`is_safe_id`), so the encoded form is the id.
-    let scope = state.preview.scopes.acquire(id);
-    let base_href = if dir.is_empty() {
-        format!("/api/projects/{id}/preview/{}/", scope.token)
-    } else {
-        format!("/api/projects/{id}/preview/{}/{dir}/", scope.token)
-    };
     // A page that names a fresh id on each of its own loads would get a
     // key each time and slip past the bridge's reload guard.
     let host = host_load(req.headers());
     let kid = edit_key_id(req.uri().query())
         .filter(|_| host)
         .map(str::to_owned);
-    let id = id.to_owned();
     strip_validators(req.headers_mut());
     let res = next.run(req).await;
     if host && res.status() == StatusCode::OK && is_html(res.headers()) {
         record_first_preview(&state, &id).await;
     }
     let preview = &state.preview;
-    let res = with_bridge(res, Some(&base_href), || {
+    // The project's live scope is taken only for a page that gets the
+    // bridge: a GET of an id or a file that is not there keeps nothing.
+    let base_href = || {
+        let scope = preview.scopes.acquire(&id);
+        Some(if dir.is_empty() {
+            format!("/api/projects/{id}/preview/{}/", scope.token)
+        } else {
+            format!("/api/projects/{id}/preview/{}/{dir}/", scope.token)
+        })
+    };
+    let res = with_bridge(res, base_href, || {
         kid.and_then(|kid| preview.edit_keys.issue(&id, &kid))
     })
     .await;
@@ -410,7 +417,7 @@ async fn serve_scoped(
     )
     .await?;
     if bridge {
-        res = with_bridge(res, None, || None).await;
+        res = with_bridge(res, || None, || None).await;
     }
     let headers = res.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

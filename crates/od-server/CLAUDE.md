@@ -292,6 +292,16 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/preview.rs::only_the_frames_scope_lets_a_null_origin_read`, `src/guard.rs::a_project_page_referer_is_the_apps_frame_of_that_project`
     - `tests/cors_sites.rs` (text scan of every `src/`: a grant outside `KEPT` fails); e2e `../od-ui/e2e/frames.e2e.mjs` (`assets`, Chromium and WebKit)
 
+22. A `GET` only reads: an `<img>` on any site sends one with no `Origin`. A `GET` handler (and every
+    `fn` of `src/` it calls by path) starts no process, probes no agent CLI (`detect_all*`, `detect_one`), records no
+    setup step, patches no app config and writes no file; such work is a `POST` (the doctor, both diagnostics:
+    `POST /api/diagnostics/summary`, `POST /api/diagnostics/export`). What stays a `GET` is in `KEPT` with why
+    (`GET /api/agents`, the `react` frame page). A bridged `raw` load takes the project's live preview scope only for
+    a page the bridge goes into (200 HTML, id passing `is_safe_id`): a load of an unknown id keeps nothing.
+    - `tests/get_is_safe.rs` (`syn` scan of the route table; calls into other crates and method calls are not followed)
+    - `tests/preview.rs::a_bridged_load_that_serves_no_page_keeps_no_scope`
+    - `tests/c2.rs::diagnostics_run_only_on_a_post_from_the_app`, `::the_doctor_runs_only_on_a_post_from_the_app`
+
 ## Traps
 - A key owned by a dedicated route must be stripped from the generic PUT (#227).
 - A shallow replace of `agentModels`, `byok` or `notifications` lost another window's entries (#244).
