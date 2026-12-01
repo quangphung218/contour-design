@@ -236,14 +236,22 @@ async fn end_unlaunched(
     let comments = comments.to_vec();
     let _ = state
         .blocking(move |s| {
-            if let Some(msg) = &meta.assistant_message_id
-                && s.get_message(msg)?.is_some()
-            {
-                if failure_category == Some(od_contracts::FailureCategory::AppQuit) {
-                    keep_app_quit(s, msg, &meta.run_id, 0);
-                }
-                s.finish_assistant_message(msg, "", status, 0)?;
+            // Only a turn this run recorded: `begin_turn` refuses an
+            // `assistantMessageId` another turn has, and that turn, its
+            // message and the comments it applies, are not this run's.
+            let Some(msg) = &meta.assistant_message_id else {
+                return Ok(());
+            };
+            let ours = s
+                .get_message(msg)?
+                .is_some_and(|m| m.run_id.as_deref() == Some(meta.run_id.as_str()));
+            if !ours {
+                return Ok(());
             }
+            if failure_category == Some(od_contracts::FailureCategory::AppQuit) {
+                keep_app_quit(s, msg, &meta.run_id, 0);
+            }
+            s.finish_assistant_message(msg, "", status, 0)?;
             if let (Some(project), Some(conversation)) = (&meta.project_id, &meta.conversation_id) {
                 set_comments(
                     s,
@@ -1014,6 +1022,56 @@ async fn persist_run(
     if let Err(err) = res {
         tracing::warn!(run = %run.id(), error = %err.message, "finalizing the message failed");
     }
+}
+
+/// Records the turn of each run whose `end` reached its log while the
+/// daemon stopped before `persist_run` saw it ([`od_runs::LoadReport::ended_on_disk`]):
+/// the events not yet in its message, the reply, and the run's status.
+/// Start-up, before [`Store::fail_interrupted_messages`], which would
+/// otherwise call the turn failed. A message of another run, or one no
+/// longer running, is left as it is.
+///
+/// # Errors
+/// SQLite or JSON errors.
+pub(crate) async fn record_runs_ended_on_disk(
+    store: &Store,
+    runs: &od_runs::Runs,
+    ids: &[String],
+) -> Result<usize, StoreError> {
+    let mut recorded = 0;
+    for id in ids {
+        let Some(run) = runs.get(id) else { continue };
+        let Some(msg) = run.meta().assistant_message_id.clone() else {
+            continue;
+        };
+        let Some(message) = store.get_message(&msg)? else {
+            continue;
+        };
+        if message.run_id.as_deref() != Some(id.as_str())
+            || message.run_status != Some(RunStatus::Running)
+        {
+            continue;
+        }
+        let stored = message.last_run_event_id.unwrap_or(0);
+        let (mut missing, mut text, mut last_id) = (Vec::new(), String::new(), stored);
+        // The run has ended: its whole log, then `None`.
+        let mut sub = run.subscribe(0);
+        while let Some(ev) = sub.next().await {
+            last_id = last_id.max(ev.id);
+            text.push_str(text_delta(&ev).unwrap_or_default());
+            if ev.id > stored && ev.event == sse::AGENT && persisted(&ev.data) {
+                missing.push(ev.data.clone());
+            }
+        }
+        if !missing.is_empty() {
+            // After every batch `persist_run` wrote (it counts up from 0).
+            store.append_event_batch(&msg, id, i64::MAX - 1, &missing, last_id)?;
+        }
+        let text = od_contracts::next_step::strip(&text).into_owned();
+        store.finish_assistant_message(&msg, &text, run.status(), last_id)?;
+        recorded += 1;
+    }
+    Ok(recorded)
 }
 
 fn text_delta(ev: &od_runs::RunEvent) -> Option<&str> {
