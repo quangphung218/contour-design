@@ -270,19 +270,6 @@ try {
         assert.deepEqual(found, [], `${found.length} critical/serious`);
         await page.keyboard.press('Escape');
       });
-      // The messages' bell beside search, its count unread (the first turn).
-      const bellKey = `bell-${rail ? 'rail' : 'open'}-${locale}`;
-      await check(`axe ${bellKey}`, async () => {
-        await page.getByTestId('bell-badge').waitFor();
-        await page.getByTestId('bell').click();
-        await page.getByTestId('bell-item').first().waitFor();
-        await shot(page, bellKey);
-        const found = await axe(page);
-        report.axe[bellKey] = found;
-        assert.deepEqual(found, [], `${found.length} critical/serious`);
-        await page.keyboard.press('Escape');
-        await page.getByTestId('bell-pop').waitFor({ state: 'detached' });
-      });
     }
     await page.context().close();
   }

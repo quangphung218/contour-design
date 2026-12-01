@@ -102,7 +102,7 @@ of runs.
 | CHAT-07 | Two tabs on one project both see a new turn | Project open in 2 tabs | Send from tab A | Tab B shows the new messages after reload at the latest | P2 | auto |
 | CHAT-08 | Vietnamese message round-trips through the agent | Project | Send "làm cho tối hơn" | The user bubble and the agent echo show the same text | P1 | auto |
 | CHAT-11 | Queued message while running goes out after the run | Slow run | Send a second message while running | It is queued, then sent when the first run ends | P1 | exist (studio) |
-| CHAT-12 | Messages are named by what was asked | Two turns | Open Messages | Titles are the prompts' first lines, newest first; the state is a badge | P2 | auto |
+| CHAT-12 | ~~Messages are named by what was asked~~ | | | Dropped with the message center (decision #10, 2026-12-01) | | removed |
 | CHAT-13 | The chat says what the agent did in words | A turn with a plan | Send "plan…" | The plan shows as the reply's Plan list; tool rows read "Wrote"; files read "1 new"; no `TodoWrite` | P2 | auto |
 | CHAT-12 | Daemon dies mid-session: the user is told | Project open | Kill daemon | A visible "cannot reach" notice, not a frozen UI | P1 | exist (preview, recovery tip) |
 | CHAT-09 | A message sent right after opening a project shows in the chat | Fresh project | Send as soon as the composer shows | User message and answer are shown | P1 | auto as CHAT-09 (QA-002) |

@@ -43,10 +43,11 @@ creates the project and sends the first turn to the agent.
 
 The left sidebar groups the screens: **Create** (Home, Projects, Templates),
 **Library** (Design systems, Skills, Plugins, Media) and **Automate**
-(Automations, Integrations). **Settings** sits at the bottom. The **bell**
-next to the search box opens **Messages**: finished, failed or canceled
-runs, automations included, with a badge for unread ones; **View all** opens
-the full list with Active and Archived.
+(Automations, Integrations). **Settings** sits at the bottom. A run's
+result shows where it happens: in the Studio chat, as a desktop notification
+and sound when the window is hidden, on its project card (**Failed** stays
+until the next run) and, for automations, on the routine's last run and
+history.
 
 **Projects** (left rail) lists every project as a grid, list or kanban board
 by run status. Rename, duplicate, delete (also several at once), filter and

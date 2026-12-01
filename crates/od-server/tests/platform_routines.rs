@@ -254,3 +254,60 @@ async fn a_project_made_for_each_run_is_not_in_your_usage() {
     assert_eq!(projects["projects"].as_array().unwrap().len(), 2);
     assert_eq!(made().await, 1, "the routine's project is no one's");
 }
+
+/// A claude that dies mid-turn: no result line, exit 1.
+const FAILING_CLAUDE: &str = r#"
+IFS= read -r line
+printf '{"type":"system","subtype":"init","session_id":"s-fail","model":"mock"}\n'
+echo "mock: routine failed on purpose" >&2
+exit 1
+"#;
+
+/// With no message center, a failed automation run must still show where
+/// the user looks: on its project's card (`/api/project-status`) and on
+/// the routine's last run, with its error. Both target modes: a project
+/// reused, and one made for the run.
+#[tokio::test]
+async fn a_failed_routine_run_shows_on_its_project_and_routine() {
+    let d = common::daemon().await;
+    write_mock(&d.mocks, "claude", &format!("{PROBES}{FAILING_CLAUDE}"));
+    let (reused, _) = d.project().await;
+    for (mode, project) in [("reuse", Some(reused.clone())), ("create_each_run", None)] {
+        let mut body = json!({"name": format!("Nightly {mode}"), "targetMode": mode, "agentId": "claude",
+                              "prompt": "Refresh the page", "schedule": "0 9 * * *"});
+        if let Some(p) = &project {
+            body["projectId"] = json!(p);
+        }
+        let res = d.post("/api/routines", &body).await;
+        assert_eq!(res.status(), StatusCode::CREATED, "{mode}");
+        let rid = res.json::<Value>().await.unwrap()["routine"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let res = d
+            .post(&format!("/api/routines/{rid}/run"), &json!({}))
+            .await;
+        assert_eq!(res.status(), StatusCode::ACCEPTED, "{mode}");
+        let h = wait_status(&d, &rid, "failed").await;
+        let ran_in = h[0]["projectId"].as_str().unwrap().to_owned();
+        if let Some(p) = &project {
+            assert_eq!(&ran_in, p, "{mode}: ran in the routine's project");
+        } else {
+            assert_ne!(ran_in, reused, "{mode}: ran in a project of its own");
+        }
+
+        let statuses = d.get_json("/api/project-status").await;
+        assert_eq!(
+            statuses["statuses"][&ran_in]["value"], "failed",
+            "{mode}: the card shows the failure: {statuses}"
+        );
+        let routine = d.get_json(&format!("/api/routines/{rid}")).await["routine"].clone();
+        assert_eq!(routine["lastRun"]["status"], "failed", "{mode}: {routine}");
+        assert!(
+            routine["lastRun"]["error"]
+                .as_str()
+                .is_some_and(|e| !e.is_empty()),
+            "{mode}: the last run keeps its error: {routine}"
+        );
+    }
+}

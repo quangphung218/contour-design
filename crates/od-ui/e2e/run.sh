@@ -111,7 +111,7 @@ specs=(
   "OD_E2E_ROUTES_PORT routes.e2e.mjs"        # + 18; screens left through the router
   "OD_E2E_NEXT_PORT next-steps.e2e.mjs"      # + 19; suggestions under a turn
   "OD_E2E_IDLE_PORT idle.e2e.mjs"            # + 20; a hidden window stops its work
-  "OD_E2E_INBOX_PORT inbox.e2e.mjs"          # + 21; the messages' bell
+  "OD_E2E_INBOX_PORT inbox.e2e.mjs"          # + 21; no message center: results on cards
   "OD_E2E_BUNDLE_PORT bundle.e2e.mjs"        # + 22; what a first load downloads
   "OD_E2E_FRAMES_PORT frames.e2e.mjs"        # + 23; thumbnails and covers near the view
 )
