@@ -70,6 +70,9 @@ jobs:
       windows-test: ${{ steps.plan.outputs.windows-test }}
       windows-build: ${{ steps.plan.outputs.windows-build }}
       chrome: ${{ steps.plan.outputs.chrome }}
+      packages: ${{ steps.plan.outputs.packages }}
+      doc-packages: ${{ steps.plan.outputs.doc-packages }}
+      guards: ${{ steps.plan.outputs.guards }}
     steps:
       # A pull request: the merge commit and its first parent, the base
       # branch. A push: the pushed commit; the one before is fetched below.
@@ -90,6 +93,10 @@ jobs:
           else mode=changes; fi
           kind=code lint=false linux=false macos=false e2e=false deny=false
           windows_test=false windows_build=false chrome=false
+          # The crates the test job runs: every one ("*") but on a pull
+          # request, which takes the changed crates and all that depend on
+          # them (scripts/quick.sh --ci). Pushes to main run every crate.
+          packages='*' doc_packages='*' guards=''
           case "$mode" in
             full)
               lint=true linux=true macos=true e2e=true deny=true
@@ -113,6 +120,19 @@ jobs:
                 lint=true linux=true e2e=true deny=true
                 windows_test="$(sed -n 's/^windows=//p' "$RUNNER_TEMP/changes")"
                 chrome="$(sed -n 's/^chrome=//p' "$RUNNER_TEMP/changes")"
+                if [ "$EVENT" = pull_request ]; then
+                  # Fails (cargo missing, a file it cannot read): every crate.
+                  files=()
+                  while IFS= read -r f; do files+=("$f"); done < <(git -c core.quotepath=off diff --name-only --no-renames "$base" HEAD)
+                  if scripts/quick.sh --ci ${files[@]+"${files[@]}"} > "$RUNNER_TEMP/crates"; then
+                    packages="$(sed -n 's/^packages=//p' "$RUNNER_TEMP/crates")"
+                    doc_packages="$(sed -n 's/^doc-packages=//p' "$RUNNER_TEMP/crates")"
+                    guards="$(sed -n 's/^guards=//p' "$RUNNER_TEMP/crates")"
+                  else
+                    echo "::warning::scripts/quick.sh --ci failed: testing every crate"
+                    echo "quick.sh --ci failed: testing every crate" >> "$RUNNER_TEMP/why"
+                  fi
+                fi
               fi ;;
             *)
               echo "::error::unknown only: $mode (full, release or windows)"
@@ -131,11 +151,16 @@ jobs:
             echo "windows-test=$windows_test"
             echo "windows-build=$windows_build"
             echo "chrome=$chrome"
+            echo "packages=$packages"
+            echo "doc-packages=$doc_packages"
+            echo "guards=$guards"
           } | tee -a "$GITHUB_OUTPUT"
           {
             echo "## Plan: $mode, $kind"
             echo
             echo "lint $lint · test $test_os · e2e $e2e · deny $deny · Windows tests $windows_test · Windows build $windows_build · Chrome on macOS $chrome"
+            echo
+            echo "crates tested: ${packages:-none} · source guards: ${guards:-none}"
             if [ -s "$RUNNER_TEMP/why" ]; then echo; sed 's/^/- /' "$RUNNER_TEMP/why"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -259,14 +284,48 @@ jobs:
         if: runner.os == 'macOS'
         run: scripts/ci-retry.sh brew install ffmpeg
       - run: ffmpeg -version | head -n1
-      - run: make ui-dist test-scripts
+      # No Rust test loads the UI bundle (docs/development.md, Continuous
+      # integration); od-desktop's build only needs the folder there. A
+      # pull request gets a one-page stand-in instead of the ~4-minute
+      # debug build; every crate (main, nightly, tags) gets the real one.
+      - name: UI bundle
+        env:
+          PACKAGES: ${{ needs.changes.outputs.packages }}
+        run: |
+          if [ "$PACKAGES" = '*' ]; then make ui-dist; else make ui-dist-stub; fi
+      - run: make test-scripts
       # nextest runs the test binaries side by side (cargo test runs them
       # one after another); .config/nextest.toml keeps the watcher tests
-      # serial. Doc tests are the part nextest does not run.
+      # serial. Doc tests are the part nextest does not run. A pull
+      # request runs the crates `changed paths` picked (`packages`), then
+      # the tests of other crates that scan every crate's sources
+      # (`guards`, package:test); none picked, none run.
       - name: Tests (nextest)
-        run: cargo nextest run --workspace --profile ci
+        env:
+          PACKAGES: ${{ needs.changes.outputs.packages }}
+          GUARDS: ${{ needs.changes.outputs.guards }}
+        run: |
+          if [ "$PACKAGES" = '*' ]; then
+            cargo nextest run --workspace --profile ci
+            exit
+          fi
+          args=()
+          for p in $PACKAGES; do args+=(-p "$p"); done
+          if [ "${#args[@]}" -gt 0 ]; then cargo nextest run --profile ci "${args[@]}"; fi
+          args=()
+          for g in $GUARDS; do args+=(-p "${g%%:*}" --test "${g#*:}"); done
+          if [ "${#args[@]}" -gt 0 ]; then cargo nextest run --profile ci "${args[@]}"; fi
       - name: Doc tests
-        run: cargo test --workspace --doc
+        env:
+          PACKAGES: ${{ needs.changes.outputs.doc-packages }}
+        run: |
+          if [ "$PACKAGES" = '*' ]; then
+            cargo test --workspace --doc
+            exit
+          fi
+          args=()
+          for p in $PACKAGES; do args+=(-p "$p"); done
+          if [ "${#args[@]}" -gt 0 ]; then cargo test --doc "${args[@]}"; fi
 
   # The Chrome tests on macOS: there a browser in an `.app` starts through
   # LaunchServices, which the Linux job never runs (v0.2.0-beta.42 shipped a

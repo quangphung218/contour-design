@@ -28,14 +28,30 @@ repo="$work/repo"
 mkdir -p "$repo/scripts"
 git -C "$repo" init -q
 git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m one
-git -C "$repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m two
+mkdir -p "$repo/crates/od-ui/src"
+echo x > "$repo/crates/od-ui/src/app.rs"
+echo x > "$repo/thử.md"
+git -C "$repo" add crates "thử.md"
+git -C "$repo" -c user.email=t@t -c user.name=t commit -q -m two
 printf '#!/bin/sh\necho "base $1" >&2\nprintf "%%s\\n" $FAKE\n' > "$repo/scripts/ci-changes.sh"
 chmod +x "$repo/scripts/ci-changes.sh"
+# And a quick.sh that logs the files it gets and prints $FAKE_CRATES
+# (`|` for a line break), or fails when FAKE_CRATES=fail.
+cat > "$repo/scripts/quick.sh" <<'SH'
+#!/bin/sh
+[ "$1" = --ci ] || exit 9
+shift
+printf '%s\n' "$@" > "$RUNNER_TEMP/quick-files"
+[ "$FAKE_CRATES" = fail ] && exit 1
+printf '%s\n' "$FAKE_CRATES" | tr '|' '\n'
+SH
+chmod +x "$repo/scripts/quick.sh"
 
 # plan EVENT ONLY [FAKE]: runs the step; its outputs, one line, in $work/out.
 plan() {
   rm -f "$work/output" "$work/summary"
-  (cd "$repo" && env EVENT="$1" ONLY="$2" FAKE="${3-}" BEFORE="${4-}" RUNNER_TEMP="$work" \
+  rm -f "$work/quick-files"
+  (cd "$repo" && env EVENT="$1" ONLY="$2" FAKE="${3-}" BEFORE="${4-}" FAKE_CRATES="${FAKE_CRATES-}" RUNNER_TEMP="$work" \
     GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" bash -e "$work/plan.sh") > "$work/log" 2>&1
   local rc=$?
   { [ -f "$work/output" ] && tr '\n' ' ' < "$work/output"; echo "rc=$rc"; } > "$work/out"
@@ -44,25 +60,37 @@ want() { grep -qxF -- "$1" "$work/out"; }
 
 ALL_OS='["ubuntu-24.04","macos-15"]'
 plan workflow_dispatch ""
-check "a manual run runs every job" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=true chrome=true rc=0"'
+check "a manual run runs every job" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=true chrome=true packages=* doc-packages=* guards= rc=0"'
 plan push full
-check "only=full (nightly) runs every job" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=true chrome=true rc=0"'
+check "only=full (nightly) runs every job" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=true chrome=true packages=* doc-packages=* guards= rc=0"'
 plan push release
-check "only=release (tag) runs every test, the Windows tests included" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=false chrome=true rc=0"'
+check "only=release (tag) runs every test, the Windows tests included" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=false chrome=true packages=* doc-packages=* guards= rc=0"'
 plan push windows
-check "only=windows runs the Windows build only" 'want "kind=code lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=true chrome=false rc=0"'
+check "only=windows runs the Windows build only" 'want "kind=code lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=true chrome=false packages=* doc-packages=* guards= rc=0"'
 plan push macos
 check "an unknown only fails the plan" 'grep -q "rc=1" "$work/out" && grep -q "::error::unknown only" "$work/log"'
 
-plan pull_request "" "kind=code windows=false chrome=false"
-check "a code change: lint, Linux tests, e2e, deny" 'want "kind=code lint=true test-os=[\"ubuntu-24.04\"] e2e=true deny=true windows-test=false windows-build=false chrome=false rc=0"'
+PR_CODE='kind=code lint=true test-os=["ubuntu-24.04"] e2e=true deny=true'
+FAKE_CRATES="packages=od-ui|doc-packages=od-ui|guards=od-store:name_key od-mcp:stdio_entry" plan pull_request "" "kind=code windows=false chrome=false"
+check "a code change: lint, Linux tests, e2e, deny; the crates quick.sh --ci picks" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages=od-ui doc-packages=od-ui guards=od-store:name_key od-mcp:stdio_entry rc=0"'
 check "a pull request is compared with the merge commit's first parent" 'grep -qx "base $(git -C "$repo" rev-parse HEAD^1)" "$work/log"'
-plan pull_request "" "kind=code windows=true chrome=true"
-check "a code change reaching Windows and Chrome adds both" 'want "kind=code lint=true test-os=[\"ubuntu-24.04\"] e2e=true deny=true windows-test=true windows-build=false chrome=true rc=0"'
+check "quick.sh --ci gets every file the pull request changes, names outside ASCII as they are" '[ "$(cat "$work/quick-files")" = "$(printf "crates/od-ui/src/app.rs\nthử.md")" ]'
+check "the summary names the crates tested" 'grep -qx "crates tested: od-ui · source guards: od-store:name_key od-mcp:stdio_entry" "$work/summary"'
+FAKE_CRATES="packages=od-desktop|doc-packages=|guards=" plan pull_request "" "kind=code windows=true chrome=true"
+check "a code change reaching Windows and Chrome adds both; a crate with no library has no doc tests" 'want "$PR_CODE windows-test=true windows-build=false chrome=true packages=od-desktop doc-packages= guards= rc=0"'
+FAKE_CRATES="packages=|doc-packages=|guards=" plan pull_request "" "kind=code windows=false chrome=false"
+check "a code change to no crate tests none" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages= doc-packages= guards= rc=0"'
+check "the summary says no crate is tested" 'grep -qx "crates tested: none · source guards: none" "$work/summary"'
+FAKE_CRATES="packages=*|doc-packages=*|guards=" plan pull_request "" "kind=code windows=false chrome=false"
+check "a build change tests every crate" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0"'
+FAKE_CRATES=fail plan pull_request "" "kind=code windows=false chrome=false"
+check "quick.sh --ci failing tests every crate, with a warning in the log and the summary" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0" && grep -q "::warning::scripts/quick.sh --ci failed" "$work/log" && grep -q "quick.sh --ci failed" "$work/summary"'
+FAKE_CRATES="packages=od-ui|doc-packages=od-ui|guards=" plan push "" "kind=code windows=false chrome=false" abc123
+check "a push to main tests every crate, whatever quick.sh would pick" 'want "kind=code lint=true test-os=[\"ubuntu-24.04\"] e2e=true deny=true windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0" && [ ! -e "$work/quick-files" ]'
 plan pull_request "" "kind=version windows=false chrome=false"
-check "a version bump runs no other job" 'want "kind=version lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=false chrome=false rc=0"'
+check "a version bump runs no other job" 'want "kind=version lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0"'
 plan pull_request "" "kind=docs windows=false chrome=false"
-check "a docs change runs no other job" 'want "kind=docs lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=false chrome=false rc=0"'
+check "a docs change runs no other job" 'want "kind=docs lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0"'
 plan push "" "kind=code windows=false chrome=false" abc123
 check "a push is compared with the commit before it" 'grep -qx "base abc123" "$work/log"'
 check "the plan goes to the job summary" 'grep -q "^## Plan: changes, code" "$work/summary"'
@@ -87,8 +115,13 @@ ruby -ryaml -e '
   e2e = jobs["e2e"]
   puts "e2e retries: #{e2e["env"]["OD_E2E_RETRIES"]}"
   puts "e2e shards: #{e2e["strategy"]["matrix"]["shard"].join(",")} env: #{e2e["env"]["OD_E2E_SHARD"]}"
-  tests = jobs["test"]["steps"].map { |s| s["run"].to_s }
-  puts "nextest: #{tests.any? { |r| r.include?("cargo nextest run --workspace") }} doc tests: #{tests.any? { |r| r.include?("cargo test --workspace --doc") }}"
+  tests = jobs["test"]["steps"]
+  step = ->(name) { tests.find { |s| s["name"] == name } || {} }
+  nextest, doc, ui = step.("Tests (nextest)"), step.("Doc tests"), step.("UI bundle")
+  puts "nextest: #{nextest["run"].to_s.include?("cargo nextest run --workspace --profile ci")} doc tests: #{doc["run"].to_s.include?("cargo test --workspace --doc")}"
+  puts "nextest reads: #{nextest.dig("env", "PACKAGES")} #{nextest.dig("env", "GUARDS")} doc tests read: #{doc.dig("env", "PACKAGES")}"
+  puts "ui bundle reads: #{ui.dig("env", "PACKAGES")}"
+  puts "outputs: #{%w[packages doc-packages guards].map { |k| jobs["changes"]["outputs"][k] }.join(" ")}"
 ' "$ci" > "$work/out" 2>&1
 check "CI result waits for every other job, even after a failure" 'grep -qx "result needs all: true" "$work/out" && grep -qx "result if: always()" "$work/out"'
 check "every job but changes and CI result is picked by changes" 'grep -qx "jobs not gated by changes: " "$work/out"'
@@ -99,6 +132,37 @@ check "e2e installs the Playwright and ffmpeg packages through linux-deps.sh" 'g
 check "e2e runs a failed scenario once more" 'grep -qx "e2e retries: 1" "$work/out"'
 check "e2e runs in two shards that together cover the list" 'grep -qx "e2e shards: 1,2 env: \${{ matrix.shard }}/2" "$work/out"'
 check "the test job runs nextest and the doc tests" 'grep -qx "nextest: true doc tests: true" "$work/out"'
+check "the test job takes its crates from changed paths" 'grep -qxF "nextest reads: \${{ needs.changes.outputs.packages }} \${{ needs.changes.outputs.guards }} doc tests read: \${{ needs.changes.outputs.doc-packages }}" "$work/out" && grep -qxF "outputs: \${{ steps.plan.outputs.packages }} \${{ steps.plan.outputs.doc-packages }} \${{ steps.plan.outputs.guards }}" "$work/out"'
+check "the UI bundle step picks real or stand-in by the crates" 'grep -qxF "ui bundle reads: \${{ needs.changes.outputs.packages }}" "$work/out"'
+
+# The test job's steps with a cargo and a make that log what they are
+# asked: which crates, guards and UI bundle each plan gets.
+for name in "UI bundle" "Tests (nextest)" "Doc tests"; do
+  ruby -ryaml -e 'print YAML.load_file(ARGV[0])["jobs"]["test"]["steps"].find { |x| x["name"] == ARGV[1] }["run"]' "$ci" "$name" > "$work/step-${name%% *}.sh"
+done
+mkdir -p "$work/bin"
+printf '#!/bin/sh\necho "$(basename "$0") $*" >> "$STEP_LOG"\n' > "$work/bin/cargo"
+cp "$work/bin/cargo" "$work/bin/make"
+chmod +x "$work/bin/cargo" "$work/bin/make"
+# steps PACKAGES DOC GUARDS: runs the three steps; what they ran, one line, in $work/out.
+steps() {
+  : > "$work/steps"
+  for f in UI Tests Doc; do
+    case "$f" in Doc) pk="$2" ;; *) pk="$1" ;; esac
+    env PATH="$work/bin:$PATH" STEP_LOG="$work/steps" PACKAGES="$pk" GUARDS="$3" bash -e "$work/step-$f.sh" || echo "rc=$?" >> "$work/steps"
+  done
+  tr '\n' ';' < "$work/steps" > "$work/out"
+}
+steps '*' '*' ''
+check "every crate: the real UI bundle, nextest and doc tests of the workspace" '[ "$(cat "$work/out")" = "make ui-dist;cargo nextest run --workspace --profile ci;cargo test --workspace --doc;" ]'
+steps 'od-ui' 'od-ui' 'od-store:name_key od-server:cors_sites'
+check "some crates: the stand-in UI, those crates, then the guards of other crates" '[ "$(cat "$work/out")" = "make ui-dist-stub;cargo nextest run --profile ci -p od-ui;cargo nextest run --profile ci -p od-store --test name_key -p od-server --test cors_sites;cargo test --doc -p od-ui;" ]'
+steps 'od-desktop' '' ''
+check "a crate with no library: no doc tests, no guards" '[ "$(cat "$work/out")" = "make ui-dist-stub;cargo nextest run --profile ci -p od-desktop;" ]'
+steps '' '' ''
+check "no crate: no test run (never the whole workspace)" '[ "$(cat "$work/out")" = "make ui-dist-stub;" ]'
+steps '' '' 'od-mcp:stdio_entry'
+check "guards alone run" '[ "$(cat "$work/out")" = "make ui-dist-stub;cargo nextest run --profile ci -p od-mcp --test stdio_entry;" ]'
 
 # rust-cache hashes CARGO_* and RUST* variables into its key: one more at
 # the workflow level and no job finds main's cache (they were these four

@@ -19,13 +19,57 @@ expect "only direct dependents, not theirs" "od-cli od-content od-contracts od-l
 expect "a crate nothing depends on" "od-ui" crates/od-ui/src/app.rs
 expect "the desktop app" "od-desktop" apps/desktop/src/main.rs
 expect "two crates" "od-desktop od-media od-server" crates/od-media/src/lib.rs apps/desktop/build.rs
-expect "docs select nothing" "" docs/development.md README.md
-expect "content selects the crates whose tests read it" "od-cli od-content od-preview od-server" content/skills/a/SKILL.md
+expect "docs select nothing" "" docs/development.md docs/spec.md
+expect "the READMEs and STATUS select od-runtime, whose test counts the agents in them" "od-runtime" README.md
+expect "README.vi.md selects od-runtime" "od-runtime" README.vi.md
+expect "docs/STATUS.md selects od-runtime" "od-runtime" docs/STATUS.md
+expect "docs/getting-started.md selects od-runtime" "od-runtime" docs/getting-started.md
+expect "content selects the crates whose tests read it" "od-cli od-content od-export od-preview od-render-cdp od-server od-ui" content/skills/a/SKILL.md
+expect "od-content's prompts select od-render-cdp, whose deck test includes one" "od-cli od-content od-desktop od-render-cdp od-server od-ui" crates/od-content/prompts/legacy/DECK_FRAMEWORK_DIRECTIVE.md
+expect "the nextest config selects every crate" "*" .config/nextest.toml
 expect "the preview bridge selects the crates that embed it" "od-preview od-render-cdp" bridges/od-bridge.js
 expect "Cargo.lock selects every crate" "*" Cargo.lock crates/od-ui/src/app.rs
 expect "a workspace Cargo.toml selects every crate" "*" Cargo.toml
 expect "a crate's own Cargo.toml selects that crate" "od-cli od-export od-render-cdp od-server" crates/od-export/Cargo.toml
 expect "a prefix of a crate name is not that crate" "" crates/od-ui-extra/x.rs
+
+# --ci: what CI's test job runs for a pull request (ci.yml).
+# expect_ci NAME WANT FILE…: the three lines, joined by " | ".
+expect_ci() {
+  local name="$1" want="$2" got
+  shift 2
+  got="$("$script" --ci "$@" | tr '\n' '|' | sed 's/|$//; s/|/ | /g')"
+  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name"; echo "     want: $want"; echo "     got:  $got"; failures=$((failures + 1)); fi
+}
+guards="od-store:name_key od-server:cors_sites od-server:reference_downloads od-mcp:stdio_entry"
+expect_ci "ci: od-ui alone pulls in no other crate, od-store neither" \
+  "packages=od-ui | doc-packages=od-ui | guards=$guards" crates/od-ui/src/app.rs
+expect_ci "ci: od-contracts pulls in every crate that depends on it, however far (od-desktop)" \
+  "packages=od-cli od-content od-contracts od-desktop od-live od-mcp od-preview od-runs od-runtime od-server od-store od-ui | doc-packages=od-cli od-content od-contracts od-live od-mcp od-preview od-runs od-runtime od-server od-store od-ui | guards=" \
+  crates/od-contracts/src/lib.rs
+expect_ci "ci: od-store reaches od-desktop through od-server" \
+  "packages=od-cli od-desktop od-live od-mcp od-preview od-runtime od-server od-store | doc-packages=od-cli od-live od-mcp od-preview od-runtime od-server od-store | guards=" \
+  crates/od-store/src/lib.rs
+expect_ci "ci: content selects the crates whose tests read it, not their dependents; no guard (no .rs)" \
+  "packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui | doc-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui | guards=" \
+  content/skills/a/SKILL.md
+expect_ci "ci: the desktop app has no library: no doc tests; the source guards run" \
+  "packages=od-desktop | doc-packages= | guards=$guards" apps/desktop/src/main.rs
+expect_ci "ci: a guard already in the list is not run twice" \
+  "packages=od-cli od-desktop od-server | doc-packages=od-cli od-server | guards=od-store:name_key od-mcp:stdio_entry" \
+  crates/od-server/src/lib.rs
+expect_ci "ci: a README selects od-runtime, whose test reads it, not its dependents" \
+  "packages=od-runtime | doc-packages=od-runtime | guards=" README.md
+expect_ci "ci: the workflow and scripts select no crate" \
+  "packages= | doc-packages= | guards=" .github/workflows/ci.yml scripts/quick.sh Makefile
+expect_ci "ci: Cargo.lock selects every crate" "packages=* | doc-packages=* | guards=" Cargo.lock crates/od-ui/src/app.rs
+expect_ci "ci: the nextest config selects every crate" "packages=* | doc-packages=* | guards=" .config/nextest.toml
+# Without cargo, --ci fails (CI then runs everything) instead of printing an empty list.
+if PATH="/usr/bin:/bin" CARGO_HOME=/nonexistent RUSTUP_HOME=/nonexistent "$script" --ci crates/od-ui/src/app.rs > /dev/null 2>&1; then
+  echo "FAIL ci: --ci fails when cargo cannot read the workspace"; failures=$((failures + 1))
+else
+  echo "ok   ci: --ci fails when cargo cannot read the workspace"
+fi
 
 # make quick reads the file names with core.quotepath=off: a name outside
 # ASCII reaches the selection as it is.

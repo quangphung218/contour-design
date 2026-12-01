@@ -5,28 +5,40 @@
 # crates that depend on them directly. `make check` stays the gate before
 # review, and CI runs the rest (docs/development.md, Which check when).
 #
-# content/ and bridges/ check the crates whose tests read them. A change
-# to the build itself (Cargo.toml, Cargo.lock, .cargo/,
-# rust-toolchain) checks every crate. A change to no crate runs fmt only.
+# content/, bridges/, od-content's prompts and the READMEs check the crates
+# whose tests read them (`readers`). A change to the build itself
+# (Cargo.toml, Cargo.lock, .cargo/, rust-toolchain, .config/nextest.toml)
+# checks every crate. A change to no crate runs fmt only.
 # Uses cargo-nextest when installed, `cargo test` otherwise.
 #   QUICK_BASE=<ref>   compare with another ref than origin/main
 # Usage: scripts/quick.sh               (or `make quick`)
 #        scripts/quick.sh --packages FILE…   print the crates FILEs select
+#        scripts/quick.sh --ci FILE…   what CI's test job runs for a pull
+#          request changing FILEs (ci.yml, `changed paths`), as lines:
+#            packages=A B…      the changed crates and every crate that
+#                               depends on them, however far; "*" for all
+#            doc-packages=A…    those of them with a library (doc tests)
+#            guards=P:T…        test binaries of other crates that scan
+#                               every crate's sources (package:test)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-# packages FILE…: the workspace packages to check, one per line; "*" for all.
+# packages MODE FILE…: MODE "quick" prints the workspace packages to check,
+# one per line, "*" for all; MODE "ci" prints the --ci lines.
 packages() {
-  cargo metadata --format-version 1 --no-deps --offline 2>/dev/null |
+  local meta
+  meta="$(cargo metadata --format-version 1 --no-deps --offline)" || return
+  printf '%s' "$meta" |
     python3 -c '
 import json, os, sys
 meta = json.load(sys.stdin)
 root = os.path.realpath(sys.argv[1])
-files = sys.argv[2:]
-build = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml")
-if any(f in build or f.startswith(".cargo/") for f in files):
-    print("*"); sys.exit()
+ci = sys.argv[2] == "ci"
+files = sys.argv[3:]
+build = ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
+         ".config/nextest.toml")
+everything = any(f in build or f.startswith(".cargo/") for f in files)
 dirs = {}
 for p in meta["packages"]:
     d = os.path.relpath(os.path.dirname(os.path.realpath(p["manifest_path"])), root)
@@ -36,27 +48,66 @@ for f in files:
     for d, name in dirs.items():
         if f.startswith(d + "/"):
             changed.add(name)
-picked = set(changed)
-for p in meta["packages"]:
-    if any(dep.get("path") and dep["name"] in changed for dep in p["dependencies"]):
-        picked.add(p["name"])
-# Files outside the crates that their tests read.
+# Files outside a crate that the tests of another crate read (a crate
+# depending on none of the readers would miss it).
 readers = {
-    "content/": ["od-content", "od-preview", "od-cli", "od-server"],
+    "content/": ["od-content", "od-preview", "od-cli", "od-server", "od-export",
+                 "od-render-cdp", "od-ui"],
     "bridges/": ["od-preview", "od-render-cdp"],
+    "crates/od-content/prompts/": ["od-render-cdp"],
+    # od-runtime: the_readmes_count_every_built_in_agent.
+    "README.md": ["od-runtime"],
+    "README.vi.md": ["od-runtime"],
+    "docs/STATUS.md": ["od-runtime"],
+    "docs/getting-started.md": ["od-runtime"],
 }
+readers_hit = set()
 for prefix, names in readers.items():
-    if any(f.startswith(prefix) for f in files):
-        picked.update(names)
-print("\n".join(sorted(picked)))
+    if any(f == prefix or (prefix.endswith("/") and f.startswith(prefix)) for f in files):
+        readers_hit.update(names)
+# Who depends on whom (dev-dependencies too: their tests use them).
+dependents = {}
+for p in meta["packages"]:
+    for dep in p["dependencies"]:
+        if dep.get("path"):
+            dependents.setdefault(dep["name"], set()).add(p["name"])
+picked = set(changed)
+if ci:
+    # Every crate that depends on a changed one, however far.
+    todo = list(changed)
+    while todo:
+        for n in dependents.get(todo.pop(), ()):
+            if n not in picked:
+                picked.add(n); todo.append(n)
+else:
+    # make quick: the direct dependents only.
+    for n in changed:
+        picked.update(dependents.get(n, ()))
+# A reader alone: its dependents do not read the file.
+picked |= readers_hit
+if not ci:
+    print("*" if everything else "\n".join(sorted(picked)))
+    sys.exit()
+# Tests that scan the sources of every crate and app (a guard for a whole
+# class of bug), in the crates below the ones that change.
+guards = [
+    ("od-store", "name_key"), ("od-server", "cors_sites"),
+    ("od-server", "reference_downloads"), ("od-mcp", "stdio_entry"),
+]
+libs = {p["name"] for p in meta["packages"] if any("lib" in t["kind"] for t in p["targets"])}
+if everything:
+    print("packages=*"); print("doc-packages=*"); print("guards="); sys.exit()
+scans = any(f.endswith(".rs") and f.startswith(("crates/", "apps/")) for f in files)
+print("packages=" + " ".join(sorted(picked)))
+print("doc-packages=" + " ".join(sorted(picked & libs)))
+print("guards=" + " ".join(f"{p}:{t}" for p, t in guards if scans and p not in picked))
 ' "$root" "$@"
 }
 
-if [ "${1-}" = --packages ]; then
-  shift
-  packages "$@"
-  exit 0
-fi
+case "${1-}" in
+  --packages) shift; packages quick "$@"; exit ;;
+  --ci) shift; packages ci "$@"; exit ;;
+esac
 
 base_ref="${QUICK_BASE:-origin/main}"
 base="$(git merge-base "$base_ref" HEAD)" || { echo "quick: no merge base with $base_ref (git fetch origin?)" >&2; exit 2; }
@@ -71,7 +122,7 @@ echo "quick: ${#files[@]} file(s) changed since $base_ref"
 cargo fmt --all --check
 
 picked=()
-while IFS= read -r p; do [ -z "$p" ] || picked+=("$p"); done < <(packages ${files[@]+"${files[@]}"})
+while IFS= read -r p; do [ -z "$p" ] || picked+=("$p"); done < <(packages quick ${files[@]+"${files[@]}"})
 if [ "${#picked[@]}" -eq 0 ]; then
   echo "quick: no crate changed; fmt only ($(($(date +%s) - started)) s)"
   exit 0
