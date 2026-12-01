@@ -270,14 +270,14 @@ impl Guard<'_> {
         record.extend_from_slice(name.as_encoded_bytes());
         replace_under(root, Path::new(&journal), &record)?;
         stop(Step::Journaled)?;
-        let staged = root.join(format!("{REMOVING}{tag}"));
+        let staged = PathBuf::from(format!("{REMOVING}{tag}"));
         // The name's last part is never followed: a link moves as a link.
-        if let Err(e) = std::fs::rename(root.join(name), &staged) {
+        if let Err(e) = std::fs::rename(root.join(name), root.join(&staged)) {
             let _ = std::fs::remove_file(root.join(&journal));
             return Err(e);
         }
         stop(Step::Staged)?;
-        if let Err(e) = remove_staged(&staged) {
+        if let Err(e) = remove_staged(root, &staged) {
             tracing::warn!(at = %staged.display(), error = %e, "removed entry left for recover");
             return Ok(());
         }
@@ -386,8 +386,10 @@ impl Guard<'_> {
         {
             return Err(bad_path(rel));
         }
-        folder_link_free(&self.root.path, &dirs)?;
-        remove_gone(&self.root.path.join(rel))
+        // Through the descriptor of its folder, opened with no link on the
+        // way followed: `.previous` swapped for a link after a check by
+        // path would take what it points at along.
+        remove_gone(&self.root.path, rel)
     }
 
     /// Makes the new folder `rel` (a plain relative path: an entry, or a
@@ -473,7 +475,7 @@ impl Guard<'_> {
                 move_at(&self.root.path, &staged, Path::new(&name))
             });
         if let Err(e) = placed {
-            let _ = remove_staged(&at);
+            let _ = remove_staged(&self.root.path, &staged);
             return Err(e.into());
         }
         Ok(name)
@@ -549,7 +551,7 @@ impl Guard<'_> {
             .and_then(|()| nofollow::write_tree(tree, &made, last))
             .and_then(|()| made.remove_file(mark));
         if let Err(e) = done {
-            let _ = remove_staged(&at);
+            let _ = remove_staged(&self.root.path, name);
             return Err(e);
         }
         Ok(())
@@ -571,7 +573,7 @@ impl Guard<'_> {
         if !unfinished {
             return Err(std::io::ErrorKind::AlreadyExists.into());
         }
-        remove_staged(&at)
+        remove_staged(&self.root.path, name)
     }
 
     /// Swaps the entry `rel` and the copy kept at `kept` (as
@@ -605,7 +607,7 @@ impl Guard<'_> {
         let root = &self.root.path;
         let drop_staged = || {
             if p.staged {
-                let _ = remove_staged(&root.join(&p.s));
+                let _ = remove_staged(root, &p.s);
             }
         };
         let name = format!("{JOURNAL}{}", p.tag);
@@ -668,7 +670,7 @@ impl Guard<'_> {
             // Done all the same: recover finds the tree placed.
             tracing::warn!(error = %e, "put journal left for recover");
         }
-        if let Err(e) = step(PutStep::Clean).and_then(|()| remove_gone(&root.join(&retired))) {
+        if let Err(e) = step(PutStep::Clean).and_then(|()| remove_gone(root, &retired)) {
             tracing::warn!(error = %e, "replaced entry left for recover");
         }
         Ok(())
@@ -792,7 +794,7 @@ impl Put {
                 back(&self.d, k)?;
             }
             if self.staged {
-                remove_staged(&root.join(&self.s))?;
+                remove_staged(root, &self.s)?;
             }
             return Ok(());
         }
@@ -811,7 +813,7 @@ impl Put {
     /// Removes what was set aside once the entry is in place.
     fn clean(&self, root: &Path) -> std::io::Result<()> {
         for gone in [&self.d, &self.a] {
-            remove_gone(&root.join(gone))?;
+            remove_gone(root, gone)?;
         }
         Ok(())
     }
@@ -819,13 +821,6 @@ impl Put {
 
 /// Checks that the folders `dirs` under `root` are there and no link
 /// (but an entry, which may be the user's own link).
-#[cfg(unix)]
-fn folder_link_free(root: &Path, dirs: &[&std::ffi::OsStr]) -> std::io::Result<()> {
-    at::folder(root, dirs)?
-        .map(drop)
-        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
-}
-
 #[cfg(not(unix))]
 fn folder_link_free(root: &Path, dirs: &[&std::ffi::OsStr]) -> std::io::Result<()> {
     let mut at = root.to_path_buf();
@@ -947,39 +942,16 @@ const PUTTING: &str = ".putting-";
 const ASIDE: &str = ".aside-";
 const DROPPING: &str = ".dropping-";
 
-/// Removes what is at `path`: a folder and what it holds (no link in it
-/// followed), else the file or link itself.
-fn remove_staged(path: &Path) -> std::io::Result<()> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.is_dir() {
-        std::fs::remove_dir_all(path)
-    } else if is_folder_link(&meta) {
-        // `RemoveDirectoryW` takes the link away, never what it points at.
-        std::fs::remove_dir(path)
-    } else {
-        std::fs::remove_file(path)
-    }
-}
-
-/// Whether `meta` is of a link to a folder that only a folder's remove
-/// takes (a directory symlink or a junction on Windows: `DeleteFileW`
-/// refuses both, and `remove_file`'s fallback, a POSIX delete, needs NTFS
-/// on Windows 10 1809 or later; a data folder on exFAT has none).
-/// Elsewhere a link goes as a file.
-#[cfg(windows)]
-fn is_folder_link(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::FileTypeExt;
-    meta.file_type().is_symlink_dir()
-}
-
-#[cfg(not(windows))]
-fn is_folder_link(_: &std::fs::Metadata) -> bool {
-    false
+/// Removes `rel` under `root`: a folder and what it holds, else the file
+/// or link itself. No folder on the way, nor in it, that is a link is
+/// followed ([`crate::at::remove_tree`]: each opened from the one above).
+fn remove_staged(root: &Path, rel: &Path) -> std::io::Result<()> {
+    crate::at::remove_tree(root, rel)
 }
 
 /// [`remove_staged`], nothing there being fine.
-fn remove_gone(path: &Path) -> std::io::Result<()> {
-    match remove_staged(path) {
+fn remove_gone(root: &Path, rel: &Path) -> std::io::Result<()> {
+    match remove_staged(root, rel) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -1026,7 +998,13 @@ impl UserRoot {
             Err(e) => return Err(e),
         };
         let mut gone = 0;
-        let mut clear = |path: PathBuf| match remove_staged(&path) {
+        // `rel` under the root, no link on the way followed; a file in an
+        // entry (`followed`: the entry may be the user's own link) by path.
+        let mut clear = |path: PathBuf, followed: bool| match if followed {
+            std::fs::remove_file(self.path.join(&path))
+        } else {
+            remove_staged(&self.path, &path)
+        } {
             Ok(()) => gone += 1,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => tracing::warn!(at = %path.display(), error = %e, "leftover not removed"),
@@ -1037,26 +1015,26 @@ impl UserRoot {
                     continue;
                 };
                 if read.bytes.starts_with(b"remove\n") {
-                    clear(self.path.join(format!("{REMOVING}{tag}")));
-                    clear(self.path.join(name));
+                    clear(PathBuf::from(format!("{REMOVING}{tag}")), false);
+                    clear(PathBuf::from(name), false);
                 } else if let Some(put) = Put::read(tag, &read.bytes) {
                     match put.settle(&self.path) {
-                        Ok(()) => clear(self.path.join(name)),
+                        Ok(()) => clear(PathBuf::from(name), false),
                         Err(e) => tracing::warn!(journal = name, error = %e, "put not settled"),
                     }
                 }
             } else if name.strip_prefix(REMOVING).is_some_and(is_tag) {
-                clear(self.path.join(name));
+                clear(PathBuf::from(name), false);
             } else if let Some(tag) = name.strip_prefix(PUTTING).filter(|t| is_tag(t))
                 && std::fs::symlink_metadata(self.path.join(format!("{JOURNAL}{tag}"))).is_err()
             {
                 // Built, never journaled: a copy of a source still there.
                 // With its journal it is the journal's: gone, the journal
                 // would take the tree for placed.
-                clear(self.path.join(name));
+                clear(PathBuf::from(name), false);
             } else if is_temp(name) {
                 if !std::fs::symlink_metadata(self.path.join(name)).is_ok_and(|m| m.is_dir()) {
-                    clear(self.path.join(name));
+                    clear(PathBuf::from(name), false);
                 }
             } else if !name.starts_with('.')
                 && let Ok(list) = std::fs::read_dir(self.path.join(name))
@@ -1065,7 +1043,7 @@ impl UserRoot {
                 for e in list.flatten() {
                     let temp = e.file_name().to_str().is_some_and(is_temp);
                     if temp && e.file_type().is_ok_and(|t| !t.is_dir()) {
-                        clear(e.path());
+                        clear(Path::new(name).join(e.file_name()), true);
                     }
                 }
             }
@@ -1098,39 +1076,15 @@ fn split(rel: &Path) -> std::io::Result<(Vec<&std::ffi::OsStr>, &std::ffi::OsStr
 mod at {
     use super::Unreadable;
     use nix::errno::Errno;
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::Mode;
     use std::ffi::OsStr;
     use std::os::fd::OwnedFd;
     use std::path::Path;
 
-    const DIR: OFlag = OFlag::O_RDONLY
-        .union(OFlag::O_DIRECTORY)
-        .union(OFlag::O_CLOEXEC);
-
-    /// The folder `dirs` under `root`, opened link-free below `root`.
-    /// `Ok(None)` when one of them is not there.
+    /// The folder `dirs` under `root`, opened link-free below `root` but
+    /// the entry (the user's own link; no hidden folder of the root,
+    /// `.previous`, is an entry). `Ok(None)` when one of them is not there.
     pub(super) fn folder(root: &Path, dirs: &[&OsStr]) -> Result<Option<OwnedFd>, Errno> {
-        let mut fd = match open(root, DIR, Mode::empty()) {
-            Ok(fd) => fd,
-            Err(Errno::ENOENT) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        for (depth, dir) in dirs.iter().enumerate() {
-            // The entry may be the user's own link; nothing below it, and
-            // no hidden folder of the root (`.previous`) is an entry.
-            let flags = if depth == 0 && !dir.as_encoded_bytes().starts_with(b".") {
-                DIR
-            } else {
-                DIR | OFlag::O_NOFOLLOW
-            };
-            fd = match openat(&fd, *dir, flags, Mode::empty()) {
-                Ok(next) => next,
-                Err(Errno::ENOENT) => return Ok(None),
-                Err(e) => return Err(e),
-            };
-        }
-        Ok(Some(fd))
+        crate::at::folder(root, dirs, true)
     }
 
     pub(super) fn why(e: Errno) -> Unreadable {
