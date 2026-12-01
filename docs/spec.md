@@ -621,7 +621,7 @@ The daemon does not need to know what sits underneath (see 5.3).
 - **Keep the daemon ↔ UI boundary as HTTP and SSE**, like the original app. Reason: the `od` CLI, the MCP server and the UI share one API, which preserves the dual-track rule; headless and Docker runs need no changes.
 - **UI and daemon share one process on desktop**: axum binds a random loopback port and the webview points at it. No sidecar IPC, no HMAC.
 - **Only one prompt set** (legacy). No rollout, no analytics.
-- **No outbound network**, except calls to agents or providers the user configured, and Check for Updates (the GitHub Releases API, only when clicked; `decisions.md`) with its Update now (that release's signed build, only when clicked). No telemetry, no silent auto-update.
+- **Network only when a feature needs it, on the user's request** (`decisions.md`, General constraints, 2026-12-01): agents or providers the user configured, a video link the user gives (`od media reference`, with yt-dlp), Check for Updates (the GitHub Releases API, only when clicked) with its Update now (that release's signed build, only when clicked). No telemetry, no account, nothing sent or downloaded in the background, no silent auto-update.
 
 ### 5.2 Crate layout (Cargo workspace)
 

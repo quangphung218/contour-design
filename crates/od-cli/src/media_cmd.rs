@@ -1,16 +1,22 @@
 //! `od media`: queued media generation, its tasks, models and prompt
 //! templates, through the daemon's `/api/media/*` routes. `scaffold` and
 //! `generate --model hyperframes-html` make and render a Motion film;
-//! `reference` and `compare` read a film the user attached, and score a
-//! render against it, with the ffmpeg installed here.
+//! `reference` and `compare` read a film the user attached (`reference`
+//! downloads one from a link first, with yt-dlp), and score a render
+//! against it, with the ffmpeg installed here.
 
 use crate::client::{ApiError, Client};
 use crate::exit::Exit;
 use clap::{Args, Subcommand};
-use od_server::routes::w3::reference;
+use od_server::routes::w3::{reference, reference_link};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// How long `od media reference <link> --project …` waits for the daemon:
+/// the download's own limit, yt-dlp's install and the frames after it.
+const LINK_TIMEOUT: Duration =
+    Duration::from_secs(reference_link::DOWNLOAD_TIMEOUT.as_secs() + 600);
 
 #[derive(Debug, Subcommand)]
 pub enum MediaCommand {
@@ -48,10 +54,11 @@ pub enum MediaCommand {
         #[arg(long, value_parser = ["image", "video"])]
         surface: Option<String>,
     },
-    /// Break a local reference video (at most 200 MB, 180 s) into a folder
-    /// to read before building: facts.json (length, size, fps, sound,
-    /// scene cuts), scenes/ (a frame per scene), grid/ (about a frame a
-    /// second), contact-sheet.png and audio.m4a. Links are not fetched.
+    /// Break a reference video (at most 200 MB, 180 s) into a folder to
+    /// read before building: facts.json (length, size, fps, sound, scene
+    /// cuts), scenes/ (a frame per scene), grid/ (about a frame a second),
+    /// contact-sheet.png and audio.m4a. An http(s) link is downloaded first
+    /// with yt-dlp (MP4 or WebM, at most 720p) to reference/<title>.mp4.
     Reference(ReferenceArgs),
     /// Score two local videos frame by frame at the same shares of their
     /// length, 0–1 (1 = same picture). Exit 0 whatever the scores.
@@ -60,8 +67,8 @@ pub enum MediaCommand {
 
 #[derive(Debug, Args)]
 pub struct ReferenceArgs {
-    /// The video: a project path (with --project) or a path on this
-    /// machine.
+    /// The video: a project path (with --project), a path on this
+    /// machine, or an http(s) link to download it from.
     video: String,
     /// The reference folder; default `reference/<video name>`, inside the
     /// project with --project, else under the current folder. It must be
@@ -386,9 +393,15 @@ fn told_plainly(e: anyhow::Error) -> anyhow::Error {
 }
 
 fn run_reference(client: &Client, a: ReferenceArgs, json_out: bool) -> anyhow::Result<()> {
-    // Before the daemon or ffmpeg: a link never gets further.
-    local(reference::refuse_link(&a.video))?;
-    let (dir, facts) = match a.project.as_deref().filter(|p| !p.is_empty()) {
+    let link = reference_link::is_link(&a.video);
+    // Before the daemon or ffmpeg: any other link never gets further.
+    if link {
+        // A link inside this machine or its network is refused here.
+        local(reference_link::parse_link(&a.video))?;
+    } else {
+        local(reference::refuse_link(&a.video))?;
+    }
+    let (dir, facts, saved) = match a.project.as_deref().filter(|p| !p.is_empty()) {
         Some(project) => {
             let mut body = json!({ "video": a.video });
             for (k, v) in [("out", a.out), ("runId", a.run)] {
@@ -396,22 +409,38 @@ fn run_reference(client: &Client, a: ReferenceArgs, json_out: bool) -> anyhow::R
                     body[k] = Value::from(v);
                 }
             }
-            let res: Value = client
-                .send_json(
-                    "POST",
-                    &["api", "projects", project, "media", "reference"],
-                    &body,
-                )
-                .map_err(told_plainly)?;
+            let segments = ["api", "projects", project, "media", "reference"];
+            let res: Value = if link {
+                // yt-dlp may take up to its limit, then the frames.
+                client.send_json_for("POST", &segments, &body, LINK_TIMEOUT)
+            } else {
+                client.send_json("POST", &segments, &body)
+            }
+            .map_err(told_plainly)?;
             (
                 res["absDir"].as_str().unwrap_or_default().to_owned(),
                 res["facts"].clone(),
+                res["absVideo"].as_str().map(str::to_owned),
             )
         }
         None => {
-            let video = PathBuf::from(&a.video);
-            local(reference::refuse_bare_link(&a.video, &video))?;
-            let tools = local(reference::find_tools())?;
+            let tools;
+            let (video, saved) = if link {
+                tools = local(reference::find_tools())?;
+                let data = od_store::DataDir::from_env();
+                let got = local(reference_link::fetch(
+                    &a.video,
+                    Path::new(""),
+                    data.root(),
+                    &tools,
+                ))?;
+                (got.path, Some(got.rel))
+            } else {
+                let video = PathBuf::from(&a.video);
+                local(reference::refuse_bare_link(&a.video, &video))?;
+                tools = local(reference::find_tools())?;
+                (video, None)
+            };
             let (out, facts) = match a.out {
                 Some(out) => {
                     let facts = local(reference::build(&tools, &video, Path::new(&out)))?;
@@ -419,13 +448,13 @@ fn run_reference(client: &Client, a: ReferenceArgs, json_out: bool) -> anyhow::R
                 }
                 None => local(reference::build_default(&tools, &video, Path::new("")))?,
             };
-            (out, serde_json::to_value(facts)?)
+            (out, serde_json::to_value(facts)?, saved)
         }
     };
     if json_out {
         println!(
             "{}",
-            serde_json::to_string_pretty(&json!({ "dir": dir, "facts": facts }))?
+            serde_json::to_string_pretty(&json!({ "dir": dir, "video": saved, "facts": facts }))?
         );
         return Ok(());
     }
@@ -466,6 +495,9 @@ fn run_reference(client: &Client, a: ReferenceArgs, json_out: bool) -> anyhow::R
     println!("grid\t{} ({} frames)", at("grid"), count("grid"));
     if let Some(audio) = facts["audio"].as_str() {
         println!("audio\t{}", at(audio));
+    }
+    if let Some(video) = saved {
+        println!("video\t{video}");
     }
     Ok(())
 }

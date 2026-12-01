@@ -106,6 +106,10 @@ fn od(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         .env_remove("OD_PROJECT_ID")
         .env_remove("OD_RUN_ID")
         .env_remove("OD_FFMPEG_PATH")
+        // No test downloads: an http(s) link would run yt-dlp
+        // (`media_reference_link.rs` tests that with a local server).
+        .env("OD_YTDLP_SYSTEM", "0")
+        .env("OD_YTDLP_PATH", "/no/yt-dlp/in/these/tests")
         .envs(env.iter().copied())
         .output()
         .unwrap()
@@ -1218,20 +1222,40 @@ fn a_rerun_leaves_no_facts_or_sound_of_the_last_film() {
 #[test]
 fn links_are_refused_before_anything_runs() {
     let tmp = tempfile::tempdir().unwrap();
-    for args in [
-        vec!["media", "reference", "https://example.com/film.mp4"],
-        vec![
-            "media",
-            "reference",
-            "http://example.com/a.mp4",
-            "--project",
-            "p1",
-        ],
-        vec!["media", "compare", "a.mp4", "https://example.com/b.mp4"],
+    for (args, want) in [
+        // Not http(s): never downloaded.
+        (
+            vec!["media", "reference", "file:///etc/hosts"],
+            "https:// links only",
+        ),
+        (
+            vec![
+                "media",
+                "reference",
+                "ftp://example.com/a.mp4",
+                "--project",
+                "p1",
+            ],
+            "https:// links only",
+        ),
+        // compare reads files: download with reference first.
+        (
+            vec!["media", "compare", "a.mp4", "https://example.com/b.mp4"],
+            "Run `od media reference https://example.com/b.mp4` first",
+        ),
         // Pasted without the scheme, as share sheets copy them.
-        vec!["media", "reference", "youtube.com/watch?v=dQw4w9WgXcQ"],
-        vec!["media", "reference", "www.youtube.com/watch?v=x"],
-        vec!["media", "compare", "youtu.be/dQw4w9WgXcQ", "a.mp4"],
+        (
+            vec!["media", "reference", "youtube.com/watch?v=dQw4w9WgXcQ"],
+            "`od media reference https://youtube.com/watch?v=dQw4w9WgXcQ`",
+        ),
+        (
+            vec!["media", "reference", "www.youtube.com/watch?v=x"],
+            "link without http:// or https://",
+        ),
+        (
+            vec!["media", "compare", "youtu.be/dQw4w9WgXcQ", "a.mp4"],
+            "link without http:// or https://",
+        ),
     ] {
         // No daemon at this url: the refusal comes first.
         let out = od(
@@ -1241,11 +1265,8 @@ fn links_are_refused_before_anything_runs() {
         );
         assert!(!out.status.success(), "{args:?}");
         let all = text(&out);
-        assert!(all.contains("is a link"), "{all}");
-        assert!(
-            all.contains("does not download") && all.contains("attach"),
-            "{all}"
-        );
+        assert!(all.contains(want), "{args:?}: {all}");
+        assert!(all.contains("attach") || all.contains("first"), "{all}");
     }
     assert!(!tmp.path().join("reference").exists());
 }
@@ -1355,6 +1376,8 @@ fn start(env: &[(&str, &str)]) -> Daemon {
             .env("RUST_LOG", "warn")
             .env_remove("OD_LOG_FILE")
             .env_remove("OD_FFMPEG_PATH")
+            .env("OD_YTDLP_SYSTEM", "0")
+            .env("OD_YTDLP_PATH", "/no/yt-dlp/in/these/tests")
             .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1468,7 +1491,9 @@ fn with_a_project_the_folder_lands_in_the_project() {
     assert!(!out.status.success());
     let all = text(&out);
     assert!(
-        all.contains("is a link") && all.contains("does not download") && !all.contains("os error"),
+        all.contains("is a link without http")
+            && all.contains("attach")
+            && !all.contains("os error"),
         "{all}"
     );
     assert!(

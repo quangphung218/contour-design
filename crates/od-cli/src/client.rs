@@ -202,6 +202,23 @@ impl Client {
         Ok(self.send(req)?.json()?)
     }
 
+    /// [`Self::send_json`] that may take up to `timeout` (a download).
+    pub fn send_json_for<B: Serialize, T: DeserializeOwned>(
+        &self,
+        method: &str,
+        segments: &[&str],
+        body: &B,
+        timeout: Duration,
+    ) -> anyhow::Result<T> {
+        let method = reqwest::Method::from_bytes(method.as_bytes())?;
+        let req = self
+            .http
+            .request(method, self.url(segments)?)
+            .timeout(timeout)
+            .json(body);
+        Ok(self.send(req)?.json()?)
+    }
+
     pub fn send_empty<T: DeserializeOwned>(
         &self,
         method: &str,

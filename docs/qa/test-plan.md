@@ -407,8 +407,8 @@ sources; without ffmpeg every test fails.
 | REF-09 | Over 180 s | ffmpeg | Attach `dai-185s.mp4` | "185.0 s long … at most 180 s. Cut the part to follow"; no ffprobe noise; no folder left | P1 | auto |
 | REF-10 | Over 200 MB at attach | Same | Attach `to-210mb.mp4` on Home | "to-210mb.mp4 is larger than 200 MB" on Home; nothing staged | P1 | auto |
 | REF-11 | Over 200 MB already in the project | File copied in by Finder (upload refuses it) | `qa-ref file=to-210mb.mp4` | "210 MB … at most 200 MB. Trim or compress"; no folder left | P1 | auto |
-| REF-12 | YouTube link | — | Brief with `https://www.youtube.com/watch?v=…` | "does not download videos: save the file … attach"; no folder | P1 | auto |
-| REF-13 | Link without `https://` | — | Brief with `youtube.com/watch?v=…` | Same refusal as REF-12 | P1 | auto (QA-038) |
+| REF-12 | YouTube link, no network | yt-dlp (`OD_YTDLP_PATH`) fails as with no network | Brief with `https://www.youtube.com/watch?v=…` | The agent runs `od media reference <link>`; "could not reach … no network connection … Ask the user for the video file … attach"; no folder | P1 | auto |
+| REF-13 | Link without `https://` | — | Brief with `youtube.com/watch?v=…` | "is a link without http:// or https:// … `od media reference https://…` … attach"; no folder | P1 | auto (QA-038) |
 | REF-14 | Text file named .mp4 | — | Attach `ghi-chu.mp4` | "not a video"; no ffprobe internals, OS errors or `file:` paths | P1 | auto (QA-037) |
 | REF-15 | PDF by mistake | — | Attach `brief.pdf` | Same as REF-14 | P1 | auto (QA-037) |
 | REF-16 | An image | — | Attach `anh.png` | "not a video"/"still image"; no "ffmpeg -i" advice | P2 | auto (QA-037) |
@@ -422,12 +422,13 @@ sources; without ffmpeg every test fails.
 | REF-25 | Two films named `clip.mp4` in two folders | `a/clip.mp4`, `b/clip.mp4` (different films) | Chat: `qa-ref file=a/clip.mp4`, then `file=b/clip.mp4`, then each again | Two folders (`reference/clip`, `reference/clip-mp4`), facts of each film; runs again stay in their folder | P1 | auto |
 | REF-26 | A beta.17 folder (mark names only the file, other case) | `reference/CLIP/` with a beta.17 mark `source: CLIP.MP4`, its facts and frames, the user's `notes.md`; film moved to `a/clip.mp4` | Run `a/clip.mp4`, then `b/clip.mp4` | `a` takes `reference/CLIP` back (frames replaced, `notes.md` kept, mark names `a/clip.mp4`); `b` goes to `reference/clip-mp4` | P1 | auto |
 | REF-27 | Same, folder written by the installed beta.17 app | `Contour.app` 0.2.0-beta.17 (`od-desktop media reference CLIP.MP4` in the project) | As REF-26 | As REF-26 | P1 | auto (needs the app) |
-| REF-28 | Links typed wrong | — | Chat `qa-ref file=…` and CLI with `https//x.com/1`, `http:/youtu.be/x`, `vimeo.com`, `www.example.com/v` | "is a link … does not download … attach"; no `os error`, no `400`; no folder. A missing `clip.mov` is still told as missing | P1 | auto |
+| REF-28 | Links typed wrong | — | Chat `qa-ref file=…` and CLI with `https//x.com/1`, `http:/youtu.be/x`, `vimeo.com`, `www.example.com/v` | "is a link without http:// or https:// … attach"; no `os error`, no `400`; no folder. A missing `clip.mov` is still told as missing | P1 | auto |
 | REF-29 | The terminal run killed (kill -9) half way | `phim.mp4` | CLI run, kill -9 once its first frame is on disk, run again | Second run is not refused as busy; the folder holds exactly the frames `facts.json` lists; no `.od-running`, `.od-mark-*` left | P1 | auto |
 | REF-30 | The daemon killed (kill -9) during an agent's run | Same, `--project` | kill -9 the daemon once a frame is on disk; start it; run again | As REF-29 | P1 | auto |
 | REF-31 | A beta.17 run killed half way, then the update | `Contour.app` 0.2.0-beta.17 | `od-desktop media reference phim.mp4`, kill -9 after its first frame; the new `od` runs it again | Whole folder, no orphan frame (beta.17 has no `.od-running`; its mark lists the frames it began) | P2 | auto (needs the app) |
 | REF-M1 | The installed app's binary | `Contour.app` 0.2.0-beta.16 | `od-desktop media reference` / `compare` on the same films, `--out` at user folders and files | Same results as the suite (manual, round 6: its daemon cannot be started apart from the GUI) | P0 | manual |
 | REF-M2 | A 170 s 1080p film, 181 MB | Same | `od-desktop media reference` | Done in 15 s, well under the CLI's 120 s wait for the daemon | P2 | manual |
+| REF-M3 | A real link, first use | Network; no yt-dlp installed (`OD_YTDLP_SYSTEM=0`), empty `<data>/tools` | Brief with a public YouTube link under 180 s | `<data>/tools/yt-dlp` appears once (checked against `SHA2-256SUMS`), `reference/<title>.mp4` and `reference/<title>/` in the project; a second link reuses the copy | P1 | manual |
 
 Not covered: a real LLM choosing to run the commands (the mock follows
 the skill to the letter; whether Claude does is a model question, see
