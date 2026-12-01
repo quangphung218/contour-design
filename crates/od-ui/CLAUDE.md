@@ -128,6 +128,10 @@ Paths below are relative to this folder.
 - A debug `trunk build` wasm is 482 MB, 454 MB of it the `name` section. With it, Playwright's WebKit on the
   Linux runner left page fetches open in about half the runs (#407, frames.e2e). The e2e runners drop the
   section (`e2e/strip-wasm-names.mjs`); release bundles have none.
+- A tooltip is `data-tip` (side: `data-tip-pos`), shown by `src/app/tooltip.rs` in one fixed box under `body`, with
+  listeners once on the document. A tip drawn by CSS on its element (`::after`) is cut by any scroller or clipped bar
+  around it (#426): `tests/tooltip_layer.rs`; e2e `e2e/a11y.e2e.mjs` (rail, tab bar; Chromium and WebKit). The box is
+  `aria-hidden`: the element keeps its own name (`aria-label` or visible text).
 - Deck live reload passes through slide 0; read the restore target, not the live slide (#189).
 - A deck that speaks the deck protocol itself (the agent's deck framework) posts slide 0 as its script runs,
   before the bridge's `deck-ready`: every reload (live, manual save, upload, restore) and the presenter's start
