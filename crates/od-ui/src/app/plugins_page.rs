@@ -2141,7 +2141,7 @@ enum Pick {
 }
 
 /// The keys of the bundled skills' ids, as the daemon compares them
-/// when it installs (`od_contracts::name_key`: NFC, case ignored).
+/// when it installs (`od_contracts::name_key`: NFC, full case folding).
 fn bundled_keys<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
     ids.map(od_contracts::name_key).collect()
 }
