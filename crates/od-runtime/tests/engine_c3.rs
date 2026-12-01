@@ -7,113 +7,24 @@
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 #![cfg(unix)]
 
+#[path = "common/engine.rs"]
+mod engine;
+
+use engine::{Harness, events_of, write_mock};
+
 use od_contracts::{FailureCategory, RunStatus, sse};
-use od_runs::{RunEvent, RunMeta, Runs};
+use od_runtime::LaunchSpec;
 use od_runtime::def::{
     AIDER, ANTIGRAVITY, GROK_BUILD, MAX_PROMPT_ARG_BYTES, PI, QODER, RuntimeDef,
 };
-use od_runtime::{EngineConfig, LaunchSpec, PermissionMode, RunEngine};
 use serde_json::Value;
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
-
-fn write_mock(dir: &Path, name: &str, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-struct Harness {
-    tmp: tempfile::TempDir,
-    mocks: PathBuf,
-    project: PathBuf,
-    home: PathBuf,
-    engine: RunEngine,
-    runs: Runs,
-}
+use std::path::Path;
 
 impl Harness {
-    fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let mocks = tmp.path().join("mocks");
-        let project = tmp.path().join("project");
-        let home = tmp.path().join("home");
-        for d in [&mocks, &project, &home] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        let mut config = EngineConfig::from_env().with_path_prefix(&mocks);
-        config.kill_grace = Duration::from_millis(500);
-        // Reading EOF and exiting can take a mock over 500 ms on a loaded machine.
-        config.exit_after_completion = Duration::from_secs(3);
-        config.retry_base = Duration::from_millis(10);
-        // Only a guard against a hung mock: no test here waits for it. A shell
-        // given a 128 KB argument can stay silent past 5 s on a loaded machine.
-        config.idle_timeout = Some(Duration::from_secs(30));
-        let runs = Runs::new(tmp.path().join("runs"));
-        Self {
-            engine: RunEngine::new(config),
-            tmp,
-            mocks,
-            project,
-            home,
-            runs,
-        }
-    }
-
-    fn log(&self) -> PathBuf {
-        self.tmp.path().join("mock.log")
-    }
-
-    fn log_text(&self) -> String {
-        std::fs::read_to_string(self.log()).unwrap_or_default()
-    }
-
+    /// A launch with `HOME` set to the harness's own.
     fn spec(&self, id: &str, def: &'static RuntimeDef) -> LaunchSpec {
-        let (run, _) = self
-            .runs
-            .create_or_reuse(RunMeta {
-                run_id: id.into(),
-                agent_id: def.id.into(),
-                ..RunMeta::default()
-            })
-            .unwrap();
-        let env: Vec<(OsString, OsString)> = vec![
-            ("PATH".into(), self.engine.config().path.clone()),
-            ("MOCK_LOG".into(), self.log().into()),
-            ("HOME".into(), self.home.clone().into()),
-        ];
-        LaunchSpec {
-            run,
-            def,
-            cwd: self.project.clone(),
-            prompt: "Build a landing page".into(),
-            fallback_prompt: None,
-            model: None,
-            reasoning: None,
-            service_tier: None,
-            bin: None,
-            extra_dirs: Vec::new(),
-            resume_session_id: None,
-            permission: PermissionMode::Auto,
-            env,
-            project_id: None,
-            byok: None,
-            mcp: od_runtime::McpLaunch::default(),
-            next_step_key: None,
-        }
+        self.launch(id, def, vec![("HOME".into(), self.home.clone().into())])
     }
-}
-
-async fn events_of(run: &Arc<od_runs::Run>) -> Vec<Arc<RunEvent>> {
-    let mut sub = run.subscribe(0);
-    let mut out = Vec::new();
-    while let Some(ev) = sub.next().await {
-        out.push(ev);
-    }
-    out
 }
 
 /// Logs every argv value on its own line, then answers with an artifact.
