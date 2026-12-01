@@ -253,7 +253,8 @@ impl Guard<'_> {
 
     /// [`Self::remove`], `stop` called after each step: an error from it
     /// ends the remove there, as an app stopped at that step would.
-    pub(crate) fn remove_steps(
+    #[doc(hidden)]
+    pub fn remove_steps(
         &self,
         rel: &Path,
         mut stop: impl FnMut(Step) -> std::io::Result<()>,
@@ -924,8 +925,9 @@ fn move_at(root: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// The steps of a [`Guard::remove`], for a test to stop at.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     Journaled,
     Staged,
     Removed,
