@@ -271,6 +271,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `::the_list_follows_a_lost_comment_reordered_outside`, `::a_lost_comment_is_found_again_when_its_page_is_restored`,
       `::a_lost_comment_on_one_of_two_slides_alike_follows_the_move`;
       `tests/w2_ui.rs::the_prompt_names_the_slide_where_it_is_on_disk`
+    - `tests/slide_follow_prop.rs` (properties held against `od_testkit::slides`: `rebase` and `follow_anchors` over
+      random decks, there and back; model-based over HTTP: moves, `POST …/files`, restores, outside writes, comments)
     - `src/slide_follow.rs::tests`; `tests/slide_follow_sites.rs` (source scan: every such call passes `follow_slides`;
       no `restore_version`, `create_version`, `create_comment`, `list_comments` in `src/`)
 20. `GET /api/runs/{id}/deliverable` only reads. The entry is the declared `entryFile` while that file is there, else
