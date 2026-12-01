@@ -483,6 +483,26 @@ try {
   await until(async () => (await page.getByTestId('memory-config-unreadable').count()) === 0, 'the notice goes once written');
   assert.ok(lstatSync(configFile).isFile(), 'a file of its own replaces the link');
   assert.equal(readFileSync(configOutside, 'utf8'), '{"enabled":true}', 'nothing written through the link');
+  // app-config.json there but not JSON (cut short): no onboarding, Settings
+  // names the file, and no save writes over it (decision #14).
+  const appConfig = join(data, 'app-config.json');
+  const appConfigBefore = readFileSync(appConfig);
+  const cut = appConfigBefore.subarray(0, 12);
+  writeFileSync(appConfig, cut);
+  await page.goto(BASE + '/settings');
+  await page.getByTestId('app-config-unreadable').waitFor();
+  assert.ok(page.url().includes('/settings'), `an unreadable config is no first run: ${page.url()}`);
+  const unreadablePut = await fetch(BASE + '/api/app-config', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ theme: 'dark' }),
+  });
+  assert.equal(unreadablePut.status, 409, 'a save over an unreadable config is refused');
+  assert.ok(readFileSync(appConfig).equals(cut), 'the file is left byte for byte');
+  writeFileSync(appConfig, appConfigBefore);
+  await page.reload();
+  await until(async () => (await page.getByTestId('app-config-unreadable').count()) === 0, 'the notice goes once readable');
+  await page.goto(BASE + '/settings#settings-memory');
   // The config written starts from the defaults (the one linked was never
   // read): "Learn from chats", which the toast below needs, is on again.
   await page.getByTestId('memory-hook-chatExtractionEnabled').check();

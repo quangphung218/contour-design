@@ -885,9 +885,8 @@ fn OnboardingGate() -> impl IntoView {
     let location = use_location();
     let navigate = use_navigate();
     Effect::new(move |_| {
-        let done = shell
-            .config
-            .with(|c| c.as_ref().map(|c| c.onboarding_completed));
+        // A config that cannot be read is no first run: Settings says so.
+        let done = shell.config.with(|c| c.as_ref().map(|c| !c.first_run()));
         // The bundled guide stays reachable: onboarding's agent setup links it.
         let path = location.pathname.get();
         if done == Some(false) && path != "/onboarding" && path != "/docs" {

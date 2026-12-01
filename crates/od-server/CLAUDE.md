@@ -19,7 +19,11 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 ## Invariants
 1. Every read-modify-write of `app-config.json` holds `CONFIG_LOCK` (`src/routes/ui.rs`).
    Code outside `src/routes/ui.rs` writes app config only through `patch_config`, never the file directly.
+   A file there that cannot be read (not a JSON object, a link, a FIFO, past 4 MB: `read_stored`, through
+   `od_fs::nofollow`) is never written over: every write answers 409, `GET` answers `{"configUnreadable": true}`
+   (never stored), and the UI skips onboarding and says so in Settings (decision #14).
    - `tests/manage.rs::two_recent_folders_added_at_once_both_stay`
+   - `tests/ui.rs::an_unreadable_app_config_is_never_written_over`, `::the_unreadable_flag_is_never_stored`
 2. `PUT /api/app-config` is an RFC 7396 merge patch: objects merge, `null` removes at any depth,
    arrays replace (`src/routes/ui.rs:merge_patch`, `merge_object`).
    - `src/routes/ui.rs::merge_null_removes`, `src/routes/ui.rs::merge_is_recursive_for_objects`
@@ -41,7 +45,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    Library assets (`src/routes/library/assets.rs`), handoff (`src/routes/handoff.rs`), the file list (`src/routes/files.rs:list`).
    - `tests/drafts.rs::a_draft_image_ships_only_once_a_comment_takes_it`, `tests/drafts.rs::the_handoff_prompt_leaves_draft_images_out`
 7. A Manual write claims its draft image in the same step and gives it back if the page was not written
-   (`src/routes/preview_tools.rs:source_edits`).
+   (`src/routes/preview_tools.rs:source_edits`); it marks the images `written` before the page is written,
+   so a crash before that gives them back at the next start (od-store invariant 11).
    - `tests/drafts.rs::a_manual_write_takes_its_draft_image_in_the_same_step`
    - `tests/drafts.rs::a_write_that_fails_after_the_page_is_written_keeps_its_image`
 8. Opening a project sweeps draft images older than a day (`src/routes/projects.rs`).
