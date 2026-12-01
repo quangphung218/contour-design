@@ -33,6 +33,18 @@ pub struct Orphan {
     pub bin: Option<String>,
 }
 
+/// How [`Run::load`] found a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Restored {
+    /// As `state.json` says.
+    AsSaved,
+    /// In flight when the daemon died; ended now as failed, with the
+    /// process group and binary of its last attempt, if recorded.
+    Interrupted(Option<Orphan>),
+    /// Its `end` was in its log, not yet in `state.json`.
+    EndedOnDisk,
+}
+
 /// One SSE event: `id: N` / `event: <name>` / `data: <json>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunEvent {
@@ -161,11 +173,11 @@ impl Run {
     }
 
     /// Restores a run from its folder. A run that was still running when the
-    /// daemon died gets `error` + `end{failed}` appended (spec 2.2).
+    /// daemon died gets `error` + `end{failed}` appended (spec 2.2); one whose
+    /// `end` is in its log keeps that end.
     ///
-    /// Returns the run and, when this call ended it, `Some(orphan)` with the
-    /// process group and binary of its last attempt, if recorded.
-    pub(crate) fn load(dir: PathBuf) -> Result<(Self, Option<Option<Orphan>>)> {
+    /// Returns the run and how it was found.
+    pub(crate) fn load(dir: PathBuf) -> Result<(Self, Restored)> {
         let state: RunState = serde_json::from_slice(&fs::read(dir.join(STATE_FILE))?)?;
         if state.status.is_terminal() {
             // `state.json` is written after `end` is flushed, so its id is the
@@ -180,10 +192,21 @@ impl Run {
                 state.ended_at,
                 state.end,
             )?;
-            return Ok((run, None));
+            return Ok((run, Restored::AsSaved));
         }
-        let last_on_disk = repair_and_scan(&dir.join(EVENTS_FILE))?;
-        let next_id = last_on_disk.max(state.last_event_id) + 1;
+        let scan = repair_and_scan(&dir.join(EVENTS_FILE))?;
+        let next_id = scan.last_id.max(state.last_event_id) + 1;
+        if let Some(data) = scan.end {
+            // `end` reached the log, but the daemon stopped before
+            // `state.json` said so (`emit` flushes, then writes the state):
+            // the run had ended, and it keeps the end it had.
+            let (status, ended_at, end) = ended_by(&data);
+            let run = Self::with_state(dir, state.meta, next_id, status, Some(ended_at), end)?;
+            if let Err(err) = run.write_state(&run.lock()) {
+                tracing::warn!(run = %run.meta.run_id, error = %err, "state.json write failed");
+            }
+            return Ok((run, Restored::EndedOnDisk));
+        }
         let orphan = state.pgid.map(|pgid| Orphan {
             pgid,
             bin: state.bin.clone(),
@@ -204,7 +227,7 @@ impl Run {
             failure_category: Some(od_contracts::FailureCategory::DaemonRestart),
             error: Some("daemon restarted".to_owned()),
         });
-        Ok((run, Some(orphan)))
+        Ok((run, Restored::Interrupted(orphan)))
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -280,10 +303,10 @@ impl Run {
         }
         let lifecycle = matches!(event, sse::START | sse::ERROR | sse::END);
         if event == sse::END {
-            let end: Option<RunEndPayload> = serde_json::from_value(ev.data.clone()).ok();
-            inner.status = end.as_ref().map_or(RunStatus::Failed, |e| e.status);
-            inner.ended_at = Some(end.as_ref().map_or_else(now_ms, |e| e.terminal_at));
-            inner.end = end;
+            (inner.status, inner.ended_at, inner.end) = {
+                let (status, ended_at, end) = ended_by(&ev.data);
+                (status, Some(ended_at), end)
+            };
         }
         if lifecycle || inner.last_flush.elapsed() >= FLUSH_INTERVAL {
             flush(&mut inner, &self.meta.run_id);
@@ -394,6 +417,17 @@ impl Run {
     }
 }
 
+/// Status, end time and payload of a run ended by an `end` carrying
+/// `data`; one that cannot be read ends it failed.
+fn ended_by(data: &Value) -> (RunStatus, i64, Option<RunEndPayload>) {
+    let end: Option<RunEndPayload> = serde_json::from_value(data.clone()).ok();
+    (
+        end.as_ref().map_or(RunStatus::Failed, |e| e.status),
+        end.as_ref().map_or_else(now_ms, |e| e.terminal_at),
+        end,
+    )
+}
+
 fn flush(inner: &mut Inner, run_id: &str) {
     if let Some(writer) = inner.writer.as_mut()
         && let Err(err) = writer.flush()
@@ -448,12 +482,25 @@ fn end_torn_line(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Returns the highest event id in `events.jsonl` and terminates a torn last
-/// line so later appends start on a fresh line.
-fn repair_and_scan(path: &Path) -> Result<u64> {
+/// What [`repair_and_scan`] found in `events.jsonl`.
+struct Scan {
+    /// The highest event id.
+    last_id: u64,
+    /// The data of the last whole `end` line, if any.
+    end: Option<Value>,
+}
+
+/// Reads `events.jsonl` whole and terminates a torn last line so later
+/// appends start on a fresh line.
+fn repair_and_scan(path: &Path) -> Result<Scan> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Scan {
+                last_id: 0,
+                end: None,
+            });
+        }
         Err(err) => return Err(err.into()),
     };
     if bytes.last().is_some_and(|b| *b != b'\n') {
@@ -462,13 +509,20 @@ fn repair_and_scan(path: &Path) -> Result<u64> {
             .open(path)?
             .write_all(b"\n")?;
     }
-    let max = bytes
+    let mut scan = Scan {
+        last_id: 0,
+        end: None,
+    };
+    for ev in bytes
         .split(|b| *b == b'\n')
         .filter_map(|line| serde_json::from_slice::<RunEvent>(line).ok())
-        .map(|ev| ev.id)
-        .max()
-        .unwrap_or(0);
-    Ok(max)
+    {
+        scan.last_id = scan.last_id.max(ev.id);
+        if ev.event == sse::END {
+            scan.end = Some(ev.data);
+        }
+    }
+    Ok(scan)
 }
 
 /// A gap-free, duplicate-free view of a run's events after some id.

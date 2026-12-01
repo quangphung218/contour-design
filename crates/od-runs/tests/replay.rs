@@ -314,3 +314,139 @@ async fn a_running_run_with_a_torn_last_line_is_read_whole_and_ended() {
     assert_eq!(run.status(), RunStatus::Failed);
     assert_eq!(drain_ids(&run, 0).await, [1, 2, 3, 4, 5, 6]);
 }
+
+/// Turns a finished run's `state.json` back to what the daemon left when it
+/// stopped after flushing `end` but before writing the state: `running`.
+fn unsave_end(root: &std::path::Path, id: &str, status: &str) {
+    let state = root.join(id).join("state.json");
+    let text = std::fs::read_to_string(&state).unwrap();
+    let needle = format!("\"status\": \"{status}\"");
+    assert!(text.contains(&needle), "setup: {text}");
+    std::fs::write(&state, text.replacen(&needle, "\"status\": \"running\"", 1)).unwrap();
+}
+
+fn end_lines(root: &std::path::Path, id: &str) -> usize {
+    std::fs::read_to_string(root.join(id).join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<od_runs::RunEvent>(l).ok())
+        .filter(|ev| ev.event == sse::END)
+        .count()
+}
+
+/// A crash after `end` reached `events.jsonl` but before `state.json` was
+/// rewritten (`Run::emit`: flush, then `write_state`) does not turn a
+/// finished run into a failed one with a second `end`; whatever it ended
+/// as, it stays, and the next start-up reads it from `state.json`.
+#[tokio::test]
+async fn a_run_ended_on_disk_stays_ended_after_restart() {
+    for (status, name) in [
+        (RunStatus::Succeeded, "succeeded"),
+        (RunStatus::Failed, "failed"),
+        (RunStatus::Canceled, "canceled"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let runs = Runs::new(tmp.path());
+        let (run, _) = runs.create_or_reuse(meta("x")).unwrap();
+        run.emit(sse::START, json!({"runId": "x"}));
+        let mut end = end(status);
+        end.terminal_at = 1_234;
+        run.finish(end.clone());
+        drop((run, runs));
+        unsave_end(tmp.path(), "x", name);
+        let (runs, report) = Runs::load(tmp.path()).unwrap();
+        let run = runs.get("x").unwrap();
+        assert_eq!(
+            (
+                report.interrupted.len(),
+                &report.ended_on_disk[..],
+                run.status()
+            ),
+            (0, &["x".to_owned()][..], status),
+            "{name}"
+        );
+        assert_eq!(run.end_payload(), Some(end), "{name}");
+        assert_eq!(run.info().ended_at, Some(1_234), "{name}");
+        assert_eq!(run.info().last_event_id, 2, "{name}");
+        assert_eq!(drain_ids(&run, 0).await, [1, 2], "{name}");
+        assert_eq!(end_lines(tmp.path(), "x"), 1, "{name}");
+        // `state.json` now says it: a second start-up reads no log.
+        drop(runs);
+        let (runs, report) = Runs::load(tmp.path()).unwrap();
+        assert!(report.ended_on_disk.is_empty(), "{name}");
+        assert_eq!(runs.get("x").unwrap().status(), status, "{name}");
+        assert_eq!(end_lines(tmp.path(), "x"), 1, "{name}");
+    }
+}
+
+/// The audit's case (finding C2): the run of [`saved_run`] ended on disk.
+#[tokio::test]
+async fn audit_a_run_ended_on_disk_stays_ended_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    saved_run(tmp.path(), "x", true);
+    unsave_end(tmp.path(), "x", "succeeded");
+    let (runs, report) = Runs::load(tmp.path()).unwrap();
+    let run = runs.get("x").unwrap();
+    assert_eq!(
+        (
+            report.interrupted.len(),
+            run.status(),
+            end_lines(tmp.path(), "x")
+        ),
+        (0, RunStatus::Succeeded, 1)
+    );
+}
+
+/// An `end` cut mid-line is no end: the run was still in flight, so it
+/// ends failed as a daemon restart, with exactly one whole `end`.
+#[tokio::test]
+async fn a_torn_end_line_is_no_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = saved_run(tmp.path(), "torn", false);
+    append(&log, "{\"id\":4,\"event\":\"end\",\"data\":{\"stat");
+    let (runs, report) = Runs::load(tmp.path()).unwrap();
+    assert_eq!(report.interrupted.len(), 1);
+    assert!(report.ended_on_disk.is_empty());
+    let run = runs.get("torn").unwrap();
+    assert_eq!(run.status(), RunStatus::Failed);
+    assert_eq!(
+        run.end_payload().unwrap().failure_category,
+        Some(FailureCategory::DaemonRestart)
+    );
+    assert_eq!(end_lines(tmp.path(), "torn"), 1);
+}
+
+/// An `end` whose data is not an end payload ends the run failed, as
+/// `emit` does live, and adds nothing to the log.
+#[tokio::test]
+async fn an_end_on_disk_that_cannot_be_read_ends_the_run_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = saved_run(tmp.path(), "odd", false);
+    append(&log, "{\"id\":4,\"event\":\"end\",\"data\":{\"what\":1}}\n");
+    let (runs, report) = Runs::load(tmp.path()).unwrap();
+    assert!(report.interrupted.is_empty());
+    assert_eq!(report.ended_on_disk, ["odd"]);
+    let run = runs.get("odd").unwrap();
+    assert_eq!(run.status(), RunStatus::Failed);
+    assert_eq!(run.end_payload(), None);
+    assert!(run.info().ended_at.is_some());
+    assert_eq!(drain_ids(&run, 0).await, [1, 2, 3, 4]);
+}
+
+/// A run ended on disk is not interrupted: its recorded process group is
+/// not handed back for reaping (the engine released it before `end`).
+#[tokio::test]
+async fn a_run_ended_on_disk_hands_back_no_process_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    saved_run(tmp.path(), "pg", true);
+    let state = tmp.path().join("pg").join("state.json");
+    let text = std::fs::read_to_string(&state).unwrap();
+    assert!(text.contains("\"pgid\": null"), "setup: {text}");
+    std::fs::write(&state, text.replacen("\"pgid\": null", "\"pgid\": 4242", 1)).unwrap();
+    unsave_end(tmp.path(), "pg", "succeeded");
+    let (runs, report) = Runs::load(tmp.path()).unwrap();
+    assert!(report.interrupted.is_empty());
+    assert_eq!(report.ended_on_disk, ["pg"]);
+    assert_eq!(runs.get("pg").unwrap().status(), RunStatus::Succeeded);
+    assert!(!std::fs::read_to_string(&state).unwrap().contains("4242"));
+}
