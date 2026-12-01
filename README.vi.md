@@ -147,6 +147,8 @@ Các bước đầy đủ ở [Getting started](docs/getting-started.md#build-fr
 - **Không telemetry, không tài khoản, không cloud.** Trong code không có client analytics, báo crash hay tracing.
 - **File nằm trên máy.** Project là thư mục bình thường. Dữ liệu chỉ ra ngoài tới các dịch vụ do chính người dùng
   cấu hình: agent hoặc nhà cung cấp model, cùng MCP server hay nhà cung cấp media thêm vào.
+- **Chỉ tải thứ người dùng yêu cầu.** Link video dán vào làm mẫu được tải bằng yt-dlp; máy chưa có yt-dlp thì
+  Contour tải bản chính thức một lần và kiểm SHA-256 trước khi chạy.
 - **Chỉ cập nhật khi bấm.** Help ▸ Check for Updates hỏi GitHub Releases. Contour không bao giờ tự kiểm tra ngầm.
 
 ## Giới hạn đã biết

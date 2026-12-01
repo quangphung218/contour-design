@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The README's Privacy section says what Contour downloads: only a video link you paste, with yt-dlp.
+
 ## [0.2.0-beta.82] - 2026-12-01
 
 ### Changed

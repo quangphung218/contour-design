@@ -147,6 +147,8 @@ Full steps are in [Getting started](docs/getting-started.md#build-from-source) a
 - **No telemetry, no account, no cloud.** The code has no analytics, crash-reporting or tracing client.
 - **Your files stay on your machine.** Projects are plain folders. Data leaves only for the services you set
   up: your agent or model provider, and any MCP server or media provider you add.
+- **Downloads only what you ask for.** A video link you paste as a reference is fetched with yt-dlp; if none
+  is installed, Contour fetches the official build once and checks its SHA-256 first.
 - **Updates only when you click.** Help ▸ Check for Updates asks GitHub Releases. Contour never checks in the
   background.
 
