@@ -1836,6 +1836,21 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   assert.ok(edges[0] <= edges[1], `toolbar button cut at 1024: ${edges}`);
   assert.ok(await page.getByTestId('zoom-menu').isVisible(), 'zoom level and its menu stay at 1024');
   assert.equal(await page.locator('.sidebar a.nav-link:not([aria-label])').count(), 0, 'rail links have a name');
+  // Neither the rail (#422) nor the file tab bar (#423) moves sideways: a
+  // trackpad swipe over the bar's empty part, then a scroll set by script.
+  const head = await page.locator('.preview-top > .tabs').boundingBox();
+  await page.mouse.move(head.x + head.width - 80, head.y + head.height / 2);
+  await page.mouse.wheel(120, 0);
+  await sleep(150);
+  const moved = await page.evaluate(() =>
+    ['.sidenav', '.preview-top > .tabs'].map((sel) => {
+      const el = document.querySelector(sel);
+      const swiped = el.scrollLeft;
+      el.scrollLeft = 40;
+      return [sel, swiped, el.scrollLeft];
+    }),
+  );
+  for (const [sel, swiped, set] of moved) assert.ok(swiped === 0 && set === 0, `${sel} scrolls sideways: ${swiped}, ${set}`);
   await shot('toolbar-1024');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(BASE + '/');

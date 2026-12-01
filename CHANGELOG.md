@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The collapsed sidebar no longer shows a sideways scrollbar, and the file tab bar no longer shifts when swiped (#422, #423).
+
 ### Changed
 
 - The README's Privacy section says what Contour downloads: only a video link you paste, with yt-dlp.
