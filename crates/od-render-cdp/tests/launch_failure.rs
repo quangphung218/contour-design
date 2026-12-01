@@ -2,7 +2,9 @@
 //! product must never answer that by turning Chrome's sandbox off itself.
 //! The "browsers" here are scripts that record their arguments: one exits
 //! at once, one hangs without ever opening DevTools. No Chrome needed.
-//! Only the hang is tried again (a cold first start can be slow).
+//! Only the hang is tried again (a cold first start can be slow). The
+//! renderer here waits [`LAUNCH_TIMEOUT`] for DevTools instead of the
+//! product's 30 s, so the hang costs seconds, not a minute of CI.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
@@ -12,6 +14,9 @@ use od_render_cdp::{CdpRenderer, NO_SANDBOX_ENV};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+/// Each launch's wait for DevTools in these tests (the product waits 30 s).
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A fake browser running `body` after writing its arguments to `args.txt`
 /// and a line per launch to `launches.txt`.
@@ -44,7 +49,9 @@ async fn fails_fast_without_dropping_the_sandbox(body: &str, limit: Duration, la
     let started = Instant::now();
     let result = tokio::time::timeout(
         limit + Duration::from_secs(30),
-        CdpRenderer::with_executable(&exe).print_pdf(&RenderTarget::new(page), DeckMode::Page),
+        CdpRenderer::with_executable(&exe)
+            .with_launch_timeout(LAUNCH_TIMEOUT)
+            .print_pdf(&RenderTarget::new(page), DeckMode::Page),
     )
     .await
     .expect("the export hung instead of failing");
@@ -79,8 +86,11 @@ async fn a_browser_that_exits_at_once_fails_within_seconds() {
     .await;
 }
 
-/// No DevTools URL ever: the launch timeout (30 s) ends each of two tries.
+/// No DevTools URL ever: the launch timeout ([`LAUNCH_TIMEOUT`]) ends each
+/// of two tries. The limit leaves room for a loaded runner, and is far
+/// under the product's 2 × 30 s, so a renderer that ignored the test's
+/// timeout fails here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_browser_that_never_opens_devtools_fails_after_two_launch_timeouts() {
-    fails_fast_without_dropping_the_sandbox("exec sleep 600", Duration::from_secs(70), 2).await;
+    fails_fast_without_dropping_the_sandbox("exec sleep 600", Duration::from_secs(20), 2).await;
 }
