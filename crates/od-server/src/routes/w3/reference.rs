@@ -1513,7 +1513,77 @@ pub struct ReferenceRequest {
     out: Option<String>,
     #[serde(default)]
     run_id: Option<String>,
+    /// A link only: answer `202 {"status":"downloading"}` after this many
+    /// seconds if the download is not done; the same request again waits
+    /// for that download, never starts another.
+    #[serde(default)]
+    wait_seconds: Option<u64>,
 }
+
+/// What a link download answers (the route's JSON) or why it failed.
+type LinkResult = Result<Value, String>;
+
+/// One download of a link: `None` while it runs.
+type LinkJob = tokio::sync::watch::Receiver<Option<LinkResult>>;
+
+/// The downloads of links, by project, link and `--out`: a request the
+/// agent's shell cut off leaves its download running here, and the same
+/// command run again waits for that one. A result stays until a request
+/// reads it (a failure too, so its reason reaches the agent), at most
+/// [`LINK_KEEP`].
+#[derive(Default)]
+struct LinkJobs(
+    std::sync::Mutex<std::collections::HashMap<LinkKey, (LinkJob, std::time::Instant)>>,
+);
+
+type LinkKey = (String, String, Option<String>);
+
+/// How long a download's result waits for a request to read it.
+const LINK_KEEP: std::time::Duration = std::time::Duration::from_secs(3600);
+
+impl LinkJobs {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<LinkKey, (LinkJob, std::time::Instant)>>
+    {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The download for `key`: the one running or done and not read yet,
+    /// else a new one that `start` runs (looked up and added under one
+    /// lock, so two requests at once share one). `usable` says whether a
+    /// result not read yet still holds (its film is still there).
+    fn join(
+        &self,
+        key: &LinkKey,
+        usable: impl Fn(&LinkResult) -> bool,
+        start: impl FnOnce(tokio::sync::watch::Sender<Option<LinkResult>>),
+    ) -> LinkJob {
+        let mut jobs = self.lock();
+        jobs.retain(|_, (job, at)| at.elapsed() < LINK_KEEP || job.borrow().is_none());
+        if let Some((job, _)) = jobs.get(key)
+            && job.borrow().as_ref().is_none_or(&usable)
+        {
+            return job.clone();
+        }
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        jobs.insert(key.clone(), (rx.clone(), std::time::Instant::now()));
+        start(tx);
+        rx
+    }
+
+    /// `job`'s result was read: the next request starts again.
+    fn read(&self, key: &LinkKey, job: &LinkJob) {
+        let mut jobs = self.lock();
+        if jobs.get(key).is_some_and(|(j, _)| j.same_channel(job)) {
+            jobs.remove(key);
+        }
+    }
+}
+
+static LINK_JOBS: std::sync::LazyLock<LinkJobs> = std::sync::LazyLock::new(LinkJobs::default);
 
 /// `POST /api/projects/:id/media/reference`: [`build`] with project paths;
 /// an `http(s)` link is downloaded into the project first
@@ -1522,7 +1592,7 @@ pub async fn reference(
     State(state): State<AppState>,
     Path(id): Path<String>,
     ApiJson(req): ApiJson<ReferenceRequest>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<(axum::http::StatusCode, Json<Value>)> {
     let link = super::reference_link::is_link(&req.video);
     if link {
         super::reference_link::parse_link(&req.video).map_err(ApiErr::bad_request)?;
@@ -1565,7 +1635,9 @@ pub async fn reference(
     let base = root.clone();
     let data = state.store.data_dir().root().to_path_buf();
     let raw = req.video.clone();
-    let (out, facts, saved) = crate::spawn::spawn_blocking_in_span(move || {
+    let run_id = req.run_id.clone().unwrap_or_default();
+    let key: LinkKey = (id.clone(), raw.trim().to_owned(), out.clone());
+    let work = move || {
         let tools = find_tools()?;
         let (video, saved) = match local {
             Some(v) => (v, None),
@@ -1578,26 +1650,70 @@ pub async fn reference(
             Some(out) => build(&tools, &video, &base.join(&out)).map(|f| (out, f)),
             None => build_default(&tools, &video, &base),
         }?;
-        Ok::<_, String>((out, facts, saved))
-    })
-    .await
-    .map_err(|e| ApiErr::internal(e.to_string()))?
-    .map_err(ApiErr::bad_request)?;
-    tracing::info!(
-        project = %id,
-        run_id = req.run_id.as_deref().unwrap_or(""),
-        out = %out,
-        scenes = facts.scenes.len(),
-        downloaded = saved.is_some(),
-        "od media reference"
-    );
-    Ok(Json(json!({
-        "dir": out,
-        "absDir": root.join(&out).to_string_lossy(),
-        "video": saved,
-        "absVideo": saved.as_ref().map(|v| root.join(v).to_string_lossy().into_owned()),
-        "facts": facts,
-    })))
+        tracing::info!(
+            project = %id,
+            run_id = %run_id,
+            out = %out,
+            scenes = facts.scenes.len(),
+            downloaded = saved.is_some(),
+            "od media reference"
+        );
+        Ok::<_, String>(json!({
+            "dir": out,
+            "absDir": base.join(&out).to_string_lossy(),
+            "video": saved,
+            "absVideo": saved.as_ref().map(|v| base.join(v).to_string_lossy().into_owned()),
+            "facts": facts,
+        }))
+    };
+    if !link {
+        let res = crate::spawn::spawn_blocking_in_span(work)
+            .await
+            .map_err(|e| ApiErr::internal(e.to_string()))?
+            .map_err(ApiErr::bad_request)?;
+        return Ok((axum::http::StatusCode::OK, Json(res)));
+    }
+    // Still there: the film and its folder this result names.
+    let usable = |r: &LinkResult| {
+        match r {
+            Ok(v) => ["absVideo", "absDir"]
+                .iter()
+                .all(|k| v[k].as_str().is_some_and(|p| FsPath::new(p).exists())),
+            // A failure is read once, so its reason reaches the agent.
+            Err(_) => true,
+        }
+    };
+    let mut job = LINK_JOBS.join(&key, usable, |tx| {
+        // Runs on when the request is gone (the agent's shell cut it off).
+        drop(crate::spawn::spawn_blocking_in_span(move || {
+            let _ = tx.send(Some(work()));
+        }));
+    });
+    let res = {
+        let wait = job.wait_for(Option::is_some);
+        let done = match req.wait_seconds {
+            Some(s) => match tokio::time::timeout(std::time::Duration::from_secs(s), wait).await {
+                Ok(done) => done,
+                Err(_) => {
+                    return Ok((
+                        axum::http::StatusCode::ACCEPTED,
+                        Json(json!({ "status": "downloading" })),
+                    ));
+                }
+            },
+            None => wait.await,
+        };
+        match done {
+            Ok(r) => r
+                .clone()
+                .unwrap_or_else(|| Err("the download stopped".into())),
+            // The download's task ended without an answer (it panicked).
+            Err(_) => Err("the download stopped before it was done; run the command again".into()),
+        }
+    };
+    LINK_JOBS.read(&key, &job);
+    let res = res.map_err(ApiErr::bad_request)?;
+    Ok((axum::http::StatusCode::OK, Json(res)))
 }
 
 #[cfg(test)]

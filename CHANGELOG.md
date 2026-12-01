@@ -13,6 +13,10 @@ All notable changes to Contour are recorded here. The format follows
 - The README's Privacy section says what Contour downloads: only a video link you paste, with yt-dlp.
 - Updated 19 Rust dependencies, including rusqlite 0.43, nix 0.32, quick-xml 0.42 and gloo-net 0.8 (#421).
 
+### Fixed
+
+- A video link download that outlasts the agent's shell keeps running: the same `od media reference` command waits for it instead of downloading again.
+
 ## [0.2.0-beta.82] - 2026-12-01
 
 ### Changed
