@@ -9,9 +9,12 @@ license.workspace = true
 [dependencies]
 od-contracts.workspace = true
 console_error_panic_hook = "0.1"
-gloo-net = { version = "0.7", default-features = false, features = ["http", "json"] }
+gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
 gloo-timers = { version = "0.4", features = ["futures"] }
 js-sys = "0.3"
+# leptos_macro 0.8.19+ pins server_fn_macro 0.8.12 (syn 3) while
+# server_fn_macro_default 0.8.5 stays on syn 2; od-ui then fails on wasm32
+# (`syn::path::Path: ParseQuote`). .github/dependabot.yml ignores those releases.
 leptos = { version = "0.8", features = ["csr"] }
 leptos_router = "0.8"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
