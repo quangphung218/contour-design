@@ -493,24 +493,10 @@ GroupUiComponents = UI-komponensek
 GroupDataViz = Adatvizualizáció
 GroupPublishing = Publikálás
 GroupUtilities = Segédeszközök
-# Rail, message center, library
+# Rail, library
 NavDesignSystems = Tervezési rendszerek
 NavPlugins = Pluginek
-NavInbox = Üzenetek
-MessageCenter = Üzenetek
-MessageCenterIntro = Befejezett, sikertelen vagy megszakított futások, az automatizálásoké is.
-Inbox = Aktív
-Archived = Archivált
-Archive = Archiválás
-Unarchive = Vissza a beérkezettekhez
-MarkAllRead = Mind olvasott
-NoMessages = Még nincs üzenet
-NoMessagesBody = A befejezett futások itt jelennek meg.
-InboxRunIn = itt: {0}
-DeletedProject = törölt projekt
 OpenProject = Megnyitás
-MessagesUnread = Üzenetek, {0} olvasatlan
-ViewAllMessages = Összes megtekintése
 DesignSystemsIntro = Telepített tervezési rendszerek. Válassz egyet projekt létrehozásakor.
 PluginsIntro = Telepített pluginek. Alkalmazd a CLI-ből vagy egy projektben.
 PluginInputs = {0} bemenet

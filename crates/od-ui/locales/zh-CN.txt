@@ -493,24 +493,10 @@ GroupUiComponents = UI 组件
 GroupDataViz = 数据可视化
 GroupPublishing = 发布
 GroupUtilities = 实用工具
-# Rail, message center, library
+# Rail, library
 NavDesignSystems = 设计系统
 NavPlugins = 插件
-NavInbox = 消息
-MessageCenter = 消息
-MessageCenterIntro = 已完成、失败或取消的运行，包括自动化发起的运行。
-Inbox = 当前
-Archived = 已归档
-Archive = 归档
-Unarchive = 移回收件箱
-MarkAllRead = 全部标为已读
-NoMessages = 暂时没有消息
-NoMessagesBody = 运行结束后会显示在这里。
-InboxRunIn = 位于 {0}
-DeletedProject = 已删除的项目
 OpenProject = 打开
-MessagesUnread = 消息，{0} 条未读
-ViewAllMessages = 查看全部
 DesignSystemsIntro = 已安装的设计系统。创建项目时可选用其中一个。
 PluginsIntro = 已安装的插件。可通过 CLI 或在项目中应用。
 PluginInputs = {0} 个输入

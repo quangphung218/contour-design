@@ -493,24 +493,10 @@ GroupUiComponents = UI-компоненти
 GroupDataViz = Візуалізація даних
 GroupPublishing = Публікація
 GroupUtilities = Утиліти
-# Rail, message center, library
+# Rail, library
 NavDesignSystems = Дизайн-системи
 NavPlugins = Плагіни
-NavInbox = Повідомлення
-MessageCenter = Повідомлення
-MessageCenterIntro = Завершені, невдалі або скасовані запуски, зокрема з автоматизацій.
-Inbox = Активні
-Archived = Архів
-Archive = В архів
-Unarchive = Повернути до вхідних
-MarkAllRead = Усе прочитано
-NoMessages = Повідомлень ще немає
-NoMessagesBody = Тут з’являтимуться завершені запуски.
-InboxRunIn = у {0}
-DeletedProject = видалений проєкт
 OpenProject = Відкрити
-MessagesUnread = Повідомлення, непрочитаних: {0}
-ViewAllMessages = Показати всі
 DesignSystemsIntro = Встановлені дизайн-системи. Виберіть одну під час створення проєкту.
 PluginsIntro = Встановлені плагіни. Застосуйте один із CLI або в проєкті.
 PluginInputs = Входів: {0}

@@ -1032,9 +1032,14 @@ fn RoutineRow(
             <p class="small prompt-preview">{routine.prompt.clone()}</p>
             {move || failure.get().map(|e| view! { <p class="error-text small">{e}</p> })}
             {routine.last_run.clone().map(|run| view! {
-                <p class="small routine-last">
+                <p class="small routine-last" data-testid="routine-last" data-status=run.status.clone()>
                     <span class=state_badge(&run.status)>{state_label(&run.status)}</span>
                     " "{tf(T::LastRunAt, &[&local_time(run.started_at)])}
+                    // Why it failed, without opening the history: no other
+                    // place lists a failed automation run (decision #10).
+                    {run.error.clone().filter(|_| run.status == "failed").map(|e| view! {
+                        <span class="error-text" data-testid="routine-last-error">" · "{e}</span>
+                    })}
                 </p>
             })}
             <button class="btn ghost small" data-testid="routine-history-toggle" aria-expanded=move || show_history().to_string()

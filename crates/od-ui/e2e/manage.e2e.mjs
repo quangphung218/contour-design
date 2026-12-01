@@ -640,17 +640,10 @@ try {
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /od daemon start/);
   results.integrations = 'ok';
 
-  // 6. Message center, rail, Home recent filter.
+  // 6. No message center (an old /inbox link opens Projects, inbox.e2e), rail, Home recent filter.
   await page.goto(BASE + '/inbox');
-  await page.getByTestId('inbox-item').first().waitFor();
-  await page.getByTestId('inbox-unread').waitFor();
-  await page.getByTestId('inbox-mark-all').click();
-  assert.equal(await page.getByTestId('inbox-unread').count(), 0);
-  const items = await page.getByTestId('inbox-item').count();
-  await page.getByTestId('inbox-archive').first().click();
-  await until(async () => (await page.getByTestId('inbox-item').count()) === items - 1, 'archived');
-  results.inbox = 'ok';
-  // Messages left the rail for the bell (inbox.e2e step 6 opens /inbox from it).
+  await page.waitForURL(BASE + '/projects');
+  results.inbox = 'redirects';
   for (const [href, testid] of [['/design-systems', 'design-systems'], ['/skills', 'skills-page'], ['/plugins', 'plugins-page'], ['/integrations', 'integrations']]) {
     await page.locator(`.sidenav a[href="${href}"]`).click();
     await page.getByTestId(testid).waitFor();
@@ -714,7 +707,6 @@ try {
     await shot('integrations', async (p) => { await p.goto(BASE + '/integrations'); await p.getByTestId('mcp-catalog').waitFor(); });
     await shot('integrations-agents', async (p) => { await p.getByTestId('tab-agents').click(); await p.getByTestId('mcp-snippet').waitFor(); });
     await shot('integrations-everywhere', async (p) => { await p.getByTestId('tab-everywhere').click(); await p.getByTestId('use-everywhere').waitFor(); });
-    await shot('inbox', async (p) => { await p.goto(BASE + '/inbox'); await p.getByTestId('inbox').waitFor(); });
     await shot('design-systems', async (p) => { await p.goto(BASE + '/design-systems'); await p.getByTestId('ds-row').first().waitFor(); });
     await shot('skills', async (p) => { await p.goto(BASE + '/skills'); await p.getByTestId('skills-page').waitFor(); });
     await shot('plugins', async (p) => { await p.goto(BASE + '/plugins'); await p.getByTestId('plugins-page').waitFor(); });

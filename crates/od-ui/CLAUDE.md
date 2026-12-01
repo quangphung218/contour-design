@@ -85,12 +85,12 @@ Paths below are relative to this folder.
     - `src/app/visible.rs::a_pause_ends_on_its_beat_and_waits_for_the_window_while_hidden`
     - `tests/timer_loops.rs` (source scan: a `TimeoutFuture`/`sleep` in a `loop`/`while`/`for`, or a fn that waits on
       one, is listed in `KEPT` with why; a renamed timer fails)
-    The messages (`/inbox` and the sidebar's bell) are one `inbox::Feed`, fed by `RunWatcher`'s poll: no poll of
-    their own; project names are read on opening either, or for a project not asked for yet.
-    `RunWatcher` reads the whole `/api/runs` once, then `?since=` (runs going and runs made lately,
-    `notify.rs:Watch`); a run seen going and left out is read alone (`GET /api/runs/{id}`). The feed adds up the
-    ended runs by id (`inbox.rs:with_ended`).
-    - `src/app/inbox.rs::names_are_read_for_a_new_project_only`, `::ended_runs_add_up_over_polls`; e2e `e2e/inbox.e2e.mjs` (hidden: no reads)
+    `RunWatcher` is the one poll of runs: it reads the whole `/api/runs` once, then `?since=` (runs going and runs
+    made lately, `notify.rs:Watch`); a run seen going and left out is read alone (`GET /api/runs/{id}`).
+    There is no message center (decision #10): a run's result shows in its chat, a notification while hidden,
+    its project card and the routine's last run; `/inbox` redirects to `/projects`.
+    - e2e `e2e/inbox.e2e.mjs` (no bell, `/inbox` redirect, a failed routine run on its card and its routine; hidden: no reads)
+    - `../od-server/tests/platform_routines.rs::a_failed_routine_run_shows_on_its_project_and_routine` (reuse, create each run)
     - `src/app/notify.rs::the_watcher_announces_each_run_that_ends_shown_or_hidden` (shown/hidden × runs);
       `../od-server/tests/run_request.rs::the_run_list_since_leaves_out_runs_ended_before`
 13. A first load downloads the wasm once and no terminal code: `Trunk.toml` drops trunk's wasm preload

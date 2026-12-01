@@ -493,24 +493,10 @@ GroupUiComponents = Komponenty UI
 GroupDataViz = Wykresy danych
 GroupPublishing = Publikowanie
 GroupUtilities = Narzędzia
-# Rail, message center, library
+# Rail, library
 NavDesignSystems = Systemy projektowe
 NavPlugins = Wtyczki
-NavInbox = Wiadomości
-MessageCenter = Wiadomości
-MessageCenterIntro = Zakończone, nieudane lub anulowane uruchomienia, także z automatyzacji.
-Inbox = Aktywne
-Archived = Zarchiwizowane
-Archive = Archiwizuj
-Unarchive = Przywróć do skrzynki
-MarkAllRead = Wszystkie jako przeczytane
-NoMessages = Brak wiadomości
-NoMessagesBody = Zakończone uruchomienia pojawią się tutaj.
-InboxRunIn = w: {0}
-DeletedProject = usunięty projekt
 OpenProject = Otwórz
-MessagesUnread = Wiadomości, nieprzeczytane: {0}
-ViewAllMessages = Pokaż wszystkie
 DesignSystemsIntro = Zainstalowane systemy projektowe. Wybierz jeden przy tworzeniu projektu.
 PluginsIntro = Zainstalowane wtyczki. Zastosuj z CLI lub w projekcie.
 PluginInputs = Pola: {0}

@@ -493,24 +493,10 @@ GroupUiComponents = คอมโพเนนต์ UI
 GroupDataViz = การแสดงข้อมูล
 GroupPublishing = การเผยแพร่
 GroupUtilities = ยูทิลิตี
-# Rail, message center, library
+# Rail, library
 NavDesignSystems = ดีไซน์ซิสเต็ม
 NavPlugins = ปลั๊กอิน
-NavInbox = ข้อความ
-MessageCenter = ข้อความ
-MessageCenterIntro = การรันที่เสร็จ ล้มเหลว หรือถูกยกเลิก รวมถึงจากระบบอัตโนมัติ
-Inbox = ใช้งานอยู่
-Archived = เก็บเข้าคลังแล้ว
-Archive = เก็บเข้าคลัง
-Unarchive = ย้ายกลับกล่องข้อความ
-MarkAllRead = อ่านทั้งหมดแล้ว
-NoMessages = ยังไม่มีข้อความ
-NoMessagesBody = การรันที่เสร็จแล้วจะแสดงที่นี่
-InboxRunIn = ใน {0}
-DeletedProject = โปรเจกต์ที่ถูกลบ
 OpenProject = เปิด
-MessagesUnread = ข้อความ ยังไม่ได้อ่าน {0}
-ViewAllMessages = ดูทั้งหมด
 DesignSystemsIntro = ดีไซน์ซิสเต็มที่ติดตั้งแล้ว เลือกหนึ่งอันเมื่อสร้างโปรเจกต์
 PluginsIntro = ปลั๊กอินที่ติดตั้งแล้ว ใช้จาก CLI หรือในโปรเจกต์
 PluginInputs = อินพุต {0} รายการ

@@ -492,24 +492,10 @@ GroupUiComponents = Arayüz bileşenleri
 GroupDataViz = Veri görseli
 GroupPublishing = Yayıncılık
 GroupUtilities = Yardımcı araçlar
-# Rail, message center, library
+# Rail, library
 NavDesignSystems = Tasarım sistemleri
 NavPlugins = Plugin'ler
-NavInbox = Mesajlar
-MessageCenter = Mesajlar
-MessageCenterIntro = Biten, başarısız olan veya iptal edilen çalıştırmalar, otomasyonlar dahil.
-Inbox = Etkin
-Archived = Arşivlenenler
-Archive = Arşivle
-Unarchive = Gelen kutusuna geri al
-MarkAllRead = Tümü okundu
-NoMessages = Henüz mesaj yok
-NoMessagesBody = Biten çalıştırmalar burada görünür.
-InboxRunIn = {0} içinde
-DeletedProject = silinmiş bir proje
 OpenProject = Aç
-MessagesUnread = Mesajlar, {0} okunmamış
-ViewAllMessages = Tümünü gör
 DesignSystemsIntro = Kurulu tasarım sistemleri. Proje oluştururken birini seçin.
 PluginsIntro = Kurulu plugin'ler. CLI'dan veya bir projeden uygulayın.
 PluginInputs = {0} girdi

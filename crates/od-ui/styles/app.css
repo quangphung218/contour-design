@@ -695,12 +695,6 @@ pre.snippet { margin: var(--space-2) 0; padding: var(--space-3); border-radius: 
 .guide-card p { margin: 0; }
 .guide-card .btn { align-self: flex-start; }
 .use-everywhere, [data-testid="use-everywhere"] { display: flex; flex-direction: column; gap: var(--space-3); }
-.inbox-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.inbox-item { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
-.inbox-item > span:first-child { display: inline-flex; }
-.inbox-item > .grow { min-width: 0; }
-.inbox-title { overflow-wrap: anywhere; }
-.inbox-item.unread { border-color: var(--color-accent); box-shadow: inset 3px 0 0 var(--color-accent); }
 .library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space-4); }
 .library-card { display: flex; flex-direction: column; gap: var(--space-1-5); padding: var(--space-4); min-width: 0; }
 .library-card p { margin: 0; color: var(--color-text-secondary); }
@@ -1387,7 +1381,6 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
   .sidebar { width: var(--sidebar-rail); }
   .sidebar .brand-name, .sidebar .nav-label { display: none; }
   .sidebar .palette-trigger { flex: none; width: 40px; justify-content: center; padding: 0; margin: 0 auto; }
-  .sidebar .bell-badge { top: 6px; right: 6px; min-width: 0; width: 8px; height: 8px; padding: 0; font-size: 0; box-shadow: 0 0 0 2px var(--color-canvas); }
   .sidebar .sidebar-search { flex-direction: column; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
   .sidebar .sidebar-top { flex-direction: column; height: auto; gap: var(--space-2); padding: var(--space-1) 0 0; }
   .sidebar .nav-link { width: 40px; justify-content: center; padding: 0; margin: 0 auto; }
@@ -1448,40 +1441,9 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
 .palette-trigger .ico { width: var(--icon-sm); height: var(--icon-sm); flex: none; }
 .palette-trigger .nav-label:not(kbd) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar.rail .palette-trigger { flex: none; width: 40px; justify-content: center; padding: 0; margin: 0 auto; }
-/* Search and the messages' bell: one row, stacked on the rail. */
+/* The search box, alone on its row; centred on the rail. */
 .sidebar-search { display: flex; align-items: center; gap: var(--space-1); margin: 0 0 var(--space-3); }
 .sidebar.rail .sidebar-search { flex-direction: column; gap: var(--space-2); }
-.bell { display: flex; flex: none; }
-.bell-trigger { width: var(--control-md); height: var(--control-md); }
-/* The unread count over the bell's corner; on the rail, a dot. */
-.bell-badge {
-  /* Out on the button's corner, ringed by the canvas, so "9+" leaves the bell readable. */
-  position: absolute; top: -3px; right: -5px;
-  min-width: 16px; height: 16px; padding: 0 4px; box-shadow: 0 0 0 2px var(--color-canvas);
-  border-radius: var(--radius-full); background: var(--color-accent); color: var(--color-on-accent);
-  font-size: 10px; font-weight: var(--weight-semibold); line-height: 16px; text-align: center;
-  pointer-events: none;
-}
-.sidebar.rail .bell-badge { top: 6px; right: 6px; min-width: 0; width: 8px; height: 8px; padding: 0; font-size: 0; box-shadow: 0 0 0 2px var(--color-canvas); }
-.menu.bell-pop { position: fixed; right: auto; bottom: auto; display: flex; flex-direction: column; padding: 0; overflow: hidden; z-index: var(--z-popover); }
-.bell-pop:focus { outline: none; }
-.bell-head, .bell-foot { flex: none; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); }
-.bell-head { border-bottom: 1px solid var(--color-border-subtle); }
-.bell-foot { justify-content: center; border-top: 1px solid var(--color-border-subtle); }
-.bell-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: var(--space-1); list-style: none; }
-.bell-item { display: flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-md); }
-.bell-item:hover { background: var(--color-fill); }
-.bell-open {
-  flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: var(--space-2-5);
-  padding: var(--space-2); border: 0; border-radius: var(--radius-md); background: transparent;
-  color: var(--color-text); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer;
-}
-.bell-open:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
-.bell-open .grow { min-width: 0; overflow-wrap: anywhere; }
-.bell-item:not(.unread) .bell-open strong { font-weight: var(--weight-medium); color: var(--color-text-secondary); }
-.bell-item.unread .bell-open::before { content: ""; flex: none; width: 6px; height: 6px; margin: 7px -4px 0 0; border-radius: var(--radius-full); background: var(--color-accent); order: -1; }
-.bell-empty { margin: 0; padding: var(--space-4) var(--space-3); text-align: center; }
-.bell-skeleton { height: 120px; margin: var(--space-2); }
 .palette .switcher-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-group { flex: none; font-size: var(--text-xs); }
 .palette-foot { display: flex; gap: var(--space-4); padding: var(--space-2) var(--space-4); border-top: 1px solid var(--color-border-subtle); font-size: var(--text-xs); }
@@ -1872,7 +1834,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .sidebar { padding-inline: calc((var(--sidebar-rail) - 44px) / 2); }
   .sidebar .sidebar-toggle { display: none; }
   .sidebar .brand { justify-content: center; width: 44px; height: 44px; padding: 0; flex: none; margin: 0 auto; }
-  .sidebar :is(.palette-trigger, .nav-link, .bell-trigger), .sidebar.rail :is(.palette-trigger, .nav-link, .bell-trigger) { width: 44px; height: 44px; }
+  .sidebar :is(.palette-trigger, .nav-link), .sidebar.rail :is(.palette-trigger, .nav-link) { width: 44px; height: 44px; }
   .menu-item { min-height: 44px; }
   .settings-nav-link { display: inline-flex; align-items: center; min-height: 44px; }
   .studio-switch .seg { min-height: 44px; }

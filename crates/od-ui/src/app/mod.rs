@@ -30,7 +30,6 @@ mod genui_view;
 mod home;
 mod home_tabs;
 mod icons;
-mod inbox;
 mod integrations;
 mod lazy_frame;
 mod leave_guard;
@@ -366,12 +365,31 @@ pub fn App() -> impl IntoView {
     }
 }
 
+/// The read and archive state of the message center, gone with it
+/// (decision #10): removed once, at start-up.
+fn forget_inbox() {
+    if let Some(Ok(Some(s))) = web_sys::window().map(|w| w.local_storage()) {
+        let _ = s.remove_item("od.inbox.read");
+        let _ = s.remove_item("od.inbox.archived");
+    }
+}
+
+/// `/inbox`, the message center's page before decision #10: an old link or
+/// bookmark opens Projects, in its place in the history (Back leaves it).
+#[component]
+fn OldInbox() -> impl IntoView {
+    let options = leptos_router::NavigateOptions {
+        replace: true,
+        ..Default::default()
+    };
+    view! { <leptos_router::components::Redirect path="/projects" options=options/> }
+}
+
 #[component]
 fn Shelled() -> impl IntoView {
     let mac = is_mac_desktop();
     let shell = Shell::get();
-    // Before the run watcher, which feeds it.
-    inbox::Feed::provide();
+    forget_inbox();
     // App-wide keys: Cmd/Ctrl+K palette, `?` shortcuts help.
     let keys = window_event_listener(leptos::ev::keydown, move |ev| {
         let modifier = ev.ctrl_key() || ev.meta_key();
@@ -491,7 +509,7 @@ fn Shelled() -> impl IntoView {
                             <Route path=path!("/media") view=media_page::MediaPage/>
                             <Route path=path!("/templates") view=templates_page::TemplatesPage/>
                             <Route path=path!("/integrations") view=integrations::Integrations/>
-                            <Route path=path!("/inbox") view=inbox::Inbox/>
+                            <Route path=path!("/inbox") view=OldInbox/>
                             <Route path=path!("/present/:id") view=presenter::Presenter/>
                             <Route path=path!("/docs") view=docs_page::DocsPage/>
                         </Routes>
@@ -687,7 +705,6 @@ fn Sidebar() -> impl IntoView {
                     {move || icon(if rail() { Glyph::SidebarUnfold } else { Glyph::SidebarFold })}
                 </button>
             </div>
-            // Search and the messages' bell side by side; stacked on the rail.
             <div class="sidebar-search">
                 <button
                     class="palette-trigger"
@@ -705,7 +722,6 @@ fn Sidebar() -> impl IntoView {
                     {" "}
                     <kbd class="nav-label">{format!("{}K", shortcuts::modifier())}</kbd>
                 </button>
-                <inbox::Bell rail=Signal::derive(rail)/>
             </div>
             <nav class="sidenav" aria-label=t(T::MainNavigation)>
                 {group(T::NavGroupCreate, view! {
