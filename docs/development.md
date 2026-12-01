@@ -234,6 +234,15 @@ cargo test -p od-server --test http            # one integration test file
 cargo test -p od-ui --lib i18n                 # UI unit tests run natively
 ```
 
+Property tests use `proptest` (a dev-dependency) through `od-testkit`:
+`od_testkit::config()` runs 256 cases, or `PROPTEST_CASES` (a property that
+opens a store takes fewer, `config_cases`), and writes no
+`proptest-regressions` file. A failure prints its input, shrunk; keep it as
+an example test. `od_testkit` builds file names that one disk takes as one
+and another as two (case, full case folding, NFD), Windows reserved names
+and 255-byte names. `PROPTEST_CASES=5000 cargo test -p od-store --test
+name_key_prop` runs longer.
+
 ### End-to-end
 
 `make e2e` (`crates/od-ui/e2e/run.sh`) builds the UI and `od`, then runs the
