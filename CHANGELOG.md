@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again.
+
 ### Fixed
 
 - Treat names like Straße.html and STRASSE.html as one file on every OS, as macOS does (#454).
