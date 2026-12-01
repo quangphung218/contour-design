@@ -62,9 +62,10 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
     from the slide up with an opaque paint (its colour, else a gradient's first opaque stop), and every
     colour goes out as `rgb()` (`od-export/src/pptx_layout.js:paint`, `rgb`).
     - `tests/deck_framework.rs::a_framework_deck_exports_as_the_user_sees_it` (real Chrome, the shipped deck skeleton, oklch)
-    - `tests/deck_templates.rs::bundled_deck_templates_print_as_their_slides_look` (real Chrome, PDF pages rasterised
-      against the slide screenshots; a sample and a deck with `fixed` boxes in contained slides by default, `OD_DECK_TEMPLATES=all`
-      for every bundled deck in `content/design-templates` and `content/skills`)
+    - `tests/deck_templates.rs` `prints_*` (real Chrome, PDF pages rasterised against the slide screenshots; one test per
+      deck of the sample and of the decks written there, kept complete by `a_test_prints_each_sampled_and_written_deck`);
+      `bundled_deck_templates_print_as_their_slides_look` with `OD_DECK_TEMPLATES=all` for every bundled deck in
+      `content/design-templates` and `content/skills`
 14. The motion runtime inlined in the bundled video skills (`/* Motion runtime written for Contour`, five copies kept
     equal by od-content) moves a film as GSAP 3 does when the frame bridge seeks it: values read from GSAP 3.12.5.
     - `tests/motion_runtime.rs::the_inlined_motion_runtime_moves_films_as_gsap_does` (real Chrome)

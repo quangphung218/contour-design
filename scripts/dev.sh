@@ -3,6 +3,8 @@
 # on :8080 with hot reload. Trunk proxies /api/ to the daemon
 # (crates/od-ui/Trunk.toml), so open http://127.0.0.1:8080.
 # Ctrl-C stops both. Usage: scripts/dev.sh   (or `make dev`)
+# Builds here are incremental (cargo's dev profile), so a UI edit rebuilds in
+# seconds; docs/development.md, "Build settings".
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 port="${OD_PORT:-7456}"

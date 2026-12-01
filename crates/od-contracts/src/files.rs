@@ -3,16 +3,41 @@ use serde_json::Value;
 
 /// The key under which two names of one folder are one file, on every
 /// disk: NFC (macOS may send `mẫu` decomposed, and APFS takes both forms
-/// as one name), then lowercase (APFS and NTFS ignore case by default).
-/// Linux tells both apart, so a check by `==` there lets a project hold
-/// two files that are one on a Mac or once synced (#225, #242). Every
-/// check whether a user's file or folder name is taken goes through this
-/// key, on the daemon and in the app (`od-store/tests/name_key.rs`
-/// refuses any other). Works on whole paths: `/` stays itself.
+/// as one name), then full case folding, then NFC again. That is how APFS
+/// compares names: `ß` and `SS`, `ſ` and `s`, `ς` and `σ`, `µ` and `μ`
+/// are one name there, which a lowercase key keeps apart
+/// (`tests/name_key_prop.rs` checks every pair of U+0000–U+FFFF against
+/// the disk on macOS). Linux tells them all apart, so a check by `==`
+/// there lets a project hold two files that are one on a Mac or once
+/// synced (#225, #242). NTFS folds fewer (`ß` is not `SS`): there the key
+/// refuses a name the disk would take, never the other way. Every check
+/// whether a user's file or folder name is taken goes through this key, on
+/// the daemon and in the app (`od-store/tests/name_key.rs` refuses any
+/// other). Works on whole paths: `/` stays itself.
 #[must_use]
 pub fn name_key(name: &str) -> String {
     use unicode_normalization::UnicodeNormalization as _;
-    name.nfc().flat_map(char::to_lowercase).nfc().collect()
+    let mut folded = String::with_capacity(name.len());
+    for c in name.nfc() {
+        fold_into(&mut folded, c);
+    }
+    folded.nfc().collect()
+}
+
+/// `c` full case folded onto `out`. `caseless` folds by Unicode 16; a
+/// letter cased since (U+A7CE and U+A7CF, U+A7D2…U+A7D5 in Unicode 17,
+/// one name on APFS) it leaves as it is, so such a letter folds to its
+/// lowercase, when that one folds to itself (not Cherokee, whose small
+/// letters fold to the capitals).
+fn fold_into(out: &mut String, c: char) {
+    use caseless::Caseless as _;
+    let start = out.len();
+    out.extend(std::iter::once(c).default_case_fold());
+    let left_as_is = out[start..].chars().eq(std::iter::once(c));
+    if left_as_is && c.to_lowercase().default_case_fold().eq(c.to_lowercase()) {
+        out.truncate(start);
+        out.extend(c.to_lowercase());
+    }
 }
 
 /// Coarse viewer bucket for a project file, derived from its extension.

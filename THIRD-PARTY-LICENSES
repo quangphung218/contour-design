@@ -30,7 +30,7 @@ ts-interface-checker 0.1.13 -- Apache-2.0
 Lucide icons (34, in the guizang-ppt deck template) 1.58.0 -- ISC
 
 
-2. Rust crates (694)
+2. Rust crates (699)
 --------------------
 
 adler2 2.0.1 -- 0BSD OR MIT OR Apache-2.0, used under MIT -- https://github.com/oyvindln/adler2
@@ -89,6 +89,7 @@ cairo-sys-rs 0.18.2 -- MIT -- https://github.com/gtk-rs/gtk-rs-core
 camino 1.2.6 -- MIT OR Apache-2.0, used under MIT -- https://github.com/camino-rs/camino
 cargo-platform 0.1.9 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rust-lang/cargo
 cargo_metadata 0.19.2 -- MIT -- https://github.com/oli-obk/cargo_metadata
+caseless 0.2.2 -- MIT -- https://github.com/unicode-rs/rust-caseless
 cesu8 1.1.0 -- Apache-2.0/MIT, used under MIT -- https://github.com/emk/cesu8-rs
 cfb 0.7.3 -- MIT -- https://github.com/mdsteele/rust-cfb
 cfg-if 1.0.5 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rust-lang/cfg-if
@@ -125,6 +126,7 @@ core-foundation 0.10.1 -- MIT OR Apache-2.0, used under MIT -- https://github.co
 core-foundation-sys 0.8.7 -- MIT OR Apache-2.0, used under MIT -- https://github.com/servo/core-foundation-rs
 core-graphics 0.25.0 -- MIT OR Apache-2.0, used under MIT -- https://github.com/servo/core-foundation-rs
 core-graphics-types 0.2.0 -- MIT OR Apache-2.0, used under MIT -- https://github.com/servo/core-foundation-rs
+core_detect 1.0.0 -- MIT/Apache-2.0, used under MIT -- https://github.com/thomcc/core_detect
 cpufeatures 0.2.17 -- MIT OR Apache-2.0, used under MIT -- https://github.com/RustCrypto/utils
 cpufeatures 0.3.1 -- MIT OR Apache-2.0, used under MIT -- https://github.com/RustCrypto/utils
 crc32fast 1.5.3 -- MIT OR Apache-2.0, used under MIT -- https://github.com/srijs/rust-crc32fast
@@ -417,6 +419,7 @@ proc-macro-utils 0.10.0 -- MIT OR Apache-2.0, used under MIT -- https://github.c
 proc-macro2 1.0.107 -- MIT OR Apache-2.0, used under MIT -- https://github.com/dtolnay/proc-macro2
 proc-macro2-diagnostics 0.10.1 -- MIT/Apache-2.0, used under MIT -- https://github.com/SergioBenitez/proc-macro2-diagnostics
 process-wrap 10.0.1 -- Apache-2.0 OR MIT, used under MIT -- https://github.com/watchexec/process-wrap
+proptest 1.12.0 -- MIT OR Apache-2.0, used under MIT -- https://github.com/proptest-rs/proptest
 pulldown-cmark 0.13.6 -- MIT -- https://github.com/raphlinus/pulldown-cmark
 pulldown-cmark-escape 0.11.0 -- MIT -- https://github.com/raphlinus/pulldown-cmark
 quick-xml 0.38.4 -- MIT -- https://github.com/tafia/quick-xml
@@ -434,6 +437,7 @@ rand_chacha 0.9.0 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rus
 rand_core 0.9.5 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rust-random/rand
 rand_core 0.10.1 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rust-random/rand_core
 rand_pcg 0.10.2 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rust-random/rngs
+rand_xorshift 0.5.0 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rust-random/rngs
 raw-window-handle 0.6.2 -- MIT OR Apache-2.0 OR Zlib, used under MIT -- https://github.com/rust-windowing/raw-window-handle
 rayon 1.12.0 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rayon-rs/rayon
 rayon-core 1.13.0 -- MIT OR Apache-2.0, used under MIT -- https://github.com/rayon-rs/rayon
@@ -595,6 +599,7 @@ typed-path 0.13.0 -- MIT OR Apache-2.0, used under MIT -- https://github.com/chi
 typeid 1.0.3 -- MIT OR Apache-2.0, used under MIT -- https://github.com/dtolnay/typeid
 typenum 1.20.1 -- MIT OR Apache-2.0, used under MIT -- https://github.com/paholg/typenum
 uds_windows 1.2.1 -- MIT -- https://github.com/haraldh/rust_uds_windows
+unarray 0.1.4 -- MIT OR Apache-2.0, used under MIT -- https://github.com/cameron1024/unarray
 unic-char-property 0.9.0 -- MIT/Apache-2.0, used under MIT -- https://github.com/open-i18n/rust-unic/
 unic-char-range 0.9.0 -- MIT/Apache-2.0, used under MIT -- https://github.com/open-i18n/rust-unic/
 unic-common 0.9.0 -- MIT/Apache-2.0, used under MIT -- https://github.com/open-i18n/rust-unic/
@@ -2386,6 +2391,33 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
+Used by: caseless 0.2.2 (LICENSE)
+================================================================================
+
+Copyright (c) 2017 Simon Sapin
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
 Used by: cfb 0.7.3 (LICENSE)
 ================================================================================
 
@@ -3460,6 +3492,36 @@ Used by: string_cache 0.9.0 (LICENSE-MIT)
 ================================================================================
 
 Copyright (c) 2012-2013 Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+================================================================================
+Used by: core_detect 1.0.0 (LICENSE-MIT)
+================================================================================
+
+Copyright (c) 2017-2020 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -7485,6 +7547,36 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
+Used by: proptest 1.12.0 (LICENSE-MIT)
+================================================================================
+
+Copyright (c) 2016 FullContact, Inc
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+================================================================================
 Used by: pulldown-cmark 0.13.6 (LICENSE)
 Used by: pulldown-cmark-escape 0.11.0 (LICENSE)
 ================================================================================
@@ -7558,6 +7650,7 @@ Used by: rand 0.9.5 (LICENSE-MIT)
 Used by: rand 0.10.3 (LICENSE-MIT)
 Used by: rand_chacha 0.9.0 (LICENSE-MIT)
 Used by: rand_core 0.9.5 (LICENSE-MIT)
+Used by: rand_xorshift 0.5.0 (LICENSE-MIT)
 ================================================================================
 
 Copyright 2018 Developers of the Rand project
@@ -9735,6 +9828,32 @@ Used by: uds_windows 1.2.1 (LICENSE)
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
+
+================================================================================
+Used by: unarray 0.1.4 (LICENSE-MIT)
+================================================================================
+
+MIT License
+
+Copyright (c) [year] [fullname]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ================================================================================
 Used by: unicode-ident 1.0.27 (LICENSE-UNICODE)

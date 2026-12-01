@@ -1,0 +1,17 @@
+[package]
+name = "od-testkit"
+description = "Test-only generators: file names that differ by OS, and the proptest set-up"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# A dev-dependency only: no crate that ships may depend on it.
+[dependencies]
+caseless.workspace = true
+proptest.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true

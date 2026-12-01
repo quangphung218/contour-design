@@ -6,9 +6,11 @@
 # od-contracts as fresh and compiles against stale types. Set
 # CARGO_TARGET_DIR to override.
 export CARGO_TARGET_DIR ?= $(HOME)/.cache/odrs-target-$(notdir $(CURDIR))
-# Incremental artifacts double the target dir and buy little for full builds;
-# four jobs keep a 16 GB machine responsive. Both can be overridden.
-export CARGO_INCREMENTAL ?= 0
+# Four jobs keep a 16 GB machine responsive; override per command.
+# CARGO_INCREMENTAL is left to cargo's profiles: dev and test builds are
+# incremental (a one-line od-ui edit rebuilds the UI in ~20 s, not ~130 s),
+# release builds are not. CI sets CARGO_INCREMENTAL=0 in its workflows
+# (scripts/tests/ci_workflow_test.sh). docs/development.md, "Build settings".
 export CARGO_BUILD_JOBS ?= 4
 
 # Tauri CLI, pinned. `cargo tauri` (cargo install tauri-cli) is used when present.

@@ -57,8 +57,15 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
   target dir is unsafe across git worktrees: path crates get the same
   artifact hash in each, so cargo reuses another worktree's stale build.
   Set `CARGO_TARGET_DIR` yourself to override.
-- `CARGO_INCREMENTAL=0` and `CARGO_BUILD_JOBS=4` by default (fits a 16 GB
-  machine); override per command, e.g. `CARGO_BUILD_JOBS=2 make check`.
+- `CARGO_BUILD_JOBS=4` by default (fits a 16 GB machine); override per
+  command, e.g. `CARGO_BUILD_JOBS=2 make check`.
+- **Incremental builds** follow cargo's profiles: dev and test builds
+  (`make dev`, `make quick`, `trunk build`) are incremental, so a one-line
+  `od-ui` edit rebuilds the UI in about 20 s instead of over 2 minutes;
+  release builds are not. The incremental caches make the target dir larger
+  (`debug/incremental`, `wasm32-unknown-unknown/debug/incremental`); prefix
+  a command with `CARGO_INCREMENTAL=0` to build without them. CI sets
+  `CARGO_INCREMENTAL=0` in every workflow that builds.
 - The dev profile keeps only line tables for workspace crates and no debug
   info for dependencies, which keeps the target dir at a few GB. Set
   `CARGO_PROFILE_DEV_DEBUG=full` when you need full variable info in a
@@ -233,6 +240,15 @@ cargo test -p od-store first_run_takes_over    # tests whose name matches
 cargo test -p od-server --test http            # one integration test file
 cargo test -p od-ui --lib i18n                 # UI unit tests run natively
 ```
+
+Property tests use `proptest` (a dev-dependency) through `od-testkit`:
+`od_testkit::config()` runs 256 cases, or `PROPTEST_CASES` (a property that
+opens a store takes fewer, `config_cases`), and writes no
+`proptest-regressions` file. A failure prints its input, shrunk; keep it as
+an example test. `od_testkit` builds file names that one disk takes as one
+and another as two (case, full case folding, NFD), Windows reserved names
+and 255-byte names. `PROPTEST_CASES=5000 cargo test -p od-store --test
+name_key_prop` runs longer.
 
 ### End-to-end
 

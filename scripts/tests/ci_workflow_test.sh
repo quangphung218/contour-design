@@ -103,6 +103,23 @@ check "the test job runs nextest and the doc tests" 'grep -qx "nextest: true doc
 ruby -ryaml -e 'puts YAML.load_file(ARGV[0])["env"].keys.grep(/\A(CARGO|RUST)/).sort.join(",")' "$ci" > "$work/out" 2>&1
 check "the workflow env keeps the rust-cache key" 'grep -qx "CARGO_BUILD_JOBS,CARGO_INCREMENTAL,CARGO_TERM_COLOR,RUST_BACKTRACE" "$work/out"'
 
+# Incremental builds. Locally cargo's profiles decide (dev and test on,
+# release off): a one-line od-ui edit rebuilds the UI in ~20 s instead of
+# ~130 s. Nothing in the repo turns them off for dev builds, and every
+# workflow that builds turns them off (full builds, cached target dirs).
+repo_root="$here/../.."
+grep -nE '^[^#]*CARGO_INCREMENTAL' "$repo_root/Makefile" "$repo_root"/scripts/*.sh "$repo_root/.cargo/config.toml" > "$work/out"
+check "make, the scripts and the cargo config leave incremental builds to cargo's profiles" '[ ! -s "$work/out" ]'
+grep -nE '^[[:space:]]*incremental[[:space:]]*=' "$repo_root/Cargo.toml" "$repo_root/.cargo/config.toml" > "$work/out"
+check "no cargo profile or config sets incremental (cargo's defaults: dev on, release off)" '[ ! -s "$work/out" ]'
+: > "$work/out"
+for wf in "$workflows"/*.yml; do
+  # Workflows that run cargo or trunk; nightly.yml only calls ci.yml, docs.yml only make test-scripts.
+  grep -vE '^[[:space:]]*#' "$wf" | grep -qE '\b(cargo|trunk)\b' || continue
+  ruby -ryaml -e 'v = (YAML.load_file(ARGV[0])["env"] || {})["CARGO_INCREMENTAL"]; puts "#{File.basename(ARGV[0])}: CARGO_INCREMENTAL=#{v.inspect}" unless v == "0"' "$wf" >> "$work/out" 2>&1
+done
+check "every workflow that builds sets CARGO_INCREMENTAL=0" '[ ! -s "$work/out" ]'
+
 # nightly.yml: the full tier on main, red when it fails, and never writes.
 ruby -ryaml -e '
   wf = YAML.load_file(ARGV[0])

@@ -240,6 +240,8 @@ pub struct CdpRenderer {
     no_sandbox: bool,
     /// Replaces [`STEP_TIMEOUT`] ([`STEP_TIMEOUT_ENV`], [`Self::with_step_timeout`]).
     step_timeout: Option<Duration>,
+    /// Replaces [`LAUNCH_TIMEOUT`] for a child launch ([`Self::with_launch_timeout`]).
+    launch_timeout: Option<Duration>,
 }
 
 impl CdpRenderer {
@@ -250,6 +252,7 @@ impl CdpRenderer {
             executable: None,
             no_sandbox: no_sandbox_from_env(),
             step_timeout: step_timeout_from_env(),
+            launch_timeout: None,
         }
     }
 
@@ -260,6 +263,7 @@ impl CdpRenderer {
             executable: Some(path.into()),
             no_sandbox: no_sandbox_from_env(),
             step_timeout: step_timeout_from_env(),
+            launch_timeout: None,
         }
     }
 
@@ -280,6 +284,15 @@ impl CdpRenderer {
         self
     }
 
+    /// Waits `limit` instead of [`LAUNCH_TIMEOUT`] for a browser started
+    /// as our child to open DevTools, on each of the [`LAUNCH_ATTEMPTS`].
+    /// For tests of a browser that never starts; the product keeps 30 s.
+    #[must_use]
+    pub fn with_launch_timeout(mut self, limit: Duration) -> Self {
+        self.launch_timeout = Some(limit);
+        self
+    }
+
     fn executable(&self) -> RenderResult<PathBuf> {
         match &self.executable {
             Some(p) => Ok(p.clone()),
@@ -289,7 +302,8 @@ impl CdpRenderer {
 
     async fn open(&self, target: &RenderTarget) -> RenderResult<Session> {
         let exe = self.executable()?;
-        let opening = Session::open(&exe, target, self.no_sandbox);
+        let launch_timeout = self.launch_timeout.unwrap_or(LAUNCH_TIMEOUT);
+        let opening = Session::open(&exe, target, self.no_sandbox, launch_timeout);
         match tokio::time::timeout(OPEN_TIMEOUT, opening).await {
             Ok(session) => session.map(|mut s| {
                 s.step_timeout = self.step_timeout.unwrap_or(STEP_TIMEOUT);
@@ -750,13 +764,18 @@ fn spent_a_launch(took: Duration) -> bool {
 }
 
 impl Session {
-    async fn open(exe: &Path, target: &RenderTarget, no_sandbox: bool) -> RenderResult<Self> {
+    async fn open(
+        exe: &Path,
+        target: &RenderTarget,
+        no_sandbox: bool,
+        launch_timeout: Duration,
+    ) -> RenderResult<Self> {
         let Launched {
             browser,
             mut handler,
             profile,
             detached,
-        } = Self::launch(exe, no_sandbox).await?;
+        } = Self::launch(exe, no_sandbox, launch_timeout).await?;
         let gone = Arc::new(AtomicBool::new(false));
         let lost = Arc::clone(&gone);
         // In the export's span: a lost connection logs the request's id.
@@ -808,8 +827,12 @@ impl Session {
     /// every render's browser starts here. On macOS a browser in an `.app`
     /// bundle goes through LaunchServices first ([`Self::launch_detached`]);
     /// otherwise, or when that fails, it is spawned as our child by
-    /// chromiumoxide.
-    async fn launch(exe: &Path, no_sandbox: bool) -> RenderResult<Launched> {
+    /// chromiumoxide, waiting `launch_timeout` ([`LAUNCH_TIMEOUT`]) for each.
+    async fn launch(
+        exe: &Path,
+        no_sandbox: bool,
+        launch_timeout: Duration,
+    ) -> RenderResult<Launched> {
         // A cold first start (Windows scanning a fresh profile) can miss the
         // launch timeout once; a second launch with a new profile is warm.
         let mut attempt = 1;
@@ -834,7 +857,7 @@ impl Session {
             }
         }
         loop {
-            match Self::launch_child(exe, no_sandbox).await {
+            match Self::launch_child(exe, no_sandbox, launch_timeout).await {
                 Err(LaunchError::Timeout(_)) if attempt < LAUNCH_ATTEMPTS => attempt += 1,
                 Err(LaunchError::Timeout(e) | LaunchError::Other(e)) => {
                     return Err(with_detached_reason(e, detached_error));
@@ -926,8 +949,13 @@ impl Session {
         }
     }
 
-    /// The browser at `exe` spawned as our child by chromiumoxide.
-    async fn launch_child(exe: &Path, no_sandbox: bool) -> Result<Launched, LaunchError> {
+    /// The browser at `exe` spawned as our child by chromiumoxide, given
+    /// `launch_timeout` to open DevTools.
+    async fn launch_child(
+        exe: &Path,
+        no_sandbox: bool,
+        launch_timeout: Duration,
+    ) -> Result<Launched, LaunchError> {
         let profile = Profile::new()
             .map_err(|e| RenderError::Failed(format!("creating a browser profile: {e}")))
             .map_err(LaunchError::Other)?;
@@ -953,7 +981,7 @@ impl Session {
             .new_headless_mode()
             .user_data_dir(profile.path())
             .viewport(None)
-            .launch_timeout(LAUNCH_TIMEOUT)
+            .launch_timeout(launch_timeout)
             .request_timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|e| RenderError::Unavailable(format!("browser config: {e}")))

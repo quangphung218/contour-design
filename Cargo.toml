@@ -29,11 +29,15 @@ od-term = { path = "crates/od-term" }
 od-automation = { path = "crates/od-automation" }
 od-mcp-client = { path = "crates/od-mcp-client" }
 od-cli = { path = "crates/od-cli" }
+# Tests only: take it as a dev-dependency.
+od-testkit = { path = "crates/od-testkit" }
 
 anyhow = "1"
 arc-swap = "1"
 axum = { version = "0.8", features = ["multipart", "macros"] }
 base64 = "0.23"
+# `od_contracts::name_key`: full case folding, as APFS folds names.
+caseless = "0.2.2"
 # On a bump: crates/od-render-cdp/src/launch_services.rs copies its
 # DEFAULT_ARGS; run its ignored tests (docs/development.md, Browser launch).
 chromiumoxide = { version = "0.9", default-features = false }
@@ -52,6 +56,8 @@ nix = { version = "0.32", default-features = false, features = ["signal", "proce
 notify = "8"
 notify-debouncer-full = "0.7"
 png = "0.18"
+# Tests only (dev-dependency); `od_testkit::config` sets the run.
+proptest = { version = "1", default-features = false, features = ["std"] }
 quick-xml = "0.42"
 rayon = "1"
 regex = "1"
