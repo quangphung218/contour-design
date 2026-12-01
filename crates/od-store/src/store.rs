@@ -154,7 +154,6 @@ impl Store {
             tracing::warn!(project = %project.id, "imported project folder is missing; manifest not written");
             return Ok(());
         }
-        let path = root.dir.join(PROJECT_MANIFEST_PATH);
         // The agent can make the folder a link (to one outside the
         // project): nothing is written there. SQLite stays the source of
         // truth.
@@ -170,8 +169,11 @@ impl Store {
         let manifest = ProjectManifest::from(project);
         let bytes = serde_json::to_vec_pretty(&manifest)?;
         // Through a temp file and a rename: a link at the manifest is
-        // replaced, never written through.
-        files::replace_atomic(&path, &bytes).map_err(|e| e.in_folder(&root.dir))
+        // replaced, never written through; the folder is opened with no
+        // link followed (one swapped in since the check is refused).
+        root.ensure_exists()?;
+        files::replace_atomic(&root.dir, PROJECT_MANIFEST_PATH, &bytes)
+            .map_err(|e| e.in_folder(&root.dir))
     }
 
     /// Creates the row, a first conversation, the folder and its manifest.

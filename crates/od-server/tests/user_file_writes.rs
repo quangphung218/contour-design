@@ -110,6 +110,8 @@ const HELPER_SOURCES: &[&str] = &[
     "src",
     "../od-store/src",
     "../od-fs/src/nofollow.rs",
+    // `od-store`'s project writes go through it (`Dir`, `at::rename`…).
+    "../od-fs/src/at.rs",
 ];
 
 /// The files a form edits.

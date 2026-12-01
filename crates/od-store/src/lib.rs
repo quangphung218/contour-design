@@ -20,6 +20,8 @@ pub mod memory_index;
 #[cfg(test)]
 mod name_key_tests;
 pub mod paths;
+#[cfg(all(test, unix))]
+mod race_tests;
 pub mod setup;
 pub mod store;
 pub mod usage;

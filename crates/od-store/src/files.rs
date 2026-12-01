@@ -3,6 +3,13 @@
 //! symlinks and `.artifact.json` sidecars. Reads follow a symlink; nothing
 //! is written, deleted or moved through one (see `through_link`), so the
 //! file or folder it points to is never changed under another name.
+//!
+//! `through_link` checks by path, for the error a caller sees; the act
+//! itself goes through descriptors opened from the project folder with no
+//! link followed ([`od_fs::at`]): an agent's shell that swaps a folder on
+//! the way for a link after the check gets the act refused, never landed
+//! in the folder the link points at. No `std::fs` write, delete or rename
+//! by path here (`tests/name_key.rs`, `Rule::PathWrite`).
 
 use crate::error::{Result, StoreError};
 use crate::paths::{
@@ -11,7 +18,9 @@ use crate::paths::{
     validate_project_path,
 };
 use od_contracts::{ProjectFile, UploadedFile};
+use od_fs::at::{self, Dir};
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -215,23 +224,33 @@ enum Place {
     CreateNew,
 }
 
-/// Writes to a temp file in the target folder, then moves it into place:
-/// `rename` to overwrite, `hard_link` (fails if the target exists) to create.
-fn write_atomic(target: &Path, bytes: &[u8], place: Place) -> Result<()> {
-    let parent = target.parent().ok_or(StoreError::InvalidPath)?;
-    fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".od-tmp-{}", uuid::Uuid::new_v4().simple()));
+/// Writes `rel` under `base` (both spelled by the caller) through a temp
+/// file in its folder, then moves it into place: `rename` to overwrite,
+/// `hard_link` (fails if the target exists) to create. The folder (made
+/// where missing) is opened from `base` with no link followed, and the
+/// temp file and the move go through its descriptor ([`Dir`]): a folder on
+/// the way swapped for a link meanwhile is refused, never written in.
+fn write_atomic(base: &Path, rel: &str, bytes: &[u8], place: Place) -> Result<()> {
+    let (dirs, name) = at::split(Path::new(rel)).map_err(|_| StoreError::InvalidPath)?;
+    let dir = Dir::open_made(base, &dirs.iter().collect::<PathBuf>())?;
+    let tmp = format!(".od-tmp-{}", uuid::Uuid::new_v4().simple());
+    let tmp = OsStr::new(&tmp);
     let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&tmp)?;
+        let mut file = dir.new_file(tmp)?;
         file.write_all(bytes)?;
         file.sync_data()?;
+        drop(file);
         match place {
-            Place::Overwrite => fs::rename(&tmp, target),
-            Place::CreateNew => place_new(&tmp, target, bytes, |from, to| fs::hard_link(from, to)),
+            Place::Overwrite => dir.rename(tmp, &dir, name),
+            Place::CreateNew => place_new(
+                bytes,
+                || dir.hard_link(tmp, &dir, name),
+                || dir.new_file(name),
+            ),
         }
     })();
     if place == Place::CreateNew || result.is_err() {
-        let _ = fs::remove_file(&tmp);
+        let _ = dir.remove_file(tmp);
     }
     match result {
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(StoreError::FileExists),
@@ -239,33 +258,31 @@ fn write_atomic(target: &Path, bytes: &[u8], place: Place) -> Result<()> {
     }
 }
 
-/// Replaces `target` with `bytes` through a temp file and a rename: a
-/// reader never sees a partial file, and a link at `target` is replaced
-/// (the rename acts on the name), never written through.
+/// Replaces `rel` under `base` with `bytes` through a temp file and a
+/// rename: a reader never sees a partial file, and a link at `rel` is
+/// replaced (the rename acts on the name), never written through; no
+/// folder on the way that is a link is followed.
 ///
 /// # Errors
 /// I/O errors.
-pub(crate) fn replace_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic(target, bytes, Place::Overwrite)
+pub(crate) fn replace_atomic(base: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
+    write_atomic(base, rel, bytes, Place::Overwrite)
 }
 
-/// Claims `target` without overwriting: hard-links the finished temp file
-/// (readers never see a partial file). File systems without hard links
-/// (exFAT, FAT, many SMB shares) fall back to `create_new` and writing in
-/// place: still never overwrites, but a reader could see a partial file.
+/// Claims the target without overwriting: `link` hard-links the finished
+/// temp file there (readers never see a partial file). File systems
+/// without hard links (exFAT, FAT, many SMB shares) fall back to `create`
+/// (a new file, `O_EXCL`) and writing in place: still never overwrites,
+/// but a reader could see a partial file.
 fn place_new(
-    tmp: &Path,
-    target: &Path,
     bytes: &[u8],
-    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    link: impl FnOnce() -> std::io::Result<()>,
+    create: impl FnOnce() -> std::io::Result<fs::File>,
 ) -> std::io::Result<()> {
-    match link(tmp, target) {
+    match link() {
         Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => {
             tracing::debug!(error = %err, "hard link unavailable; using create_new");
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(target)?;
+            let mut file = create()?;
             file.write_all(bytes)?;
             file.sync_data()
         }
@@ -339,11 +356,12 @@ fn write_named(
     } else {
         Place::CreateNew
     };
-    write_atomic(&target, bytes, place)?;
+    write_atomic(&root.dir, &rel, bytes, place)?;
     if let Some(manifest) = manifest {
-        let sidecar = root.resolve(&sidecar_rel)?;
+        root.resolve(&sidecar_rel)?;
         write_atomic(
-            &sidecar,
+            &root.dir,
+            &sidecar_rel,
             &serde_json::to_vec_pretty(manifest)?,
             Place::Overwrite,
         )?;
@@ -370,13 +388,15 @@ pub fn delete_file(root: &ProjectRoot, name: &str) -> Result<String> {
     if meta.is_dir() {
         return Err(StoreError::BadRequest("path is a directory".to_owned()));
     }
-    fs::remove_file(&full).map_err(StoreError::from_file_io)?;
-    let rel = to_project_path(&root.real_dir(), &full);
-    let _ = fs::remove_file(full.with_file_name(format!(
-        "{}{ARTIFACT_SUFFIX}",
-        full.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
-    )));
-    Ok(rel)
+    // Through its folder's descriptor: a folder on the way swapped for a
+    // link since the check is refused, its file never removed.
+    let (dir, name) =
+        Dir::parent_of(&root.dir, Path::new(&rel)).map_err(StoreError::from_file_io)?;
+    dir.remove_file(name).map_err(StoreError::from_file_io)?;
+    let mut sidecar = name.to_os_string();
+    sidecar.push(ARTIFACT_SUFFIX);
+    let _ = dir.remove_file(&sidecar);
+    Ok(to_project_path(&root.real_dir(), &full))
 }
 
 /// Renames `from` to a sanitized `to`, moving the artifact sidecar along.
@@ -433,23 +453,34 @@ pub fn rename_file(
         return Err(StoreError::FileNotFound);
     }
     refuse_link(root, &new_name)?;
-    // Not resolved: a sidecar that is a link moves as the link, never the
-    // file it points to.
-    let old_sidecar = root.real_dir().join(format!("{old_name}{ARTIFACT_SUFFIX}"));
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::rename(&source, &target)?;
-    // The name as stored (a folder's case is the folder's own).
-    if let Ok(real) = fs::canonicalize(&target) {
-        new_name = to_project_path(&root.real_dir(), &real);
+    // Each name through its folder's descriptor, opened from the project
+    // with no link followed (the target's made where missing): a folder
+    // swapped for a link since the checks above is refused.
+    let (from_dir, from_file) =
+        Dir::parent_of(&root.dir, Path::new(&old_name)).map_err(StoreError::from_file_io)?;
+    let (to_dirs, to_file) =
+        at::split(Path::new(&new_name)).map_err(|_| StoreError::InvalidPath)?;
+    let to_dir = Dir::open_made(&root.dir, &to_dirs.iter().collect::<PathBuf>())?;
+    from_dir.rename(from_file, &to_dir, to_file)?;
+    let real_dir = root.real_dir();
+    if let Some((name, real)) = stored_name(&real_dir, &target) {
+        new_name = name;
         target = real;
     }
+    let sidecar = |name: &str| {
+        let last = name.rsplit('/').next().unwrap_or(name);
+        std::ffi::OsString::from(format!("{last}{ARTIFACT_SUFFIX}"))
+    };
     let mut sidecar_moved = false;
     let mut follow = || -> std::io::Result<fs::Metadata> {
-        if fs::symlink_metadata(&old_sidecar).is_ok_and(|m| !m.is_dir()) {
-            let new_sidecar = root.real_dir().join(format!("{new_name}{ARTIFACT_SUFFIX}"));
-            fs::rename(&old_sidecar, new_sidecar)?;
+        // A sidecar that is a link moves as the link, never the file it
+        // points to; a folder there is no sidecar.
+        let old_sidecar = sidecar(&old_name);
+        if from_dir
+            .kind_of(&old_sidecar)?
+            .is_some_and(|k| k != at::Kind::Dir)
+        {
+            from_dir.rename(&old_sidecar, &to_dir, &sidecar(&new_name))?;
             sidecar_moved = true;
         }
         fs::metadata(&target)
@@ -467,6 +498,16 @@ pub fn rename_file(
             Err(err.into())
         }
     }
+}
+
+/// The name a file renamed to `target` is stored under (a folder's case is
+/// the folder's own), and its real path: `None` when `target` (read by
+/// path) is no longer in the project, a folder on the way swapped for a
+/// link since the rename; the name asked for is kept then.
+fn stored_name(real_dir: &Path, target: &Path) -> Option<(String, PathBuf)> {
+    let real = fs::canonicalize(target).ok()?;
+    real.starts_with(real_dir)
+        .then(|| (to_project_path(real_dir, &real), real))
 }
 
 /// The name `old` is renamed or moved to when asked for `new`, as every
@@ -504,14 +545,16 @@ fn refuse_link(root: &ProjectRoot, rel: &str) -> Result<()> {
 /// rename moved it (`sidecar_moved`): one found at `now` otherwise is another
 /// file's, left by a file gone outside the app.
 pub fn put_back(root: &ProjectRoot, now: &str, was: &str, sidecar_moved: bool) {
-    let real = root.real_dir();
-    let (now_path, was_path) = (real.join(now), real.join(was));
-    if fs::rename(&now_path, &was_path).is_err() || !sidecar_moved {
+    let back = |from: &str, to: &str| at::rename(&root.dir, Path::new(from), Path::new(to));
+    if back(now, was).is_err() || !sidecar_moved {
         return;
     }
-    let sidecar = |p: &str| real.join(format!("{p}{ARTIFACT_SUFFIX}"));
-    if was_path.is_file() && fs::symlink_metadata(sidecar(now)).is_ok_and(|m| !m.is_dir()) {
-        let _ = fs::rename(sidecar(now), sidecar(was));
+    let sidecar = |p: &str| format!("{p}{ARTIFACT_SUFFIX}");
+    let real = root.real_dir();
+    if real.join(was).is_file()
+        && fs::symlink_metadata(real.join(sidecar(now))).is_ok_and(|m| !m.is_dir())
+    {
+        let _ = back(&sidecar(now), &sidecar(was));
     }
 }
 
@@ -556,9 +599,9 @@ pub fn upload_file(
     };
     root.ensure_exists()?;
     if !rel_dir.is_empty() {
-        let full = root.resolve(&rel_dir)?;
+        root.resolve(&rel_dir)?;
         refuse_link(root, &rel_dir)?;
-        fs::create_dir_all(full)?;
+        at::make_dirs(&root.dir, Path::new(&rel_dir))?;
     }
     let safe = upload_name(original_name);
     for file_name in candidate_names(&safe) {
@@ -571,7 +614,7 @@ pub fn upload_file(
         // upload is `logo-1.png` beside `Logo.png` on every disk.
         let rel = as_on_disk(&root.dir, &rel);
         let target = root.resolve(&rel)?;
-        match write_atomic(&target, bytes, Place::CreateNew) {
+        match write_atomic(&root.dir, &rel, bytes, Place::CreateNew) {
             Ok(()) => {
                 let meta = fs::metadata(&target)?;
                 return Ok(UploadedFile {
@@ -639,7 +682,7 @@ pub fn create_folder(root: &ProjectRoot, path: &str) -> Result<String> {
         return Err(StoreError::FileExists);
     }
     refuse_link(root, &rel)?;
-    fs::create_dir_all(&full)?;
+    at::make_dirs(&root.dir, Path::new(&rel))?;
     Ok(rel)
 }
 
@@ -664,7 +707,10 @@ pub fn delete_folder(root: &ProjectRoot, path: &str) -> Result<(String, Vec<Stri
     }
     let mut held = Vec::new();
     collect(&full, &rel, &mut held)?;
-    fs::remove_dir_all(&full)?;
+    // Through descriptors from the project, no link on the way or in it
+    // followed: a folder above it swapped for a link since the check above
+    // is refused, never what the link points at removed.
+    at::remove_tree(&root.dir, Path::new(&rel)).map_err(StoreError::from_file_io)?;
     Ok((rel, held.into_iter().map(|f| f.name).collect()))
 }
 
@@ -719,10 +765,12 @@ pub fn move_folder(
     }
     let mut held = Vec::new();
     collect(&source, &from, &mut held)?;
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
+    // Each name through its folder's descriptor, no link on the way
+    // followed (the target's folders made where missing).
+    if let Some((parent, _)) = to.rsplit_once('/') {
+        at::make_dirs(&root.dir, Path::new(parent))?;
     }
-    fs::rename(&source, &target)?;
+    at::rename(&root.dir, Path::new(&from), Path::new(&to)).map_err(StoreError::from_file_io)?;
     let renamed = held
         .into_iter()
         .map(|f| {
@@ -737,7 +785,7 @@ pub fn move_folder(
 mod tests {
     use super::*;
 
-    fn unsupported(_: &Path, _: &Path) -> std::io::Result<()> {
+    fn unsupported() -> std::io::Result<()> {
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
     }
 
@@ -773,16 +821,35 @@ mod tests {
         );
     }
 
+    /// A target that resolves outside the project (a folder on the way
+    /// swapped for a link after the rename) gives no stored name: the one
+    /// asked for stays, never a path outside recorded as the file's.
+    #[cfg(unix)]
+    #[test]
+    fn a_renamed_file_resolving_outside_keeps_the_name_asked_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (proj, out) = (tmp.path().join("proj"), tmp.path().join("out"));
+        fs::create_dir_all(proj.join("Pages")).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        fs::write(proj.join("Pages/a.html"), b"<p>").unwrap();
+        fs::write(out.join("a.html"), b"<p>").unwrap();
+        let real = fs::canonicalize(&proj).unwrap();
+        let (name, _) = stored_name(&real, &real.join("Pages/a.html")).unwrap();
+        assert_eq!(name, "Pages/a.html");
+        std::os::unix::fs::symlink(&out, proj.join("away")).unwrap();
+        assert_eq!(stored_name(&real, &real.join("away/a.html")), None);
+    }
+
     #[test]
     fn create_new_falls_back_when_hard_links_are_unsupported() {
         let tmp = tempfile::tempdir().unwrap();
-        let staged = tmp.path().join(".od-tmp-x");
-        fs::write(&staged, b"data").unwrap();
+        let dir = Dir::open(tmp.path(), Path::new("")).unwrap();
         let target = tmp.path().join("a.png");
-        place_new(&staged, &target, b"data", unsupported).unwrap();
+        let create = || dir.new_file(OsStr::new("a.png"));
+        place_new(b"data", unsupported, create).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"data");
         // Still never overwrites.
-        let err = place_new(&staged, &target, b"other", unsupported).unwrap_err();
+        let err = place_new(b"other", unsupported, create).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&target).unwrap(), b"data");
     }
@@ -791,9 +858,12 @@ mod tests {
     fn create_new_keeps_already_exists_from_link() {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("a.png");
-        let err = place_new(&target, &target, b"x", |_, _| {
-            Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
-        })
+        let dir = Dir::open(tmp.path(), Path::new("")).unwrap();
+        let err = place_new(
+            b"x",
+            || Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+            || dir.new_file(OsStr::new("a.png")),
+        )
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(!target.exists(), "no fallback write when the name is taken");
