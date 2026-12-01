@@ -11,11 +11,10 @@
 
 mod common;
 
-use od_export::image::decode_rgb;
+use common::{hex, pixel, write};
+
 use od_export::renderer::frame_file_name;
-use od_export::{CaptureOptions, DeckMode, FrameOptions, RenderTarget, Renderer};
-use od_render_cdp::find_chrome;
-use std::path::Path;
+use od_export::{CaptureOptions, DeckMode, FrameOptions, Renderer};
 
 const TITLE: [u8; 3] = [230, 30, 30];
 const LEDE: [u8; 3] = [30, 30, 230];
@@ -39,10 +38,6 @@ const ENTRANCE_CSS: &str = r"
 const START_LEDE: &str = "<script>addEventListener('animationend', (e) => { \
      if (e.target.classList.contains('title')) \
        document.querySelectorAll('.lede').forEach((el) => el.classList.add('in')); });</script>";
-
-fn hex(c: [u8; 3]) -> String {
-    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
-}
 
 fn page_html() -> String {
     format!(
@@ -98,18 +93,6 @@ html,body{margin:0;background:#fff}
         .to_owned()
 }
 
-fn write(dir: &Path, name: &str, html: &str) -> RenderTarget {
-    let path = dir.join(name);
-    std::fs::write(&path, html).unwrap();
-    RenderTarget::new(path)
-}
-
-fn pixel(png: &[u8], x: usize, y: usize) -> [u8; 3] {
-    let rgb = decode_rgb(png).unwrap();
-    let i = (y * rgb.width as usize + x) * 3;
-    [rgb.pixels[i], rgb.pixels[i + 1], rgb.pixels[i + 2]]
-}
-
 fn close(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 8)
 }
@@ -122,12 +105,10 @@ fn pdf_text(pdf: &[u8]) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exports_wait_for_entrance_animations() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome/Edge/Chromium is required for these tests")
+    else {
         return;
-    }
-    let chrome = find_chrome().expect("Chrome/Edge/Chromium is required for these tests");
-    let renderer = common::renderer(&chrome);
+    };
     let dir = tempfile::tempdir().unwrap();
 
     // --- A page: the title and lede are in their final place and colour.

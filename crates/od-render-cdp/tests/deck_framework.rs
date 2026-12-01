@@ -13,7 +13,6 @@ mod common;
 use od_export::image::decode_rgb;
 use od_export::pptx_editable::{Element, layouts_to_pptx, parse_color};
 use od_export::{DeckMode, RenderTarget, Renderer};
-use od_render_cdp::find_chrome;
 
 /// The tokens below in sRGB, as Chrome converts them.
 const BG: [u8; 3] = [248, 237, 216];
@@ -64,11 +63,9 @@ fn framework_deck() -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_framework_deck_exports_as_the_user_sees_it() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("deck.html");
     std::fs::write(&path, framework_deck()).unwrap();
