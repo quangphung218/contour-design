@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- A design's fonts and scripts load only in its own preview, and project pages opened through `/files/` run sandboxed (#429, #430).
 - The collapsed sidebar no longer shows a sideways scrollbar, and the file tab bar no longer shifts when swiped (#422, #423).
 
 ### Changed
