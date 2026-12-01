@@ -193,6 +193,27 @@ async fn plugin_commands() {
             .contains("unknown atom"),
         "{report}"
     );
+    // An until with a missing side is a syntax error, not a shorter until.
+    std::fs::write(
+        bad.path().join("open-design.json"),
+        json!({"name": "bad", "od": {"kind": "scenario", "pipeline": {"stages": [
+            {"id": "x", "atoms": ["critique-theater"], "repeat": true, "until": "iterations >= 3 ||"}
+        ]}}})
+        .to_string(),
+    )
+    .unwrap();
+    let out = od(
+        &d,
+        &["--json", "plugin", "validate", bad.path().to_str().unwrap()],
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let error = report["errors"][0].as_str().unwrap();
+    assert!(
+        error.contains("missing a side of ||") && error.contains("iterations >= 3 ||"),
+        "{report}"
+    );
 
     // install / uninstall a local folder.
     let src = tempfile::tempdir().unwrap();

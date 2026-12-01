@@ -13,6 +13,10 @@ All notable changes to Contour are recorded here. The format follows
 - Motion design delivers a film for a reference video and edits one element of a film in place; web-clone no longer prompts for the keychain.
 - The README, its demo and screenshots, and Getting started are rewritten for the current app: brief, comment, edit, export.
 
+### Fixed
+
+- A scenario `until` with a missing side, such as `iterations >= 3 ||`, is now a syntax error that `od plugin validate` reports.
+
 ## [0.2.0-beta.81] - 2026-12-01
 
 ### Changed
