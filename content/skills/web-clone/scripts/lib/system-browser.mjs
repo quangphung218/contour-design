@@ -541,6 +541,7 @@ async function launchSystemBrowser({ executablePath }) {
     "--disable-default-apps",
     "--disable-sync",
     "--metrics-recording-only",
+    "--use-mock-keychain",
     "about:blank",
   ], { stdio: ["ignore", "pipe", "pipe"] });
 
