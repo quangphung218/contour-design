@@ -283,6 +283,23 @@ generated or uploaded asset; *Chat to design* starts a project from one.
 od media generate --help
 ```
 
+**A video as the model for a Motion film.** Pick **Motion** on Home, then
+attach a video or paste a link to one (YouTube, Vimeo, any `http(s)://`
+page with a video) and ask for a film like it. The agent runs
+`od media reference`, which breaks the video into its scenes, timing and
+frames, and builds the film from that.
+
+- A link needs the network. Contour downloads it with
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) (MP4 or WebM, at most 720p)
+  into the project's `reference/` folder.
+- No yt-dlp installed? Contour downloads its official build once from
+  yt-dlp's GitHub release and runs it only when its SHA-256 matches the
+  release's checksum list.
+- Links to this machine or its local network are refused. The video can be
+  at most 200 MB and 180 s.
+- Nothing is downloaded until you paste a link. Without a network, attach
+  the file instead.
+
 ## Automations
 
 **Automations** runs a prompt in a project on a local cron schedule, or on
@@ -439,6 +456,7 @@ daemon, `od <command> --help` lists the options.
 | `OD_CHROME_NO_SANDBOX` | `1` starts Chrome without its own sandbox. **Security risk:** Chrome then renders agent-written HTML without isolation. Only for a Contour that already runs inside another sandbox (`sandbox-exec`, some containers), where Chrome cannot start its own; Contour never turns it on by itself | off |
 | `OD_FFMPEG_PATH` | `ffmpeg` for MP4 | `PATH`, Homebrew |
 | `OD_HYPERFRAMES_BIN` | HyperFrames CLI (`lint`, `validate`, `inspect`, `transcribe`, `tts`) the HyperFrames template runs; Contour renders MP4 without it. Passed to agent runs as `OD_HYPERFRAMES_BIN`; a path that names no file turns the CLI off instead of falling back | `hyperframes` in Homebrew's or the system folder, then on `PATH`; none: not set for the agent |
+| `OD_YTDLP_PATH` | yt-dlp for a pasted video link (`od media reference <url>`) | Homebrew, then `PATH`, then Contour's checked copy in `<data>/tools` |
 | `OD_TERMINAL_SHELL` | shell of terminal tabs | `$SHELL` |
 | `OD_MEDIA_CONCURRENCY` | media tasks in parallel | `2` |
 | `OD_OPENAI_API_KEY`, `OD_FAL_KEY`, `OD_ELEVENLABS_API_KEY` | media keys (or `media-config.json`) | — |

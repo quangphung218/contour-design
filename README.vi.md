@@ -92,7 +92,8 @@ Hướng dẫn đầy đủ, ghi rõ mỗi bước sẽ thấy gì, ở [Getting
   </tr>
 </table>
 
-Ngoài ra còn có: slide kèm ghi chú thuyết trình, tab terminal, automation chạy theo lịch, MCP server và CLI `od`.
+Ngoài ra còn có: dựng phim Motion theo link video dán vào làm mẫu (cần mạng, tải bằng yt-dlp), slide kèm ghi
+chú thuyết trình, tab terminal, automation chạy theo lịch, MCP server và CLI `od`.
 Xem [Features](docs/features.md).
 
 ## Tải về

@@ -269,6 +269,23 @@ A bare `cli.mjs` or `cli.js` needs a `#!/usr/bin/env node` first line and
 
 The film still renders to MP4 without it (`media generate`).
 
+### A pasted video link does not download
+
+The agent says why, then asks for the file. The usual reasons:
+
+- **"Contour could not reach …: no network connection"**. A link needs the
+  network, and so does the first download of yt-dlp from GitHub Releases.
+  Attach the video file instead.
+- **"points to this machine or its local network"**. Contour downloads
+  reference videos from the internet only. Save the video and attach it.
+- **Too long or too large**. A reference is at most 180 s and 200 MB. Cut
+  or compress it, or say which part to follow.
+- **"has SHA-256 …, not the … its release lists"**. The yt-dlp download did
+  not match its checksum, so Contour removed it. Send the message again.
+
+To use your own yt-dlp, install it on `PATH` (`brew install yt-dlp`) or set
+`OD_YTDLP_PATH`. More in [features.md](features.md#media).
+
 ## Building
 
 ### `error: linker` / missing `webkit2gtk` on Linux
