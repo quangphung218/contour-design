@@ -29,12 +29,18 @@ builds() { wc -l < "$TRUNK_LOG" | tr -d ' '; }
 
 mk ui-dist-stub
 check "the stub writes a page and its mark" '[ -f "$ui/dist/index.html" ] && [ -f "$ui/dist/.stub" ] && grep -q "stand-in" "$ui/dist/index.html"'
+# The e2e runner strips the wasm of whatever bundle is there (run.sh, and
+# e2e_cleanup_test.sh through it): the stand-in has none, and is no error.
+strip="$root/crates/od-ui/e2e/strip-wasm-names.mjs"
+check "the e2e wasm strip passes over the stand-in" 'node "$strip" "$ui/dist" > "$work/out" 2>&1'
 mk ui-dist
 check "ui-dist builds over the stub" '[ "$(builds)" = 1 ] && [ "$(cat "$ui/dist/index.html")" = real ] && [ ! -e "$ui/dist/.stub" ]'
 mk ui-dist
 check "ui-dist keeps a real bundle" '[ "$(builds)" = 1 ]'
 mk ui-dist-stub
 check "the stub never replaces a real bundle" '[ "$(cat "$ui/dist/index.html")" = real ] && [ ! -e "$ui/dist/.stub" ]'
+
+check "the e2e wasm strip still refuses a real bundle with no wasm" '! node "$strip" "$ui/dist" > "$work/out" 2>&1 && grep -q "no \*_bg.wasm" "$work/out"'
 
 [ "$failures" -eq 0 ] || { echo "ui-dist: $failures check(s) failed" >&2; exit 1; }
 echo "ui-dist: all checks passed"
