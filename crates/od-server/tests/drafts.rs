@@ -355,10 +355,6 @@ async fn a_manual_write_takes_its_draft_image_in_the_same_step() {
     );
 }
 
-/// A Manual write whose page is written but whose version fails: the page
-/// is put back, and the image (the page's once its text was made, as the
-/// put back could fail too) is kept: no release deletes it.
-#[cfg(unix)]
 /// A Manual write marks the draft image it put in the page before the page
 /// is written: the store opened again (after a crash) keeps it the page's,
 /// never gives it back to the draft (od-store invariant 11).
@@ -389,6 +385,58 @@ async fn a_manual_writes_image_stays_the_pages_after_a_restart() {
     );
 }
 
+/// A Manual write whose images cannot be marked the page's (the disk
+/// full): the page is not written, and the image stays the draft's, so a
+/// later start or release finds no page pointing at it.
+#[tokio::test]
+async fn a_manual_write_whose_images_cannot_be_marked_writes_no_page() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let page = "<!doctype html><html><body><img src=\"x.png\"></body></html>";
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files"),
+            &json!({"name": "index.html", "content": page}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let img = upload(&d, &project, "hero.png", Some("s1")).await["files"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Only the mark fails: giving the image back (`holders`) still can.
+    d.state
+        .store
+        .with_conn(|c| {
+            c.execute_batch(
+                "CREATE TEMP TRIGGER disk_full BEFORE UPDATE OF written ON draft_held \
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let status = write_src(&d, &project, &img, &[&img]).await;
+    assert!(status >= 500, "{status}");
+    let (_, bytes) = d.state.store.read_file(&project, "index.html").unwrap();
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        page,
+        "the page was written"
+    );
+    assert!(
+        d.state
+            .store
+            .unclaimed_draft_uploads(&project)
+            .unwrap()
+            .contains(&img),
+        "the image is no draft's"
+    );
+}
+
+/// A Manual write whose page is written but whose version fails: the page
+/// is put back, and the image (the page's once its text was made, as the
+/// put back could fail too) is kept: no release deletes it.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_write_that_fails_after_the_page_is_written_keeps_its_image() {
     use std::os::unix::fs::PermissionsExt;

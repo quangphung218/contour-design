@@ -45,10 +45,12 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    Library assets (`src/routes/library/assets.rs`), handoff (`src/routes/handoff.rs`), the file list (`src/routes/files.rs:list`).
    - `tests/drafts.rs::a_draft_image_ships_only_once_a_comment_takes_it`, `tests/drafts.rs::the_handoff_prompt_leaves_draft_images_out`
 7. A Manual write claims its draft image in the same step and gives it back if the page was not written
-   (`src/routes/preview_tools.rs:source_edits`); it marks the images `written` before the page is written,
-   so a crash before that gives them back at the next start (od-store invariant 11).
+   (`src/routes/preview_tools.rs:source_edits`); it marks the images `written` before the page is written
+   and writes no page when the mark fails, so an image in a page is never given back at the next start
+   (od-store invariant 11).
    - `tests/drafts.rs::a_manual_write_takes_its_draft_image_in_the_same_step`
    - `tests/drafts.rs::a_write_that_fails_after_the_page_is_written_keeps_its_image`
+   - `tests/drafts.rs::a_manual_writes_image_stays_the_pages_after_a_restart`, `::a_manual_write_whose_images_cannot_be_marked_writes_no_page`
 8. Opening a project sweeps draft images older than a day (`src/routes/projects.rs`).
    - `tests/drafts.rs::opening_a_project_sweeps_draft_images_a_day_old`
 9. A comment follows its file renamed or moved (bookkeeping is in `od-store`).

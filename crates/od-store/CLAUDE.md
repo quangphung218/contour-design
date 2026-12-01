@@ -78,11 +78,12 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 10. A draft row stays while the disk refuses the delete (else the file ships in a ZIP).
     - `src/drafts.rs::a_draft_image_that_cannot_be_deleted_stays_a_drafts`
 11. Opening the store sweeps day-old draft images. Before it, the images a page write took and never
-    marked `written` (`Store::draft_uploads_written`, called before the page is written; the daemon stopped
-    first) are drafts again: `draft_held` is a table on disk, not TEMP (`src/drafts.rs:give_back_unwritten`).
+    marked `written` (`Store::draft_uploads_written`, all or none, called before the page is written; the page
+    is written only once it succeeded) are drafts again: `draft_held` is a table on disk, not TEMP
+    (`src/drafts.rs:give_back_unwritten`), and an unmarked hold is given back at any start, not only after a crash.
     - `src/drafts.rs::opening_the_store_sweeps_day_old_draft_images`, `::a_hold_left_by_a_crash_goes_back_to_the_record`,
       `::a_hold_marked_written_stays_the_pages_after_a_crash`, `::two_holds_of_one_image_after_a_crash`,
-      `::a_database_from_before_opens_and_keeps_its_drafts`
+      `::a_database_from_before_opens_and_keeps_its_drafts`, `::a_mark_that_fails_marks_none`
 12. A user's file names compare by `paths::name_key` (NFC, full case folding: `ß`/`SS`, `ſ`/`s` are one) on every
     disk, as on macOS: every target of a write, upload, rename, move or new folder, and every source of a rename, move
     or delete, is spelled as on disk first (`paths::as_on_disk`): `B.html` sent for `b.html` takes the history of `b.html` along.

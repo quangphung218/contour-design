@@ -747,25 +747,28 @@ impl Store {
 
     /// The write that took `taken` is about to put them in its page (its
     /// new text is made): they are the page's from here, whatever follows,
-    /// also after a crash ([`give_back_unwritten`] leaves them held). Call
-    /// it before the page is written. An error is logged, not returned:
-    /// the write goes on, and a hold left unmarked only matters after a
-    /// crash, when the image goes back to being a draft's.
-    pub fn draft_uploads_written(&self, taken: &[TakenDraft]) {
+    /// also after the daemon starts again ([`give_back_unwritten`] gives
+    /// back only holds not marked). Call it before the page is written,
+    /// and write the page only once it succeeded: a hold left unmarked is
+    /// given back at the next start, any start (it stays until the day-old
+    /// sweep), so a page written over an unmarked hold would lose its
+    /// image to the next release or sweep. All or none of `taken` are
+    /// marked.
+    ///
+    /// # Errors
+    /// SQLite errors; nothing is marked then.
+    pub fn draft_uploads_written(&self, taken: &[TakenDraft]) -> Result<()> {
         if taken.is_empty() {
-            return;
+            return Ok(());
         }
-        let res = self.with_conn(|conn| {
+        self.with_conn(|conn| {
             atomic(conn, || {
                 for TakenDraft(id) in taken {
                     conn.execute("UPDATE draft_held SET written = 1 WHERE id = ?1", [id])?;
                 }
                 Ok(())
             })
-        });
-        if let Err(err) = res {
-            tracing::warn!(error = %err, "draft images put in a page cannot be marked written");
-        }
+        })
     }
 
     /// [`Self::give_back_draft_uploads`], calling `told` once the fates
@@ -2336,12 +2339,39 @@ mod tests {
         let taken = s
             .take_draft_uploads(&p, std::slice::from_ref(&img))
             .unwrap_or_else(|e| panic!("{e}"));
-        s.draft_uploads_written(&taken);
+        s.draft_uploads_written(&taken)
+            .unwrap_or_else(|e| panic!("{e}"));
         let s = reopen(&tmp, s);
         assert!(unclaimed(&s, &p).is_empty());
         s.release_draft_session(&p, "s1")
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(exists(&s, &p, &img), "the page's image was deleted");
+    }
+
+    /// A mark that fails (the disk full) marks none of the images taken:
+    /// the caller writes no page, and a start after it gives them back.
+    #[test]
+    fn a_mark_that_fails_marks_none() {
+        let (tmp, s, p, _) = store();
+        let a = upload(&s, &p, "s1", "a.png").0;
+        let b = upload(&s, &p, "s1", "b.png").0;
+        let taken = s
+            .take_draft_uploads(&p, &[a.clone(), b.clone()])
+            .unwrap_or_else(|e| panic!("{e}"));
+        // The second row fails: the first is not left marked.
+        s.with_conn(|c| {
+            c.execute_batch(&format!(
+                "CREATE TEMP TRIGGER disk_full BEFORE UPDATE ON draft_held WHEN NEW.path = '{b}' \
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END"
+            ))?;
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(s.draft_uploads_written(&taken).is_err());
+        let s = reopen(&tmp, s);
+        let mut back = unclaimed(&s, &p);
+        back.sort();
+        assert_eq!(back, [a, b]);
     }
 
     /// Two writes hold one image: one marked it written, the other was
@@ -2359,7 +2389,8 @@ mod tests {
             let first = take();
             let _second = take();
             if marked {
-                s.draft_uploads_written(&first);
+                s.draft_uploads_written(&first)
+                    .unwrap_or_else(|e| panic!("{e}"));
             }
             let s = reopen(&tmp, s);
             let want: Vec<String> = if marked { vec![] } else { vec![img.clone()] };
