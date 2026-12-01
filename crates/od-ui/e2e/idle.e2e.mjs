@@ -99,8 +99,15 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  // One handler for every request, so each is handled once: a second
+  // route (page.route for the list) let a request reach both on CI
+  // ("Route is already handled!"). `fakeRuns`, when set, answers the run list.
+  let fakeRuns = null;
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
+    if (fakeRuns && url.pathname === '/api/runs' && route.request().method() === 'GET') {
+      return route.fulfill(fakeRuns());
+    }
     if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['data:', 'blob:', 'about:'].includes(url.protocol)) {
       return route.continue();
     }
@@ -157,12 +164,10 @@ try {
   const going = {
     id: 'e2e-going', status: 'running', agentId: 'claude', createdAt: Date.now(), lastEventId: 0,
   };
-  const runsList = (url) => url.pathname === '/api/runs';
-  const answerGoing = (route) => {
+  fakeRuns = () => {
     served++;
-    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ runs: [going] }) });
+    return { contentType: 'application/json', body: JSON.stringify({ runs: [going] }) };
   };
-  await page.route(runsList, answerGoing);
   // The pace is set as the window hides, from the poll before: the run
   // must be in the watcher's hands first.
   await until(async () => { await page.clock.runFor(3_000); return served >= 2; }, 'the run going read twice');
@@ -174,7 +179,7 @@ try {
   await sleep(300);
   results.hiddenWithRun = count('/api/runs') - busyAt;
   await hide(false);
-  await page.unroute(runsList, answerGoing);
+  fakeRuns = null;
   log('polls', JSON.stringify(results));
 
   // 2. Home: the brief's typewriter stops while hidden.
@@ -199,12 +204,17 @@ try {
   await page.goto(`${BASE}/settings`);
   const test = page.getByTestId('notify-test');
   await test.waitFor();
+  // The five at one instant (the clock paused): on a loaded machine real
+  // clicks came more than a sound's length (650 ms) apart, so the first
+  // context had closed before the next click.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
   for (let i = 0; i < 5; i++) await test.click();
   results.audioAfterFive = await page.evaluate(() => ({ ...window.__audio }));
   await page.clock.fastForward(3_000);
   await until(async () => (await page.evaluate(() => window.__audio.made - window.__audio.closed)) === 0, 'the context closed after the last note');
   await test.click();
   results.audioAfterNext = await page.evaluate(() => ({ ...window.__audio }));
+  await page.clock.resume();
   log('sounds', JSON.stringify(results.audioAfterFive), JSON.stringify(results.audioAfterNext));
 
   // 4. Studio: hidden 30 s, the design shows still; shown, live again.
