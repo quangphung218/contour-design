@@ -179,6 +179,27 @@ try {
 
   log('2. the nav marks the section in view');
   assert.deepEqual(await current(page), ['settings-nav-execution'], 'first section marked at the top');
+  // Settings that arrive late: the page opens short (it reads as its
+  // bottom, the last section) and grows without a scroll.
+  await page.goto(BASE + '/');
+  await page.getByTestId('brief').waitFor();
+  const slow = async (route) => {
+    await sleep(1500);
+    await route.continue().catch(() => {});
+  };
+  await page.route('**/api/**', slow);
+  await page.evaluate(() => {
+    const a = document.createElement('a');
+    a.href = '/settings';
+    document.body.append(a);
+    a.click();
+  });
+  await page.waitForURL('**/settings');
+  await page.getByTestId('settings-nav-execution').waitFor();
+  await sleep(3000);
+  await page.unroute('**/api/**', slow);
+  assert.equal(await mainScroll(page), 0, 'late settings: still at the top');
+  assert.deepEqual(await current(page), ['settings-nav-execution'], 'late settings: first section marked');
   assert.equal(await page.getByTestId('settings-nav-execution').getAttribute('aria-current'), 'location');
   await page.getByTestId('settings-nav-memory').click();
   await opensAt(page, 'memory', 'nav link');
