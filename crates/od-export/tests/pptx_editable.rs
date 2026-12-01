@@ -153,14 +153,14 @@ fn parse(name: &str, xml: &[u8]) -> (Vec<String>, String) {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e) | Event::Empty(e)) => {
-                names.push(String::from_utf8(e.name().as_ref().to_vec()).unwrap());
+                names.push(e.name().as_ref().to_owned());
                 for a in e.attributes() {
                     a.unwrap_or_else(|err| panic!("{name}: bad attribute: {err}"));
                 }
             }
-            Ok(Event::Text(t)) => text.push_str(&t.decode().unwrap()),
+            Ok(Event::Text(t)) => text.push_str(&t),
             Ok(Event::GeneralRef(r)) => {
-                let entity = String::from_utf8(r.to_vec()).unwrap();
+                let entity = (*r).to_owned();
                 text.push_str(match entity.as_str() {
                     "amp" => "&",
                     "lt" => "<",
