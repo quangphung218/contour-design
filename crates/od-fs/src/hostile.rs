@@ -3,7 +3,8 @@
 //! folder outside the root that nothing may change ([`Hostile::outside`]),
 //! and [`Hostile::plant`] puts one [`Hazard`] in it: the entry a link, a
 //! link below the entry, a link at the file, a FIFO, a file too large, a
-//! read-only folder, a folder named like the entry in another case.
+//! read-only folder, a folder named like the entry in another case, or
+//! a folder swapped for a link and back while a call runs.
 //!
 //! `every_guard_call_holds_up_in_every_hazard` runs every call of
 //! [`Guard`] (and [`UserRoot::recover`]) in each one. Another crate's
@@ -41,10 +42,15 @@ pub enum Hazard {
     ReadOnly,
     /// `Tea`, not `tea`, is there: another skill on a disk that keeps case.
     CaseTwin,
+    /// While the call runs, a thread swaps `tea/assets` and `.previous`
+    /// for links to the folder outside (which holds `tea/SKILL.md` and
+    /// `a.css` too) and back, over and over: a check by path then an act
+    /// by path lands outside. [`Hostile::calm`] stops it.
+    Swapping,
 }
 
 impl Hazard {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::None,
         Self::LinkedEntry,
         Self::LinkBelowEntry,
@@ -53,6 +59,7 @@ impl Hazard {
         Self::TooLarge,
         Self::ReadOnly,
         Self::CaseTwin,
+        Self::Swapping,
     ];
 }
 
@@ -60,6 +67,31 @@ impl Hazard {
 pub struct Hostile {
     tmp: tempfile::TempDir,
     pub root: UserRoot,
+    swapper: std::sync::Mutex<Option<Swapper>>,
+}
+
+/// The thread of [`Hazard::Swapping`].
+struct Swapper {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+    folders: Vec<PathBuf>,
+}
+
+/// Where [`Hazard::Swapping`] keeps a folder while a link has its name.
+fn aside(folder: &Path) -> PathBuf {
+    let mut name = folder.file_name().unwrap().to_os_string();
+    name.push(".swapped");
+    folder.with_file_name(name)
+}
+
+/// `folder` back at its name, the link gone.
+fn unswap(folder: &Path) {
+    if std::fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = std::fs::remove_file(folder);
+    }
+    if std::fs::symlink_metadata(aside(folder)).is_ok() {
+        let _ = std::fs::rename(aside(folder), folder);
+    }
 }
 
 impl Hostile {
@@ -79,7 +111,11 @@ impl Hostile {
         std::fs::create_dir_all(tmp.path().join("own")).unwrap();
         std::fs::write(tmp.path().join("own/SKILL.md"), "own").unwrap();
         let root = UserRoot::open(&path, LIMIT);
-        Self { tmp, root }
+        Self {
+            tmp,
+            root,
+            swapper: std::sync::Mutex::new(None),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -133,6 +169,68 @@ impl Hostile {
             Hazard::CaseTwin => {
                 std::fs::rename(&tea, self.path().join("Tea")).unwrap();
             }
+            Hazard::Swapping => {
+                std::fs::create_dir_all(self.outside().join("tea")).unwrap();
+                std::fs::write(self.outside().join("tea/SKILL.md"), "outside").unwrap();
+                std::fs::write(self.outside().join("a.css"), "outside").unwrap();
+                let folders = vec![tea.join("assets"), self.path().join(".previous")];
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let swaps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let thread = {
+                    let (stop, swaps, folders, out) =
+                        (stop.clone(), swaps.clone(), folders.clone(), self.outside());
+                    std::thread::spawn(move || {
+                        // The link held about as long as a check and the
+                        // act after it take, the folder about as long: a
+                        // call checks one and acts on the other often.
+                        let hold = |us| {
+                            let t = std::time::Instant::now();
+                            while t.elapsed() < Duration::from_micros(us) {
+                                std::hint::spin_loop();
+                            }
+                        };
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            for f in &folders {
+                                if std::fs::rename(f, aside(f)).is_ok() {
+                                    let _ = symlink(&out, f);
+                                    hold(50);
+                                    unswap(f);
+                                    hold(20);
+                                }
+                            }
+                            swaps.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    })
+                };
+                // The call runs while it swaps, not before the thread is up.
+                while swaps.load(std::sync::atomic::Ordering::Relaxed) < 3 {
+                    std::thread::yield_now();
+                }
+                *self
+                    .swapper
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Swapper {
+                    stop,
+                    thread,
+                    folders,
+                });
+            }
+        }
+    }
+
+    /// Stops [`Hazard::Swapping`] and puts each folder back at its name.
+    pub fn calm(&self) {
+        let swapper = self
+            .swapper
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(s) = swapper {
+            s.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = s.thread.join();
+            for f in &s.folders {
+                unswap(f);
+            }
         }
     }
 
@@ -147,16 +245,24 @@ impl Hostile {
             };
             for e in list.flatten() {
                 let p = e.path();
-                let m = std::fs::symlink_metadata(&p).unwrap();
+                // Gone since listed (a [`Hazard::Swapping`] still running).
+                let Ok(m) = std::fs::symlink_metadata(&p) else {
+                    continue;
+                };
                 let rel = p.strip_prefix(dir).unwrap().to_path_buf();
                 if m.file_type().is_symlink() {
-                    let to = std::fs::read_link(&p).unwrap();
+                    let Ok(to) = std::fs::read_link(&p) else {
+                        continue;
+                    };
                     out.push((rel, to.to_string_lossy().as_bytes().to_vec()));
                 } else if m.is_dir() {
                     out.push((rel, Vec::new()));
                     todo.push(p);
                 } else if m.is_file() {
-                    out.push((rel, std::fs::read(&p).unwrap()));
+                    let Ok(bytes) = std::fs::read(&p) else {
+                        continue;
+                    };
+                    out.push((rel, bytes));
                 } else {
                     out.push((rel, b"<special>".to_vec()));
                 }
@@ -186,8 +292,10 @@ impl Hostile {
     }
 
     /// The temp files a [`Guard::write`] cut short would leave
-    /// (`.<file>.<tag>.tmp`) anywhere in the root.
+    /// (`.<file>.<tag>.tmp`) anywhere in the root ([`Hostile::calm`]
+    /// first: nothing moves while it looks).
     pub fn temp_files(&self) -> Vec<PathBuf> {
+        self.calm();
         Self::snapshot(self.path())
             .into_iter()
             .map(|(p, _)| p)
@@ -209,6 +317,7 @@ impl Default for Hostile {
 impl Drop for Hostile {
     /// A read-only folder left would stop the temp folder going.
     fn drop(&mut self) {
+        self.calm();
         for dir in Self::snapshot(self.tmp.path())
             .iter()
             .map(|(p, _)| self.tmp.path().join(p))
@@ -360,16 +469,28 @@ pub fn finishes<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Op
 fn every_guard_call_holds_up_in_every_hazard() {
     use crate::user_store::{Tag, Unreadable};
     for hazard in Hazard::ALL {
-        for call in Call::ALL {
+        // One call rarely lands in a swap's window: many do. A remove of
+        // `.previous/tea` by path after a check landed there once in 8 to
+        // 73 rounds (measured); with 600, that remove was found 4 runs of 4.
+        let rounds = |call| match (hazard, call) {
+            (Hazard::Swapping, Call::RemoveHidden) => 600,
+            (Hazard::Swapping, _) => 20,
+            _ => 1,
+        };
+        for (call, round) in Call::ALL
+            .into_iter()
+            .flat_map(|c| (0..rounds(c)).map(move |r| (c, r)))
+        {
             let h = Hostile::new();
             h.plant(hazard);
             let outside = Hostile::snapshot(&h.outside());
             let twin = Hostile::snapshot(&h.path().join("Tea"));
-            let at = format!("{call:?} in {hazard:?}");
+            let at = format!("{call:?} in {hazard:?} (round {round})");
             let Some(outcome) = within(&h.root, call) else {
                 h.release_fifo();
                 panic!("{at}: still running after 3 s");
             };
+            h.calm();
             assert_eq!(
                 Hostile::snapshot(&h.outside()),
                 outside,

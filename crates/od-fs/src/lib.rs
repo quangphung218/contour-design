@@ -3,6 +3,7 @@
 //! a link or waiting on a FIFO, write through a new file of a random name.
 //! Shared by `od-content` and `od-store`.
 
+pub mod at;
 pub mod nofollow;
 pub mod user_store;
 

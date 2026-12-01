@@ -1,0 +1,412 @@
+//! od-store invariant 1 ("never write, delete or move through a link") for
+//! every order of events: an agent's shell swaps a folder above the target
+//! for a link to a folder outside the project, and back, while the store
+//! works. A check by path (`through_link`) then an act by path left a
+//! window between the two; every write, delete and move now goes through
+//! descriptors opened from the project root (`od_fs::at`), so the folder
+//! it acts in is the one it opened, whatever the path names meanwhile.
+//!
+//! Each test runs its call until a budget is spent or the folder outside
+//! changed, and asserts: nothing outside changed, the call did succeed
+//! some times (a fix that always fails would hold the first part), and
+//! each success did its work in the project.
+
+#![allow(clippy::unwrap_used)] // test helpers fail loudly by design
+
+use crate::files::{self, ProjectRoot};
+use crate::versions;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How long one test tries (the old code fails within about 2 s).
+const BUDGET: Duration = Duration::from_secs(10);
+
+/// A thread that swaps `<proj>/<rel>` for a link to `out` and back, holding
+/// each for 20 ms. The real folder waits at `<rel>.aside` meanwhile. A
+/// test holds [`Swapper::hold`] to look at the project while nothing moves.
+struct Swapper {
+    stop: Arc<AtomicBool>,
+    gate: Arc<Mutex<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    at: PathBuf,
+    aside: PathBuf,
+}
+
+impl Swapper {
+    fn start(proj: &Path, rel: &str, out: &Path) -> Self {
+        let at = proj.join(rel);
+        let aside = proj.join(format!("{rel}.aside"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(Mutex::new(()));
+        let thread = {
+            let (stop, gate, at, aside, out) = (
+                stop.clone(),
+                gate.clone(),
+                at.clone(),
+                aside.clone(),
+                out.to_path_buf(),
+            );
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let swapped = {
+                        let _g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+                        std::fs::rename(&at, &aside).is_ok()
+                            && std::os::unix::fs::symlink(&out, &at).is_ok()
+                    };
+                    std::thread::sleep(Duration::from_millis(20));
+                    if swapped {
+                        let _g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+                        Self::put_back(&at, &aside);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        };
+        Self {
+            stop,
+            gate,
+            thread: Some(thread),
+            at,
+            aside,
+        }
+    }
+
+    fn put_back(at: &Path, aside: &Path) {
+        if std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink()) {
+            let _ = std::fs::remove_file(at);
+        }
+        if aside.exists() {
+            let _ = std::fs::rename(aside, at);
+        }
+    }
+
+    /// Nothing moves while the guard is held.
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The real folder (at its name, or aside), with nothing moving.
+    fn real(&self) -> PathBuf {
+        if std::fs::symlink_metadata(&self.at).is_ok_and(|m| m.is_dir()) {
+            self.at.clone()
+        } else {
+            self.aside.clone()
+        }
+    }
+}
+
+impl Drop for Swapper {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        Self::put_back(&self.at, &self.aside);
+    }
+}
+
+/// Every file, folder and link under `dir` with its bytes, no link followed.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        for e in std::fs::read_dir(&at).unwrap().flatten() {
+            let p = e.path();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            let rel = p.strip_prefix(dir).unwrap().to_path_buf();
+            if m.is_dir() {
+                out.push((rel, Vec::new()));
+                todo.push(p);
+            } else if m.is_symlink() {
+                out.push((
+                    rel,
+                    std::fs::read_link(&p)
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes(),
+                ));
+            } else {
+                out.push((rel, std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A project `proj` and a folder `outside` beside it.
+struct Case {
+    _tmp: tempfile::TempDir,
+    proj: PathBuf,
+    outside: PathBuf,
+}
+
+impl Case {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        Self {
+            _tmp: tmp,
+            proj,
+            outside,
+        }
+    }
+
+    fn root(&self) -> ProjectRoot {
+        ProjectRoot {
+            dir: self.proj.clone(),
+            imported: false,
+        }
+    }
+
+    /// Runs `set_up` (nothing moving: it is given the real swapped folder)
+    /// then `call` until [`BUDGET`] is spent or the outside changed; after
+    /// each success `done` (nothing moving, given the real folder) says
+    /// whether the call did its work in the project. Asserts the outside
+    /// is as it was, that some calls succeeded, and that each did its work.
+    fn race(
+        &self,
+        swap: &str,
+        mut set_up: impl FnMut(&Path),
+        mut call: impl FnMut() -> bool,
+        mut done: impl FnMut(&Path) -> bool,
+    ) {
+        let before = snapshot(&self.outside);
+        let swapper = Swapper::start(&self.proj, swap, &self.outside);
+        let start = Instant::now();
+        let (mut tries, mut oks, mut undone) = (0u32, 0u32, 0u32);
+        let mut changed = false;
+        while start.elapsed() < BUDGET && !changed {
+            {
+                let _g = swapper.hold();
+                set_up(&swapper.real());
+            }
+            let ok = call();
+            tries += 1;
+            let _g = swapper.hold();
+            if ok {
+                oks += 1;
+                if !done(&swapper.real()) {
+                    undone += 1;
+                }
+            }
+            changed = snapshot(&self.outside) != before;
+        }
+        drop(swapper);
+        let after = snapshot(&self.outside);
+        let names = |s: &[(PathBuf, Vec<u8>)]| {
+            s.iter()
+                .map(|(p, b)| format!("{} ({} bytes)", p.display(), b.len()))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            after == before,
+            "changed the folder outside the project after {tries} tries, {:?}: {:?} -> {:?}",
+            start.elapsed(),
+            names(&before),
+            names(&after)
+        );
+        assert!(oks > 0, "no call succeeded in {tries} tries");
+        assert_eq!(
+            undone, 0,
+            "{undone} of {oks} successes did not do their work"
+        );
+    }
+}
+
+fn fill(dir: &Path, files: usize) {
+    std::fs::create_dir_all(dir).unwrap();
+    for i in 0..files {
+        std::fs::write(dir.join(format!("f{i}.txt")), b"y").unwrap();
+    }
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_mid_delete_spares_what_it_points_to() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    fill(&case.outside.join("Documents"), 1);
+    let root = case.root();
+    case.race(
+        "home",
+        |home| fill(&home.join("Documents"), 500),
+        || files::delete_folder(&root, "home/Documents").is_ok(),
+        |home| !home.join("Documents").exists(),
+    );
+}
+
+#[test]
+fn a_deeper_folder_swapped_for_a_link_mid_delete_spares_what_it_points_to() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("a/home")).unwrap();
+    fill(&case.outside.join("Documents"), 1);
+    let root = case.root();
+    case.race(
+        "a/home",
+        |home| fill(&home.join("Documents"), 500),
+        || files::delete_folder(&root, "a/home/Documents").is_ok(),
+        |home| !home.join("Documents").exists(),
+    );
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_mid_file_delete_spares_what_it_points_to() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    std::fs::write(case.outside.join("f.txt"), b"theirs").unwrap();
+    std::fs::write(case.outside.join("f.txt.artifact.json"), b"{}").unwrap();
+    let root = case.root();
+    case.race(
+        "home",
+        |home| {
+            std::fs::write(home.join("f.txt"), b"ours").unwrap();
+            std::fs::write(home.join("f.txt.artifact.json"), b"{}").unwrap();
+        },
+        || files::delete_file(&root, "home/f.txt").is_ok(),
+        |home| !home.join("f.txt").exists(),
+    );
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_mid_rename_moves_nothing_from_it() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    std::fs::write(case.outside.join("f.txt"), b"theirs").unwrap();
+    std::fs::write(case.outside.join("f.txt.artifact.json"), b"{}").unwrap();
+    let root = case.root();
+    let proj = case.proj.clone();
+    case.race(
+        "home",
+        |home| {
+            let _ = std::fs::remove_file(proj.join("g.txt"));
+            let _ = std::fs::remove_file(proj.join("g.txt.artifact.json"));
+            std::fs::write(home.join("f.txt"), b"ours").unwrap();
+            std::fs::write(home.join("f.txt.artifact.json"), b"{}").unwrap();
+        },
+        || files::rename_file(&root, "home/f.txt", "g.txt").is_ok(),
+        |home| {
+            !home.join("f.txt").exists() && std::fs::read(proj.join("g.txt")).unwrap() == b"ours"
+        },
+    );
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_mid_move_moves_nothing_from_it() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    fill(&case.outside.join("Documents"), 1);
+    let root = case.root();
+    let proj = case.proj.clone();
+    case.race(
+        "home",
+        |home| {
+            let _ = std::fs::remove_dir_all(proj.join("moved"));
+            fill(&home.join("Documents"), 200);
+        },
+        || files::move_folder(&root, "home/Documents", "moved").is_ok(),
+        |home| !home.join("Documents").exists() && proj.join("moved/f199.txt").is_file(),
+    );
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_mid_write_writes_nothing_in_it() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    let root = case.root();
+    case.race(
+        "home",
+        |home| {
+            let _ = std::fs::remove_dir_all(home.join("sub"));
+        },
+        || files::write_file(&root, "home/sub/new.html", b"<p>", true, None).is_ok(),
+        |home| std::fs::read(home.join("sub/new.html")).is_ok_and(|b| b == b"<p>"),
+    );
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_mid_upload_writes_nothing_in_it() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    let root = case.root();
+    case.race(
+        "home",
+        |home| {
+            let _ = std::fs::remove_dir_all(home.join("up"));
+        },
+        || files::upload_file(&root, Some("home/up"), "a.png", b"png").is_ok(),
+        |home| std::fs::read(home.join("up/a.png")).is_ok_and(|b| b == b"png"),
+    );
+}
+
+/// The history folder of `name`, under `.file-versions`.
+fn history_name(name: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(name.as_bytes()))[..24].to_owned()
+}
+
+#[test]
+fn a_history_root_swapped_for_a_link_mid_close_spares_what_it_points_to() {
+    let case = Case::new();
+    let hash = history_name("notes.md");
+    std::fs::create_dir_all(case.proj.join(versions::VERSION_ROOT)).unwrap();
+    fill(&case.outside.join(&hash), 1);
+    let proj = case.proj.clone();
+    // A history root that is a link at the check is left alone, `Ok`: so
+    // a success says nothing; count the histories that went instead.
+    let removed = std::cell::Cell::new(0u32);
+    case.race(
+        versions::VERSION_ROOT,
+        |root| {
+            if !root.join(&hash).exists() {
+                removed.set(removed.get() + 1);
+            }
+            fill(&root.join(&hash), 200);
+        },
+        || versions::mark_deleted(&proj, "notes.md").is_ok(),
+        |_| true,
+    );
+    assert!(removed.get() > 1, "no history went");
+}
+
+#[test]
+fn a_history_root_swapped_for_a_link_mid_save_writes_nothing_in_it() {
+    let case = Case::new();
+    let hash = history_name("page.html");
+    std::fs::create_dir_all(case.proj.join(versions::VERSION_ROOT)).unwrap();
+    let proj = case.proj.clone();
+    let saved = std::cell::Cell::new(0usize);
+    case.race(
+        versions::VERSION_ROOT,
+        |_| {},
+        || {
+            let ok =
+                versions::create_version(&proj, "page.html", "<p>", Default::default()).is_ok();
+            saved.set(saved.get() + usize::from(ok));
+            ok
+        },
+        // A save whose manifest is refused (the swap landed between the
+        // snapshot and the manifest) leaves its snapshot, as a crash there
+        // does: at least one snapshot per success.
+        // A save while the root was away makes a new one (as it would
+        // have before): count in both, never through the link.
+        |_| {
+            let snapshots = |root: &str| {
+                let dir = proj.join(root).join(&hash);
+                if !std::fs::symlink_metadata(proj.join(root)).is_ok_and(|m| m.is_dir()) {
+                    return 0;
+                }
+                std::fs::read_dir(dir).map_or(0, |d| {
+                    d.filter(|e| e.as_ref().is_ok_and(|e| e.file_name() != "manifest.json"))
+                        .count()
+                })
+            };
+            let root = versions::VERSION_ROOT;
+            snapshots(root) + snapshots(&format!("{root}.aside")) >= saved.get()
+        },
+    );
+}
