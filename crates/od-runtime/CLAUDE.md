@@ -63,6 +63,13 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `tests/engine.rs::a_long_foreground_command_is_not_taken_for_a_hang`, `::a_steer_before_the_answer_gets_its_turn`
    - `src/parse/claude.rs::only_a_result_that_closes_the_turn_completes_it`, `src/env.rs::api_token_never_reaches_the_agent`
 
+10. A run whose task panics still ends: `src/engine.rs:RunTask` (dropped with the task) stops the agent's live group,
+   then emits `error` + `end{failed}` and drops the run from the engine, in that order. A task dropped without a
+   panic (runtime shutdown) ends nothing; the next start-up ends the run as a daemon restart. Test-only panic
+   points: `src/engine.rs:test_hooks` (`cfg(test)`, keyed by run id).
+   - `src/engine.rs::a_run_whose_task_panics_still_ends_failed`, `::a_panic_after_the_end_adds_nothing`,
+     `::a_panic_with_the_agent_running_stops_its_group`
+
 ## Traps
 - An agent's shell can turn any project path into a link; writing through it changes files outside the project (#206).
 - An ACP agent that says `loadSession: false` (Gemini CLI 0.24) answers `session/load` with "Method not found";

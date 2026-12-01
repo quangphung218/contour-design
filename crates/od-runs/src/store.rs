@@ -1,4 +1,4 @@
-use crate::run::STATE_FILE;
+use crate::run::{Restored, STATE_FILE};
 use crate::{Orphan, Result, Run, RunMeta, RunsError, is_safe_run_id};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,6 +11,10 @@ pub struct LoadReport {
     /// Runs that were in flight when the daemon died, now ended as failed,
     /// with the process group and binary of their last attempt.
     pub interrupted: Vec<(String, Option<Orphan>)>,
+    /// Runs whose `end` was in their log while `state.json` still said
+    /// running (the daemon stopped between the two writes): they keep
+    /// that end, and whoever records their outcome has not seen it.
+    pub ended_on_disk: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -56,10 +60,14 @@ impl Runs {
                 continue;
             }
             match Run::load(dir.clone()) {
-                Ok((run, interrupted)) => {
+                Ok((run, restored)) => {
                     let id = run.id().to_owned();
-                    if let Some(orphan) = interrupted {
-                        report.interrupted.push((id.clone(), orphan));
+                    match restored {
+                        Restored::AsSaved => {}
+                        Restored::Interrupted(orphan) => {
+                            report.interrupted.push((id.clone(), orphan));
+                        }
+                        Restored::EndedOnDisk => report.ended_on_disk.push(id.clone()),
                     }
                     if let Some(key) = run.meta().client_request_id.clone() {
                         index.by_client_request.insert(key, id.clone());
