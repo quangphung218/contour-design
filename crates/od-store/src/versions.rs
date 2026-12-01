@@ -185,6 +185,24 @@ fn linked() -> StoreError {
 
 /// Writes an open or closed history back; the only place that sets the
 /// closing marks [`resolve`] reads.
+/// `dir`, a history folder [`locate`] gave (`<project>/.file-versions/<hash>`),
+/// as the project folder and its path under it: every write, delete and
+/// move of a history goes through descriptors opened from the project
+/// with no link followed ([`od_fs::at`]), so `.file-versions` or the
+/// history folder swapped for a link after [`locate`] looked is refused,
+/// never written, moved or removed through.
+fn under_project(dir: &Path) -> Result<(&Path, String)> {
+    let project = dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or(StoreError::InvalidPath)?;
+    let hash = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(StoreError::InvalidPath)?;
+    Ok((project, format!("{VERSION_ROOT}/{hash}")))
+}
+
 fn save(dir: &Path, file_name: &str, history: History) -> Result<()> {
     let mut manifest = match history {
         History::Linked | History::Absent => return Ok(()),
@@ -269,12 +287,16 @@ fn read_manifest(dir: &Path) -> Result<Manifest> {
 }
 
 fn write_manifest(dir: &Path, file_name: &str, manifest: &mut Manifest) -> Result<()> {
-    fs::create_dir_all(dir)?;
+    let (project, rel) = under_project(dir)?;
     manifest.schema_version = SCHEMA_VERSION;
     file_name.clone_into(&mut manifest.file_name);
-    // Through a temp file and a rename: a link at the manifest is
-    // replaced, never written through.
-    crate::files::replace_atomic(&dir.join(MANIFEST), &serde_json::to_vec_pretty(manifest)?)
+    // Through a temp file and a rename (its folders made where missing):
+    // a link at the manifest is replaced, never written through.
+    crate::files::replace_atomic(
+        project,
+        &format!("{rel}/{MANIFEST}"),
+        &serde_json::to_vec_pretty(manifest)?,
+    )
 }
 
 fn require_html(file_name: &str) -> Result<()> {
@@ -429,19 +451,20 @@ pub fn create_version(
 ) -> Result<FileVersion> {
     require_html(file_name)?;
     let (dir, history) = resolve(project_dir, file_name)?;
+    let (project, rel) = under_project(&dir)?;
     let mut manifest = match history {
         History::Linked => return Err(linked()),
         History::Absent => Manifest::default(),
         History::Open(manifest) => manifest,
         History::Closed { .. } => {
-            let _ = fs::remove_dir_all(&dir);
+            let _ = od_fs::at::remove_tree(project, Path::new(&rel));
             Manifest::default()
         }
     };
-    fs::create_dir_all(&dir)?;
+    let history_dir = od_fs::at::Dir::open_made(project, Path::new(&rel))?;
     // A copy cut short ([`copy_histories`]) left its mark: this save makes
     // the history whole, so the mark goes before the manifest is written.
-    match fs::remove_file(dir.join(COPYING_MARK)) {
+    match history_dir.remove_file(std::ffi::OsStr::new(COPYING_MARK)) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         // Nothing reads the mark and a duplicate leaves it out: log only.
         Err(err) => tracing::warn!(%err, "mark of a copy cut short not removed"),
@@ -505,7 +528,11 @@ pub fn create_version(
             .filter(|(_, _, has_digest)| source == VersionSource::Restore && *has_digest)
             .map(|(id, _, _)| id),
     };
-    fs::write(dir.join(&content_path), content.as_bytes())?;
+    // A new name (a new id): made new in the folder opened above, never
+    // over anything there, a link planted included.
+    history_dir
+        .new_file(std::ffi::OsStr::new(&content_path))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, content.as_bytes()))?;
     let public = entry.public(Some(&id));
     manifest.entries.push(entry);
     manifest.current_version_id = Some(id);
@@ -560,7 +587,8 @@ pub fn mark_deleted(project_dir: &Path, file_name: &str) -> Result<()> {
         if linked {
             return Ok(());
         }
-        return match fs::remove_dir_all(&dir) {
+        let (project, rel) = under_project(&dir)?;
+        return match od_fs::at::remove_tree(project, Path::new(&rel)) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
             _ => Ok(()),
         };
@@ -606,10 +634,12 @@ pub fn rename_store(project_dir: &Path, from: &str, to: &str) -> Result<bool> {
         mark_deleted(project_dir, to)?;
         return Ok(false);
     }
+    let ((project, old_rel), (_, new_rel)) = (under_project(&old_dir)?, under_project(&new_dir)?);
+    let (old_rel, new_rel) = (Path::new(&old_rel), Path::new(&new_rel));
     if new_dir.exists() {
-        fs::remove_dir_all(&new_dir)?;
+        od_fs::at::remove_tree(project, new_rel)?;
     }
-    fs::rename(&old_dir, &new_dir)?;
+    od_fs::at::rename(project, old_rel, new_rel)?;
     let relabel = || {
         let relabelled = |mut manifest: Manifest| {
             for entry in &mut manifest.entries {
@@ -643,7 +673,7 @@ pub fn rename_store(project_dir: &Path, from: &str, to: &str) -> Result<bool> {
         save(&new_dir, to, moved)
     };
     if let Err(err) = relabel() {
-        let _ = fs::rename(&new_dir, &old_dir);
+        let _ = od_fs::at::rename(project, new_rel, old_rel);
         return Err(err);
     }
     Ok(true)

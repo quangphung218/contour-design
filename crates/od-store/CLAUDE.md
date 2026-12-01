@@ -18,11 +18,18 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 - Drafts: `src/drafts.rs:record_draft_upload`, `release_draft_session`, `take_draft_uploads`, `sweep_draft_uploads`.
 
 ## Invariants
-1. Never write, delete or move through a link (an agent's shell can make any path a link).
-   Reads may follow. A source through a link is `FileNotFound`; a target is `BadRequest`.
-   (`src/paths.rs:through_link`, `src/files.rs:refuse_link`)
+1. Never write, delete or move through a link (an agent's shell can make any path a link), in any order of events.
+   Reads may follow. A source through a link is `FileNotFound`; a target is `BadRequest`
+   (`src/paths.rs:through_link`, `src/files.rs:refuse_link`: checks by path, for the error).
+   The act itself goes through descriptors opened from the project folder, no link on the way followed
+   (`od_fs::at`: `openat`/`unlinkat`/`renameat`/`linkat`/`mkdirat`), so a folder swapped for a link after
+   the check is refused, never acted in. `src/files.rs` and `src/versions.rs` hold no `std::fs` write,
+   delete or rename by path. Windows has no `openat`: each folder is checked for a symlink/junction, then
+   the act goes by path (a swap between the two is still possible there).
    - `src/files.rs::deleting_through_a_link_spares_what_it_points_to`, `src/files.rs::writing_through_a_link_is_refused`
    - `src/files.rs::moving_a_folder_through_a_link_is_refused`
+   - `src/race_tests.rs` (a thread swaps a folder for a link and back during delete, file delete, rename, move,
+     write, upload, history close and save); `tests/name_key.rs` (`Rule::PathWrite`, exceptions in `KEPT`)
 2. App files are written as temp file + rename (`src/files.rs:replace_atomic`), which replaces a link.
    - `src/versions.rs::a_manifest_that_is_a_link_is_replaced_not_written_through`
    The memory files (`src/memory_index.rs`: `<data>/memory/MEMORY.md`, `config.json`) go through `od_fs::user_store`

@@ -19,6 +19,12 @@
 //! (`store.rs`, `edit.rs`, `comments.rs`, `drafts.rs`). A function there
 //! that decides on a file (what it holds, its history) and then writes or
 //! deletes it gives both steps one name, spelled: [`Rule::DecidedApart`].
+//!
+//! `files.rs` and `versions.rs` write, delete and move only through
+//! descriptors opened from the project folder (`od_fs::at`), never by path
+//! with `std::fs`: a folder on the way swapped for a link between a check
+//! and an act by path takes the act outside the project (od-store
+//! invariant 1): [`Rule::PathWrite`].
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
@@ -56,6 +62,11 @@ enum Rule {
     /// tells its file only by that name, so where the name on disk differs
     /// it must decide through `fate_spelled`, which sees both.
     DecidedApart,
+    /// A write, delete, rename or new folder by path with `std::fs` (or an
+    /// `OpenOptions` that creates or writes, or a `use` that brings one in
+    /// or renames `std::fs`) in [`PATH_WRITES_CHECKED`]: it resolves the
+    /// path again, through a link swapped in since it was checked.
+    PathWrite,
 }
 
 /// `(file from the repo root, text on the line, rule, why it may stay)`.
@@ -240,9 +251,18 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
     ),
     (
         "crates/od-store/src/files.rs",
-        "fn place_new(",
-        Rule::UnspelledWrite,
-        "part of `write_atomic`, on the target its caller spelled",
+        "Ok(fs::create_dir_all(&self.dir)?)",
+        Rule::PathWrite,
+        "the project folder itself, which is followed by design (a user's \
+         import may be a link); nothing under it is made by path",
+    ),
+    (
+        "crates/od-store/src/versions.rs",
+        "fs::create_dir(&target)?;",
+        Rule::PathWrite,
+        "`.file-versions` right in a duplicate's new folder (followed, as \
+         every project folder): no folder on the way to swap; `create_dir` \
+         refuses one there, a link too",
     ),
     (
         "crates/od-store/src/files.rs",
@@ -352,7 +372,7 @@ fn finds(rule: Rule, stmt: &str) -> bool {
                 })
             })
         }
-        Rule::UnspelledWrite | Rule::UnspelledName | Rule::DecidedApart => false,
+        Rule::UnspelledWrite | Rule::UnspelledName | Rule::DecidedApart | Rule::PathWrite => false,
     }
 }
 
@@ -364,6 +384,12 @@ const WRITES_CHECKED: &[&str] = &["crates/od-store/src/files.rs"];
 const WRITE_CALLS: &[&str] = &[
     "root.resolve(",
     "write_atomic(",
+    "at::rename(",
+    "at::remove_tree(",
+    "at::remove_file(",
+    "at::make_dirs(",
+    "Dir::open_made(",
+    "Dir::parent_of(",
     "fs::write(",
     "fs::rename(",
     "fs::create_dir",
@@ -404,6 +430,82 @@ fn unspelled_writes(lines: &[&str]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Files [`Rule::PathWrite`] checks: the raw disk ops of a project.
+const PATH_WRITES_CHECKED: &[&str] = &[
+    "crates/od-store/src/files.rs",
+    "crates/od-store/src/versions.rs",
+];
+
+/// `std::fs` calls (and builder steps) that change the disk by path. Any
+/// spelling (`std::fs::`, `::std::fs::`, `fs::`) ends in one of these;
+/// the statement is read with its spaces and line breaks taken out.
+const PATH_WRITE_CALLS: &[&str] = &[
+    "fs::remove_file",
+    "fs::remove_dir",
+    "fs::remove_dir_all",
+    "fs::rename",
+    "fs::write",
+    "fs::create_dir",
+    "fs::create_dir_all",
+    "fs::hard_link",
+    "fs::copy",
+    "fs::soft_link",
+    "fs::symlink",
+    "fs::set_permissions",
+    "File::create",
+    "File::create_new",
+    ".create_new(",
+    ".create(true)",
+    ".write(true)",
+    ".append(true)",
+    ".truncate(true)",
+];
+
+/// Names a `use` of `std::fs` may not bring in: an alias (`as`) or a call
+/// of [`PATH_WRITE_CALLS`] under its own name (`use std::fs::rename;`).
+const PATH_WRITE_NAMES: &[&str] = &[
+    "remove_file",
+    "remove_dir",
+    "remove_dir_all",
+    "rename",
+    "write",
+    "create_dir",
+    "create_dir_all",
+    "hard_link",
+    "copy",
+    "soft_link",
+    "symlink",
+    "set_permissions",
+];
+
+/// Whether `stmt` (one statement, comments left out) writes by path.
+fn path_writes(stmt: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    // Spaces and line breaks out, but between two words (`as fn`).
+    let words: Vec<&str> = stmt.split_whitespace().collect();
+    let mut flat = String::new();
+    for w in words {
+        if flat.ends_with(ident) && w.starts_with(ident) {
+            flat.push(' ');
+        }
+        flat.push_str(w);
+    }
+    if (flat.starts_with("use ") || flat.starts_with("pub use ")) && flat.contains("fs") {
+        let words: Vec<&str> = stmt
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .collect();
+        return words.contains(&"as") || PATH_WRITE_NAMES.iter().any(|n| words.contains(n));
+    }
+    PATH_WRITE_CALLS.iter().any(|c| {
+        flat.match_indices(c).any(|(at, m)| {
+            // The whole name (`fs::symlink`, not `fs::symlink_metadata`);
+            // `od_fs::…` is the crate that acts through descriptors.
+            let whole = !c.ends_with(ident) || !flat[at + m.len()..].starts_with(ident);
+            whole && (!c.starts_with("fs::") || !flat[..at].ends_with("od_"))
+        })
+    })
 }
 
 /// Calls that check a name the caller sent and give it back as sent.
@@ -850,6 +952,13 @@ fn scan_file(rel: &str, text: &str) -> Vec<(Rule, String)> {
             found.push((Rule::DecidedApart, site));
         }
     }
+    if PATH_WRITES_CHECKED.contains(&rel) {
+        for stmt in statements(code_lines(text)) {
+            if path_writes(&stmt) {
+                found.push((Rule::PathWrite, stmt));
+            }
+        }
+    }
     found
 }
 
@@ -1116,8 +1225,8 @@ pub fn spelled(root: &ProjectRoot, from: &str, to: &str) -> Result<()> {
     assert!(found[2].contains("renamed_as(root, &old,"), "{found:#?}");
 }
 
-/// A file whose writes are checked is scanned by both of its rules, and
-/// another file by neither.
+/// A file whose writes are checked is scanned by each of its rules, and
+/// another file by none.
 #[test]
 fn a_checked_file_is_scanned_for_unspelled_writes_and_names() {
     let text = "\
@@ -1134,7 +1243,7 @@ pub fn delete(root: &ProjectRoot, name: &str) -> Result<()> {
     };
     assert_eq!(
         rules(WRITES_CHECKED[0]),
-        [Rule::UnspelledWrite, Rule::UnspelledName]
+        [Rule::UnspelledWrite, Rule::UnspelledName, Rule::PathWrite]
     );
     assert_eq!(rules("crates/od-store/src/store.rs"), [Rule::UnspelledName]);
     assert_eq!(rules("crates/od-server/src/routes/files.rs"), []);
@@ -1252,6 +1361,7 @@ fn every_file_whose_writes_are_checked_is_there() {
         .iter()
         .chain(NAMES_CHECKED)
         .chain(DECIDED_CHECKED)
+        .chain(PATH_WRITES_CHECKED)
     {
         assert!(repo().join(file).is_file(), "{file} is gone");
     }
@@ -1273,4 +1383,92 @@ fn a_test_module_is_left_out_whatever_the_line_end() {
         let lines: Vec<&str> = code_lines(&text).collect();
         assert_eq!(lines, ["fn code() {}"], "{end:?}");
     }
+}
+
+/// [`Rule::PathWrite`] finds a write by path however rustfmt or a hand
+/// spells it, and leaves alone reads and the acts through descriptors.
+#[test]
+fn a_write_by_path_is_found_in_every_spelling() {
+    let cases: &[(&str, bool)] = &[
+        ("fs::remove_dir_all(&full)?;", true),
+        (
+            "std::fs::remove_file(full).map_err(StoreError::from_file_io)?;",
+            true,
+        ),
+        ("::std::fs::rename(&source, &target)?;", true),
+        ("fs::rename(\n    &source,\n    &target,\n)?;", true),
+        ("fs::create_dir_all(parent)?;", true),
+        ("fs::create_dir(&target)?;", true),
+        (
+            "fs::write(dir.join(&content_path), content.as_bytes())?;",
+            true,
+        ),
+        ("fs::hard_link(from, to)", true),
+        ("fs::copy(a, b)?;", true),
+        ("let mut file = fs::File::create(&tmp)?;", true),
+        ("let f = File::create_new(&p)?;", true),
+        (
+            "let mut file = fs::OpenOptions::new()\n.write(true)\n.create_new(true)\n.open(target)?;",
+            true,
+        ),
+        ("let o = OpenOptions::new().append(true).open(p)?;", true),
+        ("let mv = fs::rename;", true),
+        ("let rm = std::fs::remove_dir_all as fn(&Path) -> _;", true),
+        ("use std::fs::rename;", true),
+        ("use std::fs::{self, remove_dir_all};", true),
+        ("use std::fs::rename as mv;", true),
+        ("use std::fs as f;", true),
+        ("use std::fs::{self as f};", true),
+        ("std::os::unix::fs::symlink(a, b)?;", true),
+        ("fs::set_permissions(&p, perms)?;", true),
+        // Reads, and acts through descriptors.
+        ("use std::fs;", false),
+        ("let meta = fs::symlink_metadata(&full)?;", false),
+        ("let bytes = fs::read(&full)?;", false),
+        ("let raw = fs::read_to_string(p).ok()?;", false),
+        ("od_fs::at::remove_tree(project, Path::new(&rel))?;", false),
+        (
+            "at::rename(&root.dir, Path::new(&from), Path::new(&to))?;",
+            false,
+        ),
+        ("from_dir.rename(from_file, &to_dir, to_file)?;", false),
+        ("let options = fs::OpenOptions::new().read(true);", false),
+    ];
+    for (code, want) in cases {
+        let text = code.replace("\\n", "\n");
+        let stmts = statements(code_lines(&text));
+        let found = stmts.iter().any(|s| path_writes(s));
+        assert_eq!(found, *want, "{code}");
+    }
+    // A comment is no code.
+    let text = "// fs::remove_dir_all(&full)?;\nlet x = 1;\n";
+    assert!(statements(code_lines(text)).iter().all(|s| !path_writes(s)));
+}
+
+/// The scan of a checked file finds a write by path in a function and
+/// leaves out the test module.
+#[test]
+fn a_checked_file_is_scanned_for_writes_by_path() {
+    let text = "\
+fn delete(root: &ProjectRoot, rel: &str) -> Result<()> {
+    std::fs::remove_dir_all(
+        root.dir.join(rel),
+    )?;
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    fn t() { std::fs::write(\"a\", b\"x\").unwrap(); }
+}
+";
+    let found: Vec<_> = scan_file("crates/od-store/src/versions.rs", text)
+        .into_iter()
+        .filter(|(r, _)| *r == Rule::PathWrite)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        scan_file("crates/od-store/src/store.rs", text)
+            .iter()
+            .all(|(r, _)| *r != Rule::PathWrite)
+    );
 }
