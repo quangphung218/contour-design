@@ -22,7 +22,7 @@ APP_NAME := Contour
 BUNDLE_DIR = $(CARGO_TARGET_DIR)/$(1)/bundle
 
 .DEFAULT_GOAL := help
-.PHONY: help setup dev run quick check test e2e e2e-qa demo-gif lint fmt clippy clippy-wasm deny ui-dist ui-release \
+.PHONY: help setup dev run quick check test e2e e2e-qa demo-gif lint fmt clippy clippy-wasm deny ui-dist ui-dist-stub ui-release \
 	app-debug app-release dmg install clean version ci links commitlint test-scripts licenses hooks
 
 help: ## Show this help
@@ -93,8 +93,19 @@ hooks: ## Use .githooks (pre-push: commitlint, CHANGELOG, licenses) in this clon
 	@git config core.hooksPath .githooks && echo "hooks: .githooks/pre-push is on"
 
 # apps/desktop bundles crates/od-ui/dist (gitignored); build it once if missing.
+# A stand-in left by ui-dist-stub (dist/.stub) is built over.
 ui-dist:
+	@if [ -f $(UI)/dist/.stub ]; then rm -rf $(UI)/dist; fi
 	@test -f $(UI)/dist/index.html || (cd $(UI) && trunk build)
+
+# CI's test job on a pull request: no Rust test loads the UI, but the
+# desktop app's build wants the folder (tauri.conf.json resources). One
+# page that says so, marked .stub so that ui-dist builds the real one.
+ui-dist-stub:
+	@if [ ! -f $(UI)/dist/index.html ] || [ -f $(UI)/dist/.stub ]; then \
+	  mkdir -p $(UI)/dist && touch $(UI)/dist/.stub && \
+	  printf '%s\n' '<!doctype html><title>Contour</title><p>UI bundle stand-in (make ui-dist-stub). Run make ui-dist.</p>' > $(UI)/dist/index.html; \
+	fi
 
 # Release bundles always rebuild the UI optimised (~12 MB WASM, not ~76 MB).
 ui-release:

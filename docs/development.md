@@ -71,7 +71,8 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
   `CARGO_PROFILE_DEV_DEBUG=full` when you need full variable info in a
   debugger.
 - The UI bundle `crates/od-ui/dist` is built once by `make ui-dist`
-  (debug, ~76 MB of WASM) and reused. Release bundles always rebuild it with
+  (debug, ~76 MB of WASM) and reused (a CI stand-in from
+  `make ui-dist-stub` is built over). Release bundles always rebuild it with
   `trunk build --release` (~12 MB).
 
 When you run `cargo` directly, export the same target dir first so it shares
@@ -225,13 +226,16 @@ in the launch `env` of `cargo` to see every local variable.
 
 `make quick` compares with `origin/main` (run `git fetch` first; set
 `QUICK_BASE=<ref>` for another base) and also counts uncommitted and
-untracked files. A change to `Cargo.toml`, `Cargo.lock`, `.cargo/` or the
-toolchain checks every crate; `content/` and `bridges/` check the crates
-whose tests read them; a change to no crate runs fmt only. It uses
+untracked files. A change to `Cargo.toml`, `Cargo.lock`, `.cargo/`, the
+toolchain or `.config/nextest.toml` checks every crate; `content/`,
+`bridges/`, `crates/od-content/prompts/` and the READMEs and docs that
+od-runtime counts agents in check the crates whose tests read them
+(`readers` in the script); a change to no crate runs fmt only. It uses
 `cargo nextest` when installed (`cargo install cargo-nextest --locked` or
 `brew install cargo-nextest`), `cargo test` otherwise.
 `scripts/quick.sh --packages FILE…` prints the crates a set of files
-selects.
+selects; `scripts/quick.sh --ci FILE…` prints what CI's test job runs for
+a pull request ([Continuous integration](#continuous-integration)).
 
 ```bash
 make test                                      # everything
@@ -370,6 +374,23 @@ Which paths pull in which job, and why:
 | `.github/workflows/ci.yml`, `scripts/ci-changes.sh` | both | the plan itself |
 | `docs/**`, Markdown outside `content/`, `crates/`, `apps/`, `bridges/` | nothing | no build reads them; Markdown under those folders is content or fixtures that tests read, so it counts as code |
 | `CLAUDE.md` anywhere | nothing | notes for coding agents; no code reads them (the in-app guide `crates/od-ui/docs/` is included by od-ui, so it stays code) |
+
+On a pull request the test job (Linux) runs only the crates the change
+reaches (`scripts/quick.sh --ci`, listed in the `changed paths` summary):
+the changed crates, every crate that depends on them however far, the
+crates whose tests read a changed file outside their folder (`content/`,
+`bridges/`, the READMEs), and, when a `.rs` file under `crates/` or
+`apps/` changes, the test files of other crates that scan every crate's
+sources (`name_key`, `cors_sites`, `reference_downloads`,
+`stdio_entry`). A change to `Cargo.toml`, `Cargo.lock`, `.cargo/` or
+`.config/nextest.toml` runs every crate, and so does every push to
+`main`, the nightly and the tags: what a pull request leaves out is
+caught on `main` within one run. No Rust test loads the UI bundle (the
+server's static routes are tested on a bundle of their own,
+`crates/od-server/tests/ui.rs`), so a pull request gets a one-page
+stand-in (`make ui-dist-stub`, marked `dist/.stub`, which `make ui-dist`
+builds over) instead of the debug UI build; `main` builds the real one.
+The UI itself is built by the e2e job and checked by clippy for wasm.
 
 A version bump is version-only when the diff holds nothing but: the
 `[workspace.package]` version in `Cargo.toml`, the same old → new version

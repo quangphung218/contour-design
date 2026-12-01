@@ -63,6 +63,12 @@ if (!existsSync(join(dist, 'index.html'))) {
   console.log(`[e2e] no UI bundle in ${dist}: no wasm name section to drop`);
   process.exit(0);
 }
+// The one-page stand-in of `make ui-dist-stub` (CI's test job on a pull
+// request) has no wasm either.
+if (existsSync(join(dist, '.stub'))) {
+  console.log(`[e2e] UI stand-in in ${dist} (make ui-dist-stub): no wasm name section to drop`);
+  process.exit(0);
+}
 const index = readFileSync(join(dist, 'index.html'), 'utf8');
 const wasms = readdirSync(dist).filter((f) => f.endsWith('_bg.wasm'));
 if (wasms.length === 0) throw new Error(`no *_bg.wasm in ${dist}`);
