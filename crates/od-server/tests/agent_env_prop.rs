@@ -69,8 +69,11 @@ fn sent() -> impl Strategy<Value = Sent> {
     ]
 }
 
+/// For some agents, some of their keys and what each is sent.
+type Save = Vec<(usize, Vec<(usize, Sent)>)>;
+
 /// One save: for some agents, some of their keys. `PATH` is rare.
-fn save() -> impl Strategy<Value = Vec<(usize, Vec<(usize, Sent)>)>> {
+fn save() -> impl Strategy<Value = Save> {
     let keys = |a: usize| {
         let n = AGENTS[a].1.len();
         prop::collection::vec(
@@ -159,10 +162,7 @@ fn stored(d: &common::Daemon) -> Env {
         .unwrap_or_default()
 }
 
-async fn check(
-    d: &common::Daemon,
-    saves: &[Vec<(usize, Vec<(usize, Sent)>)>],
-) -> Result<(), TestCaseError> {
+async fn check(d: &common::Daemon, saves: &[Save]) -> Result<(), TestCaseError> {
     match std::fs::remove_file(d.data.join("agent-cli-env.json")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{e}"),
         _ => {}
