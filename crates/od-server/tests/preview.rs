@@ -906,3 +906,84 @@ async fn an_unreadable_page_reads_as_words_in_the_frame_and_as_a_read_refusal_to
         assert_eq!(body["error"]["code"], "NO_READ_PERMISSION", "{i}: {body}");
     }
 }
+
+/// `GET` with `Origin: null` and no `Referer`: what Chromium sends for a
+/// font or a module script of the sandboxed preview frame.
+async fn null_origin(a: &App, uri: &str) -> Reply {
+    a.send(
+        Request::get(uri)
+            .header(header::ORIGIN, "null")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
+/// #430: the preview frame's assets resolve through the scope in its
+/// `<base href>`, and a scope the daemon gave out for the project is what
+/// lets a null origin read them, with or without `Referer`. `raw` itself
+/// answers no CORS to a null origin without the project's page as
+/// `Referer`, and a scope of another project or none reads nothing.
+#[tokio::test]
+async fn only_the_frames_scope_lets_a_null_origin_read() {
+    let _timing = TIMING.read().await;
+    let a = app();
+    let id = a.project().await;
+    let other = a.project().await;
+    a.write(&id, "index.html", DECK).await;
+    a.write(&id, "font.woff2", "wOF2").await;
+    a.write(&other, "font.woff2", "wOF2").await;
+    let page = a
+        .get(&format!("/api/projects/{id}/raw/index.html?bridge=1&v=1"))
+        .await;
+    let page_cors = null_origin(
+        &a,
+        &format!("/api/projects/{id}/raw/index.html?bridge=1&v=1"),
+    )
+    .await;
+    assert_eq!(
+        page_cors.header("access-control-allow-origin"),
+        None,
+        "the page itself"
+    );
+    let html = page.text();
+    let base_at = html.find("<base href=\"").unwrap();
+    let href = html[base_at + 12..].split('"').next().unwrap().to_owned();
+
+    let asset = null_origin(&a, &format!("{href}font.woff2")).await;
+    assert_eq!(asset.status, StatusCode::OK);
+    assert_eq!(
+        asset.header("access-control-allow-origin"),
+        Some("*"),
+        "through the frame's scope"
+    );
+    assert_eq!(asset.header("vary"), Some("Origin, Referer"));
+
+    let raw = null_origin(&a, &format!("/api/projects/{id}/raw/font.woff2")).await;
+    assert_eq!(raw.status, StatusCode::OK);
+    assert_eq!(
+        raw.header("access-control-allow-origin"),
+        None,
+        "raw without the page as Referer"
+    );
+
+    let token = href.split('/').nth(5).unwrap();
+    let elsewhere = null_origin(
+        &a,
+        &format!("/api/projects/{other}/preview/{token}/font.woff2"),
+    )
+    .await;
+    assert_eq!(
+        elsewhere.status,
+        StatusCode::NOT_FOUND,
+        "a scope is its project's"
+    );
+    assert_eq!(elsewhere.header("access-control-allow-origin"), None);
+    let made_up = null_origin(
+        &a,
+        &format!("/api/projects/{id}/preview/0123456789abcdef/font.woff2"),
+    )
+    .await;
+    assert_eq!(made_up.status, StatusCode::NOT_FOUND);
+    assert_eq!(made_up.header("access-control-allow-origin"), None);
+}

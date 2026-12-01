@@ -276,6 +276,14 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `::a_page_the_run_wrote_in_a_folder_is_the_entry`, `::keeping_the_entry_changes_nothing_set_meanwhile`,
       `::a_valid_run_keeps_its_entry`, `::a_run_that_did_not_deliver_keeps_no_entry`, `::an_entry_the_daemon_set_follows_the_newest_page`
     - `tests/preview_tools.rs::the_entry_follows_the_page_each_run_wrote`, `::a_run_that_left_its_entry_keeps_none`
+21. A sandboxed page (`Origin: null`) reads a project file cross-origin only as the app's preview frame of that project
+    (#430, decision #11): `src/routes/raw.rs:frame_may_read` answers `Access-Control-Allow-Origin: *` through the
+    project's preview scope (`Via::Scope`, checked by `serve_scoped`), or for its `raw`/`preview` page as `Referer` on
+    the app's origin (`guard::is_project_page_referer`). `Vary: Origin, Referer` on every answer, 304 and 206 too. No other
+    code grants CORS. `GET …/files/<path>` sends a page with `raw`'s CSP and `nosniff` (#429).
+    - `tests/http.rs::raw_lets_only_the_projects_own_frame_read_it_cross_origin`, `::files_serves_a_page_under_the_raw_csp`
+    - `tests/preview.rs::only_the_frames_scope_lets_a_null_origin_read`, `src/guard.rs::a_project_page_referer_is_the_apps_frame_of_that_project`
+    - `tests/cors_sites.rs` (text scan of every `src/`: a grant outside `KEPT` fails); e2e `../od-ui/e2e/frames.e2e.mjs` (`assets`, Chromium and WebKit)
 
 ## Traps
 - A key owned by a dedicated route must be stripped from the generic PUT (#227).

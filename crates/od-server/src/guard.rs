@@ -6,7 +6,9 @@
 //!   `OD_ALLOWED_ORIGINS`, or the request carries the API token. This stops
 //!   DNS rebinding (`Host: evil.example`) from reading the API.
 //! - `Origin: null` (sandboxed preview iframes): only `GET .../raw/...` and
-//!   `GET .../preview/<scope>/...`.
+//!   `GET .../preview/<scope>/...`. Their answer lets such a page read it
+//!   cross-origin only when it is the app's frame of that project
+//!   (`routes/raw.rs:frame_may_read`, [`is_project_page_referer`]).
 //! - Any other origin must be loopback or private LAN on the daemon's port,
 //!   or listed in `OD_ALLOWED_ORIGINS`.
 
@@ -216,6 +218,52 @@ fn is_local_host_header(host_header: &str, bind_host: &str, extra: &[String]) ->
             .any(|(_, o)| o.hostname == host.hostname)
 }
 
+/// `scheme://host[:port]` and the path of an absolute `http(s)` URL, as a
+/// browser sends it in `Referer` (no fragment, no user info).
+fn split_url(url: &str) -> Option<(&str, &str)> {
+    let scheme_end = if url.starts_with("http://") {
+        "http://".len()
+    } else if url.starts_with("https://") {
+        "https://".len()
+    } else {
+        return None;
+    };
+    let path_at = url[scheme_end..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |i| scheme_end + i);
+    Some(url.split_at(path_at))
+}
+
+/// Whether `Referer` is a page the app serves for project `id` in its
+/// preview (`/api/projects/<id>/raw/…`, `/api/projects/<id>/preview/…`), on
+/// an origin this guard lets in as the app's own. Browsers set `Referer`;
+/// a page cannot. Project ids are URL-safe, so the path holds `id` as is.
+pub(crate) fn is_project_page_referer(
+    headers: &HeaderMap,
+    id: &str,
+    cfg: &crate::state::ServerConfig,
+) -> bool {
+    let Some((origin, path)) = headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(split_url)
+    else {
+        return false;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if id.is_empty()
+        || !is_allowed_browser_origin(origin, host, &cfg.ports, &cfg.host, &cfg.allowed_origins)
+    {
+        return false;
+    }
+    path.strip_prefix("/api/projects/")
+        .and_then(|rest| rest.strip_prefix(id))
+        .is_some_and(|rest| rest.starts_with("/raw/") || rest.starts_with("/preview/"))
+}
+
 /// Port of the original `isAllowedBrowserOrigin`.
 fn is_allowed_browser_origin(
     origin: &str,
@@ -319,5 +367,83 @@ mod tests {
         );
         assert!(has_token(&h, "s3cret"));
         assert!(!has_token(&h, "other"));
+    }
+
+    /// A daemon on 7456 with `OD_WEB_PORT=5173` behind `https://studio.example`.
+    fn proxied() -> crate::state::ServerConfig {
+        crate::state::ServerConfig {
+            host: "127.0.0.1".to_owned(),
+            ports: vec![7456, 5173],
+            api_token: None,
+            allowed_origins: vec!["https://studio.example".to_owned()],
+            resource_root: std::path::PathBuf::new(),
+            daemon_url: None,
+            mcp_daemon_url: true,
+        }
+    }
+
+    fn referer_of(referer: &str, host: &str, id: &str) -> bool {
+        let mut h = HeaderMap::new();
+        h.insert(header::REFERER, referer.parse().unwrap());
+        h.insert(header::HOST, host.parse().unwrap());
+        is_project_page_referer(&h, id, &proxied())
+    }
+
+    #[test]
+    fn a_project_page_referer_is_the_apps_frame_of_that_project() {
+        let host = "127.0.0.1:7456";
+        for (referer, ok) in [
+            (
+                "http://127.0.0.1:7456/api/projects/p/raw/a.html?bridge=1",
+                true,
+            ),
+            (
+                "http://127.0.0.1:7456/api/projects/p/preview/0123456789abcdef/a.html",
+                true,
+            ),
+            ("http://[::1]:7456/api/projects/p/raw/a.html", true),
+            ("http://localhost:5173/api/projects/p/raw/a.html", true),
+            ("https://studio.example/api/projects/p/raw/a.html", true),
+            (
+                "https://studio.example:443/api/projects/p/raw/a.html",
+                false,
+            ),
+            (
+                "https://studio.example.evil/api/projects/p/raw/a.html",
+                false,
+            ),
+            (
+                "https://user@studio.example/api/projects/p/raw/a.html",
+                false,
+            ),
+            ("http://127.0.0.1:7456/api/projects/q/raw/a.html", false),
+            ("http://127.0.0.1:7456/api/projects/pq/raw/a.html", false),
+            (
+                "http://127.0.0.1:7456/api/projects/p/../q/raw/a.html",
+                false,
+            ),
+            ("http://127.0.0.1:7456/api/projects/p%2Fraw/a.html", false),
+            ("http://127.0.0.1:7456/api/projects/p/rawish/a.html", false),
+            ("http://127.0.0.1:7456/api/projects/p/raw", false),
+            ("http://127.0.0.1:7456?/api/projects/p/raw/a.html", false),
+            ("http://127.0.0.1:7456", false),
+            ("http://127.0.0.1:9999/api/projects/p/raw/a.html", false),
+            ("http://evil.example:7456/api/projects/p/raw/a.html", false),
+            ("file:///api/projects/p/raw/a.html", false),
+            ("about:srcdoc", false),
+            ("null", false),
+        ] {
+            assert_eq!(referer_of(referer, host, "p"), ok, "{referer}");
+        }
+        // A LAN address is the app only when the request asked that host.
+        let lan = "http://192.168.1.5:7456/api/projects/p/raw/a.html";
+        assert!(referer_of(lan, "192.168.1.5:7456", "p"));
+        assert!(!referer_of(lan, "192.168.1.9:7456", "p"));
+        assert!(!referer_of(
+            "http://127.0.0.1:7456/api/projects//raw/a.html",
+            host,
+            ""
+        ));
+        assert!(!is_project_page_referer(&HeaderMap::new(), "p", &proxied()));
     }
 }

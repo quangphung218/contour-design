@@ -90,7 +90,23 @@ pub async fn get(
         Target::File(file) => {
             let file = file.to_owned();
             let (meta, bytes) = state.blocking(move |s| s.read_file(&id, &file)).await?;
-            Ok(([(header::CONTENT_TYPE, meta.mime)], bytes).into_response())
+            // Opened as a page (a link, a tab), a project's HTML runs under
+            // the same no-network sandbox as from `raw`, never as the app
+            // (#429).
+            let csp = crate::routes::raw::is_document(&meta.mime).then_some(od_preview::RAW_CSP);
+            let mut res = ([(header::CONTENT_TYPE, meta.mime)], bytes).into_response();
+            let headers = res.headers_mut();
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                header::HeaderValue::from_static("nosniff"),
+            );
+            if let Some(csp) = csp {
+                headers.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    header::HeaderValue::from_static(csp),
+                );
+            }
+            Ok(res)
         }
     }
 }

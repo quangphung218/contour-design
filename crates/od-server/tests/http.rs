@@ -881,11 +881,16 @@ async fn raw_has_etag_304_and_ranges() {
         .await;
     assert_eq!(r.status, StatusCode::RANGE_NOT_SATISFIABLE);
 
-    // Sandboxed preview iframe.
+    // The project's own preview frame (WebKit sends its page as `Referer`).
     let r = h
         .send(
             Request::get(&uri)
                 .header(header::ORIGIN, "null")
+                .header(header::HOST, "127.0.0.1:7456")
+                .header(
+                    header::REFERER,
+                    format!("http://127.0.0.1:7456/api/projects/{id}/raw/index.html?bridge=1"),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1201,4 +1206,222 @@ async fn token_required_for_remote_peers_when_configured() {
         StatusCode::OK,
         "loopback/no peer info passes"
     );
+}
+
+/// `GET raw` from a page with `Origin: null` with `referer`.
+async fn null_origin_read(
+    h: &Harness,
+    uri: &str,
+    referer: Option<&str>,
+    host: Option<&str>,
+) -> Reply {
+    let mut req = Request::get(uri).header(header::ORIGIN, "null");
+    if let Some(referer) = referer {
+        req = req.header(header::REFERER, referer);
+    }
+    // A browser always names the host it asks.
+    req = req.header(header::HOST, host.unwrap_or("127.0.0.1:7456"));
+    h.send(req.body(Body::empty()).unwrap()).await
+}
+
+/// #430: a sandboxed page (`Origin: null`) reads a project file through
+/// `raw` only as the app's frame of that project; any other gets the file
+/// (the guard lets the GET in) but no CORS, so its script cannot read it.
+#[tokio::test]
+async fn raw_lets_only_the_projects_own_frame_read_it_cross_origin() {
+    let h = harness();
+    let id = h.create_project("Frame").await;
+    let other = h.create_project("Other").await;
+    h.write(&id, "data.json", "{}").await;
+    let uri = format!("/api/projects/{id}/raw/data.json");
+    let app = "http://127.0.0.1:7456";
+    let cases: [(Option<String>, Option<&str>, bool, &str); 13] = [
+        (
+            Some(format!("{app}/api/projects/{id}/raw/index.html?bridge=1")),
+            None,
+            true,
+            "its page",
+        ),
+        (
+            Some(format!(
+                "{app}/api/projects/{id}/preview/0123456789abcdef/deck/a.html"
+            )),
+            None,
+            true,
+            "its page in a scope",
+        ),
+        (
+            Some(format!(
+                "http://localhost:7456/api/projects/{id}/raw/a.html"
+            )),
+            None,
+            true,
+            "localhost",
+        ),
+        (
+            Some(format!(
+                "http://192.168.1.5:7456/api/projects/{id}/raw/a.html"
+            )),
+            Some("192.168.1.5:7456"),
+            true,
+            "LAN, the host asked",
+        ),
+        (
+            None,
+            None,
+            false,
+            "no Referer (Chromium, no-referrer, file://)",
+        ),
+        (Some(format!("{app}/")), None, false, "the origin alone"),
+        (
+            Some(format!("{app}/api/projects/{other}/raw/index.html")),
+            None,
+            false,
+            "another project's page",
+        ),
+        (
+            Some(format!("{app}/api/projects/{id}x/raw/index.html")),
+            None,
+            false,
+            "an id that starts like it",
+        ),
+        (
+            Some(format!("{app}/api/projects/{id}/files/index.html")),
+            None,
+            false,
+            "not a preview page",
+        ),
+        (
+            Some(format!("{app}/projects/{id}")),
+            None,
+            false,
+            "the Studio itself is not a frame",
+        ),
+        (
+            Some(format!("http://evil.example/api/projects/{id}/raw/a.html")),
+            None,
+            false,
+            "another site",
+        ),
+        (
+            Some(format!(
+                "http://127.0.0.1:8080/api/projects/{id}/raw/a.html"
+            )),
+            None,
+            false,
+            "another port",
+        ),
+        (
+            Some(format!("file:///api/projects/{id}/raw/a.html")),
+            None,
+            false,
+            "file://",
+        ),
+    ];
+    for (referer, host, granted, what) in &cases {
+        let r = null_origin_read(&h, &uri, referer.as_deref(), *host).await;
+        assert_eq!(r.status, StatusCode::OK, "{what}");
+        assert_eq!(
+            r.headers
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .map(|v| v.to_str().unwrap()),
+            granted.then_some("*"),
+            "{what}"
+        );
+        assert_eq!(r.headers[header::VARY], "Origin, Referer", "{what}");
+    }
+    // A LAN Referer for a request that names another host is not the app.
+    let lan = format!("http://192.168.1.5:7456/api/projects/{id}/raw/a.html");
+    let r = null_origin_read(&h, &uri, Some(&lan), Some("192.168.1.9:7456")).await;
+    assert!(!r.headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    // Not a null origin (no Origin, the app's own): no CORS for a right
+    // Referer alone.
+    let page = format!("{app}/api/projects/{id}/raw/index.html");
+    for origin in [None, Some(app)] {
+        let mut req = Request::get(&uri)
+            .header(header::HOST, "127.0.0.1:7456")
+            .header(header::REFERER, &page);
+        if let Some(origin) = origin {
+            req = req.header(header::ORIGIN, origin);
+        }
+        let r = h.send(req.body(Body::empty()).unwrap()).await;
+        assert_eq!(r.status, StatusCode::OK, "{origin:?}");
+        assert!(
+            !r.headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            "{origin:?}"
+        );
+    }
+
+    // A revalidation answers 304 with the same CORS headers as the 200.
+    let etag = h.get(&uri).await.headers[header::ETAG].clone();
+    for (referer, granted) in [(Some(page.as_str()), true), (None, false)] {
+        let mut req = Request::get(&uri)
+            .header(header::ORIGIN, "null")
+            .header(header::HOST, "127.0.0.1:7456")
+            .header(header::IF_NONE_MATCH, etag.clone());
+        if let Some(referer) = referer {
+            req = req.header(header::REFERER, referer);
+        }
+        let r = h.send(req.body(Body::empty()).unwrap()).await;
+        assert_eq!(r.status, StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            r.headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN),
+            granted
+        );
+        assert_eq!(r.headers[header::VARY], "Origin, Referer");
+    }
+    // And a range (206).
+    let r = h
+        .send(
+            Request::get(&uri)
+                .header(header::ORIGIN, "null")
+                .header(header::HOST, "127.0.0.1:7456")
+                .header(header::REFERER, &page)
+                .header(header::RANGE, "bytes=0-0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r.headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+}
+
+/// #429: `GET files/<path>` sends a page with the headers `raw` sends, so a
+/// project's HTML opened from it runs sandboxed, with no network.
+#[tokio::test]
+async fn files_serves_a_page_under_the_raw_csp() {
+    let h = harness();
+    let id = h.create_project("Files CSP").await;
+    h.write(&id, "page.html", "<script>alert(1)</script>").await;
+    h.write(&id, "pic.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>")
+        .await;
+    h.write(&id, "notes.txt", "hi").await;
+    for (file, document) in [("page.html", true), ("pic.svg", true), ("notes.txt", false)] {
+        let r = h.get(&format!("/api/projects/{id}/files/{file}")).await;
+        assert_eq!(r.status, StatusCode::OK, "{file}");
+        assert_eq!(
+            r.headers[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff",
+            "{file}"
+        );
+        assert_eq!(
+            r.headers
+                .get(header::CONTENT_SECURITY_POLICY)
+                .map(|v| v.to_str().unwrap()),
+            document.then_some(od_preview::RAW_CSP),
+            "{file}"
+        );
+        let raw = h.get(&format!("/api/projects/{id}/raw/{file}")).await;
+        assert_eq!(
+            r.headers.get(header::CONTENT_SECURITY_POLICY),
+            raw.headers.get(header::CONTENT_SECURITY_POLICY),
+            "{file}: as raw"
+        );
+    }
+    // The JSON routes under `files/` keep their own headers.
+    let r = h
+        .get(&format!("/api/projects/{id}/files/page.html/versions"))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(!r.headers.contains_key(header::CONTENT_SECURITY_POLICY));
 }

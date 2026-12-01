@@ -9,10 +9,19 @@
 // WKWebView).
 //
 // Run through ./run.sh (builds the bundle and `od` first).
+//
+// Also (#430): a design's own font (`@font-face`) and module script load in
+// the preview frame, on Chromium and WebKit: the sandboxed frame has an
+// opaque origin, so both are CORS loads with `Origin: null` (WebKit loads a
+// font without CORS), and Chromium sends no `Referer` from it. They go
+// through the preview scope of the `<base href>` the daemon puts in the
+// page, which lets them in, with a design's `no-referrer` too. The same
+// files read from a sandboxed frame that is not the app's are refused.
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -293,6 +302,85 @@ async function run(engine, name, deck) {
   }
 }
 
+// --- A design's font and module script in the preview frame (#430).
+const FONT = readFileSync(new URL('../vendor/fonts/Geist-Variable.woff2', import.meta.url)).toString('base64');
+const ASSET_PAGE = (meta) => `<!doctype html><html><head><meta charset="utf-8">${meta}
+<style>@font-face { font-family: Brand; src: url(font.woff2) format('woff2'); } h1 { font-family: Brand, serif; }</style>
+<script type="module" src="mod.js"></script></head><body><h1 id="h">Tea</h1></body></html>`;
+// The Studio's preview frame (`studio.rs`), in a page of the app's origin.
+const FRAME_SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals';
+
+/** What a frame got: its font loaded, its module ran. */
+const frameState = () =>
+  document.fonts
+    .load('16px Brand')
+    .then((faces) => faces.length > 0 && document.fonts.check('16px Brand'), () => false)
+    .then((font) => ({ font, mod: document.body.dataset.mod ?? null }));
+
+/**
+ * Another site on loopback (another port): `/host` holds a sandboxed frame
+ * that loads the project's font and module from the daemon, and a module
+ * of its own (`/own.js`, CORS allowed) that shows the frame runs.
+ */
+function otherSite(project) {
+  const raw = `${BASE}/api/projects/${project}/raw`;
+  const frame = `<!doctype html><html><head><style>@font-face { font-family: Brand; src: url(${raw}/font.woff2) format('woff2'); }</style>
+<script type="module" src="${raw}/mod.js"></script></head><body><h1 id="h">Out</h1><script type="module" src="/own.js"></script></body></html>`;
+  const server = createServer((req, res) => {
+    if (req.url === '/own.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript', 'access-control-allow-origin': '*' });
+      return res.end("document.body.dataset.own = 'ran';");
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(req.url === '/frame' ? frame : '<!doctype html><iframe id="o" sandbox="allow-scripts" src="/frame"></iframe>');
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() }));
+  });
+}
+
+async function assets(engine, name, project) {
+  const browser = await engine.launch({ headless: true });
+  const other = await otherSite(project);
+  try {
+    const page = await (await browser.newContext()).newPage();
+    // What the daemon was sent for the frame's font and module.
+    const sent = [];
+    page.on('request', (r) => {
+      if (/\/(font\.woff2|mod\.js)$/.test(r.url())) sent.push(`${r.url().replace(BASE, '').replace(/preview\/[0-9a-f]+/, 'preview/<scope>')} referer=${r.headers().referer ?? '-'}`);
+    });
+    await page.goto(`${BASE}/api/health`);
+    for (const file of ['index.html', 'noref.html']) {
+      sent.length = 0;
+      await page.setContent(`<!doctype html><iframe id="f" sandbox="${FRAME_SANDBOX}" src="/api/projects/${project}/raw/${file}?bridge=1&v=1"></iframe>`);
+      const frame = page.frameLocator('#f');
+      await frame.locator('#h').waitFor();
+      let got;
+      await until(async () => {
+        got = await frame.locator('body').evaluate(frameState);
+        return (got.font && got.mod === 'ran') || JSON.stringify(got);
+      }, `${name} ${file}: its font and module load`);
+      log(name, file, 'sent', JSON.stringify(sent));
+      results[`${name} assets ${file}`] = `font and module load; ${sent.join('; ')}`;
+    }
+    // A sandboxed frame of another site (a page of `other`, with a Referer
+    // of its own) is not let read the project's files: its module never
+    // runs, and on Chromium (a CORS font load) its font does not load either.
+    // Its own module, from its own site, runs: the frame itself works.
+    await page.goto(`${other.url}/host`);
+    await page.frameLocator('#o').locator('#h').waitFor();
+    await until(async () => (await page.frameLocator('#o').locator('body').evaluate((b) => b.dataset.own ?? null)) === 'ran' || 'not yet', `${name}: the outside frame runs its own module`);
+    await sleep(500);
+    const out = await page.frameLocator('#o').locator('body').evaluate(frameState);
+    assert.equal(out.mod, null, `${name}: a page that is not the app's ran the project's module`);
+    if (name === 'chromium') assert.equal(out.font, false, `${name}: a page that is not the app's loaded the project's font`);
+    results[`${name} assets outside`] = `module refused; font ${out.font ? 'loaded (no CORS for fonts on WebKit)' : 'refused'}`;
+  } finally {
+    other.close();
+    await browser.close();
+  }
+}
+
 try {
   await until(healthy, 'daemon healthy');
   await fetch(`${BASE}/api/app-config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ onboardingCompleted: true, agentId: 'claude', locale: 'en' }) });
@@ -305,6 +393,19 @@ try {
     await write(html);
     return { id, write };
   };
+  const project = (await (await fetch(`${BASE}/api/projects`, json({ name: 'Assets' }))).json()).project.id;
+  for (const [file, content, encoding] of [
+    ['index.html', ASSET_PAGE('')],
+    ['noref.html', ASSET_PAGE('<meta name="referrer" content="no-referrer">')],
+    ['mod.js', "document.body.dataset.mod = 'ran';"],
+    ['font.woff2', FONT, 'base64'],
+  ]) {
+    const r = await fetch(`${BASE}/api/projects/${project}/files`, json({ name: file, content, encoding, overwrite: true }));
+    assert.ok(r.ok, `write ${file}: ${r.status}`);
+  }
+  // Made first: the deck's card stays the first of Projects. No Studio
+  // here (#407 is the Studio's): WebKit runs on every platform.
+  for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) await assets(engine, name, project);
   for (let n = 1; n < PROJECTS; n++) await make(`Cover ${n}`, COVER(n));
   // Made last: the deck's card is the first of Projects.
   const deck = await make('Deck', DECK('A'));

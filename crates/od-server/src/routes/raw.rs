@@ -90,7 +90,7 @@ fn not_modified_since(headers: &HeaderMap, mtime: SystemTime) -> bool {
 }
 
 /// Types a browser renders as a scriptable document.
-fn is_document(mime: &str) -> bool {
+pub(crate) fn is_document(mime: &str) -> bool {
     let essence = mime.split(';').next().unwrap_or_default().trim();
     matches!(
         essence,
@@ -117,12 +117,47 @@ fn is_html(mime: &str) -> bool {
     matches!(essence, "text/html" | "application/xhtml+xml")
 }
 
+/// How a request reached [`serve`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// `GET /api/projects/:id/raw/<path>`.
+    Raw,
+    /// `GET /api/projects/:id/preview/<scope>/<path>`, its scope checked
+    /// to be one the daemon gave out for this project.
+    Scope,
+}
+
+/// Whether a sandboxed frame (`Origin: null`) may read this file of
+/// project `id` cross-origin (#430). Only a frame of the app showing that
+/// project: its assets come through the preview scope in the `<base href>`
+/// the daemon put in its page (the scope is the proof, any engine), or its
+/// `Referer` is that page on the app's origin (WebKit sends one; Chromium
+/// sends no `Referer` from an opaque origin). Any other page with a null
+/// origin (a sandboxed frame elsewhere, `file://`) is not let read.
+fn frame_may_read(state: &AppState, headers: &HeaderMap, id: &str, via: Via) -> bool {
+    headers.get(header::ORIGIN).map(HeaderValue::as_bytes) == Some(b"null")
+        && (via == Via::Scope || crate::guard::is_project_page_referer(headers, id, &state.config))
+}
+
 pub async fn raw(
     State(state): State<AppState>,
     Path((id, rest)): Path<(String, String)>,
     Query(query): Query<RawQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    serve(state, id, rest, &query, &headers, Via::Raw).await
+}
+
+/// [`raw`] for a request that came `via` either route.
+pub(crate) async fn serve(
+    state: AppState,
+    id: String,
+    rest: String,
+    query: &RawQuery,
+    headers: &HeaderMap,
+    via: Via,
+) -> ApiResult<Response> {
+    let cors = frame_may_read(&state, headers, &id, via);
     let (file, full) = state.blocking(move |s| s.stat_file(&id, &rest)).await?;
     if query.still() && is_html(&file.mime) {
         return still_page(&full, &file.mime).await;
@@ -143,12 +178,15 @@ pub async fn raw(
     if is_document(&file.mime) {
         builder = builder.header(header::CONTENT_SECURITY_POLICY, od_preview::RAW_CSP);
     }
-    // Sandboxed preview iframes send `Origin: null`; let them read assets.
-    if headers.get(header::ORIGIN).map(HeaderValue::as_bytes) == Some(b"null") {
+    // The preview frame is sandboxed (`Origin: null`): its fonts and
+    // module scripts load in CORS mode. Set before the 304 below, which
+    // a revalidation of a CORS load needs too.
+    builder = builder.header(header::VARY, "Origin, Referer");
+    if cors {
         builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
     }
 
-    let fresh = none_match(&headers, &etag).unwrap_or_else(|| not_modified_since(&headers, mtime));
+    let fresh = none_match(headers, &etag).unwrap_or_else(|| not_modified_since(headers, mtime));
     if fresh {
         return builder
             .status(StatusCode::NOT_MODIFIED)

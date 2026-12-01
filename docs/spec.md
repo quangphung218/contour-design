@@ -197,7 +197,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - **Security** [S `server.ts:3226–3557`, `api-token-auth.ts`, `origin-validation.ts`]:
   - Binds to loopback by default, no auth needed.
   - Binding beyond loopback requires `OD_API_TOKEN` (Bearer or Basic).
-  - Origin guard: requests without `Origin` (CLI) pass. `Origin: null` may only GET preview files. Any other origin must be loopback or LAN on the right port, or listed in `OD_ALLOWED_ORIGINS`.
+  - Origin guard: requests without `Origin` (CLI) pass. `Origin: null` may only GET preview files, and is let read one cross-origin (CORS) only as the app's preview frame of that project: through its preview scope, or with that frame's page as `Referer` (Contour, #430). Any other origin must be loopback or LAN on the right port, or listed in `OD_ALLOWED_ORIGINS`.
   - The agent calls back into the daemon with `OD_TOOL_TOKEN`: TTL at least 15 minutes, valid for one run only, restricted to an allowlist of tool endpoints [S `tool-tokens.ts`].
   - **The Rust version should keep**: loopback by default, origin guard, per-run tool token. **Drop**: the desktop HMAC for folder import, since the Rust shell calls it in-process.
 
