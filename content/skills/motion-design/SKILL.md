@@ -461,11 +461,15 @@ description of it. Contour reads it for you with two host commands; the "no
 - A reference can be at most 200 MB and 180 s. If the user gives a link
   (YouTube, Vimeo, any `http(s)://` page with a video), pass the whole link
   instead of a path:
-  `"$OD_NODE_BIN" "$OD_BIN" media reference "<link>" --project "$OD_PROJECT_ID"`.
+  `"$OD_NODE_BIN" "$OD_BIN" media reference "<link>" --project "$OD_PROJECT_ID" --timeout 90`.
   Contour downloads it (MP4 or WebM, at most 720p) to `reference/<title>.mp4`,
   prints that file on its `video` line, then breaks it down as above; use
   that file wherever these steps say "attached path". Do not fetch it with
-  another tool. If the command fails (the link cannot be downloaded, no
+  another tool. A download can take minutes, past your shell's time limit:
+  when the command prints `still downloading` (exit 2), run the same
+  command again until it ends; it waits for the download already running
+  and never starts a second one. Any other exit 2 is a mistake in the
+  command. If the command fails (the link cannot be downloaded, no
   network, too long or too large), tell the user its reason and ask them to
   save the file and attach it, then stop. Too long or too large: ask for the
   part to follow, cut or compressed.

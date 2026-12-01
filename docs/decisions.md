@@ -20,7 +20,7 @@ Settled 2026-10-22 by the maintainer. Answers the 4 open questions in `spec.md` 
   - the agent, model, MCP, media or research provider the user configures;
   - **Check for Updates** (2026-10-28, owner): Help menu, Settings ▸ About, calls the GitHub Releases API only when the user clicks it. It sends nothing but the request and its User-Agent. E2e tests check that start-up sends no request.
   - **Update now** (2026-11-04, owner): downloads the release it found (`latest.json` and the build, from GitHub Releases), installs it only when its minisign signature matches the updater key in `tauri.conf.json`, and restarts on Restart. Only that click downloads.
-  - E2e tests still block every request outside loopback, so they repeat; a feature that downloads is tested against a local server playing the site (`crates/od-cli/tests/media_reference.rs`: GitHub Releases and yt-dlp).
+  - E2e tests still block every request outside loopback, so they repeat; a feature that downloads is tested against a local server playing the site (`crates/od-cli/tests/media_reference_link.rs`: GitHub Releases and yt-dlp).
 - **Stack**: Cargo workspace, edition 2024, tokio, axum, rusqlite (bundled), Leptos CSR (UI), Tauri 2 (shell). Crate layout per `spec.md` §5.2.
 - **Performance**: follow the target table in `spec.md` §5.5; each milestone has benches for the parts it touches.
 - **Rust code** follows the `rust-skills` skill (`.claude/skills/rust-skills`).

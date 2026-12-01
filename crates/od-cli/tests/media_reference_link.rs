@@ -504,3 +504,174 @@ fn with_a_project_the_film_and_its_folder_land_in_the_project() {
         "{all}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A download longer than the agent's shell waits (`--timeout`)
+
+/// A yt-dlp that counts its runs in `$FAKE_YTDLP_RUNS`, takes 4 s, then
+/// copies `$FAKE_FILM` as the real one does (101).
+const SLOW: &str = r#"#!/bin/sh
+echo run >> "$FAKE_YTDLP_RUNS"
+sleep 4
+while [ "$1" != "-P" ]; do shift; done
+cp "$FAKE_FILM" "$2/Test_clip.mp4"
+echo done >> "$FAKE_YTDLP_RUNS"
+exit 101
+"#;
+
+/// [`SLOW`], but a filter stops it: stdout, exit 0, no film.
+const SLOW_FILTERED: &str = r#"#!/bin/sh
+echo run >> "$FAKE_YTDLP_RUNS"
+sleep 4
+echo "[download] clip does not pass filter (duration <=? 180 & !is_live), skipping .."
+echo done >> "$FAKE_YTDLP_RUNS"
+"#;
+
+/// A daemon whose yt-dlp is `body`, a project in it, and the runs file.
+fn slow_daemon(tmp: &Path, ffmpeg: &Path, body: &str) -> (Daemon, String, PathBuf, PathBuf) {
+    let src = tmp.join("src.mp4");
+    film(ffmpeg, &src);
+    let runs = tmp.join("runs.txt");
+    let fake = script(tmp, body);
+    let d = start(&[
+        ("OD_YTDLP_PATH", fake.to_str().unwrap()),
+        ("FAKE_FILM", src.to_str().unwrap()),
+        ("FAKE_YTDLP_RUNS", runs.to_str().unwrap()),
+    ]);
+    let out = client(
+        &d,
+        &[
+            "--json", "project", "create", "--name", "Film", "--kind", "video",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let pid = v["project"]["id"].as_str().unwrap().to_owned();
+    let dir = d.data.join("projects").join(&pid);
+    (d, pid, dir, runs)
+}
+
+fn count(runs: &Path, what: &str) -> usize {
+    std::fs::read_to_string(runs)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| *l == what)
+        .count()
+}
+
+/// Waits (at most 60 s) for `done`.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_download_past_the_timeout_goes_on_and_the_same_command_waits_for_it() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, pid, dir, runs) = slow_daemon(tmp.path(), &ffmpeg, SLOW);
+    let args = [
+        "media",
+        "reference",
+        LINK,
+        "--project",
+        &pid,
+        "--timeout",
+        "1",
+    ];
+    let out = client(&d, &args);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    let all = text(&out);
+    assert!(all.contains(&format!("still downloading {LINK}")), "{all}");
+    assert!(all.contains("run the same command again"), "{all}");
+    // Run again while it downloads: it waits for that one.
+    let out = client(&d, &["media", "reference", LINK, "--project", &pid]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(dir.join("reference/Test_clip.mp4").is_file());
+    assert!(!dir.join("reference/Test_clip-2.mp4").exists());
+    assert_eq!(count(&runs, "run"), 1, "one download");
+}
+
+#[test]
+fn a_download_that_fails_after_the_timeout_tells_why_to_the_next_run() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, pid, dir, runs) = slow_daemon(tmp.path(), &ffmpeg, SLOW_FILTERED);
+    let args = [
+        "media",
+        "reference",
+        LINK,
+        "--project",
+        &pid,
+        "--timeout",
+        "1",
+    ];
+    let out = client(&d, &args);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    // Failed while nobody waited: the next run is told why, once.
+    until("yt-dlp ended", || count(&runs, "done") == 1);
+    let out = client(&d, &args);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let all = text(&out);
+    assert!(all.contains("longer than 180 s"), "{all}");
+    assert_eq!(
+        count(&runs, "run"),
+        1,
+        "the failure was read, not run again"
+    );
+    assert!(!dir.join("reference").exists());
+    // Read once: the run after tries again.
+    let out = client(&d, &args);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert_eq!(count(&runs, "run"), 2);
+}
+
+#[test]
+fn two_runs_of_one_link_at_once_download_it_once() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, pid, dir, runs) = slow_daemon(tmp.path(), &ffmpeg, SLOW);
+    let args = ["media", "reference", LINK, "--project", &pid];
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| client(&d, &args));
+        let b = s.spawn(|| client(&d, &args));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(a.status.success(), "{}", text(&a));
+    assert!(b.status.success(), "{}", text(&b));
+    assert_eq!(count(&runs, "run"), 1);
+    assert_eq!(
+        files(&dir.join("reference")).len(),
+        2,
+        "the film and its folder"
+    );
+}
+
+#[test]
+fn a_film_removed_before_its_result_is_read_is_downloaded_again() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, pid, dir, runs) = slow_daemon(tmp.path(), &ffmpeg, SLOW);
+    let args = [
+        "media",
+        "reference",
+        LINK,
+        "--project",
+        &pid,
+        "--timeout",
+        "1",
+    ];
+    let out = client(&d, &args);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    until("the folder is written", || {
+        dir.join("reference/Test_clip/facts.json").is_file()
+    });
+    std::fs::remove_file(dir.join("reference/Test_clip.mp4")).unwrap();
+    let out = client(&d, &["media", "reference", LINK, "--project", &pid]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(count(&runs, "run"), 2);
+    assert!(dir.join("reference/Test_clip.mp4").is_file());
+}

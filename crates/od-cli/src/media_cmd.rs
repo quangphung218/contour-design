@@ -80,6 +80,11 @@ pub struct ReferenceArgs {
     project: Option<String>,
     #[arg(long, env = "OD_RUN_ID", hide_env_values = true)]
     run: Option<String>,
+    /// A link with --project: give up waiting after this many seconds,
+    /// exit 2 and print `still downloading`; the download goes on, and
+    /// the same command run again waits for it (never a second download).
+    #[arg(long)]
+    timeout: Option<u64>,
 }
 
 #[derive(Debug, Args)]
@@ -409,14 +414,31 @@ fn run_reference(client: &Client, a: ReferenceArgs, json_out: bool) -> anyhow::R
                     body[k] = Value::from(v);
                 }
             }
+            if let Some(t) = a.timeout.filter(|_| link) {
+                body["waitSeconds"] = Value::from(t);
+            }
             let segments = ["api", "projects", project, "media", "reference"];
             let res: Value = if link {
-                // yt-dlp may take up to its limit, then the frames.
-                client.send_json_for("POST", &segments, &body, LINK_TIMEOUT)
+                // yt-dlp may take up to its limit, then the frames; with
+                // --timeout the daemon answers by then.
+                let wait = a.timeout.map_or(LINK_TIMEOUT, |t| {
+                    Duration::from_secs(t.saturating_add(60)).min(LINK_TIMEOUT)
+                });
+                client.send_json_for("POST", &segments, &body, wait)
             } else {
                 client.send_json("POST", &segments, &body)
             }
             .map_err(told_plainly)?;
+            if res["status"] == "downloading" {
+                return Err(Exit::new(
+                    2,
+                    format!(
+                        "still downloading {}; run the same command again to keep waiting for it",
+                        a.video.trim()
+                    ),
+                )
+                .into());
+            }
             (
                 res["absDir"].as_str().unwrap_or_default().to_owned(),
                 res["facts"].clone(),
