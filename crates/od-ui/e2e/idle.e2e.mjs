@@ -149,6 +149,32 @@ try {
   await page.clock.fastForward(31_000);
   await until(async () => count('/api/runs') > slowAt, 'the run watcher every 30 s while hidden');
   await hide(false);
+
+  // 1b. Hidden with a run going: the watcher still reads every 3 s, so the
+  // run's desktop notification comes on time. The list answers one run
+  // going (what a mock agent mid-turn gives, without its timing).
+  let served = 0;
+  const going = {
+    id: 'e2e-going', status: 'running', agentId: 'claude', createdAt: Date.now(), lastEventId: 0,
+  };
+  const runsList = (url) => url.pathname === '/api/runs';
+  const answerGoing = (route) => {
+    served++;
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ runs: [going] }) });
+  };
+  await page.route(runsList, answerGoing);
+  // The pace is set as the window hides, from the poll before: the run
+  // must be in the watcher's hands first.
+  await until(async () => { await page.clock.runFor(3_000); return served >= 2; }, 'the run going read twice');
+  await sleep(200);
+  await hide(true);
+  await sleep(200);
+  const busyAt = count('/api/runs');
+  await page.clock.runFor(20_000);
+  await sleep(300);
+  results.hiddenWithRun = count('/api/runs') - busyAt;
+  await hide(false);
+  await page.unroute(runsList, answerGoing);
   log('polls', JSON.stringify(results));
 
   // 2. Home: the brief's typewriter stops while hidden.
@@ -219,6 +245,8 @@ try {
   log(JSON.stringify(results));
   assert.deepEqual(results.whileHidden, { routines: 0, runs: 0 }, 'polls went on while hidden');
   assert.deepEqual(results.shownAgain, { routines: 1, runs: 1 }, 'shown again: one read each');
+  // 20 s at 3 s a poll: 6; at the idle 30 s: 0.
+  assert.ok(results.hiddenWithRun >= 5, `hidden with a run going: ${results.hiddenWithRun} reads of /api/runs in 20 s, not every 3 s`);
   assert.equal(results.typedWhileHidden, false, 'the typewriter typed while hidden');
   assert.equal(results.audioAfterFive.made, 1, 'five sounds made more than one AudioContext');
   assert.deepEqual(results.audioAfterNext, { made: 2, closed: 1 }, 'the next sound opens one new context');
