@@ -19,6 +19,7 @@ pub mod motion;
 pub mod pipeline;
 pub mod pptx;
 pub mod reference;
+pub mod reference_link;
 
 use crate::state::AppState;
 use axum::{Extension, Router};

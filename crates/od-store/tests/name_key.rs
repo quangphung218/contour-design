@@ -191,6 +191,12 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "a URL scheme, not a file",
     ),
     (
+        "crates/od-server/src/routes/w3/reference_link.rs",
+        "head.eq_ignore_ascii_case(s)",
+        Rule::FoldedCompare,
+        "a URL scheme (`http://`, `https://`), not a file",
+    ),
+    (
         "crates/od-store/src/memory.rs",
         "m.text.eq_ignore_ascii_case(&text)",
         Rule::FoldedCompare,

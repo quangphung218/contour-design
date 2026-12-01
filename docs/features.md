@@ -415,7 +415,7 @@ daemon, `od <command> --help` lists the options.
 | `od lint` | anti-slop lint, exit 1 on findings at `--fail-on` or worse |
 | `od export` | export, see [Export](#export) |
 | `od media generate\|wait\|cancel` | media tasks |
-| `od media reference <video> [--out <dir>] [--project <id>]` | break a local reference video (at most 200 MB, 180 s) into `facts.json` (length, size, fps, sound, scene cuts), `scenes/`, `grid/`, `contact-sheet.png` and `audio.m4a`; default folder `reference/<video name>`, or `reference/<name>-<extension>` when that one holds another film's reference (named in its `.od-reference` mark); `--out` must be new, empty or one it wrote for the same film (marked `.od-reference`). A second run into a folder another run is writing is refused until that one ends. With `--project` (or `OD_PROJECT_ID`) the daemon reads and writes in the project, else it runs here. Links are refused, never downloaded. Needs `ffmpeg` and `ffprobe` |
+| `od media reference <video\|url> [--out <dir>] [--project <id>]` | break a reference video (at most 200 MB, 180 s) into `facts.json` (length, size, fps, sound, scene cuts), `scenes/`, `grid/`, `contact-sheet.png` and `audio.m4a`; default folder `reference/<video name>`, or `reference/<name>-<extension>` when that one holds another film's reference (named in its `.od-reference` mark); `--out` must be new, empty or one it wrote for the same film (marked `.od-reference`). A second run into a folder another run is writing is refused until that one ends. With `--project` (or `OD_PROJECT_ID`) the daemon reads and writes in the project, else it runs here. An `http(s)` link is downloaded first with yt-dlp (MP4 or WebM, at most 720p) to `reference/<title>.mp4`, then read like a file; links to this machine or its local network are refused. yt-dlp is `OD_YTDLP_PATH`, else an installed one, else Contour's copy in `<data>/tools`, downloaded once from yt-dlp's GitHub release and checked against its `SHA2-256SUMS`. Needs `ffmpeg` and `ffprobe` |
 | `od media compare <a> <b> [--points N] [--out <dir>]` | score two local videos 0–1 (SSIM) at N points (default 8) at the same share of their length; table, or JSON with `--json`; `--out` writes each pair side by side into a new, empty or earlier `--out` folder (marked `.od-compare`). Runs here, needs `ffmpeg` |
 | `od plugin list\|info\|apply\|validate` | plugins |
 | `od mcp`, `od mcp install` | MCP server and installer |
@@ -450,7 +450,7 @@ daemon, `od <command> --help` lists the options.
 ## Not in Contour
 
 Some parts of OpenDesign are deliberately left out because they need an
-account, a cloud service or outbound network ([decisions.md](decisions.md)):
+account, a cloud service or an online service of OpenDesign's own ([decisions.md](decisions.md)):
 connectors (Composio), Orbit digests, Figma import, marketplace and registry,
 the floating pet, the built-in browser tab, Web Clipper, xAI OAuth, team
 spaces and sharing, deploy to Vercel/Cloudflare, cloud sign-in and

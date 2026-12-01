@@ -458,11 +458,17 @@ description of it. Contour reads it for you with two host commands; the "no
   reference's logos, faces or footage. If it has sound, `audio.m4a` is there
   to listen for beats; do not put it in the film unless the user says it is
   theirs to use.
-- The reference must be a local file: at most 200 MB and 180 s. If the user
-  gives a link (YouTube, a page, any `http(s)://` URL), Contour will not
-  download it: ask them to save the file and attach it, then stop. Do not
-  fetch it with another tool. Too long or too large: ask for the part to
-  follow, cut or compressed.
+- A reference can be at most 200 MB and 180 s. If the user gives a link
+  (YouTube, Vimeo, any `http(s)://` page with a video), pass the whole link
+  instead of a path:
+  `"$OD_NODE_BIN" "$OD_BIN" media reference "<link>" --project "$OD_PROJECT_ID"`.
+  Contour downloads it (MP4 or WebM, at most 720p) to `reference/<title>.mp4`,
+  prints that file on its `video` line, then breaks it down as above; use
+  that file wherever these steps say "attached path". Do not fetch it with
+  another tool. If the command fails (the link cannot be downloaded, no
+  network, too long or too large), tell the user its reason and ask them to
+  save the file and attach it, then stop. Too long or too large: ask for the
+  part to follow, cut or compressed.
 - After the render, score it against the reference:
   `"$OD_NODE_BIN" "$OD_BIN" media compare "<attached path>" "film.mp4" --points 10 --out <reference folder>/compare`.
   Each row is a moment at the same share of both films' length, scored 0–1

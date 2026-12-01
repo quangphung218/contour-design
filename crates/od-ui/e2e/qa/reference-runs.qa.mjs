@@ -184,7 +184,7 @@ function assertPlain(text) {
   }
 }
 
-const LINK = /is a link\. Contour does not download videos: save the file .*attach/i;
+const LINK = /is a link without http:\/\/ or https:\/\/\. Run `od media reference https:\/\/.*attach/i;
 
 // UI helpers, as in reference.qa.mjs.
 async function motionProject(newPage, d) {

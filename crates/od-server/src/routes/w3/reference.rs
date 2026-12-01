@@ -1,8 +1,9 @@
 //! Reference videos for Motion: what a film the user attached is made of,
-//! and how close a render comes to it. Local files only (decisions #2):
-//! a link is refused with what to do instead, ffmpeg and ffprobe are the
-//! ones already installed, and every input is opened through ffmpeg's
-//! `file` protocol alone, so no container can make it reach the network.
+//! and how close a render comes to it. ffmpeg and ffprobe are the ones
+//! already installed, and every input is opened through ffmpeg's `file`
+//! protocol alone, so no container can make it reach the network. A link
+//! the user pasted is downloaded first, by [`super::reference_link`], into
+//! the project; past that it is a file like any other.
 //!
 //! - [`build`] (`od media reference`, and `POST /api/projects/:id/media/
 //!   reference` when the CLI names a project) writes a reference folder:
@@ -76,7 +77,9 @@ pub fn find_tools() -> Result<Tools, String> {
     Ok(Tools { ffmpeg, ffprobe })
 }
 
-/// Refuses a link: Contour reads files the user attached, never fetches.
+/// Refuses a link where a file on this machine is read: `od media
+/// compare`, and [`build`] itself (the route and the CLI download an
+/// `http(s)` link with [`super::reference_link::fetch`] first).
 ///
 /// # Errors
 /// What to do instead, for an `http(s)://` (or any `scheme://`) argument.
@@ -92,18 +95,27 @@ pub fn refuse_link(raw: &str) -> Result<(), String> {
 /// `youtu.be/…`, `www.…`, as share sheets and chat apps copy them.
 ///
 /// # Errors
-/// The same refusal as [`refuse_link`].
+/// Run it again with the whole link, or attach the file.
 pub fn refuse_bare_link(raw: &str, resolved: &FsPath) -> Result<(), String> {
     if looks_like_link(raw) && !resolved.exists() {
-        return Err(link_refusal(raw));
+        let rest = without_typed_scheme(raw.trim());
+        return Err(format!(
+            "{raw} is a link without http:// or https://. Run `od media reference https://{rest}` to download the video from it, or save the file, attach it, then run the command again."
+        ));
     }
     Ok(())
 }
 
 fn link_refusal(raw: &str) -> String {
-    format!(
-        "{raw} is a link. Contour does not download videos: save the file on this machine, attach it to the project (or pass its path), then run the command again."
-    )
+    if super::reference_link::is_link(raw) {
+        format!(
+            "{raw} is a link; this command reads files on this machine. Run `od media reference {raw}` first: it saves the video under reference/ and prints its path. Then run this command on that file."
+        )
+    } else {
+        format!(
+            "{raw} is not an http(s) link: Contour downloads videos from http:// and https:// links only. Save the file, attach it, then run the command again."
+        )
+    }
 }
 
 /// Endings of a bare host (`vimeo.com`, `youtu.be`) read as a web address
@@ -1503,13 +1515,20 @@ pub struct ReferenceRequest {
     run_id: Option<String>,
 }
 
-/// `POST /api/projects/:id/media/reference`: [`build`] with project paths.
+/// `POST /api/projects/:id/media/reference`: [`build`] with project paths;
+/// an `http(s)` link is downloaded into the project first
+/// ([`super::reference_link::fetch`]), and its project path is `video`.
 pub async fn reference(
     State(state): State<AppState>,
     Path(id): Path<String>,
     ApiJson(req): ApiJson<ReferenceRequest>,
 ) -> ApiResult<Json<Value>> {
-    refuse_link(&req.video).map_err(ApiErr::bad_request)?;
+    let link = super::reference_link::is_link(&req.video);
+    if link {
+        super::reference_link::parse_link(&req.video).map_err(ApiErr::bad_request)?;
+    } else {
+        refuse_link(&req.video).map_err(ApiErr::bad_request)?;
+    }
     let pid = id.clone();
     let root = state
         .blocking(move |s| {
@@ -1518,18 +1537,23 @@ pub async fn reference(
         })
         .await?
         .dir;
-    let video = if FsPath::new(req.video.trim()).is_absolute() {
-        PathBuf::from(req.video.trim())
+    let local = if link {
+        None
     } else {
-        let rel = validate_project_path(req.video.trim()).map_err(|_| {
-            ApiErr::bad_request(format!(
-                "the video must be a project path or an absolute path, got {:?}",
-                req.video
-            ))
-        })?;
-        root.join(rel)
+        let video = if FsPath::new(req.video.trim()).is_absolute() {
+            PathBuf::from(req.video.trim())
+        } else {
+            let rel = validate_project_path(req.video.trim()).map_err(|_| {
+                ApiErr::bad_request(format!(
+                    "the video must be a project path or an absolute path, got {:?}",
+                    req.video
+                ))
+            })?;
+            root.join(rel)
+        };
+        refuse_bare_link(&req.video, &video).map_err(ApiErr::bad_request)?;
+        Some(video)
     };
-    refuse_bare_link(&req.video, &video).map_err(ApiErr::bad_request)?;
     let out = match req.out.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
         Some(o) => Some(validate_project_path(o).map_err(|_| {
             ApiErr::bad_request(format!(
@@ -1539,12 +1563,22 @@ pub async fn reference(
         None => None,
     };
     let base = root.clone();
-    let (out, facts) = crate::spawn::spawn_blocking_in_span(move || {
+    let data = state.store.data_dir().root().to_path_buf();
+    let raw = req.video.clone();
+    let (out, facts, saved) = crate::spawn::spawn_blocking_in_span(move || {
         let tools = find_tools()?;
-        match out {
+        let (video, saved) = match local {
+            Some(v) => (v, None),
+            None => {
+                let got = super::reference_link::fetch(&raw, &base, &data, &tools)?;
+                (got.path, Some(got.rel))
+            }
+        };
+        let (out, facts) = match out {
             Some(out) => build(&tools, &video, &base.join(&out)).map(|f| (out, f)),
             None => build_default(&tools, &video, &base),
-        }
+        }?;
+        Ok::<_, String>((out, facts, saved))
     })
     .await
     .map_err(|e| ApiErr::internal(e.to_string()))?
@@ -1554,11 +1588,14 @@ pub async fn reference(
         run_id = req.run_id.as_deref().unwrap_or(""),
         out = %out,
         scenes = facts.scenes.len(),
+        downloaded = saved.is_some(),
         "od media reference"
     );
     Ok(Json(json!({
         "dir": out,
         "absDir": root.join(&out).to_string_lossy(),
+        "video": saved,
+        "absVideo": saved.as_ref().map(|v| root.join(v).to_string_lossy().into_owned()),
         "facts": facts,
     })))
 }
@@ -1616,10 +1653,18 @@ mod tests {
 
     #[test]
     fn links_are_refused_with_what_to_do() {
-        for l in ["https://youtu.be/x", "HTTP://a/b.mp4", "rtmp://h/s"] {
+        // `od media compare` reads files: download with reference first.
+        for l in ["https://youtu.be/x", "HTTP://a/b.mp4"] {
             let e = refuse_link(l).unwrap_err();
             assert!(
-                e.contains("does not download") && e.contains("attach"),
+                e.contains(&format!("Run `od media reference {l}` first")),
+                "{e}"
+            );
+        }
+        for l in ["rtmp://h/s", "file:///etc/passwd", "ftp://a/b.mp4"] {
+            let e = refuse_link(l).unwrap_err();
+            assert!(
+                e.contains("https:// links only") && e.contains("attach"),
                 "{e}"
             );
         }
@@ -1647,7 +1692,16 @@ mod tests {
             "https:vimeo.com/1",
         ] {
             let e = refuse_bare_link(l, missing).unwrap_err();
-            assert!(e.contains("is a link") && e.contains("attach"), "{e}");
+            assert!(
+                e.contains("is a link without http") && e.contains("attach"),
+                "{e}"
+            );
+            // The whole link to run it with, the scheme typed once.
+            assert!(e.contains("`od media reference https://"), "{e}");
+            assert!(
+                !e.contains("https://https") && !e.contains("https://http"),
+                "{e}"
+            );
         }
         for p in [
             "clips/ref.mp4",

@@ -20,6 +20,13 @@ import { test, run, until, waitTurn, listFiles, writeFile } from './lib.mjs';
 process.env.QA_NODE = process.execPath;
 const TURN_MS = 150_000;
 
+// No test reaches the network: the daemon (it inherits this environment)
+// runs a yt-dlp that fails as with no network, never one installed here.
+const NO_NET_YTDLP = join(mkdtempSync(join(tmpdir(), 'od-qa-ytdlp-')), 'yt-dlp');
+writeFileSync(NO_NET_YTDLP, '#!/bin/sh\necho "ERROR: [generic] Unable to download webpage: <urlopen error [Errno 8] nodename nor servname provided, or not known>" >&2\nexit 1\n', { mode: 0o755 });
+process.env.OD_YTDLP_PATH = NO_NET_YTDLP;
+process.env.OD_YTDLP_SYSTEM = '0';
+
 // ---------------------------------------------------------------- fixtures
 
 const FFMPEG = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'].find((p) => existsSync(p));
@@ -290,15 +297,15 @@ test('REF-11', 'A file over 200 MB already in the project: the chat gives its si
   await noReference(d, id);
 }, { timeout: 200_000 });
 
-test('REF-12', 'A YouTube link instead of a file: the chat says Contour does not download it and to attach the file', async ({ d, newPage, api }) => {
+test('REF-12', 'A YouTube link that cannot be downloaded (no network): the chat says why and asks for the file', async ({ d, newPage, api }) => {
   const { id, text } = await motion(newPage, d, [], 'Dựng lại phim này https://www.youtube.com/watch?v=dQw4w9WgXcQ qa-ref');
-  assert.match(text, /does not download videos.*save the file.*attach/i, text);
+  assert.match(text, /could not reach .*no network connection.*Ask the user for the video file.*attach/is, text);
   await noReference(d, id);
 });
 
 test('REF-13', 'A YouTube link pasted without https:// is refused as a link too, not as a missing file', async ({ d, newPage }) => {
   const { id, text } = await motion(newPage, d, [], 'Dựng lại phim này youtube.com/watch?v=dQw4w9WgXcQ qa-ref');
-  assert.match(text, /does not download videos.*attach/i, text);
+  assert.match(text, /is a link without http:\/\/ or https:\/\/.*attach/is, text);
   assertPlain(text);
   await noReference(d, id);
 });
