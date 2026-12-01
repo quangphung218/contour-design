@@ -44,6 +44,11 @@ impl Store {
             conn: Mutex::new(conn),
             versions_lock: Mutex::new(()),
         };
+        // Images a page write took but never put in its page (the daemon
+        // stopped first) are drafts again, before the sweep looks.
+        if let Err(e) = store.with_conn(|c| Ok(crate::drafts::give_back_unwritten(c)?)) {
+            tracing::warn!(error = %e, "cannot give back draft images held by a write cut short");
+        }
         // Images of drafts a page never released (it crashed) go after a
         // day; the projects opened meanwhile already leave them out.
         if let Err(e) = store.sweep_draft_uploads(crate::drafts::DRAFT_MAX_AGE_MS) {
@@ -522,6 +527,12 @@ impl Store {
             }
             _ => None,
         };
+        // What the page holds is kept in its history before it is written
+        // over, as a restore and an edit do (decision #8): a change made
+        // outside the app since its last version is not lost to the write.
+        if let Some(safe) = safe.as_deref().filter(|_| existed) {
+            keep_page_before_write(&root, safe)?;
+        }
         let file = files::write_file(&root, name, bytes, overwrite, artifact_manifest)?;
         self.forget_draft_row(project_id, &file.name);
         if !existed {
@@ -1266,6 +1277,25 @@ pub(crate) fn record_or_put_back<T>(
             tracing::warn!(file = name, error = %err, put_back = %back, "a page written cannot be recorded in its history, nor put back");
         }
     })
+}
+
+/// Keeps the page at `safe` (spelled as on disk) in its history before a
+/// write over it ([`versions::ensure_current_version`]). Refused before
+/// the disk changes, so the page stays as it is: a page that is not UTF-8
+/// (a version holds text, so it could not be kept), and a history that
+/// cannot record it (a link, a folder that cannot be written). A page that
+/// is a link, or under one, is left to the write, which refuses it.
+fn keep_page_before_write(root: &ProjectRoot, safe: &str) -> Result<()> {
+    if !is_html_name(safe) || crate::paths::through_link(&root.dir, safe) {
+        return Ok(());
+    }
+    let now = match files::read_file(root, safe) {
+        Ok((_, now)) => now,
+        // Gone since it was looked at: nothing to keep.
+        Err(StoreError::FileNotFound) => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    versions::ensure_current_version(&root.dir, safe, utf8(&now)?, manual()).map(drop)
 }
 
 /// Whether writing `bytes` at `name` records a version: every HTML save

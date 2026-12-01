@@ -359,6 +359,36 @@ async fn a_manual_write_takes_its_draft_image_in_the_same_step() {
 /// is put back, and the image (the page's once its text was made, as the
 /// put back could fail too) is kept: no release deletes it.
 #[cfg(unix)]
+/// A Manual write marks the draft image it put in the page before the page
+/// is written: the store opened again (after a crash) keeps it the page's,
+/// never gives it back to the draft (od-store invariant 11).
+#[tokio::test]
+async fn a_manual_writes_image_stays_the_pages_after_a_restart() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files"),
+            &json!({"name": "index.html", "content": "<!doctype html><html><body><img src=\"x.png\"></body></html>"}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let img = upload(&d, &project, "hero.png", Some("s1")).await["files"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(write_src(&d, &project, &img, &[&img]).await, 200);
+    // What the next start does, on the same data folder.
+    let again = od_store::Store::open(od_store::DataDir::new(&d.data)).unwrap();
+    assert!(
+        !again
+            .unclaimed_draft_uploads(&project)
+            .unwrap()
+            .contains(&img),
+        "the page's image is a draft's again after a restart"
+    );
+}
+
 #[tokio::test]
 async fn a_write_that_fails_after_the_page_is_written_keeps_its_image() {
     use std::os::unix::fs::PermissionsExt;

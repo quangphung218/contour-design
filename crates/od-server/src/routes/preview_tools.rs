@@ -153,6 +153,9 @@ async fn source_edits(
         let follow = crate::slide_follow::follow_slides(None);
         let res = s.edit_html_tracked(&id, &req.file, &label, &follow, |html| {
             let out = apply_edits(html, &req.edits).map_err(patch_err)?;
+            // Before the page is written: a crash from here keeps them the
+            // page's; one before gives them back at the next start.
+            s.draft_uploads_written(&taken);
             made.set(true);
             Ok(out)
         });

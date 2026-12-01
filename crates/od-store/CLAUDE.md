@@ -44,11 +44,19 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    An upload learns its name only after writing, so it is deleted again.
    - `src/comments.rs::a_history_folder_that_is_a_link_is_not_written_through`
 4. Every history function goes through one `resolve()` and handles every `History` state;
-   only `save()` writes closing marks. A closed history is hidden (decision #8).
-   - `src/history_tests.rs::every_operation_in_every_history_state` (ops × states matrix)
-   - `src/history_tests.rs::a_closed_history_lists_only_the_page_now`
+   only `save()` writes closing marks. A closed history is hidden, never deleted (decisions #8, #13):
+   the page's first version moves its entries to the manifest's `hidden` (snapshots kept; listed, read
+   and restored by id never, `read_by_digest` only). Still deleted: a history at the target of a rename
+   (`versions.rs:rename_store`) and the history a page renamed away took along when that file is deleted.
+   - `src/history_tests.rs::every_operation_in_every_history_state` (ops × states matrix; no op removes a snapshot)
+   - `src/history_tests.rs::a_closed_history_lists_only_the_page_now`, `::listing_a_closed_history_keeps_its_snapshots`,
+     `::a_hidden_entry_is_read_only_by_its_digest`, `::a_history_closed_twice_keeps_both_hidden`
 5. Order: refuse first, change disk, then update history and DB. A failure after the disk changed
-   is logged, not returned (`src/store.rs:log_unforgotten`).
+   is logged, not returned (`src/store.rs:log_unforgotten`). A write over a page keeps what it holds
+   first (`src/store.rs:keep_page_before_write`, decision #12): a page that is not UTF-8, or that its
+   history cannot record, is refused before the disk changes.
+   - `src/history_tests.rs::a_write_keeps_what_the_page_held`, `::a_write_over_a_page_that_is_not_utf8_leaves_it`,
+     `::a_write_whose_page_cannot_be_kept_leaves_it`
    - `src/history_tests.rs::a_record_that_cannot_update_does_not_fail_what_is_done`
    - `src/history_tests.rs::a_history_that_cannot_update_does_not_fail_what_is_done`
 6. Exception: restore and edit need the new version. If it cannot be recorded, put the file back,
@@ -69,8 +77,12 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `src/drafts.rs::a_comment_on_an_image_released_meanwhile_is_refused`
 10. A draft row stays while the disk refuses the delete (else the file ships in a ZIP).
     - `src/drafts.rs::a_draft_image_that_cannot_be_deleted_stays_a_drafts`
-11. Opening the store sweeps day-old draft images.
-    - `src/drafts.rs::opening_the_store_sweeps_day_old_draft_images`
+11. Opening the store sweeps day-old draft images. Before it, the images a page write took and never
+    marked `written` (`Store::draft_uploads_written`, called before the page is written; the daemon stopped
+    first) are drafts again: `draft_held` is a table on disk, not TEMP (`src/drafts.rs:give_back_unwritten`).
+    - `src/drafts.rs::opening_the_store_sweeps_day_old_draft_images`, `::a_hold_left_by_a_crash_goes_back_to_the_record`,
+      `::a_hold_marked_written_stays_the_pages_after_a_crash`, `::two_holds_of_one_image_after_a_crash`,
+      `::a_database_from_before_opens_and_keeps_its_drafts`
 12. A user's file names compare by `paths::name_key` (NFC, full case folding: `ß`/`SS`, `ſ`/`s` are one) on every
     disk, as on macOS: every target of a write, upload, rename, move or new folder, and every source of a rename, move
     or delete, is spelled as on disk first (`paths::as_on_disk`): `B.html` sent for `b.html` takes the history of `b.html` along.

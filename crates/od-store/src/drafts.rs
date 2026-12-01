@@ -25,11 +25,16 @@ use std::collections::HashSet;
 /// deletes it: long enough for a tab left open over a night.
 pub const DRAFT_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// `draft_held` (TEMP: no write is running after a restart) keeps the
-/// rows taken by page writes ([`Store::take_draft_uploads`]), and how many
-/// of them hold each and have not given it back: the image is a draft's
-/// again only when every one of them failed. One a write that wrote its
-/// page holds never is; the sweep forgets it.
+/// `draft_held` keeps the rows taken by page writes
+/// ([`Store::take_draft_uploads`]), and how many of them hold each and
+/// have not given it back: the image is a draft's again only when every
+/// one of them failed. One a write is about to put in its page is
+/// `written` ([`Store::draft_uploads_written`]) and never is; the sweep
+/// forgets it. It is a table on disk, not TEMP: a write cut short by a
+/// crash before it marked its images leaves them held, and the next
+/// [`Store::open`] gives them back ([`give_back_unwritten`]),
+/// so they are drafts again (left out of what ships, swept after a day)
+/// rather than taken out of the record for good.
 const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS draft_uploads (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -44,7 +49,7 @@ CREATE TABLE IF NOT EXISTS draft_sessions_released (
   session TEXT PRIMARY KEY,
   released_at INTEGER NOT NULL
 );
-CREATE TEMP TABLE IF NOT EXISTS draft_held (
+CREATE TABLE IF NOT EXISTS draft_held (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id TEXT NOT NULL,
   path TEXT NOT NULL,
@@ -53,6 +58,7 @@ CREATE TEMP TABLE IF NOT EXISTS draft_held (
   ident TEXT,
   held_at INTEGER NOT NULL,
   holders INTEGER NOT NULL,
+  written INTEGER NOT NULL DEFAULT 0,
   UNIQUE (project_id, path)
 );
 ";
@@ -68,7 +74,32 @@ pub(crate) fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !has_ident {
         conn.execute_batch("ALTER TABLE draft_uploads ADD COLUMN ident TEXT")?;
     }
+    let has_written: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('draft_held') WHERE name = 'written')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_written {
+        conn.execute_batch("ALTER TABLE draft_held ADD COLUMN written INTEGER NOT NULL DEFAULT 0")?;
+    }
     Ok(())
+}
+
+/// The rows a write took for its page but never marked
+/// [`written`](Store::draft_uploads_written): the daemon stopped (a crash)
+/// before that write could put them in a page. They go back to the record
+/// as they were, in one step; a row there at its path meanwhile stays.
+/// Run only at [`Store::open`], before any write runs.
+pub(crate) fn give_back_unwritten(conn: &Connection) -> rusqlite::Result<usize> {
+    atomic(conn, || {
+        conn.execute(
+            "INSERT OR IGNORE INTO draft_uploads (project_id, path, session, uploaded_at, ident) \
+             SELECT project_id, path, session, uploaded_at, ident FROM draft_held \
+             WHERE written = 0 AND project_id IN (SELECT id FROM projects)",
+            [],
+        )?;
+        conn.execute("DELETE FROM draft_held WHERE written = 0", [])
+    })
 }
 
 /// What tells the file the server wrote (a draft's image, an upload of a
@@ -712,6 +743,29 @@ impl Store {
     /// upload landing after it does.
     pub fn give_back_draft_uploads(&self, project_id: &str, taken: Vec<TakenDraft>) {
         self.give_back_draft_uploads_each(project_id, taken, || {});
+    }
+
+    /// The write that took `taken` is about to put them in its page (its
+    /// new text is made): they are the page's from here, whatever follows,
+    /// also after a crash ([`give_back_unwritten`] leaves them held). Call
+    /// it before the page is written. An error is logged, not returned:
+    /// the write goes on, and a hold left unmarked only matters after a
+    /// crash, when the image goes back to being a draft's.
+    pub fn draft_uploads_written(&self, taken: &[TakenDraft]) {
+        if taken.is_empty() {
+            return;
+        }
+        let res = self.with_conn(|conn| {
+            atomic(conn, || {
+                for TakenDraft(id) in taken {
+                    conn.execute("UPDATE draft_held SET written = 1 WHERE id = ?1", [id])?;
+                }
+                Ok(())
+            })
+        });
+        if let Err(err) = res {
+            tracing::warn!(error = %err, "draft images put in a page cannot be marked written");
+        }
     }
 
     /// [`Self::give_back_draft_uploads`], calling `told` once the fates
@@ -2221,5 +2275,132 @@ mod tests {
         );
         let page = dir.unwrap_or_else(|| panic!("filled"));
         assert!(!page.exists(), "{page:?} left on disk");
+    }
+
+    /// Opens the store again on the same data folder, as after a crash.
+    fn reopen(tmp: &tempfile::TempDir, s: Store) -> Store {
+        drop(s);
+        Store::open(DataDir::new(tmp.path())).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn unclaimed(s: &Store, p: &str) -> Vec<String> {
+        s.unclaimed_draft_uploads(p)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into_iter()
+            .collect()
+    }
+
+    /// A page write took a draft's image and the daemon stopped before it
+    /// put it in its page: started again, the image is a draft's again
+    /// (left out of what ships), so a release or the sweep deletes it.
+    #[test]
+    fn a_hold_left_by_a_crash_goes_back_to_the_record() {
+        let (tmp, s, p, _) = store();
+        let (img, _) = upload(&s, &p, "s1", "hero.png");
+        s.take_draft_uploads(&p, std::slice::from_ref(&img))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(unclaimed(&s, &p).is_empty(), "setup: taken");
+        let s = reopen(&tmp, s);
+        assert_eq!(unclaimed(&s, &p), std::slice::from_ref(&img));
+        s.release_draft_session(&p, "s1")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!exists(&s, &p, &img), "a released draft image stayed");
+    }
+
+    /// The same, a day later: the next start sweeps it.
+    #[test]
+    fn a_day_old_hold_left_by_a_crash_is_swept_at_the_next_start() {
+        let (tmp, s, p, _) = store();
+        let (img, _) = upload(&s, &p, "s1", "hero.png");
+        s.take_draft_uploads(&p, std::slice::from_ref(&img))
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.with_conn(|c| {
+            c.execute(
+                "UPDATE draft_held SET uploaded_at = uploaded_at - ?1",
+                [DRAFT_MAX_AGE_MS + 1],
+            )?;
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        age_file(&s, &p, &img, DRAFT_MAX_AGE_MS + 1);
+        let s = reopen(&tmp, s);
+        assert!(!exists(&s, &p, &img), "a day-old draft image stayed");
+    }
+
+    /// Marked written (the page is about to hold it), then a crash: the
+    /// image is the page's, never a draft's again.
+    #[test]
+    fn a_hold_marked_written_stays_the_pages_after_a_crash() {
+        let (tmp, s, p, _) = store();
+        let (img, _) = upload(&s, &p, "s1", "hero.png");
+        let taken = s
+            .take_draft_uploads(&p, std::slice::from_ref(&img))
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.draft_uploads_written(&taken);
+        let s = reopen(&tmp, s);
+        assert!(unclaimed(&s, &p).is_empty());
+        s.release_draft_session(&p, "s1")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(exists(&s, &p, &img), "the page's image was deleted");
+    }
+
+    /// Two writes hold one image: one marked it written, the other was
+    /// running at the crash. It stays the page's; with neither marked it
+    /// is a draft's again.
+    #[test]
+    fn two_holds_of_one_image_after_a_crash() {
+        for marked in [true, false] {
+            let (tmp, s, p, _) = store();
+            let (img, _) = upload(&s, &p, "s1", "hero.png");
+            let take = || {
+                s.take_draft_uploads(&p, std::slice::from_ref(&img))
+                    .unwrap_or_else(|e| panic!("{e}"))
+            };
+            let first = take();
+            let _second = take();
+            if marked {
+                s.draft_uploads_written(&first);
+            }
+            let s = reopen(&tmp, s);
+            let want: Vec<String> = if marked { vec![] } else { vec![img.clone()] };
+            assert_eq!(unclaimed(&s, &p), want, "marked {marked}");
+        }
+    }
+
+    /// A write that failed before its page was written gives the image
+    /// back at once; a crash after that has nothing left to give back.
+    #[test]
+    fn a_hold_given_back_is_not_given_back_twice() {
+        let (tmp, s, p, _) = store();
+        let (img, _) = upload(&s, &p, "s1", "hero.png");
+        let taken = s
+            .take_draft_uploads(&p, std::slice::from_ref(&img))
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.give_back_draft_uploads(&p, taken);
+        let s = reopen(&tmp, s);
+        assert_eq!(unclaimed(&s, &p), [img]);
+        let held: i64 = s
+            .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM draft_held", [], |r| r.get(0))?))
+            .unwrap_or(-1);
+        assert_eq!(held, 0);
+    }
+
+    /// A database from before the holds were kept on disk (no
+    /// `draft_held`), or kept without `written`: it opens, and a hold
+    /// from such a build is given back.
+    #[test]
+    fn a_database_from_before_opens_and_keeps_its_drafts() {
+        let (tmp, s, p, _) = store();
+        let (img, _) = upload(&s, &p, "s1", "hero.png");
+        s.with_conn(|c| Ok(c.execute_batch("DROP TABLE draft_held")?))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let s = reopen(&tmp, s);
+        assert_eq!(unclaimed(&s, &p), std::slice::from_ref(&img));
+        s.take_draft_uploads(&p, std::slice::from_ref(&img))
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.with_conn(|c| Ok(c.execute_batch("ALTER TABLE draft_held DROP COLUMN written")?))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let s = reopen(&tmp, s);
+        assert_eq!(unclaimed(&s, &p), [img]);
     }
 }
