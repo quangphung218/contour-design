@@ -57,6 +57,11 @@ pub struct AppConfig {
     pub theme: Theme,
     #[serde(default)]
     pub onboarding_completed: bool,
+    /// The daemon found `app-config.json` there but could not read it, and
+    /// writes nothing over it: settings are the defaults, yet this is no
+    /// first run (no onboarding). Never sent back.
+    #[serde(default, skip_serializing)]
+    pub config_unreadable: bool,
     /// UI language tag (`en`, `vi`); absent: follow the browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
@@ -70,6 +75,13 @@ pub struct AppConfig {
 pub const DEFAULT_DESIGN_SYSTEM_KEY: &str = "designSystemId";
 
 impl AppConfig {
+    /// Onboarding is due: never finished, and not a config the daemon could
+    /// not read (its defaults are no first run).
+    #[must_use]
+    pub fn first_run(&self) -> bool {
+        !self.onboarding_completed && !self.config_unreadable
+    }
+
     /// The design system new chats default to.
     #[must_use]
     pub fn default_design_system(&self) -> Option<String> {
@@ -182,6 +194,7 @@ mod tests {
         assert_eq!(c.agent_permission_mode, PermissionMode::Auto);
         assert_eq!(c.theme, Theme::System);
         assert!(!c.onboarding_completed);
+        assert!(c.first_run());
         let patch = c.to_patch();
         assert_eq!(patch["future"], 1);
         assert_eq!(patch["model"], Value::Null);
@@ -190,6 +203,20 @@ mod tests {
 
     fn config(v: Value) -> AppConfig {
         serde_json::from_value(v).unwrap_or_default()
+    }
+
+    /// A config the daemon could not read is no first run, and its flag is
+    /// never sent back (decision #14).
+    #[test]
+    fn an_unreadable_config_is_no_first_run_and_its_flag_stays_here() {
+        let c = config(json!({"configUnreadable": true}));
+        assert!(c.config_unreadable);
+        assert!(!c.first_run());
+        assert!(c.extra.is_empty());
+        assert_eq!(c.to_patch().get("configUnreadable"), None);
+        let mut next = c.clone();
+        next.theme = Theme::Dark;
+        assert_eq!(next.patch_since(&c), json!({"theme": "dark"}));
     }
 
     #[test]

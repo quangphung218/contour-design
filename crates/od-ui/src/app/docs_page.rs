@@ -22,9 +22,10 @@ pub fn DocsPage() -> impl IntoView {
     };
     // Opened from onboarding (agent setup): a way back to it.
     let onboarding = move || {
-        shell
-            .config
-            .with(|c| c.as_ref().is_some_and(|c| !c.onboarding_completed))
+        shell.config.with(|c| {
+            c.as_ref()
+                .is_some_and(crate::settings::AppConfig::first_run)
+        })
     };
     // A link to a section (`/docs#deepseek-harness`) opens at it.
     // The router's address, not `window.location`: a link inside the app

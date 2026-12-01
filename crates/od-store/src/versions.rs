@@ -85,6 +85,13 @@ struct Manifest {
     /// outside the app (or changed there) meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     away_digest: Option<String>,
+    /// The entries of the history as it was closed, before this file's
+    /// first version opened it again ([`create_version`]): hidden, never
+    /// listed, read or restored by id (decision #8), and their snapshots
+    /// kept on disk, so a comment's page is still found by its digest
+    /// ([`read_by_digest`], od-store invariant 14). Each reopening appends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden: Vec<Entry>,
 }
 
 /// Options for [`create_version`].
@@ -114,7 +121,7 @@ fn is_version_id(id: &str) -> bool {
 ///
 /// | Operation | `Linked` | `Absent` | `Open` | `Closed` |
 /// |---|---|---|---|---|
-/// | Record a version ([`create_version`], [`ensure_current_version`]) | refused (the caller checks first, [`refuse_linked_history`]) | starts v1 | appends | wiped, starts v1 |
+/// | Record a version ([`create_version`], [`ensure_current_version`]) | refused (the caller checks first, [`refuse_linked_history`]) | starts v1 | appends | its entries hidden (snapshots kept), starts v1 |
 /// | Close ([`mark_deleted`], [`note_write`]) | skipped: nothing is read through the link | nothing | closes | stays closed |
 /// | Read ([`list_versions`], [`read_version`]) | refused | empty | its entries | empty, as `Absent`: not the file's now |
 /// | Move ([`rename_store`]) | refused | closes what the target held | moves | moves, still closed |
@@ -407,7 +414,14 @@ pub fn read_by_digest(project_dir: &Path, file_name: &str, digest: &str) -> Resu
     let Some(manifest) = manifest else {
         return Ok(None);
     };
-    for entry in manifest.entries.iter().rev() {
+    // A page of a closed history the file had before is still a page a
+    // comment stood on: its snapshot is kept, hidden ([`Manifest::hidden`]).
+    for entry in manifest
+        .entries
+        .iter()
+        .rev()
+        .chain(manifest.hidden.iter().rev())
+    {
         if entry.content_digest.as_deref().is_some_and(|d| d != digest) {
             continue;
         }
@@ -437,8 +451,9 @@ fn safe_content_path(entry: &Entry) -> String {
 
 /// Appends a snapshot of `content` and makes it current.
 ///
-/// A closed history (its file deleted or replaced) is wiped first: it is
-/// not this file's, a restore of one of its entries included.
+/// A closed history (its file deleted or replaced) is not this file's: its
+/// entries are hidden first ([`Manifest::hidden`]: never listed, read or
+/// restored by id), their snapshots kept, and the page starts at v1.
 ///
 /// # Errors
 /// [`StoreError::NotHtml`], [`StoreError::BadRequest`] for a linked
@@ -454,11 +469,21 @@ pub fn create_version(
     let (project, rel) = under_project(&dir)?;
     let mut manifest = match history {
         History::Linked => return Err(linked()),
-        History::Absent => Manifest::default(),
+        // No entries: what an earlier closing hid stays hidden.
+        History::Absent => Manifest {
+            hidden: read_manifest(&dir).map(|m| m.hidden).unwrap_or_default(),
+            ..Manifest::default()
+        },
         History::Open(manifest) => manifest,
-        History::Closed { .. } => {
-            let _ = od_fs::at::remove_tree(project, Path::new(&rel));
-            Manifest::default()
+        // Not this file's history: its entries are hidden, never removed
+        // (decision #8, invariant 14), and the page starts at v1.
+        History::Closed { mut manifest, .. } => {
+            let mut hidden = std::mem::take(&mut manifest.hidden);
+            hidden.append(&mut manifest.entries);
+            Manifest {
+                hidden,
+                ..Manifest::default()
+            }
         }
     };
     let history_dir = od_fs::at::Dir::open_made(project, Path::new(&rel))?;

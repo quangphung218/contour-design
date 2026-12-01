@@ -371,13 +371,14 @@ fn a_copy_cut_short_then_saved_can_be_duplicated_again() {
         "a save left the mark of a copy cut short"
     );
     let again = store.duplicate_project(&copy.id, None).unwrap().project;
+    // The page as it was (no history to hold it) and the save over it.
     assert_eq!(
         store
             .list_versions(&again.id, "index.html")
             .unwrap()
             .versions
             .len(),
-        1
+        2
     );
 }
 

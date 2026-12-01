@@ -823,6 +823,20 @@ mod tests {
         assert_eq!(entry(&s, &p), Some((None, Some("keep".into()))));
     }
 
+    /// The text of every version listed for `name`, oldest first.
+    fn listed_texts(s: &Store, p: &str, name: &str) -> Vec<String> {
+        s.list_versions(p, name)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .versions
+            .iter()
+            .map(|v| {
+                s.read_version(p, name, &v.id)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .1
+            })
+            .collect()
+    }
+
     /// A page deleted, then made again outside the app (the agent's
     /// shell) and renamed away and back: the deleted page's history stays
     /// closed, not the new page's.
@@ -851,9 +865,10 @@ mod tests {
             .list_versions(&p, "page.html")
             .unwrap_or_else(|e| panic!("{e}"))
             .versions;
+        // The page made outside the app is kept before the save over it.
         assert_eq!(
-            list.len(),
-            1,
+            listed_texts(&s, &p, "page.html"),
+            ["<p>agent new</p>", "<p>new save</p>"],
             "the deleted page's history came back: {list:?}"
         );
     }
@@ -994,7 +1009,11 @@ mod tests {
             .list_versions(&p, "page.html")
             .unwrap_or_else(|e| panic!("{e}"))
             .versions;
-        assert_eq!(list.len(), 1, "the old page's history came back: {list:?}");
+        assert_eq!(
+            listed_texts(&s, &p, "page.html"),
+            ["# agent notes", "<p>agent page</p>"],
+            "the old page's history came back: {list:?}"
+        );
     }
 
     /// The page renamed to markdown, that file replaced outside the app,
@@ -1028,7 +1047,12 @@ mod tests {
                 .list_versions(&p, "page.html")
                 .unwrap_or_else(|e| panic!("{e}"))
                 .versions;
-            assert_eq!(list.len(), 1, "edit {edit}: the old history came back");
+            let kept = if edit == 0 { "# edited" } else { "# written" };
+            assert_eq!(
+                listed_texts(&s, &p, "page.html"),
+                [kept, "<p>new</p>"],
+                "edit {edit}: the old history came back: {list:?}"
+            );
             // The next round starts from a page with a history of 2.
             s.write_file(&p, "page.html", b"<p>two</p>", true, None)
                 .unwrap_or_else(|e| panic!("{e}"));
@@ -1181,7 +1205,8 @@ mod tests {
                 .versions
                 .len()
         };
-        assert_eq!(len(), 3, "the edit in the app closed the history");
+        // The page as renamed back (`# edited`) is kept before the write.
+        assert_eq!(len(), 4, "the edit in the app closed the history");
         // Same through a write (the agent's tool, an API client).
         s.rename_file(&p, "page.html", "page.md")
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1191,7 +1216,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         s.write_file(&p, "page.html", b"<p>four</p>", true, None)
             .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(len(), 4, "the write in the app closed the history");
+        assert_eq!(len(), 6, "the write in the app closed the history");
+        assert_eq!(
+            listed_texts(&s, &p, "page.html")[..2],
+            ["<p>one</p>", "<p>two</p>"]
+        );
     }
 
     /// A rename undone (its records could not follow) leaves a sidecar

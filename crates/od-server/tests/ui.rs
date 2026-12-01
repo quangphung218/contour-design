@@ -95,6 +95,108 @@ async fn app_config_round_trip() {
     assert_eq!(json_of(&on_disk)["agentPermissionMode"], "ask");
 }
 
+/// Puts something unreadable at `app-config.json`.
+type MakeConfig = Box<dyn Fn(&Path)>;
+
+/// `app-config.json` there but unreadable (not a JSON object, a link, a
+/// FIFO, too large) holds settings that may matter (a BYOK key, the project
+/// locations): no write replaces it, and `GET` says so rather than
+/// answering the defaults of a first run.
+#[tokio::test]
+async fn an_unreadable_app_config_is_never_written_over() {
+    // A JSON object past the 4 MB read: valid, yet not read whole.
+    let too_large = format!(
+        "{{\"theme\": \"dark\", \"pad\": \"{}\"}}",
+        "x".repeat(5 * 1024 * 1024)
+    );
+    let cases: Vec<(&str, MakeConfig)> = vec![
+        (
+            "not json",
+            Box::new(|p: &Path| std::fs::write(p, b"{\"byok\": {\"apiKey\": \"sk-1").unwrap()),
+        ),
+        (
+            "an array",
+            Box::new(|p: &Path| std::fs::write(p, b"[1]").unwrap()),
+        ),
+        (
+            "too large",
+            Box::new(move |p: &Path| std::fs::write(p, &too_large).unwrap()),
+        ),
+        #[cfg(unix)]
+        (
+            "a link",
+            Box::new(|p: &Path| {
+                let target = p.with_file_name("elsewhere.json");
+                std::fs::write(&target, b"{\"theme\": \"dark\"}").unwrap();
+                std::os::unix::fs::symlink(&target, p).unwrap();
+            }),
+        ),
+        #[cfg(unix)]
+        (
+            "a fifo",
+            Box::new(|p: &Path| {
+                nix::unistd::mkfifo(p, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+            }),
+        ),
+    ];
+    for (what, make) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = router(state(tmp.path()));
+        let path = tmp.path().join("data/app-config.json");
+        make(&path);
+        let before = std::fs::symlink_metadata(&path).unwrap();
+        let bytes = || std::fs::read(&path).ok();
+        let held = if before.file_type().is_file() {
+            bytes()
+        } else {
+            None
+        };
+
+        let (s, b) = call(&app, "GET", "/api/app-config", None).await;
+        assert_eq!(s, StatusCode::OK, "{what}");
+        assert_eq!(json_of(&b), json!({"configUnreadable": true}), "{what}");
+        let writes = [
+            ("PUT", "/api/app-config", json!({"theme": "light"})),
+            (
+                "POST",
+                "/api/app-config/recent-dirs",
+                json!({"path": "/tmp/x"}),
+            ),
+        ];
+        for (method, uri, body) in writes {
+            let (s, b) = call(&app, method, uri, Some(body)).await;
+            assert_eq!(
+                s,
+                StatusCode::CONFLICT,
+                "{what} {method} {uri}: {}",
+                String::from_utf8_lossy(&b)
+            );
+        }
+        let after = std::fs::symlink_metadata(&path).unwrap();
+        assert_eq!(after.file_type(), before.file_type(), "{what}: replaced");
+        if before.file_type().is_file() {
+            assert_eq!(bytes(), held, "{what}: written over");
+        }
+    }
+}
+
+/// The flag `GET` answers for an unreadable config is never stored, even
+/// sent back in a patch.
+#[tokio::test]
+async fn the_unreadable_flag_is_never_stored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let (s, b) = call(
+        &app,
+        "PUT",
+        "/api/app-config",
+        Some(json!({"theme": "dark", "configUnreadable": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(json_of(&b), json!({"theme": "dark"}));
+}
+
 #[tokio::test]
 async fn import_folder_points_at_folder() {
     // `tempdir()` names start with `.tmp`, a hidden segment import refuses.

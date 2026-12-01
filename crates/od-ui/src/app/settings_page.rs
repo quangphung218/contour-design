@@ -366,6 +366,9 @@ pub fn SettingsPage() -> impl IntoView {
                     <h1>{t(T::SettingsTitle)}</h1>
                 </div>
             </header>
+            <Show when=move || shell.config.with(|c| c.as_ref().is_some_and(|c| c.config_unreadable))>
+                <p class="error-text small" role="alert" data-testid="app-config-unreadable">{t(T::AppConfigUnreadable)}</p>
+            </Show>
             <div class="settings-columns">
                 <nav class="settings-nav" aria-label=t(T::SettingsSections)>
                     {SECTIONS.into_iter().map(|(id, label)| view! {

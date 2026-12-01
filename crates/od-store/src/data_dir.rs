@@ -65,12 +65,18 @@ impl DataDir {
         self.root.join("app-config.json")
     }
 
+    /// The most of `app-config.json` that is read (as `GET /api/app-config`).
+    pub const MAX_APP_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
     /// One top-level value of `app-config.json`; `None` when the file or
-    /// key is missing or unreadable.
+    /// key is missing or unreadable. Read as the settings routes read it
+    /// (`od_fs::nofollow`): a link is not followed, a FIFO never waited on
+    /// (a run would hang), at most [`Self::MAX_APP_CONFIG_BYTES`].
     #[must_use]
     pub fn app_setting(&self, key: &str) -> Option<serde_json::Value> {
-        let bytes = std::fs::read(self.app_config_path()).ok()?;
-        let mut config: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let file = od_fs::nofollow::read_file(&self.app_config_path(), Self::MAX_APP_CONFIG_BYTES)
+            .ok()??;
+        let mut config: serde_json::Value = serde_json::from_slice(&file.bytes).ok()?;
         config.get_mut(key).map(serde_json::Value::take)
     }
 
@@ -246,6 +252,29 @@ impl MigrationLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A FIFO or a link at `app-config.json` reads as no setting, at once:
+    /// a run reading its permission mode never waits on a writer.
+    #[cfg(unix)]
+    #[test]
+    fn a_setting_is_never_read_through_a_fifo_or_a_link() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let data = DataDir::new(tmp.path());
+        let path = data.app_config_path();
+        let target = tmp.path().join("elsewhere.json");
+        std::fs::write(&target, br#"{"theme":"dark"}"#).unwrap_or_else(|e| panic!("{e}"));
+        std::os::unix::fs::symlink(&target, &path).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(data.app_setting("theme"), None, "read through a link");
+        std::fs::remove_file(&path).unwrap_or_else(|e| panic!("{e}"));
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::from_bits_truncate(0o600))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(data.app_setting("theme"));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(got, Ok(None), "a FIFO held the read");
+    }
 
     fn platform(
         os: &'static str,

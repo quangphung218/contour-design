@@ -112,16 +112,57 @@ fn config_path(store: &Store) -> PathBuf {
     store.data_dir().root().join(APP_CONFIG_FILE)
 }
 
+/// What `GET /api/app-config` answers, alone, when the file is there but
+/// cannot be read ([`StoredConfig::Unreadable`]): the UI then shows that,
+/// not first-run onboarding. Never stored: every patch drops it.
+pub const CONFIG_UNREADABLE: &str = "configUnreadable";
+
+/// The most of `app-config.json` that is read (it holds a few settings).
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// `app-config.json` as read: missing is not unreadable.
+enum StoredConfig {
+    /// No file: the settings are all defaults (first run).
+    Missing,
+    Read(Map<String, Value>),
+    /// There, but a link, a FIFO, too large, not readable or not a JSON
+    /// object: it may hold a BYOK key and the project locations, so it is
+    /// never written over (fail closed, like the memory config).
+    Unreadable(String),
+}
+
+/// Reads `app-config.json` without following a link at it, waiting on a
+/// FIFO or reading past [`MAX_CONFIG_BYTES`] (`od_fs::nofollow`).
+fn read_stored(path: &Path) -> StoredConfig {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return StoredConfig::Missing,
+        Err(e) => return StoredConfig::Unreadable(e.to_string()),
+        Ok(_) => {}
+    }
+    match od_content::nofollow::read_file(path, MAX_CONFIG_BYTES) {
+        Ok(Some(file)) => match serde_json::from_slice::<Map<String, Value>>(&file.bytes) {
+            Ok(config) => StoredConfig::Read(config),
+            Err(e) => StoredConfig::Unreadable(format!("not a JSON object: {e}")),
+        },
+        Ok(None) => StoredConfig::Unreadable("a link, a FIFO or no regular file".to_owned()),
+        Err(e) => StoredConfig::Unreadable(format!("{e:?}")),
+    }
+}
+
+/// The stored config for a read-modify-write: `{}` when there is none, an
+/// error ([`StoreError::Conflict`], nothing written) when it is there but
+/// cannot be read.
 fn read_config(path: &Path) -> Result<Map<String, Value>, StoreError> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(
-            serde_json::from_slice::<Map<String, Value>>(&bytes).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "app-config.json is not a JSON object; starting fresh");
-                Map::new()
-            }),
-        ),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
-        Err(e) => Err(e.into()),
+    match read_stored(path) {
+        StoredConfig::Missing => Ok(Map::new()),
+        StoredConfig::Read(config) => Ok(config),
+        StoredConfig::Unreadable(why) => {
+            tracing::warn!(reason = %why, "app-config.json cannot be read; not written over");
+            Err(StoreError::Conflict(format!(
+                "{} cannot be read ({why}); nothing was saved. Fix or remove that file, then try again.",
+                path.display()
+            )))
+        }
     }
 }
 
@@ -349,7 +390,14 @@ async fn get_config(State(state): State<AppState>) -> ApiResult<ApiJson<Value>> 
     let config = state
         .blocking(|s| {
             let _guard = CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            read_config(&config_path(s))
+            Ok(match read_stored(&config_path(s)) {
+                StoredConfig::Missing => Map::new(),
+                StoredConfig::Read(config) => config,
+                StoredConfig::Unreadable(why) => {
+                    tracing::warn!(reason = %why, "app-config.json cannot be read");
+                    Map::from_iter([(CONFIG_UNREADABLE.to_owned(), Value::Bool(true))])
+                }
+            })
         })
         .await?;
     Ok(ApiJson(redacted(config)))
@@ -381,6 +429,7 @@ async fn put_config(
     for key in crate::routes::manage::locations::CONFIG_KEYS {
         patch.remove(key);
     }
+    patch.remove(CONFIG_UNREADABLE);
     let config = state
         .blocking(move |s| {
             let _guard = CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());

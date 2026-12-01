@@ -66,9 +66,13 @@ enum Want {
     Refused,
     /// Refused: the page is not UTF-8 text, which no version can hold.
     NotUtf8,
+    FileExists,
 }
 
-use Want::{FileNotFound as Fnf, NotUtf8 as U, Ok as Y, Refused as R, VersionNotFound as Vnf};
+use Want::{
+    FileExists as Fe, FileNotFound as Fnf, NotUtf8 as U, Ok as Y, Refused as R,
+    VersionNotFound as Vnf,
+};
 
 struct Case {
     store: Store,
@@ -208,6 +212,38 @@ impl Case {
         out
     }
 
+    /// Every snapshot under `.file-versions` (a linked one is not ours).
+    fn snapshots(&self) -> std::collections::BTreeSet<String> {
+        let root = self.dir.join(VERSION_ROOT);
+        let mut out = std::collections::BTreeSet::new();
+        if fs::symlink_metadata(&root).is_ok_and(|m| m.is_symlink()) {
+            return out;
+        }
+        for history in fs::read_dir(&root).into_iter().flatten().flatten() {
+            if history.file_type().is_ok_and(|t| t.is_symlink()) {
+                continue;
+            }
+            for file in fs::read_dir(history.path()).into_iter().flatten().flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".html") {
+                    out.insert(name);
+                }
+            }
+        }
+        out
+    }
+
+    /// The snapshots in the history folder of the page.
+    fn page_snapshots(&self) -> std::collections::BTreeSet<String> {
+        fs::read_dir(self.history_dir(PAGE))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|f| f.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".html"))
+            .collect()
+    }
+
     fn old_id(&self) -> String {
         self.old
             .clone()
@@ -239,17 +275,53 @@ fn ops() -> Vec<Op> {
                 st.write_file(p, PAGE, b"<p>new</p>", true, None).map(drop)
             },
             check: Some(PAGE),
+            // What the page held is kept first (decision #8): the page made
+            // outside the app, its change since, a closed history's new v1.
+            // A page that is not UTF-8 cannot be kept, so it is not written.
             want: [
-                Y(Some(1)),
+                Y(Some(2)),
                 Y(Some(3)),
-                Y(Some(3)),
-                Y(Some(1)),
-                Y(Some(1)),
+                Y(Some(4)),
+                Y(Some(2)),
+                Y(Some(2)),
                 R,
                 R,
-                Y(Some(3)),
+                U,
                 Y(Some(1)),
             ],
+        },
+        Op {
+            name: "write non-UTF-8 over page",
+            before: None,
+            run: |c| {
+                let (st, p) = (&c.store, c.project.as_str());
+                st.write_file(p, PAGE, b"<p>c\xe0</p>", true, None)
+                    .map(drop)
+            },
+            check: Some(PAGE),
+            // Bytes that are no text record no version, yet what the page
+            // held is kept as for any write.
+            want: [
+                Y(Some(1)),
+                Y(Some(2)),
+                Y(Some(3)),
+                Y(Some(1)),
+                Y(Some(1)),
+                R,
+                R,
+                U,
+                Y(Some(0)),
+            ],
+        },
+        Op {
+            name: "write page no overwrite",
+            before: None,
+            run: |c| {
+                let (st, p) = (&c.store, c.project.as_str());
+                st.write_file(p, PAGE, b"<p>new</p>", false, None).map(drop)
+            },
+            check: Some(PAGE),
+            want: [Fe, Fe, Fe, Fe, Fe, R, R, Fe, Y(Some(1))],
         },
         Op {
             name: "write new txt",
@@ -531,6 +603,7 @@ fn got(res: &Result<(), StoreError>) -> Option<Want> {
         Ok(()) => None,
         Err(StoreError::FileNotFound) => Some(Fnf),
         Err(StoreError::VersionNotFound) => Some(Vnf),
+        Err(StoreError::FileExists) => Some(Fe),
         Err(StoreError::BadRequest(msg)) if msg.contains(VERSION_ROOT) => Some(R),
         Err(StoreError::BadRequest(msg)) if msg.contains("UTF-8") => Some(U),
         Err(_) => Some(Y(Some(usize::MAX))),
@@ -547,6 +620,7 @@ fn every_operation_in_every_history_state() {
                 before(&case);
             }
             let disk = case.disk();
+            let kept = case.snapshots();
             let res = (op.run)(&case);
             let cell = format!("{} × {state:?}", op.name);
             let fail = match (want, got(&res)) {
@@ -569,6 +643,13 @@ fn every_operation_in_every_history_state() {
             }
             if leaked {
                 failures.push(format!("{cell}: written through the link"));
+            }
+            // A history keeps every version (invariant 14): no op removes
+            // a snapshot, a closed history's included (decision #8).
+            let now = case.snapshots();
+            let lost: Vec<_> = kept.difference(&now).collect();
+            if !lost.is_empty() {
+                failures.push(format!("{cell}: snapshots removed {lost:?}"));
             }
         }
     }
@@ -733,4 +814,171 @@ fn a_broken_history_goes_with_a_file_that_is_not_a_page() {
     assert!(!history.exists(), "the broken history stayed");
     case.shell("page.md", "# new");
     unwrap(case.store.rename_file(&case.project, "page.md", PAGE));
+}
+
+/// A write over a page changed outside the app (`od files write`, MCP
+/// `write_file`, whose overwrite defaults to true) keeps what the page
+/// held, as restore and edit do (decision #8).
+#[test]
+fn a_write_keeps_what_the_page_held() {
+    let case = Case::new(State::OpenChanged);
+    unwrap(
+        case.store
+            .write_file(&case.project, PAGE, b"<p>new</p>", true, None),
+    );
+    let kept = unwrap(versions::list_versions(&case.dir, PAGE))
+        .iter()
+        .filter_map(|v| versions::read_version(&case.dir, PAGE, &v.id).ok())
+        .any(|(_, text)| text == "<p>shell</p>");
+    assert!(kept, "the change made outside the app is in no version");
+    assert_eq!(
+        unwrap(fs::read_to_string(case.dir.join(PAGE))),
+        "<p>new</p>"
+    );
+}
+
+/// A page that is not UTF-8 cannot be kept in a version, so a write over
+/// it is refused and the page stays, byte for byte (decision #8).
+#[test]
+fn a_write_over_a_page_that_is_not_utf8_leaves_it() {
+    let case = Case::new(State::OpenNotUtf8);
+    let res = case
+        .store
+        .write_file(&case.project, PAGE, b"<p>new</p>", true, None);
+    assert!(
+        matches!(&res, Err(StoreError::BadRequest(m)) if m.contains("UTF-8")),
+        "{res:?}"
+    );
+    assert_eq!(
+        unwrap(fs::read(case.dir.join(PAGE))),
+        b"<p>c\xe0 ph\xea</p>"
+    );
+}
+
+/// The page changed outside the app cannot be kept (its history folder
+/// cannot be written): the write is refused before the disk changes, so
+/// that change is not lost.
+#[test]
+fn a_write_whose_page_cannot_be_kept_leaves_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = Case::new(State::OpenChanged);
+    let history = case.history_dir(PAGE);
+    let mode = |m| unwrap(fs::set_permissions(&history, fs::Permissions::from_mode(m)));
+    mode(0o555);
+    let res = case
+        .store
+        .write_file(&case.project, PAGE, b"<p>new</p>", true, None);
+    mode(0o755);
+    assert!(res.is_err(), "{res:?}");
+    assert_eq!(
+        unwrap(fs::read_to_string(case.dir.join(PAGE))),
+        "<p>shell</p>"
+    );
+}
+
+/// Listing a closed history (a GET of the Versions panel) hides it and
+/// keeps its snapshots on disk (decision #8, invariant 14).
+#[test]
+fn listing_a_closed_history_keeps_its_snapshots() {
+    for state in [State::ClosedDeleted, State::ClosedReplaced] {
+        let case = Case::new(state);
+        let before = case.page_snapshots();
+        assert_eq!(before.len(), 2, "setup {state:?}");
+        let list = unwrap(case.store.list_versions(&case.project, PAGE)).versions;
+        assert_eq!(list.len(), 1, "{state:?}");
+        let after = case.page_snapshots();
+        assert!(
+            after.is_superset(&before),
+            "{state:?}: {before:?} -> {after:?}"
+        );
+        assert_eq!(after.len(), 3, "{state:?}");
+    }
+}
+
+/// A hidden entry is no version of the page now: not read, not restored
+/// by its id (#211), yet a comment's page is found by its digest.
+#[test]
+fn a_hidden_entry_is_read_only_by_its_digest() {
+    let case = Case::new(State::ClosedDeleted);
+    unwrap(case.store.list_versions(&case.project, PAGE));
+    let old = case.old_id();
+    assert!(matches!(
+        case.store.read_version(&case.project, PAGE, &old),
+        Err(StoreError::VersionNotFound)
+    ));
+    assert!(matches!(
+        case.store.restore_version(&case.project, PAGE, &old, None),
+        Err(StoreError::VersionNotFound)
+    ));
+    assert_eq!(
+        unwrap(fs::read_to_string(case.dir.join(PAGE))),
+        "<p>shell</p>"
+    );
+    let digest = versions::content_digest("<p>one</p>");
+    assert_eq!(
+        unwrap(versions::read_by_digest(&case.dir, PAGE, &digest)).as_deref(),
+        Some("<p>one</p>")
+    );
+}
+
+/// Closed and opened again twice: what each closing hid is kept, appended.
+#[test]
+fn a_history_closed_twice_keeps_both_hidden() {
+    let case = Case::new(State::ClosedDeleted);
+    case.write(PAGE, "<p>three</p>");
+    unwrap(case.store.delete_file(&case.project, PAGE));
+    case.shell(PAGE, "<p>four</p>");
+    let list = unwrap(case.store.list_versions(&case.project, PAGE)).versions;
+    assert_eq!(list.len(), 1);
+    for text in ["<p>one</p>", "<p>two</p>", "<p>shell</p>", "<p>three</p>"] {
+        let digest = versions::content_digest(text);
+        assert_eq!(
+            unwrap(versions::read_by_digest(&case.dir, PAGE, &digest)).as_deref(),
+            Some(text),
+            "{text}"
+        );
+    }
+    assert_eq!(case.page_snapshots().len(), 5);
+}
+
+/// A manifest whose own entries are gone (none it can read) but that hid a
+/// closed history: the next version starts the page again and keeps what
+/// was hidden.
+#[test]
+fn a_history_with_no_entries_keeps_what_it_hid() {
+    let case = Case::new(State::ClosedDeleted);
+    unwrap(case.store.list_versions(&case.project, PAGE));
+    let manifest = case.history_dir(PAGE).join("manifest.json");
+    let mut json: serde_json::Value =
+        unwrap(serde_json::from_str(&unwrap(fs::read_to_string(&manifest))));
+    json["entries"] = serde_json::json!([]);
+    unwrap(fs::write(&manifest, json.to_string()));
+    case.write(PAGE, "<p>after</p>");
+    let digest = versions::content_digest("<p>one</p>");
+    assert_eq!(
+        unwrap(versions::read_by_digest(&case.dir, PAGE, &digest)).as_deref(),
+        Some("<p>one</p>")
+    );
+}
+
+/// A page that is a link: the write is refused (no write through a link),
+/// and what the link points to is never taken into the page's history.
+#[test]
+fn a_write_over_a_page_that_is_a_link_keeps_nothing_of_its_target() {
+    let case = Case::new(State::Open);
+    // In the project (one outside is refused as escaping it, before).
+    let target = case.dir.join("other.html");
+    unwrap(fs::write(&target, "<p>elsewhere</p>"));
+    unwrap(fs::remove_file(case.dir.join(PAGE)));
+    unwrap(std::os::unix::fs::symlink(&target, case.dir.join(PAGE)));
+    let res = case
+        .store
+        .write_file(&case.project, PAGE, b"<p>new</p>", true, None);
+    assert!(matches!(res, Err(StoreError::BadRequest(_))), "{res:?}");
+    let digest = versions::content_digest("<p>elsewhere</p>");
+    assert_eq!(
+        unwrap(versions::read_by_digest(&case.dir, PAGE, &digest)),
+        None
+    );
+    assert_eq!(unwrap(fs::read_to_string(&target)), "<p>elsewhere</p>");
 }
