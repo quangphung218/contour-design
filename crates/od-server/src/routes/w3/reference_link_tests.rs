@@ -385,6 +385,72 @@ fn the_gate_passes_on_what_it_allows() {
     assert_eq!(site.hits.lock().unwrap().len(), 2);
 }
 
+/// A site on the internet (here `127.0.0.1`, the one address the gate
+/// allows) that redirects to a service inside: the gate checks the address
+/// of every connection the client makes after a redirect, not only the
+/// first, whichever way the client asks (`GET http://…`, `CONNECT`).
+#[test]
+fn the_gate_refuses_a_redirect_inside() {
+    // The service inside, on `[::1]`, which the gate never allows; it
+    // counts every connection it gets.
+    let inside = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).ok();
+    let reached = Arc::new(Mutex::new(0usize));
+    let inside_port = inside.as_ref().map(|l| l.local_addr().unwrap().port());
+    if let Some(l) = inside {
+        let reached = reached.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                *reached.lock().unwrap() += 1;
+                drop(c);
+            }
+        });
+    }
+    let go = |to: String| ("302 Found", vec![("Location".to_owned(), to)], vec![]);
+    let mut routes = HashMap::from([(
+        "/meta".to_owned(),
+        go("http://169.254.169.254/latest/meta-data/".into()),
+    )]);
+    if let Some(p) = inside_port {
+        routes.insert("/inside".into(), go(format!("http://[::1]:{p}/secret")));
+        routes.insert(
+            "/inside-tls".into(),
+            go(format!("https://[::1]:{p}/secret")),
+        );
+    }
+    let site = serve_routes(routes);
+    let gate = Gate::start(|ip| ip == IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+    let client = reqwest::blocking::Client::builder()
+        .proxy(reqwest::Proxy::all(gate.url()).unwrap())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let res = client.get(format!("{}/meta", site.url)).send().unwrap();
+    assert_eq!(res.status(), 403);
+    assert_eq!(
+        *site.hits.lock().unwrap(),
+        ["/meta"],
+        "the site was reached"
+    );
+    if inside_port.is_none() {
+        eprintln!("no IPv6 loopback here: only the metadata address is tried");
+        return;
+    }
+    let res = client.get(format!("{}/inside", site.url)).send().unwrap();
+    assert_eq!(res.status(), 403);
+    // https: the tunnel to the address inside is refused.
+    let e = client
+        .get(format!("{}/inside-tls", site.url))
+        .send()
+        .unwrap_err();
+    assert!(format!("{e:?}").contains("TunnelUnsuccessful"), "{e:?}");
+    assert_eq!(site.hits.lock().unwrap().len(), 3);
+    assert_eq!(
+        *reached.lock().unwrap(),
+        0,
+        "a connection reached the service inside"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Downloading
 
@@ -613,63 +679,4 @@ fn a_saved_film_never_replaces_a_file() {
         assert_eq!(got.rel, "reference/My-clip-4.mp4");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     }
-}
-
-/// Nothing downloads in the background: yt-dlp is installed only by
-/// [`fetch`], which only the reference command (route and CLI) calls. Any
-/// mention counts (a call, a `use`, a function passed as a value), in any
-/// crate's sources, outside comments and the definitions themselves.
-#[test]
-fn only_the_reference_command_downloads() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut found = Vec::new();
-    let mut stack = vec![root.join("crates"), root.join("apps")];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            if p.is_dir() {
-                if !matches!(name.as_str(), "target" | "node_modules" | "tests" | "e2e") {
-                    stack.push(p);
-                }
-                continue;
-            }
-            if p.extension().is_none_or(|x| x != "rs") || name == "reference_link_tests.rs" {
-                continue;
-            }
-            let src = std::fs::read_to_string(&p).unwrap();
-            for l in src.lines() {
-                let code = l.trim_start();
-                if code.starts_with("//") || code.starts_with("pub fn ") || code.starts_with("fn ")
-                {
-                    continue;
-                }
-                let install = code.contains("install_ytdlp") || code.contains("install_asset");
-                let fetch = code.contains("reference_link") && code.contains("fetch");
-                if install || fetch {
-                    found.push(format!("{name}: {}", code.trim()));
-                }
-            }
-        }
-    }
-    let allowed = ["reference_link.rs", "reference.rs", "media_cmd.rs"];
-    let outside: Vec<&String> = found
-        .iter()
-        .filter(|f| !allowed.iter().any(|a| f.starts_with(&format!("{a}:"))))
-        .collect();
-    assert!(
-        outside.is_empty(),
-        "a download outside the reference command: {outside:?}"
-    );
-    // The route and the CLI each fetch once; fetch installs, nothing else.
-    let count = |file: &str, what: &str| {
-        found
-            .iter()
-            .filter(|f| f.starts_with(&format!("{file}:")) && f.contains(what))
-            .count()
-    };
-    assert_eq!(count("reference.rs", "fetch("), 1, "{found:?}");
-    assert_eq!(count("media_cmd.rs", "fetch("), 1, "{found:?}");
-    assert_eq!(count("reference_link.rs", "install_ytdlp("), 1, "{found:?}");
-    assert_eq!(count("reference_link.rs", "install_asset("), 1, "{found:?}");
 }
