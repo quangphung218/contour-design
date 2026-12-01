@@ -1,7 +1,7 @@
 //! Shared harness for run tests: a real daemon on a loopback port, mock
 //! agent CLIs (shell scripts) first on `PATH`, and a tiny SSE client.
 
-#![allow(dead_code, clippy::unwrap_used)] // each test binary uses a subset
+#![allow(dead_code, unused_macros, clippy::unwrap_used)] // each test binary uses a subset
 
 use od_content::{ContentRoots, ContentStore};
 use od_contracts::{CreateProjectRequest, CreateProjectResponse, CreateRunResponse};
@@ -12,6 +12,151 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// The bundled content folder of this repository.
+pub fn content_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")
+}
+
+/// The config of a daemon on loopback with no token, resources at `resource_root`.
+pub fn server_config(
+    resource_root: PathBuf,
+    ports: Vec<u16>,
+    daemon_url: Option<String>,
+) -> ServerConfig {
+    ServerConfig {
+        host: "127.0.0.1".to_owned(),
+        ports,
+        api_token: None,
+        allowed_origins: Vec::new(),
+        resource_root,
+        daemon_url,
+        mcp_daemon_url: true,
+    }
+}
+
+/// An `AppState` of these parts, with a fresh preview and the platform from env.
+pub fn assemble(
+    store: Store,
+    content: ContentStore,
+    config: ServerConfig,
+    runs: Arc<RunContext>,
+) -> AppState {
+    AppState {
+        store: Arc::new(store),
+        content: Arc::new(content),
+        config: Arc::new(config),
+        runs,
+        preview: od_server::Preview::default(),
+        platform: od_server::Platform::from_env(),
+    }
+}
+
+/// A router state over a new store at `data`: content from `roots`,
+/// resources at `resource_root`, port 7456 and no daemon URL, runs under
+/// `data/runs` with the engine from env. No server listens.
+pub fn state(data: &Path, roots: ContentRoots, resource_root: &Path) -> AppState {
+    assemble(
+        Store::open(DataDir::new(data)).unwrap(),
+        ContentStore::load(roots),
+        server_config(resource_root.to_path_buf(), vec![7456], None),
+        Arc::new(RunContext::new(
+            Arc::new(od_runs::Runs::new(data.join("runs"))),
+            EngineConfig::from_env(),
+        )),
+    )
+}
+
+/// [`state`] under `tmp` as the UI routes see it: data in `tmp/data` (also
+/// the user content root), no bundled content.
+pub fn state_in(tmp: &Path) -> AppState {
+    let data = tmp.join("data");
+    let empty = tmp.join("no-content");
+    state(
+        &data,
+        ContentRoots::bundled(&empty).with_user_root(&data),
+        &empty,
+    )
+}
+
+/// Sends one request to `app`: a JSON body when `body` is given.
+pub async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (axum::http::StatusCode, Vec<u8>) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(v) => {
+            req = req.header(axum::http::header::CONTENT_TYPE, "application/json");
+            axum::body::Body::from(v.to_string())
+        }
+        None => axum::body::Body::empty(),
+    };
+    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = res.status();
+    (
+        status,
+        res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+    )
+}
+
+pub fn json_of(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap()
+}
+
+/// `Renderer` methods that fail as `RenderError::Unsupported`, for a fake
+/// renderer that does only what its test needs: `unsupported!(print_pdf);`
+/// in its `impl Renderer`.
+macro_rules! unsupported {
+    (render_slides) => {
+        fn render_slides<'a>(
+            &'a self,
+            _: &'a ::od_export::RenderTarget,
+            _: ::od_export::DeckMode,
+        ) -> ::futures_util::future::BoxFuture<'a, ::od_export::RenderResult<::od_export::Slides>>
+        {
+            Box::pin(async { Err(::od_export::RenderError::Unsupported("slides")) })
+        }
+    };
+    (render_frames) => {
+        fn render_frames<'a>(
+            &'a self,
+            _: &'a ::od_export::RenderTarget,
+            _: ::od_export::FrameOptions,
+            _: &'a ::std::path::Path,
+        ) -> ::futures_util::future::BoxFuture<'a, ::od_export::RenderResult<::od_export::FrameSet>>
+        {
+            Box::pin(async { Err(::od_export::RenderError::Unsupported("frames")) })
+        }
+    };
+    (print_pdf) => {
+        fn print_pdf<'a>(
+            &'a self,
+            _: &'a ::od_export::RenderTarget,
+            _: ::od_export::DeckMode,
+        ) -> ::futures_util::future::BoxFuture<'a, ::od_export::RenderResult<Vec<u8>>> {
+            Box::pin(async { Err(::od_export::RenderError::Unsupported("pdf")) })
+        }
+    };
+    (capture_page) => {
+        fn capture_page<'a>(
+            &'a self,
+            _: &'a ::od_export::RenderTarget,
+            _: ::od_export::CaptureOptions,
+        ) -> ::futures_util::future::BoxFuture<'a, ::od_export::RenderResult<Vec<u8>>> {
+            Box::pin(async { Err(::od_export::RenderError::Unsupported("capture")) })
+        }
+    };
+    ($($method:ident),+ $(,)?) => {
+        $(common::unsupported!($method);)+
+    };
+}
+#[allow(unused_imports)] // each test binary uses a subset
+pub(crate) use unsupported;
 
 pub struct Daemon {
     pub tmp: tempfile::TempDir,
@@ -82,22 +227,16 @@ pub async fn daemon_with(opts: Options) -> Daemon {
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let state = AppState {
-        store: Arc::new(store),
-        content: Arc::new(content),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: vec![addr.port()],
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: content_root,
-            daemon_url: Some(format!("http://{addr}")),
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(RunContext::new(Arc::clone(&runs), engine)),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
+    let state = assemble(
+        store,
+        content,
+        server_config(
+            content_root,
+            vec![addr.port()],
+            Some(format!("http://{addr}")),
+        ),
+        Arc::new(RunContext::new(Arc::clone(&runs), engine)),
+    );
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let served = tokio::spawn(od_server::serve_until(listener, state.clone(), async {
         if stopped.await.is_err() {

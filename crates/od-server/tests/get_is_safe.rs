@@ -28,11 +28,19 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+#[path = "common/scan.rs"]
+mod scan;
+
+use scan::{
+    FnDef, Names, Sources, collect_fns, collect_names, module_of, parse, resolve, routes, segments,
+    src,
+};
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use syn::Expr;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{Expr, UseTree};
 
 /// `GET` routes that do more than read: path, why.
 const KEPT: &[(&str, &str)] = &[
@@ -46,230 +54,8 @@ const KEPT: &[(&str, &str)] = &[
     ),
 ];
 
-#[derive(Clone)]
-struct FnDef {
-    module: Vec<String>,
-    file: PathBuf,
-    item: syn::ItemFn,
-}
-
-/// A file's `use` names: name → full path.
-#[derive(Default)]
-struct Names {
-    uses: HashMap<String, Vec<String>>,
-}
-
-fn add_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut HashMap<String, Vec<String>>) {
-    match tree {
-        UseTree::Path(p) => {
-            prefix.push(p.ident.to_string());
-            add_use(&p.tree, prefix, out);
-            prefix.pop();
-        }
-        UseTree::Name(n) => {
-            let mut full = prefix.clone();
-            full.push(n.ident.to_string());
-            out.insert(n.ident.to_string(), full);
-        }
-        UseTree::Rename(r) => {
-            let mut full = prefix.clone();
-            full.push(r.ident.to_string());
-            out.insert(r.rename.to_string(), full);
-        }
-        UseTree::Group(g) => g.items.iter().for_each(|t| add_use(t, prefix, out)),
-        UseTree::Glob(_) => {}
-    }
-}
-
-/// Whether attributes leave the item out of a non-test build.
-fn test_only(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| {
-        a.path().is_ident("test")
-            || (a.path().is_ident("cfg")
-                && a.parse_args::<syn::Path>()
-                    .is_ok_and(|p| p.is_ident("test")))
-    })
-}
-
-fn collect_names(items: &[syn::Item], names: &mut Names) {
-    for item in items {
-        match item {
-            syn::Item::Use(u) if !test_only(&u.attrs) => {
-                add_use(&u.tree, &mut Vec::new(), &mut names.uses);
-            }
-            syn::Item::Mod(m) if !test_only(&m.attrs) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_names(inner, names);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn collect_fns(items: &[syn::Item], module: &[String], file: &Path, out: &mut Vec<FnDef>) {
-    for item in items {
-        match item {
-            syn::Item::Fn(f) if !test_only(&f.attrs) => out.push(FnDef {
-                module: module.to_vec(),
-                file: file.to_path_buf(),
-                item: f.clone(),
-            }),
-            syn::Item::Mod(m) if !test_only(&m.attrs) => {
-                if let Some((_, inner)) = &m.content {
-                    let mut sub = module.to_vec();
-                    sub.push(m.ident.to_string());
-                    collect_fns(inner, &sub, file, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The module path of source file `rel` (relative to `src`).
-fn module_of(rel: &Path) -> Vec<String> {
-    let mut parts: Vec<String> = rel
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    let last = parts.pop().unwrap();
-    let stem = last.trim_end_matches(".rs");
-    if stem != "mod" && stem != "lib" && stem != "main" {
-        parts.push(stem.to_owned());
-    }
-    parts
-}
-
-fn segments(path: &syn::Path) -> Vec<String> {
-    path.segments.iter().map(|s| s.ident.to_string()).collect()
-}
-
-/// `path` with its first name expanded through the file's `use`s.
-fn resolve(path: &syn::Path, names: &Names) -> Vec<String> {
-    let segs = segments(path);
-    match names.uses.get(&segs[0]) {
-        Some(full) => full
-            .iter()
-            .cloned()
-            .chain(segs[1..].iter().cloned())
-            .collect(),
-        None => segs,
-    }
-}
-
-fn is_routing(full: &[String], name: &str) -> bool {
-    full.last().is_some_and(|l| l == name) && full.iter().any(|s| s == "routing")
-}
-
-/// A `GET` found: the route path it was given under, its handler.
-struct Get {
-    route: Option<String>,
-    handler: Expr,
-    line: usize,
-}
-
-struct Finder<'a> {
-    names: &'a Names,
-    route: Option<String>,
-    found: Vec<Get>,
-}
-
-impl Finder<'_> {
-    fn push(&mut self, handler: &Expr) {
-        self.found.push(Get {
-            route: self.route.clone(),
-            handler: handler.clone(),
-            line: line_of(handler),
-        });
-    }
-
-    /// Whether `e` is (a method chain on) a call of an axum routing fn.
-    fn method_router(&self, e: &Expr) -> bool {
-        match e {
-            Expr::MethodCall(m) => self.method_router(&m.receiver),
-            Expr::Call(c) => match &*c.func {
-                Expr::Path(p) => resolve(&p.path, self.names).iter().any(|s| s == "routing"),
-                _ => false,
-            },
-            Expr::Paren(p) => self.method_router(&p.expr),
-            _ => false,
-        }
-    }
-}
-
 fn line_of<T: syn::spanned::Spanned>(e: &T) -> usize {
     e.span().start().line
-}
-
-/// Whether `e` names `GET` (`MethodFilter::GET`, `….or(MethodFilter::GET)`).
-fn names_get(e: &Expr) -> bool {
-    struct Seen(bool);
-    impl<'ast> Visit<'ast> for Seen {
-        fn visit_path_segment(&mut self, s: &'ast syn::PathSegment) {
-            self.0 |= s.ident == "GET";
-            visit::visit_path_segment(self, s);
-        }
-    }
-    let mut seen = Seen(false);
-    seen.visit_expr(e);
-    seen.0
-}
-
-impl<'ast> Visit<'ast> for Finder<'_> {
-    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        if !test_only(&m.attrs) {
-            visit::visit_item_mod(self, m);
-        }
-    }
-
-    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        if !test_only(&f.attrs) {
-            visit::visit_item_fn(self, f);
-        }
-    }
-
-    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
-        let name = m.method.to_string();
-        if name == "route" && m.args.len() == 2 {
-            self.visit_expr(&m.receiver);
-            let path = match &m.args[0] {
-                Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(s),
-                    ..
-                }) => Some(s.value()),
-                _ => None,
-            };
-            let outer = std::mem::replace(&mut self.route, path);
-            self.visit_expr(&m.args[1]);
-            self.route = outer;
-            return;
-        }
-        if name == "get" && m.args.len() == 1 && self.method_router(&m.receiver) {
-            self.push(&m.args[0]);
-        }
-        if name == "on"
-            && m.args.len() == 2
-            && names_get(&m.args[0])
-            && self.method_router(&m.receiver)
-        {
-            self.push(&m.args[1]);
-        }
-        visit::visit_expr_method_call(self, m);
-    }
-
-    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
-        if let Expr::Path(p) = &*c.func {
-            let full = resolve(&p.path, self.names);
-            if is_routing(&full, "get") && c.args.len() == 1 {
-                self.push(&c.args[0]);
-            }
-            if is_routing(&full, "on") && c.args.len() == 2 && names_get(&c.args[0]) {
-                self.push(&c.args[1]);
-            }
-        }
-        visit::visit_expr_call(self, c);
-    }
 }
 
 /// The `fn` that `path` (written in file `file` of module `module`) names
@@ -459,30 +245,6 @@ fn side_effect(
     None
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
-/// Parsed sources: (relative path, file).
-type Sources = Vec<(PathBuf, syn::File)>;
-
-fn gets(file: &syn::File, names: &Names) -> Vec<Get> {
-    let mut finder = Finder {
-        names,
-        route: None,
-        found: Vec::new(),
-    };
-    finder.visit_file(file);
-    finder.found
-}
-
 /// What breaks the rule in `sources`: `file:line route: why`.
 fn violations(sources: &Sources) -> Vec<String> {
     let mut fns = Vec::new();
@@ -497,7 +259,7 @@ fn violations(sources: &Sources) -> Vec<String> {
     let mut out = Vec::new();
     for (rel, file) in sources {
         let names = &names_of[rel];
-        for get in gets(file, names) {
+        for get in routes(file, names, "get") {
             let route = get.route.as_deref().unwrap_or("(no route path)");
             let at = format!("{}:{} {route}", rel.display(), get.line);
             let handler = match &get.handler {
@@ -527,24 +289,6 @@ fn violations(sources: &Sources) -> Vec<String> {
     out
 }
 
-fn parse(text: &str) -> syn::File {
-    syn::parse_file(text).unwrap()
-}
-
-fn src() -> Sources {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
-    files.sort();
-    files
-        .into_iter()
-        .map(|p| {
-            let text = std::fs::read_to_string(&p).unwrap();
-            (p.strip_prefix(&root).unwrap().to_path_buf(), parse(&text))
-        })
-        .collect()
-}
-
 #[test]
 fn every_get_route_only_reads() {
     let bad = violations(&src());
@@ -569,7 +313,7 @@ fn every_kept_route_is_a_get_that_does_more_than_read() {
     }
     let mut writing = Vec::new();
     for (rel, file) in &sources {
-        for get in gets(file, &names_of[rel]) {
+        for get in routes(file, &names_of[rel], "get") {
             let Expr::Path(p) = &get.handler else {
                 continue;
             };

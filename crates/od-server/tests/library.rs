@@ -9,14 +9,12 @@
 
 mod common;
 
+use common::content_root;
+
 use common::{Daemon, Options, PROBES, daemon_with, write_mock};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-fn content_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")
-}
 
 async fn daemon() -> Daemon {
     daemon_with(Options {

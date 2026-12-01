@@ -2,16 +2,19 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+mod common;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use common::content_root;
 use http_body_util::BodyExt;
-use od_content::{ContentRoots, ContentStore};
+use od_content::ContentRoots;
 use od_contracts::{
     CreateProjectRequest, CreateProjectResponse, FileVersionsResponse, ProjectManifest,
     ProjectMetadata, ProjectsResponse,
 };
-use od_server::{AppState, ServerConfig, router};
-use od_store::{DataDir, PROJECT_MANIFEST_PATH, Store};
+use od_server::{AppState, router};
+use od_store::PROJECT_MANIFEST_PATH;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,34 +26,14 @@ struct Harness {
     state: AppState,
 }
 
-fn content_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")
-}
-
 fn harness_with(resource_root: &Path) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
-    let store = Store::open(DataDir::new(&data)).unwrap();
-    let content = ContentStore::load(ContentRoots::bundled(resource_root).with_user_root(&data));
-    let state = AppState {
-        store: Arc::new(store),
-        content: Arc::new(content),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: vec![7456],
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: resource_root.to_path_buf(),
-            daemon_url: None,
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(od_server::RunContext::new(
-            Arc::new(od_runs::Runs::new(data.join("runs"))),
-            od_runtime::EngineConfig::from_env(),
-        )),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
+    let state = common::state(
+        &data,
+        ContentRoots::bundled(resource_root).with_user_root(&data),
+        resource_root,
+    );
     Harness {
         _tmp: tmp,
         data,

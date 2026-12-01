@@ -20,12 +20,16 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+#[path = "common/scan.rs"]
+mod scan;
+
+use scan::{item_attrs, name, rust_files, test_only};
+
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use syn::ext::IdentExt;
+use std::path::Path;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
-use syn::{Expr, Meta, Token, UseTree};
+use syn::{Expr, Token, UseTree};
 
 /// The folders and files scanned, relative to this crate: the content
 /// routes read the design templates' examples (a user template is the
@@ -56,66 +60,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "`Store::read_file` of a project's media (assets chat): project files, as above",
     ),
 ];
-
-/// Whether a `cfg` predicate holds only when `test` does: `test`,
-/// `all(…, test, …)`, `any(…)` of such predicates only; never `not(…)`.
-fn test_only_cfg(meta: &Meta) -> bool {
-    match meta {
-        Meta::Path(p) => p.is_ident("test"),
-        Meta::List(list) => {
-            let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            else {
-                return false;
-            };
-            if list.path.is_ident("all") {
-                nested.iter().any(test_only_cfg)
-            } else if list.path.is_ident("any") {
-                !nested.is_empty() && nested.iter().all(test_only_cfg)
-            } else {
-                false
-            }
-        }
-        Meta::NameValue(_) => false,
-    }
-}
-
-/// Whether `attrs` make their item one built only for tests.
-fn test_only(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| {
-        let path = a.path();
-        if path.is_ident("cfg") {
-            return a.parse_args::<Meta>().is_ok_and(|m| test_only_cfg(&m));
-        }
-        // `#[test]`, `#[tokio::test]`.
-        path.segments.last().is_some_and(|s| s.ident == "test")
-    })
-}
-
-fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
-    use syn::Item;
-    match item {
-        Item::Const(i) => &i.attrs,
-        Item::Enum(i) => &i.attrs,
-        Item::ExternCrate(i) => &i.attrs,
-        Item::Fn(i) => &i.attrs,
-        Item::ForeignMod(i) => &i.attrs,
-        Item::Impl(i) => &i.attrs,
-        Item::Macro(i) => &i.attrs,
-        Item::Mod(i) => &i.attrs,
-        Item::Static(i) => &i.attrs,
-        Item::Struct(i) => &i.attrs,
-        Item::Trait(i) => &i.attrs,
-        Item::TraitAlias(i) => &i.attrs,
-        Item::Type(i) => &i.attrs,
-        Item::Union(i) => &i.attrs,
-        Item::Use(i) => &i.attrs,
-        _ => &[],
-    }
-}
-
-fn name(ident: &syn::Ident) -> String {
-    ident.unraw().to_string()
-}
 
 /// The names a file gives paths: `use a::b as c` (c → a::b), `use a::b`
 /// (b → a::b), `use a::{self as m}` (m → a), `type F = std::fs::File`
@@ -379,17 +323,6 @@ fn reads(src: &str) -> Vec<(&'static str, usize, String)> {
         }
     }
     found
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
 }
 
 #[test]

@@ -6,8 +6,13 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+#[path = "common/scan.rs"]
+mod scan;
+
+use scan::rust_files;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Calls that start a task without the caller's span.
 const DIRECT: &[&str] = &[
@@ -34,17 +39,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "unit test's stub releases server, not a route",
     ),
 ];
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// Direct spawn calls per file (relative to `src/`, `/`-separated),
 /// with the lines, comments left out.

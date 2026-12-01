@@ -3,21 +3,22 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
-use od_content::{ContentRoots, ContentStore};
+use od_content::ContentRoots;
 use od_contracts::CreateProjectRequest;
 use od_export::image::{png_size, solid_png};
 use od_export::{
-    CaptureOptions, DeckMode, FrameOptions, ImageFormat, RenderError, RenderResult, RenderTarget,
-    Renderer, Slides,
+    CaptureOptions, DeckMode, ImageFormat, RenderError, RenderResult, RenderTarget, Renderer,
+    Slides,
 };
+use od_server::AppState;
 use od_server::routes::export::routes_with;
-use od_server::{AppState, ServerConfig};
-use od_store::{DataDir, Store};
 use serde_json::{Value, json};
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -76,14 +77,7 @@ impl Renderer for Fake {
             })
         })
     }
-    fn render_frames<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: FrameOptions,
-        _: &'a std::path::Path,
-    ) -> BoxFuture<'a, RenderResult<od_export::FrameSet>> {
-        Box::pin(async { Err(RenderError::Unsupported("frames")) })
-    }
+    common::unsupported!(render_frames);
     fn print_pdf<'a>(
         &'a self,
         target: &'a RenderTarget,
@@ -122,25 +116,7 @@ fn harness_with(fake: Fake) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     let empty = tmp.path().join("content");
-    let state = AppState {
-        store: Arc::new(Store::open(DataDir::new(&data)).unwrap()),
-        content: Arc::new(ContentStore::load(ContentRoots::bundled(&empty))),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: vec![7456],
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: empty,
-            daemon_url: None,
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(od_server::RunContext::new(
-            Arc::new(od_runs::Runs::new(data.join("runs"))),
-            od_runtime::EngineConfig::from_env(),
-        )),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
+    let state = common::state(&data, ContentRoots::bundled(&empty), &empty);
     let fake = Arc::new(fake);
     let app = routes_with(Arc::clone(&fake) as Arc<dyn Renderer>).with_state(state.clone());
     Harness {

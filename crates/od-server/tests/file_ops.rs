@@ -6,61 +6,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use od_content::{ContentRoots, ContentStore};
-use od_server::{AppState, ServerConfig, router};
-use od_store::{DataDir, Store};
-use serde_json::{Value, json};
+use od_server::router;
+use serde_json::json;
 use std::io::Read;
-use std::path::Path;
-use std::sync::Arc;
 use tower::ServiceExt;
 
-fn state(tmp: &Path) -> AppState {
-    let data = tmp.join("data");
-    let empty = tmp.join("no-content");
-    AppState {
-        store: Arc::new(Store::open(DataDir::new(&data)).unwrap()),
-        content: Arc::new(ContentStore::load(
-            ContentRoots::bundled(&empty).with_user_root(&data),
-        )),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: vec![7456],
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: empty,
-            daemon_url: None,
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(od_server::RunContext::new(
-            Arc::new(od_runs::Runs::new(data.join("runs"))),
-            od_runtime::EngineConfig::from_env(),
-        )),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    }
-}
+mod common;
 
-async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Vec<u8>) {
-    let mut req = Request::builder().method(method).uri(uri);
-    let body = match body {
-        Some(v) => {
-            req = req.header(header::CONTENT_TYPE, "application/json");
-            Body::from(v.to_string())
-        }
-        None => Body::empty(),
-    };
-    let res = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
-    let status = res.status();
-    (
-        status,
-        res.into_body().collect().await.unwrap().to_bytes().to_vec(),
-    )
-}
-
-fn json_of(bytes: &[u8]) -> Value {
-    serde_json::from_slice(bytes).unwrap()
-}
+use common::{call, json_of, state_in as state};
 
 /// A project with `files` (name, content) written through the API.
 async fn project(app: &Router, files: &[(&str, &str)]) -> String {
