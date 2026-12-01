@@ -13,7 +13,7 @@
 // says its message and place.
 //
 // Idempotent: a wasm with no `name` section is left as it is.
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dist = process.argv[2];
@@ -57,6 +57,12 @@ function withoutNames(bytes) {
   return dropped ? Buffer.concat(kept) : null;
 }
 
+// No bundle yet (a script test's stand-in tree, a skipped build): nothing
+// to strip; a scenario that needs the page says so itself.
+if (!existsSync(join(dist, 'index.html'))) {
+  console.log(`[e2e] no UI bundle in ${dist}: no wasm name section to drop`);
+  process.exit(0);
+}
 const index = readFileSync(join(dist, 'index.html'), 'utf8');
 const wasms = readdirSync(dist).filter((f) => f.endsWith('_bg.wasm'));
 if (wasms.length === 0) throw new Error(`no *_bg.wasm in ${dist}`);
