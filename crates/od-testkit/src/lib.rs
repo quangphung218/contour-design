@@ -8,6 +8,7 @@
 //! itself, so a test that takes names from here does not trust it blindly.
 
 pub mod atomic;
+pub mod slides;
 
 use proptest::prelude::*;
 use proptest::test_runner::Config;
