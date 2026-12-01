@@ -6,14 +6,15 @@
 // layout and focus fixes from the design review: the tool panel is a sheet
 // under the page at 1024, Studio switches Chat · Preview · Files at 390,
 // onboarding and Projects stay inside 390, a transparent color shows a
-// checker, no tooltip over an open popover, menus and panels take focus and
-// give it back, the run line stays one live region.
+// checker, no tooltip over an open popover, tooltips whole above every
+// scroller (Chromium and WebKit), menus and panels take focus and give it
+// back, the run line stays one live region.
 //
 // Port: OD_E2E_PORT + 10 (or OD_E2E_A11Y_PORT). Run through ./run.sh.
 // OD_A11Y_SHOTS=<dir> also saves a screenshot of every screen checked, and
 // OD_A11Y_REPORT=1 records failures in <dir>/a11y.json instead of stopping.
 
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -129,8 +130,8 @@ async function axe(page, { every = false, also = [] } = {}) {
     .map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`);
 }
 
-async function newPage(width, height, scheme) {
-  const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 1 });
+async function newPage(width, height, scheme, from = browser) {
+  const context = await from.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 1 });
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
     const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['data:', 'blob:', 'about:'].includes(url.protocol);
@@ -165,6 +166,152 @@ const onTop = (locator) =>
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return el === hit || el.contains(hit);
   });
+
+// The app's one tooltip box (src/app/tooltip.rs): shown, and where it is
+// once its fade is over.
+const tipShown = (page) => page.getByTestId('tooltip').evaluate((t) => t.classList.contains('shown'));
+const tipBox = (page) =>
+  page.getByTestId('tooltip').evaluate(async (t) => {
+    await Promise.all(t.getAnimations().map((a) => a.finished.catch(() => {})));
+    const r = t.getBoundingClientRect();
+    return {
+      left: r.left, top: r.top, right: r.right, bottom: r.bottom, text: t.textContent,
+      parent: t.parentElement.tagName, count: document.querySelectorAll('.tooltip').length, w: innerWidth, h: innerHeight,
+    };
+  });
+const inWindow = (b) => b.left >= 0 && b.top >= 0 && b.right <= b.w && b.bottom <= b.h;
+
+// Tooltips sit in one box above the app, so no scroller or clipped bar cuts
+// them (#426): the tab bar (overflow: clip) and the sidebar's rail (its page
+// list scrolls). Run on the Studio in Chromium and WebKit (the desktop's
+// WKWebView).
+async function tooltipChecks(page, engine) {
+  const away = () => page.getByTestId('composer').hover();
+  await check(`${engine}: a tab-bar tip is whole, below the clipped bar`, async () => {
+    const btn = page.getByTestId('tab-launcher');
+    await away();
+    // In at its edge, then onto its icon: the tip neither hides nor waits again.
+    await btn.hover({ position: { x: 2, y: 2 } });
+    await until(() => tipShown(page), 'tab tip shown', 3000);
+    await page.evaluate(() => {
+      window.__tipHides = 0;
+      const t = document.querySelector('.tooltip');
+      new MutationObserver(() => {
+        if (!t.classList.contains('shown')) window.__tipHides++;
+      }).observe(t, { attributes: true, attributeFilter: ['class'] });
+    });
+    await btn.hover();
+    await sleep(100);
+    const tip = await tipBox(page);
+    assert.equal(await page.evaluate(() => window.__tipHides), 0, 'moving onto the icon kept the tip');
+    const b = await btn.boundingBox();
+    const bar = await page.getByTestId('tabs').boundingBox();
+    assert.equal(tip.text, await btn.getAttribute('aria-label'));
+    assert.equal(tip.parent, 'BODY', 'one layer above the app');
+    assert.equal(tip.count, 1, 'one tooltip box');
+    assert.ok(tip.top >= b.y + b.height, `below the button: ${JSON.stringify(tip)}`);
+    assert.ok(tip.bottom > bar.y + bar.height, `out of the clipped bar: ${JSON.stringify(tip)} bar ${JSON.stringify(bar)}`);
+    assert.ok(inWindow(tip), `inside the window: ${JSON.stringify(tip)}`);
+    if (engine === 'chromium') await shot(page, 'tooltip-tab-1440-light');
+    await away();
+    await until(async () => !(await tipShown(page)), 'tab tip gone when the pointer left', 3000);
+  });
+  await check(`${engine}: a rail link's tip is whole, right of the rail`, async () => {
+    await away();
+    // The Studio opens on the rail (Ctrl+B there shows or hides the files).
+    const toggle = page.locator('.sidebar-toggle');
+    const wasRail = (await page.locator('.sidebar.rail').count()) > 0;
+    if (!wasRail) await toggle.click();
+    await page.locator('.sidebar.rail').waitFor();
+    try {
+      const link = page.locator('.sidenav .nav-link').nth(1);
+      await link.hover();
+      await until(() => tipShown(page), 'rail tip shown', 3000);
+      const tip = await tipBox(page);
+      const l = await link.boundingBox();
+      const rail = await page.locator('.sidebar').boundingBox();
+      assert.equal(tip.text, await link.getAttribute('aria-label'));
+      assert.ok(tip.left >= rail.x + rail.width, `right of the rail: ${JSON.stringify(tip)} rail ${JSON.stringify(rail)}`);
+      assert.ok(tip.top < l.y + l.height && tip.bottom > l.y, `beside its link: ${JSON.stringify(tip)}`);
+      assert.ok(inWindow(tip), `inside the window: ${JSON.stringify(tip)}`);
+      if (engine === 'chromium') await shot(page, 'tooltip-rail-1440-light');
+      // Another box scrolling (the chat following a run) leaves the tip;
+      // its own list scrolling takes it away.
+      await page.getByTestId('composer').evaluate((el) => el.dispatchEvent(new Event('scroll')));
+      await sleep(100);
+      assert.equal(await tipShown(page), true, 'a scroll elsewhere keeps the tip');
+      await page.locator('.sidenav').evaluate((el) => el.dispatchEvent(new Event('scroll')));
+      await until(async () => !(await tipShown(page)), 'tip gone when its list scrolled', 3000);
+      // Esc takes it away too.
+      await away();
+      await link.hover();
+      await until(() => tipShown(page), 'rail tip shown again', 3000);
+      await page.keyboard.press('Escape');
+      await until(async () => !(await tipShown(page)), 'tip gone on Esc', 3000);
+      // Moving on within the link (onto its icon) does not bring it back.
+      await link.locator('svg').first().hover();
+      await link.hover({ position: { x: 3, y: 3 } });
+      await sleep(600);
+      assert.equal(await tipShown(page), false, 'no tip again within the link after Esc');
+      // The next link: its own text; leaving hides it.
+      const next = page.locator('.sidenav .nav-link').nth(2);
+      await next.hover();
+      await until(() => tipShown(page), 'next link tip', 3000);
+      assert.equal((await tipBox(page)).text, await next.getAttribute('aria-label'));
+      await away();
+      await until(async () => !(await tipShown(page)), 'rail tip gone when the pointer left', 3000);
+    } finally {
+      if (!wasRail) await toggle.click();
+    }
+  });
+  // The tip of a disabled button says why it is off (ds_page Default,
+  // onboarding Continue): a disabled button still gets the pointer's events.
+  await check(`${engine}: a disabled button shows its tip`, async () => {
+    const btn = page.locator('.reload-preview');
+    await away();
+    await btn.evaluate((b) => { b.disabled = true; });
+    try {
+      await btn.hover({ force: true });
+      await until(() => tipShown(page), 'tip of a disabled button', 3000);
+      assert.equal((await tipBox(page)).text, await btn.getAttribute('aria-label'));
+    } finally {
+      await btn.evaluate((b) => { b.disabled = false; });
+      await away();
+    }
+  });
+  // At the preview's bottom right: below would leave the window, so above.
+  await check(`${engine}: the side chat button's tip stays inside the window`, async () => {
+    const fab = page.getByTestId('side-chat-fab');
+    await fab.hover();
+    await until(() => tipShown(page), 'side chat tip', 3000);
+    const tip = await tipBox(page);
+    const f = await fab.boundingBox();
+    assert.ok(inWindow(tip), `inside the window: ${JSON.stringify(tip)}`);
+    assert.ok(tip.bottom <= f.y, `above the button: ${JSON.stringify(tip)} fab ${JSON.stringify(f)}`);
+    await away();
+    await until(async () => !(await tipShown(page)), 'side chat tip gone', 3000);
+  });
+  if (engine !== 'chromium') return;
+  // WebKit on macOS skips buttons on Tab unless the system says otherwise:
+  // the keyboard case runs in Chromium.
+  await check(`${engine}: a keyboard focus shows its tip at once and keeps it`, async () => {
+    const btn = page.locator('.reload-preview');
+    await away();
+    await btn.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await until(() => btn.evaluate((b) => b === document.activeElement), 'focus back on Reload', 3000);
+    await until(() => tipShown(page), 'focus tip at once', 300);
+    assert.equal((await tipBox(page)).text, await btn.getAttribute('aria-label'));
+    // The pointer moving elsewhere leaves a focus tip.
+    await page.mouse.move(5, 450);
+    await sleep(100);
+    assert.equal(await tipShown(page), true, 'the focus tip stays while the pointer moves');
+    await page.keyboard.press('Escape');
+    await until(async () => !(await tipShown(page)), 'focus tip gone on Esc', 3000);
+    await btn.evaluate((b) => b.blur());
+  });
+}
 
 try {
   for (let i = 0; i < 100; i++) {
@@ -416,13 +563,19 @@ try {
     assert.equal(line.now, 'done', 'the run line kept its first phase');
     assert.equal(line.live, 'polite', 'the run line is not a live region');
   });
+  await tooltipChecks(page, 'chromium');
   await check('no tooltip over the open model popover', async () => {
+    const tooltip = page.getByTestId('tooltip');
+    // Its tip shows on a rest; opening the popover takes it away.
+    await page.getByTestId('model-picker').hover();
+    await until(() => tipShown(page), 'model tip shown', 3000);
     await page.getByTestId('model-picker').click();
     await page.getByTestId('model-popover').waitFor();
+    await until(async () => !(await tipShown(page)), 'no tip over the open popover', 3000);
     await sleep(500);
     await shot(page, 'model-popover-1440-light');
-    const tip = await page.getByTestId('model-picker').evaluate((el) => getComputedStyle(el, '::after').content);
-    assert.equal(tip, 'none');
+    assert.equal(await tipShown(page), false, 'the tip stays away while the popover is open');
+    assert.equal(await tooltip.count(), 1);
     await page.getByTestId('model-picker').click();
   });
   await check('a menu takes focus and gives it back', async () => {
@@ -661,6 +814,18 @@ try {
     assert.deepEqual(found, [], `${found.length} critical/serious on Projects in select mode`);
   });
   await page.context().close();
+
+  // The tooltip in WebKit, the desktop's engine.
+  {
+    const wk = await webkit.launch();
+    try {
+      const p = await newPage(1440, 900, 'light', wk);
+      await openStudio(p);
+      await tooltipChecks(p, 'webkit');
+    } finally {
+      await wk.close();
+    }
+  }
 } catch (e) {
   failures.push(e.message.split('\n')[0]);
   if (!REPORT) throw e;

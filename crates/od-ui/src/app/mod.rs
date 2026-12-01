@@ -66,6 +66,7 @@ mod switcher;
 mod tasks;
 mod templates_page;
 mod terminal;
+mod tooltip;
 mod updates;
 mod versions;
 mod visible;
@@ -299,6 +300,8 @@ pub fn App() -> impl IntoView {
     };
     provide_context(shell);
     api::watch_gone(shell.gone);
+    // Every `data-tip` shows in one box above the app (tooltip.rs).
+    tooltip::install();
     let tasks = Tasks::here();
     tasks::detached(async move {
         let turn = shell.config_turn();
