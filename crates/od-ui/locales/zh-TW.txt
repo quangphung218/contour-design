@@ -562,6 +562,7 @@ CloseTab = 關閉分頁
 QuickOpen = 前往檔案
 SwitcherPlaceholder = 輸入檔案名稱…
 SwitcherEmpty = 沒有符合的檔案
+SwitcherResults = 符合的檔案
 RecentBadge = 最近
 # Studio: preview
 Preview = 預覽
@@ -1440,6 +1441,7 @@ CommandPalette = 命令面板
 PaletteTrigger = 搜尋或執行命令
 PalettePlaceholder = 輸入命令、頁面、專案或檔案…
 PaletteEmpty = 沒有符合 \"{0}\" 的項目。
+PaletteResults = 符合的命令
 PaletteActions = 命令
 PaletteStudio = Studio
 PaletteMove = 移動

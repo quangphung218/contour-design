@@ -1,0 +1,359 @@
+//! A combobox names the list it opens, and a listbox has a name (#427).
+//! The command palette's input was `role="combobox"` with no
+//! `aria-controls`, and both result lists were `role="listbox"` with no
+//! name: axe calls the first critical (`aria-required-attr`) and the second
+//! serious (`aria-input-field-name`).
+//!
+//! This test reads every file under `src`, comments left out, and finds
+//! each `role="combobox"` and `role="listbox"` in a `view!` tag. A combobox
+//! tag must carry `aria-controls`; a listbox tag `aria-label` or
+//! `aria-labelledby`. The attribute counts only as one of the tag's own:
+//! not in a comment, a string or a `{…}` value. A role given any other way
+//! (a `"combobox"` held in a variable, `set_attribute`) fails too, as the
+//! scan cannot follow it.
+
+#![allow(clippy::unwrap_used)] // test helpers fail loudly by design
+
+use std::path::{Path, PathBuf};
+
+/// `(role, attributes of which the tag needs one)`.
+const RULES: [(&str, &[&str]); 2] = [
+    ("combobox", &["aria-controls"]),
+    ("listbox", &["aria-label", "aria-labelledby"]),
+];
+
+fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rs_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// What each byte of `src` is: code, inside a string literal (quotes
+/// included), or a comment. Comments come back blanked to spaces.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Code,
+    Str,
+}
+
+fn lex(src: &str) -> (Vec<u8>, Vec<Kind>) {
+    let b = src.as_bytes();
+    let mut text = b.to_vec();
+    let mut kind = vec![Kind::Code; b.len()];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i..].starts_with(b"//") {
+            while i < b.len() && b[i] != b'\n' {
+                text[i] = b' ';
+                i += 1;
+            }
+        } else if b[i..].starts_with(b"/*") {
+            while i < b.len() && !b[i..].starts_with(b"*/") {
+                text[i] = if b[i] == b'\n' { b'\n' } else { b' ' };
+                i += 1;
+            }
+            for _ in 0..2.min(b.len() - i) {
+                text[i] = b' ';
+                i += 1;
+            }
+        } else if b[i] == b'r' && matches!(b.get(i + 1), Some(b'"' | b'#')) && !is_ident(b, i) {
+            // r"…" / r#"…"#
+            let start = i;
+            i += 1;
+            let mut hashes = 0;
+            while b.get(i) == Some(&b'#') {
+                hashes += 1;
+                i += 1;
+            }
+            if b.get(i) != Some(&b'"') {
+                continue;
+            }
+            i += 1;
+            let close: Vec<u8> = std::iter::once(b'"')
+                .chain(std::iter::repeat_n(b'#', hashes))
+                .collect();
+            while i < b.len() && !b[i..].starts_with(&close) {
+                i += 1;
+            }
+            i = (i + close.len()).min(b.len());
+            kind[start..i].fill(Kind::Str);
+        } else if b[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < b.len() && b[i] != b'"' {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i = (i + 1).min(b.len());
+            kind[start..i].fill(Kind::Str);
+        } else if b[i] == b'\'' && b.get(i + 2) == Some(&b'\'') {
+            // a char literal such as '<' or '{'
+            kind[i..i + 3].fill(Kind::Str);
+            i += 3;
+        } else if b[i] == b'\'' && b.get(i + 1) == Some(&b'\\') {
+            let start = i;
+            i += 2;
+            while i < b.len() && b[i] != b'\'' {
+                i += 1;
+            }
+            i = (i + 1).min(b.len());
+            kind[start..i].fill(Kind::Str);
+        } else {
+            i += 1;
+        }
+    }
+    (text, kind)
+}
+
+fn is_ident(b: &[u8], i: usize) -> bool {
+    i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')
+}
+
+/// The tag around `at`: from its `<name` to its closing `>`, counting only
+/// code outside `{…}` and `(…)`. `None` when `at` is not inside a tag.
+fn tag_around(text: &[u8], kind: &[Kind], at: usize) -> Option<(usize, usize)> {
+    let code = |i: usize| kind[i] == Kind::Code;
+    let mut depth = 0i32;
+    let mut start = None;
+    for i in (0..at).rev() {
+        if !code(i) {
+            continue;
+        }
+        match text[i] {
+            b'}' | b')' => depth += 1,
+            b'{' | b'(' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            b'<' if depth == 0 && text.get(i + 1).is_some_and(u8::is_ascii_alphabetic) => {
+                start = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let start = start?;
+    let mut depth = 0i32;
+    for i in at..text.len() {
+        if !code(i) {
+            continue;
+        }
+        match text[i] {
+            b'{' | b'(' => depth += 1,
+            b'}' | b')' => depth -= 1,
+            b'>' if depth == 0 && !matches!(text[i - 1], b'=' | b'-') => {
+                return Some((start, i + 1));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The names of the tag's own attributes: code at depth 0 only.
+fn attributes(text: &[u8], kind: &[Kind], (start, end): (usize, usize)) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut word = String::new();
+    for i in start..end {
+        if kind[i] != Kind::Code {
+            word.clear();
+            continue;
+        }
+        let c = text[i];
+        match c {
+            b'{' | b'(' => depth += 1,
+            b'}' | b')' => depth -= 1,
+            _ => {}
+        }
+        if depth != 0 {
+            word.clear();
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':') {
+            word.push(c as char);
+        } else if c == b'='
+            || c.is_ascii_whitespace() && next_code(text, kind, i, end) == Some(b'=')
+        {
+            if !word.is_empty() {
+                // `attr:role` is the attribute `role`
+                out.push(word.rsplit(':').next().unwrap().to_owned());
+            }
+            word.clear();
+        } else {
+            // a value, a space before the next name, `<`, `/`
+            word.clear();
+        }
+    }
+    out
+}
+
+/// `s` ends with the attribute name `word` (`role`, `attr:role`; not `data-role`).
+fn ends_with_word(s: &str, word: &str) -> bool {
+    s.strip_suffix(word).is_some_and(|head| {
+        !head.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
+}
+
+fn next_code(text: &[u8], kind: &[Kind], from: usize, end: usize) -> Option<u8> {
+    (from..end)
+        .find(|&i| kind[i] == Kind::Code && !text[i].is_ascii_whitespace())
+        .map(|i| text[i])
+}
+
+/// The value right after `=` at `i`, when it is a string literal.
+fn string_after_eq(text: &[u8], kind: &[Kind], eq: usize) -> Option<String> {
+    let mut i = eq + 1;
+    while i < text.len() && text[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if kind.get(i) != Some(&Kind::Str) || text[i] != b'"' {
+        return None;
+    }
+    let s = i + 1;
+    let e = (s..text.len()).find(|&j| text[j] == b'"')?;
+    Some(String::from_utf8_lossy(&text[s..e]).into_owned())
+}
+
+/// `file:line: why` of every role in `files` that breaks a rule.
+fn broken(files: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (name, src) in files {
+        let (text, kind) = lex(src);
+        let line = |at: usize| src[..at].matches('\n').count() + 1;
+        for (role, needs) in RULES {
+            let literal = format!("\"{role}\"");
+            let mut from = 0;
+            while let Some(off) = src[from..].find(&literal) {
+                let at = from + off;
+                from = at + literal.len();
+                if kind[at] != Kind::Str || text[at] == b' ' {
+                    continue; // inside a comment
+                }
+                // `role` `=` right before the literal, in a tag
+                let mut eq = at;
+                while eq > 0 && text[eq - 1].is_ascii_whitespace() {
+                    eq -= 1;
+                }
+                let is_role_attr = eq > 0
+                    && text[eq - 1] == b'='
+                    && string_after_eq(&text, &kind, eq - 1).as_deref() == Some(role)
+                    && ends_with_word(String::from_utf8_lossy(&text[..eq - 1]).trim_end(), "role");
+                let tag = is_role_attr.then(|| tag_around(&text, &kind, at)).flatten();
+                let Some(tag) = tag else {
+                    found.push(format!(
+                        "{name}:{}: {role} given outside a view tag's role attribute",
+                        line(at)
+                    ));
+                    continue;
+                };
+                let attrs = attributes(&text, &kind, tag);
+                if !needs.iter().any(|n| attrs.iter().any(|a| a == n)) {
+                    found.push(format!(
+                        "{name}:{}: role={role} without {}",
+                        line(at),
+                        needs.join(" or ")
+                    ));
+                }
+            }
+        }
+    }
+    found
+}
+
+fn sources() -> Vec<(String, String)> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rs_files(&src, &mut files);
+    files.sort();
+    files
+        .into_iter()
+        .map(|p| {
+            // `/` on every OS (Windows CI, #402).
+            let name = p
+                .strip_prefix(&src)
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\\', "/");
+            (name, std::fs::read_to_string(&p).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn every_combobox_controls_its_list_and_every_listbox_has_a_name() {
+    let files = sources();
+    let found = broken(&files);
+    assert!(
+        found.is_empty(),
+        "invalid ARIA widget (#427):\n{}",
+        found.join("\n")
+    );
+    // The scan sees the widgets it is for.
+    for (file, role) in [
+        ("app/palette.rs", "combobox"),
+        ("app/switcher.rs", "combobox"),
+        ("app/palette.rs", "listbox"),
+    ] {
+        let there = files
+            .iter()
+            .any(|(n, t)| n == file && t.contains(&format!("role=\"{role}\"")));
+        assert!(
+            there,
+            "{file} has no role=\"{role}\": the scan lost its widget"
+        );
+    }
+}
+
+#[test]
+fn the_scan_sees_every_way_a_role_is_written() {
+    let n = |src: &str| broken(&[("x.rs".to_owned(), src.to_owned())]).len();
+    // Fine.
+    assert_eq!(n(r#"<input role="combobox" aria-controls=LIST/>"#), 0);
+    assert_eq!(
+        n(
+            "<input\n    class=\"x\"\n    role=\"combobox\"\n    aria-expanded=\"true\"\n    aria-controls=\"list\"\n/>"
+        ),
+        0
+    );
+    assert_eq!(n(r#"<input aria-controls = LIST role = "combobox" />"#), 0);
+    assert_eq!(n(r#"<ul role="listbox" aria-label=t(T::X)>"#), 0);
+    assert_eq!(n(r#"<ul role="listbox" aria-labelledby="h">"#), 0);
+    assert_eq!(
+        n(r#"<div role="listbox" aria-label=if a { t(T::A) } else { t(T::B) } class="x">"#),
+        0
+    );
+    assert_eq!(
+        n(r#"<input on:keydown=move |e| { if a > b {} } role="combobox" aria-controls="l"/>"#),
+        0
+    );
+    assert_eq!(n(r#"// <input role="combobox"/>"#), 0);
+    assert_eq!(n(r#"<div data-role="combobox"/>"#), 1); // not a role: a "combobox" the scan cannot follow
+    assert_eq!(n("/* <input role=\"combobox\"/> */"), 0);
+    // Broken.
+    assert_eq!(n(r#"<input role="combobox" aria-expanded="true"/>"#), 1);
+    assert_eq!(
+        n("<input\n    role=\"combobox\"\n    // aria-controls=LIST\n/>"),
+        1
+    );
+    assert_eq!(n("<input role=\"combobox\" /* aria-controls=LIST */ />"), 1);
+    assert_eq!(n(r#"<input role="combobox" title="aria-controls=x"/>"#), 1);
+    assert_eq!(
+        n(r#"<input role="combobox" aria-activedescendant=move || { aria-controls=x }/>"#),
+        1
+    );
+    assert_eq!(n(r#"<input attr:role="combobox"/>"#), 1);
+    assert_eq!(n(r#"<input role  =  "combobox"/>"#), 1);
+    assert_eq!(n(r#"<ul class="switcher-list" role="listbox">"#), 1);
+    assert_eq!(n(r#"<ul role="listbox" id="l">"#), 1);
+    assert_eq!(n(r#"let r = "combobox"; view! { <input role=r/> }"#), 1);
+    assert_eq!(n(r#"el.set_attribute("role", "listbox")"#), 1);
+    assert_eq!(n("<input aria-controls=x/>\n<input role=\"combobox\"/>"), 1);
+}

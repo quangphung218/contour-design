@@ -562,6 +562,7 @@ CloseTab = إغلاق التبويب
 QuickOpen = الانتقال إلى ملف
 SwitcherPlaceholder = اكتب اسم ملف…
 SwitcherEmpty = لا توجد ملفات مطابقة
+SwitcherResults = الملفات المطابقة
 RecentBadge = حديث
 # Studio: preview
 Preview = معاينة
@@ -1440,6 +1441,7 @@ CommandPalette = لوحة الأوامر
 PaletteTrigger = ابحث أو شغّل أمرًا
 PalettePlaceholder = اكتب أمرًا أو صفحة أو مشروعًا أو ملفًا…
 PaletteEmpty = لا شيء يطابق \"{0}\".
+PaletteResults = الأوامر المطابقة
 PaletteActions = أمر
 PaletteStudio = الاستوديو
 PaletteMove = تنقل

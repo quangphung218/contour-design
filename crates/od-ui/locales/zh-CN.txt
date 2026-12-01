@@ -562,6 +562,7 @@ CloseTab = 关闭标签页
 QuickOpen = 转到文件
 SwitcherPlaceholder = 输入文件名…
 SwitcherEmpty = 没有匹配的文件
+SwitcherResults = 匹配的文件
 RecentBadge = 最近
 # Studio: preview
 Preview = 预览
@@ -1440,6 +1441,7 @@ CommandPalette = 命令面板
 PaletteTrigger = 搜索或运行命令
 PalettePlaceholder = 输入命令、页面、项目或文件…
 PaletteEmpty = 没有匹配“{0}”的内容。
+PaletteResults = 匹配的命令
 PaletteActions = 命令
 PaletteStudio = 工作室
 PaletteMove = 移动

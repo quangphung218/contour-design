@@ -172,7 +172,7 @@ pub fn LibraryPicker(
                         </div>
                     }.into_any(),
                     Some(_) => view! {
-                        <div class="libpick-grid" role="listbox" aria-multiselectable="true">
+                        <div class="libpick-grid" role="listbox" aria-multiselectable="true" aria-label=t(T::ImportFromLibrary)>
                             {shown.get().into_iter().map(|a| {
                                 let key = a.key();
                                 let (k_sel, k_click) = (key.clone(), key);

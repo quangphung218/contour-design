@@ -562,6 +562,7 @@ CloseTab = タブを閉じる
 QuickOpen = ファイルへ移動
 SwitcherPlaceholder = ファイル名を入力…
 SwitcherEmpty = 一致するファイルはありません
+SwitcherResults = 一致するファイル
 RecentBadge = 最近
 # Studio: preview
 Preview = プレビュー
@@ -1440,6 +1441,7 @@ CommandPalette = コマンドパレット
 PaletteTrigger = 検索またはコマンドを実行
 PalettePlaceholder = コマンド、ページ、プロジェクト、ファイルを入力…
 PaletteEmpty = \"{0}\" に一致するものはありません。
+PaletteResults = 一致するコマンド
 PaletteActions = コマンド
 PaletteStudio = スタジオ
 PaletteMove = 移動

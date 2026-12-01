@@ -562,6 +562,7 @@ CloseTab = 탭 닫기
 QuickOpen = 파일로 이동
 SwitcherPlaceholder = 파일 이름 입력…
 SwitcherEmpty = 일치하는 파일이 없습니다
+SwitcherResults = 일치하는 파일
 RecentBadge = 최근
 # Studio: preview
 Preview = 미리보기
@@ -1440,6 +1441,7 @@ CommandPalette = 명령 팔레트
 PaletteTrigger = 검색 또는 명령 실행
 PalettePlaceholder = 명령, 페이지, 프로젝트 또는 파일 입력…
 PaletteEmpty = \"{0}\"와(과) 일치하는 항목이 없습니다.
+PaletteResults = 일치하는 명령
 PaletteActions = 명령
 PaletteStudio = 스튜디오
 PaletteMove = 이동

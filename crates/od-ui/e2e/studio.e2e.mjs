@@ -567,6 +567,9 @@ try {
     await page.keyboard.press('Enter');
     const panel = page.getByTestId('tool-more-panel');
     await panel.waitFor();
+    // The panel takes the focus a task after it shows (focus::after_render),
+    // as Edit ▾ does above: Down pressed before then stays on ⋯.
+    await until(async () => panel.evaluate((el) => el.contains(document.activeElement)), 'the panel takes the focus');
     const palette = panel.getByTestId('palette');
     assert.ok(await palette.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'the palette name is whole');
     const walked = [];

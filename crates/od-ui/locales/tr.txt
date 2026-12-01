@@ -561,6 +561,7 @@ CloseTab = Sekmeyi kapat
 QuickOpen = Dosyaya git
 SwitcherPlaceholder = Dosya adı yazın…
 SwitcherEmpty = Eşleşen dosya yok
+SwitcherResults = Eşleşen dosyalar
 RecentBadge = son
 # Studio: preview
 Preview = Önizleme
@@ -1439,6 +1440,7 @@ CommandPalette = Komut paleti
 PaletteTrigger = Ara veya komut çalıştır
 PalettePlaceholder = Bir komut, sayfa, proje veya dosya yazın…
 PaletteEmpty = \"{0}\" ile eşleşen bir şey yok.
+PaletteResults = Eşleşen komutlar
 PaletteActions = Komut
 PaletteStudio = Studio
 PaletteMove = gezin

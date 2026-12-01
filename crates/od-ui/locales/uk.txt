@@ -562,6 +562,7 @@ CloseTab = Закрити вкладку
 QuickOpen = Перейти до файлу
 SwitcherPlaceholder = Введіть назву файлу…
 SwitcherEmpty = Немає відповідних файлів
+SwitcherResults = Відповідні файли
 RecentBadge = нещодавній
 # Studio: preview
 Preview = Перегляд
@@ -1440,6 +1441,7 @@ CommandPalette = Палітра команд
 PaletteTrigger = Шукати або виконати команду
 PalettePlaceholder = Введіть команду, сторінку, проєкт або файл…
 PaletteEmpty = Нічого не знайдено за запитом \"{0}\".
+PaletteResults = Відповідні команди
 PaletteActions = Команда
 PaletteStudio = Studio
 PaletteMove = рух

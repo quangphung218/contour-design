@@ -98,9 +98,11 @@ async function shot(page, name) {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 }
 
-// Critical and serious axe violations on the page as it is now. The preview
-// and thumbnail frames hold the user's own pages, so they are left out.
-async function axe(page) {
+// Critical and serious axe violations on the page as it is now, and those of
+// the rules in `also`; `every` keeps every violation, moderate and minor
+// too. The preview and thumbnail frames hold the user's own pages, so they
+// are left out.
+async function axe(page, { every = false, also = [] } = {}) {
   // Text that is still fading in reads as low contrast: let the finite
   // animations end first (spinners loop forever and are left alone).
   await page.evaluate(() =>
@@ -112,15 +114,18 @@ async function axe(page) {
     ),
   );
   await page.addScriptTag({ path: AXE });
-  const r = await page.evaluate(() =>
+  // heading-order is tagged best-practice in axe, not WCAG: a rule in
+  // `also` runs on top of the WCAG tags, and `every` adds best-practice.
+  const r = await page.evaluate(([every, also]) =>
     window.axe.run(document, {
-      runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
+      runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', ...(every ? ['best-practice'] : [])] },
+      rules: Object.fromEntries(also.map((id) => [id, { enabled: true }])),
       iframes: false,
       resultTypes: ['violations'],
-    }),
+    }), [every, also],
   );
   return r.violations
-    .filter((v) => v.impact === 'critical' || v.impact === 'serious')
+    .filter((v) => every || v.impact === 'critical' || v.impact === 'serious' || also.includes(v.id))
     .map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`);
 }
 
@@ -216,9 +221,11 @@ try {
       await check(`axe ${key}`, async () => {
         await open(page);
         await shot(page, key);
-        const found = await axe(page);
+        // heading-order is moderate, but a level skipped (h1 then h3 on a
+        // card grid, #428) is a class of its own: no screen may have one.
+        const found = await axe(page, { also: ['heading-order'] });
         report.axe[key] = found;
-        assert.deepEqual(found, [], `${found.length} critical/serious`);
+        assert.deepEqual(found, [], `${found.length} critical/serious or heading-order`);
         // WCAG 2.2 · 2.5.8: every icon button is a 24×24 target at least
         // (Close tab was 20, zoom and More 22).
         const small = await page.locator('.icon-btn, .tab-close').evaluateAll((l) => l
@@ -274,6 +281,110 @@ try {
     await page.context().close();
   }
   await setLocale('en');
+
+  // #427, #428: no axe violation at all, moderate and minor too, on the
+  // command palette and the quick switcher open with results (a combobox
+  // that names its list and the option it is on, a named listbox), on Media
+  // ▸ Providers and on Templates ▸ Image and Video (card titles one level
+  // under the page's h1).
+  page = await newPage(1440, 900, 'light');
+  const combobox = async (input, item) => {
+    const controls = await input.getAttribute('aria-controls');
+    assert.ok(controls, 'the combobox has aria-controls');
+    const list = page.locator(`[id="${controls}"]`);
+    assert.equal(await list.getAttribute('role'), 'listbox', 'aria-controls names the listbox');
+    assert.ok(await list.getAttribute('aria-label'), 'the listbox has a name');
+    assert.ok((await page.getByTestId(item).count()) > 1, 'results to move through');
+    const active = () => input.getAttribute('aria-activedescendant');
+    const on = async () => page.locator(`[id="${await active()}"]`);
+    assert.equal(await (await on()).getAttribute('aria-selected'), 'true', 'the active option is the selected one');
+    assert.equal(await (await on()).getAttribute('data-testid'), item);
+    const first = await active();
+    await input.press('ArrowDown');
+    await until(async () => (await active()) !== first, 'aria-activedescendant follows ArrowDown');
+    assert.equal(await (await on()).getAttribute('aria-selected'), 'true', 'ArrowDown moves the active option');
+  };
+  for (const [key, open] of [
+    ['palette', async () => {
+      await page.goto(BASE + '/');
+      await page.getByTestId('brief').waitFor();
+      await page.keyboard.press('ControlOrMeta+k');
+      const input = page.getByTestId('palette-input');
+      await input.fill('the');
+      await page.getByTestId('palette-item').first().waitFor();
+      await combobox(input, 'palette-item');
+    }],
+    // Nothing matches: the line saying so is beside the listbox, not a
+    // non-option inside it, and no active option is named.
+    ['palette-empty', async () => {
+      const input = page.getByTestId('palette-input');
+      await input.fill('zzzzqqq');
+      await page.getByTestId('command-palette').getByText('Nothing matches').waitFor();
+      await until(async () => (await input.getAttribute('aria-activedescendant')) === null, 'no active option without results');
+      assert.equal(await input.getAttribute('aria-expanded'), 'false');
+    }],
+    ['switcher', async () => {
+      await openStudio(page);
+      await page.keyboard.press('ControlOrMeta+p');
+      const input = page.getByTestId('switcher-input');
+      await input.waitFor();
+      assert.equal(await input.getAttribute('role'), 'combobox');
+      await until(async () => (await page.getByTestId('switcher-item').count()) > 1, 'files listed');
+      await combobox(input, 'switcher-item');
+    }],
+    ['switcher-empty', async () => {
+      const input = page.getByTestId('switcher-input');
+      await input.fill('zzzzqqq');
+      await page.getByTestId('quick-switcher').getByText('No matching files').waitFor();
+      assert.equal(await input.getAttribute('aria-activedescendant'), null);
+    }],
+    // The list shrinks under the active option (its file deleted while the
+    // switcher is open): the input names no option that is not there.
+    ['switcher-shrunk', async () => {
+      const project = projectUrl.split('/').pop();
+      const files = `${BASE}/api/projects/${project}/files`;
+      for (const name of ['zz-one.html', 'zz-two.html']) {
+        await fetch(files, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, content: '<p>z</p>' }) });
+      }
+      const input = page.getByTestId('switcher-input');
+      const items = page.getByTestId('switcher-item');
+      await input.fill('zz-');
+      await until(async () => (await items.count()) === 2, 'the two zz files listed');
+      await input.press('ArrowUp');
+      const last = await input.getAttribute('aria-activedescendant');
+      const name = (await page.locator(`[id="${last}"]`).innerText()).trim();
+      assert.match(name, /^zz-/, 'ArrowUp is on the last file');
+      const gone = await fetch(`${files}/${name.split(/\s/)[0]}`, { method: 'DELETE' });
+      assert.ok(gone.ok, `delete ${name}`);
+      await until(async () => (await items.count()) === 1, 'the list shrinks');
+      const now = await input.getAttribute('aria-activedescendant');
+      assert.ok(now === null || (await page.locator(`[id="${now}"]`).count()) === 1, `aria-activedescendant ${now} names an option that is there`);
+    }],
+    ['media-providers', async () => {
+      await page.goto(BASE + '/media?tab=providers');
+      await page.getByTestId('provider-openai').waitFor();
+    }],
+    ['templates-image', async () => {
+      await page.goto(BASE + '/templates?tab=image');
+      await page.getByTestId('prompt-card').first().waitFor();
+    }],
+    ['templates-video', async () => {
+      await page.goto(BASE + '/templates?tab=video');
+      await page.getByTestId('prompt-card').first().waitFor();
+    }],
+  ]) {
+    await check(`axe every rule ${key}`, async () => {
+      await open();
+      await shot(page, `every-${key}`);
+      const found = await axe(page, { every: true });
+      report.axe[`every-${key}`] = found;
+      assert.deepEqual(found, [], `${found.length} violations`);
+    });
+  }
+  await page.context().close();
+  for (const name of ['zz-one.html', 'zz-two.html']) {
+    await fetch(`${BASE}/api/projects/${projectUrl.split('/').pop()}/files/${name}`, { method: 'DELETE' }).catch(() => {});
+  }
 
   // 1440: tooltip, focus, tab keys, live region, transparent swatch.
   page = await newPage(1440, 900, 'light');
