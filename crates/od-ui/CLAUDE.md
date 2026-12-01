@@ -76,10 +76,11 @@ Paths below are relative to this folder.
 12. A window nobody sees does no work (#389). Repeated work goes through `src/app/visible.rs:every`
     (one `visibilitychange` listener): stopped or slower while hidden, run once at once when shown.
     Raw intervals and `AudioContext::new` are banned in `clippy.toml`; sounds share one context,
-    closed after the last note (`notify.rs:play`). Hidden 30 s, the Studio design loads `still=1`.
+    closed after the note that ends last (`notify.rs:play`, `Lease`). Hidden 30 s, the Studio design loads `still=1`.
     The bridge does not measure the deck for a change inside a slide, nor while hidden.
     - `src/app/visible.rs::a_poll_stops_while_hidden_and_runs_once_when_shown_again`, `::hidden_for_turns_on_after_its_wait_and_off_when_shown`
-    - `src/app/notify.rs::many_sounds_keep_at_most_one_context_alive`, `::a_hidden_window_polls_slower_unless_a_run_is_on`
+    - `src/app/notify.rs::many_sounds_keep_at_most_one_context_alive`, `::the_sound_that_ends_last_closes_the_context`,
+      `::a_hidden_window_polls_slower_unless_a_run_is_on`; e2e `e2e/idle.e2e.mjs` (hidden with a run going: every 3 s)
     - e2e `e2e/idle.e2e.mjs`; `e2e/bridge.e2e.mjs` (`deckIdle`, Chromium and WebKit)
     A loop in a task waits with `visible::pause` (a job poll: `visible::job_pace`), never a raw timer.
     - `src/app/visible.rs::a_pause_ends_on_its_beat_and_waits_for_the_window_while_hidden`
@@ -91,7 +92,9 @@ Paths below are relative to this folder.
     `notify.rs:Watch`); a run seen going and left out is read alone (`GET /api/runs/{id}`). The feed adds up the
     ended runs by id (`inbox.rs:with_ended`).
     - `src/app/inbox.rs::names_are_read_for_a_new_project_only`, `::ended_runs_add_up_over_polls`; e2e `e2e/inbox.e2e.mjs` (hidden: no reads)
-    - `src/app/notify.rs::the_watcher_announces_each_run_that_ends_shown_or_hidden` (shown/hidden × runs);
+    A run is announced once by id, also one made and ended between two polls; never a canceled one.
+    - `src/app/notify.rs::the_watcher_announces_each_run_that_ends_shown_or_hidden` (shown/hidden × runs),
+      `::each_ended_run_is_announced_once_and_a_canceled_one_never`;
       `../od-server/tests/run_request.rs::the_run_list_since_leaves_out_runs_ended_before`
 13. A first load downloads the wasm once and no terminal code: `Trunk.toml` drops trunk's wasm preload
     (WebKit fetched the wasm twice); xterm.js loads on the first terminal opened (`terminal.rs:xterm_ready`).
