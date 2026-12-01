@@ -223,6 +223,99 @@ struct Active {
     steers: AtomicUsize,
 }
 
+/// A run's task, from [`RunEngine::launch`] until it is dropped. A task
+/// that panics leaves `drive` before any `end`: the run would stay running,
+/// with nothing to stop and SSE readers waiting for an `end` that never
+/// comes. Dropped on that panic, this stops the agent's group, then ends
+/// the run failed. A task dropped without a panic (the runtime shutting
+/// down) ends nothing: the next start-up ends the run as a daemon restart.
+struct RunTask {
+    engine: RunEngine,
+    run: Arc<Run>,
+    active: Arc<Active>,
+}
+
+/// The `end` error of a run whose task panicked.
+const PANIC_ERROR: &str = "the run stopped on an internal error";
+
+impl RunTask {
+    /// Ends the run failed (unless it had ended) and drops it from the
+    /// engine's runs, in that order, as the normal path does: a Stop in
+    /// between finds it still in flight.
+    fn end_after_panic(engine: &RunEngine, run: &Run) {
+        if !run.status().is_terminal() {
+            tracing::warn!(reason = PANIC_ERROR, "run failed");
+            run.set_process(None, None);
+            run.emit_error(PANIC_ERROR, None);
+            run.finish(RunEndPayload {
+                status: RunStatus::Failed,
+                code: None,
+                signal: None,
+                terminal_at: od_runs::now_ms(),
+                artifact_paths: Vec::new(),
+                resumable: false,
+                retryable: true,
+                failure_category: None,
+                error: Some(PANIC_ERROR.to_owned()),
+            });
+        }
+        engine.active().remove(run.id());
+    }
+}
+
+impl Drop for RunTask {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.engine.active().remove(self.run.id());
+            return;
+        }
+        // Still set only while an agent's group is live (an attempt
+        // clears it once the group is released).
+        let pgid = self.active.pgid.swap(0, Ordering::SeqCst);
+        if pgid > 0
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let (engine, run) = (self.engine.clone(), Arc::clone(&self.run));
+            let grace = engine.config().kill_grace;
+            rt.spawn(tracing::Instrument::instrument(
+                async move {
+                    process::terminate_group(pgid, grace).await;
+                    process::release_group(pgid);
+                    Self::end_after_panic(&engine, &run);
+                },
+                tracing::Span::current(),
+            ));
+            return;
+        }
+        Self::end_after_panic(&self.engine, &self.run);
+    }
+}
+
+/// Panics on purpose at a named point of a run's task, for the run whose
+/// id is that point's name: tests of what a panic leaves behind.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    pub(crate) const AT_START: &str = "panic-at-start";
+    pub(crate) const AFTER_SPAWN: &str = "panic-after-spawn";
+    pub(crate) const AFTER_DRIVE: &str = "panic-after-drive";
+
+    pub(crate) fn panic_at(run_id: &str, point: &str) {
+        assert!(run_id != point, "test hook: panic at {point}");
+    }
+
+    /// [`AFTER_SPAWN`], once the agent says it is up (a `ready` file in
+    /// its cwd), so what it started is there to be stopped.
+    pub(crate) fn panic_after_spawn(run_id: &str, cwd: &std::path::Path) {
+        if run_id == AFTER_SPAWN {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !cwd.join("ready").exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        panic_at(run_id, AFTER_SPAWN);
+    }
+}
+
 /// Runs agents. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct RunEngine {
@@ -346,6 +439,13 @@ impl RunEngine {
         tokio::spawn(tracing::Instrument::instrument(
             async move {
                 let run_id = spec.run.id().to_owned();
+                // Drops with the task: off the engine's runs, and ended if
+                // the task panicked (nothing else would end it).
+                let _task = RunTask {
+                    engine: engine.clone(),
+                    run: Arc::clone(&spec.run),
+                    active: Arc::clone(&active),
+                };
                 // Every run, whatever its agent, leaves a start and an end
                 // line in its span (QA-117); `finish` writes the end.
                 tracing::info!(
@@ -371,7 +471,8 @@ impl RunEngine {
                     None => None,
                 };
                 let outcome = engine.drive(spec, &active, turn).await;
-                engine.active().remove(&run_id);
+                #[cfg(test)]
+                test_hooks::panic_at(&run_id, test_hooks::AFTER_DRIVE);
                 outcome
             },
             span,
@@ -530,6 +631,8 @@ impl RunEngine {
         before: Option<turn_files::Turn>,
     ) -> RunOutcome {
         let run = &spec.run;
+        #[cfg(test)]
+        test_hooks::panic_at(run.id(), test_hooks::AT_START);
         let def = spec.def;
         let is_byok = def.stream_format == StreamFormat::Byok;
         let bin = if is_byok {
@@ -797,6 +900,8 @@ impl RunEngine {
             Some(pgid),
             Some(spawn.program.to_string_lossy().into_owned()),
         );
+        #[cfg(test)]
+        test_hooks::panic_after_spawn(run.id(), &spec.cwd);
         // Never the argv: some agents take the prompt there.
         tracing::info!(pid = pgid, bin = %spawn.program.display(), "agent process started");
 
@@ -940,6 +1045,8 @@ impl RunEngine {
             process::terminate_group(pgid, self.config().kill_grace).await;
         }
         process::release_group(pgid);
+        // Released: a later stop must not signal an id the OS may reuse.
+        active.pgid.store(0, Ordering::SeqCst);
         run.set_process(None, None);
         let exit = exit.unwrap_or_default();
         att.exit_code = exit.code();
@@ -1663,6 +1770,158 @@ fn finish(run: &Run, f: Finish, text_parts: &[String]) -> RunOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use od_runs::{RunMeta, Runs};
+
+    /// Launches run `id` of Claude, looked for on `path` only.
+    fn launch_claude(
+        tmp: &Path,
+        id: &str,
+        path: &Path,
+    ) -> (RunEngine, Arc<Run>, tokio::task::JoinHandle<RunOutcome>) {
+        let runs = Runs::new(tmp.join("runs"));
+        let (run, _) = runs
+            .create_or_reuse(RunMeta {
+                run_id: id.into(),
+                agent_id: "claude".into(),
+                ..RunMeta::default()
+            })
+            .unwrap();
+        let mut config = EngineConfig::from_env();
+        config.path = path.as_os_str().to_owned();
+        config.kill_grace = Duration::from_millis(500);
+        let engine = RunEngine::new(config);
+        let handle = engine.launch(LaunchSpec {
+            run: Arc::clone(&run),
+            def: &crate::def::CLAUDE,
+            cwd: tmp.to_path_buf(),
+            prompt: "go".into(),
+            fallback_prompt: None,
+            model: None,
+            reasoning: None,
+            service_tier: None,
+            bin: None,
+            extra_dirs: Vec::new(),
+            resume_session_id: None,
+            permission: PermissionMode::Auto,
+            env: vec![("PATH".into(), path.as_os_str().to_owned())],
+            project_id: None,
+            byok: None,
+            mcp: McpLaunch::default(),
+            next_step_key: None,
+        });
+        (engine, run, handle)
+    }
+
+    /// Every event of `run`, until its `end`, within 5 s.
+    async fn events_until_end(run: &Arc<Run>) -> Vec<od_runs::RunEvent> {
+        let mut sub = run.subscribe(0);
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = sub.next().await {
+                out.push((*ev).clone());
+            }
+        })
+        .await
+        .expect("no end within 5 s");
+        out
+    }
+
+    fn ends(events: &[od_runs::RunEvent]) -> Vec<RunEndPayload> {
+        events
+            .iter()
+            .filter(|e| e.event == sse::END)
+            .map(|e| serde_json::from_value(e.data.clone()).unwrap())
+            .collect()
+    }
+
+    /// A run whose task panics still ends, failed, within 5 s, and leaves
+    /// the engine: a Stop then finds nothing in flight.
+    #[tokio::test]
+    async fn a_run_whose_task_panics_still_ends_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (engine, run, handle) = launch_claude(tmp.path(), test_hooks::AT_START, tmp.path());
+        let events = events_until_end(&run).await;
+        let ends = ends(&events);
+        assert_eq!(ends.len(), 1, "{events:?}");
+        assert_eq!(ends[0].status, RunStatus::Failed);
+        assert_eq!(ends[0].error.as_deref(), Some(PANIC_ERROR));
+        assert!(ends[0].retryable);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.event == sse::ERROR && e.data["message"] == PANIC_ERROR),
+            "{events:?}"
+        );
+        assert_eq!(run.status(), RunStatus::Failed);
+        assert!(handle.await.unwrap_err().is_panic());
+        assert_eq!(engine.in_flight(), 0);
+        assert!(!engine.cancel(run.id()));
+    }
+
+    /// A panic after the run ended adds nothing: one `end`, the run's own,
+    /// and no error of ours.
+    #[tokio::test]
+    async fn a_panic_after_the_end_adds_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Nothing on this PATH: the run ends failed, the agent not found.
+        let (engine, run, handle) = launch_claude(tmp.path(), test_hooks::AFTER_DRIVE, tmp.path());
+        let events = events_until_end(&run).await;
+        assert!(handle.await.unwrap_err().is_panic());
+        let ends = ends(&events);
+        assert_eq!(ends.len(), 1, "{events:?}");
+        assert_eq!(ends[0].failure_category, Some(FailureCategory::SpawnFailed));
+        assert!(
+            !events.iter().any(|e| e.data["message"] == PANIC_ERROR),
+            "{events:?}"
+        );
+        assert_eq!(engine.in_flight(), 0);
+    }
+
+    /// A panic while the agent runs stops its whole group before the run
+    /// ends (invariant 1): no agent keeps writing after the chat says the
+    /// turn is over.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_panic_with_the_agent_running_stops_its_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let pids = tmp.path().join("pids");
+        let script = format!(
+            "#!/bin/sh\nPATH=/bin:/usr/bin\nfor a in \"$@\"; do case \"$a\" in --help|--version) exit 0;; esac; done\n\
+             sleep 300 &\necho \"$$ $!\" > \"{pids}\"\ntouch \"{ready}\"\nsleep 300\n",
+            pids = pids.display(),
+            ready = tmp.path().join("ready").display(),
+        );
+        let claude = bin.join("claude");
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (engine, run, handle) = launch_claude(tmp.path(), test_hooks::AFTER_SPAWN, &bin);
+        let events = events_until_end(&run).await;
+        assert!(handle.await.unwrap_err().is_panic());
+        assert_eq!(ends(&events)[0].error.as_deref(), Some(PANIC_ERROR));
+        let pids: Vec<i32> = std::fs::read_to_string(&pids)
+            .unwrap()
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2);
+        // The leader is the group: gone, and the job it left with it.
+        assert!(
+            !process::group_alive(pids[0]),
+            "the agent's group outlived its run"
+        );
+        let bg_alive = std::process::Command::new("kill")
+            .args(["-0", &pids[1].to_string()])
+            .status()
+            .unwrap()
+            .success();
+        assert!(!bg_alive, "a process the agent started outlived its run");
+        assert_eq!(engine.in_flight(), 0);
+        let state = std::fs::read_to_string(run.dir().join("state.json")).unwrap();
+        assert!(state.contains("\"pgid\": null"), "{state}");
+    }
 
     #[test]
     fn a_logged_reason_is_one_short_line() {

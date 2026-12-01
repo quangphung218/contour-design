@@ -204,7 +204,8 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// Restores runs from `<data>/runs`: in-flight runs of a crashed daemon
 /// are ended as failed, their leftover process groups killed, and their
-/// assistant messages marked failed.
+/// assistant messages marked failed. A run whose `end` was already in its
+/// log keeps it, and its turn is recorded as it ended.
 ///
 /// Takes the data dir's [`DaemonLock`]: only the sole daemon on a folder may
 /// treat its running runs as orphans.
@@ -224,10 +225,14 @@ pub async fn open_runs(store: &Store, _lock: &DaemonLock) -> anyhow::Result<Arc<
             tracing::warn!(run = %run_id, pgid = orphan.pgid, "killed an orphaned agent");
         }
     }
+    // Before the sweep below, which calls every turn still running failed.
+    let recorded =
+        routes::runs::record_runs_ended_on_disk(store, &runs, &report.ended_on_disk).await?;
     let failed = store.fail_interrupted_messages()?;
     tracing::info!(
         runs = report.loaded,
         interrupted = report.interrupted.len(),
+        ended_on_disk = recorded,
         messages_failed = failed,
         "restored runs"
     );
