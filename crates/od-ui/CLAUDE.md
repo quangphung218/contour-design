@@ -125,6 +125,9 @@ Paths below are relative to this folder.
 - `.preview` is a size container (`container: preview / inline-size`), so it is the containing block of a
   `position: fixed` menu inside it: a style from `files_panel::anchor_style` (window coordinates) lands off by the
   pane's offset, off screen under the slide. Menus in the preview use `.menu` / `.menu.up` (deck Present menu).
+- A debug `trunk build` wasm is 482 MB, 454 MB of it the `name` section. With it, Playwright's WebKit on the
+  Linux runner left page fetches open in about half the runs (#407, frames.e2e). The e2e runners drop the
+  section (`e2e/strip-wasm-names.mjs`); release bundles have none.
 - Deck live reload passes through slide 0; read the restore target, not the live slide (#189).
 - A deck that speaks the deck protocol itself (the agent's deck framework) posts slide 0 as its script runs,
   before the bridge's `deck-ready`: every reload (live, manual save, upload, restore) and the presenter's start
