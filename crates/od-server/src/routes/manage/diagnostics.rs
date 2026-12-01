@@ -1,5 +1,6 @@
-//! Settings ▸ About ▸ "Export diagnostics": `GET /api/diagnostics/export`
-//! returns a zip built locally, nothing is uploaded.
+//! Settings ▸ About ▸ "Export diagnostics": `POST /api/diagnostics/export`
+//! returns a zip built locally, nothing is uploaded. A POST, not a GET: it
+//! probes every agent CLI, which an `<img>` elsewhere must not set off.
 //!
 //! Contents: `summary/manifest.json` (version, platform, time),
 //! `summary/machine-info.json`, `app-config.json` without secrets (the BYOK

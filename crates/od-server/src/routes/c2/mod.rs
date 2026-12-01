@@ -35,7 +35,7 @@ pub fn routes() -> Router<AppState> {
             "/api/projects/{id}/critique/{run_id}/interrupt",
             post(jury::interrupt),
         )
-        .route("/api/diagnostics/summary", get(help::summary))
+        .route("/api/diagnostics/summary", post(help::summary))
         .route("/api/diagnostics/open-logs", post(help::open_logs))
         .route("/api/doctor", post(help::doctor))
 }

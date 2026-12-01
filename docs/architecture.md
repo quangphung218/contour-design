@@ -186,8 +186,8 @@ Nothing leaves the machine: the user copies or attaches what these give.
 - UI: `crates/od-ui/src/app/api.rs:error_of` keeps the header in `HttpError.request_id`;
   `failure_with_ref` adds "(Ref: …)" to export failures; a failed run's status line
   shows its run id's first 8 characters (`crates/od-ui/src/app/chat_view.rs:run_ref`).
-- Report Issue `GET /api/diagnostics/summary` (`crates/od-server/src/routes/c2/help.rs:summary`)
-  and Export diagnostics `GET /api/diagnostics/export`
+- Report Issue `POST /api/diagnostics/summary` (`crates/od-server/src/routes/c2/help.rs:summary`)
+  and Export diagnostics `POST /api/diagnostics/export`
   (`crates/od-server/src/routes/manage/diagnostics.rs:export`) take `?id=`
   (else the last failed request or run) and put its lines first (`log_report`); all lines pass `scrub_line`.
 - `od doctor` (`crates/od-cli/src/doctor_cmd.rs`) and Settings ▸ About ▸ Check setup

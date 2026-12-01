@@ -880,10 +880,16 @@ async fn the_issue_summary_lists_facts_without_secrets() {
     std::fs::create_dir_all(&logs).unwrap();
     std::fs::write(
         logs.join("daemon.log"),
-        "2026-10-26T10:00:00Z  INFO od_server: deliverable checked other_page=true token=tok-secret-9\n",
+        "2026-10-26T10:00:00Z  INFO od_server: deliverable checked other_page=true token=tok-secret-9\n\
+2026-10-26T10:00:01Z  WARN req{request_id=ab12cd34}: od_server: probe answer\n",
     )
     .unwrap();
-    let v = d.get_json("/api/diagnostics/summary").await;
+    // A POST (it probes the agent CLIs); `?id=` still picks the lines.
+    let res = d
+        .post("/api/diagnostics/summary?id=ab12cd34", &json!({}))
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let v: Value = res.json().await.unwrap();
     let text = v["text"].as_str().unwrap();
     assert!(
         text.contains(&format!("- Version: {}", env!("CARGO_PKG_VERSION"))),
@@ -900,6 +906,7 @@ async fn the_issue_summary_lists_facts_without_secrets() {
     );
     assert!(!text.contains("tok-secret"), "{text}");
     assert!(v["logDir"].as_str().unwrap().ends_with("logs"));
+    assert!(text.contains("lines with ab12cd34"), "{text}");
 }
 
 // Read-only by Unix mode bits.
@@ -939,10 +946,23 @@ async fn a_memory_index_that_cannot_be_written_does_not_fail_the_run() {
 /// it runs. The UI's own POST is covered by e2e `manage.e2e.mjs`.
 #[tokio::test]
 async fn the_doctor_runs_only_on_a_post_from_the_app() {
+    only_a_post_from_the_app_runs("/api/doctor").await;
+}
+
+/// Both diagnostics probe every agent CLI: as the doctor, a GET does not
+/// run them and a POST from elsewhere is refused. The UI's own POSTs are
+/// covered by e2e `manage.e2e.mjs` (export) and `c2.e2e.mjs` (summary).
+#[tokio::test]
+async fn diagnostics_run_only_on_a_post_from_the_app() {
+    only_a_post_from_the_app_runs("/api/diagnostics/summary").await;
+    only_a_post_from_the_app_runs("/api/diagnostics/export").await;
+}
+
+async fn only_a_post_from_the_app_runs(path: &str) {
     let d = daemon().await;
-    let url = format!("{}/api/doctor", d.base);
+    let url = format!("{}{path}", d.base);
     let get = d.http.get(&url).send().await.unwrap();
-    assert_eq!(get.status().as_u16(), 405, "a GET must not run the checks");
+    assert_eq!(get.status().as_u16(), 405, "a GET must not run {path}");
     for origin in ["http://evil.example", "null"] {
         let res = d
             .http
@@ -951,6 +971,6 @@ async fn the_doctor_runs_only_on_a_post_from_the_app() {
             .send()
             .await
             .unwrap();
-        assert_eq!(res.status().as_u16(), 403, "Origin {origin}");
+        assert_eq!(res.status().as_u16(), 403, "{path} from Origin {origin}");
     }
 }
