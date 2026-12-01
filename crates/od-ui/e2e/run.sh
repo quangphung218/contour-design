@@ -25,6 +25,9 @@ if [ -z "${OD_E2E_SKIP_BUILD:-}" ]; then
   (cd "$ui" && trunk build)
   cargo build -p od-cli --bin od --manifest-path "$root/Cargo.toml"
 fi
+# The debug wasm without its 454 MB `name` section (see the script: WebKit
+# on the Linux runner left page fetches open with it, #407).
+node "$here/strip-wasm-names.mjs" "$ui/dist"
 target_dir="$(cargo metadata --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).target_directory))')"
 
 cd "$here"

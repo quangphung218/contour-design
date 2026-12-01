@@ -22,6 +22,8 @@ if [ -z "${QA_SKIP_BUILD:-}" ]; then
   cargo build -p od-cli --bin od --manifest-path "$root/Cargo.toml" || exit 1
 fi
 
+# The debug wasm without its `name` section, as in ../run.sh (#407).
+node "$e2e/strip-wasm-names.mjs" "$ui/dist" || exit 1
 cd "$e2e"
 [ -d node_modules/playwright ] || npm ci --no-audit --no-fund || exit 1
 export OD_UI_DIST="$ui/dist" OD_E2E_BIN="$CARGO_TARGET_DIR/debug/od" OD_MOCK_AGENTS="$e2e/mock-agent" \

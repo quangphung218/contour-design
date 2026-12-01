@@ -82,6 +82,7 @@ qa_tree() {
   local tree="$tmp/$1-tree"
   mkdir -p "$tree/e2e/qa" "$tree/e2e/node_modules/playwright" "$tree/target/debug"
   cp crates/od-ui/e2e/qa/run.sh "$tree/e2e/qa/run.sh"
+  cp crates/od-ui/e2e/strip-wasm-names.mjs "$tree/e2e/strip-wasm-names.mjs"
   scenario "$1" "$2"
   mv "$tmp/$1.mjs" "$tree/e2e/qa/$1.qa.mjs"
   echo "console.log('SUMMARY');" > "$tree/e2e/qa/summary.mjs"
