@@ -1,6 +1,7 @@
 //! Persistent state for Contour: the SQLite database, the data
 //! directory layout, project folders, file version history, and the safe
 //! path resolution every file operation goes through.
+//! (CI timing probe, reverted.)
 
 pub mod chat;
 pub mod comment_pages;
