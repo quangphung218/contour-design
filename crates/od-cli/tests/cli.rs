@@ -4,26 +4,15 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use serde_json::Value;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
-struct Daemon {
-    child: Child,
-    url: String,
-    _tmp: tempfile::TempDir,
-}
+#[path = "support/daemon.rs"]
+mod daemon;
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-#[path = "support/lock_url.rs"]
-mod lock_url;
+use daemon::Daemon;
 
 /// `bare`: run `od` with no subcommand (port from `OD_PORT`).
 fn start(bare: bool) -> Daemon {
@@ -42,71 +31,33 @@ fn start_with(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Daemon {
+    let mut all = Vec::new();
+    if !bare {
+        all.extend(["daemon", "start", "--port", "0"]);
+        all.extend_from_slice(args);
+    }
     // The free port is released before the daemon binds it, so a test running
     // alongside can take it first; the daemon then exits. Retry on a new port.
-    for _ in 0..3 {
-        if let Some(daemon) = try_start(bare, dir, args, env) {
-            return daemon;
-        }
-    }
-    panic!("daemon did not start after 3 tries");
-}
-
-fn try_start(
-    bare: bool,
-    dir: Option<&std::path::Path>,
-    args: &[&str],
-    env: &[(&str, &str)],
-) -> Option<Daemon> {
-    let tmp = tempfile::tempdir().unwrap();
-    let resources = tmp.path().join("resources");
-    std::fs::create_dir_all(resources.join("skills/demo")).unwrap();
-    std::fs::write(
-        resources.join("skills/demo/SKILL.md"),
-        "---\nname: demo\ndescription: Demo skill.\n---\nBody",
+    daemon::start(
+        3,
+        &all,
+        |cmd, tmp| {
+            let resources = tmp.join("resources");
+            std::fs::create_dir_all(resources.join("skills/demo")).unwrap();
+            std::fs::write(
+                resources.join("skills/demo/SKILL.md"),
+                "---\nname: demo\ndescription: Demo skill.\n---\nBody",
+            )
+            .unwrap();
+            if let Some(dir) = dir {
+                cmd.env("PATH", daemon::path_with(dir));
+            }
+            cmd.env("OD_PORT", "0")
+                .env_remove("OD_LOG_FILE")
+                .envs(env.iter().copied());
+        },
+        |d| od(d, &["daemon", "status"]).status.success(),
     )
-    .unwrap();
-    let mut cmd = Command::new(OD);
-    if !bare {
-        cmd.args(["daemon", "start", "--port", "0"]);
-        cmd.args(args);
-    }
-    if let Some(dir) = dir {
-        let mut parts = vec![dir.to_path_buf()];
-        parts.extend(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ));
-        cmd.env("PATH", std::env::join_paths(parts).unwrap());
-    }
-    let child = cmd
-        .env("OD_PORT", "0")
-        .env("OD_DATA_DIR", tmp.path().join("data"))
-        .env("OD_RESOURCE_ROOT", &resources)
-        .env("RUST_LOG", "warn")
-        .env_remove("OD_LOG_FILE")
-        .envs(env.iter().copied())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut child = child;
-    let url = lock_url::wait(&tmp.path().join("data"), &mut child)?;
-    let mut daemon = Daemon {
-        child,
-        url,
-        _tmp: tmp,
-    };
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        if od(&daemon, &["daemon", "status"]).status.success() {
-            return Some(daemon);
-        }
-        if daemon.child.try_wait().unwrap().is_some() {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    panic!("daemon did not answer on {}", daemon.url);
 }
 
 fn od(d: &Daemon, args: &[&str]) -> Output {
@@ -163,7 +114,7 @@ fn project_and_files_commands_round_trip() {
     assert_eq!(read.stdout, b"<h1>Deck</h1>");
 
     // Binary content survives (base64 on the wire).
-    let bin = d._tmp.path().join("blob.bin");
+    let bin = d.tmp.path().join("blob.bin");
     std::fs::write(&bin, [0u8, 159, 146, 150, 255]).unwrap();
     od_json(
         &d,
@@ -176,7 +127,7 @@ fn project_and_files_commands_round_trip() {
             bin.to_str().unwrap(),
         ],
     );
-    let out_path = d._tmp.path().join("copy.bin");
+    let out_path = d.tmp.path().join("copy.bin");
     let read = od(
         &d,
         &[
@@ -353,7 +304,7 @@ fn the_daemon_writes_a_log_file_only_when_asked() {
         (&[][..], &[info][..], false),
     ] {
         let d = start_with(false, None, args, env);
-        let log = d._tmp.path().join("data/logs/daemon.log");
+        let log = d.tmp.path().join("data/logs/daemon.log");
         if wanted {
             let text = std::fs::read_to_string(&log).unwrap();
             assert!(
@@ -410,12 +361,12 @@ fn open_logs_shows_the_log_folder() {
 fn doctor_reports_each_check_and_fails_on_any_failure() {
     // The daemon runs the checks, so its Chrome is the one pointed away.
     let d = start_with(false, None, &[], &[("OD_CHROME_PATH", "/no/chrome")]);
-    let data = d._tmp.path().join("data");
+    let data = d.tmp.path().join("data");
     let doctor = |url: &str| {
         Command::new(OD)
             .args(["--daemon-url", url, "--json", "doctor"])
             .env("OD_DATA_DIR", &data)
-            .env("OD_CHROME_PATH", d._tmp.path().join("no-chrome"))
+            .env("OD_CHROME_PATH", d.tmp.path().join("no-chrome"))
             .output()
             .unwrap()
     };
@@ -521,7 +472,7 @@ fn doctor_says_when_the_checks_are_this_shells_not_the_daemons() {
 #[test]
 fn doctor_reports_the_data_folder_of_the_daemon_it_asks() {
     let d = start_with(false, None, &[], &[("OD_CHROME_PATH", "/no/chrome")]);
-    let theirs = d._tmp.path().join("data");
+    let theirs = d.tmp.path().join("data");
     std::fs::write(
         theirs.join("app-config.json"),
         r#"{"agentId": "no-such-agent"}"#,
@@ -600,7 +551,7 @@ fn skill_install_copies_a_folder_into_the_user_skills() {
         String::from_utf8_lossy(&out.stdout).trim(),
         "installed tea-house"
     );
-    let installed = d._tmp.path().join("data/skills/tea-house");
+    let installed = d.tmp.path().join("data/skills/tea-house");
     assert!(installed.join("assets/tokens.css").is_file());
     // The same id again keeps the installed skill, unless --replace.
     let out = od(&d, &["skill", "install", dir.to_str().unwrap()]);

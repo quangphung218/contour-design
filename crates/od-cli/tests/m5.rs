@@ -3,24 +3,20 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use od_content::{ContentRoots, ContentStore};
-use od_server::{AppState, ServerConfig};
-use od_store::{DataDir, Store};
+use od_content::ContentRoots;
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, ReadResourceRequestParams};
 use rmcp::service::RunningService;
 use rmcp::transport::TokioChildProcess;
 use serde_json::{Map, Value, json};
-use std::net::SocketAddr;
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::Arc;
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
-#[path = "support/lock_url.rs"]
-mod lock_url;
+#[path = "support/serve.rs"]
+mod serve;
 
 /// The real daemon router over a temp data dir, in this process.
 async fn real_daemon(tmp: &Path) -> String {
@@ -37,33 +33,11 @@ async fn real_daemon_with_agents(tmp: &Path, mocks: &Path) -> String {
 }
 
 async fn real_daemon_with(tmp: &Path, engine: od_runtime::EngineConfig) -> String {
-    let data = tmp.join("data");
     let empty = tmp.join("content");
-    let store = Store::open(DataDir::new(&data)).unwrap();
-    let runs = od_server::open_runs(&store, &od_server::DaemonLock::acquire(&data).unwrap())
+    let roots = ContentRoots::bundled(&empty);
+    serve::serve(&tmp.join("data"), roots, empty, engine)
         .await
-        .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let state = AppState {
-        store: Arc::new(store),
-        content: Arc::new(ContentStore::load(ContentRoots::bundled(&empty))),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: Vec::new(),
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: empty,
-            daemon_url: Some(url.clone()),
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(od_server::RunContext::new(runs, engine)),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
-    let app = od_server::router(state).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    url
+        .0
 }
 
 type Client = RunningService<rmcp::RoleClient, ()>;
@@ -716,49 +690,27 @@ fn mcp_install_cli_agents_print_their_commands() {
 // ---------------------------------------------------------------------------
 // od export against the real daemon binary
 
-struct Daemon {
-    child: Child,
-    url: String,
-    tmp: tempfile::TempDir,
-}
+#[path = "support/daemon.rs"]
+mod daemon;
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
+use daemon::Daemon;
 
 fn start_daemon() -> Daemon {
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(tmp.path().join("resources/skills")).unwrap();
-    let mut cmd = Command::new(OD);
-    // Inside another sandbox (the maintainer's pre-merge check runs `make check` under
-    // sandbox-exec) Chrome cannot start its own and PDF export hangs; the
-    // test opts out there, as a user would with OD_CHROME_NO_SANDBOX=1.
-    if !od_render_cdp::find_chrome().is_ok_and(|c| od_render_cdp::chrome_sandbox_works(&c)) {
-        cmd.env(od_render_cdp::NO_SANDBOX_ENV, "1");
-    }
-    let mut child = cmd
-        .args(["daemon", "start", "--port", "0"])
-        .env("OD_DATA_DIR", tmp.path().join("data"))
-        .env("OD_RESOURCE_ROOT", tmp.path().join("resources"))
-        .env("RUST_LOG", "warn")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let url =
-        lock_url::wait(&tmp.path().join("data"), &mut child).expect("the daemon did not start");
-    let d = Daemon { child, url, tmp };
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        if od(&d, &["daemon", "status"]).status.success() {
-            return d;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    panic!("daemon did not answer on {}", d.url);
+    daemon::start(
+        1,
+        &["daemon", "start", "--port", "0"],
+        |cmd, tmp| {
+            std::fs::create_dir_all(tmp.join("resources/skills")).unwrap();
+            // Inside another sandbox (the maintainer's pre-merge check runs `make check` under
+            // sandbox-exec) Chrome cannot start its own and PDF export hangs; the
+            // test opts out there, as a user would with OD_CHROME_NO_SANDBOX=1.
+            if !od_render_cdp::find_chrome().is_ok_and(|c| od_render_cdp::chrome_sandbox_works(&c))
+            {
+                cmd.env(od_render_cdp::NO_SANDBOX_ENV, "1");
+            }
+        },
+        |d| od(d, &["daemon", "status"]).status.success(),
+    )
 }
 
 fn od(d: &Daemon, args: &[&str]) -> Output {

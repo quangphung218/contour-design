@@ -9,66 +9,27 @@
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Output};
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
-struct Daemon {
-    child: Child,
-    url: String,
-    data: PathBuf,
-    _tmp: tempfile::TempDir,
-}
+#[path = "support/daemon.rs"]
+mod daemon;
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-#[path = "support/lock_url.rs"]
-mod lock_url;
+use daemon::Daemon;
 
 fn start(env: &[(&str, &str)]) -> Daemon {
-    for _ in 0..3 {
-        let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let mut child = Command::new(OD)
-            .args(["daemon", "start", "--port", "0"])
-            .env("OD_DATA_DIR", &data)
-            .env("OD_RESOURCE_ROOT", tmp.path().join("resources"))
-            .env("RUST_LOG", "warn")
-            .env_remove("OD_LOG_FILE")
-            .env_remove("OD_FFMPEG_PATH")
-            .env_remove("OD_CHROME_PATH")
-            .envs(env.iter().copied())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let Some(url) = lock_url::wait(&data, &mut child) else {
-            continue;
-        };
-        let mut d = Daemon {
-            child,
-            url,
-            data,
-            _tmp: tmp,
-        };
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            if od(&d, &["daemon", "status"]).status.success() {
-                return d;
-            }
-            if d.child.try_wait().unwrap().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    panic!("daemon did not start");
+    daemon::start(
+        3,
+        &["daemon", "start", "--port", "0"],
+        |cmd, _| {
+            cmd.env_remove("OD_LOG_FILE")
+                .env_remove("OD_FFMPEG_PATH")
+                .env_remove("OD_CHROME_PATH")
+                .envs(env.iter().copied());
+        },
+        |d| od(d, &["daemon", "status"]).status.success(),
+    )
 }
 
 /// `"$OD_NODE_BIN" "$OD_BIN" args…` as the skill writes it: the binary
