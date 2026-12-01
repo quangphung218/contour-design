@@ -14,6 +14,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- A comment whose slide was replaced stays where its pin showed instead of jumping to another slide.
 - Settings marks the first section when it opens before its settings arrive, not the last one (#461).
 - End a turn after an internal error, keep finished turns finished after a restart, and leave the first turn alone when a message is resent (#458).
 - Treat names like Straße.html and STRASSE.html as one file on every OS, as macOS does (#454).
