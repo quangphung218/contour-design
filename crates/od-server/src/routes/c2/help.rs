@@ -1,9 +1,10 @@
 //! Help ▸ Report Issue (desktop menu and the quick settings menu):
 //!
-//! - `GET  /api/diagnostics/summary` → `{text, logDir}`: a plain-text
+//! - `POST /api/diagnostics/summary` → `{text, logDir}`: a plain-text
 //!   report to paste into an issue (version, platform, agents, recent
 //!   runs, the daemon log: the lines of `?id=` or of the last request
 //!   that failed first, then the last lines), with nothing secret in it.
+//!   POST, as the doctor: it probes every agent CLI.
 //! - `POST /api/doctor`: the checks of `od doctor` ([`crate::doctor`]).
 //!   POST, not GET: it starts Chrome and the agent CLIs, so a page
 //!   elsewhere must not set it off with an `<img>` (the origin guard

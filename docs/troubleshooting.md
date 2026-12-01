@@ -21,7 +21,9 @@ issue.
    id, so `grep 1a2b3c4d <data folder>/logs/daemon.log` shows the whole
    chain (request, run, render, error). Help ▸ Report Issue and Export
    diagnostics put the lines of the last request or run that failed first;
-   `/api/diagnostics/summary?id=<ref>` picks another one.
+   `curl -X POST 'http://127.0.0.1:<port>/api/diagnostics/summary?id=<ref>'`
+   picks another one (a POST: it checks the agent CLIs, which a page
+   elsewhere must not set off).
 
 The log holds ids, paths, versions and error messages; never file contents,
 prompts or keys.

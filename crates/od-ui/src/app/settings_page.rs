@@ -980,7 +980,7 @@ fn About() -> impl IntoView {
     let export = move |_| {
         exporting.set(true);
         let work = async move {
-            match api::get_bytes("/api/diagnostics/export").await {
+            match api::post_bytes("/api/diagnostics/export", &json!({})).await {
                 Ok(bytes) => {
                     // Same name as the daemon's Content-Disposition.
                     let d = js_sys::Date::new_0();

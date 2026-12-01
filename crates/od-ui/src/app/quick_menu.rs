@@ -34,7 +34,7 @@ pub struct Report {
 /// Help ▸ Report Issue: the diagnostics text on the clipboard and the log
 /// folder in the file manager. Nothing is sent anywhere.
 pub async fn report_issue() -> Result<Report, String> {
-    let v = api::get::<Value>("/api/diagnostics/summary")
+    let v = api::post::<_, Value>("/api/diagnostics/summary", &serde_json::json!({}))
         .await
         .map_err(|e| api::failure(T::ReportIssueFailed, &e))?;
     let text = v["text"].as_str().unwrap_or_default().to_owned();
