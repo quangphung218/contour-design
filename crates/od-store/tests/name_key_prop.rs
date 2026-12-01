@@ -20,6 +20,11 @@ use std::path::{Path, PathBuf};
 /// Cases per property: each opens a store and writes a project.
 const CASES: u32 = 32;
 
+/// Where a rename or move goes: a `-` no `od_testkit::stem` holds, so no
+/// name generated is (or is alike) the target.
+const MOVED_PAGE: &str = "moved-page.html";
+const MOVED_DIR: &str = "moved-dir";
+
 struct Project {
     _tmp: tempfile::TempDir,
     store: Store,
@@ -178,10 +183,10 @@ proptest! {
         let p = project();
         let (a, b) = (format!("{a}.html"), format!("{b}.html"));
         let had = p.page_with_history(&a);
-        p.store.rename_file(&p.id, &b, "c.html").unwrap_or_else(|e| panic!("{b}: {e}"));
-        prop_assert_eq!(p.names(""), ["c.html"]);
-        prop_assert_eq!(p.versions("c.html"), had, "{:?}: the history stayed behind", b);
-        prop_assert_eq!(p.commented(), ["c.html"]);
+        p.store.rename_file(&p.id, &b, MOVED_PAGE).unwrap_or_else(|e| panic!("{b}: {e}"));
+        prop_assert_eq!(p.names(""), [MOVED_PAGE]);
+        prop_assert_eq!(p.versions(MOVED_PAGE), had, "{:?}: the history stayed behind", b);
+        prop_assert_eq!(p.commented(), [MOVED_PAGE]);
     }
 
     /// A folder moved by a name alike takes the histories in it (0a5e9b67).
@@ -190,10 +195,10 @@ proptest! {
         let p = project();
         let page = format!("{a}/x.html");
         let had = p.page_with_history(&page);
-        p.store.move_folder(&p.id, &b, "c").unwrap_or_else(|e| panic!("{b}: {e}"));
-        prop_assert_eq!(p.names(""), ["c"]);
-        prop_assert_eq!(p.versions("c/x.html"), had, "{:?}: the history stayed behind", b);
-        prop_assert_eq!(p.commented(), ["c/x.html"]);
+        p.store.move_folder(&p.id, &b, MOVED_DIR).unwrap_or_else(|e| panic!("{b}: {e}"));
+        prop_assert_eq!(p.names(""), [MOVED_DIR]);
+        prop_assert_eq!(p.versions(&format!("{MOVED_DIR}/x.html")), had, "{:?}: the history stayed behind", b);
+        prop_assert_eq!(p.commented(), [format!("{MOVED_DIR}/x.html")]);
     }
 
     /// A file renamed to its own name in another case or folding takes
@@ -233,13 +238,30 @@ proptest! {
         let (a, b) = (format!("{a}.html"), format!("{b}.html"));
         let had = p.page_with_history(&a);
         p.put(&b, b"<p>b</p>");
-        p.store.rename_file(&p.id, &b, "c.html").unwrap_or_else(|e| panic!("{b}: {e}"));
-        let mut want = vec![a.clone(), "c.html".to_owned()];
+        p.store.rename_file(&p.id, &b, MOVED_PAGE).unwrap_or_else(|e| panic!("{b}: {e}"));
+        let mut want = vec![a.clone(), MOVED_PAGE.to_owned()];
         want.sort();
         prop_assert_eq!(p.names(""), want);
-        prop_assert_eq!(p.bytes("c.html"), b"<p>b</p>");
+        prop_assert_eq!(p.bytes(MOVED_PAGE), b"<p>b</p>");
         prop_assert_eq!(p.bytes(&a), b"<p>2</p>");
         prop_assert_eq!(p.versions(&a), had);
+    }
+}
+
+/// The targets of the renames and moves above hold a `-`, which no
+/// generated name does: a target alike a name generated (`c` for `C`)
+/// failed a few runs in a hundred (`FileExists`, "cannot move into itself").
+#[test]
+fn no_name_generated_is_a_target() {
+    use proptest::strategy::ValueTree as _;
+    assert!(MOVED_PAGE.contains('-') && MOVED_DIR.contains('-'));
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let pairs = (od_testkit::alike_pair(), od_testkit::case_pair());
+    for _ in 0..2000 {
+        let ((a, b), (c, d)) = pairs.new_tree(&mut runner).unwrap().current();
+        for name in [a, b, c, d] {
+            assert!(!name.contains('-'), "{name:?}");
+        }
     }
 }
 
