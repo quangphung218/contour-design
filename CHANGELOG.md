@@ -20,6 +20,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- A run that starts and ends between two checks now plays its sound, and a short sound no longer cuts off a longer one.
 - A video link download that outlasts the agent's shell keeps running: the same `od media reference` command waits for it instead of downloading again.
 
 ## [0.2.0-beta.82] - 2026-12-01

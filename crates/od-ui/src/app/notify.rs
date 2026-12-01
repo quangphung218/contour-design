@@ -12,7 +12,7 @@ use leptos::prelude::*;
 use od_contracts::{RunInfo, RunResponse, RunStatus, RunsResponse};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -90,12 +90,17 @@ fn notes(sound: &str) -> &'static [(f32, f64, f64)] {
     }
 }
 
-/// One item shared by overlapping uses, given back after the last: each
-/// use takes a turn, and only the latest turn's release returns it.
+/// One item shared by overlapping uses, given back when the use that ends
+/// last is done: each use takes a turn with its end, and only the release
+/// of the turn with the latest end returns it. A short sound after a long
+/// one does not close the context under the long one's notes.
 #[derive(Debug)]
 struct Lease<T> {
     item: Option<T>,
     turn: u64,
+    /// The turn whose end is the latest, and that end.
+    closer: u64,
+    last_end: f64,
 }
 
 impl<T: Clone> Lease<T> {
@@ -103,26 +108,44 @@ impl<T: Clone> Lease<T> {
         Self {
             item: None,
             turn: 0,
+            closer: 0,
+            last_end: f64::NEG_INFINITY,
         }
     }
 
-    /// The item (made when there is none) and this use's turn.
-    fn take(&mut self, make: impl FnOnce() -> Option<T>) -> Option<(T, u64)> {
+    /// The item (made when there is none) and this use's turn; the use
+    /// ends at `end` (any clock, the same for every use).
+    fn take(&mut self, make: impl FnOnce() -> Option<T>, end: f64) -> Option<(T, u64)> {
         if self.item.is_none() {
             self.item = make();
         }
         let item = self.item.clone()?;
         self.turn += 1;
+        if end >= self.last_end {
+            self.closer = self.turn;
+            self.last_end = end;
+        }
         Some((item, self.turn))
     }
 
-    /// Ends use `turn`: the item, to close, when no later use came.
+    /// Ends use `turn`: the item, to close, when no use ends after it.
+    /// The closer's release is always still to come while the item is
+    /// held, so the item is always given back.
     fn release(&mut self, turn: u64) -> Option<T> {
-        if turn == self.turn {
-            self.item.take()
+        if turn == self.closer {
+            let item = self.item.take();
+            self.forget();
+            item
         } else {
             None
         }
+    }
+
+    /// Drops the item (closed from elsewhere) and what was known of its uses.
+    fn forget(&mut self) {
+        self.item = None;
+        self.closer = 0;
+        self.last_end = f64::NEG_INFINITY;
     }
 }
 
@@ -149,6 +172,9 @@ pub fn play(sound: &str) {
     // The one place that makes a context (clippy.toml).
     #[allow(clippy::disallowed_methods)]
     let fresh = || web_sys::AudioContext::new().ok();
+    // Whole milliseconds: the timer and the end it is compared by agree.
+    let close_after =
+        Duration::from_millis(((length(sound) + CLOSE_AFTER_S) * 1000.0).ceil() as u64);
     let Some((ctx, turn)) = AUDIO.with(|a| {
         let mut a = a.borrow_mut();
         // Closed from elsewhere: a new one.
@@ -156,9 +182,12 @@ pub fn play(sound: &str) {
             .as_ref()
             .is_some_and(|c| c.state() == web_sys::AudioContextState::Closed)
         {
-            a.item = None;
+            a.forget();
         }
-        a.take(fresh)
+        a.take(
+            fresh,
+            js_sys::Date::now() + close_after.as_secs_f64() * 1000.0,
+        )
     }) else {
         return;
     };
@@ -171,7 +200,7 @@ pub fn play(sound: &str) {
                 let _ = ctx.close();
             }
         },
-        Duration::from_secs_f64(length(sound) + CLOSE_AFTER_S),
+        close_after,
     );
     let now = ctx.current_time();
     let wave = if matches!(sound, "buzz" | "thud") {
@@ -237,7 +266,8 @@ enum Read {
 /// What one poll found.
 #[derive(Debug, Default, PartialEq)]
 struct Found {
-    /// Runs going at the poll before and ended now: announced.
+    /// Runs that ended since the poll before, succeeded or failed:
+    /// announced. One made and ended between two polls counts too.
     ended: Vec<RunInfo>,
 }
 
@@ -252,6 +282,11 @@ struct Watch {
     running: Option<BTreeSet<String>>,
     /// The newest `created_at` seen (the daemon's clock, never this one's).
     newest: Option<i64>,
+    /// The ended runs seen (id → `created_at`), each announced at most
+    /// once. Kept while a poll may list them again (made since `since`).
+    /// By id, not by time: two runs that end close together may be listed
+    /// out of order.
+    ended: BTreeMap<String, i64>,
 }
 
 impl Watch {
@@ -259,10 +294,15 @@ impl Watch {
     /// runs going and the newest run), then what is going and what was
     /// made since the newest run seen, less [`SINCE_MARGIN_MS`].
     fn url(&self) -> String {
-        match (&self.running, self.newest) {
-            (Some(_), Some(n)) => format!("/api/runs?since={}", n - SINCE_MARGIN_MS),
+        match (&self.running, self.since()) {
+            (Some(_), Some(since)) => format!("/api/runs?since={since}"),
             _ => "/api/runs".to_owned(),
         }
+    }
+
+    /// The `since` of the next poll: a minute before the newest run seen.
+    fn since(&self) -> Option<i64> {
+        self.newest.map(|n| n - SINCE_MARGIN_MS)
     }
 
     /// The runs going at the last poll that `list` leaves out: each is read
@@ -298,18 +338,31 @@ impl Watch {
             .map(|r| r.id.clone())
             .chain(retry)
             .collect();
-        let before = self.running.replace(now);
-        // First poll: only learn what is going.
-        let ended = before.map_or_else(Vec::new, |before| {
-            seen.into_iter()
-                .filter(|r| r.status.is_terminal() && before.contains(&r.id))
-                .collect()
-        });
+        let first = self.running.replace(now).is_none();
+        let mut ended = Vec::new();
+        for r in seen.iter().filter(|r| r.status.is_terminal()) {
+            let new = self.ended.insert(r.id.clone(), r.created_at).is_none();
+            // First poll: only learn what is going and what ended before.
+            // A canceled run was the user's own doing.
+            if new && !first && r.status != RunStatus::Canceled {
+                ended.push(r.clone());
+            }
+        }
+        // A run made before `since` is listed no more (an ended one is not
+        // read alone either): forgotten.
+        if let Some(since) = self.since() {
+            self.ended.retain(|_, created| *created >= since);
+        }
         Found { ended }
     }
 
     fn busy(&self) -> bool {
         self.running.as_ref().is_some_and(|r| !r.is_empty())
+    }
+
+    /// How often to poll next: hidden with no run going, slower.
+    fn pace(&self, shown: bool) -> Duration {
+        poll_pace(shown, self.busy())
     }
 }
 
@@ -377,8 +430,11 @@ pub fn RunWatcher() -> impl IntoView {
     // notification comes on time (what this watcher is for).
     visible::every(
         move |shown| {
-            let busy = watch.try_with_value(Watch::busy).unwrap_or(false);
-            Some(poll_pace(shown, busy))
+            Some(
+                watch
+                    .try_with_value(|w| w.pace(shown))
+                    .unwrap_or_else(|| poll_pace(shown, false)),
+            )
         },
         tick,
     )
@@ -544,8 +600,8 @@ mod tests {
         assert_eq!(Prefs::from_config(Some(&p.to_value())), p);
     }
 
-    /// Sounds one over another share one context; only the last one's end
-    /// closes it, and the next sound makes a new one (#389).
+    /// Sounds one over another share one context; only the end of the one
+    /// that ends last closes it, and the next sound makes a new one (#389).
     #[test]
     fn many_sounds_keep_at_most_one_context_alive() {
         let made = std::cell::Cell::new(0u32);
@@ -554,7 +610,9 @@ mod tests {
             made.set(made.get() + 1);
             Some(made.get())
         };
-        let turns: Vec<u64> = (0..5).map(|_| lease.take(make).unwrap().1).collect();
+        let turns: Vec<u64> = (0..5)
+            .map(|i| lease.take(make, f64::from(i)).unwrap().1)
+            .collect();
         assert_eq!(made.get(), 1, "five sounds, one context");
         for &t in &turns[..4] {
             assert_eq!(
@@ -569,13 +627,44 @@ mod tests {
             "the last sound ends: closed"
         );
         assert_eq!(lease.release(turns[4]), None);
-        let (c, t) = lease.take(make).unwrap();
+        let (c, t) = lease.take(make, 10.0).unwrap();
         assert_eq!((c, made.get()), (2, 2), "the next sound opens a new one");
-        let (_, later) = lease.take(make).unwrap();
+        let (_, later) = lease.take(make, 11.0).unwrap();
         assert_eq!(lease.release(t), None, "a sound after it keeps it open");
         assert_eq!(lease.release(later), Some(2));
         let mut none = Lease::<u32>::new();
-        assert!(none.take(|| None).is_none(), "no Web Audio: silent");
+        assert!(none.take(|| None, 0.0).is_none(), "no Web Audio: silent");
+    }
+
+    /// Which sound's end closes the context: the one that ends last, not
+    /// the one that started last.
+    #[test]
+    fn the_sound_that_ends_last_closes_the_context() {
+        let mut lease = Lease::<u32>::new();
+        // A long chime, then a short pluck over it: the pluck's end must
+        // not cut the chime.
+        let (_, long) = lease.take(|| Some(1), 650.0).unwrap();
+        let (_, short) = lease.take(|| Some(9), 230.0).unwrap();
+        assert_eq!(lease.release(short), None, "long then short: still playing");
+        assert_eq!(lease.release(long), Some(1), "closed at the long one's end");
+        // Short then long: the long one closes it.
+        let (_, short) = lease.take(|| Some(2), 230.0).unwrap();
+        let (_, long) = lease.take(|| Some(9), 650.0).unwrap();
+        assert_eq!(lease.release(short), None, "short then long");
+        assert_eq!(lease.release(long), Some(2));
+        // Two that end together: the later turn closes it.
+        let (_, first) = lease.take(|| Some(3), 500.0).unwrap();
+        let (_, second) = lease.take(|| Some(9), 500.0).unwrap();
+        assert_eq!(lease.release(first), None, "same end");
+        assert_eq!(lease.release(second), Some(3));
+        // Closed from elsewhere while a long sound was on: the new context
+        // knows nothing of the old one's uses; its own last end closes it.
+        let (_, old) = lease.take(|| Some(4), 900.0).unwrap();
+        lease.forget();
+        let (c, fresh) = lease.take(|| Some(5), 100.0).unwrap();
+        assert_eq!(c, 5);
+        assert_eq!(lease.release(old), None, "the old turn closes nothing");
+        assert_eq!(lease.release(fresh), Some(5), "the new one's end closes it");
     }
 
     #[test]
@@ -683,7 +772,7 @@ mod tests {
         world.borrow_mut().poll();
         let (w, p) = (world.clone(), world.clone());
         visible::every(
-            move |shown| Some(poll_pace(shown, w.borrow().watch.busy())),
+            move |shown| Some(w.borrow().watch.pace(shown)),
             move || p.borrow_mut().poll(),
         )
     }
@@ -736,17 +825,24 @@ mod tests {
                 );
             }
 
-            // A run made and ended between two polls: no sound (never
-            // seen going, as before).
+            // A run made and ended between two polls (hidden, 30 s apart, a
+            // short run always is): announced once.
             world
                 .borrow_mut()
                 .daemon
                 .runs
                 .push(info("quick", RunStatus::Failed, 200_000_000));
             clock::advance(pace);
-            assert!(
-                world.borrow().announced.is_empty(),
-                "{label}: never seen going, no sound"
+            assert_eq!(
+                world.borrow().announced,
+                ["quick"],
+                "{label}: never seen going, still announced"
+            );
+            clock::advance(pace * 3);
+            assert_eq!(
+                world.borrow().announced,
+                ["quick"],
+                "{label}: listed again, not announced again"
             );
 
             // A run going: hidden, polled as often as shown.
@@ -766,9 +862,13 @@ mod tests {
             // It ends between two polls: listed (made since), announced once.
             world.borrow_mut().daemon.set("r1", RunStatus::Succeeded);
             clock::advance(POLL);
-            assert_eq!(world.borrow().announced, ["r1"], "{label}: announced");
+            assert_eq!(
+                world.borrow().announced,
+                ["quick", "r1"],
+                "{label}: announced"
+            );
             clock::advance(POLL * 3);
-            assert_eq!(world.borrow().announced, ["r1"], "{label}: once");
+            assert_eq!(world.borrow().announced, ["quick", "r1"], "{label}: once");
 
             // A long run (made long before the newest run seen) ends
             // between two polls: the list leaves it out, it is read alone.
@@ -787,7 +887,11 @@ mod tests {
             // Its read fails once: asked again on the next poll.
             world.borrow_mut().daemon.fail_reads = true;
             clock::advance(POLL);
-            assert_eq!(world.borrow().announced, ["r1"], "{label}: not read yet");
+            assert_eq!(
+                world.borrow().announced,
+                ["quick", "r1"],
+                "{label}: not read yet"
+            );
             assert!(
                 world.borrow().watch.busy(),
                 "{label}: still counted as going"
@@ -796,7 +900,7 @@ mod tests {
             clock::advance(POLL);
             assert_eq!(
                 world.borrow().announced,
-                ["r1", "long"],
+                ["quick", "r1", "long"],
                 "{label}: read alone, announced"
             );
             assert!(
@@ -811,7 +915,7 @@ mod tests {
             // A run the daemon no longer knows (404): dropped, no sound.
             world.borrow_mut().daemon.runs.retain(|r| r.id != "new");
             clock::advance(POLL);
-            assert_eq!(world.borrow().announced, ["r1", "long"]);
+            assert_eq!(world.borrow().announced, ["quick", "r1", "long"]);
             assert!(!world.borrow().watch.busy(), "{label}: nothing going");
             // Nothing going: back to its pace.
             let before = world.borrow().lists();
@@ -846,6 +950,82 @@ mod tests {
         assert_eq!(world.borrow().lists() - before, 1, "one poll at once");
         assert_eq!(world.borrow().announced, ["r"]);
         t.stop();
+    }
+
+    /// Two runs made close together may be listed out of order: one made
+    /// just before the newest run seen, ended before it is first listed,
+    /// still comes with a later poll and is announced, as `since` asks a
+    /// minute before the newest.
+    #[test]
+    fn a_run_made_just_before_the_newest_seen_still_comes() {
+        let mut w = World::default();
+        w.daemon.runs.push(info("a", RunStatus::Succeeded, 100_000));
+        w.poll();
+        w.daemon.runs.push(info("late", RunStatus::Failed, 99_000));
+        w.poll();
+        assert_eq!(
+            w.announced,
+            ["late"],
+            "ended after an earlier end seen: announced"
+        );
+        assert!(
+            !w.daemon.asked.iter().any(|u| u == "/api/runs/late"),
+            "listed, not read alone"
+        );
+    }
+
+    /// Which ended runs are announced, each once: luật 5 table of a run
+    /// seen going or not × succeeded, failed or canceled × listed again.
+    #[test]
+    fn each_ended_run_is_announced_once_and_a_canceled_one_never() {
+        let mut w = World::default();
+        // First poll: a run that just ended is history, not news.
+        w.daemon
+            .runs
+            .push(info("old", RunStatus::Succeeded, 100_000));
+        w.daemon
+            .runs
+            .push(info("going", RunStatus::Running, 100_500));
+        w.poll();
+        assert!(w.announced.is_empty(), "first poll: nothing announced");
+        // Made and ended between two polls: succeeded and failed are
+        // announced, canceled is the user's own doing.
+        for (id, status) in [
+            ("ok", RunStatus::Succeeded),
+            ("bad", RunStatus::Failed),
+            ("stopped", RunStatus::Canceled),
+        ] {
+            w.daemon.runs.push(info(id, status, 101_000));
+        }
+        w.poll();
+        assert_eq!(w.announced, ["ok", "bad"]);
+        // Seen going, then ended: announced once, not by two paths.
+        w.daemon.set("going", RunStatus::Succeeded);
+        w.poll();
+        assert_eq!(w.announced, ["ok", "bad", "going"]);
+        // All listed again (`since` reaches a minute back): nothing new.
+        for _ in 0..3 {
+            w.poll();
+        }
+        assert_eq!(w.announced, ["ok", "bad", "going"], "listed again: once");
+        assert!(
+            w.daemon.list(&w.watch.url()).iter().any(|r| r.id == "ok"),
+            "still listed, so kept"
+        );
+        // A run much newer moves `since` on: the old ids are forgotten
+        // (never listed again), the watcher keeps only the recent ones.
+        w.daemon
+            .runs
+            .push(info("later", RunStatus::Succeeded, 10_000_000));
+        w.poll();
+        assert_eq!(w.announced, ["ok", "bad", "going", "later"]);
+        assert_eq!(w.watch.ended.keys().collect::<Vec<_>>(), ["later"]);
+        w.poll();
+        assert_eq!(
+            w.announced.len(),
+            4,
+            "the old ones, not listed: not announced"
+        );
     }
 
     /// The first poll asks for the whole list and announces nothing; then
