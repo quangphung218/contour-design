@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Tooltips show in one layer above the app, so the collapsed sidebar and the tab bar no longer cut them (#426).
+
 ## [0.2.0-beta.83] - 2026-12-01
 
 ### Fixed
