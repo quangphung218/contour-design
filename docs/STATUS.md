@@ -38,7 +38,7 @@ specs live in `crates/od-ui/e2e/`.
 | Windows (10, 11 x64) | `.msi` installs, opens, runs an agent turn and a PDF export, uninstalls; upgrades over the previous release. | Each release: `windows-smoke.yml` on Windows Server 2025 and 2022 runners, plus `scripts/windows-upgrade-smoke.ps1`. Every pull request that reaches Windows code runs the workspace tests on Windows. |
 | Check for Updates | Asks GitHub Releases only when clicked. | e2e `updates.e2e.mjs` against a loopback stub; by hand on beta.20 and beta.21 ("You're up to date"). |
 | No telemetry | No analytics, crash-reporting or tracing client in the code or its dependencies. | Every e2e spec fails on a request that leaves loopback; `cargo-deny` on each code pull request. |
-| Parity with OpenDesign | 206 of 206 scored features; 21 rows left out on purpose. | Measured 2026-10-24 on `f4c455b`, 10 Playwright scenarios run live ([parity.md](parity.md)). |
+| Parity with OpenDesign | 205 of 205 scored features; 22 rows left out on purpose. | Measured 2026-10-24 on `f4c455b`, 10 Playwright scenarios run live ([parity.md](parity.md)). |
 
 ## Partly there
 
