@@ -400,11 +400,13 @@ async fn serve_scoped(
     if bridge {
         strip_validators(&mut headers);
     }
-    let mut res = raw::raw(
-        State(state),
-        Path((id, path)),
-        axum::extract::Query(raw::RawQuery::default()),
-        headers,
+    let mut res = raw::serve(
+        state,
+        id,
+        path,
+        &raw::RawQuery::default(),
+        &headers,
+        raw::Via::Scope,
     )
     .await?;
     if bridge {
