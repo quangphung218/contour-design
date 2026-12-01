@@ -12,6 +12,7 @@ All notable changes to Contour are recorded here. The format follows
 
 - Motion design delivers a film for a reference video and edits one element of a film in place; web-clone no longer prompts for the keychain.
 - The README, its demo and screenshots, and Getting started are rewritten for the current app: brief, comment, edit, export.
+- `od media reference` takes a pasted video link: Contour downloads it with yt-dlp, fetching a checksum-verified yt-dlp once when none is installed.
 
 ## [0.2.0-beta.81] - 2026-12-01
 
