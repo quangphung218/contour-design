@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use od_contracts::AgentEvent;
+use od_contracts::{AgentEvent, RunStatus, sse};
 use od_runtime::parse::{ClaudeParser, parse_all};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -1726,4 +1726,306 @@ cat "{fixture}"
     let codex = std::fs::read_to_string(d.mocks.join("codex-prompt.txt")).unwrap();
     assert!(!codex.contains(rule));
     assert!(codex.contains("## Lint before you finish"), "a design turn");
+}
+
+/// Claude that says "hello", then holds its answer until `go` exists in
+/// the mocks folder.
+fn claude_held(dir: &std::path::Path) -> String {
+    let dir = dir.display();
+    format!(
+        r#"{PROBES}
+{PARSE_SESSION}
+IFS= read -r line
+printf '{{"type":"system","subtype":"init","session_id":"%s","model":"mock"}}\n' "$sid"
+printf '{{"type":"assistant","message":{{"id":"m-%s","content":[{{"type":"text","text":"hello"}}]}}}}\n' "$$"
+while [ ! -f "{dir}/go" ]; do sleep 0.05; done
+printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1}}}}\n'
+cat >/dev/null
+"#
+    )
+}
+
+/// A comment made in `conversation`, and the attachment a turn sends.
+async fn comment(d: &Daemon, project: &str, conversation: &str) -> (String, Value) {
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/conversations/{conversation}/comments"),
+            &json!({"filePath": "index.html", "selector": "h1", "label": "h1", "text": "Tea",
+                    "note": "Make it green"}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let made: Value = res.json().await.unwrap();
+    let id = made["comment"]["id"].as_str().unwrap().to_owned();
+    let attachment = json!({"id": id, "order": 1, "filePath": "index.html", "selector": "h1",
+                            "label": "h1", "currentText": "Tea", "comment": "Make it green"});
+    (id, attachment)
+}
+
+async fn comment_status(d: &Daemon, project: &str, conversation: &str, id: &str) -> Value {
+    let body = d
+        .get_json(&format!(
+            "/api/projects/{project}/conversations/{conversation}/comments"
+        ))
+        .await;
+    body["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap()["status"]
+        .clone()
+}
+
+async fn message(d: &Daemon, project: &str, conversation: &str, id: &str) -> Value {
+    let body = d
+        .get_json(&format!(
+            "/api/projects/{project}/conversations/{conversation}/messages"
+        ))
+        .await;
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .cloned()
+        .unwrap()
+}
+
+/// A second request with the `assistantMessageId` of a turn already
+/// recorded fails, and leaves that turn as it was: `end_unlaunched` only
+/// finalizes a message of its own run.
+#[cfg(unix)] // the mock agent is a `sh` script
+#[tokio::test]
+async fn a_run_reusing_a_finished_turns_assistant_message_id_leaves_it_alone() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &claude_hello(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let body = json!({"agentId": "claude", "projectId": project, "conversationId": conversation,
+                      "message": "hi", "assistantMessageId": "turn-a"});
+    let a = d.start(body.clone()).await;
+    d.events(&a.run_id, None).await;
+    let before = d.settled_messages(&project, &conversation).await;
+    let res = d.post("/api/runs", &body).await;
+    assert!(!res.status().is_success(), "{}", res.status());
+    let kept = message(&d, &project, &conversation, "turn-a").await;
+    assert_eq!(kept["runId"], a.run_id.as_str());
+    assert_eq!(kept["runStatus"], "succeeded");
+    assert_eq!(kept["content"], "hello");
+    assert_eq!(d.settled_messages(&project, &conversation).await, before);
+}
+
+/// The same while the first turn still runs (a client sending again): its
+/// message stays running and its comments applying, and it ends as it
+/// would have.
+#[cfg(unix)] // the mock agent is a `sh` script
+#[tokio::test]
+async fn a_run_reusing_a_running_turns_assistant_message_id_leaves_it_alone() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &claude_held(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let (cid, attachment) = comment(&d, &project, &conversation).await;
+    let body = json!({"agentId": "claude", "projectId": project, "conversationId": conversation,
+                      "message": "apply", "assistantMessageId": "turn-a",
+                      "commentAttachments": [attachment]});
+    let a = d.start(body.clone()).await;
+    assert_eq!(
+        comment_status(&d, &project, &conversation, &cid).await,
+        "applying"
+    );
+    let res = d.post("/api/runs", &body).await;
+    assert!(!res.status().is_success(), "{}", res.status());
+    let held = message(&d, &project, &conversation, "turn-a").await;
+    assert_eq!(held["runId"], a.run_id.as_str());
+    assert_eq!(held["runStatus"], "running");
+    assert_eq!(
+        comment_status(&d, &project, &conversation, &cid).await,
+        "applying"
+    );
+    std::fs::write(d.mocks.join("go"), b"").unwrap();
+    assert_eq!(
+        end_of(&d.events(&a.run_id, None).await)["status"],
+        "succeeded"
+    );
+    d.settled_messages(&project, &conversation).await;
+    let done = message(&d, &project, &conversation, "turn-a").await;
+    assert_eq!(
+        (&done["runStatus"], &done["content"]),
+        (&json!("succeeded"), &json!("hello"))
+    );
+    assert_eq!(
+        comment_status(&d, &project, &conversation, &cid).await,
+        "resolved"
+    );
+}
+
+/// A run whose turn is never recorded (`begin_turn` refuses its
+/// `userMessageId`, its own `assistantMessageId` is new) has no turn of
+/// its own: the comments it named, which another turn is applying, stay
+/// applying. (Before, they went back to attached.)
+#[cfg(unix)] // the mock agent is a `sh` script
+#[tokio::test]
+async fn a_run_failing_before_its_turn_leaves_the_comments_it_named_alone() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &claude_held(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let (cid, attachment) = comment(&d, &project, &conversation).await;
+    let a = d
+        .start(
+            json!({"agentId": "claude", "projectId": project, "conversationId": conversation,
+                      "message": "apply", "userMessageId": "user-a",
+                      "commentAttachments": [attachment.clone()]}),
+        )
+        .await;
+    assert_eq!(
+        comment_status(&d, &project, &conversation, &cid).await,
+        "applying"
+    );
+    let res = d
+        .post(
+            "/api/runs",
+            &json!({"agentId": "claude", "projectId": project, "conversationId": conversation,
+                    "message": "again", "userMessageId": "user-a",
+                    "assistantMessageId": "turn-b", "commentAttachments": [attachment]}),
+        )
+        .await;
+    assert!(!res.status().is_success(), "{}", res.status());
+    assert_eq!(
+        comment_status(&d, &project, &conversation, &cid).await,
+        "applying"
+    );
+    let body = d
+        .get_json(&format!(
+            "/api/projects/{project}/conversations/{conversation}/messages"
+        ))
+        .await;
+    assert!(!body.to_string().contains("turn-b"), "{body}");
+    std::fs::write(d.mocks.join("go"), b"").unwrap();
+    assert_eq!(
+        end_of(&d.events(&a.run_id, None).await)["status"],
+        "succeeded"
+    );
+}
+
+/// Turn `a1` of run `r1` in a new project's conversation, and a run
+/// `run_id` that answers as message `a1` with "hello there" (its first
+/// delta stored), its `end` (`status`) in its log but not in its state.
+fn turn_and_run_ended_on_disk(data: &std::path::Path, run_id: &str, status: RunStatus) {
+    use od_contracts::{CreateProjectRequest, RunEndPayload};
+    let store = od_store::Store::open(od_store::DataDir::new(data)).unwrap();
+    let (_, conversation) = store
+        .create_project(CreateProjectRequest {
+            name: "p".into(),
+            ..CreateProjectRequest::default()
+        })
+        .unwrap();
+    store
+        .begin_turn(&od_store::NewTurn {
+            prepared_message: None,
+            conversation_id: &conversation,
+            user_message_id: "u1",
+            assistant_message_id: "a1",
+            content: "hi",
+            attachments: &[],
+            agent_id: "claude",
+            run_id: "r1",
+            skills: &[],
+        })
+        .unwrap();
+    let runs = od_runs::Runs::new(store.data_dir().runs_dir());
+    let (run, _) = runs
+        .create_or_reuse(od_runs::RunMeta {
+            run_id: run_id.into(),
+            agent_id: "claude".into(),
+            conversation_id: Some(conversation.clone()),
+            assistant_message_id: Some("a1".into()),
+            ..od_runs::RunMeta::default()
+        })
+        .unwrap();
+    run.emit(sse::START, json!({"runId": run_id}));
+    let first = json!({"type": "text_delta", "delta": "hello "});
+    run.emit(sse::AGENT, first.clone());
+    // `persist_run` stored the first delta, then the daemon stopped.
+    store
+        .append_event_batch("a1", run_id, 0, &[first], 2)
+        .unwrap();
+    run.emit(sse::AGENT, json!({"type": "text_delta", "delta": "there"}));
+    run.finish(RunEndPayload {
+        status,
+        code: Some(0),
+        signal: None,
+        terminal_at: od_runs::now_ms(),
+        artifact_paths: Vec::new(),
+        resumable: false,
+        retryable: false,
+        failure_category: None,
+        error: None,
+    });
+    let state = store.data_dir().runs_dir().join(run_id).join("state.json");
+    let text = std::fs::read_to_string(&state).unwrap();
+    let saved = format!("\"status\": {}", serde_json::to_string(&status).unwrap());
+    assert!(text.contains(&saved), "setup: {text}");
+    std::fs::write(&state, text.replacen(&saved, "\"status\": \"running\"", 1)).unwrap();
+}
+
+async fn restart(data: &std::path::Path) -> (od_store::Store, std::sync::Arc<od_runs::Runs>) {
+    let store = od_store::Store::open(od_store::DataDir::new(data)).unwrap();
+    let lock = od_server::DaemonLock::acquire(data).unwrap();
+    let runs = od_server::open_runs(&store, &lock).await.unwrap();
+    (store, runs)
+}
+
+/// The daemon stopped after a run's `end` reached its log but before the
+/// run's state, or its message, said so: the next start-up records the
+/// turn as the run ended (its reply, the events not yet stored), not as
+/// failed by the restart.
+#[tokio::test]
+async fn a_turn_whose_run_ended_on_disk_is_recorded_at_start_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    turn_and_run_ended_on_disk(tmp.path(), "r1", RunStatus::Succeeded);
+    let (store, runs) = restart(tmp.path()).await;
+    assert_eq!(runs.get("r1").unwrap().status(), RunStatus::Succeeded);
+    let reply = store.get_message("a1").unwrap().unwrap();
+    assert_eq!(reply.run_status, Some(RunStatus::Succeeded));
+    assert_eq!(reply.content, "hello there");
+    let deltas: Vec<&str> = reply
+        .events
+        .iter()
+        .filter_map(|e| e["delta"].as_str())
+        .collect();
+    assert_eq!(deltas, ["hello ", "there"]);
+    assert_eq!(reply.last_run_event_id, Some(4));
+    // Recorded once: a second start-up changes nothing.
+    drop((store, runs));
+    let (store, _runs) = restart(tmp.path()).await;
+    assert_eq!(store.get_message("a1").unwrap().unwrap(), reply);
+}
+
+/// Only the run's own turn, and only while it is still running: a run
+/// naming another run's message, or a turn already recorded, is left alone.
+#[tokio::test]
+async fn a_run_ended_on_disk_records_only_its_own_running_turn() {
+    // Message `a1` is run `r1`'s; `r2` names it too.
+    let tmp = tempfile::tempdir().unwrap();
+    turn_and_run_ended_on_disk(tmp.path(), "r2", RunStatus::Succeeded);
+    let (store, _runs) = restart(tmp.path()).await;
+    let reply = store.get_message("a1").unwrap().unwrap();
+    // The sweep's verdict for a turn whose run nobody recorded.
+    assert_eq!(reply.run_status, Some(RunStatus::Failed));
+    assert_eq!(reply.content, "");
+
+    // A turn already recorded as canceled keeps it.
+    let tmp = tempfile::tempdir().unwrap();
+    turn_and_run_ended_on_disk(tmp.path(), "r1", RunStatus::Succeeded);
+    let store = od_store::Store::open(od_store::DataDir::new(tmp.path())).unwrap();
+    store
+        .finish_assistant_message("a1", "kept", RunStatus::Canceled, 2)
+        .unwrap();
+    drop(store);
+    let (store, _runs) = restart(tmp.path()).await;
+    let reply = store.get_message("a1").unwrap().unwrap();
+    assert_eq!(
+        (reply.run_status, reply.content.as_str()),
+        (Some(RunStatus::Canceled), "kept")
+    );
 }
