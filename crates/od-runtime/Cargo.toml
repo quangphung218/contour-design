@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 od-contracts.workspace = true
+od-fs.workspace = true
+od-job.workspace = true
 od-runs.workspace = true
 od-store.workspace = true
 hex.workspace = true
@@ -23,9 +25,6 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-od-job.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

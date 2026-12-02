@@ -627,13 +627,43 @@ pub fn replace_file(
     bytes: &[u8],
     perms: Option<std::fs::Permissions>,
 ) -> std::io::Result<()> {
+    replace_through_new(path, bytes, perms, new_file)
+}
+
+/// [`replace_file`] for a file only its owner may read (a key, a token, a
+/// prompt): on unix the new file is made `0600` by the `open` itself, so
+/// no other user can open it between its making and the first byte (a
+/// descriptor opened then would read every byte written after), and set
+/// `0600` on the descriptor again (a umask that took the owner's bits).
+/// On Windows the file takes its folder's ACL.
+///
+/// # Errors
+/// As [`replace_file`].
+pub fn replace_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let perms = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(std::fs::Permissions::from_mode(0o600))
+    };
+    #[cfg(not(unix))]
+    let perms = None;
+    replace_through_new(path, bytes, perms, new_private_file)
+}
+
+/// [`replace_file`] through a new file `open` makes.
+fn replace_through_new(
+    path: &Path,
+    bytes: &[u8],
+    perms: Option<std::fs::Permissions>,
+    open: fn(&Path) -> std::io::Result<File>,
+) -> std::io::Result<()> {
     let name = path
         .file_name()
         .map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
     let mut tries = 0;
     loop {
         let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_tag()));
-        match replace_file_through(path, &tmp, bytes, perms.clone()) {
+        match replace_file_through(path, &tmp, bytes, perms.clone(), open) {
             // A name already taken (by chance, or planted): another one.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 3 => tries += 1,
             done => return done,
@@ -673,16 +703,17 @@ pub(crate) fn create_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// [`replace_file`] through the new file `tmp`.
+/// [`replace_file`] through the new file `tmp` (made by `open`).
 fn replace_file_through(
     path: &Path,
     tmp: &Path,
     bytes: &[u8],
     perms: Option<std::fs::Permissions>,
+    open: fn(&Path) -> std::io::Result<File>,
 ) -> std::io::Result<()> {
     use std::io::Write;
     // Not opened: nothing of ours to remove (what is there is not ours).
-    let mut file = new_file(tmp)?;
+    let mut file = open(tmp)?;
     let written = perms
         .map_or(Ok(()), |p| file.set_permissions(p))
         .and_then(|()| file.write_all(bytes))
@@ -714,6 +745,19 @@ pub fn new_file(path: &Path) -> std::io::Result<File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(nix::libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+/// [`new_file`] made `0600` by the open itself (unix): what is written to
+/// it is never readable by another user, not even for a moment.
+fn new_private_file(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::libc::O_NOFOLLOW).mode(0o600);
     }
     options.open(path)
 }
@@ -760,6 +804,7 @@ mod tests {
             &planted,
             b"FROM THE FORM",
             Some(std::fs::Permissions::from_mode(0o777)),
+            new_file,
         );
         assert_eq!(
             wrote.map_err(|e| e.kind()),
@@ -1127,5 +1172,84 @@ mod tests {
             read_file(&tmp.path().join("a"), 4),
             Err(TreeError::TooLarge)
         ));
+    }
+
+    /// The writer `replace_file_is_found_old_or_new_whole` kills (does
+    /// nothing unless asked).
+    #[test]
+    fn replace_file_writes_when_asked() {
+        od_testkit::atomic::child(|path: &Path, bytes: &[u8]| replace_file(path, bytes, None));
+    }
+
+    /// Every file written with `replace_file` (`app-config.json` and the
+    /// other files outside a user root, a live artifact's files,
+    /// `Guard::write`) is read whole while written over, and found whole
+    /// after its writer is killed at any moment (`od_testkit::atomic`).
+    #[test]
+    fn replace_file_is_found_old_or_new_whole() {
+        od_testkit::atomic::check(
+            module_path!(),
+            "replace_file_writes_when_asked",
+            16,
+            |path: &Path, bytes: &[u8]| replace_file(path, bytes, None),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The writer `replace_private_file_is_found_old_or_new_whole` kills
+    /// (does nothing unless asked).
+    #[test]
+    fn replace_private_file_writes_when_asked() {
+        od_testkit::atomic::child(replace_private_file);
+    }
+
+    /// The files with a key, a token or a prompt (`replace_private_file`:
+    /// the media config, the MCP client's config and tokens, an agent's MCP
+    /// config, a staged prompt) are read whole while written over, and
+    /// found whole after their writer is killed at any moment.
+    #[test]
+    fn replace_private_file_is_found_old_or_new_whole() {
+        od_testkit::atomic::check(
+            module_path!(),
+            "replace_private_file_writes_when_asked",
+            16,
+            replace_private_file,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The new file of a private write is `0600` from its `open`, under
+    /// any umask: made wider and narrowed after, another user could open
+    /// it in between and read through that descriptor every byte written
+    /// later (plan review, 2026-12-02).
+    #[test]
+    fn a_private_files_new_file_is_owner_only_from_its_open() {
+        use nix::sys::stat::{Mode, umask};
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".key.json.tag.tmp");
+        let before = umask(Mode::empty());
+        let opened = new_private_file(&path);
+        umask(before);
+        let mode = opened.unwrap().metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "a new private file is {mode:o} before any byte"
+        );
+    }
+
+    /// A private write over a file of wider bits leaves it `0600`, with
+    /// the new bytes.
+    #[test]
+    fn a_private_write_over_a_wider_file_leaves_it_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        replace_private_file(&path, b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

@@ -220,73 +220,34 @@ impl ConfigFile {
         }
         let mut bytes = serde_json::to_vec_pretty(&next).map_err(|e| ConfigError::Io(e.into()))?;
         bytes.push(b'\n');
-        write_private(&self.path, &bytes)?;
+        od_fs::nofollow::replace_private_file(&self.path, &bytes)?;
         Ok(())
     }
-}
-
-/// Atomic replace through a fresh, uniquely named temp file next to `path`
-/// (`tempfile` creates it `0600`), so no leftover `*.tmp` of another mode
-/// or another writer is ever reused.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut tmp = tempfile::Builder::new()
-        .prefix(".media-config-")
-        .suffix(".tmp")
-        .tempfile_in(dir)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The writer `write_atomic_is_found_old_or_new_whole` kills (does
-    /// nothing unless asked).
-    #[cfg(unix)]
-    #[test]
-    fn write_atomic_writes_when_asked() {
-        od_testkit::atomic::child(write_private);
-    }
-
-    /// The media config (`write_private`, a fifth copy of `write_atomic`)
-    /// is read whole while written over, and found whole after its writer
-    /// is killed at any moment (`od_testkit::atomic`).
-    #[cfg(unix)]
-    #[test]
-    fn write_atomic_is_found_old_or_new_whole() {
-        od_testkit::atomic::check(
-            module_path!(),
-            "write_atomic_writes_when_asked",
-            16,
-            write_private,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-    }
-
     fn no_env(_: &str) -> Option<String> {
         None
     }
 
+    /// The config holds the provider keys: written owner only, over a
+    /// file of wider bits too. (Its new file is `0600` from its open:
+    /// `od_fs::nofollow::a_private_files_new_file_is_owner_only_from_its_open`.)
     #[cfg(unix)]
     #[test]
-    fn a_leftover_world_readable_temp_file_does_not_leak_its_mode() {
+    fn the_config_is_written_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let file = ConfigFile::in_dir(tmp.path());
-        let stale = tmp.path().join(CONFIG_FILE).with_extension("json.tmp");
-        std::fs::write(&stale, "{}").unwrap();
-        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let path = tmp.path().join(CONFIG_FILE);
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         file.write(&json!({ "providers": { "openai": { "apiKey": "sk-secret-1234" } } }))
             .unwrap();
-        let mode = std::fs::metadata(tmp.path().join(CONFIG_FILE))
-            .unwrap()
-            .permissions()
-            .mode();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 

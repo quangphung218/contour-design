@@ -4175,7 +4175,6 @@ dependencies = [
  "od-export",
  "od-mcp",
  "od-render-cdp",
- "od-runs",
  "od-runtime",
  "od-server",
  "od-store",
@@ -4187,7 +4186,6 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "tokio",
- "tracing",
  "tracing-subscriber",
  "zip",
 ]
@@ -4296,6 +4294,7 @@ dependencies = [
 name = "od-job"
 version = "0.2.0-beta.83"
 dependencies = [
+ "nix 0.32.0",
  "win32job",
 ]
 
@@ -4304,8 +4303,8 @@ name = "od-live"
 version = "0.2.0-beta.83"
 dependencies = [
  "od-contracts",
+ "od-fs",
  "od-store",
- "od-testkit",
  "regex",
  "serde",
  "serde_json",
@@ -4319,11 +4318,10 @@ name = "od-mcp"
 version = "0.2.0-beta.83"
 dependencies = [
  "anyhow",
- "axum",
  "base64 0.23.1",
  "od-contracts",
+ "od-fs",
  "od-store",
- "od-testkit",
  "regex",
  "reqwest 0.12.28",
  "rmcp",
@@ -4340,9 +4338,9 @@ dependencies = [
 name = "od-mcp-client"
 version = "0.2.0-beta.83"
 dependencies = [
- "axum",
  "base64 0.23.1",
  "nix 0.32.0",
+ "od-fs",
  "od-job",
  "reqwest 0.12.28",
  "serde",
@@ -4363,6 +4361,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "hex",
+ "od-fs",
  "od-testkit",
  "proptest",
  "reqwest 0.12.28",
@@ -4440,6 +4439,7 @@ dependencies = [
  "hex",
  "nix 0.32.0",
  "od-contracts",
+ "od-fs",
  "od-job",
  "od-runs",
  "od-store",

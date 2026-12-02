@@ -1412,7 +1412,8 @@ impl PromptFiles {
         };
         if def.prompt_input == PromptInput::File {
             let path = name("prompt.md");
-            write_private(&path, prompt.as_bytes())?;
+            // Only the user can read it: the prompt carries project context.
+            od_fs::nofollow::replace_private_file(&path, prompt.as_bytes())?;
             files.prompt = Some(path);
         }
         if def.id == ANTIGRAVITY.id {
@@ -1428,19 +1429,6 @@ impl Drop for PromptFiles {
             let _ = std::fs::remove_file(path);
         }
     }
-}
-
-/// A new file only the user can read (the prompt carries project context).
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(bytes)
 }
 
 /// One stream-json user message line.
@@ -1771,6 +1759,31 @@ fn finish(run: &Run, f: Finish, text_parts: &[String]) -> RunOutcome {
 mod tests {
     use super::*;
     use od_runs::{RunMeta, Runs};
+
+    /// A staged prompt (`--prompt-file` runtimes) is readable by its owner
+    /// only, holds the prompt, and goes with its `PromptFiles`.
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_prompt_is_owner_only_and_removed_after() {
+        use std::os::unix::fs::PermissionsExt;
+        let files = PromptFiles::stage(&crate::def::GROK_BUILD, "the project's context")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let path = files
+            .prompt
+            .clone()
+            .unwrap_or_else(|| panic!("no prompt file"));
+        let mode = std::fs::metadata(&path)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}")),
+            "the project's context"
+        );
+        drop(files);
+        assert!(!path.exists());
+    }
 
     /// Launches run `id` of Claude, looked for on `path` only.
     fn launch_claude(

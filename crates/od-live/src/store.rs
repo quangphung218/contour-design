@@ -52,31 +52,10 @@ fn refuse_link(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut tmp = tempfile_in(dir)?;
-    tmp.1.write_all(bytes)?;
-    tmp.1.sync_all()?;
-    drop(tmp.1);
-    fs::rename(&tmp.0, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp.0);
-    })?;
-    Ok(())
-}
-
-fn tempfile_in(dir: &Path) -> Result<(PathBuf, fs::File)> {
-    let path = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    Ok((path, file))
-}
-
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| LiveError::Io(e.into()))?;
     bytes.push(b'\n');
-    write_atomic(path, &bytes)
+    Ok(od_fs::nofollow::replace_file(path, &bytes, None)?)
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -154,9 +133,9 @@ impl LiveStore {
         provenance: &Value,
     ) -> Result<()> {
         let html = render::render(template, &artifact.document.data_json)?;
-        write_atomic(&paths.file(TEMPLATE_FILE), template.as_bytes())?;
+        od_fs::nofollow::replace_file(&paths.file(TEMPLATE_FILE), template.as_bytes(), None)?;
         write_json(&paths.file(DATA_FILE), &artifact.document.data_json)?;
-        write_atomic(&paths.file(PREVIEW_FILE), html.as_bytes())?;
+        od_fs::nofollow::replace_file(&paths.file(PREVIEW_FILE), html.as_bytes(), None)?;
         write_json(&paths.file(PROVENANCE_FILE), provenance)?;
         write_json(&paths.file(ARTIFACT_FILE), artifact)
     }
@@ -295,7 +274,7 @@ impl LiveStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let template = fs::read_to_string(paths.file(TEMPLATE_FILE))?;
                 let html = render::render(&template, &artifact.document.data_json)?;
-                write_atomic(&paths.file(PREVIEW_FILE), html.as_bytes())?;
+                od_fs::nofollow::replace_file(&paths.file(PREVIEW_FILE), html.as_bytes(), None)?;
                 Ok(html)
             }
             Err(e) => Err(e.into()),
@@ -392,7 +371,11 @@ impl LiveStore {
         let template = fs::read_to_string(paths.file(TEMPLATE_FILE))?;
         let html = render::render(&template, &document.data_json)?;
         write_json(&paths.file(DATA_FILE), &document.data_json)?;
-        write_atomic(&paths.file(PREVIEW_FILE), html.as_bytes())
+        Ok(od_fs::nofollow::replace_file(
+            &paths.file(PREVIEW_FILE),
+            html.as_bytes(),
+            None,
+        )?)
     }
 
     pub(crate) fn append_refresh(&self, id: &str, entry: &Value) -> Result<()> {
@@ -418,35 +401,5 @@ impl LiveStore {
             obj.insert("generatedBy".to_owned(), json!("refresh_runner"));
         }
         write_json(&path, &p)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The writer `write_atomic_is_found_old_or_new_whole` kills (does nothing unless asked).
-    #[cfg(unix)]
-    #[test]
-    fn write_atomic_writes_when_asked() {
-        od_testkit::atomic::child(|path: &Path, bytes: &[u8]| {
-            write_atomic(path, bytes).map_err(|e| std::io::Error::other(e.to_string()))
-        });
-    }
-
-    /// A live artifact's file (`write_atomic`) is read whole while written over, and found whole after
-    /// its writer is killed at any moment (`od_testkit::atomic`).
-    #[cfg(unix)]
-    #[test]
-    fn write_atomic_is_found_old_or_new_whole() {
-        od_testkit::atomic::check(
-            module_path!(),
-            "write_atomic_writes_when_asked",
-            16,
-            |path: &Path, bytes: &[u8]| {
-                write_atomic(path, bytes).map_err(|e| std::io::Error::other(e.to_string()))
-            },
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
     }
 }

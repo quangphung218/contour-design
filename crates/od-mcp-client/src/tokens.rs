@@ -6,7 +6,7 @@
 //! any log line) shows them redacted.
 
 use crate::McpError;
-use crate::config::{tighten, write_private};
+use crate::config::{save_private, tighten};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -110,7 +110,7 @@ impl TokenStore {
         let out = f(&mut file);
         let bytes =
             serde_json::to_vec_pretty(&file).map_err(|e| McpError::Invalid(e.to_string()))?;
-        write_private(&self.path, &bytes)?;
+        save_private(&self.path, &bytes)?;
         Ok(out)
     }
 

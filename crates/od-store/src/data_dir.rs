@@ -96,11 +96,6 @@ impl DataDir {
         self.root.join("design-templates")
     }
 
-    #[must_use]
-    pub fn user_design_systems_dir(&self) -> PathBuf {
-        self.root.join("design-systems")
-    }
-
     /// Creates the root and the directories the daemon writes into.
     ///
     /// # Errors

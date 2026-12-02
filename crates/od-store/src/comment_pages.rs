@@ -409,22 +409,6 @@ impl Store {
         }
         Ok(())
     }
-
-    /// The text of the version of `name` whose content has `digest`, the
-    /// newest such first; `None` when its history holds none.
-    ///
-    /// # Errors
-    /// Project, path and history errors.
-    pub fn read_version_by_digest(
-        &self,
-        project_id: &str,
-        name: &str,
-        digest: &str,
-    ) -> Result<Option<String>> {
-        let root = self.root_for(project_id)?;
-        let safe = crate::paths::as_on_disk(&root.dir, &crate::paths::validate_project_path(name)?);
-        versions::read_by_digest(&root.dir, &safe, digest)
-    }
 }
 
 #[cfg(test)]
@@ -830,9 +814,9 @@ mod tests {
             s.write_file(&p, "a.html", page.as_bytes(), true, None)
                 .unwrap_or_else(|e| panic!("{e}"));
         }
+        let root = s.root_for(&p).unwrap_or_else(|e| panic!("{e}"));
         let found = |digest: &str| {
-            s.read_version_by_digest(&p, "A.html", digest)
-                .unwrap_or_else(|e| panic!("{e}"))
+            versions::read_by_digest(&root.dir, "a.html", digest).unwrap_or_else(|e| panic!("{e}"))
         };
         assert_eq!(
             found(&content_digest("<p>1</p>")).as_deref(),
@@ -840,7 +824,6 @@ mod tests {
         );
         assert_eq!(found(&content_digest("<p>3</p>")), None);
         // A snapshot changed on disk is no longer that version.
-        let root = s.root_for(&p).unwrap_or_else(|e| panic!("{e}"));
         let v1 = versions::list_versions(&root.dir, "a.html").unwrap_or_else(|e| panic!("{e}"))[0]
             .id
             .clone();

@@ -335,7 +335,13 @@ pub fn execute(
                 }
                 return Ok(0);
             }
-            if let Err(e) = write_atomic(config_path, next.as_bytes()) {
+            // Owner only, as ever (it was a `tempfile` renamed in): the
+            // agent's config can hold its own tokens (`~/.claude.json`).
+            let written = config_path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| od_fs::nofollow::replace_private_file(config_path, next.as_bytes()));
+            if let Err(e) = written {
                 let msg = format!("writing {path}: {e}");
                 return report(
                     out,
@@ -416,17 +422,6 @@ pub fn remove_legacy(agent: Agent, spec: &LaunchSpec, home: &Path, runner: Runne
     )
 }
 
-/// Write to a sibling temp file, then rename over the target.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
-}
-
 /// The user's home directory (`HOME`, or `USERPROFILE` on Windows).
 #[must_use]
 pub fn home_dir() -> Option<PathBuf> {
@@ -440,27 +435,6 @@ pub fn home_dir() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
-
-    /// The writer `write_atomic_is_found_old_or_new_whole` kills (does nothing unless asked).
-    #[cfg(unix)]
-    #[test]
-    fn write_atomic_writes_when_asked() {
-        od_testkit::atomic::child(write_atomic);
-    }
-
-    /// An agent's MCP config (`write_atomic`) is read whole while written over, and found whole after
-    /// its writer is killed at any moment (`od_testkit::atomic`).
-    #[cfg(unix)]
-    #[test]
-    fn write_atomic_is_found_old_or_new_whole() {
-        od_testkit::atomic::check(
-            module_path!(),
-            "write_atomic_writes_when_asked",
-            16,
-            write_atomic,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
-    }
 
     fn spec() -> LaunchSpec {
         LaunchSpec {
@@ -664,5 +638,36 @@ mod tests {
             left["mcpServers"],
             json!({ "contour": { "command": "od" }, "github": {} })
         );
+    }
+
+    /// An install writes the agent's JSON config owner only (`0600`),
+    /// over a file of wider bits too, as the temp file renamed in always
+    /// left it: the config can hold the agent's own tokens.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_leaves_the_agents_config_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let cursor = home.path().join(".cursor/mcp.json");
+        std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        std::fs::write(&cursor, r#"{"mcpServers":{"github":{}}}"#).unwrap();
+        std::fs::set_permissions(&cursor, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let plan = plan(Agent::Cursor, &spec(), home.path(), SERVER_NAME);
+        let runner = |_: &str, _: &[String]| -> std::io::Result<i32> { Ok(0) };
+        let code = execute(
+            Agent::Cursor,
+            &plan,
+            InstallOptions::default(),
+            &runner,
+            &mut std::io::sink(),
+            &mut std::io::sink(),
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&cursor).unwrap()).unwrap();
+        assert!(v["mcpServers"][SERVER_NAME].is_object(), "{v}");
+        assert!(v["mcpServers"]["github"].is_object(), "{v}");
+        let mode = std::fs::metadata(&cursor).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

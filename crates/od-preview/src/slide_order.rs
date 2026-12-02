@@ -304,38 +304,6 @@ pub fn moved_selector(
     None
 }
 
-/// Where each slide of `before` is in `after` (`places[old] == new`), when
-/// `after` holds the slides of `before`, each byte for byte, in another
-/// order or the same: a write that only reordered them (a move, a restore
-/// of the order before it, an agent's turn). `None` when it is no such
-/// write: a slide changed, added or gone, two slides alike (which went
-/// where cannot be told), no slides, or a source whose slides cannot be
-/// told apart.
-#[must_use]
-pub fn slide_permutation(before: &str, after: &str) -> Option<Vec<usize>> {
-    let old = slide_spans(before).ok()?;
-    let new = slide_spans(after).ok()?;
-    if old.is_empty() || old.len() != new.len() {
-        return None;
-    }
-    let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for (j, &(s, e)) in new.iter().enumerate() {
-        if at.insert(&after[s..e], j).is_some() {
-            return None;
-        }
-    }
-    let mut taken = vec![false; new.len()];
-    let mut places = Vec::with_capacity(old.len());
-    for &(s, e) in &old {
-        let j = *at.get(&before[s..e])?;
-        if std::mem::replace(&mut taken[j], true) {
-            return None;
-        }
-        places.push(j);
-    }
-    Some(places)
-}
-
 /// Whether `selector` names one element in `html`, inside slide `slide`.
 fn names_one_in_slide(html: &str, selector: &str, slide: usize) -> bool {
     let Some(&(start, end)) = slide_spans(html)
@@ -559,61 +527,6 @@ mod tests {
             moved_selector(&deck, &moved, "[data-od-id=\"t\"]", 3, 1),
             None
         );
-    }
-
-    #[test]
-    fn a_write_that_only_reorders_the_slides_gives_where_each_went() {
-        let deck = deck(5);
-        let moved = move_slide(&deck, 3, 1).unwrap().html;
-        assert_eq!(slide_permutation(&deck, &moved), Some(vec![0, 2, 3, 1, 4]));
-        // Back again: the move undone.
-        assert_eq!(slide_permutation(&moved, &deck), Some(vec![0, 3, 1, 2, 4]));
-        assert_eq!(slide_permutation(&deck, &deck), Some(vec![0, 1, 2, 3, 4]));
-        // Every other byte may change (white space, the notes, a script).
-        let elsewhere = moved
-            .replace("var s=1;", "var s=2;")
-            .replace("\n  <section", "<section");
-        assert_eq!(
-            slide_permutation(&deck, &elsewhere),
-            Some(vec![0, 2, 3, 1, 4])
-        );
-        // A slide changed, added or gone: no reorder.
-        let changed = moved.replace("<h1>S2</h1>", "<h1>S2!</h1>");
-        assert_eq!(slide_permutation(&deck, &changed), None);
-        assert_eq!(slide_permutation(&deck, &deck_of(&[1, 2, 3, 4])), None);
-        assert_eq!(slide_permutation(&deck_of(&[1, 2, 3, 4]), &deck), None);
-        // Two slides alike: which went where cannot be told.
-        assert_eq!(
-            slide_permutation(&deck_of(&[1, 1, 2]), &deck_of(&[1, 2, 1])),
-            None
-        );
-        assert_eq!(
-            slide_permutation(&deck_of(&[1, 2, 3]), &deck_of(&[1, 1, 2])),
-            None
-        );
-        assert_eq!(
-            slide_permutation(&deck_of(&[1, 1, 2]), &deck_of(&[1, 2, 3])),
-            None,
-            "two slides of before on one of after"
-        );
-        // No slides: no deck.
-        assert_eq!(slide_permutation("<p>a</p>", "<p>a</p>"), None);
-    }
-
-    /// [`deck`] with slides numbered `order` (1-based), out of 5.
-    fn deck_of(order: &[usize]) -> String {
-        let slides: Vec<String> = order
-            .iter()
-            .map(|i| {
-                format!(
-                    "  <section class=\"slide\"><h1>S{i}</h1><p class=\"n\">0{i} / 05</p></section>"
-                )
-            })
-            .collect();
-        format!(
-            "<!doctype html><html><body>\n<main>\n{}\n</main>\n<script>var s=1;</script></body></html>",
-            slides.join("\n")
-        )
     }
 
     #[test]

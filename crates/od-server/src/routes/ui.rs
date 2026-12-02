@@ -372,20 +372,6 @@ fn redacted(mut config: Map<String, Value>) -> Value {
     Value::Object(config)
 }
 
-/// Writes through a new file of a random name (`O_EXCL`: a link planted at
-/// a temp name is never written through), set `0600` before the bytes go
-/// in: the config holds the BYOK key.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(unix)]
-    let perms = {
-        use std::os::unix::fs::PermissionsExt;
-        Some(std::fs::Permissions::from_mode(0o600))
-    };
-    #[cfg(not(unix))]
-    let perms = None;
-    od_content::nofollow::replace_file(path, bytes, perms)
-}
-
 async fn get_config(State(state): State<AppState>) -> ApiResult<ApiJson<Value>> {
     let config = state
         .blocking(|s| {
@@ -417,7 +403,7 @@ pub(crate) fn patch_config(store: &Store, patch: Value) -> Result<(), StoreError
     let mut config = read_config(&path)?;
     merge_patch(&mut config, patch);
     let bytes = serde_json::to_vec_pretty(&config)?;
-    write_atomic(&path, &bytes)?;
+    od_content::nofollow::replace_private_file(&path, &bytes)?;
     Ok(())
 }
 
@@ -470,7 +456,7 @@ async fn put_config(
                 )));
             }
             let bytes = serde_json::to_vec_pretty(&config)?;
-            write_atomic(&path, &bytes)?;
+            od_content::nofollow::replace_private_file(&path, &bytes)?;
             if !was_done && done(&config) {
                 let agent = config
                     .get("agentId")
@@ -517,7 +503,7 @@ fn add_recent_dir(store: &Store, dir: &str) -> Result<Map<String, Value>, StoreE
     };
     push_recent_dir(&mut list, dir);
     config.insert(RECENT_DIRS_KEY.to_owned(), Value::Array(list));
-    write_atomic(&path, &serde_json::to_vec_pretty(&config)?)?;
+    od_content::nofollow::replace_private_file(&path, &serde_json::to_vec_pretty(&config)?)?;
     Ok(config)
 }
 
@@ -726,25 +712,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The writer `write_atomic_is_found_old_or_new_whole` kills (does nothing unless asked).
+    /// `app-config.json` holds the BYOK key: every write leaves it owner
+    /// only, over a file of wider bits too.
     #[cfg(unix)]
     #[test]
-    fn write_atomic_writes_when_asked() {
-        od_testkit::atomic::child(write_atomic);
-    }
-
-    /// `app-config.json` (`write_atomic`) is read whole while written over, and found whole after
-    /// its writer is killed at any moment (`od_testkit::atomic`).
-    #[cfg(unix)]
-    #[test]
-    fn write_atomic_is_found_old_or_new_whole() {
-        od_testkit::atomic::check(
-            module_path!(),
-            "write_atomic_writes_when_asked",
-            16,
-            write_atomic,
-        )
-        .unwrap_or_else(|e| panic!("{e}"));
+    fn the_app_config_is_written_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(od_store::DataDir::new(tmp.path())).unwrap();
+        let path = config_path(&store);
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        patch_config(&store, json!({ "byok": { "apiKey": "sk-secret-1234" } })).unwrap();
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        add_recent_dir(&store, "/tmp/a").unwrap();
+        assert_eq!(mode(), 0o600);
     }
 
     #[test]

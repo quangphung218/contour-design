@@ -32,7 +32,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
      write, upload, history close and save); `tests/name_key.rs` (`Rule::PathWrite`, exceptions in `KEPT`)
 2. App files are written as temp file + rename (`src/files.rs:replace_atomic`), which replaces a link.
    - `src/versions.rs::a_manifest_that_is_a_link_is_replaced_not_written_through`
-   - `src/files.rs::write_atomic_is_found_old_or_new_whole` (`od_testkit::atomic`: read while written over, writer killed; same check for the copies in od-server, od-live, od-mcp, od-media)
+   - `src/files.rs::write_atomic_is_found_old_or_new_whole` (`od_testkit::atomic`: read while written over, writer killed; the same check holds `od_fs::nofollow::replace_file` and `replace_private_file`, which every other app file outside a project goes through)
    The memory files (`src/memory_index.rs`: `<data>/memory/MEMORY.md`, `config.json`) go through `od_fs::user_store`
    under the folder's lock: written with `Guard::write` (random temp name, `O_EXCL|O_NOFOLLOW`, fsync, rename, over
    what was read), read with `Guard::read` (no link followed, no FIFO waited on, bounded). An index that is there but
@@ -117,7 +117,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 14. A comment on a slide stands on the page it was made on: `page_digest` (sha256 hex of its text,
     `versions::content_digest`; NULL for one made before the column: the history's current page). That page
     is always in the file's history: a new comment keeps the page on disk there first, and a history keeps
-    every version (`versions::read_by_digest`, `Store::read_version_by_digest`). Before the history takes a
+    every version (`versions::read_by_digest`). Before the history takes a
     current page for a new comment, NULL comments of the file get the current page's digest
     (`src/comment_pages.rs:pin_to_current`). A write given a `SlideFollow` (`write_file_seen`,
     `create_version_seen`, `restore_version_seen`, `edit_html_tracked`) reads the page before and the

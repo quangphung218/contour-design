@@ -185,12 +185,6 @@ impl Schedule {
         None
     }
 
-    /// The `CRON_TZ=` zone, if any.
-    #[must_use]
-    pub fn time_zone(&self) -> Option<chrono_tz::Tz> {
-        self.tz
-    }
-
     /// The next matching instant after `after` in `zone`. A minute
     /// skipped by a DST jump is skipped; a repeated one fires once.
     fn next_in<Z: TimeZone>(&self, after: &DateTime<Z>, zone: &Z) -> Option<DateTime<Z>> {
@@ -282,7 +276,6 @@ mod tests {
     #[test]
     fn cron_tz_prefix_uses_that_zone() {
         let s: Schedule = "CRON_TZ=Asia/Tokyo 0 9 * * *".parse().unwrap();
-        assert_eq!(s.time_zone(), Some(chrono_tz::Asia::Tokyo));
         let after = chrono::Utc
             .with_ymd_and_hms(2026, 10, 23, 1, 0, 0)
             .unwrap()

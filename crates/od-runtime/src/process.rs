@@ -125,11 +125,11 @@ fn kill_group_now(pgid: i32) {
 
 #[cfg(unix)]
 mod imp {
-    use nix::sys::signal::{Signal, killpg};
-    use nix::unistd::Pid;
+    use nix::sys::signal::Signal;
 
+    /// One group through `od_job` (never `0`, `1` or the daemon's own).
     pub fn signal_group(pgid: i32, signal: Option<Signal>) -> bool {
-        pgid > 1 && killpg(Pid::from_raw(pgid), signal).is_ok()
+        od_job::signal_groups(&[pgid], signal)
     }
 
     pub const TERM: Option<Signal> = Some(Signal::SIGTERM);
