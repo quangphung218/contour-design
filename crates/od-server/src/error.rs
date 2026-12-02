@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use od_contracts::{ApiError, ApiErrorResponse, ErrorCode};
 use od_store::StoreError;
+use std::collections::BTreeMap;
 
 /// An HTTP error with the standard `{ "error": { code, message } }` body.
 #[derive(Debug)]
@@ -11,6 +12,9 @@ pub struct ApiErr {
     pub status: StatusCode,
     pub code: ErrorCode,
     pub message: String,
+    /// Values a client words `code` with (a file name, a limit): the UI
+    /// says the refusal in its own language, `message` stays English.
+    pub params: BTreeMap<String, String>,
 }
 
 pub type ApiResult<T> = Result<T, ApiErr>;
@@ -21,7 +25,15 @@ impl ApiErr {
             status,
             code,
             message: message.into(),
+            params: BTreeMap::new(),
         }
+    }
+
+    /// The error with `value` as its `params.key`.
+    #[must_use]
+    pub fn with(mut self, key: &str, value: impl ToString) -> Self {
+        self.params.insert(key.to_owned(), value.to_string());
+        self
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -42,6 +54,21 @@ impl ApiErr {
             ErrorCode::InternalError,
             message,
         )
+    }
+
+    /// A multipart upload that could not be read. Past the body limit it
+    /// is [`ErrorCode::FileTooLarge`] with `maxMb`, worded by the UI (#441).
+    pub fn multipart(e: &axum::extract::multipart::MultipartError) -> Self {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Self::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::FileTooLarge,
+                e.body_text(),
+            )
+            .with("maxMb", crate::MAX_BODY_MB)
+        } else {
+            Self::bad_request(e.body_text())
+        }
     }
 
     /// A file system error, sorted as the store sorts it: a refused
@@ -72,6 +99,7 @@ impl IntoResponse for ApiErr {
             error: ApiError {
                 code: self.code,
                 message: self.message,
+                params: self.params,
             },
         };
         (self.status, Json(body)).into_response()
@@ -82,8 +110,8 @@ impl From<StoreError> for ApiErr {
     fn from(err: StoreError) -> Self {
         use StatusCode as S;
         let (status, code) = match &err {
-            StoreError::InvalidPath
-            | StoreError::ReservedPath
+            StoreError::InvalidPath => (S::BAD_REQUEST, ErrorCode::InvalidFileName),
+            StoreError::ReservedPath
             | StoreError::InvalidId
             | StoreError::NotHtml
             | StoreError::NameTooLong
@@ -161,6 +189,16 @@ mod tests {
         assert_eq!(denied.code, ErrorCode::NoWritePermission);
         let other = ApiErr::io(std::io::Error::other("boom"));
         assert_eq!(other.code, ErrorCode::InternalError);
+    }
+
+    /// #441: a name the store refuses has a code of its own, so the UI
+    /// says it in the user's language.
+    #[test]
+    fn an_invalid_file_name_has_its_own_code() {
+        let e = ApiErr::from(StoreError::InvalidPath);
+        assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        assert_eq!(e.code, ErrorCode::InvalidFileName);
+        assert_eq!(e.message, "invalid file name");
     }
 
     /// QA-085: a refused read has its own code and says "read".

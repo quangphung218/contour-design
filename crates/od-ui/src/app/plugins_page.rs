@@ -2727,6 +2727,7 @@ mod tests {
             code: Some(od_contracts::ErrorCode::NotFound),
             message: "skill not found".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert_eq!(reload_failure(&gone), t(T::SkillDeletedElsewhere));
         let other = api::HttpError {
@@ -2734,6 +2735,7 @@ mod tests {
             code: None,
             message: "boom".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert_eq!(
             reload_failure(&other),
@@ -2750,6 +2752,7 @@ mod tests {
             code: Some(od_contracts::ErrorCode::Conflict),
             message: "skill \"Ad-Creative\" already exists".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         let said = save_failure(&e);
         assert!(said.contains("Ad-Creative"), "{said}");
@@ -2759,6 +2762,7 @@ mod tests {
             code: None,
             message: "boom".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert_eq!(save_failure(&other), api::failure(T::MdSaveFailed, &other));
     }
@@ -3078,6 +3082,7 @@ mod tests {
                 code,
                 message: message.to_owned(),
                 request_id: None,
+                params: Default::default(),
             };
         let bad = Some(od_contracts::ErrorCode::BadRequest);
         // The daemon's words (`od-content` `install_skill`, `install_plugin`).

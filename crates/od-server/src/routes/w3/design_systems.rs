@@ -184,14 +184,25 @@ pub async fn generate(
     let mut total = 0usize;
     for f in &body.files {
         use base64::Engine as _;
-        let name = source_name(&f.name)
-            .ok_or_else(|| ApiErr::bad_request(format!("invalid file name {:?}", f.name)))?;
+        let name = source_name(&f.name).ok_or_else(|| {
+            ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::InvalidFileName,
+                format!("invalid file name {:?}", f.name),
+            )
+            .with("name", &f.name)
+        })?;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(f.data_base64.trim())
             .map_err(|_| ApiErr::bad_request(format!("{name} is not base64")))?;
         total += bytes.len();
         if total > MAX_SOURCE_BYTES {
-            return Err(ApiErr::bad_request("attached files are larger than 20 MB"));
+            return Err(ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::FileTooLarge,
+                "attached files are larger than 20 MB",
+            )
+            .with("maxMb", MAX_SOURCE_BYTES / (1024 * 1024)));
         }
         sources.files.push(name.clone());
         attached.push((name, bytes));

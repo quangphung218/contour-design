@@ -1555,18 +1555,19 @@ impl StudioCtx {
                 c.status = status;
             }
         });
-        self.tasks.spawn(async move {
-            let path = format!(
-                "{}/comments/{}",
-                self.conversation_base(&cid),
-                api::seg(&id)
-            );
-            let req = UpdateCommentRequest {
-                status: Some(status),
-                note: None,
-            };
-            let _ = api::patch::<_, serde_json::Value>(&path, &req).await;
-        });
+        let path = format!(
+            "{}/comments/{}",
+            self.conversation_base(&cid),
+            api::seg(&id)
+        );
+        let req = UpdateCommentRequest {
+            status: Some(status),
+            note: None,
+        };
+        self.tasks.spawn_then(
+            async move { api::patch::<_, serde_json::Value>(&path, &req).await },
+            move |res| self.comment_write_done(&cid, res.err(), T::CommentFailed),
+        );
     }
 
     pub fn remove_comment(self, id: &str) {
@@ -1575,14 +1576,33 @@ impl StudioCtx {
         };
         let id = id.to_owned();
         self.comments.update(|list| list.retain(|c| c.id != id));
-        self.tasks.spawn(async move {
-            let path = format!(
-                "{}/comments/{}",
-                self.conversation_base(&cid),
-                api::seg(&id)
-            );
-            let _ = api::delete::<serde_json::Value>(&path).await;
-        });
+        let path = format!(
+            "{}/comments/{}",
+            self.conversation_base(&cid),
+            api::seg(&id)
+        );
+        self.tasks.spawn_then(
+            async move { api::delete::<serde_json::Value>(&path).await },
+            move |res| self.comment_write_done(&cid, res.err(), T::DeleteFailed),
+        );
+    }
+
+    /// A comment change shown before its answer (#442): a failure in
+    /// conversation `cid` reads the comments again, so the list shows what
+    /// is stored, not a guess put back (another change may have landed
+    /// since), and says why unless the comment is gone already (404: what
+    /// a removal wanted). Another conversation open now: nothing to undo.
+    fn comment_write_done(self, cid: &str, failed: Option<api::HttpError>, key: T) {
+        let Some(e) = failed else {
+            return;
+        };
+        if self.conversation_id.get_untracked().as_deref() != Some(cid) {
+            return;
+        }
+        if e.status != 404 {
+            self.notice.set(Some(self.failed_to(key, &e)));
+        }
+        self.reload_comments();
     }
 
     pub fn set_comment_mode(self, on: bool) {

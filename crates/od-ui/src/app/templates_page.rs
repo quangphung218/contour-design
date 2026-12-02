@@ -652,7 +652,12 @@ fn MyTemplates() -> impl IntoView {
                                 <button class="icon-btn danger" aria-label=t(T::Delete) data-testid="tpl-saved-delete" on:click=move |_| {
                                     let id = id_del.clone();
                                     tasks.spawn(async move {
-                                        let _ = api::delete::<Value>(&format!("/api/templates/{}", api::seg(&id))).await;
+                                        // A failure says so (#442); gone already (404) is what was wanted.
+                                        if let Err(e) = api::delete::<Value>(&format!("/api/templates/{}", api::seg(&id))).await
+                                            && e.status != 404
+                                        {
+                                            error.set(Some(api::failure(T::DeleteFailed, &e)));
+                                        }
                                         reload();
                                     });
                                 }>{icon(Glyph::Delete)}</button>

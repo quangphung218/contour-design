@@ -29,6 +29,8 @@ All notable changes to Contour are recorded here. The format follows
 
 - A PNG of a page taller than 20,000 px keeps the whole page, scaled to fit; the export toast names any scale or cut (#480).
 - Both PowerPoint exports keep each slide's speaker notes in its notes page (#480).
+- Failed deletes, comment changes, MCP sign-out and task cancels now say so, and a refused comment change shows the stored state again (#483).
+- Refused ZIP imports and uploads explain the reason fully in the interface language, keeping file names and limits (#483).
 - Duplicating a large project takes seconds, shows Duplicating… until done, lists the copy only when complete, and no longer delays quitting (#481).
 - A chat with a very long reply downloads its text once instead of twice; chats stored before open as they did (#481).
 - ZIP import skips macOS __MACOSX and .DS_Store files, project names drop control characters, and a failed Claude turn shows one error (#481).

@@ -327,6 +327,9 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/c2.rs::diagnostics_run_only_on_a_post_from_the_app`, `::the_doctor_runs_only_on_a_post_from_the_app`
 
 ## Traps
+- A refusal the user reads (ZIP import, a file name, a size limit, an Office file) gets its own `ErrorCode` and its values
+  in `params` (`ApiErr::with`); the UI words it from those, `message` stays English for logs and the CLI. A plain
+  `bad_request(format!(…))` showed English inside the Vietnamese UI (#441). Never put a library's error text in `params`.
 - A key owned by a dedicated route must be stripped from the generic PUT (#227).
 - A shallow replace of `agentModels`, `byok` or `notifications` lost another window's entries (#244).
 - A patch holding only `byok.model` is not a route change; validate the merged result (#244).

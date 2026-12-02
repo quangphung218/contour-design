@@ -34,6 +34,12 @@ Paths below are relative to this folder.
    one notice above every page names it (`src/app/mod.rs:ConfigUnreadable`, #476).
    - `tests/config_saves.rs` (text scan of `src`: `let _ =`, a bare `….await;`, `drop`, `spawn_then(…, |_| …)`);
      e2e `e2e/c2.e2e.mjs` (palette theme, model picker, both notices)
+   Any other write the user asked for is never silent either (#442): a failed `api::post|put|patch|delete…` is shown
+   (`api::failure` into the page's error, the Studio's `notice`), and what was shown before the answer is put back by
+   reading again (`StudioCtx::comment_write_done`); a delete answered 404 is done. A sign-out changes the row only on Ok.
+   - `tests/dropped_writes.rs` (text scan of `src`: `let _ =`, a bare `….await;`, `drop`, `if ….is_ok()`/`if let Ok`
+     with no `else`, `spawn_then(…, |_| …)`, a write imported by name; what may stay is in `KEPT` with why);
+     e2e `e2e/preview.e2e.mjs` (refused resolve and removal), `e2e/manage.e2e.mjs` (routine delete, MCP sign-out)
 4. Config requests take a turn when called and send in call order; only the last turn writes the copy
    (`src/turns.rs:Turn::is_last`, `src/app/mod.rs:Shell::keep_config`).
    - `src/turns.rs::a_reload_waits_for_the_save_before_it`, `src/turns.rs::a_turn_dropped_before_it_came_is_skipped`
@@ -133,6 +139,9 @@ Paths below are relative to this folder.
 - A debug `trunk build` wasm is 482 MB, 454 MB of it the `name` section. With it, Playwright's WebKit on the
   Linux runner left page fetches open in about half the runs (#407, frames.e2e). The e2e runners drop the
   section (`e2e/strip-wasm-names.mjs`); release bundles have none.
+- A daemon refusal with a code of its own (`ErrorCode::ArchiveTooManyFiles`, `FileTooLarge`…) is worded by
+  `api.rs:refusal_text` from its `params`; appending `self.message` put English after a Vietnamese prefix (#441).
+  A new coded refusal on the daemon needs its `Msg` there and in the 18 `locales/*.txt`.
 - A tooltip is `data-tip` (side: `data-tip-pos`), shown by `src/app/tooltip.rs` in one fixed box under `body`, with
   listeners once on the document. A tip drawn by CSS on its element (`::after`) is cut by any scroller or clipped bar
   around it (#426): `tests/tooltip_layer.rs`; e2e `e2e/a11y.e2e.mjs` (rail, tab bar; Chromium and WebKit). The box is
