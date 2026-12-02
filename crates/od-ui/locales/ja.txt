@@ -492,7 +492,7 @@ SearchLibrary = 名前または説明で絞り込み
 # Onboarding
 LocalAgent = ローカルエージェント
 UseApiKey = APIキー
-LocalAgentIntro = Claude Code、Codex、Cursor、OpenCode、Kimi、Qwen、Hermes、Kiro などを使えます。選択したエージェントは短いプロンプトで一度テストされます。
+LocalAgentIntro = Claude Code、Codex、Cursor、OpenCode、Kimi、Qwen、Devin、Kiro などを使えます。選択したエージェントは短いプロンプトで一度テストされます。
 ByokIntro = 自分のキーでモデルプロバイダーに接続します。テストしてから保存してください。
 AgentsNoneHint = coding agent がまだ見つかりません。インストールコマンドをターミナルに貼り付けて、「再確認」を押してください。
 InstallGuide = インストールガイド
@@ -1557,6 +1557,7 @@ SwitchModel = エージェントとモデルを切り替え
 DefaultChoice = デフォルト
 CustomModel = カスタムモデル
 NoAgentOnPath = PATH にエージェントが見つかりません
+AgentRetired = {0} はサポートが終了しました。別のエージェントを選んでください。
 ConversationActions = 会話の操作
 RenameConversation = 会話の名前を変更
 DeleteConversation = 会話を削除
@@ -1619,19 +1620,6 @@ ShortcutSlash = コマンド（行頭）
 # Kiểu mới (hoà, thuỷ, huỷ) throughout; impersonal UI, no "bạn".
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = DeepSeek Harness をセットアップ
-DshSetupDescription = Contour はこのコンピュータの dsh CLI を open-design プロファイル経由で実行します。両方をインストールして、再検出してください。
-DshStepCli = 1. dsh CLI をインストール
-DshCliFound = dsh を検出: {0}
-DshStepProfile = 2. open-design プロファイルを追加
-DshStepProfileHint = open-design のソースからプロファイルパッケージをビルドし、dsh で追加します。
-DshSetupNote = DeepSeek Harness とそのプロファイルは、ご自身でインストール・管理します。手順はガイドをご覧ください。
-DshSetupGuide = セットアップガイドを開く
-DshSetupDetect = 再検出
-DshSetupDetecting = 検出中…
-DshSetupNoCli = PATH に dsh が見つかりません。インストールするか、そのフォルダを PATH に追加して再検出してください。
-DshSetupNoProfile = open-design プロファイルがないか、互換性チェックに通っていません。
-DshSetupRequired = 接続の設定が必要です
 FirstArtifactTitle = 最初のデザインができました
 FirstArtifactBody = プレビュー上で直接編集・注釈でき、満足したら書き出せます。
 FirstArtifactDismiss = OK

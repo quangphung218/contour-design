@@ -83,6 +83,9 @@ impl Launcher for RunLauncher {
 }
 
 async fn launch(state: AppState, routine: Routine) -> ApiResult<Launched> {
+    // Before the conversation or project is made: a routine of an agent
+    // this build no longer has (beta.83 data) leaves nothing behind.
+    known_agent(&routine.agent_id)?;
     let title = format!(
         "{} · {}",
         routine.name,
@@ -224,7 +227,7 @@ fn known_agent(id: &str) -> ApiResult<()> {
         ApiErr::new(
             StatusCode::BAD_REQUEST,
             ErrorCode::AgentNotFound,
-            format!("unknown agent {id:?}"),
+            od_contracts::unknown_agent_message(id),
         )
     })
 }

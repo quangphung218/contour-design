@@ -709,19 +709,7 @@ impl RunEngine {
                 )
                 .await;
             }
-            let files = match PromptFiles::stage(def, &prompt) {
-                Ok(files) => files,
-                Err(err) => {
-                    let message = format!("could not stage the prompt file: {err}");
-                    return finish_turn(
-                        &spec,
-                        before.as_ref(),
-                        Finish::failed(FailureCategory::SpawnFailed, message, None),
-                        &[],
-                    )
-                    .await;
-                }
-            };
+            let files = PromptFiles::stage(def);
             let mut args = def.build_args(&ArgvInput {
                 model: spec.model.as_deref(),
                 reasoning: spec.reasoning.as_deref(),
@@ -733,7 +721,6 @@ impl RunEngine {
                 permission: spec.permission,
                 capabilities: &capabilities,
                 prompt: Some(&prompt),
-                prompt_file: files.prompt.as_deref(),
                 log_file: files.log.as_deref(),
             });
             args.extend(spec.mcp.args.iter().cloned());
@@ -879,7 +866,6 @@ impl RunEngine {
                 resume_session_id: resume.map(str::to_owned),
                 fallback_prompt: resume.and(spec.fallback_prompt.clone()),
                 permission: spec.permission,
-                request_id: uuid::Uuid::new_v4().to_string(),
                 acp_turn_end_completes: def.acp_turn_end_completes,
                 mcp_servers: spec.mcp.acp_servers.clone(),
             },
@@ -920,7 +906,7 @@ impl RunEngine {
                 PromptInput::AgyStdin => agy_user_line(prompt),
                 // The protocol session writes its own requests; argv and
                 // file prompts leave stdin empty.
-                PromptInput::Rpc | PromptInput::Argv | PromptInput::File => String::new(),
+                PromptInput::Rpc | PromptInput::Argv => String::new(),
             };
             let wrote =
                 stdin.write_all(payload.as_bytes()).await.is_ok() && stdin.flush().await.is_ok();
@@ -1396,36 +1382,30 @@ fn home_of(env: &[(OsString, OsString)]) -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Per-attempt temp files: the staged prompt (`--prompt-file` runtimes)
-/// and the agent's own log (Antigravity). Removed when dropped.
+/// The agent's own log file for this attempt (Antigravity), removed when
+/// dropped.
 #[derive(Debug, Default)]
 struct PromptFiles {
-    prompt: Option<PathBuf>,
     log: Option<PathBuf>,
 }
 
 impl PromptFiles {
-    fn stage(def: &RuntimeDef, prompt: &str) -> std::io::Result<Self> {
+    fn stage(def: &RuntimeDef) -> Self {
         let mut files = Self::default();
-        let name = |kind: &str| {
-            std::env::temp_dir().join(format!("od-{}-{kind}-{}", def.id, uuid::Uuid::new_v4()))
-        };
-        if def.prompt_input == PromptInput::File {
-            let path = name("prompt.md");
-            // Only the user can read it: the prompt carries project context.
-            od_fs::nofollow::replace_private_file(&path, prompt.as_bytes())?;
-            files.prompt = Some(path);
-        }
         if def.id == ANTIGRAVITY.id {
-            files.log = Some(name("agy.log"));
+            files.log = Some(std::env::temp_dir().join(format!(
+                "od-{}-agy.log-{}",
+                def.id,
+                uuid::Uuid::new_v4()
+            )));
         }
-        Ok(files)
+        files
     }
 }
 
 impl Drop for PromptFiles {
     fn drop(&mut self) {
-        for path in [&self.prompt, &self.log].into_iter().flatten() {
+        if let Some(path) = &self.log {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -1760,31 +1740,6 @@ mod tests {
     use super::*;
     use od_runs::{RunMeta, Runs};
 
-    /// A staged prompt (`--prompt-file` runtimes) is readable by its owner
-    /// only, holds the prompt, and goes with its `PromptFiles`.
-    #[cfg(unix)]
-    #[test]
-    fn a_staged_prompt_is_owner_only_and_removed_after() {
-        use std::os::unix::fs::PermissionsExt;
-        let files = PromptFiles::stage(&crate::def::GROK_BUILD, "the project's context")
-            .unwrap_or_else(|e| panic!("{e}"));
-        let path = files
-            .prompt
-            .clone()
-            .unwrap_or_else(|| panic!("no prompt file"));
-        let mode = std::fs::metadata(&path)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}")),
-            "the project's context"
-        );
-        drop(files);
-        assert!(!path.exists());
-    }
-
     /// Launches run `id` of Claude, looked for on `path` only.
     fn launch_claude(
         tmp: &Path,
@@ -1825,17 +1780,20 @@ mod tests {
         (engine, run, handle)
     }
 
-    /// Every event of `run`, until its `end`, within 5 s.
+    /// Every event of `run`, until its `end`. The limit only stops a hung
+    /// test: it covers the help probe of the fake agent (up to
+    /// `detect::PROBE_TIMEOUT` twice), which took over 5 s with the whole
+    /// suite running, and the 10 s `panic_after_spawn` waits for `ready`.
     async fn events_until_end(run: &Arc<Run>) -> Vec<od_runs::RunEvent> {
         let mut sub = run.subscribe(0);
         let mut out = Vec::new();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(ev) = sub.next().await {
                 out.push((*ev).clone());
             }
         })
         .await
-        .expect("no end within 5 s");
+        .expect("no end within 30 s");
         out
     }
 

@@ -18,7 +18,6 @@ pub fn ctx() -> SessionContext {
     SessionContext {
         prompt: "Build a landing page".to_owned(),
         cwd: PathBuf::from("/proj"),
-        request_id: "req-1".to_owned(),
         ..SessionContext::default()
     }
 }

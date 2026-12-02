@@ -31,6 +31,7 @@ mod media_c3;
 mod motion;
 mod no_path_reads;
 mod old_data_dir;
+mod old_data_dir_agents;
 mod origin_prop;
 mod panic_log;
 mod platform_mcp;

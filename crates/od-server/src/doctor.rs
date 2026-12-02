@@ -237,11 +237,11 @@ pub async fn agent_check(
         // An id no build knows (another build's agent, a typo): the runs
         // would refuse it, so no other agent may stand in for it (QA-118).
         let Some(def) = od_runtime::def::find(id) else {
-            return Check::fail(
-                ID,
-                format!("The chosen agent `{id}` is not one this Contour knows."),
-                "Pick an agent in Settings ▸ Agents.",
-            );
+            let why = match od_contracts::retired_agent_name(id) {
+                Some(name) => format!("The chosen agent {name} is no longer supported."),
+                None => format!("The chosen agent `{id}` is not one this Contour knows."),
+            };
+            return Check::fail(ID, why, "Pick an agent in Settings ▸ Agents.");
         };
         if def.stream_format == StreamFormat::Byok {
             return Check::ok(ID, format!("{} uses an API key; no CLI needed.", def.name));
@@ -765,6 +765,24 @@ mod tests {
             check.summary
         );
         assert!(!check.summary.contains("Claude"), "{}", check.summary);
+        assert!(check.fix.is_some());
+    }
+
+    /// A retired agent (an older Contour's choice) is named as no longer
+    /// supported and fails, even with its old binary on `PATH`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chosen_agent_that_was_retired_fails_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        script(tmp.path(), "kilo", "echo 'kilo 1.0'");
+        let path = path_of(tmp.path());
+        let check = agent_check(Some("kilo"), &path, |_: &str| None, AGENT_TIMEOUT).await;
+        assert_eq!(check.status, Status::Fail, "{check:?}");
+        assert!(
+            check.summary.contains("Kilo is no longer supported"),
+            "{}",
+            check.summary
+        );
         assert!(check.fix.is_some());
     }
 

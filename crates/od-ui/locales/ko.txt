@@ -492,7 +492,7 @@ SearchLibrary = 이름 또는 설명으로 필터링
 # Onboarding
 LocalAgent = 로컬 에이전트
 UseApiKey = API 키
-LocalAgentIntro = Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro 등을 사용할 수 있습니다. 선택한 에이전트는 짧은 프롬프트로 한 번 테스트됩니다.
+LocalAgentIntro = Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro 등을 사용할 수 있습니다. 선택한 에이전트는 짧은 프롬프트로 한 번 테스트됩니다.
 ByokIntro = 직접 발급한 키로 모델 제공업체를 연결하세요. 테스트한 후 저장합니다.
 AgentsNoneHint = 아직 coding agent가 없습니다. 설치 명령을 터미널에 붙여 넣은 뒤 다시 확인을 누르세요.
 InstallGuide = 설치 안내
@@ -1557,6 +1557,7 @@ SwitchModel = 에이전트 및 모델 전환
 DefaultChoice = 기본값
 CustomModel = 사용자 지정 모델
 NoAgentOnPath = PATH에서 감지된 에이전트가 없습니다
+AgentRetired = {0}은(는) 더 이상 지원되지 않습니다. 다른 에이전트를 선택하세요.
 ConversationActions = 대화 작업
 RenameConversation = 대화 이름 변경
 DeleteConversation = 대화 삭제
@@ -1619,19 +1620,6 @@ ShortcutSlash = 명령 (줄 맨 앞에서)
 # Kiểu mới (hoà, thuỷ, huỷ) throughout; impersonal UI, no "bạn".
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = DeepSeek Harness 설정
-DshSetupDescription = Contour은 open-design 프로필을 통해 이 컴퓨터의 dsh CLI를 실행합니다. 둘 다 설치한 뒤 다시 감지하세요.
-DshStepCli = 1. dsh CLI 설치
-DshCliFound = dsh 발견: {0}
-DshStepProfile = 2. open-design 프로필 추가
-DshStepProfileHint = open-design 소스로 프로필 패키지를 빌드한 뒤 dsh로 추가합니다.
-DshSetupNote = DeepSeek Harness와 프로필은 직접 설치하고 관리합니다. 모든 단계는 가이드에 있습니다.
-DshSetupGuide = 설정 가이드 열기
-DshSetupDetect = 다시 감지
-DshSetupDetecting = 감지 중…
-DshSetupNoCli = PATH에서 dsh를 아직 찾을 수 없습니다. 설치하거나 해당 폴더를 PATH에 추가한 뒤 다시 감지하세요.
-DshSetupNoProfile = open-design 프로필이 없거나 아직 호환성 검사를 통과하지 못했습니다.
-DshSetupRequired = 연결 설정 필요
 FirstArtifactTitle = 첫 디자인이 준비되었습니다
 FirstArtifactBody = 미리보기에서 바로 편집하고 주석을 달 수 있으며, 마음에 들면 내보내세요.
 FirstArtifactDismiss = 확인

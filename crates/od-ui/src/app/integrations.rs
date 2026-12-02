@@ -24,10 +24,9 @@ enum Tab {
 #[must_use]
 pub fn forwarding(agent: &str) -> Option<bool> {
     match agent {
-        "claude" | "opencode" | "codebuddy" | "mimo" => Some(false),
+        "claude" | "opencode" => Some(false),
         // ACP adapters take stdio servers only.
-        "kimi" | "hermes" | "kiro" | "kilo" | "vibe" | "trae-cli" | "reasonix" | "devin"
-        | "gemini" => Some(true),
+        "kimi" | "kiro" | "devin" | "gemini" => Some(true),
         _ => None,
     }
 }
@@ -489,9 +488,7 @@ mod tests {
     /// servers only.
     #[test]
     fn acp_agents_are_forwarded_stdio_only() {
-        for id in [
-            "kimi", "hermes", "kiro", "kilo", "vibe", "trae-cli", "reasonix", "devin", "gemini",
-        ] {
+        for id in ["kimi", "kiro", "devin", "gemini"] {
             assert_eq!(forwarding(id), Some(true), "{id}");
         }
     }

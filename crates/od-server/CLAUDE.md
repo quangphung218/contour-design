@@ -332,7 +332,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 - A patch holding only `byok.model` is not a route change; validate the merged result (#244).
 - Without `savedRoute` the server cannot tell "this window moved the host" from "this window is stale" (#246).
 - A list setting under RFC 7396 replaces whole; give it its own locked route (#246).
-- `PUT /api/media/config` still replaces its whole map: separate store, left as is in #246.
+- `PUT /api/media/config` still replaces its whole map of this build's providers (separate store, left as is in #246);
+  an entry of a retired provider (`od_media::provider::RETIRED_PROVIDERS`) is kept as stored.
   It starts from `read_for_write`, never `read` (empty on an unreadable file): the stored keys would go (#437).
 - A new listing or export that ships files must filter draft images; handoff was missed once (#200).
 - A `tokio::spawn` or `spawn_blocking` drops the request's span: use `crate::spawn`, or its lines lose the id (the static test refuses it).

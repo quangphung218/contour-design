@@ -464,10 +464,45 @@ pub struct AgentInfo {
     pub supports_steer: bool,
     #[serde(default)]
     pub error: Option<String>,
-    /// Installed, but its `open-design` dsh profile is missing or
-    /// incompatible (DeepSeek Harness): the UI offers to set it up.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub needs_setup: bool,
+}
+
+/// Agents earlier versions ran and this one does not (PR 5 of the cleanup,
+/// Dec 2026), with the name they showed. A config, project, routine or run
+/// may still name one: it is shown by this name and refused with
+/// [`unknown_agent_message`], never swapped for another agent on disk.
+pub const RETIRED_AGENTS: [(&str, &str); 11] = [
+    ("deepseek-harness", "DeepSeek Harness"),
+    ("deepseek", "DeepSeek TUI"),
+    ("reasonix", "DeepSeek Reasonix"),
+    ("trae-cli", "Trae CLI"),
+    ("grok-build", "Grok Build"),
+    ("codebuddy", "Codebuddy Code"),
+    ("mimo", "MiMo Code"),
+    ("atomcode", "AtomCode CLI"),
+    ("vibe", "Mistral Vibe CLI"),
+    ("kilo", "Kilo"),
+    ("hermes", "Hermes"),
+];
+
+/// The name a retired agent showed, `None` for any other id.
+#[must_use]
+pub fn retired_agent_name(id: &str) -> Option<&'static str> {
+    RETIRED_AGENTS
+        .iter()
+        .find(|(retired, _)| *retired == id)
+        .map(|(_, name)| *name)
+}
+
+/// Why a run with an agent this build has no definition for is refused:
+/// a retired agent says so by name, any other id is unknown.
+#[must_use]
+pub fn unknown_agent_message(id: &str) -> String {
+    match retired_agent_name(id) {
+        Some(name) => {
+            format!("{name} is no longer supported. Pick another agent in Settings ▸ Agents.")
+        }
+        None => format!("unknown agent {id:?}"),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

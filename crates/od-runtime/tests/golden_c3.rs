@@ -1,6 +1,5 @@
 //! Golden tests for the track C3 runtimes: Qoder, Pi, Antigravity, Amp,
-//! Codebuddy, MiMo, and the plain-text CLIs (Aider, DeepSeek TUI, Grok
-//! Build, AtomCode). Antigravity's fixtures are the original app's agy
+//! and the plain-text CLI Aider. Antigravity's fixtures are the original app's agy
 //! 1.3.1 recordings (`tests/fixtures/antigravity-stream-json`); the others
 //! are hand-written in each CLI's wire format as its original parser reads
 //! it (`qoder-stream.ts`, `pi-rpc/events.ts`, `json-event-stream.ts`).
@@ -277,42 +276,17 @@ fn antigravity_recorded_failures() {
 }
 
 #[test]
-fn amp_and_codebuddy_speak_claude_stream_json() {
+fn amp_speaks_claude_stream_json() {
     let (events, writes) = replay(def::AMP.stream_format, &ctx(), "amp/turn-stream-json.jsonl");
     check_golden("amp-turn-stream-json", &events, &writes);
     assert_eq!(text(&events), "Creating the page.Done.");
     assert_eq!(tool_results(&events), [("toolu_1".into(), false)]);
     assert!(errors(&events).is_empty());
-
-    let (events, writes) = replay(
-        def::CODEBUDDY.stream_format,
-        &ctx(),
-        "codebuddy/turn-stream-json.jsonl",
-    );
-    check_golden("codebuddy-turn-stream-json", &events, &writes);
-    assert_eq!(text(&events), "Writing index.html.");
-    assert_eq!(thinking(&events), "Small page.");
-    assert_eq!(tool_names(&events), ["Write"]);
-    assert!(errors(&events).is_empty());
-}
-
-#[test]
-fn mimo_speaks_opencode_json() {
-    let (events, writes) = replay(def::MIMO.stream_format, &ctx(), "mimo/turn-run-json.jsonl");
-    check_golden("mimo-turn-run-json", &events, &writes);
-    assert_eq!(text(&events), "Writing the page.");
-    assert_eq!(tool_names(&events), ["Write"]);
-    assert_eq!(tool_results(&events), [("call_m1".into(), false)]);
 }
 
 #[test]
 fn plain_clis_stream_text() {
-    for d in [
-        &def::AIDER,
-        &def::DEEPSEEK_TUI,
-        &def::GROK_BUILD,
-        &def::ATOMCODE,
-    ] {
+    for d in [&def::AIDER, &def::QWEN] {
         assert_eq!(d.stream_format, StreamFormat::Plain, "{}", d.id);
         let (events, writes) = replay(d.stream_format, &ctx(), "plain-cli/aider-message.txt");
         assert!(
@@ -338,11 +312,9 @@ fn argv(d: &RuntimeDef, input: &ArgvInput<'_>) -> String {
 fn every_adapter_argv_in_both_modes() {
     let cwd = Path::new("/proj");
     let dirs = [PathBuf::from("/skills")];
-    let file = Path::new("/tmp/od-prompt.md");
     let log = Path::new("/tmp/agy.log");
     let all_caps = [
         def::CLAUDE_PARTIAL_FLAG.to_owned(),
-        def::CODEBUDDY_ADD_DIR_FLAG.to_owned(),
         def::ANTIGRAVITY_SKIP_PERMISSIONS_FLAG.to_owned(),
     ];
     let base = ArgvInput {
@@ -350,7 +322,6 @@ fn every_adapter_argv_in_both_modes() {
         extra_dirs: &dirs,
         capabilities: &all_caps,
         prompt: Some("make it"),
-        prompt_file: Some(file),
         log_file: Some(log),
         ..ArgvInput::default()
     };
@@ -378,29 +349,6 @@ fn every_adapter_argv_in_both_modes() {
         "only Amp modes"
     );
 
-    let fresh = ArgvInput {
-        new_session_id: Some("s-new"),
-        ..with("glm-4.6", Some("high"))
-    };
-    assert_eq!(
-        argv(&def::CODEBUDDY, &fresh),
-        "-p --input-format stream-json --output-format stream-json --verbose \
-         --include-partial-messages --model glm-4.6 --effort high --add-dir /skills \
-         --session-id s-new --permission-mode bypassPermissions"
-    );
-    let resumed = ArgvInput {
-        resume_session_id: Some("s-old"),
-        new_session_id: Some("ignored"),
-        capabilities: &[],
-        permission: PermissionMode::Ask,
-        ..base.clone()
-    };
-    assert_eq!(
-        argv(&def::CODEBUDDY, &resumed),
-        "-p --input-format stream-json --output-format stream-json --verbose \
-         --resume s-old --permission-mode acceptEdits"
-    );
-
     // `/skills` has no drive letter, so on Windows it is not absolute and
     // Qoder leaves it out.
     let skills = if cfg!(windows) {
@@ -415,12 +363,6 @@ fn every_adapter_argv_in_both_modes() {
     assert_eq!(
         argv(&def::QODER, &ask),
         format!("-p --output-format stream-json -w /proj{skills}")
-    );
-
-    assert_eq!(argv(&def::MIMO, &base), "run --format json");
-    assert_eq!(
-        argv(&def::MIMO, &with("mimo-v2", None)),
-        "run --format json --model mimo-v2"
     );
 
     assert_eq!(argv(&def::PI, &base), "--mode rpc");
@@ -439,36 +381,6 @@ fn every_adapter_argv_in_both_modes() {
         def::AIDER.build_args(&base).last().map(String::as_str),
         Some("make it"),
         "the prompt is one argv value"
-    );
-
-    assert_eq!(
-        argv(&def::DEEPSEEK_TUI, &with("deepseek-v4-pro", None)),
-        "exec --auto --model deepseek-v4-pro make it"
-    );
-    assert_eq!(argv(&def::DEEPSEEK_TUI, &ask), "exec make it");
-
-    assert_eq!(
-        argv(&def::GROK_BUILD, &with("grok-4.20-reasoning", Some("high"))),
-        "--prompt-file /tmp/od-prompt.md --no-plan --always-approve \
-         --model grok-4.20-reasoning --effort high"
-    );
-    assert_eq!(
-        argv(&def::GROK_BUILD, &with("grok-4.3", Some("high"))),
-        "--prompt-file /tmp/od-prompt.md --no-plan --always-approve --model grok-4.3",
-        "effort only on reasoning models"
-    );
-    assert_eq!(
-        argv(&def::GROK_BUILD, &ask),
-        "--prompt-file /tmp/od-prompt.md --no-plan"
-    );
-
-    assert_eq!(
-        argv(&def::ATOMCODE, &with("glm-5.2", None)),
-        "--prompt-file /tmp/od-prompt.md -y --model glm-5.2"
-    );
-    assert_eq!(
-        argv(&def::ATOMCODE, &ask),
-        "--prompt-file /tmp/od-prompt.md"
     );
 
     assert_eq!(
@@ -492,42 +404,16 @@ fn every_adapter_argv_in_both_modes() {
 fn adapters_are_wired_like_the_original() {
     use def::McpInjection;
     let find = |id: &str| def::find(id).unwrap_or_else(|| panic!("{id} not registered"));
-    for id in [
-        "aider",
-        "amp",
-        "pi",
-        "qoder",
-        "mimo",
-        "codebuddy",
-        "atomcode",
-        "grok-build",
-        "antigravity",
-        "deepseek",
-    ] {
+    for id in ["aider", "amp", "pi", "qoder", "antigravity"] {
         assert!(def::BUILTIN.iter().any(|d| d.id == id), "{id} not detected");
         find(id);
     }
-    assert_eq!(find("codebuddy").fallback_bins, ["cbc"]);
-    assert_eq!(find("deepseek").fallback_bins, ["codewhale"]);
     assert_eq!(find("qoder").bin, "qodercli");
     assert_eq!(find("antigravity").bin, "agy");
-    assert_eq!(find("grok-build").bin, "grok");
-    assert!(find("codebuddy").supports_steer());
-    assert_eq!(find("codebuddy").session, SessionIdSource::Minted);
     assert_eq!(find("pi").session, SessionIdSource::Captured);
     assert_eq!(find("amp").prompt_input, PromptInput::TextStdin);
     assert_eq!(find("antigravity").prompt_input, PromptInput::AgyStdin);
-    for id in ["aider", "deepseek"] {
-        assert_eq!(find(id).prompt_input, PromptInput::Argv);
-    }
-    for id in ["grok-build", "atomcode"] {
-        assert_eq!(find(id).prompt_input, PromptInput::File);
-    }
-    assert_eq!(find("codebuddy").mcp, McpInjection::ClaudeConfig);
-    assert_eq!(
-        find("mimo").mcp,
-        McpInjection::OpenCodeEnv("MIMOCODE_CONFIG_CONTENT")
-    );
+    assert_eq!(find("aider").prompt_input, PromptInput::Argv);
     assert_eq!(
         find("amp").mcp,
         McpInjection::None,

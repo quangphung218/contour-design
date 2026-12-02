@@ -72,15 +72,9 @@ mod tests {
     #[test]
     fn the_guide_has_heading_anchors() {
         assert_eq!(
-            guide_html("## DeepSeek Harness {#deepseek-harness}"),
-            "<h2 id=\"deepseek-harness\">DeepSeek Harness</h2>\n"
+            guide_html("## Keyboard {#keyboard}"),
+            "<h2 id=\"keyboard\">Keyboard</h2>\n"
         );
-        for guide in [
-            include_str!("../docs/guide.en.md"),
-            include_str!("../docs/guide.vi.md"),
-        ] {
-            assert!(guide_html(guide).contains("<h2 id=\"deepseek-harness\">"));
-        }
     }
 
     #[test]

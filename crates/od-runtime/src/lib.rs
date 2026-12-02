@@ -14,7 +14,6 @@ pub mod byok_probe;
 pub mod critique;
 pub mod def;
 pub mod detect;
-pub mod dsh_companion;
 pub mod engine;
 pub mod env;
 pub mod guard;

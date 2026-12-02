@@ -1,6 +1,6 @@
 //! Stream parsers: one stdout line in, zero or more [`AgentEvent`]s out.
 //!
-//! Protocol runtimes (ACP, dsh, Pi) are parsers too: they also queue the lines
+//! Protocol runtimes (ACP, Pi) are parsers too: they also queue the lines
 //! the engine writes back to the agent's stdin, say how to ask the agent to
 //! stop, and say when the prompt is complete.
 
@@ -10,7 +10,6 @@ mod claude;
 mod codex;
 mod copilot;
 mod cursor;
-mod dsh;
 mod opencode;
 mod pi;
 mod plain;
@@ -23,7 +22,6 @@ pub use claude::{ClaudeParser, IN_FLIGHT_STEP_BYTES};
 pub use codex::CodexParser;
 pub use copilot::CopilotParser;
 pub use cursor::CursorParser;
-pub use dsh::DshSession;
 pub use opencode::OpenCodeParser;
 pub use pi::{PI_PARENT_SESSION_FAILED, PiSession};
 pub use plain::PlainParser;
@@ -52,8 +50,8 @@ pub trait StreamParser: Send {
         Vec::new()
     }
 
-    /// The line that asks the agent to stop (ACP `session/cancel`, dsh
-    /// `cancel`), sent before any signal. `None` when the protocol has no
+    /// The line that asks the agent to stop (ACP `session/cancel`), sent
+    /// before any signal. `None` when the protocol has no
     /// such message or the session is not established yet.
     fn abort_line(&mut self) -> Option<String> {
         None
@@ -81,14 +79,12 @@ pub struct SessionContext {
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub reasoning: Option<String>,
-    /// Continue this stored session (`session/load`, dsh `resume_session_id`).
+    /// Continue this stored session (`session/load`).
     pub resume_session_id: Option<String>,
     /// The prompt with the whole transcript, for a protocol session that
     /// finds it cannot resume (an ACP agent without `loadSession`).
     pub fallback_prompt: Option<String>,
     pub permission: PermissionMode,
-    /// Correlates dsh commands and frames.
-    pub request_id: String,
     /// See [`crate::RuntimeDef::acp_turn_end_completes`].
     pub acp_turn_end_completes: bool,
     /// External MCP servers for ACP `session/new` and `session/load`.
@@ -104,7 +100,6 @@ pub fn parser_for(format: StreamFormat, ctx: &SessionContext) -> Box<dyn StreamP
         StreamFormat::OpenCodeJson => Box::new(OpenCodeParser::default()),
         StreamFormat::CursorStreamJson => Box::new(CursorParser::default()),
         StreamFormat::CopilotJson => Box::new(CopilotParser),
-        StreamFormat::DshJsonl => Box::new(DshSession::new(ctx.clone())),
         StreamFormat::QoderStreamJson => Box::new(QoderParser::default()),
         StreamFormat::PiRpc => Box::new(PiSession::new(ctx.clone())),
         StreamFormat::AntigravityJson => Box::new(AntigravityParser::default()),

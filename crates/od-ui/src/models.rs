@@ -66,19 +66,6 @@ pub fn models_for(agent: &str) -> &'static [&'static str] {
         // Tiers in https://docs.qoder.com/cli/model.md (2026-11-29);
         // `lite` was removed on 2026-09-18.
         "qoder" => &["default", "auto", "ultimate", "performance", "efficient"],
-        // `--model` swaps the provider's model id: CodingPlan's ids and
-        // Anthropic's current ones (https://atomcode.atomgit.com/docs/en/login.html,
-        // configuration.html, 2026-11-29; models.dev for the Claude ids).
-        "atomcode" => &[
-            "default",
-            "deepseek-v4-flash",
-            "GLM-5.2",
-            "Qwen/Qwen3-VL-8B-Instruct",
-            "claude-opus-5-5",
-            "claude-sonnet-5-5",
-        ],
-        // `grok models` (1.0.92, 2026-11-29): grok-4.6 (default), grok-4.5.
-        "grok-build" => &["default", "grok-4.6", "grok-4.5"],
         // agy reads the label from its settings file: the labels `agy models`
         // prints (https://antigravity.google/docs/cli/headless.md) and the
         // Claude ones in its model selector (docs/models.md), 2026-11-29.
@@ -97,9 +84,6 @@ pub fn models_for(agent: &str) -> &'static [&'static str] {
             "Claude Opus 5.5 (Thinking)",
             "Claude Sonnet 5.5 (Thinking)",
         ],
-        // codewhale-hq/Codewhale docs/PROVIDERS.md (2026-11-26):
-        // `deepseek-flash` (V4.1 Flash) is the default; v4-flash is retired.
-        "deepseek" => &["default", "deepseek-flash", "deepseek-v4-pro"],
         _ => &["default"],
     }
 }
@@ -117,13 +101,6 @@ pub fn reasoning_for(agent: &str) -> &'static [&'static str] {
         "pi" => &[
             "default", "off", "minimal", "low", "medium", "high", "xhigh", "max",
         ],
-        // CodeBuddy Code 2.187.0 cli-reference.md (2026-11-26): `--effort`.
-        "codebuddy" => &[
-            "default", "minimal", "low", "medium", "high", "xhigh", "max",
-        ],
-        // Grok's bundled docs (1.0.92): "Levels are `low`, `medium`, `high`,
-        // and `xhigh`".
-        "grok-build" => &["default", "low", "medium", "high", "xhigh"],
         _ => &[],
     }
 }
@@ -277,11 +254,7 @@ mod tests {
             "amp",
             "pi",
             "qoder",
-            "atomcode",
-            "grok-build",
             "antigravity",
-            "deepseek",
-            "codebuddy",
         ] {
             for list in [models_for(agent), reasoning_for(agent)] {
                 if list.is_empty() {

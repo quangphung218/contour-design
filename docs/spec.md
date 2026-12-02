@@ -95,8 +95,8 @@ Priority levels:
 | Agent detection | Scan installed CLIs, probe version, model, auth status | `apps/daemon/src/runtimes/detection.ts` [S] | P0 |
 | Claude Code runtime | Spawn `claude` stream-json, parse stream, resume, steer | `runtimes/defs/claude.ts`, `claude-stream.ts` [S] | P0 |
 | Codex runtime | Spawn `codex` (exec-json or app-server) | `runtimes/defs/codex.ts` [S] | P0 for exec-json, P1 for app-server |
-| Other runtimes (OpenCode, Cursor, Copilot, Qoder, Pi, dsh, plain text…) | One argv set and parser per CLI | `runtimes/defs/*.ts` [S] | P1 for OpenCode and Cursor; P2 for the rest |
-| ACP family (Devin, Hermes, Kimi, Kiro, Kilo, Vibe, Trae, Reasonix) | JSON-RPC over stdio per Agent Client Protocol | `agent-protocol/acp/session.ts`; `docs/new-agent-runtime-acp.md` [S][D] | P1 (one shared ACP client covers 8 agents) |
+| Other runtimes (OpenCode, Cursor, Copilot, Qoder, Pi, plain text…) | One argv set and parser per CLI | `runtimes/defs/*.ts` [S] | P1 for OpenCode and Cursor; P2 for the rest |
+| ACP family (Devin, Kimi, Kiro, Gemini CLI) | JSON-RPC over stdio per Agent Client Protocol | `agent-protocol/acp/session.ts`; `docs/new-agent-runtime-acp.md` [S][D] | P1 (one shared ACP client; the original's other ACP agents and DeepSeek Harness were removed, decision #16) |
 | BYOK (API key) | No CLI: use the user's key; call through OpenCode or a direct streaming proxy | `runtimes/byok-opencode.ts`, `routes/chat.ts` (`/api/proxy/*`) [S] | P1 |
 | Onboarding | First run: pick a local agent or API key, test the connection, allow skipping | `EntryShell.tsx` (`OnboardingView`) [S] | P0 (drop the cloud step) |
 | Settings | Pick agent, model, reasoning; BYOK keys; MCP; media provider; language; custom instructions | `components/SettingsDialog.tsx` [S] | P0 for agent and model; P1 for the rest |
@@ -281,7 +281,6 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 | OpenCode | `opencode run --format json [-s session] [-m provider/model]`, MCP config via env | stdin | json-event-stream (opencode) |
 | Copilot | `copilot --allow-all-tools --output-format json` | stdin | custom |
 | ACP family | `<bin> acp` or equivalent; JSON-RPC `initialize` → `session/new` or `session/load` → `session/prompt`; auto-approves `session/request_permission` | RPC | shared ACP |
-| DeepSeek Harness (dsh) | `dsh --profile <name> --stdio`; custom JSONL protocol (`execute`, `cancel` / `text`, `tool_call`, `usage`, `result`) | RPC | dsh-profile |
 | Plain text (Qwen, Aider…) | stdout is raw text; at end of run `<artifact>` blocks are split into files | argv, stdin or file | plain |
 
 - **Suggested port order**: Claude → Codex exec-json → shared ACP → OpenCode → the rest.
@@ -745,7 +744,7 @@ Each milestone has done-criteria checkable with `cargo test` or e2e tests. Mock 
   - `od mcp install cursor --print` prints valid JSON. A real install merges into the config without removing other entries (tested with a fake config file).
 
 **M6: Extensions (P1 and P2)** (about 2–3 weeks, can be split)
-- Scope: shared ACP client (Kimi, Hermes…), OpenCode, BYOK, bundled plugins as presets, media gen (OpenAI, fal, ElevenLabs), HyperFrames MP4, i18n (en, vi).
+- Scope: shared ACP client (Kimi, Kiro…), OpenCode, BYOK, bundled plugins as presets, media gen (OpenAI, fal, ElevenLabs), HyperFrames MP4, i18n (en, vi).
 - Done when:
   - ACP: a mock ACP agent goes through `initialize` → `session/new` → `session/prompt`. Permission requests are auto-approved per config. Cancel sends `session/cancel` before killing.
   - HyperFrames: a 2 s, 30 fps sample composition → MP4 with 60 frames (counted with ffprobe), h264-encoded with `yuv420p`.

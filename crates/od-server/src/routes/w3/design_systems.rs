@@ -213,7 +213,7 @@ pub async fn generate(
         ApiErr::new(
             StatusCode::BAD_REQUEST,
             ErrorCode::AgentNotFound,
-            format!("unknown agent {agent:?}"),
+            od_contracts::unknown_agent_message(agent),
         )
     })?;
     let job_id = uuid::Uuid::new_v4().to_string();

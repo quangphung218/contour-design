@@ -3,6 +3,7 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 /// A `claude` that logs each start in `runs.log` beside it and prints
 /// `version`.
@@ -47,10 +48,6 @@ fn claude(agents: &[AgentInfo]) -> &AgentInfo {
     agents.iter().find(|a| a.id == "claude").unwrap()
 }
 
-fn no_env() -> Arc<Vec<(OsString, OsString)>> {
-    Arc::new(Vec::new())
-}
-
 /// Same `PATH`, same binary: the second request starts no process.
 #[tokio::test]
 async fn an_unchanged_binary_is_not_probed_again() {
@@ -58,12 +55,12 @@ async fn an_unchanged_binary_is_not_probed_again() {
     mock(dir.path(), "mock 1.0");
     let cache = AgentCache::default();
     let path = dir.path().as_os_str();
-    let first = cache.detect_all(path, &no_env(), false).await;
+    let first = cache.detect_all(path, false).await;
     assert!(!first.cached);
     assert_eq!(claude(&first.agents).version.as_deref(), Some("mock 1.0"));
     let probed = starts(dir.path());
     assert!(probed >= 1, "{probed}");
-    let again = cache.detect_all(path, &no_env(), false).await;
+    let again = cache.detect_all(path, false).await;
     assert!(again.cached);
     assert_eq!(starts(dir.path()), probed);
     assert_eq!(claude(&again.agents).version.as_deref(), Some("mock 1.0"));
@@ -85,10 +82,10 @@ async fn a_binary_replaced_is_probed_again() {
     mock(dir.path(), "mock 1.0");
     let cache = AgentCache::default();
     let path = dir.path().as_os_str();
-    cache.detect_all(path, &no_env(), false).await;
+    cache.detect_all(path, false).await;
     let probed = starts(dir.path());
     mock(dir.path(), "mock 2.0.1");
-    let after = cache.detect_all(path, &no_env(), false).await;
+    let after = cache.detect_all(path, false).await;
     assert!(!after.cached);
     assert!(starts(dir.path()) > probed);
     assert_eq!(claude(&after.agents).version.as_deref(), Some("mock 2.0.1"));
@@ -101,7 +98,7 @@ async fn a_binary_touched_is_probed_again() {
     mock(dir.path(), "mock 1.0");
     let cache = AgentCache::default();
     let path = dir.path().as_os_str();
-    cache.detect_all(path, &no_env(), false).await;
+    cache.detect_all(path, false).await;
     let probed = starts(dir.path());
     let bin = dir.path().join("claude");
     let earlier = SystemTime::now() - std::time::Duration::from_secs(3600);
@@ -111,7 +108,7 @@ async fn a_binary_touched_is_probed_again() {
         .unwrap()
         .set_modified(earlier)
         .unwrap();
-    let after = cache.detect_all(path, &no_env(), false).await;
+    let after = cache.detect_all(path, false).await;
     assert!(!after.cached);
     assert!(starts(dir.path()) > probed);
 }
@@ -122,15 +119,15 @@ async fn an_agent_installed_or_removed_is_seen() {
     let dir = tempfile::tempdir().unwrap();
     let cache = AgentCache::default();
     let path = dir.path().as_os_str();
-    let none = cache.detect_all(path, &no_env(), false).await;
+    let none = cache.detect_all(path, false).await;
     assert!(!claude(&none.agents).available);
-    assert!(cache.detect_all(path, &no_env(), false).await.cached);
+    assert!(cache.detect_all(path, false).await.cached);
     mock(dir.path(), "mock 1.0");
-    let found = cache.detect_all(path, &no_env(), false).await;
+    let found = cache.detect_all(path, false).await;
     assert!(!found.cached);
     assert!(claude(&found.agents).available);
     std::fs::remove_file(dir.path().join("claude")).unwrap();
-    let gone = cache.detect_all(path, &no_env(), false).await;
+    let gone = cache.detect_all(path, false).await;
     assert!(!gone.cached);
     assert!(!claude(&gone.agents).available);
 }
@@ -142,12 +139,10 @@ async fn another_path_is_probed_again() {
     let other = tempfile::tempdir().unwrap();
     mock(dir.path(), "mock 1.0");
     let cache = AgentCache::default();
-    cache
-        .detect_all(dir.path().as_os_str(), &no_env(), false)
-        .await;
+    cache.detect_all(dir.path().as_os_str(), false).await;
     let probed = starts(dir.path());
     let longer = std::env::join_paths([dir.path(), other.path()]).unwrap();
-    let after = cache.detect_all(&longer, &no_env(), false).await;
+    let after = cache.detect_all(&longer, false).await;
     assert!(!after.cached);
     assert!(starts(dir.path()) > probed);
 }
@@ -177,10 +172,10 @@ async fn a_link_moved_to_another_binary_is_probed_again() {
     std::os::unix::fs::symlink(a.join("claude"), on_path.join("claude")).unwrap();
     let cache = AgentCache::default();
     let path = on_path.as_os_str();
-    cache.detect_all(path, &no_env(), false).await;
+    cache.detect_all(path, false).await;
     std::fs::remove_file(on_path.join("claude")).unwrap();
     std::os::unix::fs::symlink(b.join("claude"), on_path.join("claude")).unwrap();
-    let after = cache.detect_all(path, &no_env(), false).await;
+    let after = cache.detect_all(path, false).await;
     assert!(!after.cached);
     assert_eq!(claude(&after.agents).version.as_deref(), Some("mock 1.1"));
 }
@@ -193,18 +188,13 @@ async fn a_refresh_probes_again_one_at_a_time() {
     mock(dir.path(), "mock 1.0");
     let cache = AgentCache::default();
     let path = dir.path().as_os_str();
-    cache.detect_all(path, &no_env(), false).await;
+    cache.detect_all(path, false).await;
     let probed = starts(dir.path());
-    let fresh = cache.refresh_if_idle(path, &no_env(), false).await.unwrap();
+    let fresh = cache.refresh_if_idle(path, false).await.unwrap();
     assert!(claude(&fresh).available);
     assert!(starts(dir.path()) > probed);
     let held = cache.gate.lock().await;
-    assert!(
-        cache
-            .refresh_if_idle(path, &no_env(), false)
-            .await
-            .is_none()
-    );
+    assert!(cache.refresh_if_idle(path, false).await.is_none());
     drop(held);
 }
 
@@ -219,7 +209,7 @@ async fn a_request_during_a_detection_waits_for_it() {
     let warm = {
         let cache = Arc::clone(&cache);
         let path = path.clone();
-        tokio::spawn(async move { cache.refresh(&path, &no_env(), false).await })
+        tokio::spawn(async move { cache.refresh(&path, false).await })
     };
     // Start-up's detection holds the gate before the request comes.
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
@@ -230,15 +220,13 @@ async fn a_request_during_a_detection_waits_for_it() {
         );
         tokio::task::yield_now().await;
     }
-    let asked = cache.detect_all(&path, &no_env(), false).await;
+    let asked = cache.detect_all(&path, false).await;
     warm.await.unwrap();
     // Just probed: not `cached`, so the handler does not start a 2nd probe.
     assert!(!asked.cached, "read the first detection's result as fresh");
     assert!(claude(&asked.agents).available);
     let once = starts(dir.path());
-    AgentCache::default()
-        .detect_all(&path, &no_env(), false)
-        .await;
+    AgentCache::default().detect_all(&path, false).await;
     assert_eq!(
         starts(dir.path()),
         2 * once,
@@ -254,7 +242,6 @@ fn an_older_probe_never_replaces_a_newer_one() {
     let key = Key {
         path: OsString::from("/x"),
         bin: None,
-        setup: None,
     };
     let info = |v: &str| AgentInfo {
         version: Some(v.to_owned()),
@@ -296,7 +283,7 @@ async fn a_binary_of_another_size_is_probed_again() {
     mock(dir.path(), "mock 1.0");
     let cache = AgentCache::default();
     let path = dir.path().as_os_str();
-    cache.detect_all(path, &no_env(), false).await;
+    cache.detect_all(path, false).await;
     let bin = dir.path().join("claude");
     let was = std::fs::metadata(&bin).unwrap().modified().unwrap();
     mock(dir.path(), "mock 1.0.1");
@@ -306,44 +293,7 @@ async fn a_binary_of_another_size_is_probed_again() {
         .unwrap()
         .set_modified(was)
         .unwrap();
-    let after = cache.detect_all(path, &no_env(), false).await;
+    let after = cache.detect_all(path, false).await;
     assert!(!after.cached);
     assert_eq!(claude(&after.agents).version.as_deref(), Some("mock 1.0.1"));
-}
-
-/// DeepSeek Harness also needs its `open-design` profile: removed or set
-/// up again with the binary as it was, it is probed again.
-#[tokio::test]
-async fn a_dsh_profile_removed_or_set_up_is_probed_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("dsh");
-    std::fs::write(
-        &bin,
-        "#!/bin/sh\ncase \"$*\" in *--probe*) echo '{\"v\":1,\"type\":\"probe\",\"runtime\":\"open-design\",\"protocol_version\":1,\"plugin_version\":\"0.1.0\"}';; *) echo 'dsh 1.0';; esac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let profile = home.path().join("profiles").join("open-design");
-    std::fs::create_dir_all(&profile).unwrap();
-    std::fs::write(profile.join("package.json"), "{}").unwrap();
-    let env = Arc::new(vec![(
-        OsString::from("DSH_HOME"),
-        home.path().as_os_str().to_owned(),
-    )]);
-    let dsh = |agents: &[AgentInfo]| agents.iter().find(|a| a.id == DSH.id).unwrap().clone();
-    let cache = AgentCache::default();
-    let path = dir.path().as_os_str();
-    let ready = cache.detect_all(path, &env, false).await;
-    assert!(dsh(&ready.agents).available, "{:?}", dsh(&ready.agents));
-    assert!(cache.detect_all(path, &env, false).await.cached);
-    std::fs::remove_dir_all(home.path().join("profiles")).unwrap();
-    let gone = cache.detect_all(path, &env, false).await;
-    assert!(!gone.cached);
-    assert!(dsh(&gone.agents).needs_setup);
-    std::fs::create_dir_all(&profile).unwrap();
-    std::fs::write(profile.join("package.json"), "{}").unwrap();
-    let again = cache.detect_all(path, &env, false).await;
-    assert!(!again.cached);
-    assert!(dsh(&again.agents).available);
 }

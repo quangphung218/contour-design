@@ -492,7 +492,7 @@ SearchLibrary = Nach Name oder Beschreibung filtern
 # Onboarding
 LocalAgent = Lokaler Agent
 UseApiKey = API-Key
-LocalAgentIntro = Nutze Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro und mehr. Der gewählte Agent wird einmal mit einem kurzen Prompt getestet.
+LocalAgentIntro = Nutze Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro und mehr. Der gewählte Agent wird einmal mit einem kurzen Prompt getestet.
 ByokIntro = Verbinde einen Modellanbieter mit deinem eigenen Key. Teste ihn und speichere dann.
 AgentsNoneHint = Noch kein Coding-Agent gefunden. Füge einen Installationsbefehl ins Terminal ein und wähle dann Erneut prüfen.
 InstallGuide = Installationsanleitung
@@ -1557,6 +1557,7 @@ SwitchModel = Agent und Modell wechseln
 DefaultChoice = Standard
 CustomModel = Eigenes Modell
 NoAgentOnPath = Kein Agent im PATH erkannt
+AgentRetired = {0} wird nicht mehr unterstützt. Wähle einen anderen Agent.
 ConversationActions = Konversationsaktionen
 RenameConversation = Konversation umbenennen
 DeleteConversation = Konversation löschen
@@ -1613,19 +1614,6 @@ ShortcutMention = Datei, Plugin, Skill oder MCP-Server erwähnen
 ShortcutSlash = Befehle (am Zeilenanfang)
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = DeepSeek Harness einrichten
-DshSetupDescription = Contour führt die dsh CLI auf diesem Computer über das Profil open-design aus. Installiere beides und erkenne dann erneut.
-DshStepCli = 1. dsh CLI installieren
-DshCliFound = dsh gefunden: {0}
-DshStepProfile = 2. Profil open-design hinzufügen
-DshStepProfileHint = Erstelle das Profilpaket aus dem open-design-Quellcode und füge es mit dsh hinzu.
-DshSetupNote = DeepSeek Harness und sein Profil bleiben bei dir installiert und verwaltet. Die Anleitung enthält alle Schritte.
-DshSetupGuide = Einrichtungsanleitung öffnen
-DshSetupDetect = Erneut erkennen
-DshSetupDetecting = Erkennung läuft…
-DshSetupNoCli = dsh ist weiterhin nicht im PATH. Installiere es oder füge den Ordner zum PATH hinzu, dann erkenne erneut.
-DshSetupNoProfile = Das Profil open-design fehlt oder besteht die Kompatibilitätsprüfung noch nicht.
-DshSetupRequired = Verbindung muss eingerichtet werden
 FirstArtifactTitle = Dein erster Entwurf ist fertig
 FirstArtifactBody = Bearbeite und kommentiere ihn direkt in der Vorschau und exportiere ihn, wenn er dir gefällt.
 FirstArtifactDismiss = Verstanden

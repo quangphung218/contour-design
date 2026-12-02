@@ -17,7 +17,6 @@ mod docs_page;
 mod drafts;
 mod ds_create;
 mod ds_page;
-mod dsh_setup;
 mod export_extra;
 mod export_menu;
 mod file_state;

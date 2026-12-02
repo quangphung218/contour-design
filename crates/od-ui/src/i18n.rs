@@ -718,7 +718,7 @@ messages! {
     // Onboarding
     LocalAgent => "Local agent", "Agent trên máy";
     UseApiKey => "API key", "API key";
-    LocalAgentIntro => "Use Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro and more. The picked agent is tested once with a short prompt.", "Dùng Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro… Agent được chọn sẽ được thử một lần bằng prompt ngắn.";
+    LocalAgentIntro => "Use Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro and more. The picked agent is tested once with a short prompt.", "Dùng Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro… Agent được chọn sẽ được thử một lần bằng prompt ngắn.";
     ByokIntro => "Connect a model provider with your own key. Test it, then save.", "Kết nối provider model bằng key riêng. Kiểm tra rồi lưu.";
     AgentsNoneHint => "No coding agent found yet. Paste an install command into Terminal, then choose Check again.", "Chưa có coding agent nào. Dán lệnh cài vào Terminal rồi bấm Kiểm tra lại.";
     InstallGuide => "Install guide", "Hướng dẫn cài";
@@ -1695,20 +1695,6 @@ messages! {
     ShortcutNextSlide => "Next slide", "Slide sau";
     ShortcutPrevSlide => "Previous slide", "Slide trước";
     ShortcutFirstLast => "First or last slide", "Slide đầu hoặc cuối";
-    // Track C3-runtimes: DeepSeek Harness connection setup.
-    DshSetupTitle => "Set up DeepSeek Harness", "Thiết lập DeepSeek Harness";
-    DshSetupDescription => "Contour runs the dsh CLI on this computer through its open-design profile. Install both, then detect again.", "Contour chạy dsh CLI trên máy này qua profile open-design. Cài cả hai rồi phát hiện lại.";
-    DshStepCli => "1. Install the dsh CLI", "1. Cài dsh CLI";
-    DshCliFound => "dsh found: {0}", "Đã thấy dsh: {0}";
-    DshStepProfile => "2. Add the open-design profile", "2. Thêm profile open-design";
-    DshStepProfileHint => "Build the profile package from the open-design source, then add it with dsh.", "Build gói profile từ mã nguồn open-design rồi thêm bằng dsh.";
-    DshSetupNote => "DeepSeek Harness and its profile stay installed and managed by you. The guide has every step.", "DeepSeek Harness và profile do người dùng tự cài và quản lý. Hướng dẫn có đủ các bước.";
-    DshSetupGuide => "Open the setup guide", "Mở hướng dẫn cài";
-    DshSetupDetect => "Detect again", "Phát hiện lại";
-    DshSetupDetecting => "Detecting…", "Đang phát hiện…";
-    DshSetupNoCli => "dsh is still not found on PATH. Install it, or add its folder to PATH, then detect again.", "Vẫn chưa thấy dsh trên PATH. Cài dsh hoặc thêm thư mục của nó vào PATH rồi phát hiện lại.";
-    DshSetupNoProfile => "The open-design profile is missing or does not pass the compatibility check yet.", "Profile open-design chưa có hoặc chưa qua bước kiểm tra tương thích.";
-    DshSetupRequired => "Connection setup required", "Cần thiết lập kết nối";
     // Track B3-chat: Home composer, chat composer, transcript actions.
     HomeTitleCreate => "Let’s create {0}", "Cùng tạo {0}";
     HomeTitleNouns => "a prototype,a website clone,a wireframe,a mobile app,a slide deck,a document,an image,a video,an audio clip,a motion graphic,a HyperFrames video,a WebGL scene", "prototype,bản clone website,wireframe,app mobile,slide deck,tài liệu,ảnh,video,âm thanh,motion,video HyperFrames,cảnh WebGL";
@@ -1831,6 +1817,7 @@ messages! {
     DefaultChoice => "Default", "Mặc định";
     CustomModel => "Custom model", "Model khác";
     NoAgentOnPath => "No agent detected on PATH", "Không tìm thấy agent nào trên PATH";
+    AgentRetired => "{0} is no longer supported. Pick another agent.", "{0} không còn được hỗ trợ. Hãy chọn agent khác.";
     ConversationActions => "Conversation actions", "Thao tác conversation";
     RenameConversation => "Rename conversation", "Đổi tên conversation";
     DeleteConversation => "Delete conversation", "Xoá conversation";
@@ -2164,7 +2151,6 @@ mod tests {
             ("en", include_str!("../docs/guide.en.md")),
             ("vi", include_str!("../docs/guide.vi.md")),
         ] {
-            // The dsh profile is called `open-design`; only names count.
             let hits: Vec<&str> = guide.lines().filter(|l| retired_name(l)).collect();
             assert!(
                 hits.is_empty(),

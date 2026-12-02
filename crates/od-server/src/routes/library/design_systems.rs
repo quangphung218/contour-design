@@ -1583,7 +1583,7 @@ pub(crate) async fn launch(
         ApiErr::new(
             StatusCode::BAD_REQUEST,
             od_contracts::ErrorCode::AgentNotFound,
-            format!("unknown agent {agent:?}"),
+            od_contracts::unknown_agent_message(agent),
         )
     })?;
     let permission = state

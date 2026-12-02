@@ -452,27 +452,6 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
   .agent-card.agent-install .btn { min-height: 44px; }
 }
 .onboarding-note a { display: inline-flex; align-items: center; gap: var(--space-1); font-weight: var(--weight-medium); }
-/* Track C3: an installed agent whose connection component is missing. */
-.agent-card.compact.needs-setup { cursor: pointer; border-style: dashed; border-color: var(--color-border-strong); }
-.agent-card.compact.needs-setup .agent-icon { color: var(--color-warning); }
-.agent-card.compact.needs-setup .agent-detail { color: var(--color-warning); }
-.dsh-setup-note {
-  margin: 0;
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-sunken);
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-}
-.dsh-setup { display: flex; flex-direction: column; gap: var(--space-4); }
-.dsh-step { display: flex; flex-direction: column; gap: var(--space-2); }
-.dsh-step p { margin: 0; }
-.dsh-step-title { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-text); }
-.dsh-step .success-text { display: flex; align-items: center; gap: var(--space-1); color: var(--color-success); overflow-wrap: anywhere; }
-.dsh-command { display: flex; flex-direction: column; gap: var(--space-1); }
-.dsh-command-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.dsh-command-text { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
-.dsh-setup-note a { display: inline-flex; align-items: center; gap: var(--space-1); }
 .agent-skeleton { height: 64px; border-radius: var(--radius-lg); }
 
 /* ---------- settings ---------- */
