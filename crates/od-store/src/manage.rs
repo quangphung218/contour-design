@@ -8,6 +8,7 @@
 use crate::error::{Result, StoreError};
 use crate::paths::is_safe_id;
 use crate::store::Store;
+use od_contracts::text_fold;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
@@ -88,22 +89,39 @@ pub struct SearchHit {
     pub updated_at: i64,
 }
 
-/// `%` and `_` match literally.
-fn like_pattern(query: &str) -> String {
-    let mut out = String::with_capacity(query.len() + 2);
-    out.push('%');
-    for c in query.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
+/// Adds the SQL function `od_contains(text, needle)` to `conn`: whether
+/// `text`, folded ([`text_fold::fold`]: lower case, no diacritics), holds
+/// `needle`, folded already; `NULL` text holds nothing. Every connection
+/// the store opens has it. It reads the text where SQLite holds it and
+/// folds into one buffer, as a search runs it on every message.
+///
+/// # Errors
+/// SQLite errors.
+pub fn register_fold(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    use rusqlite::types::ValueRef;
+    let buf = std::cell::RefCell::new(String::new());
+    conn.create_scalar_function(
+        "od_contains",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |ctx| {
+            let needle = ctx.get_raw(1).as_str().unwrap_or_default();
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Text(t) => {
+                    let text = std::str::from_utf8(t).unwrap_or_default();
+                    text_fold::holds_folded(text, needle, &mut buf.borrow_mut())
+                }
+                _ => false,
+            })
+        },
+    )
 }
 
-/// `text` cut to the first case-insensitive match of `query` with some
-/// context, on character boundaries, newlines folded to spaces.
+/// `text` cut to the first match of `query` with some context, case and
+/// diacritics aside as [`Store::search`] matches, on character boundaries,
+/// newlines folded to spaces. A match in text typed with combining marks
+/// (NFD) is found where it is: positions map back from the folded text.
 #[must_use]
 pub fn snippet(text: &str, query: &str) -> String {
     let flat: String = text
@@ -111,19 +129,22 @@ pub fn snippet(text: &str, query: &str) -> String {
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();
     let chars: Vec<char> = flat.chars().collect();
-    let lower: Vec<char> = chars.iter().flat_map(|c| c.to_lowercase()).collect();
-    let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    // Lowercasing can change lengths (rare); fall back to the start then.
-    let at = if lower.len() == chars.len() && !needle.is_empty() {
-        lower
-            .windows(needle.len())
-            .position(|w| w == needle.as_slice())
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    let folded = text_fold::fold_indexed(&flat);
+    let hay: Vec<char> = folded.iter().map(|(c, _)| *c).collect();
+    let needle: Vec<char> = text_fold::fold(query).chars().collect();
+    // The match as chars of `flat`: from the char its first folded char
+    // came from to the one after its last.
+    let (at, to) = (!needle.is_empty())
+        .then(|| {
+            hay.windows(needle.len())
+                .position(|w| w == needle.as_slice())
+        })
+        .flatten()
+        .map_or((0, 0), |p| {
+            (folded[p].1, folded[p + needle.len() - 1].1 + 1)
+        });
     let start = at.saturating_sub(SNIPPET_CONTEXT);
-    let end = (at + needle.len() + SNIPPET_CONTEXT).min(chars.len());
+    let end = (to + SNIPPET_CONTEXT).min(chars.len());
     let mut out = String::new();
     if start > 0 {
         out.push('…');
@@ -180,7 +201,10 @@ fn asks_question(content: &str) -> bool {
 impl Store {
     /// Projects whose name matches, then conversations by title, then
     /// messages by content; newest first within each kind, at most
-    /// [`MAX_SEARCH_HITS`]. Case-insensitive for ASCII (SQLite `LIKE`).
+    /// [`MAX_SEARCH_HITS`]. Case and diacritics aside on both sides, in
+    /// any script (SQLite's `LIKE` folds only ASCII case): both go through
+    /// `od_contains` ([`register_fold`]), so "ngan hang" and
+    /// "NGÂN HÀNG" find "ngân hàng" (#448).
     ///
     /// # Errors
     /// SQLite errors.
@@ -189,15 +213,15 @@ impl Store {
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let pattern = like_pattern(query);
+        let needle = text_fold::fold(query);
         let limit = i64::try_from(MAX_SEARCH_HITS).unwrap_or(i64::MAX);
         self.with_conn(|conn| {
             let mut hits = Vec::new();
             let mut stmt = conn.prepare(
-                "SELECT id, name, updated_at FROM projects WHERE name LIKE ?1 ESCAPE '\\' \
+                "SELECT id, name, updated_at FROM projects WHERE od_contains(name, ?1) \
                  ORDER BY updated_at DESC LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![pattern, limit], |r| {
+            let rows = stmt.query_map(params![needle, limit], |r| {
                 Ok(SearchHit {
                     kind: HitKind::Project,
                     project_id: r.get(0)?,
@@ -213,9 +237,9 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT c.id, c.title, c.updated_at, p.id, p.name FROM conversations c \
                  JOIN projects p ON p.id = c.project_id \
-                 WHERE c.title LIKE ?1 ESCAPE '\\' ORDER BY c.updated_at DESC LIMIT ?2",
+                 WHERE od_contains(c.title, ?1) ORDER BY c.updated_at DESC LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![pattern, limit], |r| {
+            let rows = stmt.query_map(params![needle, limit], |r| {
                 Ok(SearchHit {
                     kind: HitKind::Conversation,
                     conversation_id: Some(r.get(0)?),
@@ -233,10 +257,10 @@ impl Store {
                 "SELECT m.content, MAX(m.created_at), c.id, c.title, p.id, p.name \
                  FROM messages m JOIN conversations c ON c.id = m.conversation_id \
                  JOIN projects p ON p.id = c.project_id \
-                 WHERE m.content LIKE ?1 ESCAPE '\\' \
+                 WHERE od_contains(m.content, ?1) \
                  GROUP BY c.id ORDER BY MAX(m.created_at) DESC LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![pattern, limit], |r| {
+            let rows = stmt.query_map(params![needle, limit], |r| {
                 let content: String = r.get(0)?;
                 Ok(SearchHit {
                     kind: HitKind::Message,
@@ -473,11 +497,6 @@ mod tests {
     }
 
     #[test]
-    fn like_escapes_wildcards() {
-        assert_eq!(like_pattern("50%_x"), "%50\\%\\_x%");
-    }
-
-    #[test]
     fn snippet_centres_on_the_match() {
         let long = format!("{} needle {}", "a".repeat(100), "b".repeat(100));
         let s = snippet(&long, "NEEDLE");
@@ -485,5 +504,19 @@ mod tests {
         assert!(s.contains("needle"));
         assert!(s.chars().count() <= 2 * SNIPPET_CONTEXT + 8);
         assert_eq!(snippet("short\ntext", "text"), "short text");
+    }
+
+    #[test]
+    fn snippet_finds_a_match_in_decomposed_text() {
+        use unicode_normalization::UnicodeNormalization as _;
+        let long: String = format!("{} Ngân hàng số {}", "ầ".repeat(200), "b".repeat(100))
+            .nfd()
+            .collect();
+        for q in ["ngan hang", "NGÂN HÀNG"] {
+            let s = snippet(&long, q);
+            let shown: String = s.nfc().collect();
+            assert!(shown.contains("Ngân hàng số"), "{q}: {shown}");
+            assert!(s.starts_with('…') && s.ends_with('…'), "{s}");
+        }
     }
 }
