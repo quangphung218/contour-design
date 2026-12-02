@@ -1,6 +1,6 @@
 //! Track C3 runtimes through the real engine with mock CLIs on `PATH`:
-//! the prompt on argv (Aider) and its size limit, in a temp file (Grok
-//! Build), as one Antigravity stdin event (with the model written to agy's
+//! the prompt on argv (Aider) and its size limit, as one Antigravity stdin
+//! event (with the model written to agy's
 //! settings), and over Pi's RPC (resume included). No real agent, no
 //! network.
 
@@ -15,7 +15,7 @@ use engine::{Harness, events_of, write_mock};
 use od_contracts::{FailureCategory, RunStatus, sse};
 use od_runtime::LaunchSpec;
 use od_runtime::def::{
-    AIDER, ANTIGRAVITY, GROK_BUILD, MAX_PROMPT_ARG_BYTES, PI, QODER, RuntimeDef,
+    AIDER, ANTIGRAVITY, MAX_PROMPT_ARG_BYTES, PI, QODER, RuntimeDef,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -89,38 +89,6 @@ async fn an_argv_prompt_over_the_limit_is_refused_before_spawn() {
     spec.prompt = "x".repeat(MAX_PROMPT_ARG_BYTES);
     let outcome = h.engine.launch(spec).await.unwrap();
     assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
-}
-
-/// Copies the `--prompt-file` it was given into the log, with its mode.
-const PROMPT_FILE_MOCK: &str = r#"
-while [ $# -gt 0 ]; do
-  case "$1" in --prompt-file) f="$2"; shift;; esac
-  shift
-done
-echo "FILE:$f" >> "$MOCK_LOG"
-# GNU stat first: there -f means "file system" and succeeds with other output.
-echo "MODE:$(stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f")" >> "$MOCK_LOG"
-cat "$f" >> "$MOCK_LOG"; echo >> "$MOCK_LOG"
-echo 'Done.'
-"#;
-
-#[tokio::test]
-async fn grok_build_reads_a_private_prompt_file_that_is_removed_after() {
-    let h = Harness::new();
-    write_mock(&h.mocks, "grok", PROMPT_FILE_MOCK);
-    let spec = h.spec("grok-ok", &GROK_BUILD);
-    let outcome = h.engine.launch(spec).await.unwrap();
-    assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
-    assert_eq!(outcome.text, "Done.\n");
-    let log = h.log_text();
-    let file = log
-        .lines()
-        .find_map(|l| l.strip_prefix("FILE:"))
-        .unwrap()
-        .to_owned();
-    assert!(log.contains("MODE:600"), "{log}");
-    assert!(log.contains("Build a landing page"), "{log}");
-    assert!(!Path::new(&file).exists(), "the prompt file is removed");
 }
 
 /// Reads the one stdin event, logs the model agy would read, writes the

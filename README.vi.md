@@ -54,7 +54,7 @@ Hướng dẫn đầy đủ, ghi rõ mỗi bước sẽ thấy gì, ở [Getting
   <tr>
     <td width="50%" valign="top">
       <h3>Dùng agent sẵn có</h3>
-      Contour chạy được với 26 coding-agent CLI, như Claude Code, Codex, Cursor, Copilot, OpenCode, Qwen Code và Gemini CLI. Máy chưa cài agent nào? Dùng API key với một trong 28 preset nhà cung cấp.
+      Contour chạy được với 15 coding-agent CLI, như Claude Code, Codex, Cursor, Copilot, OpenCode, Qwen Code và Gemini CLI. Máy chưa cài agent nào? Dùng API key với một trong 28 preset nhà cung cấp.
     </td>
     <td width="50%" valign="top">
       <h3>Xem, comment, sửa</h3>

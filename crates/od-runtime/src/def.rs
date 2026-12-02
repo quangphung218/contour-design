@@ -12,8 +12,7 @@ pub enum StreamFormat {
     /// `codex exec --json`.
     CodexExecJson,
     /// Agent Client Protocol: JSON-RPC 2.0 over stdio, one shared client
-    /// for every ACP agent (Kimi, Hermes, Kiro, Kilo, Vibe, Trae, Reasonix,
-    /// Devin, Gemini).
+    /// for every ACP agent (Kimi, Kiro, Devin, Gemini).
     Acp,
     /// `opencode run --format json`.
     OpenCodeJson,
@@ -21,8 +20,6 @@ pub enum StreamFormat {
     CursorStreamJson,
     /// `copilot --output-format json`.
     CopilotJson,
-    /// DeepSeek Harness `--stdio` profile protocol (JSONL commands/frames).
-    DshJsonl,
     /// `qodercli -p --output-format stream-json`.
     QoderStreamJson,
     /// `pi --mode rpc`: JSON commands on stdin, typed events on stdout.
@@ -44,15 +41,12 @@ pub enum PromptInput {
     StreamJsonStdin,
     /// The whole prompt as text on stdin, then EOF (all-or-nothing).
     TextStdin,
-    /// A protocol session (ACP, dsh, Pi): the parser writes the requests,
+    /// A protocol session (ACP, Pi): the parser writes the requests,
     /// stdin stays open until the protocol says the prompt is done.
     Rpc,
-    /// The prompt is an argv value (Aider `--message`, DeepSeek TUI's
-    /// positional); refused above [`MAX_PROMPT_ARG_BYTES`].
+    /// The prompt is an argv value (Aider `--message`); refused above
+    /// [`MAX_PROMPT_ARG_BYTES`].
     Argv,
-    /// The prompt is staged in a temp file whose path goes on argv
-    /// (`--prompt-file`).
-    File,
     /// One Antigravity stream-json `user` event on stdin, then EOF.
     AgyStdin,
 }
@@ -245,67 +239,11 @@ pub const KIMI: RuntimeDef = RuntimeDef {
     ..ACP_BASE
 };
 
-pub const HERMES: RuntimeDef = RuntimeDef {
-    id: "hermes",
-    name: "Hermes",
-    bin: "hermes",
-    args: &["acp", "--accept-hooks"],
-    ask_args: &["acp", "--accept-hooks"],
-    ..ACP_BASE
-};
-
 pub const KIRO: RuntimeDef = RuntimeDef {
     id: "kiro",
     name: "Kiro CLI",
     bin: "kiro-cli",
     acp_turn_end_completes: true,
-    ..ACP_BASE
-};
-
-pub const KILO: RuntimeDef = RuntimeDef {
-    id: "kilo",
-    name: "Kilo",
-    bin: "kilo",
-    ..ACP_BASE
-};
-
-pub const VIBE: RuntimeDef = RuntimeDef {
-    id: "vibe",
-    name: "Mistral Vibe CLI",
-    bin: "vibe-acp",
-    args: &[],
-    ask_args: &[],
-    ..ACP_BASE
-};
-
-pub const TRAE: RuntimeDef = RuntimeDef {
-    id: "trae-cli",
-    name: "Trae CLI",
-    bin: "traecli",
-    args: &["acp", "serve", "--yolo"],
-    ask_args: &["acp", "serve"],
-    ..ACP_BASE
-};
-
-/// Appended to Reasonix's ACP system prompt so it answers like a design
-/// tool (`defs/reasonix.ts`).
-const REASONIX_SYSTEM_APPEND: &str = "# Contour integration — MUST follow\n\n\
-You are running inside Contour, a design tool. The user message contains design context \
-(system prompt, skill instructions, design system tokens). Follow these rules:\n\n\
-1. **Output format**: Wrap your HTML output in <artifact> tags.\n\
-2. **Design system**: Apply the colors, typography, spacing and component patterns of the \
-design system in the user message consistently.\n\
-3. **Skill workflow**: Follow the steps of the skill (SKILL.md) in the user message in order.\n\
-4. **No code fences**: Do NOT wrap HTML in ```html fences; raw HTML inside <artifact> only.\n\
-5. **Single file**: A complete, self-contained HTML file with all CSS and JS inline.\n\
-6. **Language**: Match the language of the user's prompt.";
-
-pub const REASONIX: RuntimeDef = RuntimeDef {
-    id: "reasonix",
-    name: "DeepSeek Reasonix",
-    bin: "reasonix",
-    fallback_bins: &["dsnix"],
-    extra_env: &[("REASONIX_ACP_SYSTEM_APPEND", REASONIX_SYSTEM_APPEND)],
     ..ACP_BASE
 };
 
@@ -421,26 +359,6 @@ pub const COPILOT: RuntimeDef = RuntimeDef {
     mcp: McpInjection::None,
 };
 
-pub const DSH: RuntimeDef = RuntimeDef {
-    id: "deepseek-harness",
-    name: "DeepSeek Harness",
-    bin: "dsh",
-    fallback_bins: &[],
-    stream_format: StreamFormat::DshJsonl,
-    prompt_input: PromptInput::Rpc,
-    session: SessionIdSource::Captured,
-    version_args: &["--version"],
-    help_args: &[],
-    help_flags: &[],
-    extra_env: &[],
-    idle_timeout: Duration::from_secs(600),
-    resume_failure_markers: &["DSH_PROFILE_RESUME_REJECTED", "could not resume"],
-    args: &["--profile", "open-design", "--stdio"],
-    ask_args: &["--profile", "open-design", "--stdio"],
-    acp_turn_end_completes: false,
-    mcp: McpInjection::None,
-};
-
 /// Qwen Code, the plain-text runtime: stdout is the answer and its
 /// `<artifact>` blocks become project files.
 pub const QWEN: RuntimeDef = RuntimeDef {
@@ -485,15 +403,6 @@ const PLAIN_BASE: RuntimeDef = RuntimeDef {
     mcp: McpInjection::None,
 };
 
-/// xAI's Grok Build CLI (`defs/grok-build.ts`): prompt file, plain text.
-pub const GROK_BUILD: RuntimeDef = RuntimeDef {
-    id: "grok-build",
-    name: "Grok Build",
-    bin: "grok",
-    prompt_input: PromptInput::File,
-    ..PLAIN_BASE
-};
-
 /// Qoder CLI print mode with its own stream-json records.
 pub const QODER: RuntimeDef = RuntimeDef {
     id: "qoder",
@@ -529,17 +438,6 @@ pub const PI: RuntimeDef = RuntimeDef {
     ..PLAIN_BASE
 };
 
-/// DeepSeek TUI's `exec --auto <prompt>` (the dispatcher is also shipped
-/// as `codewhale`).
-pub const DEEPSEEK_TUI: RuntimeDef = RuntimeDef {
-    id: "deepseek",
-    name: "DeepSeek TUI",
-    bin: "deepseek",
-    fallback_bins: &["codewhale"],
-    prompt_input: PromptInput::Argv,
-    ..PLAIN_BASE
-};
-
 pub const AIDER: RuntimeDef = RuntimeDef {
     id: "aider",
     name: "Aider",
@@ -560,39 +458,6 @@ pub const ANTIGRAVITY: RuntimeDef = RuntimeDef {
     prompt_input: PromptInput::AgyStdin,
     help_args: &["--help"],
     help_flags: &[ANTIGRAVITY_SKIP_PERMISSIONS_FLAG],
-    ..PLAIN_BASE
-};
-
-/// Codebuddy's partial-message and extra-directory flags (from `-p --help`).
-pub const CODEBUDDY_ADD_DIR_FLAG: &str = "--add-dir";
-
-/// Codebuddy Code: a Claude Code-compatible CLI, same stream both ways.
-pub const CODEBUDDY: RuntimeDef = RuntimeDef {
-    id: "codebuddy",
-    name: "Codebuddy Code",
-    bin: "codebuddy",
-    fallback_bins: &["cbc"],
-    help_args: &["-p", "--help"],
-    help_flags: &[CLAUDE_PARTIAL_FLAG, CODEBUDDY_ADD_DIR_FLAG],
-    extra_env: &[],
-    ..CLAUDE
-};
-
-/// MiMo Code: OpenCode's `run --format json` events and MCP config shape.
-pub const MIMO: RuntimeDef = RuntimeDef {
-    id: "mimo",
-    name: "MiMo Code",
-    bin: "mimo",
-    stream_format: StreamFormat::OpenCodeJson,
-    mcp: McpInjection::OpenCodeEnv("MIMOCODE_CONFIG_CONTENT"),
-    ..PLAIN_BASE
-};
-
-pub const ATOMCODE: RuntimeDef = RuntimeDef {
-    id: "atomcode",
-    name: "AtomCode CLI",
-    bin: "atomcode",
-    prompt_input: PromptInput::File,
     ..PLAIN_BASE
 };
 
@@ -618,38 +483,27 @@ pub const BYOK: RuntimeDef = RuntimeDef {
 };
 
 /// Every built-in runtime, in port order (spec 2.3).
-pub const BUILTIN: [&RuntimeDef; 26] = [
+pub const BUILTIN: [&RuntimeDef; 15] = [
     &CLAUDE,
     &CODEX,
     &KIMI,
-    &HERMES,
     &KIRO,
-    &KILO,
-    &VIBE,
-    &TRAE,
-    &REASONIX,
     &DEVIN,
     &GEMINI,
     &OPENCODE,
     &CURSOR,
     &COPILOT,
-    &DSH,
     &QWEN,
-    &GROK_BUILD,
     &QODER,
     &AMP,
     &PI,
-    &DEEPSEEK_TUI,
     &AIDER,
     &ANTIGRAVITY,
-    &CODEBUDDY,
-    &MIMO,
-    &ATOMCODE,
 ];
 
 /// [`BUILTIN`] plus [`BYOK`], which has no binary to detect.
-pub const ALL: [&RuntimeDef; 27] = {
-    let mut all = [&BYOK; 27];
+pub const ALL: [&RuntimeDef; 16] = {
+    let mut all = [&BYOK; 16];
     let mut i = 0;
     while i < BUILTIN.len() {
         all[i] = BUILTIN[i];
@@ -681,8 +535,6 @@ pub struct ArgvInput<'a> {
     pub capabilities: &'a [String],
     /// The prompt, for [`PromptInput::Argv`] runtimes.
     pub prompt: Option<&'a str>,
-    /// The staged prompt, for [`PromptInput::File`] runtimes.
-    pub prompt_file: Option<&'a std::path::Path>,
     /// Where the agent writes its own log (Antigravity `--log-file`).
     pub log_file: Option<&'a std::path::Path>,
 }
@@ -727,14 +579,9 @@ impl RuntimeDef {
     pub fn build_args(&self, input: &ArgvInput<'_>) -> Vec<String> {
         match self.id {
             "amp" => return amp_args(input),
-            "codebuddy" => return codebuddy_args(input),
             "qoder" => return qoder_args(input),
-            "mimo" => return mimo_args(input),
             "pi" => return pi_args(input),
             "aider" => return aider_args(input),
-            "deepseek" => return deepseek_tui_args(input),
-            "grok-build" => return grok_build_args(input),
-            "atomcode" => return atomcode_args(input),
             "antigravity" => return antigravity_args(input),
             _ => {}
         }
@@ -745,7 +592,7 @@ impl RuntimeDef {
             StreamFormat::CursorStreamJson => cursor_args(input),
             StreamFormat::CopilotJson => copilot_args(input),
             // Model and session travel inside the protocol.
-            StreamFormat::Acp | StreamFormat::DshJsonl => self.mode_args(input.permission),
+            StreamFormat::Acp => self.mode_args(input.permission),
             StreamFormat::Plain => {
                 let mut args = self.mode_args(input.permission);
                 if let Some(model) = non_default(input.model) {
@@ -795,43 +642,6 @@ fn amp_args(input: &ArgvInput<'_>) -> Vec<String> {
     args
 }
 
-fn codebuddy_args(input: &ArgvInput<'_>) -> Vec<String> {
-    let has = |flag: &str| input.capabilities.iter().any(|c| c == flag);
-    let mut args = owned(&[
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-    ]);
-    if has(CLAUDE_PARTIAL_FLAG) {
-        args.push(CLAUDE_PARTIAL_FLAG.to_owned());
-    }
-    if let Some(model) = non_default(input.model) {
-        args.extend(["--model".to_owned(), model.to_owned()]);
-    }
-    if let Some(effort) = non_default(input.reasoning) {
-        args.extend(["--effort".to_owned(), effort.to_owned()]);
-    }
-    if !input.extra_dirs.is_empty() && has(CODEBUDDY_ADD_DIR_FLAG) {
-        args.push(CODEBUDDY_ADD_DIR_FLAG.to_owned());
-        args.extend(input.extra_dirs.iter().map(|d| path_arg(d)));
-    }
-    match (input.resume_session_id, input.new_session_id) {
-        (Some(id), _) => args.extend(["--resume".to_owned(), id.to_owned()]),
-        (None, Some(id)) => args.extend(["--session-id".to_owned(), id.to_owned()]),
-        (None, None) => {}
-    }
-    let mode = if auto(input) {
-        "bypassPermissions"
-    } else {
-        "acceptEdits"
-    };
-    args.extend(["--permission-mode".to_owned(), mode.to_owned()]);
-    args
-}
-
 fn qoder_args(input: &ArgvInput<'_>) -> Vec<String> {
     let mut args = owned(&["-p", "--output-format", "stream-json"]);
     if auto(input) {
@@ -845,14 +655,6 @@ fn qoder_args(input: &ArgvInput<'_>) -> Vec<String> {
     }
     for dir in input.extra_dirs.iter().filter(|d| d.is_absolute()) {
         args.extend(["--add-dir".to_owned(), path_arg(dir)]);
-    }
-    args
-}
-
-fn mimo_args(input: &ArgvInput<'_>) -> Vec<String> {
-    let mut args = owned(&["run", "--format", "json"]);
-    if let Some(model) = non_default(input.model) {
-        args.extend(["--model".to_owned(), model.to_owned()]);
     }
     args
 }
@@ -887,60 +689,6 @@ fn aider_args(input: &ArgvInput<'_>) -> Vec<String> {
         "--message".to_owned(),
         input.prompt.unwrap_or_default().to_owned(),
     ]);
-    args
-}
-
-fn deepseek_tui_args(input: &ArgvInput<'_>) -> Vec<String> {
-    let mut args = vec!["exec".to_owned()];
-    if auto(input) {
-        args.push("--auto".to_owned());
-    }
-    if let Some(model) = non_default(input.model) {
-        args.extend(["--model".to_owned(), model.to_owned()]);
-    }
-    args.push(input.prompt.unwrap_or_default().to_owned());
-    args
-}
-
-/// Grok takes `--effort` only on its reasoning models.
-fn grok_reasoning_model(model: Option<&str>) -> bool {
-    non_default(model)
-        .is_some_and(|m| m != "grok-build" && m.to_ascii_lowercase().contains("reasoning"))
-}
-
-fn grok_build_args(input: &ArgvInput<'_>) -> Vec<String> {
-    let mut args = Vec::new();
-    if let Some(file) = input.prompt_file {
-        args.extend(["--prompt-file".to_owned(), path_arg(file)]);
-    }
-    // Plan mode off and tools approved: otherwise a write is canceled
-    // while the CLI still exits 0.
-    args.push("--no-plan".to_owned());
-    if auto(input) {
-        args.push("--always-approve".to_owned());
-    }
-    if let Some(model) = non_default(input.model) {
-        args.extend(["--model".to_owned(), model.to_owned()]);
-    }
-    if let Some(effort) = input.reasoning.filter(|r| !r.is_empty())
-        && grok_reasoning_model(input.model)
-    {
-        args.extend(["--effort".to_owned(), effort.to_owned()]);
-    }
-    args
-}
-
-fn atomcode_args(input: &ArgvInput<'_>) -> Vec<String> {
-    let mut args = Vec::new();
-    if let Some(file) = input.prompt_file {
-        args.extend(["--prompt-file".to_owned(), path_arg(file)]);
-    }
-    if auto(input) {
-        args.push("-y".to_owned());
-    }
-    if let Some(model) = non_default(input.model) {
-        args.extend(["--model".to_owned(), model.to_owned()]);
-    }
     args
 }
 
@@ -1270,8 +1018,6 @@ mod tests {
             ..ArgvInput::default()
         };
         let auto = ArgvInput::default();
-        assert_eq!(TRAE.build_args(&auto), ["acp", "serve", "--yolo"]);
-        assert_eq!(TRAE.build_args(&ask), ["acp", "serve"]);
         assert!(DEVIN.build_args(&auto).iter().any(|a| a == "dangerous"));
         assert!(!DEVIN.build_args(&ask).iter().any(|a| a == "dangerous"));
         assert_eq!(

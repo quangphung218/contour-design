@@ -1,7 +1,7 @@
 //! Golden tests for the M6 runtimes (spec 5.7 M6): hand-written fixtures in
 //! each CLI's wire format, as defined by the original app's parsers and
 //! test helpers (`json-event-stream.ts`, `copilot-stream.ts`,
-//! `dsh-profile/types.ts`, `acp/session.ts`,
+//! `acp/session.ts`,
 //! `tests/helpers/cursor-agent-stream-shapes.ts`).
 //!
 //! Each fixture has an `*.events.jsonl` golden (and, for protocol
@@ -164,64 +164,6 @@ fn copilot_output_json() {
     assert!(
         matches!(events.last(), Some(AgentEvent::Usage { stop_reason: Some(r), is_error: false, duration_ms: Some(_), .. }) if r == "completed")
     );
-}
-
-#[test]
-fn dsh_profile_stdio() {
-    let (events, writes) = replay(
-        StreamFormat::DshJsonl,
-        &ctx(),
-        "dsh/turn-profile-stdio.jsonl",
-    );
-    check_golden("dsh-turn-profile-stdio", &events, &writes);
-    let sent = frames(&writes);
-    assert_eq!(sent.len(), 1, "one execute after ready");
-    assert_eq!(sent[0]["type"], "execute");
-    assert_eq!(sent[0]["request_id"], "req-1");
-    assert_eq!(sent[0]["prompt"], "Build a landing page");
-    assert_eq!(session_ids(&events), ["dsh-sess-1"]);
-    assert_eq!(
-        text(&events),
-        "Writing index.html.",
-        "other requests are ignored"
-    );
-    assert_eq!(tool_uses(&events)[0].2["path"], "index.html");
-    assert!(errors(&events).is_empty());
-}
-
-#[test]
-fn dsh_resume_cancel_and_protocol_errors() {
-    let mut c = ctx();
-    c.resume_session_id = Some("dsh-old".to_owned());
-    c.model = Some("deepseek/deepseek-v4-pro".to_owned());
-    let mut s = parser_for(StreamFormat::DshJsonl, &c);
-    let mut ev = Vec::new();
-    assert!(s.abort_line().is_none(), "nothing to cancel before execute");
-    let mut s2 = parser_for(StreamFormat::DshJsonl, &c);
-    s2.line(r#"{"v":1,"type":"ready","runtime":"open-design","protocol_version":1,"plugin_version":"x","capabilities":{"session_resume":true,"session_cancel":true,"structured_events":true}}"#, &mut ev);
-    let exec = frames(&s2.take_writes());
-    assert_eq!(exec[0]["resume_session_id"], "dsh-old");
-    assert_eq!(
-        exec[0]["model"],
-        json!({"provider": "deepseek", "id": "deepseek-v4-pro"})
-    );
-    let cancel: Value = serde_json::from_str(s2.abort_line().unwrap().trim_end()).unwrap();
-    assert_eq!(
-        cancel,
-        json!({"v": 1, "type": "cancel", "request_id": "req-1"})
-    );
-    s2.line(r#"{"v":1,"type":"result","request_id":"req-1","status":"failed","session_id":"dsh-old","resume_rejected":true}"#, &mut ev);
-    assert!(s2.completed());
-    assert!(errors(&ev)[0].contains("could not resume"));
-
-    // Content before `ready` is a protocol violation.
-    let mut ev = Vec::new();
-    s.line(
-        r#"{"v":1,"type":"text","request_id":"req-1","content":"x"}"#,
-        &mut ev,
-    );
-    assert!(s.completed());
-    assert_eq!(errors(&ev).len(), 1);
 }
 
 #[test]

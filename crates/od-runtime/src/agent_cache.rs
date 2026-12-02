@@ -1,24 +1,23 @@
 //! What `GET /api/agents` answers without probing every CLI each time
-//! (27 agents, 3–4 s with a real `PATH`). Kept in memory only: nothing
+//! (16 agents, a few seconds with a real `PATH`). Kept in memory only: nothing
 //! reaches the disk (spec 2.3).
 //!
 //! Each agent's result is kept under a key: the `PATH` it was found on and
 //! the binary it resolved to (its path, the file a link leads to, its
-//! modification time and size), and for DeepSeek Harness its `open-design`
-//! profile. A request reads the keys again (a `stat` per folder of `PATH`,
+//! modification time and size). A request reads the keys again (a `stat` per folder of `PATH`,
 //! no process); an agent whose key changed (installed, upgraded, removed,
-//! another `PATH`, its profile set up or removed) is probed again then.
+//! another `PATH`) is probed again then.
 //! What a key cannot see (a shim that now starts another binary) is caught
 //! by [`AgentCache::refresh_if_idle`], which the daemon runs after
 //! answering from the cache.
 
-use crate::def::{ALL, DSH, RuntimeDef, StreamFormat};
+use crate::def::{ALL, RuntimeDef, StreamFormat};
 use crate::detect::{detect_in, resolve_bin};
 use od_contracts::AgentInfo;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
 /// A file a detection read, as on disk now.
@@ -46,20 +45,12 @@ struct Key {
     path: OsString,
     /// The binary a run would start.
     bin: Option<Stamp>,
-    /// What else the detection reads: DeepSeek Harness's `open-design`
-    /// profile (`dsh_companion::has_profile`), there or not.
-    setup: Option<Option<Stamp>>,
 }
 
-fn key(def: &RuntimeDef, path: &OsStr, env: &[(OsString, OsString)]) -> Key {
-    let setup = (def.id == DSH.id).then(|| {
-        let file = crate::dsh_companion::profile_dir(env).join("package.json");
-        file.is_file().then(|| stamp(file))
-    });
+fn key(def: &RuntimeDef, path: &OsStr) -> Key {
     Key {
         path: path.to_owned(),
         bin: resolve_bin(def, path).map(stamp),
-        setup,
     }
 }
 
@@ -118,10 +109,9 @@ impl AgentCache {
     pub async fn detect_all(
         &self,
         path: &OsStr,
-        env: &Arc<Vec<(OsString, OsString)>>,
         byok_configured: bool,
     ) -> Detected {
-        if let Some(agents) = self.all_cached(path, env, byok_configured).await {
+        if let Some(agents) = self.all_cached(path, byok_configured).await {
             return Detected {
                 agents,
                 cached: true,
@@ -130,13 +120,13 @@ impl AgentCache {
         let _one = self.gate.lock().await;
         // A detection that held the gate found them meanwhile: just probed, so
         // not `cached` (else the caller refreshes again, a 2nd full probe at start).
-        if let Some(agents) = self.all_cached(path, env, byok_configured).await {
+        if let Some(agents) = self.all_cached(path, byok_configured).await {
             return Detected {
                 agents,
                 cached: false,
             };
         }
-        let agents = self.probe(path, env, byok_configured, false).await;
+        let agents = self.probe(path, byok_configured, false).await;
         Detected {
             agents,
             cached: false,
@@ -146,16 +136,15 @@ impl AgentCache {
     async fn all_cached(
         &self,
         path: &OsStr,
-        env: &Arc<Vec<(OsString, OsString)>>,
         byok_configured: bool,
     ) -> Option<Vec<AgentInfo>> {
         let mut out = Vec::with_capacity(ALL.len());
         for def in ALL {
             if def.stream_format == StreamFormat::Byok {
-                out.push(detect_in(def, path, env, byok_configured).await);
+                out.push(detect_in(def, path, byok_configured).await);
                 continue;
             }
-            out.push(self.hit(def, &key(def, path, env))?);
+            out.push(self.hit(def, &key(def, path))?);
         }
         Some(out)
     }
@@ -165,7 +154,6 @@ impl AgentCache {
     async fn probe(
         &self,
         path: &OsStr,
-        env: &Arc<Vec<(OsString, OsString)>>,
         byok_configured: bool,
         all: bool,
     ) -> Vec<AgentInfo> {
@@ -173,10 +161,9 @@ impl AgentCache {
             .into_iter()
             .map(|def| {
                 let path = path.to_owned();
-                let env = Arc::clone(env);
                 // Taken before the probe: a binary replaced during it
                 // leaves a key that no longer holds.
-                let key = key(def, &path, &env);
+                let key = key(def, &path);
                 let cached = if all || def.stream_format == StreamFormat::Byok {
                     None
                 } else {
@@ -184,7 +171,7 @@ impl AgentCache {
                 };
                 let started = Instant::now();
                 let task = cached.is_none().then(|| {
-                    tokio::spawn(async move { detect_in(def, &path, &env, byok_configured).await })
+                    tokio::spawn(async move { detect_in(def, &path, byok_configured).await })
                 });
                 (def, key, started, cached, task)
             })
@@ -223,11 +210,10 @@ impl AgentCache {
     pub async fn refresh(
         &self,
         path: &OsStr,
-        env: &Arc<Vec<(OsString, OsString)>>,
         byok_configured: bool,
     ) -> Vec<AgentInfo> {
         let _one = self.gate.lock().await;
-        self.probe(path, env, byok_configured, true).await
+        self.probe(path, byok_configured, true).await
     }
 
     /// [`Self::refresh`], unless a detection is running already; `None`
@@ -236,11 +222,10 @@ impl AgentCache {
     pub async fn refresh_if_idle(
         &self,
         path: &OsStr,
-        env: &Arc<Vec<(OsString, OsString)>>,
         byok_configured: bool,
     ) -> Option<Vec<AgentInfo>> {
         let _one = self.gate.try_lock().ok()?;
-        Some(self.probe(path, env, byok_configured, true).await)
+        Some(self.probe(path, byok_configured, true).await)
     }
 
     /// Probes one agent now (its setup dialog's Detect) and keeps the result.
@@ -248,12 +233,11 @@ impl AgentCache {
         &self,
         def: &'static RuntimeDef,
         path: &OsStr,
-        env: &[(OsString, OsString)],
         byok_configured: bool,
     ) -> AgentInfo {
-        let key = key(def, path, env);
+        let key = key(def, path);
         let started = Instant::now();
-        let info = detect_in(def, path, env, byok_configured).await;
+        let info = detect_in(def, path, byok_configured).await;
         if def.stream_format != StreamFormat::Byok {
             self.put(
                 def.id,

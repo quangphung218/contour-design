@@ -33,7 +33,6 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `tests/engine.rs::the_agent_sees_its_cwd_in_pwd`
 4. Protocol agents get their cancel message before any signal.
    - `tests/engine_m6.rs::acp_cancel_sends_session_cancel_before_any_signal`
-   - `tests/engine_m6.rs::dsh_cancel_is_sent_on_the_open_stdin_before_any_signal`
 5. A staging folder (`.od-skills`) that is a link is replaced by a real folder, never written through
    (`src/stage.rs:stage_skill`).
    - `src/stage.rs::a_staging_folder_that_is_a_link_is_replaced_not_written_through`
@@ -53,7 +52,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `tests/engine.rs::tool_in_flight_goes_out_at_most_four_times_a_second`
    - `../od-server/tests/runs.rs::recorded_claude_stream_reaches_sse_as_the_golden_events`
 
-9. A run ends on its answer, not on silence after it (#391): a parser's `completed()` (ACP, dsh, Pi; Claude
+9. A run ends on its answer, not on silence after it (#391): a parser's `completed()` (ACP, Pi; Claude
    on a `result` that closes the turn) stops the agent after `exit_after_completion` (protocols) or
    `exit_after_result` (stream-json CLIs that exit by themselves), and the run keeps its verdict. A Claude
    run completes only once every steer it was sent has its own `result`. A tool call with no result yet
