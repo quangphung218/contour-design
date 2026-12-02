@@ -642,15 +642,21 @@ pub fn NotesPanel(ctx: StudioCtx) -> impl IntoView {
             &[t(T::SpeakerNotes), &(deck.active + 1).to_string()],
         );
         let work = async move {
-            let html = api::get_text(&format!("{base}/raw/{}", api::file_path(&path))).await?;
-            let next =
-                speaker_notes::set_note(&html, deck.active as usize, &note, deck.count as usize);
-            let url = format!(
-                "{base}/content/{}?label={}",
-                api::file_path(&path),
-                api::seg(&label)
+            // Over the page it was read from (#438): a page written between
+            // the read and the save (an agent, a slide move) is a 412, and
+            // the note stays in the panel; never put on the page by a place
+            // that may hold another slide now.
+            let url = format!("{base}/content/{}", api::file_path(&path));
+            let html = api::get_text_tagged(&url).await?;
+            let next = speaker_notes::set_note(
+                &html.value,
+                deck.active as usize,
+                &note,
+                deck.count as usize,
             );
-            api::put_text::<FileResponse>(&url, &next).await?;
+            let tag = html.tag.unwrap_or_default();
+            let url = format!("{url}?label={}", api::seg(&label));
+            api::put_text::<FileResponse>(&url, &next, &tag).await?;
             Ok(note)
         };
         ctx.tasks
@@ -671,6 +677,9 @@ pub fn NotesPanel(ctx: StudioCtx) -> impl IntoView {
                         if open {
                             editing.set(None);
                         }
+                    }
+                    Err(e) if e.changed_since() => {
+                        ctx.notice.set(Some(t(T::NotesChangedElsewhere).to_owned()));
                     }
                     Err(e) => ctx.notice.set(Some(ctx.failed_to(T::NotesSaveFailed, &e))),
                 }
