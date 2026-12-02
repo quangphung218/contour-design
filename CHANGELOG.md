@@ -8,6 +8,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta.84] - 2026-12-02
+
 ### Highlights
 
 - **Studio dialogs keep the keyboard.** Tab stays inside an open dialog, and the page behind it waits until the dialog closes.
@@ -1664,7 +1666,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.83...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.84...HEAD
+[0.2.0-beta.84]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.83...v0.2.0-beta.84
 [0.2.0-beta.83]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.82...v0.2.0-beta.83
 [0.2.0-beta.82]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.81...v0.2.0-beta.82
 [0.2.0-beta.81]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.80...v0.2.0-beta.81
