@@ -829,15 +829,15 @@ mod tests {
             ),
         ];
         for (code, message, params, en, vi) in cases {
-            let e = refused(*code, message, params);
+            let refusal = refused(*code, message, params);
             set_locale(Locale::En);
-            assert_eq!(e.to_string(), *en, "{code:?}");
+            assert_eq!(refusal.to_string(), *en, "{code:?}");
             assert_eq!(
-                failure(Msg::ImportZipFailed, &e),
+                failure(Msg::ImportZipFailed, &refusal),
                 format!("Import failed: {en}")
             );
             set_locale(Locale::Vi);
-            let shown = failure(Msg::ImportZipFailed, &e);
+            let shown = failure(Msg::ImportZipFailed, &refusal);
             set_locale(Locale::En);
             assert_eq!(shown, format!("Import lỗi: {vi}"), "{code:?}");
             for english in [
@@ -857,9 +857,9 @@ mod tests {
     /// said before: the prefix and the daemon's message.
     #[test]
     fn a_coded_refusal_without_its_values_keeps_the_daemons_words() {
-        let e = refused(ErrorCode::ArchiveTooManyFiles, "more than 5000 files", &[]);
+        let refusal = refused(ErrorCode::ArchiveTooManyFiles, "more than 5000 files", &[]);
         assert_eq!(
-            e.to_string(),
+            refusal.to_string(),
             "The request was not accepted: more than 5000 files"
         );
     }
