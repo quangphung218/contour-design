@@ -17,7 +17,7 @@ the workflow.
 
 The questions are rendered as a `<question-form>` artifact inline in the
 originating assistant message. This is assistant text parsed by the host, not a
-plugin GenUI surface or a native tool call. Submitted answers return as the
+native tool call. Submitted answers return as the
 next user message, beginning with `[form answers — <form-id>]`.
 
 ## Activation boundary

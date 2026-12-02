@@ -45,7 +45,6 @@ Guards between them:
 | `od-render-cdp` | `Renderer` over CDP with the installed Chrome; ffmpeg | export |
 | `od-term` | PTY terminal tabs | job |
 | `od-automation` | local cron routines | none |
-| `od-live` | live artifacts | contracts, store |
 | `od-media` | media generation with user keys, `media-config.json` | none |
 | `od-mcp-client` | external MCP servers for agents, OAuth PKCE | job |
 | `od-mcp` | `od mcp` stdio server, `od mcp install` | store |

@@ -365,7 +365,7 @@ fn everywhere_sections(origin: &str, app_bin: Option<&str>) -> Vec<(T, T, String
             (T::EverywhereCli, T::EverywhereCliBody, "od daemon start\nod project list\nod run start --project <id> --message \"Make the hero bolder\"\nod export <id> --format pdf".to_owned()),
             (T::EverywhereMcp, T::EverywhereMcpBody, "od mcp install claude   # or codex, cursor\nod mcp                  # stdio server for any client".to_owned()),
             http,
-            (T::EverywhereSkills, T::EverywhereSkillsBody, "od plugin list\nod plugin apply <plugin> -i name=value\nod mcp live-artifacts --project <id>".to_owned()),
+            (T::EverywhereSkills, T::EverywhereSkillsBody, "od plugin list\nod plugin apply <plugin> -i name=value".to_owned()),
         ];
     };
     let od = shell_word(bin);
@@ -466,7 +466,7 @@ mod tests {
         }
         // The app is the daemon; its `mcp` takes no subcommand.
         assert!(!code.contains("daemon start"));
-        assert!(!code.contains("mcp install") && !code.contains("live-artifacts"));
+        assert!(!code.contains("mcp install"));
         // The CLI keeps `od`.
         let cli: String = everywhere_sections("http://127.0.0.1:7456", None)
             .into_iter()

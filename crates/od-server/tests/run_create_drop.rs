@@ -168,15 +168,15 @@ async fn a_stop_stays_a_stop_when_contour_quits_while_the_launch_step_ends_it() 
     write_mock(&d.mocks, "claude", &format!("{PROBES}{SLOW}"));
     let (project, _) = d.project().await;
     let (fut, run_id) = create_until_registered(&d, &project).await;
-    // The first store write after the step's check (dropping the run's
-    // GenUI surfaces) waits on this lock, up to SQLite's busy timeout.
-    let genui =
-        rusqlite::Connection::open(d.state.store.data_dir().root().join("genui.sqlite")).unwrap();
-    genui.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let res = d
         .post(&format!("/api/runs/{run_id}/cancel"), &json!({}))
         .await;
     assert_eq!(res.status().as_u16(), 200);
+    // The step's first store write after its check (the run's end in
+    // `end_unlaunched`) waits on this lock, up to SQLite's busy timeout.
+    let db =
+        rusqlite::Connection::open(d.state.store.data_dir().root().join("app.sqlite")).unwrap();
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let create = tokio::spawn(fut);
     // Gives the step time to reach the lock. Nothing tells from outside
     // when it has, unless it lets go of the Stop there (the bug), so the
@@ -199,7 +199,7 @@ async fn a_stop_stays_a_stop_when_contour_quits_while_the_launch_step_ends_it() 
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     assert!(d.state.runs.tasks.is_closed(), "stop_all never ran");
-    genui.execute_batch("COMMIT").unwrap();
+    db.execute_batch("COMMIT").unwrap();
     let stopped = tokio::time::timeout(Duration::from_secs(10), stop)
         .await
         .expect("stop_all did not return")

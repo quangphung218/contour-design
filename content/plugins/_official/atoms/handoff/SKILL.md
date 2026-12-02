@@ -41,8 +41,8 @@ history stays append-only.
 ## Convergence
 
 The atom completes when at least one `exportTargets[]` entry
-matches the user's intent or the user explicitly skipped via the
-`confirmation` GenUI surface.
+matches the user's intent or the user explicitly skipped it in a
+`<question-form>` confirmation.
 
 ## Anti-patterns the prompt fragment forbids
 

@@ -558,7 +558,7 @@ on a QA copy (bundle id `dev.contour.desktop.qa`, its own `OD_DATA_DIR`).
 ## 20. When a call fails (`failures.qa.mjs`)
 
 Goal: when Contour cannot do what the user asked (Design Jury, comments,
-manual edit, lint, sketch, GenUI, duplicate, transcript export), the
+manual edit, lint, sketch, duplicate, transcript export), the
 screen says what did not happen in the user's words, keeps what they typed,
 and the same action works when tried again. Expected results from the
 QA-029 and QA-079 rule (no HTTP status, no "daemon", no JSON in a message)
@@ -581,7 +581,7 @@ last. Bugs: [bugs-web-failures.md](bugs-web-failures.md).
 | FAIL-08 | New sketch not created | Studio | New ▸ Sketch while `POST …/files` fails; again | Plain message, no editor for a file that is not there; the second opens one | P1 | auto (QA-081) |
 | FAIL-09 | Sketch not saved | Sketch open | Draw while `PUT …/content/…` fails; draw again | "Not saved"; the next save holds both strokes, "Saved" | P1 | auto |
 | FAIL-10 | Sketch could not be read | Sketch with 2 strokes | Reopen while its read fails once; draw | No blank canvas that replaces the file: the 2 strokes stay | P0 | auto (QA-084) |
-| FAIL-11 | GenUI answer not sent | A plugin run asking a confirmation | Continue while `…/respond` fails; again | Plain message, the question stays; the second answer goes | P1 | auto (QA-081) |
+| FAIL-11 | (removed with GenUI, decision #15) | | | | | |
 | FAIL-12 | Duplicate not made | Studio | Duplicate while `POST …/duplicate` fails; again | Stays on the project with a plain message, no copy; the second opens the copy | P1 | auto (QA-081) |
 | FAIL-13 | Duplicate of a deleted project | Deleted in another tab as Duplicate goes | Duplicate | The not-found state, no copy made | P1 | auto |
 | FAIL-14 | Transcript export failed | One finished turn | Export ▸ Markdown while `…/transcript` fails; again | Plain message; the second downloads `conversation-….md` | P2 | auto (QA-081) |

@@ -133,7 +133,7 @@ on strict mode; default is "soft converge" (proceed with
 ## Anti-patterns the prompt fragment forbids
 
 - Injecting a new token into DESIGN.md without explicit user
-  approval (use a `confirmation` GenUI surface for that).
+  approval (ask with a `<question-form>` for that).
 - Mapping hex colours by visual proximity alone; perceptual ΔE
   thresholds belong in the visual-diff evaluator (Phase 7).
 - Collapsing distinct source tokens onto the same target token

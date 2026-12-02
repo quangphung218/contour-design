@@ -12,13 +12,6 @@ pub struct McpArgs {
 
 #[derive(Debug, Subcommand)]
 enum McpCommand {
-    /// Second stdio server: live artifact tools. Uses `OD_TOOL_TOKEN` when
-    /// an agent run launches it; otherwise `--project`.
-    LiveArtifacts {
-        /// Default project for tools called without `projectId`.
-        #[arg(long, env = od_mcp::live::PROJECT_ENV)]
-        project: Option<String>,
-    },
     /// Register `od mcp` in a coding agent (claude, codex, cursor).
     Install {
         agent: String,
@@ -39,7 +32,6 @@ enum McpCommand {
 pub fn run(args: McpArgs, daemon_url: &str, given: Option<&str>, json: bool) -> u8 {
     let result = match args.command {
         None => serve(given).map(|()| 0),
-        Some(McpCommand::LiveArtifacts { project }) => serve_live(daemon_url, project).map(|()| 0),
         Some(McpCommand::Install {
             agent,
             print,
@@ -88,16 +80,6 @@ fn serve(given: Option<&str>) -> anyhow::Result<()> {
         let url = od_mcp::locate::reachable(url, fallback).await?;
         od_mcp::serve_stdio(&url, Some(lock_path)).await
     })
-}
-
-fn serve_live(daemon_url: &str, project: Option<String>) -> anyhow::Result<()> {
-    let token = std::env::var(od_mcp::live::TOOL_TOKEN_ENV).ok();
-    stdio_logs();
-    od_mcp::run_stdio(od_mcp::serve_live_stdio(
-        daemon_url,
-        token.as_deref(),
-        project.filter(|p| !p.trim().is_empty()),
-    ))
 }
 
 fn install(agent: &str, daemon_url: &str, name: &str, opts: InstallOptions) -> anyhow::Result<u8> {

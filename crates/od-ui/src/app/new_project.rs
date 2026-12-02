@@ -1,5 +1,5 @@
 //! New-project panel (the original's `NewProjectPanel`): tabs Prototype,
-//! Live artifact, Slide deck, From template, Media, Other, with platform,
+//! Slide deck, From template, Media, Other, with platform,
 //! fidelity, speaker notes, animations and media options. Creates the
 //! project and opens its Studio.
 
@@ -21,7 +21,6 @@ use od_contracts::{
 fn tab_label(tab: PanelTab) -> &'static str {
     t(match tab {
         PanelTab::Prototype => T::TabPrototype,
-        PanelTab::LiveArtifact => T::TabLiveArtifact,
         PanelTab::Deck => T::TabDeck,
         PanelTab::Template => T::TabTemplate,
         PanelTab::Media => T::TabMedia,
@@ -161,7 +160,6 @@ pub fn NewProjectPanel(open: RwSignal<bool>) -> impl IntoView {
                             class:active=move || tab() == tb
                             on:click=move |_| set(&|c| c.tab = tb)>
                             {tab_label(tb)}
-                            {(tb == PanelTab::LiveArtifact).then(|| view! { <span class="badge outline">"Beta"</span> })}
                         </button>
                     }).collect_view()}
                 </div>
@@ -336,7 +334,6 @@ pub fn NewProjectPanel(open: RwSignal<bool>) -> impl IntoView {
                 <button class="btn primary" data-testid="panel-create" disabled=move || busy.get() on:click=create>
                     {move || if busy.get() { view! { <span class="spinner on-accent"></span> }.into_any() } else { icon(Glyph::Add).into_any() }}
                     {move || t(match tab() {
-                        PanelTab::LiveArtifact => T::CreateLiveArtifact,
                         PanelTab::Template => T::CreateFromTemplate,
                         _ => T::Create,
                     })}

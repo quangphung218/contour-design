@@ -686,12 +686,6 @@ async fn prepare_and_launch(
     let resumed = prepared.resume_session_id.is_some();
     let mcp = crate::routes::platform::mcp::for_agent(state, def.mcp, run.id()).await;
     let engine = &state.runs.engine;
-    // Before the launch: a fast agent can end the run while the surfaces
-    // are still being asked, and a run takes no events once it has ended.
-    let canceled = state.runs.pending_cancels().contains(run.id());
-    if !canceled {
-        crate::routes::genui::raise_for_run(state, run, req, project).await;
-    }
     // The pictures the agent takes of its render (`od export --look`):
     // a folder of the turn's own, outside the project, removed at its end.
     let look_dir = prepared.look.then(look_dir).flatten();
@@ -772,7 +766,6 @@ async fn prepare_and_launch(
             let _ = std::fs::remove_file(file);
         }
         drop(look_dir);
-        crate::routes::genui::drop_pending_for_run(state, run).await;
         // Stopped by a shutdown, not by Stop: told as Contour quitting.
         let category = state
             .runs

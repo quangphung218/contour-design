@@ -31,13 +31,6 @@ use std::path::{Path, PathBuf};
 /// that goes first (`tasks` of the draw layer) is not kept.
 const KEPT: &[Kept] = &[
     (
-        "app/automations.rs",
-        "screen",
-        "api::post",
-        1,
-        "apply or reject: two branches, each one request at the task's first await",
-    ),
-    (
         "app/capture.rs",
         "tasks",
         "mark_exported",

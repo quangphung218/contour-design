@@ -85,7 +85,7 @@ enum Command {
     /// Web research (Tavily) with the key from Settings ▸ Media.
     #[command(subcommand)]
     Research(research_cmd::ResearchCommand),
-    /// Agent tools the skills call: live artifacts, connectors (none yet).
+    /// Agent tools the skills call: connectors (none yet).
     #[command(subcommand)]
     Tools(tools_cmd::ToolsCommand),
     /// Check what Contour needs (daemon, data folder, agent, Chrome,
@@ -379,9 +379,7 @@ pub fn main_code_with(args: Vec<OsString>, app: AppDaemon) -> u8 {
         Some(Command::Skill(cmd)) => client().and_then(|c| skill_cmd::run(&c, cmd, cli.json)),
         Some(Command::Research(cmd)) => client().and_then(|c| research_cmd::run(&c, cmd, cli.json)),
         Some(Command::Doctor) => return doctor_cmd::run(&cli.daemon_url, cli.json),
-        Some(Command::Tools(cmd)) => {
-            tools_cmd::run(client, std::env::var(tools_cmd::TOOL_TOKEN_ENV).ok(), cmd)
-        }
+        Some(Command::Tools(cmd)) => tools_cmd::run(cmd),
     };
     exit_code(result)
 }

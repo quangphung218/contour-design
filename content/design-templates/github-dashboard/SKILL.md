@@ -50,9 +50,8 @@ github-dashboard/
 ├── SKILL.md
 ├── example.html                         ← rendered reference dashboard
 └── references/
-    ├── template.html                    ← live-artifact-compatible HTML template
+    ├── template.html                    ← HTML template with {{data.path}} bindings
     ├── example-data.json                ← normalized public GitHub data shape
-    ├── artifact-example.json            ← minimal live-artifact create input
     └── provenance-example.json          ← safe source/provenance example
 ```
 
@@ -66,7 +65,7 @@ Use this when the user asks for a dashboard or report about a single GitHub repo
 - issue and pull-request activity page
 - maintainer / contributor dashboard
 
-If the user asks for refreshability, source auditability, or scheduled updates, produce the live-artifact source set (`template.html`, `data.json`, `artifact.json`, `provenance.json`) and follow the `live-artifact` contract. If they only need a visual artifact, produce a self-contained `index.html`.
+Always produce a self-contained `index.html`. If the user asks for source auditability, also write `data.json` and `provenance.json` next to it; to refresh, the user asks for a new turn.
 
 ## Workflow
 
@@ -107,7 +106,6 @@ If the user asks for refreshability, source auditability, or scheduled updates, 
 
 6. **Write the artifact**
    - For a static artifact, write one self-contained `index.html` with inline CSS and no external JS libraries.
-   - For a live artifact, write `template.html`, `data.json`, `artifact.json`, and `provenance.json`; `index.html` is derived by the daemon.
    - Tag major regions with stable `data-od-id` values: `sidebar`, `topbar`, `repo-header`, `kpi-strip`, `growth-chart`, `contributors`, `activity`, `provenance`.
 
 ## Visual rules

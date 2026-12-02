@@ -6,7 +6,7 @@
 //! The scheduler is headless: the caller supplies the stage worker and an
 //! event sink, so the same walk drives a run, a dry run and the tests.
 
-use crate::atoms::is_known_atom;
+use crate::atoms::{is_known_atom, is_retired_atom};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -405,9 +405,15 @@ impl Pipeline {
             if !seen.insert(id.clone()) {
                 return Err(PipelineError::DuplicateId(id));
             }
-            let atoms = str_list(s.get("atoms"));
-            if atoms.is_empty() {
+            let named = str_list(s.get("atoms"));
+            if named.is_empty() {
                 return Err(PipelineError::NoAtoms { stage: id });
+            }
+            // A retired atom is left out; a stage of retired atoms alone
+            // has nothing left to do.
+            let atoms: Vec<String> = named.into_iter().filter(|a| !is_retired_atom(a)).collect();
+            if atoms.is_empty() {
+                continue;
             }
             if let Some(atom) = atoms.iter().find(|a| !is_known_atom(a)) {
                 return Err(PipelineError::UnknownAtom {
@@ -440,6 +446,9 @@ impl Pipeline {
                 until,
                 parsed_until,
             });
+        }
+        if out.is_empty() {
+            return Err(PipelineError::Shape);
         }
         Ok(Self { stages: out })
     }
@@ -596,6 +605,28 @@ mod tests {
             ),
             Err(PipelineError::Until { .. })
         ));
+    }
+
+    #[test]
+    fn a_retired_atom_is_left_out_of_the_pipeline() {
+        let raw = json!({"stages": [
+            {"id": "plan", "atoms": ["todo-write"]},
+            {"id": "generate", "atoms": ["file-write", "live-artifact"]},
+            {"id": "publish", "atoms": ["live-artifact"]}
+        ]});
+        let p = Pipeline::parse(&raw).unwrap();
+        let stages: Vec<(&str, Vec<&str>)> = p
+            .stages
+            .iter()
+            .map(|s| (s.id.as_str(), s.atoms.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                ("plan", vec!["todo-write"]),
+                ("generate", vec!["file-write"])
+            ]
+        );
     }
 
     #[test]

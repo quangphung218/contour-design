@@ -1,5 +1,5 @@
 // QA: when a call fails (docs/qa/test-plan.md §20). Design Jury, comments,
-// manual edit, lint, sketch, Markdown, GenUI, duplicate project,
+// manual edit, lint, sketch, Markdown, duplicate project,
 // transcript export, conversations, design systems, uploads and ZIP
 // import each show what failed in the user's words (no "HTTP 500", no
 // "daemon", no JSON), keep what the user typed, and work when tried again.
@@ -10,9 +10,7 @@
 // because of the wording names that bug alone.
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { test, run, createProject, listFiles, listProjects, until, waitTurn, zip, pickTool, openTool, toolAttr } from './lib.mjs';
 
 const PAGE = '<!doctype html><html><body><h1 id="title">Hello failures</h1><p id="lead">Lead text</p></body></html>';
@@ -381,46 +379,6 @@ test('FAIL-21', 'Sketch: a stroke drawn just before switching to another file is
   await page.clock.resume();
 });
 
-// ------------------------------------------------------------ GenUI
-
-// A plugin that asks one confirmation (as c4-depth.e2e.mjs).
-const PLUGIN = {
-  name: 'surface-fail',
-  title: 'Surface fail',
-  version: '0.1.0',
-  od: {
-    kind: 'scenario',
-    taskKind: 'code-migration',
-    genui: { surfaces: [{ id: 'publish-ok', kind: 'confirmation', persist: 'run', prompt: 'Publish the page?' }] },
-  },
-};
-const GENUI_DATA = mkdtempSync(join(tmpdir(), 'od-qa-genui-'));
-mkdirSync(join(GENUI_DATA, 'plugins', 'surface-fail'), { recursive: true });
-writeFileSync(join(GENUI_DATA, 'plugins', 'surface-fail', 'open-design.json'), JSON.stringify(PLUGIN));
-
-test('FAIL-11', 'GenUI: an answer that could not be sent keeps the question, says why, and goes through on the next click', async ({ d, api, newPage }) => {
-  const created = await api('/api/projects', { method: 'POST', body: { name: 'GenUI fails' } });
-  const id = created.body.project?.id || created.body.id;
-  const cid = created.body.conversationId;
-  const r = await api('/api/runs', { method: 'POST', body: { agentId: 'claude', projectId: id, conversationId: cid, message: 'Publish it', pluginId: 'surface-fail' } });
-  assert.ok(r.status < 300, `start run: ${r.status} ${JSON.stringify(r.body)}`);
-  const runId = r.body.runId || r.body.id;
-  await until(async () => (await api(`/api/runs/${runId}`)).body?.run?.status !== 'running', 'run end', 30_000);
-  const { page } = await newPage();
-  const brk = await breakApi(page, (u, req) => /\/genui\/[^/]+\/respond$/.test(u.pathname) && req.method() === 'POST');
-  await page.goto(`${d.base}/projects/${id}`);
-  const surface = page.locator('[data-testid="genui-surface"][data-surface="publish-ok"]');
-  await surface.waitFor({ timeout: 15_000 });
-  await surface.getByTestId('genui-confirm').click();
-  const error = surface.getByTestId('genui-error');
-  await error.waitFor();
-  const said = await error.innerText();
-  brk.heal();
-  await surface.getByTestId('genui-confirm').click();
-  await surface.waitFor({ state: 'detached' });
-  plainWords(said, 'GenUI answer');
-}, { daemon: { data: GENUI_DATA }, timeout: 120_000 });
-
 // ------------------------------------------------------------ duplicate
 
 async function duplicate(page) {
@@ -691,8 +649,4 @@ test('FAIL-20', 'Studio upload and ZIP import that failed say which once, never 
   assert.doesNotMatch(importSaid, /database is locked/i, `"${importSaid}" shows the internal cause (QA-081)`);
 });
 
-try {
-  await run('failures');
-} finally {
-  rmSync(GENUI_DATA, { recursive: true, force: true });
-}
+await run('failures');

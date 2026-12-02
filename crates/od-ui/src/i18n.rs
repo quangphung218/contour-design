@@ -281,13 +281,10 @@ messages! {
     ModelsFetchFailed => "Could not fetch the models: {0}", "Không lấy được danh sách model: {0}";
     RoutineUpdateFailed => "Could not update the automation: {0}", "Không cập nhật được automation: {0}";
     RoutineRunFailed => "Could not run the automation: {0}", "Không chạy được automation: {0}";
-    ProposalApplyFailed => "Could not apply the proposal: {0}", "Không áp dụng được đề xuất: {0}";
-    ProposalDismissFailed => "Could not dismiss the proposal: {0}", "Không bỏ qua được đề xuất: {0}";
     AgentDetectFailed => "Could not check for the agent: {0}", "Không kiểm tra được agent: {0}";
     McpSignInFailed => "Could not start the sign-in: {0}", "Không bắt đầu đăng nhập được: {0}";
     ReportIssueFailed => "Could not prepare the issue report: {0}", "Không chuẩn bị được báo cáo lỗi: {0}";
     MediaQueueFailed => "Could not start the generation: {0}", "Không bắt đầu tạo được: {0}";
-    GenuiRevokeFailed => "Could not revoke the remembered answer: {0}", "Không thu hồi được câu trả lời đã nhớ: {0}";
     ScreenshotAttachFailed => "Could not attach the screenshot: {0}", "Không đính kèm được ảnh chụp: {0}";
     SketchAttachFailed => "Could not attach the sketch: {0}", "Không đính kèm được sketch: {0}";
 
@@ -373,15 +370,9 @@ messages! {
     Freeform => "freeform", "tự do";
     TagPrototype => "Prototype", "Prototype";
     TagSlide => "Slide", "Slide";
-    TagLiveArtifact => "Live artifact", "Live artifact";
     TagWebClone => "Website clone", "Clone website";
     TagMedia => "Media", "Media";
     TagOther => "Other", "Khác";
-    LiveArtifactBadges => "Live artifact badges", "Nhãn live artifact";
-    LiveCount => "{0} live", "{0} live";
-    LiveRefreshing => "Refreshing…", "Đang làm mới…";
-    LiveRefreshFailed => "Refresh failed", "Làm mới lỗi";
-    LiveArchived => "Archived", "Đã lưu trữ";
     ImportZip => "Import ZIP", "Import ZIP";
     ImportZipTitle => "Import a Claude Design .zip export", "Import file .zip xuất từ Claude Design";
     ImportingZip => "Importing…", "Đang import…";
@@ -397,7 +388,6 @@ messages! {
     ProjectName => "Name", "Tên";
     NoDesignSystem => "No design system", "Không dùng design system";
     TabPrototype => "Prototype", "Prototype";
-    TabLiveArtifact => "Live artifact", "Live artifact";
     TabDeck => "Slide deck", "Slide deck";
     TabTemplate => "From template", "Từ template";
     TabMedia => "Media", "Media";
@@ -432,7 +422,6 @@ messages! {
     AudioSpeech => "Speech / TTS", "Giọng nói / TTS";
     AudioSfx => "SFX", "Hiệu ứng âm thanh";
     Duration => "Duration", "Thời lượng";
-    CreateLiveArtifact => "Create live artifact", "Tạo live artifact";
     CreateFromTemplate => "Create from template", "Tạo từ template";
     // Settings
     SettingsSections => "Settings sections", "Các mục cài đặt";
@@ -656,8 +645,6 @@ messages! {
     TplMemoryRefreshDesc => "Turn recent feedback into durable memory.", "Biến góp ý gần đây thành ghi nhớ lâu dài.";
     TplDesignSystem => "Design system maintainer", "Bảo trì design system";
     TplDesignSystemDesc => "Fold accepted patterns back into DESIGN.md.", "Đưa các mẫu đã duyệt vào DESIGN.md.";
-    TplLiveArtifacts => "Live artifact maintainer", "Bảo trì live artifact";
-    TplLiveArtifactsDesc => "Audit live artifacts and refresh stale versions.", "Rà live artifact và làm mới bản đã cũ.";
     TplStatusBoard => "Live status board", "Bảng trạng thái live";
     TplStatusBoardDesc => "Keep a live status artifact fresh.", "Giữ một artifact trạng thái luôn mới.";
     TplActivity => "Connector activity dashboard", "Dashboard hoạt động connector";
@@ -685,7 +672,7 @@ messages! {
     EverywhereHttp => "HTTP API", "HTTP API";
     EverywhereHttpBody => "The daemon answers on loopback; the UI uses the same API.", "Daemon trả lời trên loopback; UI cũng dùng API này.";
     EverywhereSkills => "Skills & headless", "Skill và chạy không giao diện";
-    EverywhereSkillsBody => "Apply plugins and keep live artifacts fresh without the UI.", "Áp plugin và làm mới live artifact không cần UI.";
+    EverywhereSkillsBody => "Apply plugins without the UI.", "Áp plugin không cần giao diện.";
     CopyAgentGuide => "Copy guide for an agent", "Copy hướng dẫn cho agent";
     Copy => "Copy", "Sao chép";
     Copied => "Copied", "Đã sao chép";
@@ -1594,15 +1581,6 @@ messages! {
     Refinalize => "Re-finalize DESIGN.md", "Chốt lại DESIGN.md";
     RefinalizeStale => "Re-finalize DESIGN.md (older than the pages)", "Chốt lại DESIGN.md (cũ hơn các trang)";
     FinalizePrompt => "Finalize the design package: write DESIGN.md at the project root for a coding agent who will build this design. Cover the screens and their purpose, layout and grid, colors and type (exact values), spacing, components and their states, motion, copy and voice, and the assets used. Base it on the current pages and this conversation; keep it accurate and concise.", "Chốt gói thiết kế: viết DESIGN.md ở gốc project cho coding agent sẽ dựng thiết kế này. Gồm các màn hình và mục đích, bố cục và lưới, màu và chữ (giá trị chính xác), khoảng cách, component và các trạng thái, chuyển động, câu chữ và giọng văn, asset đang dùng. Dựa trên các trang hiện có và cuộc trò chuyện này; chính xác và ngắn gọn.";
-    LiveArtifacts => "Live artifacts", "Live artifact";
-    LiveData => "Data", "Dữ liệu";
-    LiveHistory => "Refresh history", "Lịch sử làm mới";
-    LiveUpToDate => "Up to date", "Đã cập nhật";
-    LiveNotRefreshable => "Not refreshable", "Không làm mới được";
-    LiveReady => "Ready to refresh", "Sẵn sàng làm mới";
-    LiveRefreshed => "Refreshed: data and preview updated", "Đã làm mới: dữ liệu và preview đã cập nhật";
-    LiveRefreshError => "Refresh failed: {0}", "Làm mới không thành công: {0}";
-    LiveNoHistory => "No refreshes yet.", "Chưa làm mới lần nào.";
     ContinueInCliCopied => "Prompt copied: paste it into a coding agent in the terminal", "Đã chép prompt: dán vào coding agent trong terminal";
     ToggleFilesPanel => "Show or hide files", "Hiện/ẩn danh sách file";
     NoFilesYetHint => "Files the agent writes show up here.", "File agent ghi ra sẽ hiện ở đây.";
@@ -1730,7 +1708,7 @@ messages! {
     DshSetupRequired => "Connection setup required", "Cần thiết lập kết nối";
     // Track B3-chat: Home composer, chat composer, transcript actions.
     HomeTitleCreate => "Let’s create {0}", "Cùng tạo {0}";
-    HomeTitleNouns => "a prototype,a website clone,a wireframe,a mobile app,a slide deck,a document,an image,a video,an audio clip,a motion graphic,a HyperFrames video,a WebGL scene,a live artifact", "prototype,bản clone website,wireframe,app mobile,slide deck,tài liệu,ảnh,video,âm thanh,motion,video HyperFrames,cảnh WebGL,live artifact";
+    HomeTitleNouns => "a prototype,a website clone,a wireframe,a mobile app,a slide deck,a document,an image,a video,an audio clip,a motion graphic,a HyperFrames video,a WebGL scene", "prototype,bản clone website,wireframe,app mobile,slide deck,tài liệu,ảnh,video,âm thanh,motion,video HyperFrames,cảnh WebGL";
     ChipWebClone => "Website clone", "Clone website";
     ChipWireframe => "Wireframe", "Wireframe";
     ChipMobileApp => "Mobile app", "App mobile";
@@ -1741,7 +1719,6 @@ messages! {
     ChipMotion => "Motion", "Motion";
     ChipHyperFrames => "HyperFrames", "HyperFrames";
     ChipWebGl => "WebGL", "WebGL";
-    ChipLiveArtifact => "Live artifact", "Live artifact";
     ChipMore => "More", "Thêm";
     CarouselHint => "Attach a file, link your design system, or describe what you want to make", "Đính file, chọn design system, hoặc mô tả thứ cần làm";
     ScnOnePageBrief => "Draft a one-page project brief", "Soạn brief dự án một trang";
@@ -1789,8 +1766,6 @@ messages! {
     ExAudio3 => "Generate a branded notification sound set for success, reminder, and error states while keeping one sonic identity", "Tạo bộ âm báo cho thành công, nhắc việc và lỗi, cùng một bản sắc âm thanh";
     ExWebGl1 => "Build an interactive 3D hero with a slowly rotating product model, soft lighting, and scroll-driven camera moves", "Dựng hero 3D tương tác: mô hình sản phẩm xoay chậm, ánh sáng dịu, camera chạy theo cuộn trang";
     ExWebGl2 => "Create a particle field background that reacts to the cursor and settles into the brand logo", "Làm nền hạt phản ứng theo con trỏ rồi tụ lại thành logo";
-    ExLive1 => "Make a live dashboard of this week's sign-ups, revenue, and churn that I can refresh", "Làm dashboard live về lượt đăng ký, doanh thu và churn tuần này, có thể làm mới";
-    ExLive2 => "Build a live status page for our services with uptime, incidents, and response times", "Dựng trang trạng thái live cho các dịch vụ: uptime, sự cố và thời gian phản hồi";
     MediaRatio => "Ratio", "Tỉ lệ";
     MediaResolution => "Resolution", "Độ phân giải";
     MediaDuration => "Duration", "Thời lượng";
@@ -2093,58 +2068,6 @@ messages! {
     FontsMissingKeep => "Keep substitutes", "Giữ font thay thế";
     // End of track C2-chat-home.
 
-    // Track C4-depth: Crystallize and evolution proposals (Automations).
-    Crystallize => "Crystallize", "Đúc kết";
-    Crystallizing => "Crystallizing…", "Đang đúc kết…";
-    CrystallizeTitle => "Draft skill and memory proposals from this run", "Soạn đề xuất skill và memory từ lượt chạy này";
-    CrystallizeFailed => "Crystallize failed: {0}", "Đúc kết không được: {0}";
-    CrystallizeNoProposals => "Crystallize finished, but no proposals were returned.", "Đã đúc kết nhưng không có đề xuất nào.";
-    ProposalsTitle => "Evolution proposals", "Đề xuất tiến hoá";
-    ProposalsSub => "Review automation output before it changes memory, skills or design systems.", "Duyệt kết quả của automation trước khi nó đổi memory, skill hay design system.";
-    ProposalsPending => "{0} pending", "{0} chờ duyệt";
-    ProposalApply => "Apply", "Áp dụng";
-    ProposalReject => "Reject", "Bỏ";
-    ProposalsDismissReason => "Dismissed in Automations", "Bỏ ở trang Automations";
-    ProposalTargetMemory => "Memory", "Memory";
-    ProposalTargetSkill => "Skill", "Skill";
-    ProposalActionCreate => "Create", "Tạo mới";
-    ProposalPreview => "Preview", "Xem trước";
-    ProposalSkillApplied => "Saved as skill {0}.", "Đã lưu thành skill {0}.";
-    ProposalMemoryApplied => "Saved to memory.", "Đã lưu vào memory.";
-    // Track C4-depth: GenUI surfaces in the chat.
-    GenuiWaiting => "A plugin is waiting for an answer", "Plugin đang chờ trả lời";
-    GenuiContinue => "Continue", "Tiếp tục";
-    GenuiAuthorize => "Authorize", "Cấp quyền";
-    GenuiSkip => "Skip", "Bỏ qua";
-    GenuiAcceptAll => "Accept all", "Nhận tất cả";
-    GenuiRejectAll => "Reject all", "Bỏ tất cả";
-    GenuiPartial => "Pick per file", "Chọn từng file";
-    GenuiAccept => "Accept", "Nhận";
-    GenuiReject => "Reject", "Bỏ";
-    GenuiSubmit => "Submit", "Gửi";
-    GenuiSubmitPartial => "Submit partial decision", "Gửi lựa chọn từng file";
-    GenuiPatchNotes => "Notes for the patch author (optional)", "Ghi chú cho người viết patch (không bắt buộc)";
-    GenuiConfirmDefault => "The plugin needs your confirmation to continue.", "Plugin cần xác nhận để chạy tiếp.";
-    GenuiAuthorizeDefault => "Authorize {0} to continue.", "Cấp quyền cho {0} để chạy tiếp.";
-    GenuiTheConnection => "the connection", "kết nối";
-    GenuiConnectorHint => "Connector: {0}", "Connector: {0}";
-    GenuiMcpHint => "MCP server: {0}", "MCP server: {0}";
-    GenuiReviewDefault => "Review the diff and choose how to proceed.", "Xem diff rồi chọn cách xử lý.";
-    GenuiFilesTouched => "{0} files touched.", "{0} file đã sửa.";
-    GenuiNoFileList => "No file list yet: the decision covers every file.", "Chưa có danh sách file: lựa chọn áp cho mọi file.";
-    GenuiPickEach => "Pick accept or reject for: {0}", "Chọn nhận hoặc bỏ cho: {0}";
-    GenuiAnswerDefault => "The plugin needs an answer to continue.", "Plugin cần câu trả lời để chạy tiếp.";
-    GenuiJsonPlaceholder => "Answer as JSON or plain text", "Trả lời bằng JSON hoặc chữ thường";
-    GenuiFieldRequired => "{0} is required.", "Cần điền {0}.";
-    GenuiFieldNumber => "{0} must be a number.", "{0} phải là số.";
-    GenuiFieldWhole => "{0} must be a whole number.", "{0} phải là số nguyên.";
-    GenuiFieldRange => "{0} is out of range.", "{0} nằm ngoài khoảng cho phép.";
-    GenuiAnswerFailed => "Could not send the answer: {0}", "Không gửi được câu trả lời: {0}";
-    GenuiRemembered => "Remembered answers ({0})", "Câu trả lời đã nhớ ({0})";
-    GenuiRememberedHint => "Plugins reuse these answers without asking again.", "Plugin dùng lại các câu trả lời này mà không hỏi lại.";
-    GenuiRevoke => "Revoke", "Thu hồi";
-    GenuiTierProject => "project", "project";
-    GenuiTierConversation => "conversation", "cuộc trò chuyện";
 }
 
 /// The current language's text for `key`.

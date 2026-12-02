@@ -291,8 +291,27 @@ fn skills_match_original_loader() {
 }
 
 /// Templates left out of the bundle (NOTICE): OpenDesign's own marketing
-/// page and deck.
-const REMOVED_TEMPLATES: [&str; 2] = ["open-design-landing", "open-design-landing-deck"];
+/// page and deck, and the live-artifact template (decision #15).
+const REMOVED_TEMPLATES: [&str; 3] = [
+    "open-design-landing",
+    "open-design-landing-deck",
+    "live-artifact",
+];
+
+/// `(template, original Industry, Contour's)`: the "live-artifacts"
+/// Industry named a feature Contour removed (decision #15).
+const RETAGGED_SCENARIOS: [(&str, &str, &str); 2] = [
+    (
+        "social-media-matrix-tracker-template",
+        "live-artifacts",
+        "marketing",
+    ),
+    (
+        "trading-analysis-dashboard-template",
+        "live-artifacts",
+        "finance",
+    ),
+];
 
 /// Templates written for Contour (`od.origin: contour`): the original app
 /// never had them, so the golden run cannot list them.
@@ -342,6 +361,15 @@ fn design_templates_match_original_loader() {
         let parent = id.split(':').next().unwrap_or(id);
         !contour_only.iter().any(|c| c == parent)
     });
+    for (id, original, contour) in RETAGGED_SCENARIOS {
+        assert_eq!(
+            theirs[id]["scenario"], original,
+            "{id}: the original's Industry"
+        );
+        let ours = ours.get_mut(id).unwrap();
+        assert_eq!(ours["scenario"], contour, "{id}: Contour's Industry");
+        ours["scenario"] = Value::from(original);
+    }
     assert_same(
         "design-templates",
         &without_example_text(ours),

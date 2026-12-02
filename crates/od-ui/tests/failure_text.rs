@@ -86,18 +86,6 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
         "a file's source view load",
     ),
     (
-        "live_view.rs",
-        "async move { api::get::<Value>(&url).await.map_err(|e| e.to_string()) }",
-        2,
-        "live artifact detail and refresh history loads",
-    ),
-    (
-        "live_view.rs",
-        "async move { api::get_text(&raw).await.map_err(|e| e.to_string()) }",
-        1,
-        "live artifact template load",
-    ),
-    (
         "mod.rs",
         ".map_err(|e| e.to_string());",
         2,

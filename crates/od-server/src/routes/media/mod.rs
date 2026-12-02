@@ -4,14 +4,12 @@
 //! - `POST /api/projects/:id/export/mp4`: HyperFrames → MP4, and
 //!   `GET /api/projects/:id/export/mp4-source`, `GET /api/media/motion-projects`
 //!   ([`mp4`]); the films already rendered into a project ([`renders`]).
-//! - `/api/live-artifacts/*`, `/api/tools/live-artifacts/*` ([`live`]).
 //! - `/api/plugins*` ([`plugins`]); runs apply them via `pluginId`.
 //! - `/api/media/*`, `POST /api/projects/:id/media/generate` ([`generate`]).
 //! - `/api/prompt-templates*` ([`templates`]).
 //! - `POST /api/research/search` ([`research`], track C3).
 
 pub mod generate;
-pub mod live;
 pub mod mp4;
 pub mod plugins;
 pub(crate) mod renders;
@@ -66,7 +64,6 @@ pub fn routes_with(deps: Deps) -> Router<AppState> {
         .route("/api/media/motion-projects", get(mp4::motion_projects))
         .merge(research::routes().layer(Extension(deps.clone())))
         .merge(generate::routes().layer(Extension(deps)))
-        .merge(live::routes())
         .merge(plugins::routes())
         .merge(templates::routes())
 }

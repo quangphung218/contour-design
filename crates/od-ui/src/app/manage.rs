@@ -152,7 +152,6 @@ pub async fn fetch_statuses() -> BTreeMap<String, Status> {
 /// The type tag of a card, first match wins (the original's order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tag {
-    LiveArtifact,
     WebClone,
     Slide,
     Motion,
@@ -162,11 +161,10 @@ pub enum Tag {
 }
 
 impl Tag {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Prototype,
         Self::Slide,
         Self::Motion,
-        Self::LiveArtifact,
         Self::WebClone,
         Self::Media,
         Self::Other,
@@ -176,9 +174,6 @@ impl Tag {
     pub fn of(project: &Project) -> Self {
         let meta = project.metadata.as_ref();
         let intent = meta.and_then(|m| m.intent.as_deref());
-        if intent == Some("live-artifact") || project.skill_id.as_deref() == Some("live-artifact") {
-            return Self::LiveArtifact;
-        }
         if intent == Some("web-clone") {
             return Self::WebClone;
         }
@@ -197,7 +192,6 @@ impl Tag {
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
-            Self::LiveArtifact => "live-artifact",
             Self::WebClone => "web-clone",
             Self::Slide => "slide",
             Self::Motion => "motion",
@@ -215,7 +209,6 @@ impl Tag {
     #[must_use]
     pub fn label(self) -> &'static str {
         t(match self {
-            Self::LiveArtifact => T::TagLiveArtifact,
             Self::WebClone => T::TagWebClone,
             Self::Slide => T::TagSlide,
             Self::Motion => T::ChipMotion,
@@ -228,7 +221,6 @@ impl Tag {
     #[must_use]
     pub fn glyph(self) -> Glyph {
         match self {
-            Self::LiveArtifact => Glyph::LiveArtifact,
             Self::WebClone => Glyph::Globe,
             Self::Slide => Glyph::Deck,
             Self::Motion => Glyph::Film,
@@ -355,14 +347,25 @@ mod tests {
             Tag::of(&project("a", 1, json!({"kind": "deck"}))),
             Tag::Slide
         );
+        // A project made as a live artifact before they were removed
+        // (decision #15) is tagged by its kind, like any other.
         assert_eq!(
             Tag::of(&project(
                 "a",
                 1,
                 json!({"kind": "deck", "intent": "live-artifact"})
             )),
-            Tag::LiveArtifact
+            Tag::Slide
         );
+        assert_eq!(
+            Tag::of(&project(
+                "a",
+                1,
+                json!({"kind": "prototype", "intent": "live-artifact"})
+            )),
+            Tag::Prototype
+        );
+        assert_eq!(Tag::parse("live-artifact"), None);
         assert_eq!(
             Tag::of(&project("a", 1, json!({"kind": "video"}))),
             Tag::Media

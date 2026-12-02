@@ -25,7 +25,7 @@ Priority levels:
 | Feature | What the user sees | Original app source | Level |
 |---|---|---|---|
 | Home: brief box | Large input; Enter creates a project, opens it, and sends the brief as the first turn | `apps/web/src/components/HomeView.tsx`, `HomeHero.tsx`, `components/composer/*` [S] | P0 |
-| Chip rail (output type) | Row of chips under the input: prototype, deck, document, image, video, HyperFrames, audio, live-artifact… A chip picks the surface, default skill, and project kind | `components/home-hero/chips.ts`, `runtime/home-intent.ts` [S]; glossary `CONTEXT.md` [D] | P0 for prototype and deck, P2 for the rest |
+| Chip rail (output type) | Row of chips under the input: prototype, deck, document, image, video, HyperFrames, audio… A chip picks the surface, default skill, and project kind | `components/home-hero/chips.ts`, `runtime/home-intent.ts` [S]; glossary `CONTEXT.md` [D] | P0 for prototype and deck, P2 for the rest |
 | Pick design system at creation | Picker in the composer. Changing the system makes the next render use the new tokens | `components/DesignSystemPicker.tsx` [S] | P0 |
 | Pick starting template | Template picker; the chosen template **replaces** the default skill as the main `skillId` | `components/home-hero/TemplatePicker.tsx`; `docs/modes.md` [D] | P0 |
 | Project list | Grid of projects with cover image and run-status dot. Create, rename, duplicate, delete (with confirmation) | `components/DesignsTab.tsx`, `components/project-actions/*` [S] | P0 (cover image P1) |
@@ -105,7 +105,7 @@ Priority levels:
 | MCP client | Daemon connects to the user's MCP servers (stdio, SSE, HTTP, OAuth 2.1) and passes them to the agent at spawn | `mcp-config.ts`, `mcp-oauth.ts` [S] | P2 |
 | `od` CLI | Every feature has a subcommand calling the same HTTP API | `apps/daemon/src/cli.ts` [S]; `AGENTS.md` dual-track [D] | P0 for project, files, run, export; P1 for the rest |
 | Media gen (image, video, audio) | Call providers with the user's key, write files into the project | `apps/daemon/src/media/` [S] | P2 |
-| Live artifact | HTML page from template plus data, manual refresh from source | `apps/daemon/src/live-artifacts/` [S] | P2 |
+| Live artifact | Removed in Contour (decision #15). Original: HTML page from template plus data, manual refresh from source | `apps/daemon/src/live-artifacts/` [S] | — |
 | Automations, routines | Scheduled recurring prompts | `routines.ts`, `components/TasksView.tsx` [S] | P2 |
 | Memory | Persist user preferences and rules across sessions | `memory*.ts`, `components/MemorySection.tsx` [S] | P2 |
 | Connectors (Composio) | Connect external services via Composio | `apps/daemon/src/connectors/` [S] | P2 (depends on a third-party service, consider DROP) |
@@ -166,7 +166,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   | Text, thinking | `text_delta`, `thinking_start`, `thinking_delta`, `thinking_tokens` |
   | Tool | `tool_use` (id, name, input), `tool_result` (toolUseId, content, isError), `tool_input_delta`/`_target`/`_progress`, `tool_in_flight` (live only, not persisted) |
   | Cost | `usage` (token, cost, stopReason), `request_usage` |
-  | Daemon-generated | `conversation_title`, `next_steps`, `artifact_focus`, `artifact` (for the plain runtime), `live_artifact*` |
+  | Daemon-generated | `conversation_title`, `next_steps`, `artifact_focus`, `artifact` (for the plain runtime); the original's `live_artifact*` (removed in Contour, decision #15) |
   | Guards | `tool_loop`, `fabricated_role_marker`, `raw` (unparseable line, length-capped) |
 
 - **Replay and reconnect** [S `runtimes/runs.ts:727, 1485–2000`]:
@@ -345,7 +345,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - **Active Project** [S `routes/active-context.ts`, `constants.ts`]:
   - Web POSTs `/api/active` on every route change. Kept in RAM only, TTL 5 minutes.
   - An MCP tool with `project` left empty uses the active project; the response states that the active context was used.
-- **Second MCP server** `od mcp live-artifacts`: create, list, update, refresh live artifacts and connectors [S `mcp-live-artifacts-server.ts`].
+- **Second MCP server** of the original, `mcp-live-artifacts-server.ts` (removed in Contour, decision #15).
 - **`od mcp install <agent>`**: 17 agents, 3 install methods [S `mcp-agent-install.ts`]:
 
   | Method | Agents |
@@ -371,7 +371,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   | Media | `media` (generate, scaffold, wait) |
   | MCP | `mcp`, `mcp install` |
   | Daemon | `daemon` (start, status, stop), `status`, `version`, `doctor`, `config` |
-  | Agent-invoked | `od tools …` (live-artifacts, design-systems read, deliverable-syntax), uses the tool token |
+  | Agent-invoked | `od tools …` (connectors, design-systems read, deliverable-syntax), uses the tool token |
 
 - **Dropped groups**: `amr`, `collab`, `workspace`, `share`, `deploy`, `strategy rollout`, `diagnostics export`, and the `plugin` login, publish, yank commands.
 - **Exit codes to keep**: 66 when a plugin lacks a capability [D `docs/plugins-spec.md` §9.1]; 1 when `od lint` finds errors at the `--fail-on` threshold.
@@ -402,7 +402,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 
 - **Metadata does not live in the project directory**: it is in SQLite (`projects.metadata_json`, type `ProjectMetadata`) [S `packages/contracts/src/api/projects.ts:195`]. Main fields:
   - `kind`: prototype, deck, template, image, video, audio, other;
-  - `intent`, e.g. live-artifact;
+  - `intent`, e.g. deck;
   - platform, fidelity, `entryFile`;
   - `baseDir` (for folder imports), `importedFrom`, `linkedDirs`.
 - **Inside `projects/<id>/`** [S `projects.ts`, `artifacts/manifest.ts`, `project-file-versions.ts`, `live-artifacts/store.ts`]:
@@ -412,7 +412,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
     - `renderer`, `exports[]`, `status` (streaming, complete, error), `entry`, `title`, `supportingFiles`;
     - metadata up to 16 KB.
   - `.file-versions/<first 24 chars of sha256(file name)>/manifest.json` (schemaVersion 2: fileName, currentVersionId, entries, deletedAt) plus content files `NNNN-<id>.<ext>`.
-  - `.live-artifacts/<id>/`: `artifact.json`, `template.html`, `data.json`, `index.html`, `provenance.json`, `refreshes.jsonl`, `snapshots/`.
+  - `.live-artifacts/<id>/`: written by the original and by Contour before decision #15; kept on disk, never read.
   - `.od-skills/`: skills staged for each run.
   - `.transcript.jsonl`: transcript, generated on demand.
   - `.file-versions` and `.live-artifacts` are reserved names; the file API refuses to touch them.
@@ -495,7 +495,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - **Plugins** [D `docs/plugins-spec.md`; schema `docs/schemas/open-design.plugin.v1.json`]:
   - A directory with `SKILL.md` (or `.claude-plugin/plugin.json`), plus an optional `open-design.json`.
   - Top-level fields: name, title, version, description, license, tags, compat.
-  - `od` block: `kind` (skill, scenario, atom, bundle), mode, `preview`, `useCase.query` (with `{{…}}` variables), `context{skills, designSystem, craft, mcp, atoms}`, `pipeline.stages[{atoms, repeat, until}]`, `genui.surfaces`, `connectors`, `inputs`, `capabilities`.
+  - `od` block: `kind` (skill, scenario, atom, bundle), mode, `preview`, `useCase.query` (with `{{…}}` variables), `context{skills, designSystem, craft, mcp, atoms}`, `pipeline.stages[{atoms, repeat, until}]`, `genui.surfaces` (ignored, decision #15), `connectors`, `inputs`, `capabilities`.
   - Capabilities: `prompt:inject`, `fs:read`, `fs:write`, `mcp`, `subprocess`, `bash`, `network`, `connector[:id]`. Trust: restricted or trusted. A missing capability yields HTTP 409 or exit 66.
   - Marketplace: `plugins/registry/*/open-design-marketplace.json`, about 420 entries pointing to GitHub.
 
@@ -593,7 +593,6 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 | HyperFrames MP4 | Yes, plus ffmpeg | Must run the GSAP timeline and seek frame by frame | CDP frame capture + ffmpeg (see below) [S] |
 | Video cover image | No | Take the first frame | ffmpeg |
 | Media generation (image, video, audio) | No | HTTP calls to the provider | fetch [S `media/`] |
-| Live artifact render and refresh | No | Substitute template `{{data.x}}`, loop `data-od-repeat`; reject templates with script or iframe | Plain TS [S `live-artifacts/render.ts`] |
 | Lint, deliverable check | No | Regex, AST, filesystem checks | [S] |
 | PDF, DOCX, PPTX, XLSX preview | No | Text extraction: external `pdftotext`; DOCX, PPTX, XLSX unzip and read XML | [S `document-preview.ts`] |
 
@@ -746,8 +745,7 @@ Each milestone has done-criteria checkable with `cargo test` or e2e tests. Mock 
   - `od mcp install cursor --print` prints valid JSON. A real install merges into the config without removing other entries (tested with a fake config file).
 
 **M6: Extensions (P1 and P2)** (about 2–3 weeks, can be split)
-- Scope: shared ACP client (Kimi, Hermes…), OpenCode, BYOK, bundled plugins as presets, media gen (OpenAI, fal, ElevenLabs), HyperFrames MP4, live artifact, i18n (en, vi).
+- Scope: shared ACP client (Kimi, Hermes…), OpenCode, BYOK, bundled plugins as presets, media gen (OpenAI, fal, ElevenLabs), HyperFrames MP4, i18n (en, vi).
 - Done when:
   - ACP: a mock ACP agent goes through `initialize` → `session/new` → `session/prompt`. Permission requests are auto-approved per config. Cancel sends `session/cancel` before killing.
   - HyperFrames: a 2 s, 30 fps sample composition → MP4 with 60 frames (counted with ffprobe), h264-encoded with `yuv420p`.
-  - Live artifact: a template with `<script>` is rejected. Refresh updates `data.json` and writes one line to `refreshes.jsonl`.

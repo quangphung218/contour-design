@@ -382,6 +382,11 @@ fn set(v: Option<&str>) -> Option<&str> {
 /// `## Project metadata`: the structured choices made when creating the
 /// project (new-project panel, Home chips and media picker), in the
 /// original's facts style. `None` when the project carries none of them.
+/// Intents of removed features (decision #15). An older project's metadata
+/// may still hold one; the prompt leaves it out, so the agent builds the
+/// project as any other.
+const RETIRED_INTENTS: [&str; 1] = ["live-artifact"];
+
 fn metadata_block(m: &ProjectMetadata) -> Option<String> {
     let text = |v: &serde_json::Value| match v {
         serde_json::Value::String(s) => s.trim().to_owned(),
@@ -394,10 +399,8 @@ fn metadata_block(m: &ProjectMetadata) -> Option<String> {
         other => other.to_string(),
     };
     let mut lines: Vec<String> = Vec::new();
-    match set(m.intent.as_deref()) {
-        Some("live-artifact") => lines.push("- **intent**: live-artifact — the first output should be a live artifact (dashboard or report that refreshes), not a one-off static mockup.".to_owned()),
-        Some(intent) => lines.push(format!("- **intent**: {intent}")),
-        None => {}
+    if let Some(intent) = set(m.intent.as_deref()).filter(|i| !RETIRED_INTENTS.contains(i)) {
+        lines.push(format!("- **intent**: {intent}"));
     }
     for (label, value) in [("fidelity", &m.fidelity), ("platform", &m.platform)] {
         if let Some(v) = set(value.as_deref()) {
@@ -822,6 +825,19 @@ mod tests {
                 < pos(&text, "## Structured clarification on any turn")
         );
         assert_eq!(text.matches("## Project metadata").count(), 1, "once");
+    }
+
+    #[test]
+    fn a_retired_intent_is_left_out_of_the_prompt() {
+        let old = ProjectMetadata {
+            kind: Some(ProjectKind::Prototype),
+            intent: Some("live-artifact".into()),
+            fidelity: Some("high-fidelity".into()),
+            ..ProjectMetadata::default()
+        };
+        let block = metadata_block(&old).unwrap_or_default();
+        assert!(!block.contains("intent"), "{block}");
+        assert!(block.contains("- **fidelity**: high-fidelity"), "{block}");
     }
 
     #[cfg(unix)]
