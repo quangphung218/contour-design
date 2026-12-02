@@ -214,6 +214,33 @@ pub fn read_file(root: &ProjectRoot, name: &str) -> Result<(ProjectFile, Vec<u8>
     Ok((file, bytes))
 }
 
+/// The most an editor opens of one file (Markdown, a sketch): what
+/// [`read_regular`] reads at most.
+pub const MAX_EDIT_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Reads `name` (spelled as on disk by the caller) for an editor and for
+/// the compare of its save, one function for both (#438): a regular file
+/// only, no link at its last component, no wait on a FIFO swapped in
+/// after the stat, at most [`MAX_EDIT_BYTES`]. A file there that cannot be
+/// read so is a 400 (`BadRequest`), never taken for a missing one.
+///
+/// # Errors
+/// [`StoreError::FileNotFound`] when there is no file; `BadRequest` for a
+/// link, a FIFO or a file too large; read errors.
+pub fn read_regular(root: &ProjectRoot, name: &str) -> Result<(ProjectFile, Vec<u8>)> {
+    let (file, full) = stat_file(root, name)?;
+    match od_fs::nofollow::read_file(&full, MAX_EDIT_BYTES) {
+        Ok(Some(read)) => Ok((file, read.bytes)),
+        Ok(None) => Err(StoreError::BadRequest(
+            "not a regular file (a link or a FIFO): it cannot be edited here".to_owned(),
+        )),
+        Err(od_fs::nofollow::TreeError::TooLarge) => Err(StoreError::BadRequest(
+            "file too large to edit here".to_owned(),
+        )),
+        Err(od_fs::nofollow::TreeError::Io(e)) => Err(StoreError::from_read_io(e)),
+    }
+}
+
 /// When a write reaches the disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Durability {

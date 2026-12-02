@@ -481,6 +481,20 @@ pub(crate) async fn scratch(
     })
 }
 
+/// The deck's speaker notes, one per slide by place (#440), read from the
+/// page the renderer loaded by the rule the UI reads them with
+/// (`od_contracts::speaker_notes::extract`). A page that cannot be read
+/// again has none: the export goes on without notes.
+pub(crate) async fn speaker_notes(scratch: &Scratch, slides: usize) -> Vec<String> {
+    match tokio::fs::read_to_string(&scratch.target.html_path).await {
+        Ok(html) => od_contracts::speaker_notes::extract(&html, slides),
+        Err(e) => {
+            tracing::warn!(error = %e, "reading the deck's speaker notes");
+            Vec::new()
+        }
+    }
+}
+
 pub(crate) fn attachment(mime: &str, filename: &str, body: impl Into<Body>) -> Response {
     let mut res = Response::new(body.into());
     let headers = res.headers_mut();
@@ -672,6 +686,7 @@ pub async fn export_pdf_image(
     let entry = resolve_entry(&state, id, &req).await?;
     let scratch = scratch(&state, &entry, &req).await?;
     let slides = renderer.render_slides(&scratch.target, req.mode()).await?;
+    let cut = slides.cut;
     let pdf =
         crate::spawn::spawn_blocking_in_span(move || od_export::pdf::pngs_to_pdf(&slides.images))
             .await
@@ -683,11 +698,36 @@ pub async fn export_pdf_image(
                     e.to_string(),
                 )
             })?;
-    Ok(attachment(
-        "application/pdf",
-        &entry.filename(req.title.as_deref(), "pdf"),
-        pdf,
+    Ok(with_page_fit(
+        attachment(
+            "application/pdf",
+            &entry.filename(req.title.as_deref(), "pdf"),
+            pdf,
+        ),
+        cut,
     ))
+}
+
+/// `res` with the [`od_contracts::page_fit::HEADER`] when the page did not
+/// go in as is (#450): scaled down to fit, or cut.
+fn with_page_fit(mut res: Response, fit: Option<od_export::PageFit>) -> Response {
+    if let Some(fit) = fit.filter(|f| !f.is_whole())
+        && let Ok(v) = HeaderValue::from_str(&page_fit(fit).to_header())
+    {
+        res.headers_mut().insert(od_contracts::page_fit::HEADER, v);
+    }
+    res
+}
+
+fn page_fit(fit: od_export::PageFit) -> od_contracts::page_fit::PageFit {
+    let percent = (fit.scale * 100.0).round().clamp(1.0, 100.0);
+    od_contracts::page_fit::PageFit {
+        page_height: fit.page_height,
+        // In 1..=100, clamped just above.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        scale_percent: percent as u32,
+        cut_at: fit.cut_at,
+    }
 }
 
 /// One image: the requested slide, the whole deck stitched top to bottom,
@@ -714,12 +754,18 @@ pub async fn export_image(
     let entry = resolve_entry(&state, id, &req).await?;
     let scratch = scratch(&state, &entry, &req).await?;
     let mode = req.mode();
+    // How a page went into its image; a deck's slides always go in as is.
+    let mut fit = None;
     let image = if mode == DeckMode::Page {
-        page_capture(renderer.as_ref(), &scratch.target, format).await?
+        let shot = page_capture(renderer.as_ref(), &scratch.target, format).await?;
+        fit = Some(shot.fit);
+        shot.bytes
     } else {
         let slides = renderer.render_slides(&scratch.target, mode).await?;
         if !slides.deck {
-            page_capture(renderer.as_ref(), &scratch.target, format).await?
+            let shot = page_capture(renderer.as_ref(), &scratch.target, format).await?;
+            fit = Some(shot.fit);
+            shot.bytes
         } else if let Some(i) = req.index {
             let count = slides.images.len();
             slides.images.into_iter().nth(i).ok_or_else(|| {
@@ -750,10 +796,9 @@ pub async fn export_image(
     } else {
         (format.mime(), format.extension())
     };
-    Ok(attachment(
-        mime,
-        &entry.filename(req.title.as_deref(), ext),
-        image,
+    Ok(with_page_fit(
+        attachment(mime, &entry.filename(req.title.as_deref(), ext), image),
+        fit,
     ))
 }
 
@@ -761,7 +806,7 @@ async fn page_capture(
     renderer: &dyn Renderer,
     target: &RenderTarget,
     format: ImageFormat,
-) -> ExportResult<Vec<u8>> {
+) -> ExportResult<od_export::Capture> {
     Ok(renderer
         .capture_page(
             target,
@@ -790,8 +835,9 @@ pub async fn export_pptx(
         .title
         .clone()
         .unwrap_or_else(|| entry.project.name.clone());
+    let notes = speaker_notes(&scratch, slides.images.len()).await;
     let pptx = crate::spawn::spawn_blocking_in_span(move || {
-        od_export::pptx::pngs_to_pptx(&slides.images, &title)
+        od_export::pptx::pngs_to_pptx_with_notes(&slides.images, &title, &notes)
     })
     .await
     .map_err(internal)?

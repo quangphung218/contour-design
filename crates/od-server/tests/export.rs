@@ -13,9 +13,10 @@ use http_body_util::BodyExt;
 use od_content::ContentRoots;
 use od_contracts::CreateProjectRequest;
 use od_export::image::{png_size, solid_png};
+use od_export::renderer::MAX_PAGE_HEIGHT;
 use od_export::{
-    CaptureOptions, DeckMode, ImageFormat, RenderError, RenderResult, RenderTarget, Renderer,
-    Slides,
+    Capture, CaptureOptions, DeckMode, ImageFormat, PageFit, RenderError, RenderResult,
+    RenderTarget, Renderer, Slides, fit_page,
 };
 use od_server::AppState;
 use od_server::routes::export::routes_with;
@@ -45,6 +46,17 @@ impl Fake {
         self.seen.lock().unwrap().push(html);
         Ok(slides)
     }
+
+    /// The page's scroll height: `data-page-height` on it, else 2,000 px.
+    fn page_height(&self) -> u32 {
+        let seen = self.seen.lock().unwrap();
+        let html = seen.last().map_or("", String::as_str);
+        html.split("data-page-height=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(2_000)
+    }
 }
 
 impl Renderer for Fake {
@@ -60,7 +72,9 @@ impl Renderer for Fake {
             }
             let deck = n > 0 && mode != DeckMode::Page;
             let count = if deck { n } else { 2 };
+            let fit = fit_page(self.page_height(), MAX_PAGE_HEIGHT);
             Ok(Slides {
+                cut: (!deck && fit.cut_at.is_some()).then_some(PageFit { scale: 1.0, ..fit }),
                 deck,
                 width: target.width,
                 height: target.height,
@@ -93,14 +107,17 @@ impl Renderer for Fake {
         &'a self,
         target: &'a RenderTarget,
         opts: CaptureOptions,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+    ) -> BoxFuture<'a, RenderResult<Capture>> {
         Box::pin(async move {
             self.load(target)?;
+            let fit = fit_page(self.page_height(), opts.format.max_page_image());
             // Chrome answers in the asked format; a WebP header stands in.
-            Ok(match opts.format {
+            let bytes = match opts.format {
                 ImageFormat::Webp => b"RIFF\0\0\0\0WEBPVP8 ".to_vec(),
-                _ => solid_png(target.width, 2_000, [1, 2, 3]).unwrap(),
-            })
+                ImageFormat::Jpeg => b"\xff\xd8\xff".to_vec(),
+                ImageFormat::Png => solid_png(target.width, 2_000, [1, 2, 3]).unwrap(),
+            };
+            Ok(Capture { bytes, fit })
         })
     }
 }
@@ -597,4 +614,165 @@ async fn active_context_round_trip() {
         h.get("/api/active").await.json(),
         json!({ "active": false })
     );
+}
+
+/// A long page's image says how it went in (#450): the fit header on every
+/// page capture and page-sliced PDF that is not the page as is; never on a
+/// deck's slides.
+#[tokio::test]
+async fn a_long_page_export_says_it_was_scaled_or_cut() {
+    let h = harness();
+    let id = h.project("long");
+    for (name, height) in [("short", 2_000), ("long", 30_379), ("longest", 100_000)] {
+        h.file(
+            &id,
+            &format!("{name}.html"),
+            format!("<body data-page-height=\"{height}\"><h1>{name}</h1></body>"),
+        );
+    }
+    let fit_of = |r: &Reply| {
+        r.headers
+            .get(od_contracts::page_fit::HEADER)
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    // (file, imageFormat, deck flag) -> header.
+    let cases: [(&str, &str, Option<bool>, Option<&str>); 9] = [
+        ("short", "png", None, None),
+        ("short", "jpeg", Some(false), None),
+        ("long", "png", None, Some("page=30379; scale=66")),
+        ("long", "png", Some(false), Some("page=30379; scale=66")),
+        (
+            "long",
+            "jpeg",
+            None,
+            Some("page=30379; scale=50; cut=16384"),
+        ),
+        (
+            "long",
+            "webp",
+            Some(false),
+            Some("page=30379; scale=50; cut=16384"),
+        ),
+        (
+            "longest",
+            "png",
+            None,
+            Some("page=100000; scale=50; cut=40000"),
+        ),
+        (
+            "longest",
+            "png",
+            Some(false),
+            Some("page=100000; scale=50; cut=40000"),
+        ),
+        (
+            "longest",
+            "jpeg",
+            None,
+            Some("page=100000; scale=50; cut=16384"),
+        ),
+    ];
+    for (file, format, deck, want) in cases {
+        let mut body = json!({ "fileName": format!("{file}.html"), "imageFormat": format });
+        if let Some(d) = deck {
+            body["deck"] = json!(d);
+        }
+        let r = h
+            .post(&format!("/api/projects/{id}/export/image"), body)
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{file} {format}");
+        assert_eq!(fit_of(&r).as_deref(), want, "{file} {format} {deck:?}");
+    }
+    // Page slices are at scale 1: only a cut is news.
+    for (file, want) in [
+        ("short", None),
+        ("long", None),
+        ("longest", Some("page=100000; scale=100; cut=40000")),
+    ] {
+        let r = h
+            .post(
+                &format!("/api/projects/{id}/export/pdf-image"),
+                json!({ "fileName": format!("{file}.html") }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{file}");
+        assert_eq!(fit_of(&r).as_deref(), want, "pdf-image {file}");
+    }
+    // A deck's slides never carry it, whatever the page height says.
+    let deck = DECK.replace("<body>", "<body data-page-height=\"100000\">");
+    h.file(&id, "deck.html", deck);
+    for body in [
+        json!({ "fileName": "deck.html", "index": 1 }),
+        json!({ "fileName": "deck.html" }),
+    ] {
+        let r = h
+            .post(&format!("/api/projects/{id}/export/image"), body.clone())
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{body}");
+        assert_eq!(fit_of(&r), None, "{body}");
+    }
+    let r = h
+        .post(
+            &format!("/api/projects/{id}/export/pdf-image"),
+            json!({ "fileName": "deck.html" }),
+        )
+        .await;
+    assert_eq!(fit_of(&r), None, "deck pdf-image");
+}
+
+/// The image PPTX carries the deck's speaker notes (#440), read as the UI
+/// reads them: `aside.notes` inside each `section.slide` here.
+#[tokio::test]
+async fn the_image_pptx_carries_the_decks_speaker_notes() {
+    let h = harness();
+    let id = h.project("noted");
+    h.file(
+        &id,
+        "deck.html",
+        r#"<!doctype html><body>
+<section class="slide"><h1>One</h1><aside class="notes">Notes for slide one</aside></section>
+<section class="slide"><h1>Two</h1><aside class="notes">Notes for slide <b>two</b> &amp; more</aside></section>
+<section class="slide"><h1>Three</h1></section>
+</body>"#,
+    );
+    let r = h
+        .post(
+            &format!("/api/projects/{id}/export/pptx"),
+            json!({ "fileName": "deck.html" }),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let names = zip_names(&r.body);
+    let pages: Vec<&String> = names
+        .iter()
+        .filter(|n| n.starts_with("ppt/notesSlides/notesSlide"))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            "ppt/notesSlides/notesSlide1.xml",
+            "ppt/notesSlides/notesSlide2.xml"
+        ]
+    );
+    let read = |name: &str| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&r.body[..])).unwrap();
+        let mut body = String::new();
+        zip.by_name(name)
+            .unwrap()
+            .read_to_string(&mut body)
+            .unwrap();
+        body
+    };
+    assert!(read("ppt/notesSlides/notesSlide1.xml").contains("<a:t>Notes for slide one</a:t>"));
+    assert!(
+        read("ppt/notesSlides/notesSlide2.xml")
+            .contains("<a:t>Notes for slide two &amp; more</a:t>")
+    );
+    assert!(read("ppt/slides/_rels/slide1.xml.rels").contains("notesSlide1.xml"));
+    assert!(!read("ppt/slides/_rels/slide3.xml.rels").contains("notesSlide"));
 }

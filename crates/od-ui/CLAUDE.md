@@ -47,6 +47,9 @@ Paths below are relative to this folder.
    `leave_then` for full loads and menus. "Unsent" counts an image still uploading (`CommentDraft::unsent`).
    - `src/app/preview_comments.rs::an_image_on_its_way_is_work_not_sent`
    - e2e `e2e/qa/drafts.qa.mjs:"DL-14"`, `e2e/qa/drafts.qa.mjs:"DL-31"`
+   The desktop menu's New Design, New Conversation, Back and Forward and their keys run in `src/app/commands.rs`
+   (`AppCommands`, in the router); the same command again within 300 ms is one press seen by the menu and the page.
+   - `src/app/commands.rs::one_press_seen_by_key_and_menu_runs_once`; e2e `e2e/routes.e2e.mjs` (#451), `e2e/keys.e2e.mjs`
    A handler (click, key, pick) opens a page with `use_open_after_click`, on the next task: leaving inside
    the event drops listeners it still passes through (#332).
    - `tests/click_navigate.rs` (source scan: every `navigate(` call listed in `KEPT` with why); e2e `e2e/routes.e2e.mjs`
@@ -125,6 +128,12 @@ Paths below are relative to this folder.
   a 412 (`HttpError::changed_since`) keeps what is typed and shows `lib_ui::ChangedElsewhere` (Reload / Save anyway).
   No tag yet (read late or failed) is not "Save anyway" (`api::ANY`): the form takes no typing, or sends nothing and asks.
   A GET-then-PUT from the page left a window between the two and wrote anyway when the read failed (#347 review, #349).
+- The Studio editors (Markdown, sketch) autosave the same way (#438): opened on `files_panel::content_url`, saved by
+  `replace_content` with the tag. `file_state::OnDisk` counts a save as on disk once sent (one at a time), skips a read
+  landing during a save or started before one, and keeps typed text over a newer copy with its old tag. A 412 keeps what
+  is typed and shows `ChangedElsewhere`; a save made as the view or page goes (`Save::leaving`), or refused after the view
+  went, has the daemon keep the text as `<name> (unsaved copy)` and says so in `ctx.notice`. Before, unsaved edits won and
+  the autosave wrote over the agent's or another window's file, which has no history.
 - Sending the whole config copy put back another window's theme, agent and locations (#227, #241).
 - Two saves in a row from one window: the second diffed against an old copy and sent `{}` (#241).
 - Removing a key needs an explicit `null`; leaving it out of a merge patch keeps it (#241, #244).

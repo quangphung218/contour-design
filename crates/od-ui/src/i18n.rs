@@ -930,6 +930,8 @@ messages! {
     ExportNoAudio => "no audio", "không có tiếng";
     ExportAudioTrack => "1 audio track", "1 track âm thanh";
     ExportAudioTracks => "{0} audio tracks", "{0} track âm thanh";
+    ExportImageScaled => "page is {0} px tall: image scaled to {1}% to fit", "trang cao {0} px: ảnh thu nhỏ còn {1}% cho vừa";
+    ExportImageCut => "image cut at {0} px (page is {1} px): export PDF for the whole page", "ảnh bị cắt ở {0} px (trang cao {1} px): xuất PDF để có cả trang";
     ExportFailed => "Export failed: {0}", "Xuất không thành công: {0}";
     ErrorRef => "Ref: {0}", "Mã tra cứu: {0}";
     Handoff => "Handoff", "Bàn giao";
@@ -1292,6 +1294,8 @@ messages! {
     RestoreUndone => "Restore undone.", "Đã hoàn tác khôi phục.";
     ChangedElsewhere => "Changed elsewhere since you opened it. Reload shows the new copy and drops what you typed; Save anyway writes over it.", "Đã bị sửa ở nơi khác từ lúc mở. Tải lại để xem bản mới, phần đang gõ sẽ mất; Vẫn lưu sẽ ghi đè bản đó.";
     ReloadNewCopy => "Reload", "Tải lại";
+    KeptUnsavedCopy => "{0} changed elsewhere before your edits were saved. They are kept in {1}.", "{0} đã bị sửa ở nơi khác trước khi phần đang gõ được lưu. Phần đó được giữ trong {1}.";
+    NotesChangedElsewhere => "The deck changed elsewhere while the note was saved. The note is still here: save it again.", "Bản trình chiếu vừa bị sửa ở nơi khác trong lúc lưu ghi chú. Ghi chú vẫn còn ở đây, hãy lưu lại.";
     // Reload failed: what is typed stays, and so do Reload and Save anyway.
     ReloadFailed => "Could not load the new copy: {0}", "Không tải được bản mới: {0}";
     // A Save of a bundled skill refused: a user skill whose folder name differs only in case is in the way (409).
@@ -2065,12 +2069,15 @@ messages! {
     MenuCut => "Cut", "Cắt";
     MenuPaste => "Paste", "Dán";
     MenuSelectAll => "Select All", "Chọn tất cả";
-    MenuProject => "Project", "Project";
     MenuWindow => "Window", "Cửa sổ";
     MenuMinimize => "Minimize", "Thu nhỏ";
     MenuZoom => "Zoom", "Phóng to";
     MenuShowDataFolder => "Show Data Folder", "Mở thư mục dữ liệu";
     MenuReload => "Reload", "Tải lại";
+    NewDesign => "New design", "Thiết kế mới";
+    MenuBack => "Back", "Quay lại";
+    MenuForward => "Forward", "Tiến tới";
+    ShortcutBackForward => "Back or forward (history)", "Quay lại hoặc tiến tới (lịch sử)";
     ReportIssue => "Report issue", "Báo lỗi";
     ReportCopied => "Diagnostics copied to the clipboard.", "Đã chép thông tin chẩn đoán vào clipboard.";
     ReportCopiedDir => "Diagnostics copied to the clipboard. Logs: {0}", "Đã chép thông tin chẩn đoán vào clipboard. Log: {0}";

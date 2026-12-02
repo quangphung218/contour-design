@@ -432,6 +432,140 @@ try {
   assert.ok((await paths()).some((p) => p.startsWith('sketches/sketch-') && p.endsWith('.png')), 'sketch PNG stored');
   results.sketch = 'draw, undo, redo, text, to chat';
 
+  // 8b. Two writers (#438): an editor's save from a copy older than the
+  // file is refused and asks (Reload / Save anyway); one made as the
+  // editor goes keeps its text beside the file. Never written over.
+  {
+    const NOTES = '# Notes\n\nline one\n';
+    const B_TEXT = '# Notes\n\nline one\n\nWINDOW-B important paragraph\n';
+    await write('notes.md', NOTES);
+    const putTo = (p) => (u, r) => r.method() === 'PUT' && decodeURIComponent(new URL(u).pathname).endsWith(`/content/${p}`);
+    // Holds this page's next save of `p` until `release()`: the other
+    // writer lands meanwhile, whatever the runner's speed.
+    const holdSave = async (pg, p) => {
+      let release;
+      const gate = new Promise((r) => { release = r; });
+      let held = false;
+      let passed;
+      const through = new Promise((r) => { passed = r; });
+      const handler = async (route) => {
+        if (held || !putTo(p)(route.request().url(), route.request())) return route.fallback();
+        held = true;
+        await gate;
+        // Straight on (loopback): the context's handler is not asked again.
+        await route.continue();
+        passed();
+      };
+      await pg.route('**/content/**', handler);
+      return {
+        reached: () => until(async () => held, `save of ${p} sent`),
+        // Lets it through, then stops holding (after: an unroute while a
+        // route waits handles it twice).
+        release: async () => { release(); await through; await pg.unroute('**/content/**', handler); },
+      };
+    };
+    const putAnyway = (p, body) => fetch(`${BASE}/api/projects/${pid}/content/${p.split('/').map(encodeURIComponent).join('/')}`, { method: 'PUT', headers: { 'if-match': '*' }, body });
+
+    await row('notes.md').waitFor();
+    await row('notes.md').click();
+    await page.getByTestId('md-mode-editor').click();
+    const editorA = page.getByTestId('md-editor');
+    await until(async () => (await editorA.inputValue()) === NOTES, 'A opened notes.md');
+    const pageB = await context.newPage();
+    pageB.on('pageerror', (e) => { pageErrors.push(e.message); log('page B error:', e.message); });
+    await pageB.goto(`${BASE}/projects/${pid}`);
+    await pageB.locator('[data-testid="file-row"][data-path="notes.md"]').click();
+    await pageB.getByTestId('md-mode-editor').click();
+    const editorB = pageB.getByTestId('md-editor');
+    await until(async () => (await editorB.inputValue()) === NOTES, 'B opened notes.md');
+
+    // A types; its save waits while B's goes first, from the same copy.
+    let hold = await holdSave(page, 'notes.md');
+    await editorA.fill(`${NOTES} WINDOW-A`);
+    await editorA.blur();
+    await hold.reached();
+    await editorB.fill(B_TEXT);
+    await editorB.blur();
+    await pageB.getByTestId('md-status').filter({ hasText: 'Auto-saved' }).waitFor();
+    await hold.release();
+    await page.getByTestId('md-save-changed').waitFor();
+    assert.equal(await fileText('notes.md'), B_TEXT, "B's paragraph stays");
+    assert.equal(await editorA.inputValue(), `${NOTES} WINDOW-A`, "A's typing stays on screen");
+    assert.notEqual((await page.getByTestId('md-status').textContent()).trim(), 'Auto-saved', 'never says saved');
+    // Reload: B's copy, A's typing dropped; the next save goes over it.
+    await page.getByTestId('md-save-reload').click();
+    await until(async () => (await editorA.inputValue()) === B_TEXT, 'A reloaded');
+    assert.equal(await page.getByTestId('md-save-changed').count(), 0);
+    await editorA.fill(`${B_TEXT}A after reload\n`);
+    await editorA.blur();
+    await until(async () => (await fileText('notes.md')) === `${B_TEXT}A after reload\n`, 'saved over the copy reloaded');
+    await pageB.close();
+
+    // The agent writes while A types: Save anyway writes A's text.
+    hold = await holdSave(page, 'notes.md');
+    await editorA.fill('A wins\n');
+    await editorA.blur();
+    await hold.reached();
+    assert.equal((await putAnyway('notes.md', 'agent text\n')).status, 200);
+    await hold.release();
+    await page.getByTestId('md-save-changed').waitFor();
+    assert.equal(await fileText('notes.md'), 'agent text\n');
+    await page.getByTestId('md-save-anyway').click();
+    await until(async () => (await fileText('notes.md')) === 'A wins\n', 'Save anyway wrote');
+    await page.getByTestId('md-save-changed').waitFor({ state: 'detached' });
+
+    // The agent writes while A types, and A leaves before the conflict can
+    // show: A's text is kept beside the file, the agent's stays.
+    hold = await holdSave(page, 'notes.md');
+    await editorA.fill('A typed then left\n');
+    await editorA.blur();
+    await hold.reached();
+    assert.equal((await putAnyway('notes.md', 'agent again\n')).status, 200);
+    await row('docs/brief.md').click();
+    await page.getByTestId('markdown-view').waitFor();
+    await hold.release();
+    await until(async () => (await paths()).includes('notes (unsaved copy).md'), 'unsaved copy kept');
+    assert.equal(await fileText('notes%20(unsaved%20copy).md'), 'A typed then left\n');
+    assert.equal(await fileText('notes.md'), 'agent again\n');
+    await page.getByTestId('notice').filter({ hasText: 'notes (unsaved copy).md' }).waitFor();
+    results.twoWriters = 'conflict, reload, save anyway, kept copy';
+
+    // Sketch: a write from outside shows while nothing is drawn; drawn
+    // over a newer copy, the save asks.
+    const sk = 'sketches/sketch.sketch.json';
+    await row(sk).click();
+    await page.getByTestId('sketch-view').waitFor();
+    const before = JSON.parse(await fileText(sk));
+    let sketchPuts = 0;
+    const countPuts = (r) => { if (putTo(sk)(r.url(), r)) sketchPuts += 1; };
+    page.on('request', countPuts);
+    const outside = { ...before, strokes: [...before.strokes, { pen: 'box', color: '#ef4444', points: [[10, 10], [60, 60]] }] };
+    assert.equal((await putAnyway(sk, JSON.stringify(outside, null, 2))).status, 200);
+    await sleep(1500); // past the autosave delay: a reload must not save
+    assert.equal(sketchPuts, 0, 'a reload is no change to save');
+    page.off('request', countPuts);
+    const box = await page.getByTestId('draw-canvas').boundingBox();
+    await page.getByTestId('draw-pen').click();
+    const stroke = async (y) => {
+      await page.mouse.move(box.x + 40, box.y + y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 160, box.y + y + 30, { steps: 5 });
+      await page.mouse.up();
+    };
+    await stroke(300);
+    await until(async () => JSON.parse(await fileText(sk)).strokes.length === outside.strokes.length + 1, 'drawn over the copy reloaded');
+    hold = await holdSave(page, sk);
+    await stroke(360);
+    await hold.reached();
+    assert.equal((await putAnyway(sk, JSON.stringify(before))).status, 200);
+    await hold.release();
+    await page.getByTestId('sketch-save-changed').waitFor();
+    assert.deepEqual(JSON.parse(await fileText(sk)), before, 'the newer copy stays');
+    await page.getByTestId('sketch-save-reload').click();
+    await page.getByTestId('sketch-save-changed').waitFor({ state: 'detached' });
+    results.sketchWriters = 'reload from outside, conflict, reload';
+  }
+
   // 9. PDF shows inline; Office files offer download and new tab.
   await row('report.pdf').click();
   await page.getByTestId('doc-frame').waitFor();
@@ -642,6 +776,23 @@ try {
   };
   results.exportJpeg = await tryExport('export-jpg', 'index.html');
   results.exportWebp = await tryExport('export-webp', 'index.html');
+  // A long page's image says in the toast that it was scaled to fit (#450):
+  // the daemon's x-od-page-fit header, the answer held to one we write.
+  await page.route('**/export/image', (route) => route.fulfill({
+    status: 200,
+    headers: {
+      'content-type': 'image/png',
+      'content-disposition': 'attachment; filename="index.png"',
+      'x-od-page-fit': 'page=30379; scale=66',
+    },
+    body: Buffer.from('89504e470d0a1a0a', 'hex'),
+  }));
+  results.exportLongPng = await tryExport('export-png', 'index.html');
+  await page.unroute('**/export/image');
+  await until(
+    async () => /page is 30,379 px tall: image scaled to 66% to fit/.test(await page.getByTestId('export-status').textContent()),
+    'the toast names the scale',
+  );
   results.exportPptxEditable = await tryExport('export-pptx-editable', 'deck.html');
   results.exportPptxImages = await tryExport('export-pptx', 'deck.html');
   assert.ok(/download index\.webp|Chrome/.test(results.exportWebp), results.exportWebp);

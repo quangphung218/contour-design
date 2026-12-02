@@ -491,10 +491,12 @@ async fn decode<T: DeserializeOwned>(path: &str, res: Response) -> ApiResult<T> 
     })
 }
 
-/// `PUT` of a text body (file content).
-pub async fn put_text<T: DeserializeOwned>(path: &str, body: &str) -> ApiResult<T> {
+/// `PUT` of a text body (file content) over the copy tagged `if_match`
+/// (`If-Match`): one changed since is refused, [`HttpError::changed_since`].
+pub async fn put_text<T: DeserializeOwned>(path: &str, body: &str, if_match: &str) -> ApiResult<T> {
     let req = Request::put(path)
         .header("content-type", "text/plain; charset=utf-8")
+        .header("if-match", if_match)
         .body(body)
         .map_err(network)?;
     decode(path, req.send().await.map_err(network)?).await
@@ -504,37 +506,87 @@ pub async fn put_text<T: DeserializeOwned>(path: &str, body: &str) -> ApiResult<
 /// all of them in flight together.
 const KEEPALIVE_MAX: usize = 60 * 1024;
 
-/// `PUT` of a text body (file content), sent at once rather than when the
-/// future is first polled. With `keepalive` (a save as the page unloads) it
-/// outlives the page, while the body fits the browser's quota; a larger
-/// one goes as a plain request, which the unload may cut.
+/// A save of a file's content the daemon refused, and where it kept the
+/// text instead (`x-od-kept-as`: a 412 to a save sent with
+/// `onConflict=copy`), as a project path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub error: HttpError,
+    pub kept_as: Option<String>,
+}
+
+/// `PUT` of a text body (file content) over the copy tagged `if_match`
+/// (`If-Match`; [`ANY`]: whatever is there), sent at once rather than when
+/// the future is first polled. With `keepalive` (a save as the page
+/// unloads) it outlives the page, while the body fits the browser's quota;
+/// a larger one goes as a plain request, which the unload may cut. The
+/// answer comes with the `ETag` of what was written.
 pub fn put_text_now<T: DeserializeOwned + 'static>(
     path: &str,
     body: &str,
+    if_match: &str,
     keepalive: bool,
-) -> impl Future<Output = ApiResult<T>> + use<T> {
-    let sent = fetch_text(path, "PUT", body, keepalive && body.len() <= KEEPALIVE_MAX);
+) -> impl Future<Output = Result<Tagged<T>, Refused>> + use<T> {
+    let sent = fetch_text(
+        path,
+        "PUT",
+        body,
+        Some(if_match),
+        keepalive && body.len() <= KEEPALIVE_MAX,
+    );
     let path = path.to_owned();
     async move {
         use wasm_bindgen::JsCast;
-        let res = wasm_bindgen_futures::JsFuture::from(sent?)
+        let refused = |error| Refused {
+            error,
+            kept_as: None,
+        };
+        let res = wasm_bindgen_futures::JsFuture::from(sent.map_err(refused)?)
             .await
-            .map_err(|e| fetch_failed(&e))?;
-        let res: web_sys::Response = res.dyn_into().map_err(|e| fetch_failed(&e))?;
-        decode(&path, Response::from(res)).await
+            .map_err(|e| refused(fetch_failed(&e)))?;
+        let res: web_sys::Response = res.dyn_into().map_err(|e| refused(fetch_failed(&e)))?;
+        let res = Response::from(res);
+        let tag = res.headers().get("etag");
+        let kept_as = res
+            .headers()
+            .get("x-od-kept-as")
+            .and_then(|k| js_sys::decode_uri_component(&k).ok())
+            .map(String::from);
+        match decode(&path, res).await {
+            Ok(value) => Ok(Tagged { value, tag }),
+            Err(error) => Err(Refused { error, kept_as }),
+        }
     }
+}
+
+/// `GET` of `path` as text with its `ETag`: what an editor opens on, and
+/// the tag its saves send back ([`put_text_now`]).
+pub async fn get_text_tagged(path: &str) -> ApiResult<Tagged<String>> {
+    let res = Request::get(path).send().await.map_err(network)?;
+    if !res.ok() {
+        return Err(error_of(path, res).await);
+    }
+    let tag = res.headers().get("etag");
+    let value = res.text().await.map_err(network)?;
+    Ok(Tagged { value, tag })
 }
 
 /// `POST` with no body as the page unloads (`keepalive`): sent at once,
 /// it outlives the page; its answer is not read.
 pub fn post_unloading(path: &str) {
-    if let Err(e) = fetch_text(path, "POST", "", true) {
+    if let Err(e) = fetch_text(path, "POST", "", None, true) {
         leptos::logging::warn!("{path}: {e:?}");
     }
 }
 
 /// Starts a `fetch` of `body` as text to `path`.
-fn fetch_text(path: &str, method: &str, body: &str, keepalive: bool) -> ApiResult<js_sys::Promise> {
+fn fetch_text(
+    path: &str,
+    method: &str,
+    body: &str,
+    if_match: Option<&str>,
+    keepalive: bool,
+) -> ApiResult<js_sys::Promise> {
     use wasm_bindgen::JsValue;
     let init = web_sys::RequestInit::new();
     init.set_method(method);
@@ -543,6 +595,9 @@ fn fetch_text(path: &str, method: &str, body: &str, keepalive: bool) -> ApiResul
     headers
         .set("content-type", "text/plain; charset=utf-8")
         .map_err(|e| fetch_failed(&e))?;
+    if let Some(tag) = if_match {
+        headers.set("if-match", tag).map_err(|e| fetch_failed(&e))?;
+    }
     init.set_headers_headers(&headers);
     if keepalive {
         // No setter in web-sys for it.

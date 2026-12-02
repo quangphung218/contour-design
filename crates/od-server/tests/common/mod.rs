@@ -163,7 +163,7 @@ macro_rules! unsupported {
             &'a self,
             _: &'a ::od_export::RenderTarget,
             _: ::od_export::CaptureOptions,
-        ) -> ::futures_util::future::BoxFuture<'a, ::od_export::RenderResult<Vec<u8>>> {
+        ) -> ::futures_util::future::BoxFuture<'a, ::od_export::RenderResult<::od_export::Capture>> {
             Box::pin(async { Err(::od_export::RenderError::Unsupported("capture")) })
         }
     };

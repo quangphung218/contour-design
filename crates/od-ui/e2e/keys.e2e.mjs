@@ -129,6 +129,45 @@ for (const name of engines) {
         await ctx.close();
       }
     }
+    // A mouse's back and forward buttons (#451): the app's page on a Mac
+    // goes through its history; a design's frame and other systems are
+    // left alone. Playwright's mouse has no buttons 4 and 5: the event is
+    // the page's own `mouseup`.
+    for (const mac of [true, false]) {
+      const ua = mac
+        ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)'
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)';
+      const ctx = await browser.newContext({ userAgent: ua });
+      await ctx.addInitScript({ content: keys });
+      const mp = await ctx.newPage();
+      await mp.route('http://keys.test/**', (route) => route.fulfill({ contentType: 'text/html', body: page }));
+      await mp.goto('http://keys.test/');
+      const frame = mp.frames().find((f) => f !== mp.mainFrame());
+      await frame.waitForFunction(() => !!document.getElementById('plain'));
+      const press = (f, button) => f.evaluate((button) => {
+        const e = new MouseEvent('mouseup', { button, bubbles: true, cancelable: true });
+        document.getElementById('plain').dispatchEvent(e);
+        return e.defaultPrevented;
+      }, button);
+      await mp.evaluate(() => { history.pushState(null, '', '#a'); history.pushState(null, '', '#b'); });
+      const hash = () => mp.evaluate(() => location.hash);
+      if (mac) {
+        assert.equal(await press(mp.mainFrame(), 3), true, `${name}, Mac: button 4 taken`);
+        await mp.waitForFunction(() => location.hash === '#a');
+        assert.equal(await press(mp.mainFrame(), 4), true, `${name}, Mac: button 5 taken`);
+        await mp.waitForFunction(() => location.hash === '#b');
+        // The middle button and a plain click are not history.
+        assert.equal(await press(mp.mainFrame(), 1), false, `${name}, Mac: middle button left alone`);
+        assert.equal(await press(mp.mainFrame(), 0), false, `${name}, Mac: left button left alone`);
+      } else {
+        assert.equal(await press(mp.mainFrame(), 3), false, `${name}, not a Mac: button 4 left to the webview`);
+      }
+      // A design's frame: not the app's history, nor the frame's. The
+      // handler cancels before it moves, so a default left is no move.
+      assert.equal(await press(frame, 3), false, `${name}, ${mac ? 'Mac' : 'not a Mac'}: the frame keeps its buttons`);
+      assert.equal(await hash(), '#b', `${name}: the app is where the buttons left it`);
+      await ctx.close();
+    }
     console.log(`[keys] ${name}: ok`);
   } finally {
     await browser.close();

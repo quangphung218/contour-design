@@ -5,7 +5,10 @@
 // a message sent as the Studio is left is not back in its composer, and a
 // button that opens a page (quick menu, Generate) leaves once its click
 // is done, and a dialog's own Cancel, × and backdrop close it with no page
-// error (New project, instructions, Link local code). A screen's tasks
+// error (New project, instructions, Link local code). New Design, New
+// Conversation, Back and Forward work from their keys and from the desktop
+// menu (`od:menu`), ask first over a comment not sent, and one press seen
+// by both goes back once (#451). A screen's tasks
 // and effects must stop when it is left: no page error and no
 // `panicked at` in the console (a task reading a disposed signal panics
 // in the debug bundle). Every request leaving loopback is blocked and
@@ -273,6 +276,99 @@ try {
   await closesClean(linkFolder, 'folder-dialog', button('Cancel'), 'Link local code ▸ Cancel');
   await closesClean(linkFolder, 'folder-dialog', button('Close'), 'Link local code ▸ ×');
   await closesClean(linkFolder, 'folder-dialog', backdrop, 'Link local code ▸ backdrop');
+
+  // #451: New Design, New Conversation, Back and Forward from their keys
+  // and from the desktop menu (`od:menu`), through the leave guard.
+  const conversations = async () => (await (await fetch(`${BASE}/api/projects/${project.id}/conversations`)).json()).conversations.length;
+  const focusedId = (p) => p.evaluate(() => document.activeElement?.getAttribute('data-testid'));
+  // In a browser: ⇧⌘N (Ctrl+Shift+N) a new conversation, ⌘N Home with the brief.
+  await go(studio);
+  const before = await conversations();
+  await page.keyboard.press('ControlOrMeta+Shift+N');
+  await until(async () => (await conversations()) === before + 1, 'a new conversation from its key');
+  await page.keyboard.press('ControlOrMeta+N');
+  await until(async () => (await page.evaluate(() => location.pathname)) === '/', 'Home from New Design');
+  await until(async () => (await focusedId(page)) === 'brief', 'the brief focused');
+  log('New Design and New Conversation keys');
+
+  // The app on a Mac: the shell's IPC, its menu's `od:menu`.
+  const app = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+  });
+  await app.addInitScript(() => {
+    if (window.top !== window) return;
+    window.__TAURI_INTERNALS__ = { invoke: async () => null };
+  });
+  const ap = await app.newPage();
+  ap.on('pageerror', (e) => { pageErrors.push(e.message); log('page error (app):', e.message); });
+  const menu = (detail) => ap.evaluate((d) => window.dispatchEvent(new CustomEvent('od:menu', { detail: d })), detail);
+  const path = () => ap.evaluate(() => location.pathname);
+  const at = (want, label) => until(async () => (await path()) === want, label);
+  await ap.goto(BASE + '/');
+  await ap.getByTestId('brief').waitFor();
+  // File ▸ New Conversation outside a Studio: nothing, no error.
+  await menu('new-conversation');
+  // A comment not sent in the Studio: each way out asks first.
+  const added = await fetch(`${BASE}/api/projects/${project.id}/files`, json({ name: 'page.html', content: '<!doctype html><html><body><h1>Page</h1></body></html>' }));
+  assert.equal(added.status, 200);
+  await ap.evaluate((to) => { const a = Object.assign(document.createElement('a'), { href: to }); document.body.append(a); a.click(); a.remove(); }, studio);
+  await at(studio, 'the Studio');
+  await ap.locator('[data-testid="file-row"][data-path="page.html"]').click();
+  const frame = ap.frameLocator('[data-testid="preview"]');
+  await frame.locator('h1', { hasText: 'Page' }).waitFor();
+  const convs = await conversations();
+  await menu('new-conversation');
+  await until(async () => (await conversations()) === convs + 1, 'File ▸ New Conversation');
+  await ap.getByTestId('comment-mode').click();
+  await until(async () => {
+    await frame.locator('h1').click({ timeout: 2000 });
+    return (await ap.getByTestId('comment-note').count()) === 1;
+  }, 'a comment draft');
+  await ap.getByTestId('comment-note').fill('Not sent yet');
+  const stays = async (how, label) => {
+    await how();
+    await ap.getByTestId('leave-dialog').waitFor();
+    await ap.getByTestId('leave-stay').click();
+    await ap.getByTestId('leave-dialog').waitFor({ state: 'detached' });
+    assert.equal(await path(), studio, `${label}: still in the Studio`);
+    assert.equal(await ap.getByTestId('comment-note').inputValue(), 'Not sent yet', `${label}: the draft kept`);
+    log(label, 'asked, stayed');
+  };
+  await stays(() => menu('back'), 'View ▸ Back');
+  await stays(() => ap.keyboard.press('Meta+BracketLeft'), '⌘[');
+  await stays(() => menu('new-design'), 'File ▸ New Design');
+  // ⌘N, then Leave well after a second: Home still focuses the brief.
+  await ap.keyboard.press('Meta+N');
+  await ap.getByTestId('leave-dialog').waitFor();
+  await sleep(1500); // the user reads the question
+  await ap.getByTestId('leave-go').click();
+  await at('/', 'Home after Leave');
+  await until(async () => (await focusedId(ap)) === 'brief', 'the brief focused after the question');
+  // One press the page and the menu both see goes back once: Home →
+  // Projects, then ⌘[ and View ▸ Back together land on Home, and ⌘]
+  // returns to Projects (from the Studio it would be Home).
+  await ap.evaluate(() => { const a = Object.assign(document.createElement('a'), { href: '/projects' }); document.body.append(a); a.click(); a.remove(); });
+  await at('/projects', 'Projects');
+  await ap.getByTestId('new-project').waitFor();
+  await ap.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '[', metaKey: true, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new CustomEvent('od:menu', { detail: 'back' }));
+  });
+  await at('/', 'one Back');
+  await ap.keyboard.press('Meta+BracketRight');
+  await at('/projects', 'Forward to Projects: the Back went once');
+  // File ▸ New Design from another page.
+  await menu('new-design');
+  await at('/', 'File ▸ New Design');
+  await until(async () => (await focusedId(ap)) === 'brief', 'the brief focused from the menu');
+  // A refused File ▸ Import ZIP… in the user's words, not the daemon's code.
+  await menu('import-failed:' + JSON.stringify({ code: 'NO_HTML_ENTRY', message: 'the archive has no HTML file to open', params: {} }));
+  const notice = await ap.getByTestId('shell-notice').innerText();
+  assert.match(notice, /Import failed: /, notice);
+  assert.doesNotMatch(notice, /NO_HTML_ENTRY/, notice);
+  await app.close();
+  log('menu and keys of #451');
 
   assert.deepEqual(pageErrors, [], 'no page error or panic after leaving screens');
   assert.deepEqual(external, [], 'no request left loopback');

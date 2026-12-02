@@ -8,6 +8,7 @@ mod byok_form;
 mod capture;
 mod chat_ops;
 mod chat_view;
+mod commands;
 mod comments_panel;
 mod composer;
 mod deck;
@@ -117,6 +118,9 @@ pub struct Shell {
     /// every call on one adds it (`api::watch_gone`), every screen reads
     /// it from here.
     pub gone: RwSignal<std::collections::HashSet<String>>,
+    /// New Design (⌘N, File ▸ New Design, the palette): Home focuses its
+    /// brief once it shows, after a leave question too (#451).
+    pub focus_brief: RwSignal<bool>,
 }
 
 impl Shell {
@@ -294,6 +298,7 @@ pub fn App() -> impl IntoView {
         notice: RwSignal::new(None),
         gone: RwSignal::new(std::collections::HashSet::new()),
         draft_sends: StoredValue::new(drafts::Sends::default()),
+        focus_brief: RwSignal::new(false),
     };
     provide_context(shell);
     api::watch_gone(shell.gone);
@@ -478,6 +483,7 @@ fn Shelled() -> impl IntoView {
         <Router>
             <OnboardingGate/>
             <leave_guard::LeaveGuard/>
+            <commands::AppCommands/>
             <Show when=move || shell.palette.get()>
                 <palette::CommandPalette/>
             </Show>

@@ -14,6 +14,10 @@ All notable changes to Contour are recorded here. The format follows
 - **A second MP4 download is instant.** Exporting the same film again hands over the earlier render instead of recording it again.
 - **Page data stays safe.** Writing over a page keeps its old text, and an unreadable app-config.json is never overwritten.
 
+### Added
+
+- The desktop menu has File ▸ New Design (⌘N), New Conversation (⇧⌘N), Import ZIP…, and View ▸ Back and Forward (⌘[ / ⌘]) (#486).
+
 ### Changed
 
 - Deleted files, folders and projects go to the system Trash or Recycle Bin; with none, Contour asks before deleting permanently (#487).
@@ -28,6 +32,9 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Markdown and sketch autosave no longer overwrites a newer file; the editor offers Reload or Save anyway, or keeps an unsaved copy (#484).
+- A PNG of a page taller than 20,000 px keeps the whole page, scaled to fit; the export toast names any scale or cut (#480).
+- Both PowerPoint exports keep each slide's speaker notes in its notes page (#480).
 - Failed deletes, comment changes, MCP sign-out and task cancels now say so, and a refused comment change shows the stored state again (#483).
 - Refused ZIP imports and uploads explain the reason fully in the interface language, keeping file names and limits (#483).
 - Duplicating a large project takes seconds, shows Duplicating… until done, lists the copy only when complete, and no longer delays quitting (#481).

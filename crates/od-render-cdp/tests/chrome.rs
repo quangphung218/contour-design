@@ -154,7 +154,8 @@ async fn chrome_exports() {
     let shot = renderer
         .capture_page(&deck, CaptureOptions::default())
         .await
-        .unwrap();
+        .unwrap()
+        .bytes;
     assert_eq!(png_size(&shot), Some((1920, 1080)));
 
     // Forcing deck mode on a page without slides is a clear error.
@@ -186,7 +187,8 @@ async fn chrome_exports() {
         )
         .await
         .unwrap();
-    assert_eq!(png_size(&full), Some((1920, 2500)));
+    assert!(full.fit.is_whole(), "{:?}", full.fit);
+    assert_eq!(png_size(&full.bytes), Some((1920, 2500)));
 
     // --- Standalone HTML opened offline: no sibling files, no requests.
     let png = solid_png(40, 30, [10, 120, 200]).unwrap();

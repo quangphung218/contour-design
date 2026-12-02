@@ -237,7 +237,7 @@ test('FAIL-15', 'Markdown: a document that could not be read says so with Retry,
   let failing = true;
   let failed = 0;
   await page.route(
-    (u) => u.pathname === projectPath(id, `/raw/${DOC}`),
+    (u) => u.pathname === projectPath(id, `/content/${DOC}`) && u.searchParams.size === 0,
     (route) => {
       if (!failing) return route.fallback();
       failing = false;
@@ -328,7 +328,7 @@ test('FAIL-10', 'Sketch: a sketch that could not be read is not shown blank and 
   // Reopen the project with the sketch's own read failing once.
   let failed = 0;
   await page.route(
-    (u) => u.pathname === projectPath(id, `/raw/${SKETCH}`),
+    (u) => u.pathname === projectPath(id, `/content/${SKETCH}`) && u.searchParams.size === 0,
     (route) => (failed++ === 0 ? route.fulfill(DAEMON_500) : route.fallback()),
   );
   await page.goto(`${d.base}/projects/${id}`);

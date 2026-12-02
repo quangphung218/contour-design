@@ -71,6 +71,116 @@ impl<T> ReadState<T> {
     }
 }
 
+/// The tag the daemon gives content `text` (`ETag`, sha256 hex of its
+/// UTF-8 bytes): what a file holds once a save of `text` went.
+#[must_use]
+pub fn tag_of(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+/// What an editor knows of its file on disk (#438): the text it read or
+/// sent last and its tag (`ETag`), which its next save sends as
+/// `If-Match`. A save from a copy older than the file is refused (412) and
+/// the editor asks (Reload / Save anyway), never writes over it.
+///
+/// A save counts as on disk from when it is sent (its tag is
+/// [`tag_of`] the text), so a save made while it is on its way compares
+/// with it; one refused or failed puts back what was known before it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OnDisk {
+    pub text: String,
+    pub tag: Option<String>,
+    /// Bumped by every save sent and come back, and every Reload: a read
+    /// started before may hold the bytes from before them.
+    turn: u32,
+    /// Saves on their way.
+    sending: u32,
+}
+
+/// A save on its way: what was known before it, for [`OnDisk::landed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    before: (String, Option<String>),
+    tag: String,
+}
+
+impl OnDisk {
+    /// What a read takes at its start, for [`Self::read`].
+    pub fn start_read(&self) -> u32 {
+        self.turn
+    }
+
+    /// Whether a save is on its way: the next one waits for it, or two
+    /// requests could land out of order and refuse each other.
+    pub fn busy(&self) -> bool {
+        self.sending > 0
+    }
+
+    /// A read started at `started` landed with `body` tagged `tag`.
+    /// Whether the editor shows it: the first read (`!loaded`), or a newer
+    /// copy while nothing is typed (`!dirty`). With text typed, the editor
+    /// keeps it and the tag of the copy it was typed on: its save is
+    /// refused. A read started before a save or a Reload, or landing while
+    /// a save is on its way, may hold bytes older than this editor's own:
+    /// skipped (the write it makes is read again).
+    pub fn read(
+        &mut self,
+        started: u32,
+        body: String,
+        tag: Option<String>,
+        loaded: bool,
+        dirty: bool,
+    ) -> bool {
+        if loaded && (started != self.turn || self.busy() || dirty) {
+            return false;
+        }
+        if loaded && body == self.text {
+            self.tag = tag;
+            return false;
+        }
+        self.text = body;
+        self.tag = tag;
+        true
+    }
+
+    /// A save of `text` is sent: on disk from now, as far as the editor
+    /// knows.
+    pub fn sent(&mut self, text: String) -> Sent {
+        let tag = tag_of(&text);
+        let before = (
+            std::mem::replace(&mut self.text, text),
+            self.tag.replace(tag.clone()),
+        );
+        self.turn = self.turn.wrapping_add(1);
+        self.sending += 1;
+        Sent { before, tag }
+    }
+
+    /// The save `sent` came back: `Some(tag)` written (the daemon's tag of
+    /// it), `None` refused or failed: what was known before it is back,
+    /// unless another save was sent since.
+    pub fn landed(&mut self, sent: Sent, written: Option<Option<String>>) {
+        self.sending = self.sending.saturating_sub(1);
+        self.turn = self.turn.wrapping_add(1);
+        if self.tag.as_deref() != Some(sent.tag.as_str()) {
+            return;
+        }
+        match written {
+            Some(Some(tag)) => self.tag = Some(tag),
+            Some(None) => {}
+            None => (self.text, self.tag) = sent.before,
+        }
+    }
+
+    /// Reload: `text` tagged `tag` is what the editor shows now.
+    pub fn reloaded(&mut self, text: String, tag: Option<String>) {
+        self.text = text;
+        self.tag = tag;
+        self.turn = self.turn.wrapping_add(1);
+    }
+}
+
 /// "Could not read" with Retry, shown while `read` has an error.
 /// `id` prefixes the test ids (`{id}-read-error`, `{id}-retry`).
 pub fn read_error_banner<V: Send + Sync + 'static>(
@@ -128,7 +238,9 @@ impl Autosave {
         // The owner's signals are still there while its cleanups run.
         on_cleanup(move || {
             OPEN.with(|open| open.remove(id));
-            this.flush();
+            if this.pending.get_value() {
+                this.save_as(Going::View);
+            }
         });
         #[cfg(target_arch = "wasm32")]
         listen_for_unload();
@@ -157,26 +269,36 @@ impl Autosave {
 
     /// Saves now (Cmd+S, blur), whatever the timer.
     pub fn save_now(self) {
-        self.save_as(false);
+        self.save_as(Going::No);
     }
 
-    fn save_as(self, unloading: bool) {
-        self.pending.set_value(false);
-        let n = self.saves.get_value().wrapping_add(1);
-        self.saves.set_value(n);
-        self.save.with_value(|save| {
-            save(Save {
-                autosave: self,
-                n,
-                unloading,
-            });
-        });
-    }
-
-    /// Saves now if a change is not saved yet.
+    /// Saves now if a change is not saved yet (a save that waited for
+    /// another on its way).
     pub fn flush(self) {
         if self.pending.get_value() {
             self.save_now();
+        }
+    }
+
+    fn save_as(self, going: Going) {
+        let save = self.next_save(going);
+        self.save.with_value(|f| f(save));
+    }
+
+    /// A save the view makes itself (Save anyway), not through the save
+    /// function: the latest from now.
+    pub fn manual(self) -> Save {
+        self.next_save(Going::No)
+    }
+
+    fn next_save(self, going: Going) -> Save {
+        self.pending.set_value(false);
+        let n = self.saves.get_value().wrapping_add(1);
+        self.saves.set_value(n);
+        Save {
+            autosave: self,
+            n,
+            going,
         }
     }
 }
@@ -218,7 +340,7 @@ thread_local! {
 fn flush_all_unloading() {
     for autosave in OPEN.with(Open::all) {
         if autosave.pending.try_get_value() == Some(true) {
-            autosave.save_as(true);
+            autosave.save_as(Going::Page);
         }
     }
 }
@@ -239,19 +361,36 @@ fn listen_for_unload() {
     let _ = window_event_listener(leptos::ev::beforeunload, |_| flush_all_unloading());
 }
 
+/// What is going as a save is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Going {
+    /// Nothing: the view is there (timer, blur, Cmd+S).
+    No,
+    /// The view (tab switch, panel closed, Studio left).
+    View,
+    /// The whole page (reload, tab closed).
+    Page,
+}
+
 /// One save of an [`Autosave`].
 #[derive(Clone, Copy)]
 pub struct Save {
     autosave: Autosave,
     n: u32,
-    unloading: bool,
+    going: Going,
 }
 
 impl Save {
     /// Whether the page is unloading: the request must outlive it
     /// (`keepalive`), and nothing is left to show its result.
     pub fn unloading(self) -> bool {
-        self.unloading
+        self.going == Going::Page
+    }
+
+    /// Whether the view goes (or the whole page): no editor is left to
+    /// show what the save got, a conflict included (#438).
+    pub fn leaving(self) -> bool {
+        self.going != Going::No
     }
 
     /// Whether no save started after this one: only the last one says how
@@ -310,6 +449,107 @@ mod tests {
         assert_eq!(r.error(), Some("HTTP 502"));
     }
 
+    fn tag(t: &str) -> Option<String> {
+        Some(t.to_owned())
+    }
+
+    #[test]
+    fn the_tag_is_the_daemons() {
+        // `od_content::user_content::tag_of`: sha256 hex of the bytes.
+        assert_eq!(
+            tag_of("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn the_first_read_is_shown_with_its_tag() {
+        let mut d = OnDisk::default();
+        let at = d.start_read();
+        assert!(d.read(at, "# Notes".into(), tag("a"), false, false));
+        assert_eq!((d.text.as_str(), d.tag.as_deref()), ("# Notes", Some("a")));
+    }
+
+    #[test]
+    fn a_newer_copy_is_shown_while_nothing_is_typed() {
+        let mut d = OnDisk::default();
+        d.read(0, "one".into(), tag("a"), false, false);
+        assert!(d.read(0, "two".into(), tag("b"), true, false));
+        assert_eq!(d.tag.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn typed_text_keeps_the_tag_of_the_copy_it_was_typed_on() {
+        // #438: the agent wrote the file while the user types; the next
+        // save sends the old tag and is refused, never written over.
+        let mut d = OnDisk::default();
+        d.read(0, "one".into(), tag("a"), false, false);
+        assert!(!d.read(0, "agent".into(), tag("b"), true, true));
+        assert_eq!((d.text.as_str(), d.tag.as_deref()), ("one", Some("a")));
+    }
+
+    #[test]
+    fn a_read_from_before_a_save_or_during_one_is_skipped() {
+        let mut d = OnDisk::default();
+        d.read(0, "one".into(), tag("a"), false, false);
+        let at = d.start_read();
+        let sent = d.sent("mine".into());
+        assert!(d.busy());
+        let during = d.start_read();
+        assert!(
+            !d.read(during, "one".into(), tag("a"), true, false),
+            "while it is on its way"
+        );
+        d.landed(sent, Some(Some(tag_of("mine"))));
+        assert!(
+            !d.read(at, "one".into(), tag("a"), true, false),
+            "the bytes before the save"
+        );
+        assert_eq!(
+            (d.text.as_str(), d.tag.clone()),
+            ("mine", Some(tag_of("mine")))
+        );
+        let at = d.start_read();
+        assert!(d.read(at, "agent".into(), tag("b"), true, false));
+    }
+
+    #[test]
+    fn a_save_counts_from_when_it_is_sent() {
+        // A second save made while the first is on its way compares with
+        // what the first writes: no refusal of its own text.
+        let mut d = OnDisk::default();
+        d.read(0, "one".into(), tag("a"), false, false);
+        let first = d.sent("two".into());
+        assert_eq!(d.tag, Some(tag_of("two")), "the If-Match of the next save");
+        d.landed(first, Some(Some(tag_of("two"))));
+        assert!(!d.busy());
+    }
+
+    #[test]
+    fn a_save_refused_or_failed_puts_back_what_was_known() {
+        let mut d = OnDisk::default();
+        d.read(0, "one".into(), tag("a"), false, false);
+        let sent = d.sent("two".into());
+        d.landed(sent, None);
+        assert_eq!((d.text.as_str(), d.tag.as_deref()), ("one", Some("a")));
+        // Unless a later save was sent since: that one is what is known.
+        let first = d.sent("two".into());
+        let second = d.sent("three".into());
+        d.landed(first, None);
+        assert_eq!(d.text, "three");
+        d.landed(second, Some(Some(tag_of("three"))));
+        assert_eq!(d.tag, Some(tag_of("three")));
+    }
+
+    #[test]
+    fn a_retry_after_a_first_read_failed_is_shown() {
+        let mut d = OnDisk::default();
+        assert!(
+            d.read(0, "late".into(), tag("a"), false, false),
+            "nothing shown yet"
+        );
+    }
+
     /// An autosave in a fresh owner that records the saves it makes.
     fn autosave() -> (Owner, Autosave, Rc<RefCell<Vec<Save>>>) {
         let owner = Owner::new();
@@ -328,6 +568,21 @@ mod tests {
         a.mark();
         drop(owner);
         assert_eq!(saved.borrow().len(), 1, "the change was saved on leaving");
+        let save = saved.borrow()[0];
+        assert!(save.leaving(), "no view is left to show a conflict (#438)");
+        assert!(!save.unloading(), "the page stays: no keepalive");
+    }
+
+    #[test]
+    fn only_a_save_made_as_the_view_or_page_goes_is_leaving() {
+        let (_owner, a, saved) = autosave();
+        a.mark();
+        a.save_now();
+        assert!(!saved.borrow()[0].leaving(), "Cmd+S, blur, the timer");
+        a.mark();
+        flush_all_unloading();
+        let last = *saved.borrow().last().unwrap_or_else(|| panic!("a save"));
+        assert!(last.leaving() && last.unloading());
     }
 
     #[test]
