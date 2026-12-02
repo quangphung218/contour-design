@@ -326,15 +326,26 @@ fn McpRow(list: McpServers, index: usize, commit: Callback<()>) -> impl IntoView
             }
         });
     };
+    // Signed out only once the daemon dropped the token (#442): a refused
+    // DELETE (a token file it cannot read, the daemon away) keeps the
+    // token in use, so the row still says signed in and why. The row is
+    // found by id: the list may have changed while the request ran.
     let sign_out = move |_| {
-        let url = format!("/api/mcp/servers/{}/oauth", api::seg(&id()));
+        let sid = id();
+        let url = format!("/api/mcp/servers/{}/oauth", api::seg(&sid));
         section.spawn(async move {
-            let _ = api::delete::<Value>(&url).await;
-            servers.update(|s| {
-                if let Some(v) = s.get_mut(index) {
-                    v["oauth"] = json!({"connected": false});
+            match api::delete::<Value>(&url).await {
+                Ok(_) => servers.update(|s| {
+                    if let Some(v) = s.iter_mut().find(|v| field(v, "id") == sid) {
+                        v["oauth"] = json!({"connected": false});
+                    }
+                }),
+                Err(e) => {
+                    // The row may be gone (rebuilt) by now; the list's task
+                    // outlives it.
+                    probe.try_set(Some(Probe::Failed(api::failure(T::McpSignOutFailed, &e))));
                 }
-            });
+            }
         });
     };
     let remove = move |_| {
@@ -398,7 +409,7 @@ fn McpRow(list: McpServers, index: usize, commit: Callback<()>) -> impl IntoView
                     {move || if connected() {
                         view! {
                             <span class="ok-text small">{t(T::McpSignedIn)}</span>
-                            <button class="btn small" on:click=sign_out>{t(T::McpSignOut)}</button>
+                            <button class="btn small" data-testid="mcp-sign-out" on:click=sign_out>{t(T::McpSignOut)}</button>
                         }.into_any()
                     } else {
                         view! { <button class="btn small" data-testid="mcp-connect" on:click=sign_in>{t(T::McpConnect)}</button> }.into_any()

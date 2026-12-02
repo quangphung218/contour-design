@@ -1054,20 +1054,28 @@ pub async fn upload_assets(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|err| ApiErr::bad_request(err.body_text()))?
+        .map_err(|err| ApiErr::multipart(&err))?
     {
         let Some(raw) = field.file_name().map(str::to_owned) else {
             continue;
         };
         let name = safe_asset_name(&raw).ok_or_else(|| {
-            ApiErr::bad_request(format!("{raw}: only images (PNG, JPG, SVG…) and fonts"))
+            ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                od_contracts::ErrorCode::FileTypeRefused,
+                format!("{raw}: only images (PNG, JPG, SVG…) and fonts"),
+            )
+            .with("name", &raw)
         })?;
-        let bytes = field
-            .bytes()
-            .await
-            .map_err(|err| ApiErr::bad_request(err.body_text()))?;
+        let bytes = field.bytes().await.map_err(|err| ApiErr::multipart(&err))?;
         if bytes.len() > MAX_ASSET_BYTES {
-            return Err(ApiErr::bad_request(format!("{name} is larger than 20 MB")));
+            return Err(ApiErr::new(
+                StatusCode::BAD_REQUEST,
+                od_contracts::ErrorCode::FileTooLarge,
+                format!("{name} is larger than 20 MB"),
+            )
+            .with("name", &name)
+            .with("maxMb", MAX_ASSET_BYTES / (1024 * 1024)));
         }
         // Its path checked here too (a link planted at it): refused before
         // any of the batch is written.

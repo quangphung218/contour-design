@@ -442,6 +442,21 @@ try {
   await write('page.html', (await fileText('page.html')).replace(/<h1>[^<]*<\/h1>/, ''));
   await item.getByTestId('anchor-lost').waitFor();
   await shot('comments-anchor-lost');
+  // A resolve or a removal the daemon refuses says why, and the list shows
+  // what is stored again (#442: it kept the change shown, and the comment
+  // came back unannounced at the next load).
+  const refuseComment = (route) => ['PATCH', 'DELETE'].includes(route.request().method())
+    ? route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'CONFLICT', message: 'busy' } }) })
+    : route.fallback();
+  await page.route('**/conversations/*/comments/*', refuseComment);
+  await item.getByTestId('comment-resolve').click();
+  await page.getByTestId('notice').getByText(/^Could not save the comment/).waitFor();
+  await until(async () => (await item.getAttribute('data-status')) === 'open', 'the refused resolve shows open again');
+  await item.getByTestId('comment-remove').click();
+  await page.getByTestId('notice').getByText(/^Could not delete/).waitFor();
+  await item.waitFor();
+  assert.equal(await item.getAttribute('data-status'), 'open', 'the refused removal shows the comment again');
+  await page.unroute('**/conversations/*/comments/*', refuseComment);
   // Resolve from the open list.
   await item.getByTestId('comment-resolve').click();
   await page.getByTestId('comments-empty').waitFor();

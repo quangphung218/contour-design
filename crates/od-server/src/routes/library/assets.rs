@@ -161,15 +161,12 @@ pub async fn upload(
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|e| ApiErr::bad_request(e.body_text()))?
+        .map_err(|e| ApiErr::multipart(&e))?
     {
         let Some(name) = field.file_name().map(str::to_owned) else {
             continue;
         };
-        let bytes = field
-            .bytes()
-            .await
-            .map_err(|e| ApiErr::bad_request(e.body_text()))?;
+        let bytes = field.bytes().await.map_err(|e| ApiErr::multipart(&e))?;
         if !is_media(od_store::paths::kind_for(&name)) {
             return Err(ApiErr::bad_request(format!(
                 "{name} is not an image, video or audio file"

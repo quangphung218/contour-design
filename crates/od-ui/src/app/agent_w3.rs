@@ -9,7 +9,7 @@ use super::icons::{Glyph, icon};
 use super::lib_ui::menu_item;
 use super::sse::Sse;
 use super::studio::StudioCtx;
-use super::tasks::{self, Tasks, live};
+use super::tasks::{Tasks, live};
 use super::{Shell, api};
 use crate::chat::{AssistantTurn, Block, TurnState};
 use crate::events::{
@@ -855,14 +855,22 @@ impl SideChat {
         ctx.reload_memory();
     }
 
-    fn cancel(self) {
+    /// Stops the side question's run. The request goes whatever the panel
+    /// does; a refusal says so in the Studio while it is there (#442), and
+    /// leaves the turn as it is: the run still goes.
+    fn cancel(self, ctx: StudioCtx) {
         let Some(run_id) = self.live_run.get_untracked().filter(|r| !r.is_empty()) else {
             return;
         };
-        tasks::detached(async move {
-            let path = format!("/api/runs/{}/cancel", api::seg(&run_id));
-            let _ = api::post::<_, serde_json::Value>(&path, &json!({})).await;
-        });
+        let path = format!("/api/runs/{}/cancel", api::seg(&run_id));
+        ctx.tasks.spawn_then(
+            async move { api::post::<_, serde_json::Value>(&path, &json!({})).await },
+            move |res| {
+                if let Err(e) = res {
+                    ctx.notice.set(Some(ctx.failed_to(T::StopFailed, &e)));
+                }
+            },
+        );
     }
 }
 
@@ -1186,7 +1194,7 @@ pub fn SideChatView(ctx: StudioCtx, on_close: Callback<()>) -> impl IntoView {
                 ></textarea>
                 <div class="composer-actions">
                     <Show when=move || side.live_run.get().is_some()>
-                        <button class="btn small ghost danger" on:click=move |_| side.cancel()>{icon(Glyph::Stop)}{t(T::Stop)}</button>
+                        <button class="btn small ghost danger" on:click=move |_| side.cancel(ctx)>{icon(Glyph::Stop)}{t(T::Stop)}</button>
                     </Show>
                     <span class="spacer"></span>
                     <button

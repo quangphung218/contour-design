@@ -245,6 +245,21 @@ messages! {
     ErrNoWritePermission => "No permission to write", "Không có quyền ghi";
     ErrNoReadPermission => "No permission to read", "Không có quyền đọc";
     ErrStorageFull => "Disk full", "Ổ đĩa đã đầy";
+    // A refusal with a code of its own, worded here from its values,
+    // never from the daemon's English (#441).
+    ErrInvalidFileName => "The file name is not allowed.", "Tên file không hợp lệ.";
+    ErrInvalidFileNameNamed => "{0}: the file name is not allowed.", "{0}: tên file không hợp lệ.";
+    ErrNotAnArchive => "The file is not a ZIP archive, or it is damaged.", "File không phải ZIP hoặc đã hỏng.";
+    ErrArchiveEncrypted => "The ZIP is password-protected.", "File ZIP có đặt mật khẩu.";
+    ErrArchiveEntryRefused => "{0} in the ZIP cannot be imported.", "Không nhập được {0} trong file ZIP.";
+    ErrArchiveTooManyFiles => "The ZIP has more than {0} files.", "File ZIP có hơn {0} file.";
+    ErrArchiveTooLarge => "The ZIP is larger than {0} MB.", "File ZIP lớn hơn {0} MB.";
+    ErrFileTooLarge => "{0} is larger than {1} MB.", "{0} lớn hơn {1} MB.";
+    ErrOverLimit => "Too large: the limit is {0} MB.", "Quá lớn: giới hạn là {0} MB.";
+    ErrNamesCollide => "{0} and {1} name the same file.", "{0} và {1} trùng tên nhau.";
+    ErrNoHtmlEntry => "The ZIP has no HTML page to open.", "File ZIP không có trang HTML nào để mở.";
+    ErrOfficeUnreadable => "The file is damaged, or not a Word, PowerPoint or Excel file.", "File bị hỏng hoặc không phải file Word, PowerPoint, Excel.";
+    ErrFileTypeRefused => "{0}: only images (PNG, JPG, SVG…) and fonts.", "{0}: chỉ nhận ảnh (PNG, JPG, SVG…) và font.";
     ErrNotMotion => "This project is not a motion video, so it has no film to render. Make one with Motion on Home.", "Project này không phải video chuyển động nên không có gì để render. Hãy tạo project bằng Motion ở Trang chủ.";
     // What was not done, then why ({0}); an internal failure ends the
     // sentence with "Try again." instead (`api::failure`, QA-081).
@@ -286,6 +301,7 @@ messages! {
     ReportIssueFailed => "Could not prepare the issue report: {0}", "Không chuẩn bị được báo cáo lỗi: {0}";
     MediaQueueFailed => "Could not start the generation: {0}", "Không bắt đầu tạo được: {0}";
     ScreenshotAttachFailed => "Could not attach the screenshot: {0}", "Không đính kèm được ảnh chụp: {0}";
+    PendingAttachFailed => "Could not attach the files and @ mentions to the first message: {0}", "Không gắn được file và mục @ vào tin nhắn đầu: {0}";
     SketchAttachFailed => "Could not attach the sketch: {0}", "Không đính kèm được sketch: {0}";
 
     // Home
@@ -1359,6 +1375,7 @@ messages! {
     McpConnect => "Sign in", "Đăng nhập";
     McpSignedIn => "Signed in", "Đã đăng nhập";
     McpSignOut => "Sign out", "Đăng xuất";
+    McpSignOutFailed => "Could not sign out: {0}", "Không đăng xuất được: {0}";
     McpFinishInBrowser => "Finish signing in in the browser, then test again.", "Đăng nhập xong trong trình duyệt rồi bấm Kiểm tra lại.";
     McpNoServers => "No MCP servers yet.", "Chưa có MCP server nào.";
     McpNotSavedYet => "Not saved yet: {0} needs a command or URL.", "Chưa lưu: {0} cần command hoặc URL.";

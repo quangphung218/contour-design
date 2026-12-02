@@ -619,6 +619,17 @@ try {
   const href = await runRow.locator('a').getAttribute('href');
   assert.ok((await api('/api/projects')).body.projects.some((p) => href === `/projects/${p.id}` && p.name.startsWith('Friday notes · ')), 'history links the run project');
   await page.screenshot({ path: OUT + 'automations.png' });
+  // A delete the daemon refuses says so on the row, and the routine stays
+  // (#442: the list used to reload as if it had gone).
+  const refuseDelete = (route) => route.request().method() === 'DELETE'
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'CONFLICT', message: 'busy' } }) })
+    : route.fallback();
+  await page.route('**/api/routines/*', refuseDelete);
+  await edited.getByTestId('routine-delete').click();
+  await edited.getByTestId('routine-delete-confirm').click();
+  await edited.locator('.error-text', { hasText: 'Could not delete' }).waitFor();
+  assert.equal((await api('/api/routines')).body.routines.length, 1, 'a refused delete keeps the routine');
+  await page.unroute('**/api/routines/*', refuseDelete);
   await edited.getByTestId('routine-delete').click();
   await edited.getByTestId('routine-delete-confirm').click();
   await until(async () => (await api('/api/routines')).body.routines.length === 0, 'routine deleted');
@@ -653,6 +664,30 @@ try {
   await page.getByTestId('tab-everywhere').click();
   await page.getByTestId('copy-agent-guide').click();
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /od daemon start/);
+  // MCP sign-out the daemon refuses (a token file it cannot read): the row
+  // still says signed in, and why (#442: it said signed out while the
+  // token was still used).
+  const signedIn = { id: 'linear', transport: 'http', url: 'http://127.0.0.1:9/mcp', auth: 'oauth', oauth: { connected: true } };
+  const serversRoute = (route) => route.request().method() === 'GET'
+    ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ servers: [signedIn] }) })
+    : route.fallback();
+  let signOuts = 0;
+  const oauthRoute = (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    signOuts++;
+    return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'CONFLICT', message: 'the MCP token file cannot be read' } }) });
+  };
+  await page.route('**/api/mcp/servers', serversRoute);
+  await page.route('**/api/mcp/servers/linear/oauth', oauthRoute);
+  await page.goto(BASE + '/integrations');
+  const mcpRow = page.getByTestId('mcp-server');
+  await mcpRow.getByTestId('mcp-sign-out').click();
+  await until(async () => signOuts === 1, 'the sign-out was sent');
+  await mcpRow.getByTestId('mcp-probe').getByText(/^Could not sign out: /).waitFor();
+  assert.equal(await mcpRow.getByText('Signed in', { exact: true }).count(), 1, 'a refused sign-out still says signed in');
+  assert.equal(await mcpRow.getByTestId('mcp-connect').count(), 0, 'a refused sign-out offers no sign-in');
+  await page.unroute('**/api/mcp/servers/linear/oauth', oauthRoute);
+  await page.unroute('**/api/mcp/servers', serversRoute);
   results.integrations = 'ok';
 
   // 6. No message center (an old /inbox link opens Projects, inbox.e2e), rail, Home recent filter.
@@ -686,6 +721,13 @@ try {
   await page.getByTestId('project-search').waitFor();
   assert.equal(await page.getByTestId('project-search').getAttribute('placeholder'), 'Tìm project, conversation, tin nhắn…');
   await page.locator('[data-testid="project-status"][data-status="awaiting_input"]', { hasText: 'Cần trả lời' }).waitFor();
+  // A refused ZIP import reads whole in Vietnamese, the limit kept: no
+  // English reason after the Vietnamese prefix (#441).
+  const tooMany = Object.fromEntries(Array.from({ length: 5001 }, (_, i) => [`p${i}.html`, '']));
+  await page.getByTestId('import-zip-input').setInputFiles({ name: 'Quá nhiều.zip', mimeType: 'application/zip', buffer: zip(tooMany) });
+  const importAlert = page.locator('.error-text[role="alert"]', { hasText: 'Import lỗi' });
+  await importAlert.waitFor();
+  assert.equal(await importAlert.innerText(), 'Import lỗi: File ZIP có hơn 5000 file.');
   await fetch(BASE + '/api/app-config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'en' }) });
   results.vietnamese = 'ok';
 
