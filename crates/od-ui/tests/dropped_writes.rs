@@ -404,27 +404,54 @@ fn no_write_the_user_asked_for_fails_in_silence() {
         "call the writes as `api::…`:\n{}",
         imports.join("\n")
     );
-    let mut problems = Vec::new();
-    for (file, found) in &by_file {
-        let kept = KEPT.iter().find(|(f, _, _)| f == file).map_or(0, |k| k.1);
-        if found.len() != kept {
-            problems.push(format!(
-                "{file}: {} unread, {kept} kept:\n  {}",
-                found.len(),
-                found.join("\n  ")
-            ));
-        }
-    }
-    for (file, n, _) in KEPT {
-        if !by_file.contains_key(*file) {
-            problems.push(format!("{file}: {n} kept, none found (drop it from KEPT)"));
-        }
-    }
+    let problems = kept_problems(&by_file, KEPT);
     assert!(
         problems.is_empty(),
         "a write's failure would go unsaid: show it (`api::failure`, the page's error, \
          the Studio's notice) and put back what was shown, or list it in KEPT with why (#442):\n{}",
         problems.join("\n")
+    );
+}
+
+/// Each file whose unread writes are not exactly the count [`KEPT`] gives
+/// it (one more is new; one fewer leaves room for a new one), and each
+/// entry of `kept` with nothing left to keep.
+fn kept_problems(
+    by_file: &BTreeMap<String, Vec<String>>,
+    kept: &[(&str, usize, &str)],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (file, found) in by_file {
+        let n = kept.iter().find(|(f, _, _)| f == file).map_or(0, |k| k.1);
+        if found.len() != n {
+            problems.push(format!(
+                "{file}: {} unread, {n} kept:\n  {}",
+                found.len(),
+                found.join("\n  ")
+            ));
+        }
+    }
+    for (file, n, _) in kept {
+        if !by_file.contains_key(*file) {
+            problems.push(format!("{file}: {n} kept, none found (drop it from KEPT)"));
+        }
+    }
+    problems
+}
+
+/// KEPT holds the count exactly: a site more, a site fewer and an entry
+/// with nothing left each fail.
+#[test]
+fn kept_counts_are_exact() {
+    let by: BTreeMap<String, Vec<String>> =
+        [("a.rs".to_owned(), vec!["1 x".to_owned(), "2 y".to_owned()])].into();
+    assert!(kept_problems(&by, &[("a.rs", 2, "")]).is_empty());
+    assert_eq!(kept_problems(&by, &[("a.rs", 1, "")]).len(), 1, "one more");
+    assert_eq!(kept_problems(&by, &[("a.rs", 3, "")]).len(), 1, "one fewer");
+    assert_eq!(
+        kept_problems(&by, &[("a.rs", 2, ""), ("b.rs", 1, "")]).len(),
+        1,
+        "gone"
     );
 }
 
@@ -506,6 +533,14 @@ fn each_way_of_dropping_the_answer_is_found() {
             ],
         ),
         ("post_bytes", &["let _ = api::post_bytes(&p, &b).await;"]),
+        (
+            "a tuple in the turbofish",
+            &[
+                "if api::post::<_, (u8, u8)>(&p, &b).await.is_ok() {",
+                "    x();",
+                "}",
+            ],
+        ),
         (
             "put_if_match",
             &["let _ = api::put_if_match::<_, Value>(&p, &b, tag).await;"],

@@ -682,7 +682,7 @@ try {
   await page.goto(BASE + '/integrations');
   const mcpRow = page.getByTestId('mcp-server');
   await mcpRow.getByTestId('mcp-sign-out').click();
-  await until(() => signOuts === 1, 'the sign-out was sent');
+  await until(async () => signOuts === 1, 'the sign-out was sent');
   await mcpRow.getByTestId('mcp-probe').getByText(/^Could not sign out: /).waitFor();
   assert.equal(await mcpRow.getByText('Signed in', { exact: true }).count(), 1, 'a refused sign-out still says signed in');
   assert.equal(await mcpRow.getByTestId('mcp-connect').count(), 0, 'a refused sign-out offers no sign-in');
