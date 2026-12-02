@@ -21,6 +21,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Skill names, triggers and example prompts with quotes or colons read back as written, without stray backslashes (#474).
+- Importing memory files keeps their type when saved with a BOM or under `metadata:` (#474).
 - Quitting or updating while a run is still being recorded keeps its data folder locked until Contour has exited (#470).
 - A comment whose slide was replaced stays where its pin showed instead of jumping to another slide (#466).
 - Settings marks the first section when it opens before its settings arrive, not the last one (#461).
