@@ -20,6 +20,10 @@ pub use tokens::{OAuthStatus, TokenStore};
 pub enum McpError {
     #[error("{0}")]
     Invalid(String),
+    /// A file there that cannot be read (the token file): nothing was
+    /// written over it.
+    #[error("{0}")]
+    Unreadable(String),
     #[error("the server requires sign-in (OAuth)")]
     NeedsAuth { resource_metadata: Option<String> },
     #[error("MCP: {0}")]
