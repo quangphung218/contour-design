@@ -56,7 +56,7 @@ def cargo_tree(spec, target, locked):
     """{(name, version, path): {"target": set, "host": set}} of one build;
     a side the package is not built on is missing."""
     cmd = ["cargo", "tree", *spec, "-e", "normal,build,dev", "--target", target,
-           "-f", "{p}|{f}"]
+           "-f", "{p}|{f}", "--color", "never"]  # CI sets CARGO_TERM_COLOR=always
     # --check (CI) may fetch what it lacks; writing works offline.
     cmd.append("--locked" if locked else "--offline")
     run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)

@@ -61,5 +61,12 @@ path = "tests/it.rs"
 name = "m5"
 path = "tests/m5.rs"
 
+# Alone in its binary: a property whose bar (a third of the lists clap
+# takes) sits near its mean. Among the crate's other tests, run at once, it
+# failed 5 of 10 runs; alone 5 of 50, as on main (7 of 50). Cause not found.
+[[test]]
+name = "subcommand_prop"
+path = "tests/subcommand_prop.rs"
+
 [lints]
 workspace = true
