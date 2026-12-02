@@ -62,6 +62,11 @@ pub struct AppConfig {
     /// first run (no onboarding). Never sent back.
     #[serde(default, skip_serializing)]
     pub config_unreadable: bool,
+    /// `media-config.json` is there but cannot be read: the daemon says so
+    /// beside the settings (`mediaConfigUnreadable`) and refuses to save
+    /// over it. Never sent back.
+    #[serde(default, skip_serializing)]
+    pub media_config_unreadable: bool,
     /// UI language tag (`en`, `vi`); absent: follow the browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
@@ -217,6 +222,19 @@ mod tests {
         let mut next = c.clone();
         next.theme = Theme::Dark;
         assert_eq!(next.patch_since(&c), json!({"theme": "dark"}));
+    }
+
+    /// The media flag is read and never sent back either (#476).
+    #[test]
+    fn the_media_flag_stays_here() {
+        let c = config(json!({"theme": "dark", "mediaConfigUnreadable": true}));
+        assert!(c.media_config_unreadable);
+        assert!(!c.config_unreadable);
+        assert!(c.extra.is_empty());
+        assert_eq!(c.to_patch().get("mediaConfigUnreadable"), None);
+        let mut next = c.clone();
+        next.theme = Theme::Light;
+        assert_eq!(next.patch_since(&c), json!({"theme": "light"}));
     }
 
     #[test]

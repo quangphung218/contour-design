@@ -175,7 +175,11 @@ pub struct Planted {
     pub entries: Entries,
 }
 
-fn fifo(path: &Path) {
+/// Makes a FIFO at `path` (a test of a read that must never wait on one).
+///
+/// # Panics
+/// When it cannot be made.
+pub fn fifo(path: &Path) {
     nix::unistd::mkfifo(path, nix::sys::stat::Mode::from_bits_truncate(0o644))
         .unwrap_or_else(|e| panic!("mkfifo {}: {e}", path.display()));
 }

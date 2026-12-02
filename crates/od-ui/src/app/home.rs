@@ -932,8 +932,11 @@ fn WorkingDirItems(dir: RwSignal<Option<String>>, tasks: Tasks) -> impl IntoView
             }
             dir.set(Some(canonical.clone()));
             // Detached: leaving Home right after the pick still records it.
+            // Not recorded (an unreadable settings file) is said (#476).
             detached(async move {
-                let _ = shell.add_recent_dir(&canonical).await;
+                if let Err(e) = shell.add_recent_dir(&canonical).await {
+                    shell.notice.set(Some(e));
+                }
             });
         });
     };

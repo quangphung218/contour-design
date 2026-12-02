@@ -21,9 +21,18 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    Code outside `src/routes/ui.rs` writes app config only through `patch_config`, never the file directly.
    A file there that cannot be read (not a JSON object, a link, a FIFO, past 4 MB: `read_stored`, through
    `od_fs::nofollow`) is never written over: every write answers 409, `GET` answers `{"configUnreadable": true}`
-   (never stored), and the UI skips onboarding and says so in Settings (decision #14).
+   (never stored), and the UI skips onboarding and says so on every page (decision #14).
    - `tests/manage.rs::two_recent_folders_added_at_once_both_stay`
    - `tests/ui.rs::an_unreadable_app_config_is_never_written_over`, `::the_unreadable_flag_is_never_stored`
+   The same holds for `media-config.json` (`od_media::config::ConfigFile::read_stored`, `read_for_write`: `PUT /api/media/config`
+   answers 409, `GET` says `configUnreadable`) and the MCP token file (`od_mcp_client::TokenStore`: every write is a 409; a server
+   moved or removed is refused before `mcp-config.json` is saved, since its token would go to the new URL; a sign-in is refused
+   before any request; a token is sent only to the URL it was given for). Every answer of the app config says
+   `mediaConfigUnreadable` (never stored) so the UI shows one notice on every page (#437, #476).
+   - `tests/ui.rs::an_unreadable_media_config_is_never_written_over_and_said_everywhere`,
+     `../od-media/src/config.rs::an_unreadable_config_is_never_written_over`, `../od-media/tests/key_prop.rs::a_config_that_does_not_parse_is_never_written_over`
+   - `tests/platform_mcp.rs::an_unreadable_token_file_is_never_written_over`,
+     `../od-mcp-client/src/tokens.rs::an_unreadable_token_file_is_never_written_over`, `../od-mcp-client/src/oauth.rs::a_token_goes_only_to_the_url_it_was_given_for`
 2. `PUT /api/app-config` is an RFC 7396 merge patch: objects merge, `null` removes at any depth,
    arrays replace (`src/routes/ui.rs:merge_patch`, `merge_object`).
    - `src/routes/ui.rs::merge_null_removes`, `src/routes/ui.rs::merge_is_recursive_for_objects`
@@ -321,6 +330,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 - Without `savedRoute` the server cannot tell "this window moved the host" from "this window is stale" (#246).
 - A list setting under RFC 7396 replaces whole; give it its own locked route (#246).
 - `PUT /api/media/config` still replaces its whole map: separate store, left as is in #246.
+  It starts from `read_for_write`, never `read` (empty on an unreadable file): the stored keys would go (#437).
 - A new listing or export that ships files must filter draft images; handoff was missed once (#200).
 - A `tokio::spawn` or `spawn_blocking` drops the request's span: use `crate::spawn`, or its lines lose the id (the static test refuses it).
 - Two fmt layers with the same field formatter share a span's formatted fields; the file got the console's colors.

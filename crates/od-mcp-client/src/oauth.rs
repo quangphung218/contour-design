@@ -303,7 +303,9 @@ impl Flows {
 /// Starts an authorization for `server`; returns the URL to open.
 ///
 /// # Errors
-/// Discovery or registration failures.
+/// Discovery or registration failures; [`McpError::Unreadable`] before
+/// any request when the token file cannot be read (the sign-in could not
+/// be kept, and a registration would be one more client for nothing).
 pub async fn begin(
     http: &reqwest::Client,
     server: &McpServer,
@@ -316,6 +318,7 @@ pub async fn begin(
         .url
         .as_deref()
         .ok_or_else(|| McpError::Invalid("OAuth needs an http server".into()))?;
+    tokens.check_writable()?;
     let d = discover(http, server_url, hint).await?;
     let client_id = match (&server.oauth_client_id, tokens.client_id(&d.issuer)) {
         (Some(id), _) => id.clone(),
@@ -449,15 +452,25 @@ pub async fn finish(
 }
 
 /// The server's access token, refreshed first when it is about to expire.
-/// `None` when there is none or the refresh failed (the agent then meets
-/// the server's 401 and the user reconnects).
+/// `None` when there is none, when it was given for another URL than the
+/// server's now (RFC 8707: a token never goes to a host it was not given
+/// for, whatever the token file says), or when the refresh failed (the
+/// agent then meets the server's 401 and the user reconnects).
 pub async fn access_token(
     http: &reqwest::Client,
     tokens: &TokenStore,
-    server_id: &str,
+    server: &McpServer,
     now_ms: i64,
 ) -> Option<String> {
+    let server_id = server.id.as_str();
     let stored = tokens.get(server_id)?;
+    if !is_bound_to(&stored, server) {
+        tracing::warn!(
+            server = server_id,
+            "an MCP token given for another URL is not sent"
+        );
+        return None;
+    }
     if !stored.is_stale(now_ms) {
         return Some(stored.access_token);
     }
@@ -492,6 +505,15 @@ pub async fn access_token(
             None
         }
     }
+}
+
+/// Whether `token` was given for `server` at its URL now.
+fn is_bound_to(token: &StoredToken, server: &McpServer) -> bool {
+    server
+        .url
+        .as_deref()
+        .and_then(|u| check_url(u).ok())
+        .is_some_and(|u| u.as_str() == token.resource)
 }
 
 #[cfg(test)]
@@ -578,5 +600,41 @@ mod tests {
             },
         );
         assert!(flows.take("st").is_none());
+    }
+
+    fn http_server(url: &str) -> McpServer {
+        serde_json::from_value(serde_json::json!({"id": "s", "transport": "http", "url": url}))
+            .unwrap()
+    }
+
+    /// A token kept for a server whose URL changed since (a token file
+    /// that could not be read when the URL changed, then fixed) never goes
+    /// to the new host (#437 review).
+    #[tokio::test]
+    async fn a_token_goes_only_to_the_url_it_was_given_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = TokenStore::new(dir.path().join("t.json"));
+        let resource = check_url("https://a.example/mcp").unwrap().to_string();
+        tokens
+            .put(
+                "s",
+                StoredToken {
+                    access_token: "at-a".into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    token_endpoint: "https://a.example/token".into(),
+                    client_id: "c".into(),
+                    resource,
+                },
+            )
+            .unwrap();
+        let http = reqwest::Client::new();
+        let same = http_server("https://a.example/mcp");
+        let moved = http_server("https://b.example/mcp");
+        assert_eq!(
+            access_token(&http, &tokens, &same, 0).await.as_deref(),
+            Some("at-a")
+        );
+        assert_eq!(access_token(&http, &tokens, &moved, 0).await, None);
     }
 }
