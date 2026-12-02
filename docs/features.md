@@ -53,7 +53,7 @@ history.
 by run status. Rename, duplicate, delete (also several at once), filter and
 sort; **Cmd/Ctrl+K** searches projects and conversations.
 
-- **Open a folder as a project**: Project ▸ Open Folder… (Cmd+O) in the
+- **Open a folder as a project**: File ▸ Open Folder… (Cmd+O) in the
   desktop app, or the folder button on Projects.
 - **Import ZIP**: a Claude Design export becomes a project; its entry HTML
   file is detected.
@@ -354,10 +354,14 @@ files under the data folder and the API returns them masked.
   sidecar process.
 - It shares the data folder with `od`. If an `od` daemon already owns it,
   the app says so and quits; stop `od` first.
-- **Project ▸ Open Folder…** (Cmd+O), **Help** ▸ Documentation, Check for
+- **File** ▸ New Design (Cmd+N, Home with the brief focused), New
+  Conversation (Shift+Cmd+N, in a Studio), Open Folder… (Cmd+O), Import
+  ZIP…; **View** ▸ Back (Cmd+[) and Forward (Cmd+]), Alt+← / Alt+→ on
+  Windows and Linux, and a Mac mouse's back and forward buttons, all
+  asking first when a comment is not sent; **Help** ▸ Documentation, Check for
   Updates… (below), Report Issue (copies a diagnostics summary with the last
   lines of the app log and opens the log folder), Show Data Folder, Keyboard
-  Shortcuts, Command Palette.
+  Shortcuts (Cmd+/), Command Palette (Cmd+K).
 - **Check for Updates** (Help menu, or Settings ▸ About ▸ Check for
   updates) asks GitHub Releases for the newest release, pre-releases
   included, and shows its version with View release (the release page,

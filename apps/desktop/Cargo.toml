@@ -52,6 +52,7 @@ base64.workspace = true
 minisign = "0.10"
 tauri = { version = "2", features = ["test"] }
 tempfile.workspace = true
+zip.workspace = true
 
 # The workspace's lints, but `unsafe_code` denied rather than forbidden:
 # `src/js_dialogs.rs` allows it to add Objective-C methods (QA-064,

@@ -23,14 +23,16 @@ mod web_process;
 
 use anyhow::Context;
 use od_content::{ContentRoots, ContentStore};
+use od_server::routes::manage::import_zip;
 use od_server::routes::ui::import_folder;
 use od_server::{
     AppState, DaemonLock, Platform, Preview, RunContext, ServerConfig, open_runs,
     resolve_resource_root, router,
 };
 use od_store::{DataDir, Store};
+use std::io::Read as _;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{Menu, MenuItem, Submenu};
@@ -51,6 +53,15 @@ const KEYS_JS: &str = include_str!("keys.js");
 const BACKGROUND_THROTTLING: tauri::utils::config::BackgroundThrottlingPolicy =
     tauri::utils::config::BackgroundThrottlingPolicy::Throttle;
 const OPEN_FOLDER_MENU_ID: &str = "open-folder";
+/// File ▸ Import ZIP…: a Claude Design export, picked here (the page's
+/// file field opens only on a click in the page).
+const IMPORT_ZIP_MENU_ID: &str = "import-zip";
+/// Items the page carries out, through its leave guard: the id is the
+/// `od:menu` detail (od-ui `AppCommands`).
+const NEW_DESIGN_MENU_ID: &str = "new-design";
+const NEW_CONVERSATION_MENU_ID: &str = "new-conversation";
+const BACK_MENU_ID: &str = "back";
+const FORWARD_MENU_ID: &str = "forward";
 const SHORTCUTS_MENU_ID: &str = "help-shortcuts";
 const PALETTE_MENU_ID: &str = "help-palette";
 const SETTINGS_MENU_ID: &str = "app-settings";
@@ -1125,29 +1136,112 @@ fn open_folder_from_menu(app: &AppHandle) {
         let Some(daemon) = handle.try_state::<Daemon>() else {
             return;
         };
-        let listens = with_shell(&handle, ShellState::listens).unwrap_or(false);
-        let way = match import_folder(&daemon.state.store, &path, None) {
-            Ok((project, _)) => open_project_way(listens, &daemon.url, &project.id),
+        match import_folder(&daemon.state.store, &path, None) {
+            Ok((project, _)) => open_imported(&handle, &daemon.url, &project.id),
             Err(e) => {
                 handle
                     .dialog()
                     .message(format!("Could not open {}: {e}", path.display()))
                     .title("Open Folder")
                     .show(|_| {});
-                return;
             }
-        };
-        match way {
-            OpenProject::AskPage(detail) => ui_action(&handle, &detail),
-            OpenProject::Navigate(url) => {
-                if let Some(window) = handle.get_webview_window("main") {
-                    show_main(&handle);
-                    let _ = window.navigate(url);
-                }
-            }
-            OpenProject::Nothing => {}
         }
     });
+}
+
+/// File ▸ Import ZIP…: the Claude Design export becomes a project, as on
+/// the Projects page (`POST /api/import/claude-design`, the same checks),
+/// and its Studio opens. A refusal goes to the page, which words it in
+/// its language (`import-failed:`, od-ui `IMPORT_FAILED_MENU`).
+fn import_zip_from_menu(app: &AppHandle) {
+    let handle = app.clone();
+    app.dialog()
+        .file()
+        .add_filter("ZIP", &["zip"])
+        .pick_file(move |picked| {
+            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+                return;
+            };
+            // Off the dialog's callback: reading and writing 100 MB takes a while.
+            std::thread::spawn(move || {
+                let Some(daemon) = handle.try_state::<Daemon>() else {
+                    return;
+                };
+                match import_zip_file(&daemon.state.store, &path) {
+                    Ok(project) => open_imported(&handle, &daemon.url, &project),
+                    Err(refusal) => ui_action(&handle, &format!("{IMPORT_FAILED_MENU}{refusal}")),
+                }
+            });
+        });
+}
+
+/// The `od:menu` detail of a refused File ▸ Import ZIP…: this, then the
+/// refusal as the daemon's error body has it (`code`, `message`, `params`).
+const IMPORT_FAILED_MENU: &str = "import-failed:";
+
+/// The most of a picked `.zip` read: past the files' own limit
+/// ([`import_zip::MAX_TOTAL_BYTES`]) and room for every entry's headers,
+/// the archive holds more than an import takes.
+const IMPORT_ZIP_MAX_BYTES: u64 = import_zip::MAX_TOTAL_BYTES + 8 * 1024 * 1024;
+
+/// Imports the Claude Design `.zip` at `path` as a project; its id, or the
+/// refusal as JSON for the page. Reads only a regular file, at most
+/// [`IMPORT_ZIP_MAX_BYTES`].
+fn import_zip_file(store: &Store, path: &Path) -> Result<String, String> {
+    let err = |e: od_server::error::ApiErr| {
+        serde_json::json!({ "code": e.code, "message": e.message, "params": e.params }).to_string()
+    };
+    let unreadable = |e: &dyn std::fmt::Display| {
+        serde_json::json!({ "message": format!("cannot read {}: {e}", path.display()) }).to_string()
+    };
+    let too_large = || {
+        let max_mb = import_zip::MAX_TOTAL_BYTES / (1024 * 1024);
+        serde_json::json!({
+            "code": "ARCHIVE_TOO_LARGE",
+            "message": format!("the archive is larger than {max_mb} MB"),
+            "params": { "maxMb": max_mb.to_string() },
+        })
+        .to_string()
+    };
+    // A FIFO or a device would keep `read` waiting; a folder has no bytes.
+    let meta = std::fs::metadata(path).map_err(|e| unreadable(&e))?;
+    if !meta.is_file() {
+        return Err(unreadable(&"not a file"));
+    }
+    if meta.len() > IMPORT_ZIP_MAX_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(IMPORT_ZIP_MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| unreadable(&e))?;
+    if bytes.len() as u64 > IMPORT_ZIP_MAX_BYTES {
+        return Err(too_large());
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let checked = import_zip::check(&name, &bytes).map_err(err)?;
+    import_zip::import(store, checked)
+        .map(|r| r.project.id)
+        .map_err(|e| err(e.into()))
+}
+
+/// Opens the Studio of `project`, just imported from a menu: through the
+/// page's leave guard when it takes `od:menu`, else loaded at once.
+fn open_imported<R: Runtime>(handle: &AppHandle<R>, daemon: &Url, project: &str) {
+    let listens = with_shell(handle, ShellState::listens).unwrap_or(false);
+    match open_project_way(listens, daemon, project) {
+        OpenProject::AskPage(detail) => ui_action(handle, &detail),
+        OpenProject::Navigate(url) => {
+            if let Some(window) = handle.get_webview_window("main") {
+                show_main(handle);
+                let _ = window.navigate(url);
+            }
+        }
+        OpenProject::Nothing => {}
+    }
 }
 
 /// How File ▸ Open Folder… opens the project the folder was imported as.
@@ -1283,8 +1377,12 @@ struct MenuLabels {
     view: String,
     reload: String,
     fullscreen: String,
-    project: String,
+    new_design: String,
+    new_conversation: String,
     open_folder: String,
+    import_zip: String,
+    back: String,
+    forward: String,
     window: String,
     minimize: String,
     maximize: String,
@@ -1320,8 +1418,12 @@ impl Default for MenuLabels {
             view: s("View"),
             reload: s("Reload"),
             fullscreen: s("Toggle Full Screen"),
-            project: s("Project"),
+            new_design: s("New Design"),
+            new_conversation: s("New Conversation"),
             open_folder: s("Open Folder…"),
+            import_zip: s("Import ZIP…"),
+            back: s("Back"),
+            forward: s("Forward"),
             window: s("Window"),
             minimize: s("Minimize"),
             maximize: s("Zoom"),
@@ -1348,7 +1450,7 @@ impl MenuLabels {
         self
     }
 
-    fn fields_mut(&mut self) -> [&mut String; 31] {
+    fn fields_mut(&mut self) -> [&mut String; 35] {
         [
             &mut self.about,
             &mut self.services,
@@ -1369,8 +1471,12 @@ impl MenuLabels {
             &mut self.view,
             &mut self.reload,
             &mut self.fullscreen,
-            &mut self.project,
+            &mut self.new_design,
+            &mut self.new_conversation,
             &mut self.open_folder,
+            &mut self.import_zip,
+            &mut self.back,
+            &mut self.forward,
             &mut self.window,
             &mut self.minimize,
             &mut self.maximize,
@@ -1384,7 +1490,7 @@ impl MenuLabels {
         ]
     }
 
-    fn into_fields(mut self) -> [String; 31] {
+    fn into_fields(mut self) -> [String; 35] {
         self.fields_mut().map(std::mem::take)
     }
 }
@@ -1432,7 +1538,8 @@ struct Section {
 }
 
 /// The menu bar for `os` (`std::env::consts::OS`), in `l`'s words: the
-/// layout of Tauri's default menu plus Project, Settings and Help's items.
+/// layout of Tauri's default menu plus File's commands, View's history,
+/// Settings and Help's items (#451).
 ///
 /// On macOS, Close Window has no ⌘W: the Studio closes a tab on ⌘W (the
 /// shortcuts dialog), and the menu's key took it first and closed the last
@@ -1472,19 +1579,38 @@ fn menu_spec(l: &MenuLabels, os: &str) -> Vec<Section> {
             ],
         });
     }
-    // Linux has no File menu in Tauri's default either.
+    // File on every OS (Linux had none in Tauri's default): the commands
+    // a desktop user looks for there (#451). Linux keeps no Close Window
+    // or Quit: the window manager's.
+    let mut file = vec![
+        item(NEW_DESIGN_MENU_ID, &l.new_design, Some("CmdOrCtrl+N")),
+        item(
+            NEW_CONVERSATION_MENU_ID,
+            &l.new_conversation,
+            Some("CmdOrCtrl+Shift+N"),
+        ),
+        Entry::Separator,
+        item(OPEN_FOLDER_MENU_ID, &l.open_folder, Some("CmdOrCtrl+O")),
+        item(IMPORT_ZIP_MENU_ID, &l.import_zip, None),
+    ];
+    if !mac {
+        file.extend([
+            Entry::Separator,
+            item(SETTINGS_MENU_ID, &l.settings, Some("CmdOrCtrl+,")),
+        ]);
+    }
     if os != "linux" {
-        let mut entries = vec![close_window.clone()];
+        file.extend([Entry::Separator, close_window.clone()]);
         if !mac {
             // Ours: the OS's ended the app before the page could ask.
-            entries.push(item(QUIT_MENU_ID, &l.quit, None));
+            file.push(item(QUIT_MENU_ID, &l.quit, None));
         }
-        bar.push(Section {
-            id: None,
-            title: l.file.clone(),
-            entries,
-        });
     }
+    bar.push(Section {
+        id: None,
+        title: l.file.clone(),
+        entries: file,
+    });
     bar.push(Section {
         id: None,
         title: l.edit.clone(),
@@ -1498,29 +1624,30 @@ fn menu_spec(l: &MenuLabels, os: &str) -> Vec<Section> {
             native(Native::SelectAll, &l.select_all),
         ],
     });
+    // History, as a browser's: ⌘[ / ⌘] on macOS; Alt+← / Alt+→ elsewhere,
+    // where Ctrl+[ is Esc in the Studio's terminal and the menu takes a
+    // key before the page does.
+    let (back, forward) = if mac {
+        ("CmdOrCtrl+[", "CmdOrCtrl+]")
+    } else {
+        ("Alt+Left", "Alt+Right")
+    };
+    let mut view = vec![
+        item(BACK_MENU_ID, &l.back, Some(back)),
+        item(FORWARD_MENU_ID, &l.forward, Some(forward)),
+    ];
     if mac {
-        bar.push(Section {
-            id: None,
-            title: l.view.clone(),
-            entries: vec![
-                item(RELOAD_MENU_ID, &l.reload, Some("CmdOrCtrl+R")),
-                Entry::Separator,
-                native(Native::Fullscreen, &l.fullscreen),
-            ],
-        });
-    }
-    let mut project = vec![item(
-        OPEN_FOLDER_MENU_ID,
-        &l.open_folder,
-        Some("CmdOrCtrl+O"),
-    )];
-    if !mac {
-        project.push(item(SETTINGS_MENU_ID, &l.settings, Some("CmdOrCtrl+,")));
+        view.extend([
+            Entry::Separator,
+            item(RELOAD_MENU_ID, &l.reload, Some("CmdOrCtrl+R")),
+            Entry::Separator,
+            native(Native::Fullscreen, &l.fullscreen),
+        ]);
     }
     bar.push(Section {
         id: None,
-        title: l.project.clone(),
-        entries: project,
+        title: l.view.clone(),
+        entries: view,
     });
     let mut window = vec![
         native(Native::Minimize, &l.minimize),
@@ -1549,7 +1676,7 @@ fn menu_spec(l: &MenuLabels, os: &str) -> Vec<Section> {
         item(REPORT_MENU_ID, &l.report_issue, None),
         item(DATA_FOLDER_MENU_ID, &l.data_folder, None),
         item(SHORTCUTS_MENU_ID, &l.shortcuts, Some("CmdOrCtrl+/")),
-        item(PALETTE_MENU_ID, &l.palette, None),
+        item(PALETTE_MENU_ID, &l.palette, Some("CmdOrCtrl+K")),
     ]);
     bar.push(Section {
         id: Some(tauri::menu::HELP_SUBMENU_ID),
@@ -1737,6 +1864,11 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             OPEN_FOLDER_MENU_ID => open_folder_from_menu(app),
+            IMPORT_ZIP_MENU_ID => import_zip_from_menu(app),
+            id @ (NEW_DESIGN_MENU_ID
+            | NEW_CONVERSATION_MENU_ID
+            | BACK_MENU_ID
+            | FORWARD_MENU_ID) => ui_action(app, id),
             RELOAD_MENU_ID => reload_from_menu(app),
             SHORTCUTS_MENU_ID => ui_action(app, "shortcuts"),
             PALETTE_MENU_ID => ui_action(app, "palette"),
@@ -2269,15 +2401,228 @@ mod tests {
         };
         assert_eq!(
             titles("macos"),
+            ["Contour", "File", "Edit", "View", "Window", "Help"]
+        );
+        for os in ["windows", "linux"] {
+            assert_eq!(titles(os), ["File", "Edit", "View", "Window", "Help"]);
+        }
+    }
+
+    /// The rows of `menu` (by title) in `os`'s bar: `(id, accelerator)` of
+    /// ours, `None` for a line or the OS's own.
+    fn items(os: &str, menu: &str) -> Vec<Option<(&'static str, Option<&'static str>)>> {
+        menu_spec(&MenuLabels::default(), os)
+            .into_iter()
+            .filter(|s| s.title == menu)
+            .flat_map(|s| s.entries)
+            .map(|e| match e {
+                Entry::Item {
+                    id, accelerator, ..
+                } => Some((id, accelerator)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn file_has_the_everyday_commands_with_their_keys_on_every_os() {
+        // #451: New Design, New Conversation, Open Folder and Import ZIP
+        // in File, with the keys a desktop user expects.
+        let head = [
+            Some((NEW_DESIGN_MENU_ID, Some("CmdOrCtrl+N"))),
+            Some((NEW_CONVERSATION_MENU_ID, Some("CmdOrCtrl+Shift+N"))),
+            None,
+            Some((OPEN_FOLDER_MENU_ID, Some("CmdOrCtrl+O"))),
+            Some((IMPORT_ZIP_MENU_ID, None)),
+        ];
+        let settings = Some((SETTINGS_MENU_ID, Some("CmdOrCtrl+,")));
+        let close = Some((CLOSE_WINDOW_MENU_ID, None));
+        let mut mac = head.to_vec();
+        mac.extend([None, close]);
+        assert_eq!(items("macos", "File"), mac);
+        // Windows: Settings (no app menu there), the OS's Close Window, our Quit.
+        let mut windows = head.to_vec();
+        windows.extend([None, settings, None, None, Some((QUIT_MENU_ID, None))]);
+        assert_eq!(items("windows", "File"), windows);
+        let mut linux = head.to_vec();
+        linux.extend([None, settings]);
+        assert_eq!(items("linux", "File"), linux);
+        // Settings once in each bar.
+        for os in ["macos", "windows", "linux"] {
+            let bar = menu_spec(&MenuLabels::default(), os);
+            let found = rows(&bar)
+                .iter()
+                .filter(|(_, e)| matches!(e, Entry::Item { id, .. } if *id == SETTINGS_MENU_ID))
+                .count();
+            assert_eq!(found, 1, "{os}");
+        }
+    }
+
+    #[test]
+    fn view_goes_back_and_forward_without_taking_the_terminals_keys() {
+        // #451: ⌘[ / ⌘] on macOS. Elsewhere the menu takes a key before the
+        // page and Ctrl+[ is Esc in the Studio's terminal: Alt+← / Alt+→,
+        // as a browser there.
+        assert_eq!(
+            items("macos", "View")[..2],
             [
-                "Contour", "File", "Edit", "View", "Project", "Window", "Help"
+                Some((BACK_MENU_ID, Some("CmdOrCtrl+["))),
+                Some((FORWARD_MENU_ID, Some("CmdOrCtrl+]"))),
             ]
         );
-        assert_eq!(
-            titles("windows"),
-            ["File", "Edit", "Project", "Window", "Help"]
+        for os in ["windows", "linux"] {
+            assert_eq!(
+                items(os, "View"),
+                [
+                    Some((BACK_MENU_ID, Some("Alt+Left"))),
+                    Some((FORWARD_MENU_ID, Some("Alt+Right"))),
+                ],
+                "{os}"
+            );
+        }
+        // No key twice in a bar ("[" and "]" are muda's `BracketLeft` and
+        // `BracketRight`, "Left" and "Right" its arrows).
+        for os in ["macos", "windows", "linux"] {
+            let bar = menu_spec(&MenuLabels::default(), os);
+            let mut keys: Vec<&str> = rows(&bar)
+                .iter()
+                .filter_map(|(_, e)| match e {
+                    Entry::Item {
+                        accelerator: Some(k),
+                        ..
+                    } => Some(*k),
+                    _ => None,
+                })
+                .collect();
+            let all = keys.len();
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), all, "{os}: a key twice");
+        }
+    }
+
+    #[test]
+    fn help_shows_the_palettes_key() {
+        // #451: the menu is where a Mac user learns ⌘K.
+        for os in ["macos", "windows", "linux"] {
+            assert!(
+                items(os, "Help").contains(&Some((PALETTE_MENU_ID, Some("CmdOrCtrl+K")))),
+                "{os}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_new_items_are_carried_out_by_the_page() {
+        // The page runs them through its leave guard (`od:menu`, od-ui
+        // `AppCommands`); Import ZIP opens its Studio as Open Folder does.
+        let code = shipped(include_str!("main.rs"));
+        let menu = hook_args(&code, ".on_menu_event(")
+            .concat()
+            .split_whitespace()
+            .collect::<String>();
+        assert!(
+            menu.contains(
+                "id@(NEW_DESIGN_MENU_ID|NEW_CONVERSATION_MENU_ID|BACK_MENU_ID|FORWARD_MENU_ID)=>ui_action(app,id)"
+            ),
+            "{menu}"
         );
-        assert_eq!(titles("linux"), ["Edit", "Project", "Window", "Help"]);
+        assert!(
+            menu.contains("IMPORT_ZIP_MENU_ID=>import_zip_from_menu(app)"),
+            "{menu}"
+        );
+        for (id, detail) in [
+            (NEW_DESIGN_MENU_ID, "new-design"),
+            (NEW_CONVERSATION_MENU_ID, "new-conversation"),
+            (BACK_MENU_ID, "back"),
+            (FORWARD_MENU_ID, "forward"),
+        ] {
+            assert_eq!(id, detail);
+        }
+        let body = fn_bodies(&code, "import_zip_from_menu")
+            .concat()
+            .split_whitespace()
+            .collect::<String>();
+        assert!(
+            body.contains("Ok(project)=>open_imported(&handle,&daemon.url,&project)"),
+            "{body}"
+        );
+        assert!(body.contains("Err(refusal)=>ui_action(&handle,"), "{body}");
+        assert!(
+            include_str!("main.rs").contains(r#"&format!("{IMPORT_FAILED_MENU}{refusal}")"#),
+            "the refusal goes to the page after its marker"
+        );
+    }
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn import_zip_from_the_menu_makes_the_project_or_says_why_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(DataDir::new(dir.path().join("data"))).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let refusal = |r: Result<String, String>| -> serde_json::Value {
+            serde_json::from_str(&r.unwrap_err()).unwrap()
+        };
+        // A Claude Design export: a project, named after the file.
+        let good = file("Tea Shop.zip", &zip_of(&[("index.html", b"<h1>Tea</h1>")]));
+        let id = import_zip_file(&store, &good).unwrap();
+        let project = store.get_project(&id).unwrap();
+        assert_eq!(project.name, "Tea Shop");
+        // Refused with the daemon's code and values, for the page to word.
+        let no_html = file("styles.zip", &zip_of(&[("a.css", b"p{}")]));
+        assert_eq!(
+            refusal(import_zip_file(&store, &no_html))["code"],
+            "NO_HTML_ENTRY"
+        );
+        let not_zip = file("notes.zip", b"plain text");
+        assert_eq!(
+            refusal(import_zip_file(&store, &not_zip))["code"],
+            "NOT_AN_ARCHIVE"
+        );
+        // Larger than any import takes: not read.
+        let big = dir.path().join("big.zip");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(IMPORT_ZIP_MAX_BYTES + 1)
+            .unwrap();
+        let too_large = refusal(import_zip_file(&store, &big));
+        assert_eq!(too_large["code"], "ARCHIVE_TOO_LARGE");
+        assert_eq!(too_large["params"]["maxMb"], "100");
+        // Not a file: a folder (a FIFO would keep the read waiting).
+        let folder = dir.path().join("folder.zip");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(
+            refusal(import_zip_file(&store, &folder))["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("not a file"))
+        );
+        #[cfg(unix)]
+        {
+            let fifo = dir.path().join("fifo.zip");
+            let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+            if made.is_ok_and(|s| s.success()) {
+                assert!(import_zip_file(&store, &fifo).is_err());
+            }
+        }
+        assert_eq!(
+            store.list_projects().unwrap().len(),
+            1,
+            "a refused import leaves no project"
+        );
     }
 
     #[test]
@@ -2784,19 +3129,27 @@ mod tests {
             open_project_way(false, &daemon, "0f3c-id"),
             OpenProject::Navigate(Url::parse("http://127.0.0.1:7456/projects/0f3c-id").unwrap())
         );
-        // The wiring: the way is taken before the import, and the shell
-        // navigates only when the page takes no menu.
+        // The wiring: the imported project opens through `open_imported`,
+        // which navigates only when the page takes no menu.
         let code = shipped(include_str!("main.rs"));
-        let body = fn_bodies(&code, "open_folder_from_menu")
+        let opens = fn_bodies(&code, "open_folder_from_menu")
             .concat()
             .split_whitespace()
             .collect::<String>();
         assert!(
-            body.contains("with_shell(&handle,ShellState::listens)"),
+            opens.contains("Ok((project,_))=>open_imported(&handle,&daemon.url,&project.id)"),
+            "{opens}"
+        );
+        let body = fn_bodies(&code, "open_imported")
+            .concat()
+            .split_whitespace()
+            .collect::<String>();
+        assert!(
+            body.contains("with_shell(handle,ShellState::listens)"),
             "{body}"
         );
         assert!(
-            body.contains("OpenProject::AskPage(detail)=>ui_action(&handle,&detail)"),
+            body.contains("OpenProject::AskPage(detail)=>ui_action(handle,&detail)"),
             "{body}"
         );
         assert_eq!(body.matches(".navigate(").count(), 1, "{body}");

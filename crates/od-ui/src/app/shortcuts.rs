@@ -14,12 +14,24 @@ pub fn modifier() -> &'static str {
     if mac { "⌘" } else { "Ctrl+" }
 }
 
-/// Groups of (keys, what they do); `{m}` is the platform modifier.
+/// The history keys: the app's (View ▸ Back / Forward) and a browser's.
+fn history_keys(mac: bool) -> &'static str {
+    if mac {
+        "⌘[ / ⌘]"
+    } else {
+        "Alt+← / Alt+→"
+    }
+}
+
+/// Groups of (keys, what they do); `{m}` is the platform modifier,
+/// `{history}` [`history_keys`].
 const GROUPS: [(T, &[(&str, T)]); 5] = [
     (
         T::ShortcutsGeneral,
         &[
             ("{m}K", T::CommandPalette),
+            ("{m}N", T::NewDesign),
+            ("{history}", T::ShortcutBackForward),
             ("{m},", T::NavSettings),
             ("{m}B", T::ShortcutToggleSidebar),
             // `?` in the page; {m}/ is Help ▸ Keyboard Shortcuts in the app.
@@ -31,6 +43,7 @@ const GROUPS: [(T, &[(&str, T)]); 5] = [
         T::ShortcutsStudio,
         &[
             ("{m}P", T::QuickOpen),
+            ("{m}⇧N", T::NewConversation),
             ("{m}T", T::NewTab),
             ("{m}B", T::ToggleFilesPanel),
             ("{m}W", T::CloseTab),
@@ -80,6 +93,7 @@ const GROUPS: [(T, &[(&str, T)]); 5] = [
 pub fn ShortcutsDialog() -> impl IntoView {
     let shell = Shell::get();
     let m = modifier();
+    let history = history_keys(m == "⌘");
     // Closed on the next task: closing inside a click would drop the
     // listeners the same click still reaches on its way up (microtasks run
     // between listeners, so a spawned future is not late enough).
@@ -104,7 +118,7 @@ pub fn ShortcutsDialog() -> impl IntoView {
                                     .map(|(keys, label)| view! {
                                         <div class="shortcut-row">
                                             <dt>{t(*label)}</dt>
-                                            <dd><kbd>{keys.replace("{m}", m).replace("{space}", t(T::KeySpace))}</kbd></dd>
+                                            <dd><kbd>{keys.replace("{m}", m).replace("{history}", history).replace("{space}", t(T::KeySpace))}</kbd></dd>
                                         </div>
                                     })
                                     .collect_view()}

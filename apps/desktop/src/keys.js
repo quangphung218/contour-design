@@ -42,4 +42,18 @@
     if (editsText(path[0] || e.target)) return;
     e.preventDefault();
   }, true);
+  // A mouse's back and forward buttons (4 and 5: `button` 3 and 4) go
+  // through the app's history, as in a browser (#451). Only the app's own
+  // page on a Mac, where WKWebView does nothing on them; WebView2 goes back
+  // by itself (twice with this), and other webviews are left as they are.
+  // A design's frame has a history of its own, which these buttons leave
+  // alone. The page's leave guard takes the `popstate` and asks first
+  // (QA-022).
+  if (window.top === window && /Mac OS/.test(navigator.userAgent)) {
+    window.addEventListener('mouseup', function (e) {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      if (e.button === 3) history.back(); else history.forward();
+    }, true);
+  }
 })();

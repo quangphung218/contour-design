@@ -47,6 +47,9 @@ Paths below are relative to this folder.
    `leave_then` for full loads and menus. "Unsent" counts an image still uploading (`CommentDraft::unsent`).
    - `src/app/preview_comments.rs::an_image_on_its_way_is_work_not_sent`
    - e2e `e2e/qa/drafts.qa.mjs:"DL-14"`, `e2e/qa/drafts.qa.mjs:"DL-31"`
+   The desktop menu's New Design, New Conversation, Back and Forward and their keys run in `src/app/commands.rs`
+   (`AppCommands`, in the router); the same command again within 300 ms is one press seen by the menu and the page.
+   - `src/app/commands.rs::one_press_seen_by_key_and_menu_runs_once`; e2e `e2e/routes.e2e.mjs` (#451), `e2e/keys.e2e.mjs`
    A handler (click, key, pick) opens a page with `use_open_after_click`, on the next task: leaving inside
    the event drops listeners it still passes through (#332).
    - `tests/click_navigate.rs` (source scan: every `navigate(` call listed in `KEPT` with why); e2e `e2e/routes.e2e.mjs`
