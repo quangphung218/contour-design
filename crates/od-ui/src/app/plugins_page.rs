@@ -2929,6 +2929,87 @@ mod tests {
         }
     }
 
+    /// For every code point, [`is_hidden_char`] (and so [`has_hidden`])
+    /// is Unicode's `Default_Ignorable_Code_Point` or `Bidi_Control`: LRM,
+    /// RLM, ALM, variation selectors, the soft hyphen among them (classes
+    /// P8 of the fix history: 5a336309, 0b4e675d, 72f53f04).
+    #[test]
+    fn a_character_is_hidden_exactly_when_unicode_says_so() {
+        use icu_properties::CodePointSetData;
+        use icu_properties::props::{BidiControl, DefaultIgnorableCodePoint};
+        let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+        let bidi = CodePointSetData::new::<BidiControl>();
+        let wrong: Vec<String> = (0..=0x10_FFFF_u32)
+            .filter_map(char::from_u32)
+            .filter(|&c| {
+                let unicode = ignorable.contains(c) || bidi.contains(c);
+                is_hidden_char(c) != unicode || has_hidden(&c.to_string()) != unicode
+            })
+            .map(|c| format!("U+{:04X}", u32::from(c)))
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        for c in [
+            '\u{200E}',
+            '\u{200F}',
+            '\u{061C}',
+            '\u{FE0F}',
+            '\u{E0100}',
+            '\u{00AD}',
+        ] {
+            assert!(is_hidden_char(c), "{c:?}");
+        }
+    }
+
+    /// Text drawn with hidden characters among letters people read: the
+    /// marked parts put back together are the text, no shown part holds a
+    /// hidden character, every hidden one is marked alone, two shown parts
+    /// never touch, and [`has_hidden`] says whether any was marked.
+    #[test]
+    fn the_review_marks_hidden_characters_and_keeps_the_text() {
+        use proptest::prelude::*;
+        let hidden: Vec<char> = HIDDEN
+            .iter()
+            .flat_map(|&(a, b)| [a, b, a + (b - a) / 2])
+            .filter_map(char::from_u32)
+            .collect();
+        let ch = prop_oneof![
+            3 => any::<char>(),
+            2 => prop::sample::select(vec!['a', ' ', '\n', 'ư', 'e', '\u{0301}', '👩', 'ب', '\u{200A}', '\u{2010}']),
+            2 => prop::sample::select(hidden),
+        ];
+        let text = prop::collection::vec(ch, 0..24).prop_map(|v| v.into_iter().collect::<String>());
+        let mut runner = proptest::test_runner::TestRunner::new(od_testkit::config());
+        let result = runner.run(&text, |text| {
+            let parts = mark_hidden(&text);
+            let mut back = String::new();
+            for (i, part) in parts.iter().enumerate() {
+                match part {
+                    Shown::Text(t) => {
+                        prop_assert!(
+                            !t.is_empty() && !t.chars().any(is_hidden_char),
+                            "{:?}",
+                            parts
+                        );
+                        let after_text = i > 0 && matches!(parts[i - 1], Shown::Text(_));
+                        prop_assert!(!after_text, "{:?}", parts);
+                        back.push_str(t);
+                    }
+                    Shown::Hidden(c) => {
+                        prop_assert!(is_hidden_char(*c), "{:?}", parts);
+                        back.push(*c);
+                    }
+                }
+            }
+            prop_assert_eq!(&back, &text);
+            let marked = parts.iter().any(|p| matches!(p, Shown::Hidden(_)));
+            prop_assert_eq!(has_hidden(&text), marked, "{:?}", text);
+            Ok(())
+        });
+        if let Err(e) = result {
+            panic!("{e}");
+        }
+    }
+
     #[test]
     fn an_agent_skill_named_like_a_bundled_one_in_any_case_or_form_is_taken() {
         let b = bundled_keys(["ad-creative", "caf\u{e9}"].into_iter());
