@@ -116,7 +116,16 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/duplicate.rs` (six versions kept and restored, original unchanged; names; chat; closed history; links;
       too large; a copy cut short reads as no history,
       then saved or left marked, duplicates again)
-
+    A duplicate (and a ZIP import, `Store::create_project_staged`) is made off the list (#439): files go into
+    `projects/.copying-<id>` (`mkdir`, marked `.contour-copying`) with no sync per file (`files::Durability::Later`,
+    names spelled by `files::StagedNames`, as `as_on_disk` would), the folder is flushed once (`files::flush_staged`),
+    then renamed to `<id>` in the transaction that adds the row (the copy's name, ` (2)`…, chosen there too); the mark
+    goes after the commit. A failure or `Store::stop_long_work` (the daemon closing) removes the folder; at start-up
+    `Store::sweep_unfinished_copies` removes `.copying-*` and a marked `<id>` with no row.
+    - `tests/duplicate.rs::a_project_made_staged_is_listed_only_once_complete`, `::a_copy_stopped_or_failed_leaves_nothing`,
+      `::a_copy_stopped_meanwhile_ends_at_its_next_file`, `::two_copies_at_once_get_two_names`, `::copies_cut_short_by_a_crash_are_swept`
+    - `src/staged_tests.rs` (one flush, not a sync a file; a failure between rename and commit; a file or history unreadable),
+      `src/files.rs::staged_names_spell_as_the_disk_would`; `../od-server/tests/shutdown_copy.rs` (SIGTERM mid-copy)
 14. A comment on a slide stands on the page it was made on: `page_digest` (sha256 hex of its text,
     `versions::content_digest`; NULL for one made before the column: the history's current page). That page
     is always in the file's history: a new comment keeps the page on disk there first, and a history keeps
@@ -142,6 +151,15 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `tests/comment_pages_prop.rs` (model-based: random seen writes, moves, restores, versions, outside writes and
       comments, held against `od_testkit::slides`),
       `src/versions.rs::a_manifest_that_is_no_file_is_not_read`, `tests/store.rs::a_database_from_before_page_digest_keeps_its_comments`
+15. A project name has no control character (a line break or tab becomes a space) and at most 160 characters,
+    made, renamed or copied; nothing left is `name required` (`store.rs:clean_name`, #443).
+    - `tests/duplicate.rs::a_project_name_has_no_control_characters_and_160_at_most`
+16. A finished message stores its text once (#444): `chat::compact_events` folds `text_delta` runs and makes each run
+    that `content` holds next a `text_span` (bytes of `content`); text it does not hold stays a `text_delta`. Applied when
+    the turn ends and when a message is read (data from before is sent compact too); `chat::expand_text_spans` undoes it
+    for the transcript export. The run's own events (`/api/runs/<id>/events`) keep every delta.
+    - `src/chat.rs::compacted_events_show_the_same_turn`, `::a_long_turn_is_stored_and_listed_once`,
+      `::only_plain_deltas_are_folded`; `../od-ui/src/chat.rs::a_turn_with_text_spans_shows_as_with_its_deltas`
 
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell

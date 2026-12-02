@@ -214,6 +214,55 @@ pub fn read_file(root: &ProjectRoot, name: &str) -> Result<(ProjectFile, Vec<u8>
     Ok((file, bytes))
 }
 
+/// When a write reaches the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Durability {
+    /// Each file synced before it is put in place.
+    Now,
+    /// Into a folder nobody sees yet (a staged project, #439): its caller
+    /// flushes the whole folder once, [`flush_staged`]. A sync per file
+    /// cost about 6 ms each on a Mac (`F_FULLFSYNC`).
+    Later,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files synced by this thread (a test counts a copy's syncs).
+    pub(crate) static SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn sync_now(file: &fs::File, durability: Durability) -> std::io::Result<()> {
+    if durability == Durability::Later {
+        return Ok(());
+    }
+    #[cfg(test)]
+    SYNCS.with(|n| n.set(n.get() + 1));
+    file.sync_data()
+}
+
+/// Puts what was written into `dir` (a staged project) on the disk at
+/// once: Linux `syncfs` on its file system; macOS `sync` then one
+/// `F_FULLFSYNC` (the drive's cache); elsewhere the OS writes it out in its
+/// own time.
+///
+/// # Errors
+/// The open's or the sync's.
+pub fn flush_staged(dir: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let folder = fs::File::open(dir)?;
+        nix::unistd::syncfs(&folder).map_err(std::io::Error::from)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        nix::unistd::sync();
+        fs::File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = dir;
+    Ok(())
+}
+
 /// How [`write_atomic`] puts the finished temp file in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -230,7 +279,13 @@ enum Place {
 /// where missing) is opened from `base` with no link followed, and the
 /// temp file and the move go through its descriptor ([`Dir`]): a folder on
 /// the way swapped for a link meanwhile is refused, never written in.
-fn write_atomic(base: &Path, rel: &str, bytes: &[u8], place: Place) -> Result<()> {
+fn write_atomic(
+    base: &Path,
+    rel: &str,
+    bytes: &[u8],
+    place: Place,
+    durability: Durability,
+) -> Result<()> {
     let (dirs, name) = at::split(Path::new(rel)).map_err(|_| StoreError::InvalidPath)?;
     let dir = Dir::open_made(base, &dirs.iter().collect::<PathBuf>())?;
     let tmp = format!(".od-tmp-{}", uuid::Uuid::new_v4().simple());
@@ -238,12 +293,13 @@ fn write_atomic(base: &Path, rel: &str, bytes: &[u8], place: Place) -> Result<()
     let result = (|| -> std::io::Result<()> {
         let mut file = dir.new_file(tmp)?;
         file.write_all(bytes)?;
-        file.sync_data()?;
+        sync_now(&file, durability)?;
         drop(file);
         match place {
             Place::Overwrite => dir.rename(tmp, &dir, name),
             Place::CreateNew => place_new(
                 bytes,
+                durability,
                 || dir.hard_link(tmp, &dir, name),
                 || dir.new_file(name),
             ),
@@ -266,7 +322,7 @@ fn write_atomic(base: &Path, rel: &str, bytes: &[u8], place: Place) -> Result<()
 /// # Errors
 /// I/O errors.
 pub(crate) fn replace_atomic(base: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
-    write_atomic(base, rel, bytes, Place::Overwrite)
+    write_atomic(base, rel, bytes, Place::Overwrite, Durability::Now)
 }
 
 /// Claims the target without overwriting: `link` hard-links the finished
@@ -276,6 +332,7 @@ pub(crate) fn replace_atomic(base: &Path, rel: &str, bytes: &[u8]) -> Result<()>
 /// but a reader could see a partial file.
 fn place_new(
     bytes: &[u8],
+    durability: Durability,
     link: impl FnOnce() -> std::io::Result<()>,
     create: impl FnOnce() -> std::io::Result<fs::File>,
 ) -> std::io::Result<()> {
@@ -284,7 +341,7 @@ fn place_new(
             tracing::debug!(error = %err, "hard link unavailable; using create_new");
             let mut file = create()?;
             file.write_all(bytes)?;
-            file.sync_data()
+            sync_now(&file, durability)
         }
         other => other,
     }
@@ -307,7 +364,55 @@ pub fn write_file(
     // `logo.png` over `Logo.png` writes `Logo.png` (or is refused, when
     // new) on every disk, as on the Mac: never a second file beside it.
     let rel = as_on_disk(&root.dir, &sanitize_path(name)?);
-    write_named(root, rel, bytes, overwrite, artifact_manifest)
+    write_named(
+        root,
+        rel,
+        bytes,
+        overwrite,
+        artifact_manifest,
+        Durability::Now,
+    )
+}
+
+/// The names a staged project holds, as [`as_on_disk`] would spell them:
+/// only its writer fills the folder (hidden, made new), so what it wrote
+/// is all there is, and no folder is read again per file (a scan per file
+/// of a 2 000-file folder took 2 s).
+#[derive(Debug, Default)]
+pub struct StagedNames(std::collections::HashMap<(String, String), String>);
+
+impl StagedNames {
+    /// `rel` with each segment spelled as the first one written of its
+    /// [`crate::paths::name_key`] in its folder.
+    fn as_on_disk(&mut self, rel: &str) -> String {
+        let mut spelled = String::new();
+        for seg in rel.split('/') {
+            let key = (spelled.clone(), crate::paths::name_key(seg));
+            let seg = self.0.entry(key).or_insert_with(|| seg.to_owned());
+            if !spelled.is_empty() {
+                spelled.push('/');
+            }
+            spelled.push_str(seg);
+        }
+        spelled
+    }
+}
+
+/// [`write_file`] (overwriting) into a staged project: no sync per file,
+/// the caller flushes the folder once ([`flush_staged`]).
+///
+/// # Errors
+/// As [`write_file`].
+pub fn write_file_staged(
+    root: &ProjectRoot,
+    names: &mut StagedNames,
+    name: &str,
+    bytes: &[u8],
+    artifact_manifest: Option<&Value>,
+) -> Result<ProjectFile> {
+    assert_visible_for_import(name, root.imported)?;
+    let rel = names.as_on_disk(&sanitize_path(name)?);
+    write_named(root, rel, bytes, true, artifact_manifest, Durability::Later)
 }
 
 /// Overwrites the file at exactly `name` (validated, not sanitized). For
@@ -318,7 +423,7 @@ pub fn write_file(
 /// Path or I/O errors.
 pub fn write_file_exact(root: &ProjectRoot, name: &str, bytes: &[u8]) -> Result<ProjectFile> {
     let exact = as_on_disk(&root.dir, &validate_project_path(name)?);
-    write_named(root, exact, bytes, true, None)
+    write_named(root, exact, bytes, true, None, Durability::Now)
 }
 
 /// Creates `name` at exactly that path (validated, not sanitized), never
@@ -329,7 +434,23 @@ pub fn write_file_exact(root: &ProjectRoot, name: &str, bytes: &[u8]) -> Result<
 pub fn create_file_exact(root: &ProjectRoot, name: &str, bytes: &[u8]) -> Result<ProjectFile> {
     assert_visible_for_import(name, root.imported)?;
     let exact = as_on_disk(&root.dir, &validate_project_path(name)?);
-    write_named(root, exact, bytes, false, None)
+    write_named(root, exact, bytes, false, None, Durability::Now)
+}
+
+/// [`create_file_exact`] into a staged project: no sync per file, the
+/// caller flushes the folder once ([`flush_staged`]).
+///
+/// # Errors
+/// As [`create_file_exact`].
+pub fn create_file_exact_staged(
+    root: &ProjectRoot,
+    names: &mut StagedNames,
+    name: &str,
+    bytes: &[u8],
+) -> Result<ProjectFile> {
+    assert_visible_for_import(name, root.imported)?;
+    let exact = names.as_on_disk(&validate_project_path(name)?);
+    write_named(root, exact, bytes, false, None, Durability::Later)
 }
 
 /// Writes `rel`, spelled as on disk by the caller ([`as_on_disk`]).
@@ -339,6 +460,7 @@ fn write_named(
     bytes: &[u8],
     overwrite: bool,
     artifact_manifest: Option<&Value>,
+    durability: Durability,
 ) -> Result<ProjectFile> {
     root.ensure_exists()?;
     let target = root.resolve(&rel)?;
@@ -356,7 +478,7 @@ fn write_named(
     } else {
         Place::CreateNew
     };
-    write_atomic(&root.dir, &rel, bytes, place)?;
+    write_atomic(&root.dir, &rel, bytes, place, durability)?;
     if let Some(manifest) = manifest {
         root.resolve(&sidecar_rel)?;
         write_atomic(
@@ -364,6 +486,7 @@ fn write_named(
             &sidecar_rel,
             &serde_json::to_vec_pretty(manifest)?,
             Place::Overwrite,
+            durability,
         )?;
     }
     let meta = fs::metadata(&target)?;
@@ -614,7 +737,7 @@ pub fn upload_file(
         // upload is `logo-1.png` beside `Logo.png` on every disk.
         let rel = as_on_disk(&root.dir, &rel);
         let target = root.resolve(&rel)?;
-        match write_atomic(&root.dir, &rel, bytes, Place::CreateNew) {
+        match write_atomic(&root.dir, &rel, bytes, Place::CreateNew, Durability::Now) {
             Ok(()) => {
                 let meta = fs::metadata(&target)?;
                 return Ok(UploadedFile {
@@ -791,8 +914,14 @@ mod tests {
     fn write_atomic_writes_when_asked() {
         od_testkit::atomic::child(|path: &Path, bytes: &[u8]| {
             let (base, name) = (path.parent().unwrap(), path.file_name().unwrap());
-            write_atomic(base, name.to_str().unwrap(), bytes, Place::Overwrite)
-                .map_err(std::io::Error::other)
+            write_atomic(
+                base,
+                name.to_str().unwrap(),
+                bytes,
+                Place::Overwrite,
+                Durability::Now,
+            )
+            .map_err(std::io::Error::other)
         });
     }
 
@@ -807,8 +936,14 @@ mod tests {
             16,
             |path: &Path, bytes: &[u8]| {
                 let (base, name) = (path.parent().unwrap(), path.file_name().unwrap());
-                write_atomic(base, name.to_str().unwrap(), bytes, Place::Overwrite)
-                    .map_err(std::io::Error::other)
+                write_atomic(
+                    base,
+                    name.to_str().unwrap(),
+                    bytes,
+                    Place::Overwrite,
+                    Durability::Now,
+                )
+                .map_err(std::io::Error::other)
             },
         )
         .unwrap_or_else(|e| panic!("{e}"));
@@ -875,10 +1010,10 @@ mod tests {
         let dir = Dir::open(tmp.path(), Path::new("")).unwrap();
         let target = tmp.path().join("a.png");
         let create = || dir.new_file(OsStr::new("a.png"));
-        place_new(b"data", unsupported, create).unwrap();
+        place_new(b"data", Durability::Now, unsupported, create).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"data");
         // Still never overwrites.
-        let err = place_new(b"other", unsupported, create).unwrap_err();
+        let err = place_new(b"other", Durability::Now, unsupported, create).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&target).unwrap(), b"data");
     }
@@ -890,6 +1025,7 @@ mod tests {
         let dir = Dir::open(tmp.path(), Path::new("")).unwrap();
         let err = place_new(
             b"x",
+            Durability::Now,
             || Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
             || dir.new_file(OsStr::new("a.png")),
         )
@@ -1256,5 +1392,34 @@ mod tests {
             Err(StoreError::FileNotFound)
         ));
         assert!(delete_folder(&root, "").is_err());
+    }
+
+    /// A staged copy spells each name as `as_on_disk` would on the folder
+    /// it fills: the first of a folding wins, on every disk.
+    #[test]
+    fn staged_names_spell_as_the_disk_would() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let root = ProjectRoot {
+            dir: tmp.path().to_path_buf(),
+            imported: false,
+        };
+        let mut names = StagedNames::default();
+        for name in [
+            "A/logo.png",
+            "a/index.html",
+            "a/B/c.txt",
+            "A/b/C.TXT",
+            "Stra\u{df}e.html",
+            "STRASSE.html",
+            "m\u{1ebf}u/x",
+            "me\u{302}\u{301}u/y",
+            "plain.css",
+        ] {
+            let by_disk = as_on_disk(&root.dir, name);
+            let staged = names.as_on_disk(name);
+            assert_eq!(staged, by_disk, "{name}");
+            write_named(&root, staged, b"x", true, None, Durability::Later)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
     }
 }

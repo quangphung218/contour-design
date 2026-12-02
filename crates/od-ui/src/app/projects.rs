@@ -109,6 +109,10 @@ struct Page {
     /// The card whose rename was just saved: the reload rebuilds every
     /// card, and this one's menu button takes the focus back.
     refocus: RwSignal<Option<String>>,
+    /// Projects being copied (#439): their card says so and takes no
+    /// second Duplicate until the daemon answers. Here, not in the card:
+    /// a reload meanwhile builds the cards again.
+    duplicating: RwSignal<BTreeSet<String>>,
     /// The page's tasks: a row's work that ends in a reload runs here, as
     /// the reload replaces the rows.
     tasks: Tasks,
@@ -149,6 +153,7 @@ pub fn Projects() -> impl IntoView {
         error: RwSignal::new(None),
         fresh: RwSignal::new(None),
         refocus: RwSignal::new(None),
+        duplicating: RwSignal::new(BTreeSet::new()),
         tasks: Tasks::here(),
     };
     let tasks = page.tasks;
@@ -926,8 +931,18 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
         editing.set(false);
         back_to_menu();
     };
+    let copying = move || page.duplicating.with(|d| d.contains(&id.get_value()));
     let duplicate = move |_| {
-        let path = format!("/api/projects/{}/duplicate", api::seg(&id.get_value()));
+        let key = id.get_value();
+        // One copy at a time: a second click while it runs makes no other.
+        let started = page
+            .duplicating
+            .try_update(|d| d.insert(key.clone()))
+            .unwrap_or(false);
+        if !started {
+            return;
+        }
+        let path = format!("/api/projects/{}/duplicate", api::seg(&key));
         // Named in the user's language; the daemon adds " (2)" when taken.
         let body = json!({ "name": tf(T::CopyOf, &[&saved.get_value()]) });
         page.tasks.spawn(async move {
@@ -935,6 +950,9 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                 Ok(r) => page.fresh.set(Some(r.project.id)),
                 Err(e) => page.error.set(Some(api::failure(T::DuplicateFailed, &e))),
             }
+            page.duplicating.update(|d| {
+                d.remove(&key);
+            });
             page.reload();
         });
     };
@@ -1003,6 +1021,11 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                 <div class="project-meta">
                     <KindLabel glyph=tag.glyph() text=tag.label() testid="project-tag"/>
                     {move || badge.get().map(|s| view! { <StatusBadge state=s/> })}
+                    {move || copying().then(|| view! {
+                        <span class="muted" role="status" data-testid="project-duplicating">
+                            <span class="spinner"></span>{t(T::Duplicating)}
+                        </span>
+                    })}
                     <span>{ago(updated)}</span>
                     // Always shown, so a keyboard or a touch reaches it.
                     <MoreMenu open=menu_open label=t(T::ProjectActions) testid="project-card-menu" list_testid="project-card-menu-list"
@@ -1016,7 +1039,10 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                             on:click=move |_| { menu_open.set(false); instructions_open.set(true); }>
                             {icon(Glyph::Notes)}{t(T::ProjectInstructions)}
                         </button>
-                        {menu_item(Glyph::Duplicate, t(T::Duplicate), "project-duplicate", move |ev| { menu_open.set(false); duplicate(ev); })}
+                        <button class="menu-item" role="menuitem" data-testid="project-duplicate" disabled=copying
+                            on:click=move |ev| { menu_open.set(false); duplicate(ev); }>
+                            {icon(Glyph::Duplicate)}{t(T::Duplicate)}
+                        </button>
                         <div class="menu-sep"></div>
                         {danger_item(Glyph::Delete, t(T::Delete), "project-delete", move |_| { menu_open.set(false); confirming.set(true); })}
                     </MoreMenu>

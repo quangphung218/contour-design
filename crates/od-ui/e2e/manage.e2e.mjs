@@ -334,10 +334,25 @@ try {
   assert.equal((await versionsOf(lid)).length, 6);
   await page.reload();
   const longCard = page.locator(`[data-testid="project-card"][data-project="${lid}"]`);
+  // While the daemon copies, the card says so, and a second Duplicate
+  // makes no second copy (#439).
+  let releaseCopy;
+  const copyHeld = new Promise((r) => { releaseCopy = r; });
+  let copyPosts = 0;
+  await page.route('**/duplicate', async (route) => { copyPosts += 1; await copyHeld; await route.continue(); });
   await longCard.getByTestId('project-card-menu').click();
   await longCard.getByRole('menuitem', { name: 'Duplicate' }).click();
+  await longCard.getByTestId('project-duplicating').waitFor();
+  await longCard.getByTestId('project-card-menu').click();
+  assert.equal(await longCard.getByRole('menuitem', { name: 'Duplicate' }).isDisabled(), true, 'no second Duplicate while one runs');
+  await page.keyboard.press('Escape');
+  await until(async () => (await longCard.getByRole('menuitem', { name: 'Duplicate' }).count()) === 0, 'the menu closed');
+  releaseCopy();
   const copyCard = page.locator('[data-testid="project-card"][data-fresh]');
   await copyCard.waitFor();
+  await page.unroute('**/duplicate');
+  assert.equal(copyPosts, 1, 'one copy asked for');
+  await until(async () => (await page.getByTestId('project-duplicating').count()) === 0, 'the busy note goes with the answer');
   const copyId = await copyCard.getAttribute('data-project');
   assert.notEqual(copyId, lid);
   const renameBox = copyCard.getByTestId('project-rename');

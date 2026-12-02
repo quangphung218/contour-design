@@ -1317,6 +1317,7 @@ ShortcutDeckReset = Vissza az első diára (és az előadói időmérő nulláz�
 ProjectActions = Projektműveletek
 DsFromProject = Tervezési rendszer létrehozása ebből a projektből
 DuplicateProject = Projekt duplikálása
+Duplicating = Duplikálás…
 DsFromProjectRunning = A(z) {0} tervezési rendszer létrehozása…
 DsFromProjectHint = Az agent a projekt oldalait és stílusait olvassa. Ez egy-két percig tart.
 DsFromProjectFailed = Nem sikerült létrehozni a tervezési rendszert
