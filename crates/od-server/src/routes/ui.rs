@@ -712,6 +712,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// `app-config.json` holds the BYOK key: every write leaves it owner
+    /// only, over a file of wider bits too.
+    #[cfg(unix)]
+    #[test]
+    fn the_app_config_is_written_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(od_store::DataDir::new(tmp.path())).unwrap();
+        let path = config_path(&store);
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        patch_config(&store, json!({ "byok": { "apiKey": "sk-secret-1234" } })).unwrap();
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        add_recent_dir(&store, "/tmp/a").unwrap();
+        assert_eq!(mode(), 0o600);
+    }
+
     #[test]
     fn the_home_folder_and_its_parents_are_refused() {
         let home = od_runtime::login_path::home_dir()
