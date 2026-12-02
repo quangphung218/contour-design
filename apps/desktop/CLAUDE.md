@@ -45,8 +45,12 @@ Paths below are relative to this folder.
    - `src/close_guard.rs::a_page_that_does_not_answer_does_not_keep_the_app_open`
 5. Only a page really gone drops its "work not saved" flag.
    - `src/main.rs::only_a_page_really_gone_drops_its_word_of_work_not_saved`
-6. Exit stops agents, deletes unsent draft images, then lets go of the lock (`before_exit`).
+6. Exit stops agents, deletes unsent draft images, then lets go of the lock (`before_exit` →
+   `Daemon::stop_and_let_go`), only once every run ended: past `STOP_ALL_LIMIT` the lock stays held
+   until the process exits (`DaemonLock::release_after`; `od daemon` too, `od_server::serve_holding`).
    - `src/main.rs::quitting_or_restarting_deletes_the_images_of_drafts_not_sent`
+   - `src/main.rs::quitting_while_a_run_still_writes_keeps_the_data_folder_locked`, `::quitting_with_no_run_lets_go_of_the_data_folder_at_once`
+   - `../../crates/od-server/tests/lock_kept.rs`
 7. IPC is granted only to the daemon origin; the window navigates only there or to the splash;
    links open in the browser via `open_link` (http and https only).
    - `src/main.rs::navigation_stays_on_the_daemon_origin`, `src/main.rs::open_link_takes_web_addresses_only`

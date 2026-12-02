@@ -167,7 +167,7 @@ pub struct Daemon {
     pub http: reqwest::Client,
     /// Stops the server as Ctrl-C or SIGTERM stops `od daemon`.
     stop: Option<tokio::sync::oneshot::Sender<()>>,
-    served: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+    served: Option<tokio::task::JoinHandle<std::io::Result<od_server::Stopped>>>,
 }
 
 pub struct Options {
@@ -298,7 +298,7 @@ impl Daemon {
             let _ = stop.send(());
         }
         match self.served.take() {
-            Some(served) => served.await.unwrap(),
+            Some(served) => served.await.unwrap().map(|_| ()),
             None => Ok(()),
         }
     }

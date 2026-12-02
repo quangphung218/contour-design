@@ -1199,9 +1199,10 @@ async fn shutdown_stops_running_agents_like_stop() {
     // What quitting the desktop app asks about (QA-114).
     assert_eq!(d.state.runs.running(), 1);
 
-    tokio::time::timeout(Duration::from_secs(10), d.state.shutdown())
+    let stopped = tokio::time::timeout(Duration::from_secs(10), d.state.shutdown())
         .await
         .expect("shutdown did not return");
+    assert_eq!(stopped, od_server::Stopped::All);
     assert_eq!(d.state.runs.running(), 0);
     // Nobody pressed Stop: the run ends stopped by Contour quitting
     // (QA-114), not as a lost connection or a crash (UI-008).
@@ -1276,9 +1277,10 @@ while [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
             break;
         }
     }
-    tokio::time::timeout(Duration::from_secs(10), d.state.shutdown())
+    let stopped = tokio::time::timeout(Duration::from_secs(10), d.state.shutdown())
         .await
         .expect("shutdown did not return");
+    assert_eq!(stopped, od_server::Stopped::All);
     let events = d.events(&run.run_id, None).await;
     let end = end_of(&events);
     assert_eq!(
@@ -1536,9 +1538,10 @@ while [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(d.state.runs.engine.in_flight(), 1);
 
-    tokio::time::timeout(Duration::from_secs(10), d.state.shutdown())
+    let stopped = tokio::time::timeout(Duration::from_secs(10), d.state.shutdown())
         .await
         .expect("shutdown did not return");
+    assert_eq!(stopped, od_server::Stopped::All);
     let events = d.events(&run.run_id, None).await;
     let end = events.last().unwrap();
     assert_eq!(end.event, "end");

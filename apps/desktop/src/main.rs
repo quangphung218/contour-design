@@ -120,8 +120,26 @@ struct Daemon {
     state: AppState,
     url: Url,
     /// Released on exit ([`before_exit`]), before a restart opens the next
-    /// copy, which takes it again.
+    /// copy, which takes it again; kept until the process exits while a
+    /// run still writes the data folder.
     lock: Mutex<Option<DaemonLock>>,
+}
+
+impl Daemon {
+    /// The daemon's part of [`before_exit`]: stops the runs and terminal
+    /// tabs, deletes the images of comments not sent, then lets go of the
+    /// data folder, unless a run still writes it ([`DaemonLock::release_after`]):
+    /// then the OS lets go as the process exits, and the next copy waits.
+    fn stop_and_let_go(&self) {
+        let stopped = tauri::async_runtime::block_on(self.state.shutdown());
+        if let Err(e) = self.state.store.release_all_draft_uploads() {
+            tracing::warn!(error = %e, "cannot delete the images of drafts not sent");
+        }
+        let lock = self.lock.lock().ok().and_then(|mut lock| lock.take());
+        if let Some(lock) = lock {
+            lock.release_after(stopped);
+        }
+    }
 }
 
 /// Bundled content: `Resources/content` in a packaged app, else the usual
@@ -1894,16 +1912,11 @@ fn start_failed(app: &AppHandle, data_root: &std::path::Path, e: &anyhow::Error)
 /// over: stops running agents (as Stop does) and the terminal tabs' shells,
 /// which would outlive the app, deletes the images of comments not sent
 /// (the window, the daemon's only page, goes with them; WebKit may not get
-/// to say so itself), and releases the data folder's lock.
+/// to say so itself), and releases the data folder's lock once no run
+/// writes it ([`Daemon::stop_and_let_go`]).
 pub(crate) fn before_exit<R: Runtime>(app: &AppHandle<R>) {
     if let Some(daemon) = app.try_state::<Daemon>() {
-        tauri::async_runtime::block_on(daemon.state.shutdown());
-        if let Err(e) = daemon.state.store.release_all_draft_uploads() {
-            tracing::warn!(error = %e, "cannot delete the images of drafts not sent");
-        }
-        if let Ok(mut lock) = daemon.lock.lock() {
-            lock.take();
-        }
+        daemon.stop_and_let_go();
     }
     remove_webview_temp(&std::env::temp_dir());
 }
@@ -2944,13 +2957,90 @@ mod tests {
         let code = shipped(include_str!("main.rs"));
         let packed = |code: &str| code.split_whitespace().collect::<String>();
         let exit = packed(&fn_bodies(&code, "before_exit").concat());
-        let release = exit
-            .find("daemon.state.store.release_all_draft_uploads()")
+        assert!(exit.contains("daemon.stop_and_let_go()"), "{exit}");
+        let stop = packed(&fn_bodies(&code, "stop_and_let_go").concat());
+        let shutdown = stop
+            .find("self.state.shutdown()")
+            .expect("the runs stopped");
+        let release = stop
+            .find("self.state.store.release_all_draft_uploads()")
             .expect("before_exit releases the drafts' images");
-        let unlock = exit.find("lock.take()").expect("the lock let go");
+        let unlock = stop
+            .find("lock.release_after(stopped)")
+            .expect("the lock let go");
+        assert!(shutdown < release, "no run writes a draft meanwhile");
         assert!(release < unlock, "before the next launch may open the data");
         let run = packed(&fn_bodies(&code, "on_run_event").concat());
         assert!(run.contains("RunEvent::Exit=>before_exit(app)"), "{run}");
+    }
+
+    /// A daemon over `data` as `start_daemon` makes it, whose shutdown
+    /// waits 200 ms for the runs.
+    fn daemon_on(data: &std::path::Path) -> Daemon {
+        let lock = DaemonLock::acquire(data).unwrap();
+        let store = Store::open(DataDir::new(data)).unwrap();
+        let runs = tauri::async_runtime::block_on(open_runs(&store, &lock)).unwrap();
+        let empty = data.with_file_name("no-content");
+        let state = AppState {
+            store: Arc::new(store),
+            content: Arc::new(ContentStore::load(
+                ContentRoots::bundled(&empty).with_user_root(data),
+            )),
+            config: Arc::new(ServerConfig {
+                host: "127.0.0.1".to_owned(),
+                ports: vec![7456],
+                api_token: None,
+                allowed_origins: Vec::new(),
+                resource_root: empty,
+                daemon_url: None,
+                mcp_daemon_url: false,
+            }),
+            runs: Arc::new(
+                RunContext::new(runs, od_runtime::EngineConfig::from_env())
+                    .with_stop_limit(std::time::Duration::from_millis(200)),
+            ),
+            preview: Preview::default(),
+            platform: Platform::from_env(),
+        };
+        Daemon {
+            state,
+            url: Url::parse("http://127.0.0.1:7456/").unwrap(),
+            lock: Mutex::new(Some(lock)),
+        }
+    }
+
+    #[test]
+    fn quitting_while_a_run_still_writes_keeps_the_data_folder_locked() {
+        // Restart after Update now and the Windows installer open the next
+        // copy as this one exits: it must not open the store under a turn
+        // still being recorded.
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let daemon = daemon_on(&data);
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let writing = {
+            let _runtime = tauri::async_runtime::handle().inner().enter();
+            daemon.state.runs.tasks.spawn_blocking(move || {
+                let _ = finished.recv();
+            })
+        };
+        daemon.stop_and_let_go();
+        assert!(!writing.is_finished());
+        let next = DaemonLock::acquire(&data);
+        assert!(
+            matches!(next, Err(od_server::LockError::Held { .. })),
+            "the next copy took the data folder while a run still writes it: {next:?}"
+        );
+        finish.send(()).unwrap();
+        tauri::async_runtime::block_on(writing).unwrap();
+    }
+
+    #[test]
+    fn quitting_with_no_run_lets_go_of_the_data_folder_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        daemon_on(&data).stop_and_let_go();
+        DaemonLock::acquire(&data).expect("the next copy takes the data folder");
     }
 
     #[test]
