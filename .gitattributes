@@ -1,0 +1,2 @@
+# Parallel PRs each add lines at the top of [Unreleased]; keep both sides on a merge.
+CHANGELOG.md merge=union
