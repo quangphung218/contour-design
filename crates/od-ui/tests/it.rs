@@ -12,6 +12,7 @@ mod click_navigate;
 mod config_saves;
 mod dropped_writes;
 mod failure_text;
+mod min_window;
 mod modal_focus;
 mod mount_location;
 mod nested_listeners;
