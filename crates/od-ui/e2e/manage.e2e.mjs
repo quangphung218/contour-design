@@ -18,7 +18,7 @@
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, realpathSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -123,7 +123,8 @@ mkdirSync(OUT, { recursive: true });
 mkdirSync(SHOTS, { recursive: true });
 const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
   stdio: ['ignore', 'inherit', 'inherit'],
-  env: { ...process.env, OD_DATA_DIR: data, HOME: home, PATH: `${MOCK_AGENTS}:/usr/bin:/bin`, OD_OPEN_COMMAND: '/usr/bin/true', SHELL: '/bin/sh' },
+  // Deletes go to the Trash (#449): here a folder, never the user's Trash.
+  env: { ...process.env, OD_DATA_DIR: data, OD_TRASH_DIR: join(home, 'trash'), HOME: home, PATH: `${MOCK_AGENTS}:/usr/bin:/bin`, OD_OPEN_COMMAND: '/usr/bin/true', SHELL: '/bin/sh' },
 });
 let browser;
 const results = {};
@@ -256,11 +257,59 @@ try {
   }
   await page.getByTestId('selection-bar').getByText('2 selected').waitFor();
   await page.getByTestId('delete-selected').click();
+  assert.equal((await page.getByTestId('confirm-delete-selected').textContent()).trim(), 'Move to Trash');
   await page.getByTestId('confirm-delete-selected').click();
-  await page.getByTestId('projects-notice').getByText('2 project(s) deleted.').waitFor();
+  await page.getByTestId('projects-notice').getByText('2 project(s) moved to the Trash.').waitFor();
   const ids = (await api('/api/projects')).body.projects.map((p) => p.id);
   assert.ok(!ids.includes(extra1.project.id) && !ids.includes(extra2.project.id));
+  const inTrash = readdirSync(join(home, 'trash')).flatMap((slot) => readdirSync(join(home, 'trash', slot)));
+  assert.ok(inTrash.includes(extra1.project.id) && inTrash.includes(extra2.project.id), 'both folders in the Trash');
   results.multiSelect = 'ok';
+
+  // No Trash here (#449): a project the Trash refuses stays, still
+  // selected, and the bar asks before it goes for good; the card asks
+  // the same. Only the answer sends `?permanent=true`.
+  const extra3 = await mk('Throwaway three', { kind: 'prototype' });
+  const extra4 = await mk('Throwaway four', { kind: 'prototype' });
+  const extra5 = await mk('Throwaway five', { kind: 'prototype' });
+  const deletes = [];
+  const refused = new Set([extra4.project.id, extra5.project.id]);
+  const noTrash = (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    const url = new URL(route.request().url());
+    const last = url.pathname.split('/').pop();
+    deletes.push(last + url.search);
+    if (refused.has(last) && !url.search) {
+      return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TRASH_UNAVAILABLE', message: 'the trash is not available here; nothing was deleted' } }) });
+    }
+    return route.fallback();
+  };
+  await page.route('**/api/projects/*', noTrash);
+  await page.reload();
+  await page.getByTestId('select-mode').click();
+  for (const p of [extra3, extra4]) {
+    await page.locator(`[data-project="${p.project.id}"] [data-testid="project-select"]`).check();
+  }
+  await page.getByTestId('delete-selected').click();
+  await page.getByTestId('confirm-delete-selected').click();
+  await page.getByTestId('delete-for-good-text').getByText('The Trash is not available here. Delete 1 project(s) and their files permanently? This cannot be undone.').waitFor();
+  let listed = (await api('/api/projects')).body.projects.map((p) => p.id);
+  assert.ok(!listed.includes(extra3.project.id) && listed.includes(extra4.project.id), 'only the one the Trash took went');
+  await page.getByTestId('confirm-delete-for-good').click();
+  await until(async () => !(await api('/api/projects')).body.projects.some((p) => p.id === extra4.project.id), 'deleted for good');
+  assert.deepEqual(deletes, [extra3.project.id, extra4.project.id, `${extra4.project.id}?permanent=true`]);
+  const card5 = page.locator(`[data-project="${extra5.project.id}"]`);
+  await card5.getByTestId('project-card-menu').click();
+  await card5.getByTestId('project-delete').click();
+  await card5.getByTestId('project-delete-question').getByText('Move this project to the Trash? Its files go too.').waitFor();
+  await card5.getByTestId('project-delete-confirm').click();
+  await card5.getByTestId('project-delete-question').getByText('The Trash is not available here. Delete 1 project(s) and their files permanently? This cannot be undone.').waitFor();
+  assert.ok((await api('/api/projects')).body.projects.some((p) => p.id === extra5.project.id), 'nothing deleted before the answer');
+  await card5.getByTestId('project-delete-confirm').click();
+  await until(async () => !(await api('/api/projects')).body.projects.some((p) => p.id === extra5.project.id), 'the card deleted it for good');
+  assert.equal(deletes.at(-1), `${extra5.project.id}?permanent=true`);
+  await page.unroute('**/api/projects/*', noTrash);
+  results.noTrash = 'asks, then deletes for good';
 
   // Project instructions.
   await teaCard.getByTestId('project-card-menu').click();

@@ -25,7 +25,10 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    (`od_fs::at`: `openat`/`unlinkat`/`renameat`/`linkat`/`mkdirat`), so a folder swapped for a link after
    the check is refused, never acted in. `src/files.rs` and `src/versions.rs` hold no `std::fs` write,
    delete or rename by path. Windows has no `openat`: each folder is checked for a symlink/junction, then
-   the act goes by path (a swap between the two is still possible there).
+   the act goes by path (a swap between the two is still possible there). A move to the trash (invariant 17) on
+   Linux goes by descriptor too; macOS and Windows only take a path: the folder's real path is read from its
+   descriptor and the entry checked (device, inode) right before the call, so a swap in that window moves the
+   swapped-in entry to the Trash (Put Back takes it back), never deletes it.
    - `src/files.rs::deleting_through_a_link_spares_what_it_points_to`, `src/files.rs::writing_through_a_link_is_refused`
    - `src/files.rs::moving_a_folder_through_a_link_is_refused`
    - `src/race_tests.rs` (a thread swaps a folder for a link and back during delete, file delete, rename, move,
@@ -161,6 +164,27 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `src/chat.rs::compacted_events_show_the_same_turn`, `::a_long_turn_is_stored_and_listed_once`,
       `::only_plain_deltas_are_folded`; `../od-ui/src/chat.rs::a_turn_with_text_spans_shows_as_with_its_deltas`
 
+17. A delete the user asks for (file, folder, managed project) goes to the system's trash (#449):
+    `od_fs::trash` (Linux freedesktop by `renameat2(RENAME_NOREPLACE)` with its `.trashinfo` made `O_EXCL` first,
+    never copied across disks; macOS `NSFileManager`, which keeps Finder's Put Back; Windows Recycle Bin), through
+    `files::Removal::Trash`. A trash that cannot take it is `StoreError::TrashUnavailable` (409 `TRASH_UNAVAILABLE`)
+    with nothing changed: no history closed, no record forgotten, a project still listed (its folder goes first,
+    then its row; a folder gone already lets the row go). The app asks, then sends `?permanent=true`
+    (`Store::delete_*_permanently`). What the app removes itself goes for good, never to the trash: a draft's image
+    no comment took, an upload undone, a project half made (`create_project_with`, a duplicate, a ZIP import).
+    An imported project's folder stays; only its row goes. A test build (`test-trash`, a dev-dependency feature of
+    every crate that builds od-store) sends deletes to `<data>/test-trash`; `OD_TRASH_DIR` (a folder, or `none`)
+    overrides it for a daemon (e2e).
+    - `tests/trash.rs` (file, user folder, folder, managed and imported project, no trash changes nothing, for good,
+      a folder gone, a folder made a link, a project half made with no trash),
+      `src/drafts.rs::an_unclaimed_draft_image_is_deleted_for_good`,
+      `src/race_tests.rs::a_folder_swapped_for_a_link_mid_trash_sends_nothing_outside_to_it`, `::…_mid_file_trash_…`,
+      `src/files.rs::deleting_through_a_link_spares_what_it_points_to` (both ways)
+    - `../od-fs/src/trash_tests.rs` (links on the way and at the name, freedesktop records and names, an entry left in
+      `files/` never replaced, a trash that is a link, `os_trash_keeps_put_back` ignored: the real Trash);
+      `../od-server/tests/file_ops.rs::deletes_go_to_the_trash_or_ask_before_going_for_good`;
+      e2e `../od-ui/e2e/files.e2e.mjs` (`noTrash`), `../od-ui/e2e/manage.e2e.mjs` (`noTrash`)
+
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell
   for every new op or state (#211).
@@ -173,7 +197,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 - Returning an error after the disk changed made a retry upload twice, conflict or 404 (#215).
 - Assert an error unconditionally, not inside `if res.is_err()` (#208).
 - Linux kept `Logo.png` and `logo.png` as two files; a Mac then shows one (#225, #242). Fold to the disk name, never compare by `==`.
-- Still open: `Store::update_project` and `Store::delete_project` report an error after the DB changed (#215).
+- Still open: `Store::update_project` and `Store::delete_project_permanently` report an error after the DB changed
+  (#215); `Store::delete_project` (to the trash) moves the folder first, then the row.
 
 ## Check
 - `cargo test -p od-store`; the matrix is Unix-only (`src/history_tests.rs`). QA: `../od-ui/e2e/qa/fileops.qa.mjs`.

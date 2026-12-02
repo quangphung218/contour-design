@@ -13,7 +13,7 @@
 
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { crc32 } from 'node:zlib';
 import { join } from 'node:path';
@@ -128,11 +128,13 @@ function zip(files) {
 }
 
 const data = mkdtempSync(join(tmpdir(), 'od-e2e-files-'));
+// Deletes go to the Trash (#449): here a folder, never the user's Trash.
+const trash = mkdtempSync(join(tmpdir(), 'od-e2e-files-trash-'));
 mkdirSync(OUT, { recursive: true });
 mkdirSync(SHOTS, { recursive: true });
 const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
   stdio: ['ignore', 'inherit', 'inherit'],
-  env: { ...process.env, OD_DATA_DIR: data, PATH: `${MOCK_AGENTS}:/usr/bin:/bin`, OD_OPEN_COMMAND: '/usr/bin/true', SHELL: '/bin/sh' },
+  env: { ...process.env, OD_DATA_DIR: data, OD_TRASH_DIR: trash, PATH: `${MOCK_AGENTS}:/usr/bin:/bin`, OD_OPEN_COMMAND: '/usr/bin/true', SHELL: '/bin/sh' },
 });
 let browser;
 const results = {};
@@ -281,11 +283,49 @@ try {
   await page.getByTestId('selection-zip').click();
   assert.equal((await download).suggestedFilename(), 'Tea Shop.zip');
   await page.getByTestId('selection-delete').click();
-  await dialog.getByText('Delete 2 file(s)?').waitFor();
+  await dialog.getByText('Move 2 file(s) to the Trash?').waitFor();
+  assert.equal((await page.getByTestId('file-dialog-confirm').textContent()).trim(), 'Move to Trash');
   await page.getByTestId('file-dialog-confirm').click();
   await until(async () => !(await paths()).includes('pasted.txt') && !(await paths()).includes('dropped.txt'), 'selection deleted');
   await until(async () => (await page.getByTestId('files-selection').count()) === 0, 'selection cleared');
-  results.selection = 'zip and delete';
+  await toast.filter({ hasText: 'Moved 2 item(s) to the Trash' }).waitFor();
+  const trashed = () => readdirSync(trash).flatMap((slot) => readdirSync(join(trash, slot))).sort();
+  assert.deepEqual(trashed(), ['dropped.txt', 'pasted.txt'], 'both in the Trash');
+  results.selection = 'zip and delete to the Trash';
+
+  // No Trash here (#449): the first file went, the second is refused with
+  // nothing changed. The dialog asks before the rest goes for good, and
+  // only then sends `?permanent=true`.
+  await write('keep-a.txt', 'a');
+  await write('keep-b.txt', 'b');
+  await write('keep-c.txt', 'c');
+  await row('keep-c.txt').waitFor();
+  const sent = [];
+  await page.route(`**/api/projects/${pid}/files/keep-*`, (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    sent.push(url.pathname.split('/').pop() + url.search);
+    if (url.pathname.endsWith('keep-b.txt') && !url.search) {
+      return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'TRASH_UNAVAILABLE', message: 'the trash is not available here; nothing was deleted' } }) });
+    }
+    return route.fallback();
+  });
+  for (const p of ['keep-a.txt', 'keep-b.txt', 'keep-c.txt']) {
+    await row(p).hover();
+    await page.locator('.file-row', { has: row(p) }).getByTestId('file-check').check();
+  }
+  await page.getByTestId('selection-delete').click();
+  await page.getByTestId('file-dialog-confirm').click();
+  await dialog.getByText('The Trash is not available here. Delete 2 item(s) permanently? This cannot be undone.').waitFor();
+  assert.deepEqual(sent, ['keep-a.txt', 'keep-b.txt'], 'stops at the one the Trash refused');
+  assert.ok((await paths()).includes('keep-b.txt') && (await paths()).includes('keep-c.txt'), 'nothing more deleted before the answer');
+  assert.equal((await page.getByTestId('file-dialog-confirm').textContent()).trim(), 'Delete permanently');
+  await page.getByTestId('file-dialog-confirm').click();
+  await until(async () => !(await paths()).some((p) => p.startsWith('keep-')), 'the rest deleted for good');
+  assert.deepEqual(sent.slice(2), ['keep-b.txt?permanent=true', 'keep-c.txt?permanent=true']);
+  assert.ok(!trashed().includes('keep-b.txt') && trashed().includes('keep-a.txt'));
+  await page.unroute(`**/api/projects/${pid}/files/keep-*`);
+  results.noTrash = 'asks, then deletes the rest for good';
 
   // 5. Search, by-kind view with a filter, breadcrumb into a folder.
   await page.getByTestId('files-search').fill('logo');
@@ -324,8 +364,11 @@ try {
   await folder('refs').hover();
   await page.locator('.file-row', { has: folder('refs') }).getByTestId('row-menu').click();
   await page.getByTestId('row-delete-folder').click();
+  await dialog.getByText('Move the folder refs and everything in it to the Trash?').waitFor();
   await page.getByTestId('file-dialog-confirm').click();
   await until(async () => !(await api('/folders')).folders.includes('refs'), 'folder deleted');
+  await toast.filter({ hasText: 'Moved folder refs to the Trash' }).waitFor();
+  assert.ok(trashed().includes('refs'), 'the folder in the Trash');
   results.folderDelete = 'ok';
 
   // 7. Markdown: split view, auto-save, preview; New document (Ctrl+T).
@@ -753,4 +796,5 @@ try {
   daemon.kill('SIGTERM');
   await sleep(300);
   rmSync(data, { recursive: true, force: true });
+  rmSync(trash, { recursive: true, force: true });
 }

@@ -175,6 +175,9 @@ pub fn Projects() -> impl IntoView {
     let hits = RwSignal::new(Vec::<Hit>::new());
     let panel = RwSignal::new(false);
     let confirm_bulk = RwSignal::new(false);
+    // The projects the trash could not take, selected, wait for the
+    // user's word to go for good (#449).
+    let bulk_for_good = RwSignal::new(false);
     let notice = RwSignal::new(None::<String>);
 
     // Search over projects, conversations and messages, debounced.
@@ -287,33 +290,52 @@ pub fn Projects() -> impl IntoView {
         });
     };
 
-    let delete_selected = move |_| {
+    let delete_selected = move |permanent: bool| {
         let ids: Vec<String> = page.selected.get_untracked().into_iter().collect();
         confirm_bulk.set(false);
+        bulk_for_good.set(false);
         let total = ids.len();
         tasks.spawn_then(
             async move {
+                // `?permanent=true` only once the user said so.
+                let how = if permanent { "?permanent=true" } else { "" };
                 let mut failed = 0usize;
+                let mut no_trash = BTreeSet::new();
                 for id in &ids {
-                    let path = format!("/api/projects/{}", api::seg(id));
-                    if api::delete::<OkResponse>(&path).await.is_err() {
-                        failed += 1;
+                    let path = format!("/api/projects/{}{how}", api::seg(id));
+                    match api::delete::<OkResponse>(&path).await {
+                        Ok(_) => {}
+                        Err(e) if !permanent && e.trash_unavailable() => {
+                            no_trash.insert(id.clone());
+                        }
+                        Err(_) => failed += 1,
                     }
                 }
-                failed
+                (failed, no_trash)
             },
-            move |failed| {
-                let deleted = total - failed;
-                notice.set(Some(if failed == 0 {
+            move |(failed, no_trash): (usize, BTreeSet<String>)| {
+                let deleted = total - failed - no_trash.len();
+                let done = if permanent {
+                    tf(T::FilesDeleted, &[&deleted.to_string()])
+                } else {
                     tf(T::DeletedProjects, &[&deleted.to_string()])
+                };
+                notice.set(Some(if failed == 0 {
+                    done
                 } else {
                     tf(
                         T::DeletedProjectsPartial,
                         &[&deleted.to_string(), &failed.to_string()],
                     )
                 }));
-                page.selected.set(BTreeSet::new());
-                page.selecting.set(false);
+                if no_trash.is_empty() {
+                    page.selected.set(BTreeSet::new());
+                    page.selecting.set(false);
+                } else {
+                    // Still selected, they are asked about once more.
+                    page.selected.set(no_trash);
+                    bulk_for_good.set(true);
+                }
                 page.reload();
             },
         );
@@ -485,6 +507,7 @@ pub fn Projects() -> impl IntoView {
                             page.selecting.update(|s| *s = !*s);
                             page.selected.set(BTreeSet::new());
                             confirm_bulk.set(false);
+                            bulk_for_good.set(false);
                         }
                     >
                         {icon(Glyph::MultiSelect)}{t(T::SelectMode)}
@@ -496,11 +519,21 @@ pub fn Projects() -> impl IntoView {
                 <div class="selection-bar card" data-testid="selection-bar" role="region" aria-label=t(T::SelectMode)>
                     <strong>{move || tf(T::SelectedCount, &[&page.selected.with(BTreeSet::len).to_string()])}</strong>
                     <span class="spacer"></span>
-                    {move || if confirm_bulk.get() {
+                    {move || if bulk_for_good.get() {
+                        view! {
+                            <span class="confirm" data-testid="delete-for-good-text">{tf(T::ConfirmDeleteProjectsForGood, &[&page.selected.with(BTreeSet::len).to_string()])}</span>
+                            <button class="btn small" on:click=move |_| {
+                                bulk_for_good.set(false);
+                                page.selected.set(BTreeSet::new());
+                                page.selecting.set(false);
+                            }>{t(T::Cancel)}</button>
+                            <button class="btn small danger" data-testid="confirm-delete-for-good" on:click=move |_| delete_selected(true)>{t(T::DeleteForGood)}</button>
+                        }.into_any()
+                    } else if confirm_bulk.get() {
                         view! {
                             <span class="confirm">{tf(T::ConfirmDeleteSelected, &[&page.selected.with(BTreeSet::len).to_string()])}</span>
                             <button class="btn small" on:click=move |_| confirm_bulk.set(false)>{t(T::Cancel)}</button>
-                            <button class="btn small danger" data-testid="confirm-delete-selected" on:click=delete_selected>{t(T::Delete)}</button>
+                            <button class="btn small danger" data-testid="confirm-delete-selected" on:click=move |_| delete_selected(false)>{t(T::MoveToTrash)}</button>
                         }.into_any()
                     } else {
                         view! {
@@ -850,10 +883,14 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
         }
     };
     let confirming = RwSignal::new(false);
+    // The trash could not take it: the question is now whether to delete
+    // it for good (#449).
+    let for_good = RwSignal::new(false);
     let instructions_open = RwSignal::new(false);
     let instructions = RwSignal::new(project.custom_instructions.clone().unwrap_or_default());
     let tag = Tag::of(&project);
     let imported = project.metadata.as_ref().and_then(|m| m.base_dir.clone());
+    let is_imported = imported.is_some();
     let updated = project.updated_at;
     let badge = Memo::new(move |_| page.badge(&id.get_value()));
     let menu_open = RwSignal::new(false);
@@ -957,10 +994,24 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
         });
     };
     let delete = move |_| {
-        let path = format!("/api/projects/{}", api::seg(&id.get_value()));
+        let permanent = for_good.get_untracked();
+        // `?permanent=true` only once the user said so.
+        let how = if permanent { "?permanent=true" } else { "" };
+        let path = format!("/api/projects/{}{how}", api::seg(&id.get_value()));
         page.tasks.spawn(async move {
-            if let Err(e) = api::delete::<OkResponse>(&path).await {
-                page.error.set(Some(api::failure(T::DeleteFailed, &e)));
+            match api::delete::<OkResponse>(&path).await {
+                Ok(_) => {}
+                // Nothing changed: the card asks whether to delete it for
+                // good, while it is there.
+                Err(e) if !permanent && e.trash_unavailable() => {
+                    if row.alive() {
+                        for_good.set(true);
+                    } else {
+                        page.error.set(Some(api::failure(T::DeleteFailed, &e)));
+                    }
+                    return;
+                }
+                Err(e) => page.error.set(Some(api::failure(T::DeleteFailed, &e))),
             }
             page.reload();
         });
@@ -1060,11 +1111,20 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                 <div class="project-actions">
                     {move || {
                         if confirming.get() {
+                            // A folder the user opened stays; Contour's own
+                            // goes to the trash, or for good once asked.
+                            let (question, act) = if for_good.get() {
+                                (tf(T::ConfirmDeleteProjectsForGood, &["1"]), t(T::DeleteForGood))
+                            } else if is_imported {
+                                (t(T::ConfirmRemoveImported).to_owned(), t(T::Remove))
+                            } else {
+                                (t(T::ConfirmDeleteProject).to_owned(), t(T::MoveToTrash))
+                            };
                             view! {
-                                <span class="confirm">{t(T::ConfirmDeleteProject)}</span>
+                                <span class="confirm" data-testid="project-delete-question">{question}</span>
                                 <span class="spacer"></span>
-                                <button class="btn small" on:click=move |_| { confirming.set(false); back_to_menu(); }>{t(T::Cancel)}</button>
-                                <button class="btn small danger" on:click=delete>{t(T::Delete)}</button>
+                                <button class="btn small" on:click=move |_| { confirming.set(false); for_good.set(false); back_to_menu(); }>{t(T::Cancel)}</button>
+                                <button class="btn small danger" data-testid="project-delete-confirm" on:click=delete>{act}</button>
                             }
                                 .into_any()
                         } else {
@@ -1190,6 +1250,8 @@ fn BoardCard(project: Project, page: Page) -> impl IntoView {
         page.tasks.spawn(async move {
             // As the grid card's delete: a failure says so (#442); gone
             // already (404) is what was wanted.
+            // No trash here: it says so (nothing deleted); the grid
+            // card's delete asks whether to delete it for good.
             if let Err(e) = api::delete::<OkResponse>(&path).await
                 && e.status != 404
             {

@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# A test build's deletes go to `<data>/test-trash`, never the user's Trash
+# (`store.rs:default_bin`). Take it only as a dev-dependency.
+test-trash = []
+
 [dependencies]
 od-contracts.workspace = true
 od-fs.workspace = true
@@ -24,6 +29,8 @@ nix.workspace = true
 
 [dev-dependencies]
 od-workspace-hack.workspace = true
+# Its own integration tests (`tests/`) build it with `test-trash`.
+od-store = { workspace = true, features = ["test-trash"] }
 od-testkit.workspace = true
 proptest.workspace = true
 rusqlite.workspace = true

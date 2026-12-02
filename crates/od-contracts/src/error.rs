@@ -46,6 +46,10 @@ pub enum ErrorCode {
     NoReadPermission,
     /// The disk is full.
     StorageFull,
+    /// A delete the system's trash cannot take (none on this system or
+    /// disk); nothing was deleted. The app asks, then sends it again with
+    /// `?permanent=true` (#449).
+    TrashUnavailable,
     // A refusal the user reads in their own language: the UI words it
     // from the code and `params`, never from the English `message` (#441).
     /// The file or folder name is not allowed (empty, `..`, a reserved or

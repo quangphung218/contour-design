@@ -2,7 +2,7 @@ use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::slide_follow::follow_slides;
 use crate::state::AppState;
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Multipart, Path, Request, State};
+use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
@@ -167,8 +167,17 @@ pub async fn post(
 pub async fn delete(
     State(state): State<AppState>,
     Path((id, rest)): Path<(String, String)>,
+    Query(q): Query<crate::routes::file_ops::DeleteQuery>,
 ) -> ApiResult<ApiJson<OkResponse>> {
-    state.blocking(move |s| s.delete_file(&id, &rest)).await?;
+    state
+        .blocking(move |s| {
+            if q.permanent {
+                s.delete_file_permanently(&id, &rest)
+            } else {
+                s.delete_file(&id, &rest)
+            }
+        })
+        .await?;
     Ok(ApiJson(OkResponse { ok: true }))
 }
 

@@ -130,6 +130,7 @@ impl From<StoreError> for ApiErr {
             StoreError::NoWritePermission(_) => (S::FORBIDDEN, ErrorCode::NoWritePermission),
             StoreError::NoReadPermission => (S::FORBIDDEN, ErrorCode::NoReadPermission),
             StoreError::StorageFull => (S::INSUFFICIENT_STORAGE, ErrorCode::StorageFull),
+            StoreError::TrashUnavailable => (S::CONFLICT, ErrorCode::TrashUnavailable),
             _ => {
                 tracing::error!(error = %err, "store error");
                 (S::INTERNAL_SERVER_ERROR, ErrorCode::InternalError)

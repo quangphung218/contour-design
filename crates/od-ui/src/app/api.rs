@@ -41,6 +41,14 @@ impl HttpError {
         self.status == 404 && self.code == Some(ErrorCode::ProjectNotFound)
     }
 
+    /// The trash could not take a delete (none on this system or disk):
+    /// nothing was deleted; the user is asked before `?permanent=true`
+    /// (#449).
+    #[must_use]
+    pub fn trash_unavailable(&self) -> bool {
+        self.status == 409 && self.code == Some(ErrorCode::TrashUnavailable)
+    }
+
     /// The daemon failed on its own side ("database is locked", an I/O
     /// error): its words give the user nothing to act on (QA-081/082), so
     /// they go to the console and the user reads "try again".
@@ -195,6 +203,7 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::NoHtmlEntry => t(Msg::ErrNoHtmlEntry).to_owned(),
         ErrorCode::OfficeUnreadable => t(Msg::ErrOfficeUnreadable).to_owned(),
         ErrorCode::FileTypeRefused => tf(Msg::ErrFileTypeRefused, &[p("name")?]),
+        ErrorCode::TrashUnavailable => t(Msg::ErrTrashUnavailable).to_owned(),
         _ => return None,
     })
 }

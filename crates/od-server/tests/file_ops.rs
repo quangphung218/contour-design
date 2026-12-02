@@ -114,6 +114,57 @@ async fn folders_are_created_listed_and_deleted_with_their_files() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
+/// A delete goes to the trash (#449); where none takes it, a 409
+/// `TRASH_UNAVAILABLE` with nothing changed, and `?permanent=true` (the
+/// user's answer) deletes for good.
+#[tokio::test]
+async fn deletes_go_to_the_trash_or_ask_before_going_for_good() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let id = project(&app, &[("index.html", "<h1>hi</h1>"), ("docs/a.md", "# A")]).await;
+    let dir = tmp.path().join("data/projects").join(&id);
+    let bin = od_fs::trash::FolderBin::new(tmp.path().join("data").join(od_store::TEST_TRASH));
+    for path in ["files/index.html", "folders/docs"] {
+        let (s, b) = call(&app, "DELETE", &format!("/api/projects/{id}/{path}"), None).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {}", String::from_utf8_lossy(&b));
+    }
+    assert!(!dir.join("index.html").exists());
+    assert!(bin.find("index.html").is_some());
+    assert!(bin.find("docs").unwrap().join("a.md").is_file());
+    let (s, _) = call(&app, "DELETE", &format!("/api/projects/{id}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!dir.exists());
+    assert!(bin.find(&id).unwrap().is_dir());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(common::state_in_with_bin(
+        tmp.path(),
+        std::sync::Arc::new(od_fs::trash::NoBin),
+    ));
+    let id = project(&app, &[("index.html", "<h1>hi</h1>"), ("docs/a.md", "# A")]).await;
+    let dir = tmp.path().join("data/projects").join(&id);
+    for path in [
+        format!("/api/projects/{id}/files/index.html"),
+        format!("/api/projects/{id}/folders/docs"),
+        format!("/api/projects/{id}"),
+    ] {
+        let (s, b) = call(&app, "DELETE", &path, None).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{path}");
+        assert_eq!(json_of(&b)["error"]["code"], "TRASH_UNAVAILABLE", "{path}");
+    }
+    assert!(dir.join("index.html").is_file());
+    assert!(dir.join("docs/a.md").is_file());
+    for path in [
+        format!("/api/projects/{id}/files/index.html?permanent=true"),
+        format!("/api/projects/{id}/folders/docs?permanent=true"),
+        format!("/api/projects/{id}?permanent=true"),
+    ] {
+        let (s, b) = call(&app, "DELETE", &path, None).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {}", String::from_utf8_lossy(&b));
+    }
+    assert!(!dir.exists());
+}
+
 // Symlinks are part of what must survive a move, so Unix only.
 #[cfg(unix)]
 #[tokio::test]

@@ -79,6 +79,22 @@ pub fn state_in(tmp: &Path) -> AppState {
     )
 }
 
+/// [`state_in`] whose deletes go to `bin` (a trash that is not there:
+/// `od_fs::trash::NoBin`).
+pub fn state_in_with_bin(tmp: &Path, bin: Arc<dyn od_fs::trash::Bin>) -> AppState {
+    let data = tmp.join("data");
+    let empty = tmp.join("no-content");
+    assemble(
+        Store::open(DataDir::new(&data)).unwrap().with_bin(bin),
+        ContentStore::load(ContentRoots::bundled(&empty).with_user_root(&data)),
+        server_config(empty.clone(), vec![7456], None),
+        Arc::new(RunContext::new(
+            Arc::new(od_runs::Runs::new(data.join("runs"))),
+            EngineConfig::from_env(),
+        )),
+    )
+}
+
 /// Sends one request to `app`: a JSON body when `body` is given.
 pub async fn call(
     app: &axum::Router,

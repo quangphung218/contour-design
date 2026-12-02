@@ -31,6 +31,11 @@ pub enum StoreError {
     /// daemon never recreates a user folder.
     #[error("project folder is missing")]
     ProjectFolderMissing,
+    /// No trash takes it here (none on this system or disk, or the trash
+    /// refused it); nothing changed. The app asks before deleting for good
+    /// (#449).
+    #[error("the trash is not available here; nothing was deleted")]
+    TrashUnavailable,
     #[error("versions are only available for HTML files")]
     NotHtml,
     #[error("{0}")]

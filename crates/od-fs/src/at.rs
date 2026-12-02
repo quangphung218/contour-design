@@ -370,6 +370,82 @@ impl Dir {
         }
     }
 
+    /// [`Dir::rename`] that never replaces what is at `to_name` (Linux
+    /// `RENAME_NOREPLACE`; elsewhere a check, then the rename).
+    ///
+    /// # Errors
+    /// `AlreadyExists` when anything is at `to_name`; the rename's.
+    pub fn rename_new(&self, from: &OsStr, to: &Self, to_name: &OsStr) -> std::io::Result<()> {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            use nix::fcntl::{RenameFlags, renameat2};
+            renameat2(
+                &self.fd,
+                from,
+                &to.fd,
+                to_name,
+                RenameFlags::RENAME_NOREPLACE,
+            )
+            .map_err(Into::into)
+        }
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        {
+            // No such rename here (macOS has one only through `libc`, and
+            // unsafe code is forbidden): checked, then renamed. Only tests
+            // take this on macOS; Windows and others are not atomic.
+            if to.kind_of(to_name)?.is_some() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            self.rename(from, to, to_name)
+        }
+    }
+
+    /// `(device, inode)` of `name` in it, the name itself not followed.
+    ///
+    /// # Errors
+    /// The stat's (`NotFound` when nothing is there).
+    #[cfg(unix)]
+    pub fn identity_of(&self, name: &OsStr) -> std::io::Result<(u64, u64)> {
+        let st = nix::sys::stat::fstatat(&self.fd, name, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        #[allow(clippy::useless_conversion, clippy::cast_sign_loss)]
+        Ok((st.st_dev as u64, u64::from(st.st_ino)))
+    }
+
+    /// `(device, inode)` of the folder itself.
+    ///
+    /// # Errors
+    /// The stat's.
+    #[cfg(unix)]
+    pub fn identity(&self) -> std::io::Result<(u64, u64)> {
+        let st = nix::sys::stat::fstat(&self.fd)?;
+        #[allow(clippy::useless_conversion, clippy::cast_sign_loss)]
+        Ok((st.st_dev as u64, u64::from(st.st_ino)))
+    }
+
+    /// The path the folder has now, read from its descriptor: no link in
+    /// it (Linux `/proc/self/fd`, macOS `F_GETPATH`).
+    ///
+    /// # Errors
+    /// `Unsupported` on another system; the read's.
+    #[cfg(unix)]
+    pub fn real_path(&self) -> std::io::Result<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            std::fs::read_link(format!("/proc/self/fd/{}", self.fd.as_raw_fd()))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut path = PathBuf::new();
+            nix::fcntl::fcntl(&self.fd, nix::fcntl::FcntlArg::F_GETPATH(&mut path))?;
+            Ok(path)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// Makes `to_name` in `to` a hard link of the file `from` in it (no link
     /// followed).
     ///
@@ -398,7 +474,7 @@ impl Dir {
 
     /// Windows: the folder, and each one up to the base, is still no link.
     #[cfg(not(unix))]
-    fn check(&self) -> std::io::Result<()> {
+    pub(crate) fn check(&self) -> std::io::Result<()> {
         folder_no_link(&self.path)
     }
 }

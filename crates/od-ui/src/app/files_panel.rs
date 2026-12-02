@@ -44,8 +44,12 @@ pub enum Dialog {
     Rename(String),
     /// Files and folders to move (folders end with `/`).
     Move(Vec<String>),
+    /// Files and folders to move to the trash (folders end with `/`).
     Delete(Vec<String>),
     DeleteFolder(String),
+    /// What the trash could not take (#449), to delete for good once the
+    /// user says so (folders end with `/`).
+    DeleteForGood(Vec<String>),
 }
 
 /// Files panel state, provided as context by the Studio.
@@ -136,6 +140,15 @@ impl FilesUi {
         self.tasks.spawn(async move {
             gloo_timers::future::TimeoutFuture::new(0).await;
             self.dialog.set(None);
+        });
+    }
+
+    /// Puts `next` in the dialog's place on the next task, as
+    /// [`Self::close_dialog`] closes it.
+    fn next_dialog(self, next: Dialog) {
+        self.tasks.spawn(async move {
+            gloo_timers::future::TimeoutFuture::new(0).await;
+            self.dialog.set(Some(next));
         });
     }
 
@@ -979,8 +992,27 @@ enum Done {
     Created(String),
     Renamed,
     Moved(usize, String),
+    /// Moved to the trash.
+    Trashed(usize),
+    FolderTrashed(String),
+    /// Deleted for good (the user said so).
     Deleted(usize),
-    FolderDeleted(String),
+    /// The trash took the first `trashed`, not the next: `left` (from that
+    /// one on) waits for the user's word to go for good.
+    NoTrash {
+        trashed: usize,
+        left: Vec<String>,
+    },
+}
+
+/// The folder in view leaves a folder that is gone.
+fn leave_folder(ui: FilesUi, dir: &str) {
+    if ui
+        .scope
+        .with_untracked(|s| ft::is_inside(s, dir) || *s == dir)
+    {
+        ui.scope.set(ft::parent(dir).to_owned());
+    }
 }
 
 impl Done {
@@ -1014,15 +1046,14 @@ impl Done {
                 };
                 Some(tf(T::FilesMoved, &[&n.to_string(), &shown]))
             }
+            Self::Trashed(n) => Some(tf(T::FilesTrashed, &[&n.to_string()])),
+            Self::FolderTrashed(dir) => {
+                leave_folder(ui, &dir);
+                Some(tf(T::FolderTrashed, &[&dir]))
+            }
             Self::Deleted(n) => Some(tf(T::FilesDeleted, &[&n.to_string()])),
-            Self::FolderDeleted(dir) => {
-                if ui
-                    .scope
-                    .with_untracked(|s| ft::is_inside(s, &dir) || *s == dir)
-                {
-                    ui.scope.set(ft::parent(&dir).to_owned());
-                }
-                Some(tf(T::FolderDeleted, &[&dir]))
+            Self::NoTrash { trashed, .. } => {
+                (trashed > 0).then(|| tf(T::FilesTrashed, &[&trashed.to_string()]))
             }
         }
     }
@@ -1050,8 +1081,14 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
         Dialog::PasteText(_) => (t(T::PasteAsFile), Glyph::Clipboard, t(T::Create), false),
         Dialog::Rename(_) => (t(T::RenameFile), Glyph::Rename, t(T::Rename), false),
         Dialog::Move(_) => (t(T::MoveTo), Glyph::FolderMove, t(T::Move), false),
-        Dialog::Delete(_) => (t(T::DeleteFiles), Glyph::Delete, t(T::Delete), true),
-        Dialog::DeleteFolder(_) => (t(T::DeleteFolder), Glyph::Delete, t(T::Delete), true),
+        Dialog::Delete(_) => (t(T::DeleteFiles), Glyph::Delete, t(T::MoveToTrash), true),
+        Dialog::DeleteFolder(_) => (t(T::DeleteFolder), Glyph::Delete, t(T::MoveToTrash), true),
+        Dialog::DeleteForGood(_) => (
+            t(T::DeleteForGood),
+            Glyph::Delete,
+            t(T::DeleteForGood),
+            true,
+        ),
     };
     let body = match &dialog {
         Dialog::Delete(items) => {
@@ -1059,6 +1096,9 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
             Some(tf(T::ConfirmDeleteFiles, &[&n.to_string()]))
         }
         Dialog::DeleteFolder(dir) => Some(tf(T::ConfirmDeleteFolder, &[dir])),
+        Dialog::DeleteForGood(items) => {
+            Some(tf(T::ConfirmDeleteForGood, &[&items.len().to_string()]))
+        }
         Dialog::Move(items) => Some(tf(T::MoveItems, &[&items.len().to_string()])),
         _ => None,
     };
@@ -1131,6 +1171,7 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
             let mut gone: Vec<String> = Vec::new();
             let done = &mut moves;
             let deleted = &mut gone;
+            let for_good = matches!(d, Dialog::DeleteForGood(_));
             let res: Result<Done, Failed> = async move {
                 Ok(match d {
                     Dialog::NewFolder(dir) => {
@@ -1171,17 +1212,19 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
                     Dialog::Move(items) => {
                         Done::Moved(move_items(&base, &items, &to, done).await?, to)
                     }
-                    Dialog::Delete(items) => {
-                        for item in &items {
+                    Dialog::Delete(items) | Dialog::DeleteForGood(items) => {
+                        // `?permanent=true` only once the user said so.
+                        let how = if for_good { "?permanent=true" } else { "" };
+                        for (at, item) in items.iter().enumerate() {
                             let res = match folder_of(item) {
                                 Some(dir) => api::delete::<FolderResponse>(&format!(
-                                    "{base}/folders/{}",
+                                    "{base}/folders/{}{how}",
                                     api::file_path(dir)
                                 ))
                                 .await
                                 .map(|_| ()),
                                 None => api::delete::<OkResponse>(&format!(
-                                    "{base}/files/{}",
+                                    "{base}/files/{}{how}",
                                     api::file_path(item)
                                 ))
                                 .await
@@ -1189,6 +1232,15 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
                             };
                             match res {
                                 Ok(()) => deleted.push(item.clone()),
+                                // No trash takes this one, nothing of it
+                                // changed: the rest waits for the user's
+                                // word to go for good.
+                                Err(e) if !for_good && e.trash_unavailable() => {
+                                    return Ok(Done::NoTrash {
+                                        trashed: at,
+                                        left: items[at..].to_vec(),
+                                    });
+                                }
                                 // Gone already (the agent, Finder): the
                                 // server let what it kept by the file's
                                 // path go as for a delete, so does the
@@ -1204,17 +1256,29 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
                                 Err(e) => return Err((T::DeleteFailed, e)),
                             }
                         }
-                        Done::Deleted(items.len())
+                        if for_good {
+                            Done::Deleted(items.len())
+                        } else {
+                            Done::Trashed(items.len())
+                        }
                     }
                     Dialog::DeleteFolder(dir) => {
-                        api::delete::<FolderResponse>(&format!(
+                        match api::delete::<FolderResponse>(&format!(
                             "{base}/folders/{}",
                             api::file_path(&dir)
                         ))
                         .await
-                        .map_err(|e| (T::DeleteFailed, e))?;
-                        deleted.push(format!("{dir}/"));
-                        Done::FolderDeleted(dir)
+                        {
+                            Ok(_) => {
+                                deleted.push(format!("{dir}/"));
+                                Done::FolderTrashed(dir)
+                            }
+                            Err(e) if e.trash_unavailable() => Done::NoTrash {
+                                trashed: 0,
+                                left: vec![format!("{dir}/")],
+                            },
+                            Err(e) => return Err((T::DeleteFailed, e)),
+                        }
                     }
                 })
             }
@@ -1236,21 +1300,36 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
                 // comments left at a path by a file gone outside the app,
                 // once a file is renamed, moved or made there (QA-100).
                 ctx.reload_comments();
+                // Folders deleted for good leave the view too.
+                for dir in gone.iter().filter_map(|g| folder_of(g)) {
+                    leave_folder(ui, dir);
+                }
                 let result = res
-                    .map(|done| done.show(ctx, ui))
+                    .map(|done| {
+                        let next = match &done {
+                            Done::NoTrash { left, .. } => Some(Dialog::DeleteForGood(left.clone())),
+                            _ => None,
+                        };
+                        (done.show(ctx, ui), next)
+                    })
                     .map_err(|(key, e)| ctx.failed_to(key, &e));
                 let open = tasks.alive();
                 if open {
                     busy.set(false);
                 }
                 match result {
-                    Ok(message) => {
+                    Ok((message, next)) => {
                         ui.changed(ctx);
                         if let Some(m) = message {
                             ui.say(m);
                         }
-                        if open {
-                            ui.close_dialog();
+                        match next {
+                            // Asks before anything goes for good.
+                            Some(next) if open => ui.next_dialog(next),
+                            // The dialog gone: nothing more is deleted.
+                            Some(_) => ctx.notice.set(Some(t(T::ErrTrashUnavailable).to_owned())),
+                            None if open => ui.close_dialog(),
+                            None => {}
                         }
                     }
                     // The dialog gone, the Studio says it.

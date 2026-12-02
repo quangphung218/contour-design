@@ -153,11 +153,29 @@ async fn create_folder(
     Ok(ApiJson(FolderResponse { folder }))
 }
 
+/// `?permanent=true` on a `DELETE` of a file, folder or project: delete for
+/// good, what the user asks once the trash could not take it (a
+/// `TRASH_UNAVAILABLE` 409). Without it the delete goes to the trash (#449).
+#[derive(Debug, Default, Deserialize)]
+pub struct DeleteQuery {
+    #[serde(default)]
+    pub permanent: bool,
+}
+
 async fn delete_folder(
     State(state): State<AppState>,
     Path((id, path)): Path<(String, String)>,
+    Query(q): Query<DeleteQuery>,
 ) -> ApiResult<ApiJson<FolderResponse>> {
-    let folder = state.blocking(move |s| s.delete_folder(&id, &path)).await?;
+    let folder = state
+        .blocking(move |s| {
+            if q.permanent {
+                s.delete_folder_permanently(&id, &path)
+            } else {
+                s.delete_folder(&id, &path)
+            }
+        })
+        .await?;
     Ok(ApiJson(FolderResponse { folder }))
 }
 
