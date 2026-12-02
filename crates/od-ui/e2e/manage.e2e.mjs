@@ -293,8 +293,8 @@ try {
   await page.getByTestId('delete-selected').click();
   await page.getByTestId('confirm-delete-selected').click();
   await page.getByTestId('delete-for-good-text').getByText('The Trash is not available here. Delete 1 project(s) and their files permanently? This cannot be undone.').waitFor();
-  let listed = (await api('/api/projects')).body.projects.map((p) => p.id);
-  assert.ok(!listed.includes(extra3.project.id) && listed.includes(extra4.project.id), 'only the one the Trash took went');
+  const left = (await api('/api/projects')).body.projects.map((p) => p.id);
+  assert.ok(!left.includes(extra3.project.id) && left.includes(extra4.project.id), 'only the one the Trash took went');
   await page.getByTestId('confirm-delete-for-good').click();
   await until(async () => !(await api('/api/projects')).body.projects.some((p) => p.id === extra4.project.id), 'deleted for good');
   assert.deepEqual(deletes, [extra3.project.id, extra4.project.id, `${extra4.project.id}?permanent=true`]);
