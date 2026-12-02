@@ -127,8 +127,47 @@ fn golden(name: &str) -> BTreeMap<String, Value> {
     let items: Vec<Value> = serde_json::from_str(&raw).unwrap();
     items
         .into_iter()
-        .map(|v| (v["id"].as_str().unwrap().to_owned(), normalize(v)))
+        .map(|v| {
+            (
+                v["id"].as_str().unwrap().to_owned(),
+                normalize(as_yaml_reads(v)),
+            )
+        })
         .collect()
+}
+
+/// The original's output as Contour reads the same front matter, which
+/// differs on purpose in two places only (`frontmatter.rs:coerce`):
+/// a double-quoted string is unescaped as YAML does (the original kept
+/// `\"`, the only escape in the bundled front matter), and a quoted list
+/// item with a colon is one string (the original made `- "1:1 notes"` the
+/// object `{"\"1": "1 notes\""}`).
+fn as_yaml_reads(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(s.replace("\\\"", "\"")),
+        Value::Array(items) => Value::Array(items.into_iter().map(as_yaml_reads).collect()),
+        Value::Object(map) => {
+            let mut map: serde_json::Map<String, Value> = map
+                .into_iter()
+                .map(|(k, v)| (k, as_yaml_reads(v)))
+                .collect();
+            if let Some(Value::Array(triggers)) = map.get_mut("triggers") {
+                for t in triggers.iter_mut() {
+                    let split = t.as_object().filter(|o| o.len() == 1).and_then(|o| {
+                        let (k, v) = o.iter().next()?;
+                        let k = k.strip_prefix('"')?;
+                        let v = v.as_str()?.strip_suffix('"')?;
+                        Some(format!("{k}:{v}"))
+                    });
+                    if let Some(s) = split {
+                        *t = Value::String(s);
+                    }
+                }
+            }
+            Value::Object(map)
+        }
+        other => other,
+    }
 }
 
 fn ours_skills(list: &[od_content::SkillEntry]) -> BTreeMap<String, Value> {

@@ -12,3 +12,8 @@ One Contour extension is not in the original loader: `od.examples.<key>`
 (`en_name`, `en_description`) gives a derived example its own UI name and
 description, so `bundled.rs` compares derived entries without `displayName`
 and `descriptionI18n`.
+
+Two readings differ on purpose (`bundled.rs:as_yaml_reads`): Contour unescapes a
+JSON-escaped double-quoted string (`"Create \"Deck\""`) as YAML does, and reads a
+quoted list item with a colon (`- "1:1 notes"`) as one string. The original kept the
+backslashes and made the item an object.
