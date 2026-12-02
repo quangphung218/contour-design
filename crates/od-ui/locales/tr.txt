@@ -491,7 +491,7 @@ SearchLibrary = Ada veya açıklamaya göre filtrele
 # Onboarding
 LocalAgent = Yerel agent
 UseApiKey = API anahtarı
-LocalAgentIntro = Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro ve daha fazlasını kullanın. Seçilen agent kısa bir istemle bir kez test edilir.
+LocalAgentIntro = Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro ve daha fazlasını kullanın. Seçilen agent kısa bir istemle bir kez test edilir.
 ByokIntro = Kendi anahtarınızla bir model sağlayıcısı bağlayın. Test edin, sonra kaydedin.
 AgentsNoneHint = Henüz coding agent bulunamadı. Bir kurulum komutunu Terminal’e yapıştırın, sonra Tekrar denetle’yi seçin.
 InstallGuide = Kurulum kılavuzu
@@ -1553,6 +1553,7 @@ SwitchModel = Agent ve modeli değiştir
 DefaultChoice = Varsayılan
 CustomModel = Özel model
 NoAgentOnPath = PATH üzerinde agent algılanmadı
+AgentRetired = {0} artık desteklenmiyor. Başka bir agent seç.
 ConversationActions = Konuşma eylemleri
 RenameConversation = Konuşmayı yeniden adlandır
 DeleteConversation = Konuşmayı sil
@@ -1615,19 +1616,6 @@ ShortcutSlash = Komutlar (satır başında)
 # Kiểu mới (hoà, thuỷ, huỷ) throughout; impersonal UI, no "bạn".
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = DeepSeek Harness kurulumu
-DshSetupDescription = Contour, dsh CLI'ı bu bilgisayarda open-design profiliyle çalıştırır. İkisini de kurun, sonra yeniden algılayın.
-DshStepCli = 1. dsh CLI'ı kurun
-DshCliFound = dsh bulundu: {0}
-DshStepProfile = 2. open-design profilini ekleyin
-DshStepProfileHint = Profil paketini open-design kaynağından derleyin, sonra dsh ile ekleyin.
-DshSetupNote = DeepSeek Harness ve profili sizin yönetiminizde kalır. Tüm adımlar kılavuzda.
-DshSetupGuide = Kurulum kılavuzunu aç
-DshSetupDetect = Yeniden algıla
-DshSetupDetecting = Algılanıyor…
-DshSetupNoCli = dsh hâlâ PATH üzerinde bulunamadı. Kurun veya klasörünü PATH'e ekleyin, sonra yeniden algılayın.
-DshSetupNoProfile = open-design profili yok ya da uyumluluk denetimini henüz geçemiyor.
-DshSetupRequired = Bağlantı kurulumu gerekli
 FirstArtifactTitle = İlk tasarımınız hazır
 FirstArtifactBody = Önizlemede doğrudan düzenleyin ve not ekleyin, memnun kalınca dışa aktarın.
 FirstArtifactDismiss = Anladım

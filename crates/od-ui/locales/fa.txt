@@ -492,7 +492,7 @@ SearchLibrary = فیلتر بر اساس نام یا توضیح
 # Onboarding
 LocalAgent = agent محلی
 UseApiKey = کلید API
-LocalAgentIntro = از Claude Code، Codex، Cursor، OpenCode، Kimi، Qwen، Hermes، Kiro و غیره استفاده کنید. agent انتخابی یک بار با یک prompt کوتاه آزمایش می‌شود.
+LocalAgentIntro = از Claude Code، Codex، Cursor، OpenCode، Kimi، Qwen، Devin، Kiro و غیره استفاده کنید. agent انتخابی یک بار با یک prompt کوتاه آزمایش می‌شود.
 ByokIntro = یک ارائه‌دهنده مدل را با کلید خودتان وصل کنید. آزمایش کنید، سپس ذخیره کنید.
 AgentsNoneHint = هنوز هیچ coding agent پیدا نشد. یک فرمان نصب را در Terminal بچسبانید و سپس «بررسی دوباره» را بزنید.
 InstallGuide = راهنمای نصب
@@ -1554,6 +1554,7 @@ SwitchModel = تغییر agent و مدل
 DefaultChoice = پیش‌فرض
 CustomModel = مدل سفارشی
 NoAgentOnPath = agent‌ای در PATH پیدا نشد
+AgentRetired = {0} دیگر پشتیبانی نمی‌شود. agent دیگری انتخاب کنید.
 ConversationActions = اقدامات مکالمه
 RenameConversation = تغییر نام مکالمه
 DeleteConversation = حذف مکالمه
@@ -1616,19 +1617,6 @@ ShortcutSlash = فرمان‌ها (در ابتدای خط)
 # Kiểu mới (hoà, thuỷ, huỷ) throughout; impersonal UI, no "bạn".
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = راه‌اندازی DeepSeek Harness
-DshSetupDescription = Contour ابزار dsh CLI را با پروفایل open-design روی این رایانه اجرا می‌کند. هر دو را نصب کنید و دوباره تشخیص دهید.
-DshStepCli = ۱. نصب dsh CLI
-DshCliFound = dsh پیدا شد: {0}
-DshStepProfile = ۲. افزودن پروفایل open-design
-DshStepProfileHint = بسته پروفایل را از سورس open-design بسازید و با dsh اضافه کنید.
-DshSetupNote = DeepSeek Harness و پروفایل آن نصب و مدیریت‌شده توسط خود شما می‌مانند. راهنما همه مراحل را دارد.
-DshSetupGuide = باز کردن راهنمای راه‌اندازی
-DshSetupDetect = تشخیص دوباره
-DshSetupDetecting = در حال تشخیص…
-DshSetupNoCli = dsh هنوز در PATH پیدا نشد. آن را نصب کنید یا پوشه‌اش را به PATH اضافه کنید و دوباره تشخیص دهید.
-DshSetupNoProfile = پروفایل open-design وجود ندارد یا هنوز از بررسی سازگاری نمی‌گذرد.
-DshSetupRequired = اتصال نیاز به راه‌اندازی دارد
 FirstArtifactTitle = اولین طرح شما آماده است
 FirstArtifactBody = همین‌جا در پیش‌نمایش ویرایش و حاشیه‌نویسی کنید و وقتی راضی بودید خروجی بگیرید.
 FirstArtifactDismiss = متوجه شدم

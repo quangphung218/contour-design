@@ -492,7 +492,7 @@ SearchLibrary = 按名称或描述筛选
 # Onboarding
 LocalAgent = 本机 agent
 UseApiKey = API Key
-LocalAgentIntro = 可使用 Claude Code、Codex、Cursor、OpenCode、Kimi、Qwen、Hermes、Kiro 等。所选 agent 会用一条简短提示词测试一次。
+LocalAgentIntro = 可使用 Claude Code、Codex、Cursor、OpenCode、Kimi、Qwen、Devin、Kiro 等。所选 agent 会用一条简短提示词测试一次。
 ByokIntro = 使用自己的 Key 连接模型提供方。先测试，再保存。
 AgentsNoneHint = 尚未找到 coding agent。将安装命令粘贴到终端，然后点击“重新检查”。
 InstallGuide = 安装指南
@@ -1554,6 +1554,7 @@ SwitchModel = 切换 agent 和模型
 DefaultChoice = 默认
 CustomModel = 自定义模型
 NoAgentOnPath = PATH 中未检测到 agent
+AgentRetired = {0} 已不再支持。请选择其他 agent。
 ConversationActions = 对话操作
 RenameConversation = 重命名对话
 DeleteConversation = 删除对话
@@ -1615,19 +1616,6 @@ ShortcutSlash = 命令（行首输入）
 # / [`t`] with `{0}`, `{1}`… replaced by `args`.
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = 设置 DeepSeek Harness
-DshSetupDescription = Contour 通过 open-design 配置在本机运行 dsh CLI。请先安装两者，然后重新检测。
-DshStepCli = 1. 安装 dsh CLI
-DshCliFound = 已找到 dsh：{0}
-DshStepProfile = 2. 添加 open-design 配置
-DshStepProfileHint = 用 open-design 源码构建配置包，再用 dsh 添加。
-DshSetupNote = DeepSeek Harness 及其配置由你自行安装和管理。每一步都写在指南里。
-DshSetupGuide = 打开设置指南
-DshSetupDetect = 重新检测
-DshSetupDetecting = 检测中…
-DshSetupNoCli = 在 PATH 中仍找不到 dsh。请安装它，或把它所在文件夹加入 PATH，然后重新检测。
-DshSetupNoProfile = 缺少 open-design 配置，或尚未通过兼容性检查。
-DshSetupRequired = 需要设置连接
 FirstArtifactTitle = 你的第一个设计已就绪
 FirstArtifactBody = 可直接在预览中编辑和批注，满意后再导出。
 FirstArtifactDismiss = 知道了

@@ -492,7 +492,7 @@ SearchLibrary = Filtra per nome o descrizione
 # Onboarding
 LocalAgent = Agente locale
 UseApiKey = Chiave API
-LocalAgentIntro = Usa Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro e altri. L'agente scelto viene testato una volta con un breve prompt.
+LocalAgentIntro = Usa Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro e altri. L'agente scelto viene testato una volta con un breve prompt.
 ByokIntro = Collega un provider di modelli con la tua chiave. Testalo, poi salva.
 AgentsNoneHint = Nessun coding agent trovato. Incolla un comando di installazione nel Terminale, poi scegli Controlla di nuovo.
 InstallGuide = Guida all’installazione
@@ -1554,6 +1554,7 @@ SwitchModel = Cambia agente e modello
 DefaultChoice = Predefinito
 CustomModel = Modello custom
 NoAgentOnPath = Nessun agente rilevato nel PATH
+AgentRetired = {0} non è più supportato. Scegli un altro agente.
 ConversationActions = Azioni della conversazione
 RenameConversation = Rinomina conversazione
 DeleteConversation = Elimina conversazione
@@ -1616,19 +1617,6 @@ ShortcutSlash = Comandi (a inizio riga)
 # Kiểu mới (hoà, thuỷ, huỷ) throughout; impersonal UI, no "bạn".
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = Configura DeepSeek Harness
-DshSetupDescription = Contour esegue la CLI dsh su questo computer tramite il profilo open-design. Installa entrambi, poi rileva di nuovo.
-DshStepCli = 1. Installa la CLI dsh
-DshCliFound = dsh trovato: {0}
-DshStepProfile = 2. Aggiungi il profilo open-design
-DshStepProfileHint = Crea il pacchetto del profilo dal sorgente di open-design, poi aggiungilo con dsh.
-DshSetupNote = DeepSeek Harness e il suo profilo restano installati e gestiti da te. La guida descrive ogni passaggio.
-DshSetupGuide = Apri la guida alla configurazione
-DshSetupDetect = Rileva di nuovo
-DshSetupDetecting = Rilevamento…
-DshSetupNoCli = dsh non è ancora nel PATH. Installalo o aggiungi la sua cartella al PATH, poi rileva di nuovo.
-DshSetupNoProfile = Il profilo open-design manca o non supera ancora il controllo di compatibilità.
-DshSetupRequired = Configurazione della connessione richiesta
 FirstArtifactTitle = Il tuo primo design è pronto
 FirstArtifactBody = Modificalo e annotalo direttamente nell'anteprima, poi esportalo quando sei soddisfatto.
 FirstArtifactDismiss = Ho capito

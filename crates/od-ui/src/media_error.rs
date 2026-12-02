@@ -58,7 +58,7 @@ pub fn parse(raw: &str) -> ProviderError {
 }
 
 /// The daemon's tag: a lower-case provider word, then what was asked
-/// (`openai`, `fal submit`, `leonardo.ai submit`, `aihubmix image (gemini)`).
+/// (`openai`, `fal submit`, `openai speech`, `minimax tts`).
 fn is_tag(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.chars()
@@ -68,14 +68,7 @@ fn is_tag(s: &str) -> bool {
 /// The Providers id behind a tag's first word.
 fn provider_id(tag: &str) -> String {
     let word = tag.split(' ').next().unwrap_or(tag);
-    match word {
-        "xai" => "grok",
-        "nano-banana" => "nanobanana",
-        "leonardo.ai" => "leonardo",
-        "custom" => "custom-image",
-        w => w,
-    }
-    .to_owned()
+    word.to_owned()
 }
 
 fn looks_structured(body: &str) -> bool {
@@ -166,32 +159,11 @@ mod tests {
         for (raw, id) in [
             (r#"fal submit 401: {"detail":"Invalid key"}"#, "fal"),
             (r#"fal poll 403: {"detail":"Forbidden"}"#, "fal"),
-            (r#"grok image 403: {"error":"bad key"}"#, "grok"),
-            (r#"grok video submit 401: {"error":"bad key"}"#, "grok"),
-            (r#"xai tts 401: {"error":"bad key"}"#, "grok"),
             (
                 r#"openai speech 401: {"error":{"message":"bad key"}}"#,
                 "openai",
             ),
-            (r#"minimax image 401: {"message":"bad key"}"#, "minimax"),
-            (
-                r#"volcengine task create 403: {"message":"bad key"}"#,
-                "volcengine",
-            ),
-            (
-                r#"openrouter image 401: {"error":{"message":"bad key"}}"#,
-                "openrouter",
-            ),
-            (
-                r#"nano-banana image 401: {"error":{"message":"bad key"}}"#,
-                "nanobanana",
-            ),
-            (r#"leonardo.ai submit 401: {"error":"bad key"}"#, "leonardo"),
-            (r#"custom image 401: {"error":"bad key"}"#, "custom-image"),
-            (
-                r#"aihubmix image (gemini) 403: {"error":{"message":"bad key"}}"#,
-                "aihubmix",
-            ),
+            (r#"minimax tts 401: {"message":"bad key"}"#, "minimax"),
         ] {
             let e = parse(raw);
             assert_eq!(e.provider.as_deref(), Some(id), "{raw}");
@@ -216,7 +188,7 @@ mod tests {
             "voice not found"
         );
         assert_eq!(
-            parse(r#"grok 400: {"error":"no prompt"}"#).message,
+            parse(r#"minimax 400: {"error":"no prompt"}"#).message,
             "no prompt"
         );
         assert_eq!(

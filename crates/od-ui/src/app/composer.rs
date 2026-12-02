@@ -6,6 +6,7 @@
 
 use super::icons::{Glyph, icon};
 use super::lib_ui::menu_item;
+use super::onboarding::RetiredAgentNotice;
 use super::tasks::{self, Tasks, live};
 use super::{Shell, api};
 use crate::i18n::{T, t, tf};
@@ -1480,6 +1481,7 @@ pub fn ModelPicker(#[prop(optional)] up: bool) -> impl IntoView {
                 Some(Ok(list)) => list.iter().find(|x| x.id == id).map(|x| x.name.clone()),
                 _ => None,
             })
+            .or_else(|| od_contracts::retired_agent_name(&id).map(str::to_owned))
             .unwrap_or(id)
     };
     let save = move |agent_id: String, sel: Selection| {
@@ -1539,7 +1541,11 @@ pub fn ModelPicker(#[prop(optional)] up: bool) -> impl IntoView {
                         let is_custom = custom.get() || !models_list.contains(&model_value.as_str());
                         let (id_m, id_c, id_r) = (id.clone(), id.clone(), id.clone());
                         let (sel_m, sel_c, sel_r) = (sel.clone(), sel.clone(), sel.clone());
+                        // A retired agent stays shown (not picked for the
+                        // user) until another one is chosen.
+                        let retired = od_contracts::retired_agent_name(&id);
                         view! {
+                            <RetiredAgentNotice agent=Signal::derive(move || Some(agent()))/>
                             <label class="field">
                                 <span>{t(T::Agent)}</span>
                                 <select data-testid="model-agent" on:change=live(move |ev| {
@@ -1548,6 +1554,9 @@ pub fn ModelPicker(#[prop(optional)] up: bool) -> impl IntoView {
                                     let sel = shell.config.with_untracked(|c| c.as_ref().map(|c| models::selection(c, &next))).unwrap_or_default();
                                     save(next, sel);
                                 })>
+                                    {retired.map(|name| view! {
+                                        <option value="" disabled=true selected=true>{name}</option>
+                                    })}
                                     {agents.into_iter().map(|(aid, name)| {
                                         let selected = aid == id;
                                         view! { <option value=aid selected=selected>{name}</option> }

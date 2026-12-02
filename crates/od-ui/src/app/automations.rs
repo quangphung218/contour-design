@@ -6,6 +6,7 @@
 use super::icons::{Glyph, icon};
 use super::lib_ui::PageHead;
 use super::manage::local_time;
+use super::onboarding::RetiredAgentNotice;
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
 use crate::i18n::{T, t, tf};
@@ -49,6 +50,9 @@ pub struct Routine {
     pub target_mode: String,
     pub prompt: String,
     pub schedule: String,
+    /// Empty from a daemon older than this field.
+    #[serde(default)]
+    pub agent_id: String,
     pub enabled: bool,
     pub next_run_at: Option<i64>,
     pub last_run: Option<RoutineRun>,
@@ -342,6 +346,8 @@ pub fn Automations() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let form = Form::new();
     let editing = RwSignal::new(None::<String>);
+    // The agent of the routine being edited.
+    let editing_agent = RwSignal::new(None::<String>);
     // The form opens on New routine or Edit; the list comes first.
     let form_open = RwSignal::new(false);
     let new_button = NodeRef::<leptos::html::Button>::new();
@@ -401,12 +407,17 @@ pub fn Automations() -> impl IntoView {
             return;
         }
         let edit = editing.get_untracked();
-        let agent = if edit.is_some() {
+        // An edit keeps the routine's agent, unless Contour no longer runs
+        // it: then the edit moves the routine to the chosen agent.
+        let retired = editing_agent
+            .with_untracked(|a| a.as_deref().and_then(od_contracts::retired_agent_name))
+            .is_some();
+        let agent = if edit.is_some() && !retired {
             None
         } else {
             shell.agent_id()
         };
-        if edit.is_none() && agent.is_none() {
+        if (edit.is_none() || retired) && agent.is_none() {
             error.set(Some(t(T::NoAgentSelected).to_owned()));
             return;
         }
@@ -447,6 +458,7 @@ pub fn Automations() -> impl IntoView {
     };
     let on_edit = Callback::new(move |r: Routine| {
         form.fill(&r);
+        editing_agent.set(Some(r.agent_id.clone()));
         editing.set(Some(r.id.clone()));
         form_open.set(true);
         if let Some(el) = web_sys::window()
@@ -503,6 +515,9 @@ pub fn Automations() -> impl IntoView {
                     </select>
                 </div>
                 {move || template_desc.get().map(|d| view! { <p class="muted small" data-testid="routine-template-desc">{d}</p> })}
+                <RetiredAgentNotice agent=Signal::derive(move || {
+                    editing.get().and(editing_agent.get())
+                })/>
                 <label class="field">
                     <span>{t(T::RoutineName)}</span>
                     <input class="input" data-testid="routine-name" node_ref=name_input placeholder=t(T::RoutineNamePlaceholder)
