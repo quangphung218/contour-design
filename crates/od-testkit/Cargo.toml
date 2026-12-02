@@ -1,6 +1,6 @@
 [package]
 name = "od-testkit"
-description = "Test-only generators: file names that differ by OS, the proptest set-up, the write_atomic property, the slide-follow model"
+description = "Test-only generators: file names that differ by OS, the proptest set-up, the write_atomic property, the slide-follow model, roots with links and FIFOs drawn at random"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,9 @@ caseless.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 unicode-normalization.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
 
 [lints]
 workspace = true

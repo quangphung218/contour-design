@@ -173,6 +173,10 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     outside every user root, an older version's leftovers moved back at start-up). `../od-fs/src/hostile.rs` runs every `Guard` call against a linked entry, a link below it, a link or
     FIFO at the file, a file too large, a `0555` folder and a name alike in another case; another crate's tests take it
     with the feature `test-support` (dev-dependency only): `../od-content/tests/hostile_save.rs` (a skill's Save).
+    Properties over roots drawn by `od_testkit::tree` (links out of the root, loops, FIFOs at any depth; the entry the
+    user's own link): `../od-fs/tests/boundary_prop.rs` (random `Guard` calls: a read finds what the entry rule says,
+    a write lands only where every folder on the way is one), `../od-content/tests/boundary_prop.rs` (index, package,
+    export and install reads, the tag, plugin validation, delete: no byte from outside, no FIFO wait); both keep `outside`.
     On Windows an entry that is a directory symlink or a junction goes as a link (`remove_staged`: `remove_dir`),
     `../od-fs/src/user_store_windows_tests.rs`.
     Every `PUT` route takes `IfMatch` itself (not `Option<IfMatch>`) or is listed in `KEPT` with why.
@@ -296,6 +300,9 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/http.rs::raw_lets_only_the_projects_own_frame_read_it_cross_origin`, `::files_serves_a_page_under_the_raw_csp`
     - `tests/preview.rs::only_the_frames_scope_lets_a_null_origin_read`, `src/guard.rs::a_project_page_referer_is_the_apps_frame_of_that_project`
     - `tests/cors_sites.rs` (text scan of every `src/`: a grant outside `KEPT` fails); e2e `../od-ui/e2e/frames.e2e.mjs` (`assets`, Chromium and WebKit)
+    - The origin check itself (`src/guard.rs:origin_guard`, spec 2.2): `tests/origin_prop.rs` (Origin and Host drawn from
+      their parts through the router: let in exactly by the rule; an origin out of this machine and its LAN, not listed,
+      never), `src/guard.rs::tests`, `tests/http.rs::origin_guard`
 
 22. A `GET` only reads: an `<img>` on any site sends one with no `Origin`. A `GET` handler (and every
     `fn` of `src/` it calls by path) starts no process, probes no agent CLI (`detect_all*`, `detect_one`), records no

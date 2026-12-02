@@ -30,6 +30,9 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `src/files.rs::moving_a_folder_through_a_link_is_refused`
    - `src/race_tests.rs` (a thread swaps a folder for a link and back during delete, file delete, rename, move,
      write, upload, history close and save); `tests/name_key.rs` (`Rule::PathWrite`, exceptions in `KEPT`)
+   - `tests/boundary_prop.rs` (property over a project holding a tree drawn by `od_testkit::tree`: links out, loops,
+     FIFOs at any depth; random file calls never change `outside`, never wait on a FIFO, never answer a byte from
+     outside; one that fails leaves the project as it was; a page is refused while `.file-versions` is a link)
 2. App files are written as temp file + rename (`src/files.rs:replace_atomic`), which replaces a link.
    - `src/versions.rs::a_manifest_that_is_a_link_is_replaced_not_written_through`
    - `src/files.rs::write_atomic_is_found_old_or_new_whole` (`od_testkit::atomic`: read while written over, writer killed; the same check holds `od_fs::nofollow::replace_file` and `replace_private_file`, which every other app file outside a project goes through)
@@ -43,7 +46,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
      `../od-server/tests/c2.rs::an_unreadable_memory_config_turns_memory_off`; `../od-server/tests/user_file_writes.rs`, `no_path_reads.rs` scan it
 3. A linked history is refused before the page is written (`src/versions.rs:refuse_linked_history`).
    An upload learns its name only after writing, so it is deleted again.
-   - `src/comments.rs::a_history_folder_that_is_a_link_is_not_written_through`
+   - `src/comments.rs::a_history_folder_that_is_a_link_is_not_written_through`, `tests/boundary_prop.rs`
 4. Every history function goes through one `resolve()` and handles every `History` state;
    only `save()` writes closing marks. A closed history is hidden, never deleted (decisions #8, #13):
    the page's first version moves its entries to the manifest's `hidden` (snapshots kept; listed, read

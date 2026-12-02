@@ -26,6 +26,9 @@ nix.workspace = true
 criterion.workspace = true
 # `od_fs::hostile`: a root as an agent leaves it at its worst (tests/hostile_save.rs).
 od-fs = { workspace = true, features = ["test-support"] }
+# `od_testkit::tree`: roots with links and FIFOs drawn at random (tests/boundary_prop.rs).
+od-testkit.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 
 [[bench]]
