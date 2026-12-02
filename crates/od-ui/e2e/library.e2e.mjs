@@ -2014,8 +2014,8 @@ try {
   // Cards read as names and descriptions for people, not ids or agent triggers;
   // the Swiss-print web page is filed as a prototype, not a video.
   const cardText = (await tpl.allTextContents()).join('\n');
-  assert.doesNotMatch(cardText, /Use when|Trigger when|Crm Table Live/);
-  assert.match(cardText, /CRM table \(live data\)/);
+  assert.doesNotMatch(cardText, /Use when|Trigger when|Example Atlas/);
+  assert.match(cardText, /Quarterly report deck \(Atlas\)/);
   assert.doesNotMatch(await tpl.filter({ hasText: 'Brutalist web page' }).textContent(), /Video/);
   await page.getByTestId('tpl-type').filter({ hasText: 'Slide deck' }).click();
   await until(async () => (await tpl.count()) < all && (await tpl.count()) > 0, 'type filter');

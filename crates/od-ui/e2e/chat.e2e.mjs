@@ -122,11 +122,11 @@ try {
   await until(async () => ((await brief.getAttribute('placeholder')) || '').length > 3, 'carousel typing');
   results.carousel = 'ok';
 
-  // 3. All 13 output chips; picking one pins the title, media chips show
+  // 3. All 12 output chips; picking one pins the title, media chips show
   // their picker, examples follow the chip.
   assert.equal(await page.getByTestId('chip').count(), 3, 'three chips in the row');
   await page.getByTestId('chip-more').click();
-  assert.equal(await page.getByTestId('chip-option').count(), 10);
+  assert.equal(await page.getByTestId('chip-option').count(), 9);
   await page.locator('[data-testid="chip-option"][data-chip="video"]').click();
   await title.getByText('Let’s create a video').waitFor();
   await page.getByTestId('media-bar').waitFor();
