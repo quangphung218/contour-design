@@ -355,7 +355,7 @@ fn a_result_used_is_left_alone() {
         ),
         (
             "raw string",
-            &["let s = r#\"done; let _ = shell.save_config(next).await;\"#;"],
+            &["let s = r#\"a \"quoted; let _ = shell.save_config(next).await;\"#;"],
         ),
         ("char literal", &["let c = ';'; let _s = ';';"]),
         (
