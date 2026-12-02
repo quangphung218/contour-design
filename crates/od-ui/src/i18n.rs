@@ -2061,12 +2061,15 @@ messages! {
     MenuCut => "Cut", "Cắt";
     MenuPaste => "Paste", "Dán";
     MenuSelectAll => "Select All", "Chọn tất cả";
-    MenuProject => "Project", "Project";
     MenuWindow => "Window", "Cửa sổ";
     MenuMinimize => "Minimize", "Thu nhỏ";
     MenuZoom => "Zoom", "Phóng to";
     MenuShowDataFolder => "Show Data Folder", "Mở thư mục dữ liệu";
     MenuReload => "Reload", "Tải lại";
+    NewDesign => "New design", "Thiết kế mới";
+    MenuBack => "Back", "Quay lại";
+    MenuForward => "Forward", "Tiến tới";
+    ShortcutBackForward => "Back or forward (history)", "Quay lại hoặc tiến tới (lịch sử)";
     ReportIssue => "Report issue", "Báo lỗi";
     ReportCopied => "Diagnostics copied to the clipboard.", "Đã chép thông tin chẩn đoán vào clipboard.";
     ReportCopiedDir => "Diagnostics copied to the clipboard. Logs: {0}", "Đã chép thông tin chẩn đoán vào clipboard. Log: {0}";

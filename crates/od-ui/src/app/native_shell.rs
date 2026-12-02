@@ -35,8 +35,12 @@ pub fn menu_labels(locale: Locale) -> Value {
         "view": t(T::View),
         "reload": t(T::MenuReload),
         "fullscreen": t(T::Fullscreen),
-        "project": t(T::MenuProject),
+        "newDesign": t(T::NewDesign),
+        "newConversation": t(T::NewConversation),
         "openFolder": t(T::OpenFolder),
+        "importZip": more(T::ImportZip),
+        "back": t(T::MenuBack),
+        "forward": t(T::MenuForward),
         "window": t(T::MenuWindow),
         "minimize": t(T::MenuMinimize),
         "maximize": t(T::MenuZoom),
@@ -193,8 +197,14 @@ mod tests {
         assert_eq!(labels["quit"], "Thoát Contour");
         assert_eq!(labels["closeWindow"], "Đóng cửa sổ");
         assert_eq!(labels["openFolder"], "Mở thư mục…");
+        // #451's items.
+        assert_eq!(labels["newDesign"], "Thiết kế mới");
+        assert_eq!(labels["newConversation"], "Cuộc trò chuyện mới");
+        assert_eq!(labels["importZip"], "Import ZIP…");
+        assert_eq!(labels["back"], "Quay lại");
+        assert_eq!(labels["forward"], "Tiến tới");
         // Every field the shell's `MenuLabels` reads, none empty.
-        assert_eq!(labels.as_object().map(serde_json::Map::len), Some(31));
+        assert_eq!(labels.as_object().map(serde_json::Map::len), Some(35));
         assert!(labels.as_object().is_some_and(|m| {
             m.values()
                 .all(|v| v.as_str().is_some_and(|s| !s.is_empty()))

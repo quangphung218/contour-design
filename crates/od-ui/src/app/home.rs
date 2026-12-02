@@ -113,6 +113,16 @@ pub fn Home() -> impl IntoView {
     let context = RwSignal::new(Vec::<Candidate>::new());
     let sources = Sources::load();
     let pick_files = RwSignal::new(0u32);
+    // New Design (⌘N, File ▸ New Design, the palette) asked for the brief:
+    // here once it shows, or at once when Home already does (#451).
+    Effect::new(move |_| {
+        if shell.focus_brief.get()
+            && let Some(el) = brief_ref.get()
+        {
+            shell.focus_brief.set(false);
+            let _ = el.focus();
+        }
+    });
     // "+" ▸ Create plugin: the authoring plugin mentioned, then the ask.
     let create_plugin = Callback::new(move |()| {
         let mut text = String::new();
