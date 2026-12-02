@@ -8,7 +8,6 @@ use std::process::Command;
 
 /// Set in the child: the data root it logs under.
 const CHILD_ENV: &str = "OD_PANIC_LOG_TEST_ROOT";
-const TEST: &str = "a_panic_leaves_its_stack_in_the_log_file";
 
 #[inline(never)]
 fn panics_on_purpose() {
@@ -24,8 +23,9 @@ fn a_panic_leaves_its_stack_in_the_log_file() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
+    let name = od_testkit::test_name(module_path!(), "a_panic_leaves_its_stack_in_the_log_file");
     let out = Command::new(std::env::current_exe().unwrap())
-        .args([TEST, "--exact", "--test-threads=1"])
+        .args([name.as_str(), "--exact", "--test-threads=1"])
         .env(CHILD_ENV, tmp.path())
         .env_remove("RUST_BACKTRACE")
         .env_remove("RUST_LOG")

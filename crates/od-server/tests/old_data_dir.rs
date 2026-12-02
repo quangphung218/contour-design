@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 #![cfg(unix)] // the mock agent is an `sh` script
 
-mod common;
+use crate::common;
 
 use common::*;
 use serde_json::{Value, json};

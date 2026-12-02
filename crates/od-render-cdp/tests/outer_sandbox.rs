@@ -36,7 +36,8 @@ fn inner(env: &[(&str, &str)], limit: Duration) -> (bool, bool, String) {
     } else {
         Command::new(exe)
     };
-    cmd.args(["inner_render", "--exact", "--nocapture"])
+    let name = od_testkit::test_name(module_path!(), "inner_render");
+    cmd.args([name.as_str(), "--exact", "--nocapture"])
         .env(INNER, "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -48,8 +49,12 @@ fn inner(env: &[(&str, &str)], limit: Duration) -> (bool, bool, String) {
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             let out = child.wait_with_output().unwrap();
-            let text = String::from_utf8_lossy(&out.stdout).to_string()
-                + &String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                od_testkit::ran_one_test(&stdout),
+                "no test named {name} ran: {stdout}"
+            );
+            let text = stdout.to_string() + &String::from_utf8_lossy(&out.stderr);
             return (true, status.success(), text);
         }
         if started.elapsed() > limit {

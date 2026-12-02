@@ -23,6 +23,7 @@ uuid.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+od-workspace-hack.workspace = true
 od-testkit.workspace = true
 proptest.workspace = true
 rusqlite.workspace = true

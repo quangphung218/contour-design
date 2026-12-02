@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)] // tests fail loudly by design
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};

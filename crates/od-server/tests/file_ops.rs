@@ -11,7 +11,7 @@ use serde_json::json;
 use std::io::Read;
 use tower::ServiceExt;
 
-mod common;
+use crate::common;
 
 use common::{call, json_of, state_in as state};
 

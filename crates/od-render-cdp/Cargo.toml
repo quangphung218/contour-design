@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autotests = false
 
 [dependencies]
 od-export.workspace = true
@@ -23,11 +24,68 @@ nix.workspace = true
 xattr.workspace = true
 
 [dev-dependencies]
+od-workspace-hack.workspace = true
 hayro.workspace = true
 base64.workspace = true
 lopdf.workspace = true
+od-testkit.workspace = true
 png.workspace = true
 zip.workspace = true
+
+# tests/it.rs holds every integration test file; a file that needs a
+# process of its own is a target of its own.
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+# Alone in its binary: it times a Chrome start or export. `cargo test` runs
+# the files of one binary at once; beside the crate's other Chrome tests it
+# ran past its limit under `make check`.
+[[test]]
+name = "hyperframes"
+path = "tests/hyperframes.rs"
+
+# Alone in its binary: it times a Chrome start or export. `cargo test` runs
+# the files of one binary at once; beside the crate's other Chrome tests it
+# ran past its limit under `make check`.
+[[test]]
+name = "launch_failure"
+path = "tests/launch_failure.rs"
+
+# Alone in its binary: it times a Chrome start or export. `cargo test` runs
+# the files of one binary at once; beside the crate's other Chrome tests it
+# ran past its limit under `make check`.
+[[test]]
+name = "launch_services"
+path = "tests/launch_services.rs"
+
+# Alone in its binary: it times a Chrome start or export. `cargo test` runs
+# the files of one binary at once; beside the crate's other Chrome tests it
+# ran past its limit under `make check`.
+[[test]]
+name = "outer_sandbox"
+path = "tests/outer_sandbox.rs"
+
+# Alone in its binary: it times a Chrome start or export. `cargo test` runs
+# the files of one binary at once; beside the crate's other Chrome tests it
+# ran past its limit under `make check`.
+[[test]]
+name = "step_timeout"
+path = "tests/step_timeout.rs"
+
+# Alone in its binary: it times a Chrome start or export. `cargo test` runs
+# the files of one binary at once; beside the crate's other Chrome tests it
+# ran past its limit under `make check`.
+[[test]]
+name = "stuck_exit"
+path = "tests/stuck_exit.rs"
+
+# Alone in its binary: it times a Chrome start or export. `cargo test` runs
+# the files of one binary at once; beside the crate's other Chrome tests it
+# ran past its limit under `make check`.
+[[test]]
+name = "tmp_clean"
+path = "tests/tmp_clean.rs"
 
 [lints]
 workspace = true

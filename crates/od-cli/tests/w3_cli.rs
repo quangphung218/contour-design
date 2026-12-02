@@ -17,8 +17,7 @@ use std::time::Duration;
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
-#[path = "support/serve.rs"]
-mod serve;
+use crate::serve;
 
 struct Daemon {
     url: String,

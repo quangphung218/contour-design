@@ -30,6 +30,9 @@ od-mcp-client = { path = "crates/od-mcp-client" }
 od-cli = { path = "crates/od-cli" }
 # Tests only: take it as a dev-dependency.
 od-testkit = { path = "crates/od-testkit" }
+# Every crate's dev-dependency: one feature set per dependency in every test
+# build (scripts/workspace-hack.py says why).
+od-workspace-hack = { path = "crates/od-workspace-hack" }
 
 anyhow = "1"
 arc-swap = "1"

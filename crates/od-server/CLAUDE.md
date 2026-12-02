@@ -328,4 +328,4 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 - A GET that does more than read (starts a process, writes a file) can be set off by an `<img>` with no `Origin`; make it a POST (#271).
 
 ## Check
-- `make check`; single test: `cargo test -p od-server --test drafts`.
+- `make check`; one test file: `cargo test -p od-server --test it drafts::`.

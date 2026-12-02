@@ -20,8 +20,7 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-#[path = "common/scan.rs"]
-mod scan;
+use crate::scan;
 
 use scan::{item_attrs, name, rust_files, test_only};
 

@@ -68,13 +68,21 @@ fn renders_leave_tmpdir_empty() {
     }
     let _reap = Reap(private.clone());
     let inner = |what: &str| {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["inner_renders", "--exact", "--nocapture"])
+        let name = od_testkit::test_name(module_path!(), "inner_renders");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture"])
             .env("TMPDIR", &private)
             .env(INNER, what)
-            .status()
+            .stderr(std::process::Stdio::inherit())
+            .output()
             .unwrap();
-        assert!(status.success(), "the {what} render(s) failed");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        print!("{stdout}");
+        assert!(
+            od_testkit::ran_one_test(&stdout),
+            "no test named {name} ran: {stdout}"
+        );
+        assert!(out.status.success(), "the {what} render(s) failed");
     };
     inner("renders");
     // A browser LaunchServices starts late for the dropped render comes up

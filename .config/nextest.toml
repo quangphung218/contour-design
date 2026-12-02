@@ -28,15 +28,16 @@ test-group = 'watcher'
 filter = 'package(od-preview) & binary(bridge_browser) & test(=bridge_in_headless_chrome)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
-# crates/od-render-cdp/tests/deck_templates.rs prints one deck per test
-# (14 by default), each starting Chrome twice. Two at a time leave the
+# crates/od-render-cdp/tests/deck_templates.rs (`deck_templates::…` in the
+# crate's test binary `it`) prints one deck per test (14 by default), each
+# starting Chrome twice. Two at a time leave the
 # runner's other cores to the rest of the suite, whose Chrome tests have
 # time limits of their own (launch_failure, step_timeout, bridge_browser).
 [test-groups.deck-print]
 max-threads = 2
 
 [[profile.default.overrides]]
-filter = 'package(od-render-cdp) & binary(deck_templates)'
+filter = 'package(od-render-cdp) & binary(it) & test(/^deck_templates::/)'
 test-group = 'deck-print'
 
 # With OD_DECK_TEMPLATES=all it prints every bundled deck (68 in Nov 2026)
@@ -44,5 +45,5 @@ test-group = 'deck-print'
 # (beta.57, run 45195494442). Eight minutes; a hang still ends under its
 # own name. Without the variable it returns at once.
 [[profile.default.overrides]]
-filter = 'package(od-render-cdp) & binary(deck_templates) & test(=bundled_deck_templates_print_as_their_slides_look)'
+filter = 'package(od-render-cdp) & binary(it) & test(=deck_templates::bundled_deck_templates_print_as_their_slides_look)'
 slow-timeout = { period = "60s", terminate-after = 8 }

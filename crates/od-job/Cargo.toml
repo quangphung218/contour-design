@@ -12,5 +12,8 @@ nix.workspace = true
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
 
+[dev-dependencies]
+od-workspace-hack.workspace = true
+
 [lints]
 workspace = true

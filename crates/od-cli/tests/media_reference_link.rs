@@ -362,8 +362,7 @@ fn a_video_too_long_is_told_and_nothing_is_written() {
 // ---------------------------------------------------------------------------
 // Through the daemon
 
-#[path = "support/daemon.rs"]
-mod daemon;
+use crate::daemon;
 
 use daemon::Daemon;
 

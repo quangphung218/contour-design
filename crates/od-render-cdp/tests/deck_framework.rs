@@ -8,7 +8,7 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-mod common;
+use crate::common;
 
 use od_export::image::decode_rgb;
 use od_export::pptx_editable::{Element, layouts_to_pptx, parse_color};

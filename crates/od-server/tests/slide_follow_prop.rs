@@ -16,7 +16,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)] // a test fails loudly by design
 
-mod common;
+use crate::common;
 
 use od_contracts::SlideAnchor;
 use od_server::slide_follow::{follow_anchors, rebase};

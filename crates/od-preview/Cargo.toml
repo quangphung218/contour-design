@@ -22,6 +22,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+od-workspace-hack.workspace = true
 chromiumoxide.workspace = true
 futures-util.workspace = true
 od-render-cdp.workspace = true

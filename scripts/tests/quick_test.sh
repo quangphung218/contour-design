@@ -41,7 +41,7 @@ expect_ci() {
   got="$("$script" --ci "$@" | tr '\n' '|' | sed 's/|$//; s/|/ | /g')"
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name"; echo "     want: $want"; echo "     got:  $got"; failures=$((failures + 1)); fi
 }
-guards="od-store:name_key od-server:cors_sites od-server:reference_downloads od-mcp:stdio_entry"
+guards="od-store:name_key od-server:it:cors_sites od-server:it:reference_downloads od-mcp:stdio_entry"
 expect_ci "ci: od-ui alone pulls in no other crate, od-store neither" \
   "packages=od-ui | doc-packages=od-ui | guards=$guards" crates/od-ui/src/app.rs
 expect_ci "ci: od-contracts pulls in every crate that depends on it, however far (od-desktop)" \
