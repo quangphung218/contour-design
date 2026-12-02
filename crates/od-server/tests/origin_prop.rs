@@ -20,7 +20,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)] // a test fails loudly by design
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};

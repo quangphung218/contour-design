@@ -19,6 +19,7 @@ thiserror.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+od-workspace-hack.workspace = true
 criterion.workspace = true
 lopdf.workspace = true
 quick-xml.workspace = true

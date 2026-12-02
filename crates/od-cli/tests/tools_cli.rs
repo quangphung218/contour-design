@@ -12,8 +12,7 @@ use std::process::{Command, Output};
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
-#[path = "support/daemon.rs"]
-mod daemon;
+use crate::daemon;
 
 use daemon::Daemon;
 

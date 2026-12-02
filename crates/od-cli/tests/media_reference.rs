@@ -1348,8 +1348,7 @@ fn without_ffmpeg_it_says_how_to_install_it() {
 // ---------------------------------------------------------------------------
 // Through the daemon (`--project`, as an agent calls it)
 
-#[path = "support/daemon.rs"]
-mod daemon;
+use crate::daemon;
 
 use daemon::Daemon;
 

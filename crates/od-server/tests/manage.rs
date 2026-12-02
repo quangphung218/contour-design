@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};

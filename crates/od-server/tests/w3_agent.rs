@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))] // helpers of the `sh` mock tests
 
-mod common;
+use crate::common;
 
 use common::*;
 use od_contracts::{CommentStatus, CreateCommentRequest, CreateProjectRequest};

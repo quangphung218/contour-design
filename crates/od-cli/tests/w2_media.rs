@@ -16,8 +16,7 @@ use std::sync::Arc;
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
-#[path = "support/serve.rs"]
-mod serve;
+use crate::serve;
 
 /// The real daemon router over a temp data dir, in this process; returns
 /// its URL and run context (to mint tool tokens).

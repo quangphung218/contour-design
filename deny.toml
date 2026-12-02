@@ -3,6 +3,9 @@
 
 [graph]
 all-features = false
+# Test builds only, and it names ~80 crates the others pull in: left in, each
+# would count as a direct dependency (`unmaintained = "workspace"`).
+exclude = ["od-workspace-hack"]
 
 [advisories]
 # RustSec advisories for crates in Cargo.lock. Vulnerabilities fail the check;

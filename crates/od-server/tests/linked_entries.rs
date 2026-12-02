@@ -8,7 +8,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-mod common;
+use crate::common;
 
 use common::{Daemon, Options, daemon_with};
 use serde_json::{Value, json};

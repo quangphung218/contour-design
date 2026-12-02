@@ -4,13 +4,13 @@
 //! (the poster frame differs from the opening frame) and encode to H.264.
 //!
 //! A full film is hundreds of frames, so this is opt-in:
-//! `cargo test -p od-render-cdp --test motion_templates -- --ignored --nocapture`.
+//! `cargo test -p od-render-cdp --test it motion_templates:: -- --ignored --nocapture`.
 //! `OD_MOTION_TEMPLATES=a,b` picks the films (default: three), and
 //! `OD_MOTION_OUT=<dir>` keeps the MP4s and poster frames there.
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-mod common;
+use crate::common;
 
 use od_export::hyperframes::{composition, frame_count};
 use od_export::renderer::frame_file_name;

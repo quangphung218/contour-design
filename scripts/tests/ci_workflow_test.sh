@@ -155,14 +155,14 @@ steps() {
 }
 steps '*' '*' ''
 check "every crate: the real UI bundle, nextest and doc tests of the workspace" '[ "$(cat "$work/out")" = "make ui-dist;cargo nextest run --workspace --profile ci;cargo test --workspace --doc;" ]'
-steps 'od-ui' 'od-ui' 'od-store:name_key od-server:cors_sites'
-check "some crates: the stand-in UI, those crates, then the guards of other crates" '[ "$(cat "$work/out")" = "make ui-dist-stub;cargo nextest run --profile ci -p od-ui;cargo nextest run --profile ci -p od-store --test name_key -p od-server --test cors_sites;cargo test --doc -p od-ui;" ]'
+steps 'od-ui' 'od-ui' 'od-store:name_key od-server:it:cors_sites'
+check "some crates: the stand-in UI, those crates, then the guards of other crates (a file of tests/it.rs by its module)" '[ "$(cat "$work/out")" = "make ui-dist-stub;cargo nextest run --profile ci -p od-ui;cargo nextest run --profile ci -p od-store --test name_key -p od-server --test it -E (package(od-store) & binary(name_key)) | (package(od-server) & binary(it) & test(/^cors_sites::/));cargo test --doc -p od-ui;" ]'
 steps 'od-desktop' '' ''
 check "a crate with no library: no doc tests, no guards" '[ "$(cat "$work/out")" = "make ui-dist-stub;cargo nextest run --profile ci -p od-desktop;" ]'
 steps '' '' ''
 check "no crate: no test run (never the whole workspace)" '[ "$(cat "$work/out")" = "make ui-dist-stub;" ]'
 steps '' '' 'od-mcp:stdio_entry'
-check "guards alone run" '[ "$(cat "$work/out")" = "make ui-dist-stub;cargo nextest run --profile ci -p od-mcp --test stdio_entry;" ]'
+check "guards alone run" '[ "$(cat "$work/out")" = "make ui-dist-stub;cargo nextest run --profile ci -p od-mcp --test stdio_entry -E (package(od-mcp) & binary(stdio_entry));" ]'
 
 # rust-cache hashes CARGO_* and RUST* variables into its key: one more at
 # the workflow level and no job finds main's cache (they were these four

@@ -18,8 +18,9 @@
 #            packages=A B…      the changed crates and every crate that
 #                               depends on them, however far; "*" for all
 #            doc-packages=A…    those of them with a library (doc tests)
-#            guards=P:T…        test binaries of other crates that scan
-#                               every crate's sources (package:test)
+#            guards=P:T[:M]…    tests of other crates that scan every
+#                               crate's sources (package:test binary, and
+#                               the file's module in a binary of several)
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -91,8 +92,8 @@ if not ci:
 # Tests that scan the sources of every crate and app (a guard for a whole
 # class of bug), in the crates below the ones that change.
 guards = [
-    ("od-store", "name_key"), ("od-server", "cors_sites"),
-    ("od-server", "reference_downloads"), ("od-mcp", "stdio_entry"),
+    ("od-store", "name_key"), ("od-server", "it:cors_sites"),
+    ("od-server", "it:reference_downloads"), ("od-mcp", "stdio_entry"),
 ]
 libs = {p["name"] for p in meta["packages"] if any("lib" in t["kind"] for t in p["targets"])}
 if everything:

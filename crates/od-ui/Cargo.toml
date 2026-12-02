@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autotests = false
 
 [dependencies]
 od-contracts.workspace = true
@@ -109,6 +110,15 @@ icu_properties = "2.1"
 # `od_testkit::config`: the proptest set-up (`plugins_page.rs` hidden characters, native tests only).
 od-testkit.workspace = true
 proptest.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+od-workspace-hack.workspace = true
+
+# tests/it.rs holds every integration test file; a file that needs a
+# process of its own is a target of its own.
+[[test]]
+name = "it"
+path = "tests/it.rs"
 
 [lints]
 workspace = true

@@ -77,4 +77,4 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
   `tests/engine_m6.rs::acp_agent_without_load_session_resumes_with_the_transcript`).
 
 ## Check
-- `cargo test -p od-runtime`. After an intended parser change: `OD_UPDATE_GOLDEN=1 cargo test -p od-runtime --test golden` rewrites the `.events.jsonl` files.
+- `cargo test -p od-runtime`. After an intended parser change: `OD_UPDATE_GOLDEN=1 cargo test -p od-runtime --test it golden::` rewrites the `.events.jsonl` files.

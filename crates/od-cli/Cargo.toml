@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 name = "od_cli"
@@ -31,6 +32,7 @@ tracing-subscriber.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+od-workspace-hack.workspace = true
 axum.workspace = true
 lopdf.workspace = true
 od-export.workspace = true
@@ -45,6 +47,12 @@ sha2.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 zip.workspace = true
+
+# tests/it.rs holds every integration test file; a file that needs a
+# process of its own is a target of its own.
+[[test]]
+name = "it"
+path = "tests/it.rs"
 
 [lints]
 workspace = true

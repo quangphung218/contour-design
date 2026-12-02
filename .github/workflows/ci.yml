@@ -219,6 +219,12 @@ jobs:
       # checked by `make check` locally.
       - name: Third-party licenses
         run: scripts/licenses.py check
+      # Every crate alone builds the dependencies its tests take with the
+      # features `--workspace` turns on (crates/od-workspace-hack, a
+      # dev-dependency of each): else `make quick` and `make check` build
+      # the tree twice. After a dependency change: scripts/workspace-hack.py.
+      - name: Workspace hack
+        run: scripts/workspace-hack.py --check
 
   # Linux on every code change; macOS too in the full tier.
   test:
@@ -299,7 +305,8 @@ jobs:
       # serial. Doc tests are the part nextest does not run. A pull
       # request runs the crates `changed paths` picked (`packages`), then
       # the tests of other crates that scan every crate's sources
-      # (`guards`, package:test); none picked, none run.
+      # (`guards`, package:binary or package:binary:module, a file of
+      # tests/it.rs); none picked, none run.
       - name: Tests (nextest)
         env:
           PACKAGES: ${{ needs.changes.outputs.packages }}
@@ -313,8 +320,15 @@ jobs:
           for p in $PACKAGES; do args+=(-p "$p"); done
           if [ "${#args[@]}" -gt 0 ]; then cargo nextest run --profile ci "${args[@]}"; fi
           args=()
-          for g in $GUARDS; do args+=(-p "${g%%:*}" --test "${g#*:}"); done
-          if [ "${#args[@]}" -gt 0 ]; then cargo nextest run --profile ci "${args[@]}"; fi
+          filter=''
+          for g in $GUARDS; do
+            IFS=: read -r p t m <<< "$g"
+            args+=(-p "$p" --test "$t")
+            f="package($p) & binary($t)"
+            if [ -n "$m" ]; then f="$f & test(/^$m::/)"; fi
+            filter="${filter:+$filter | }($f)"
+          done
+          if [ "${#args[@]}" -gt 0 ]; then cargo nextest run --profile ci "${args[@]}" -E "$filter"; fi
       - name: Doc tests
         env:
           PACKAGES: ${{ needs.changes.outputs.doc-packages }}
@@ -377,8 +391,8 @@ jobs:
             sudo xattr -d com.apple.quarantine "$chrome"
           fi
           cargo test -p od-render-cdp --lib the_installed_chrome_starts_through_launch_services
-          cargo test -p od-render-cdp --test chrome
-          cargo test -p od-cli --test m5 export_cli_writes_every_format
+          cargo test -p od-render-cdp --test it chrome::
+          cargo test -p od-cli --test it m5::export_cli_writes_every_format
 
   # The workspace tests on Windows: agent lookup (`.cmd` shims, the user's
   # Path in the registry), the Job Object, paths and file URLs.

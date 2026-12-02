@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use common::{Options, PROBES, write_mock};
 use serde_json::{Value, json};

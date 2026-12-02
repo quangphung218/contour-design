@@ -1,8 +1,7 @@
 //! The parts of the `syn` source scans in this folder that they share:
 //! reading `src/` as Rust, a file's `use` names, its `fn`s by module, and
-//! which items only a test build has. A scan loads it with
-//! `#[path = "common/scan.rs"] mod scan;` (not through `common`, so the
-//! other test binaries build no `syn`).
+//! which items only a test build has. `tests/it.rs` declares it once
+//! (`crate::scan`); a scan takes it with `use crate::scan;`.
 
 #![allow(dead_code)] // each scan uses a subset
 

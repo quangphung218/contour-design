@@ -70,6 +70,23 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
   info for dependencies, which keeps the target dir at a few GB. Set
   `CARGO_PROFILE_DEV_DEBUG=full` when you need full variable info in a
   debugger.
+- **One feature set per dependency.** Every crate takes
+  `crates/od-workspace-hack` as a dev-dependency: it asks for the features
+  the whole workspace turns on. `cargo test -p <crate>`, `make quick` and
+  `make check` then build each dependency once; without it each command
+  built the tree again beside the others (10 GB more in a worktree after
+  one `cargo test -p od-server`). Release and `cargo build` do not see
+  it. After adding or changing a dependency, run `scripts/workspace-hack.py`
+  and commit its Cargo.toml and `Cargo.lock`; CI's lint job runs it with
+  `--check`. A new crate takes `od-workspace-hack.workspace = true` under
+  `[dev-dependencies]`.
+- **One test binary per crate** for od-server, od-render-cdp, od-cli,
+  od-ui and od-runtime: `tests/it.rs` takes each file in `tests/` as a
+  module (`autotests = false`), as every binary links the whole tree
+  again. A test is `<file>::<name>` (`cargo test -p od-server --test it
+  drafts::`); a new file needs its `mod` in `tests/it.rs`
+  (`scripts/test-targets.py` fails otherwise). A file that signals its own
+  process or sets process-wide state stays a `[[test]]` of its own.
 - The UI bundle `crates/od-ui/dist` is built once by `make ui-dist`
   (debug, ~76 MB of WASM) and reused (a CI stand-in from
   `make ui-dist-stub` is built over). Release bundles always rebuild it with
@@ -241,7 +258,7 @@ a pull request ([Continuous integration](#continuous-integration)).
 make test                                      # everything
 cargo test -p od-store                         # one crate
 cargo test -p od-store first_run_takes_over    # tests whose name matches
-cargo test -p od-server --test http            # one integration test file
+cargo test -p od-server --test it http::       # one integration test file
 cargo test -p od-ui --lib i18n                 # UI unit tests run natively
 ```
 
@@ -309,7 +326,7 @@ ignored tests that run the real Chrome inside a throwaway `.app` bundle.
 Run them on macOS, outside any sandbox:
 
 ```bash
-cargo test -p od-render-cdp --test launch_services -- --ignored
+cargo test -p od-render-cdp --test it launch_services:: -- --ignored
 ```
 
 They are ignored because Chrome run from a throwaway bundle is slow to

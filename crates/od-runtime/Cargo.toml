@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autotests = false
 
 [dependencies]
 od-contracts.workspace = true
@@ -27,7 +28,14 @@ uuid.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+od-workspace-hack.workspace = true
 tempfile.workspace = true
+
+# tests/it.rs holds every integration test file; a file that needs a
+# process of its own is a target of its own.
+[[test]]
+name = "it"
+path = "tests/it.rs"
 
 [lints]
 workspace = true

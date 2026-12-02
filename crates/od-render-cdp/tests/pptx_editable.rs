@@ -7,7 +7,7 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-mod common;
+use crate::common;
 
 use base64::Engine;
 use od_export::image::solid_png;

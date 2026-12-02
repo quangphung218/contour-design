@@ -47,6 +47,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKFrameInfo", "WKSecurityOrigin", "WKUIDelegate", "WKWebView"] }
 
 [dev-dependencies]
+od-workspace-hack.workspace = true
 base64.workspace = true
 minisign = "0.10"
 tauri = { version = "2", features = ["test"] }

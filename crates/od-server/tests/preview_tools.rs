@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))] // helpers of the `sh` mock tests
 
-mod common;
+use crate::common;
 
 use common::{PROBES, daemon, end_of, write_mock};
 use serde_json::{Value, json};

@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+autotests = false
 
 [dependencies]
 od-contracts.workspace = true
@@ -50,6 +51,7 @@ zip.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+od-workspace-hack.workspace = true
 od-testkit.workspace = true
 proptest.workspace = true
 tokio-tungstenite = "0.30"
@@ -62,6 +64,27 @@ http-body-util.workspace = true
 lopdf.workspace = true
 reqwest.workspace = true
 tower.workspace = true
+
+# tests/it.rs holds every integration test file; a file that needs a
+# process of its own is a target of its own.
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+# Alone in its binary: it signals its own process (SIGINT).
+[[test]]
+name = "shutdown"
+path = "tests/shutdown.rs"
+
+# Alone in its binary: it signals its own process (SIGTERM).
+[[test]]
+name = "shutdown_sigterm"
+path = "tests/shutdown_sigterm.rs"
+
+# Alone in its binary: it installs the global log subscriber for its binary.
+[[test]]
+name = "request_id"
+path = "tests/request_id.rs"
 
 [lints]
 workspace = true

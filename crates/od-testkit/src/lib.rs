@@ -17,6 +17,25 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization as _;
 
+/// The name libtest knows a test by in the binary that runs it, for a test
+/// that runs its own binary again on one test (`--exact`): `<file>::<test>`
+/// in a crate's `tests/it.rs`, which takes each file as a module, `<test>`
+/// in a binary of its own. Pass `module_path!()`.
+#[must_use]
+pub fn test_name(module_path: &str, test: &str) -> String {
+    match module_path.split_once("::") {
+        Some((_, module)) => format!("{module}::{test}"),
+        None => test.to_owned(),
+    }
+}
+
+/// Whether a child run on one test name ran exactly one test (libtest's
+/// stdout): a name that matches nothing runs none and still exits 0.
+#[must_use]
+pub fn ran_one_test(stdout: &str) -> bool {
+    stdout.lines().any(|l| l == "running 1 test")
+}
+
 /// The run of a property: `PROPTEST_CASES` cases, else proptest's 256,
 /// and no `proptest-regressions` file written next to the test. A failure
 /// prints its input, shrunk: keep it as an example test.
@@ -237,6 +256,22 @@ pub fn hazard_name() -> impl Strategy<Value = String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_in_it_rs_is_named_by_its_file() {
+        assert_eq!(test_name("it::tmp_clean", "inner"), "tmp_clean::inner");
+        assert_eq!(test_name("it::a::b", "inner"), "a::b::inner");
+        assert_eq!(test_name("tmp_clean", "inner"), "inner");
+    }
+
+    #[test]
+    fn only_one_test_run_counts() {
+        assert!(ran_one_test("\nrunning 1 test\ntest a ... ok\n"));
+        assert!(!ran_one_test(
+            "\nrunning 0 tests\n\ntest result: ok. 0 passed"
+        ));
+        assert!(!ran_one_test("running 12 tests\n"));
+    }
 
     #[test]
     fn the_letters_that_fold_are_those_a_lowercase_key_missed() {
