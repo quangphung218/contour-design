@@ -16,22 +16,31 @@ that some crate alone would build otherwise. Test builds, clippy
 builds. A dev-dependency only: `cargo build`, `cargo run` and the release
 app resolve their features as before.
 
-  scripts/workspace-hack.py           write crates/od-workspace-hack/Cargo.toml
-  scripts/workspace-hack.py --check   exit 1 when a crate alone still builds a
-                                      dependency otherwise (after a dependency
-                                      change: run it without --check)
-For each of macOS, Linux and Windows (cargo tree --target, nothing built).
+  scripts/workspace-hack.py [ROOT]          write crates/od-workspace-hack/Cargo.toml
+                                            and Cargo.lock
+  scripts/workspace-hack.py --check [ROOT]  exit 1 when either differs from what
+                                            the line above would write: a feature
+                                            missing (a crate alone builds a
+                                            dependency otherwise) or one too many
+For each of macOS, Linux and Windows (cargo tree --target, nothing built). Both
+work on a copy of the checkout in a temporary directory: the hack grows from
+empty there, and nothing in ROOT changes until the write at the end (--check
+never writes).
 """
+import difflib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HACK = "od-workspace-hack"
-MANIFEST = ROOT / "crates" / HACK / "Cargo.toml"
+MANIFEST = Path("crates") / HACK / "Cargo.toml"  # relative to the root
 PLATFORMS = [
     ("aarch64-apple-darwin", 'cfg(target_os = "macos")'),
     ("x86_64-unknown-linux-gnu", 'cfg(target_os = "linux")'),
@@ -52,14 +61,15 @@ publish = false
 LINE = re.compile(r"^((?:[│ ] {3}|[├└]── )*)(.*)$")
 
 
-def cargo_tree(spec, target, locked):
+def cargo_tree(root, spec, target, offline):
     """{(name, version, path): {"target": set, "host": set}} of one build;
     a side the package is not built on is missing."""
     cmd = ["cargo", "tree", *spec, "-e", "normal,build,dev", "--target", target,
            "-f", "{p}|{f}", "--color", "never"]  # CI sets CARGO_TERM_COLOR=always
     # --check (CI) may fetch what it lacks; writing works offline.
-    cmd.append("--locked" if locked else "--offline")
-    run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    if offline:
+        cmd.append("--offline")
+    run = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
     if run.returncode:
         raise SystemExit(f"workspace-hack: {' '.join(cmd)} failed:\n{run.stderr}")
     out = run.stdout
@@ -94,21 +104,21 @@ def cargo_tree(spec, target, locked):
     return found
 
 
-def members():
+def members(root):
     meta = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-        cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+        cwd=root, check=True, capture_output=True, text=True).stdout)
     return sorted(p["name"] for p in meta["packages"] if p["name"] != HACK), meta
 
 
-def divergent(target, locked):
+def divergent(root, target, offline):
     """{kind: {pkg: features}}: what some crate alone builds otherwise."""
-    names, _ = members()
-    workspace = cargo_tree(["--workspace"], target, locked)
+    names, _ = members(root)
+    workspace = cargo_tree(root, ["--workspace"], target, offline)
     need = {"target": {}, "host": {}}
     why = []
     for name in names:
-        for pkg, kinds in cargo_tree(["-p", name], target, locked).items():
+        for pkg, kinds in cargo_tree(root, ["-p", name], target, offline).items():
             for kind, feats in kinds.items():
                 want = workspace[pkg][kind]
                 if feats != want:
@@ -119,7 +129,7 @@ def divergent(target, locked):
     return need, why
 
 
-def render(hack):
+def render(hack, root):
     """hack: {platform cfg: {kind: {pkg: feats}}} → Cargo.toml text."""
     # Same entry on every platform: a plain section.
     keys = defaultdict(set)
@@ -137,8 +147,7 @@ def render(hack):
         if key(name, version) != name:
             parts.append(f'package = "{name}"')
         if path:
-            parts.append(f'path = "../{Path(path).name}"' if Path(path).parent == ROOT / "crates"
-                         else f'path = "{Path(path).relative_to(ROOT)}"')
+            parts.append(f'path = "{os.path.relpath(path, root / MANIFEST.parent).replace(os.sep, "/")}"')
         else:
             parts.append(f'version = "{version.partition("+")[0]}"')
         rest = sorted(f for f in feats if f != "default")
@@ -168,37 +177,31 @@ def render(hack):
     return "\n".join(out).rstrip("\n") + "\n"
 
 
-def main():
-    check = "--check" in sys.argv[1:]
-    if check:
-        _, meta = members()
-        why = [f"{p['name']}: no dev-dependency on {HACK} (Cargo.toml: "
-               f"`{HACK}.workspace = true` under [dev-dependencies])"
-               for p in meta["packages"] if p["name"] != HACK
-               and not any(d["name"] == HACK and d["kind"] == "dev" for d in p["dependencies"])]
-        if why:
-            # Checked first: without it Cargo.lock no longer matches.
-            print("\n".join(why))
-            return 1
-        for target, _ in PLATFORMS:
-            _, w = divergent(target, locked=True)
-            why += w
-        for line in why:
-            print(line)
-        if why:
-            print("workspace-hack: run scripts/workspace-hack.py and commit "
-                  "crates/od-workspace-hack/Cargo.toml and Cargo.lock")
-            return 1
-        print("workspace-hack: every crate alone builds what the workspace builds")
-        return 0
-    saved = MANIFEST.read_text()
-    hack = {c: {"target": {}, "host": {}} for _, c in PLATFORMS}
-    try:
+def tracked(root):
+    """The checkout's files cargo can see: tracked and untracked, not ignored."""
+    out = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=root, check=True, capture_output=True).stdout.decode()
+    return [f for f in out.split("\0") if f]
+
+
+def generate(root, offline):
+    """(Cargo.toml of the hack, Cargo.lock) at the fixed point, grown from an
+    empty hack in a copy of root: root itself is only read."""
+    with tempfile.TemporaryDirectory(prefix="workspace-hack-") as tmp:
+        copy = Path(tmp).resolve() / "ws"
+        for f in tracked(root):
+            src = root / f
+            if src.is_file() and not src.is_symlink():
+                (copy / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, copy / f)
+        manifest = copy / MANIFEST
+        hack = {c: {"target": {}, "host": {}} for _, c in PLATFORMS}
         for _ in range(10):
-            MANIFEST.write_text(render(hack))
+            manifest.write_text(render(hack, copy))
             grew = False
             for target, c in PLATFORMS:
-                need, _ = divergent(target, locked=False)
+                need, _ = divergent(copy, target, offline)
                 for kind in need:
                     for pkg, feats in need[kind].items():
                         if hack[c][kind].get(pkg) != feats:
@@ -208,12 +211,47 @@ def main():
                 break
         else:
             raise SystemExit("workspace-hack: no fixed point after 10 rounds")
-    except BaseException:
-        MANIFEST.write_text(saved)
-        raise
-    print(f"workspace-hack: wrote {MANIFEST.relative_to(ROOT)}")
+        lock = copy / "Cargo.lock"
+        return manifest.read_text(), lock.read_text() if lock.is_file() else None
+
+
+def main(argv):
+    check = "--check" in argv
+    rest = [a for a in argv if a != "--check"]
+    root = Path(rest[0]).resolve() if rest else ROOT
+    if check:
+        _, meta = members(root)
+        why = [f"{p['name']}: no dev-dependency on {HACK} (Cargo.toml: "
+               f"`{HACK}.workspace = true` under [dev-dependencies])"
+               for p in meta["packages"] if p["name"] != HACK
+               and not any(d["name"] == HACK and d["kind"] == "dev" for d in p["dependencies"])]
+        if why:
+            print("\n".join(why))
+            return 1
+        manifest, lock = generate(root, offline=False)
+        stale = False
+        for path, want in ((MANIFEST, manifest), (Path("Cargo.lock"), lock)):
+            have = (root / path).read_text() if (root / path).is_file() else None
+            if want is None or have == want:
+                continue
+            stale = True
+            sys.stdout.writelines(difflib.unified_diff(
+                (have or "").splitlines(keepends=True), want.splitlines(keepends=True),
+                f"{path} (in the checkout)", f"{path} (scripts/workspace-hack.py writes)"))
+        if stale:
+            print("workspace-hack: run scripts/workspace-hack.py and commit "
+                  f"{MANIFEST} and Cargo.lock")
+            return 1
+        print("workspace-hack: every crate alone builds what the workspace builds, "
+              "and the hack asks for nothing more")
+        return 0
+    manifest, lock = generate(root, offline=True)
+    (root / MANIFEST).write_text(manifest)
+    if lock is not None:
+        (root / "Cargo.lock").write_text(lock)
+    print(f"workspace-hack: wrote {MANIFEST}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
