@@ -25,6 +25,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- An unreadable media-config.json or MCP token file is never overwritten; saving answers an error and the stored keys stay (#478).
+- A refused settings save from the model picker or palette shows an error, and every page names an unreadable settings file (#478).
 - Skill names, triggers and example prompts with quotes or colons read back as written, without stray backslashes (#474).
 - Importing memory files keeps their type when saved with a BOM or under `metadata:` (#474).
 - Quitting or updating while a run is still being recorded keeps its data folder locked until Contour has exited (#470).
