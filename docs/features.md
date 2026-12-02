@@ -109,7 +109,8 @@ file changes.
 - **Inspect**, **Tweaks** (controls the artifact declares), **palette swap**
   with 5 presets, and the **anti-slop lint** (purple gradients, emoji icons,
   default indigo…).
-- **Version history** per file (AI, manual, restore) with restore.
+- **Version history** per file (AI, manual, restore) with restore. A write over
+  a page keeps the text it replaced as a version.
 - **Decks**: thumbnail rail, speaker notes, present in the tab, fullscreen,
   a new tab or presenter mode.
 - Viewers for Markdown (Editor/Split/Preview), images, PDF, Office files,
@@ -157,6 +158,10 @@ Files go to the current folder by default; `--out -` writes to stdout.
 
 The UI also exports Markdown, a React component as standalone HTML (React
 and Sucrase are bundled, no CDN), and saves a project as a template.
+
+Downloading the same MP4 again, with nothing in the film changed, hands over
+the earlier render at once. Those films stay in `<data folder>/mp4-cache`,
+at most 1 GB, the least recently used going first.
 
 "Chrome" means Chrome, Edge or Chromium at its standard path, or
 `OD_CHROME_PATH`. Without one, those formats fail with
