@@ -27,6 +27,11 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Search ignores accents and case: `cai dat` finds Cài đặt in the palette, Projects, project search and Templates (#488).
+- Tables in chat have borders, keep words whole and scroll in their own box; quotes show a bar (#488).
+- At the narrowest desktop window the Studio keeps chat and preview side by side (#488).
+- Long tab names show what tells them apart, files list 2 before 10, Home pickers end with an ellipsis, Settings translates reasoning levels (#488).
+- An idle Home stops typing its example brief, so it no longer keeps the CPU busy (#488).
 - Failed deletes, comment changes, MCP sign-out and task cancels now say so, and a refused comment change shows the stored state again (#483).
 - Refused ZIP imports and uploads explain the reason fully in the interface language, keeping file names and limits (#483).
 - Duplicating a large project takes seconds, shows Duplicating… until done, lists the copy only when complete, and no longer delays quitting (#481).
