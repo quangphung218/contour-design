@@ -288,14 +288,6 @@ impl Daemon {
         })
     }
 
-    /// Reads a finished run's SSE log (`GET api/runs/<id>/events`) and joins
-    /// its `text_delta` payloads. Best effort: `None` on any failure.
-    pub async fn run_agent_message(&self, run_id: &str) -> Option<String> {
-        let text = self.run_events(run_id).await?;
-        let message = agent_text(&text);
-        (!message.trim().is_empty()).then_some(message)
-    }
-
     /// Whether `GET api/health` answers 2xx within `within`.
     pub async fn is_up(&self, within: Duration) -> bool {
         self.http

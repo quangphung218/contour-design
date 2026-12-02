@@ -188,12 +188,6 @@ fn non_empty(v: &Value, key: &str) -> Option<String> {
 }
 
 impl ByokConfig {
-    /// Reads `config.byok`; `None` without a protocol or a key.
-    #[must_use]
-    pub fn from_app_config(config: &Value) -> Option<Self> {
-        Self::from_value(config.get(APP_CONFIG_KEY)?)
-    }
-
     /// Reads the `byok` object itself.
     #[must_use]
     pub fn from_value(byok: &Value) -> Option<Self> {
@@ -651,26 +645,23 @@ mod tests {
 
     #[test]
     fn config_from_app_config_and_debug_hides_key() {
-        let cfg = ByokConfig::from_app_config(&json!({
-            "byok": {"protocol": "openai", "apiKey": " sk-secret ", "baseUrl": "http://h/v1/"}
-        }))
+        let cfg = ByokConfig::from_value(
+            &json!({"protocol": "openai", "apiKey": " sk-secret ", "baseUrl": "http://h/v1/"}),
+        )
         .unwrap_or_else(|| panic!("config"));
         assert_eq!(cfg.api_key, "sk-secret");
         assert_eq!(cfg.url("m"), "http://h/v1/chat/completions");
         assert!(!format!("{cfg:?}").contains("sk-secret"));
         assert!(!cfg.label().contains("sk-secret"));
-        assert!(ByokConfig::from_app_config(&json!({"byok": {"protocol": "anthropic"}})).is_none());
-        let a =
-            ByokConfig::from_app_config(&json!({"byok": {"protocol": "anthropic", "apiKey": "k"}}))
-                .unwrap_or_else(|| panic!("config"));
+        assert!(ByokConfig::from_value(&json!({"protocol": "anthropic"})).is_none());
+        let a = ByokConfig::from_value(&json!({"protocol": "anthropic", "apiKey": "k"}))
+            .unwrap_or_else(|| panic!("config"));
         assert_eq!(a.url("m"), "https://api.anthropic.com/v1/messages");
     }
 
     #[test]
     fn azure_calls_a_deployment_with_its_api_version() {
-        let cfg = ByokConfig::from_app_config(&json!({
-            "byok": {"protocol": "azure", "apiKey": "k", "baseUrl": "https://res.openai.azure.com/", "model": "my gpt", "apiVersion": "2025-01-01-preview"}
-        }))
+        let cfg = ByokConfig::from_value(&json!({"protocol": "azure", "apiKey": "k", "baseUrl": "https://res.openai.azure.com/", "model": "my gpt", "apiVersion": "2025-01-01-preview"}))
         .unwrap_or_else(|| panic!("config"));
         assert_eq!(cfg.protocol, ByokProtocol::Azure);
         let req = ByokRequest {

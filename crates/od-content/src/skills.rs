@@ -321,13 +321,6 @@ fn humanize_example_name(key: &str) -> String {
         .join(" ")
 }
 
-/// Splits `<parent>:<key>` into its halves.
-#[must_use]
-pub fn split_derived_id(id: &str) -> Option<(&str, &str)> {
-    let (parent, child) = id.split_once(':')?;
-    (!parent.is_empty() && is_safe_example_key(child)).then_some((parent, child))
-}
-
 /// `<folder>-<first 10 hex of sha256(abs dir)>`, the staged copy's folder.
 #[must_use]
 pub fn skill_cwd_alias_segment(dir: &Path) -> String {
@@ -788,8 +781,6 @@ mod tests {
     fn aliases_and_derived_ids() {
         assert_eq!(resolve_skill_id("taste-skill"), "design-taste-frontend");
         assert_eq!(resolve_skill_id("other"), "other");
-        assert_eq!(split_derived_id("live:stock-a"), Some(("live", "stock-a")));
-        assert_eq!(split_derived_id("live:../x"), None);
         assert_eq!(
             humanize_example_name("stock_portfolio-LIVE"),
             "Stock Portfolio Live"
