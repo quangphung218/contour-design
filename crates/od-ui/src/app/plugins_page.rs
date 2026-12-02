@@ -9,7 +9,9 @@
 //! skill), a new skill, or skills imported from agent CLIs.
 
 use super::icons::{Glyph, icon};
-use super::lib_ui::{ChangedElsewhere, Modal, copy_text, initials, localized, query_param, tint};
+use super::lib_ui::{
+    ChangedElsewhere, Modal, SearchBox, copy_text, initials, localized, query_param, tint,
+};
 use super::tasks::{Tasks, live};
 use super::{Shell, api, desktop};
 use crate::i18n::{T, locale, t, tf};
@@ -647,11 +649,7 @@ fn LibraryPage(kind: Kind) -> impl IntoView {
                         }).collect_view()}
                     </div>
                     <div class="lib-toolbar">
-                        <label class="lib-search">
-                            {icon(Glyph::Search)}
-                            <input class="input small" type="search" data-testid="plugins-search" placeholder=t(T::SearchPlugins) aria-label=t(T::SearchPlugins)
-                                prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
-                        </label>
+                        <SearchBox query=query label=t(T::SearchPlugins) testid="plugins-search"/>
                     </div>
                     <div class="lib-chip-row">
                         <div class="chips lib-chips" role="radiogroup" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Category)>

@@ -1156,7 +1156,7 @@ fn YourUsage(version: LocalResource<Option<Value>>) -> impl IntoView {
             return;
         };
         tasks.spawn(async move {
-            let ok = super::export_menu::copy_text(&text).await.is_ok();
+            let ok = super::lib_ui::copy_text(&text).await.is_ok();
             // The text stays one selection away when the clipboard refuses.
             if !ok {
                 shown.set(true);

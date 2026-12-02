@@ -5,12 +5,10 @@
 //! and "Open folder" (the native picker on desktop, a path field in a
 //! browser).
 
-use super::files_panel::anchor_style;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::{CardCheck, KindLabel};
+use super::lib_ui::{CardCheck, KindLabel, Modal, MoreMenu, danger_item, menu_item};
 use super::manage::{self, RunState, Sort, Tag};
-use super::menu_scrim::MenuScrim;
 use super::new_project::NewProjectPanel;
 use super::tasks::{Tasks, live};
 use super::{ago, api, desktop};
@@ -891,7 +889,6 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
     });
     let badge = Memo::new(move |_| page.badge(&id.get_value()));
     let menu_open = RwSignal::new(false);
-    let menu_pos = RwSignal::new(String::new());
     let checked = move || page.selected.with(|s| s.contains(&id.get_value()));
     let toggle_select = move || {
         page.selected.update(|s| {
@@ -1045,42 +1042,21 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                     {move || badge.get().map(|s| view! { <StatusBadge state=s/> })}
                     <span>{ago(updated)}</span>
                     // Always shown, so a keyboard or a touch reaches it.
-                    <div class="menu-wrap project-more">
-                        <button class="icon-btn small" data-testid="project-card-menu" node_ref=menu_button
-                            aria-label=t(T::ProjectActions) data-tip=t(T::ProjectActions)
-                            aria-haspopup="menu" aria-expanded=move || menu_open.get().to_string()
-                            on:click=move |ev| { menu_pos.set(anchor_style(&ev, false)); menu_open.update(|o| *o = !*o); }>
-                            {icon(Glyph::More)}
+                    <MoreMenu open=menu_open label=t(T::ProjectActions) testid="project-card-menu" list_testid="project-card-menu-list"
+                        wrap_class="project-more" small=true button_ref=menu_button anchored=true>
+                        {menu_item(Glyph::Rename, t(T::Rename), "project-rename-item", move |_| {
+                            menu_open.set(false);
+                            rename_asked.set_value(true);
+                            editing.set(true);
+                        })}
+                        <button class="menu-item" role="menuitem" data-testid="project-instructions" aria-haspopup="dialog"
+                            on:click=move |_| { menu_open.set(false); instructions_open.set(true); }>
+                            {icon(Glyph::Notes)}{t(T::ProjectInstructions)}
                         </button>
-                        <Show when=move || menu_open.get()>
-                            <MenuScrim on_close=move || menu_open.set(false)/>
-                            <div class="menu" role="menu" data-testid="project-card-menu-list" aria-label=t(T::ProjectActions)
-                                style=move || menu_pos.get()
-                                on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
-                                <button class="menu-item" role="menuitem" data-testid="project-rename-item"
-                                    on:click=move |_| {
-                                        menu_open.set(false);
-                                        rename_asked.set_value(true);
-                                        editing.set(true);
-                                    }>
-                                    {icon(Glyph::Rename)}{t(T::Rename)}
-                                </button>
-                                <button class="menu-item" role="menuitem" data-testid="project-instructions" aria-haspopup="dialog"
-                                    on:click=move |_| { menu_open.set(false); instructions_open.set(true); }>
-                                    {icon(Glyph::Notes)}{t(T::ProjectInstructions)}
-                                </button>
-                                <button class="menu-item" role="menuitem" data-testid="project-duplicate"
-                                    on:click=move |ev| { menu_open.set(false); duplicate(ev); }>
-                                    {icon(Glyph::Duplicate)}{t(T::Duplicate)}
-                                </button>
-                                <div class="menu-sep"></div>
-                                <button class="menu-item danger" role="menuitem" data-testid="project-delete"
-                                    on:click=move |_| { menu_open.set(false); confirming.set(true); }>
-                                    {icon(Glyph::Delete)}{t(T::Delete)}
-                                </button>
-                            </div>
-                        </Show>
-                    </div>
+                        {menu_item(Glyph::Duplicate, t(T::Duplicate), "project-duplicate", move |ev| { menu_open.set(false); duplicate(ev); })}
+                        <div class="menu-sep"></div>
+                        {danger_item(Glyph::Delete, t(T::Delete), "project-delete", move |_| { menu_open.set(false); confirming.set(true); })}
+                    </MoreMenu>
                 </div>
                 {move || {
                     let l = artifacts.get();
@@ -1162,38 +1138,27 @@ fn InstructionsDialog(
         });
     };
     view! {
-        <div class="overlay center"
-            on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Escape" { open.set(false) }>
-            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| open.set(false)></div>
-            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="instructions-title" data-testid="instructions-dialog">
-                <div class="dialog-head">
-                    <span class="dialog-icon">{icon(Glyph::Notes)}</span>
-                    <div class="grow">
-                        <h2 id="instructions-title">{t(T::ProjectInstructions)}</h2>
-                        <p>{t(T::ProjectInstructionsHint)}</p>
-                    </div>
-                    <button class="icon-btn" aria-label=t(T::Close) on:click=move |_| open.set(false)>{icon(Glyph::Close)}</button>
-                </div>
-                <div class="dialog-body">
-                    <textarea
-                        class="input"
-                        rows="8"
-                        maxlength=MAX_INSTRUCTIONS.to_string()
-                        data-testid="instructions-text"
-                        aria-label=t(T::ProjectInstructions)
-                        placeholder=t(T::ProjectInstructionsPlaceholder)
-                        prop:value=move || draft.get()
-                        on:input=live(move |ev| draft.set(event_target_value(&ev)))
-                    ></textarea>
-                    <span class="muted small">{move || format!("{} / {MAX_INSTRUCTIONS}", draft.with(|d| d.chars().count()))}</span>
-                    {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
-                </div>
-                <div class="dialog-foot">
-                    <button class="btn ghost" on:click=move |_| open.set(false)>{t(T::Cancel)}</button>
-                    <button class="btn primary" data-testid="instructions-save" on:click=save>{t(T::Save)}</button>
-                </div>
+        <Modal title=t(T::ProjectInstructions).to_owned() subtitle=t(T::ProjectInstructionsHint).to_owned() glyph=Glyph::Notes
+            testid="instructions-dialog" on_close=Callback::new(move |()| open.set(false))>
+            <div class="dialog-body">
+                <textarea
+                    class="input"
+                    rows="8"
+                    maxlength=MAX_INSTRUCTIONS.to_string()
+                    data-testid="instructions-text"
+                    aria-label=t(T::ProjectInstructions)
+                    placeholder=t(T::ProjectInstructionsPlaceholder)
+                    prop:value=move || draft.get()
+                    on:input=live(move |ev| draft.set(event_target_value(&ev)))
+                ></textarea>
+                <span class="muted small">{move || format!("{} / {MAX_INSTRUCTIONS}", draft.with(|d| d.chars().count()))}</span>
+                {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
             </div>
-        </div>
+            <div class="dialog-foot">
+                <button class="btn ghost" on:click=move |_| open.set(false)>{t(T::Cancel)}</button>
+                <button class="btn primary" data-testid="instructions-save" on:click=save>{t(T::Save)}</button>
+            </div>
+        </Modal>
     }
 }
 

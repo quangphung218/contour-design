@@ -80,9 +80,9 @@ const KEPT: &[Kept] = &[
         "app/ds_page.rs",
         "DsDetail",
         "keydown",
-        2,
-        "the kit tabs' arrows move the focus; the large preview `Modal` stops Escape \
-         before it closes, so the key never reaches the detail it went from",
+        3,
+        "the kit tabs' and the More menu's arrows move the focus; the large preview \
+         `Modal` stops Escape before it closes, so the key never reaches the detail it went from",
     ),
     (
         "app/media_page.rs",

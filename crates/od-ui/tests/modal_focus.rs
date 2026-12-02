@@ -22,49 +22,15 @@ use std::path::Path;
 /// `(file under src/app, times, why)`.
 const KEPT: &[(&str, usize, &str)] = &[
     (
-        "chat_ops.rs",
-        2,
-        "Studio: delete conversation and link folder dialogs; not moved to Modal yet (studio area)",
-    ),
-    (
         "composer.rs",
         1,
         "image preview over the composer; not moved to Modal yet (composer area)",
     ),
     (
-        "export_extra.rs",
-        2,
-        "save as template and handoff dialogs; not moved to Modal yet",
-    ),
-    (
-        "files_panel.rs",
-        1,
-        "rename, move and delete file dialog; not moved to Modal yet",
-    ),
-    (
-        "new_project.rs",
-        1,
-        "New project panel; not moved to Modal yet",
-    ),
-    (
-        "palette.rs",
-        1,
-        "command palette: a combobox whose list takes arrow keys, Tab is not its way round",
-    ),
-    (
-        "projects.rs",
-        1,
-        "project instructions dialog; not moved to Modal yet",
-    ),
-    (
-        "shortcuts.rs",
-        1,
-        "keyboard shortcuts sheet: no controls but its close button",
-    ),
-    (
         "switcher.rs",
         1,
-        "quick switcher: a combobox like the palette, its list takes arrow keys, Tab is not its way round",
+        "`QuickList` (quick switcher, command palette): a combobox whose list takes arrow keys, \
+         Tab is not its way round",
     ),
 ];
 

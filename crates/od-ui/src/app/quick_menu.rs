@@ -10,6 +10,7 @@
 use super::composer::close_on_press_outside;
 use super::icons::{Glyph, icon};
 use super::leave_guard::use_open_after_click;
+use super::lib_ui::menu_item;
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
 use crate::i18n::{Locale, T, t};
@@ -38,7 +39,7 @@ pub async fn report_issue() -> Result<Report, String> {
         .await
         .map_err(|e| api::failure(T::ReportIssueFailed, &e))?;
     let text = v["text"].as_str().unwrap_or_default().to_owned();
-    let copied = super::export_menu::copy_text(&text).await.is_ok();
+    let copied = super::lib_ui::copy_text(&text).await.is_ok();
     api::post::<_, Value>("/api/diagnostics/open-logs", &serde_json::json!({}))
         .await
         .map_err(|e| api::failure(T::ReportIssueFailed, &e))?;
@@ -107,18 +108,8 @@ pub fn QuickMenu(#[prop(into)] rail: Signal<bool>) -> impl IntoView {
     let notice = RwSignal::new(None::<Result<String, String>>);
     // The summary to copy by hand when the clipboard refused it.
     let manual = RwSignal::new(None::<String>);
-    let seq = StoredValue::new(0u32);
-    let show = move |r: Result<String, String>| {
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
-        notice.set(Some(r));
-        tasks.spawn(async move {
-            gloo_timers::future::TimeoutFuture::new(NOTICE_MS).await;
-            if seq.get_value() == mine {
-                notice.set(None);
-            }
-        });
-    };
+    super::lib_ui::auto_clear(tasks, notice, NOTICE_MS);
+    let show = move |r: Result<String, String>| notice.set(Some(r));
     // Several steps (summary, clipboard, log folder): all of them run.
     let report = move || {
         tasks.spawn_then(report_issue(), move |res| match res {
@@ -250,19 +241,10 @@ pub fn QuickMenu(#[prop(into)] rail: Signal<bool>) -> impl IntoView {
                             </button>
                         }
                     }).collect_view()}
-                    <button class="menu-item" data-testid="quick-shortcuts"
-                        on:click=move |_| { open.set(false); shell.shortcuts.set(true); }>
-                        {icon(Glyph::Keyboard)}{t(T::KeyboardShortcuts)}
-                    </button>
+                    {menu_item(Glyph::Keyboard, t(T::KeyboardShortcuts), "quick-shortcuts", move |_| { open.set(false); shell.shortcuts.set(true); })}
                     <div class="menu-sep" role="presentation">{t(T::Help)}</div>
-                    <button class="menu-item" data-testid="quick-docs"
-                        on:click=move |_| { open.set(false); go_docs.run(()); }>
-                        {icon(Glyph::Book)}{t(T::Documentation)}
-                    </button>
-                    <button class="menu-item" data-testid="quick-report"
-                        on:click=move |_| { open.set(false); report(); }>
-                        {icon(Glyph::Warning)}{t(T::ReportIssue)}
-                    </button>
+                    {menu_item(Glyph::Book, t(T::Documentation), "quick-docs", move |_| { open.set(false); go_docs.run(()); })}
+                    {menu_item(Glyph::Warning, t(T::ReportIssue), "quick-report", move |_| { open.set(false); report(); })}
                 </QuickPop>
             </Show>
             {move || manual.get().map(|text| view! {

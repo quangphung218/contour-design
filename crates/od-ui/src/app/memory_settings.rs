@@ -456,10 +456,9 @@ const TOAST_MS: u32 = 4_500;
 #[component]
 pub fn MemoryToast() -> impl IntoView {
     let location = leptos_router::hooks::use_location();
-    // (sequence, text, opens Settings ▸ Memory)
-    let shown = RwSignal::new(None::<(u32, String, bool)>);
-    let tasks = Tasks::here();
-    let seq = StoredValue::new(0u32);
+    // (text, opens Settings ▸ Memory)
+    let shown = RwSignal::new(None::<(String, bool)>);
+    super::lib_ui::auto_clear(Tasks::here(), shown, TOAST_MS);
     let stream = StoredValue::new(None::<SendWrapper<Sse>>);
     let on_settings = Memo::new(move |_| location.pathname.with(|p| p.starts_with("/settings")));
     Effect::new(move |_| {
@@ -480,15 +479,7 @@ pub fn MemoryToast() -> impl IntoView {
                 let Some(text) = crate::memory_toast::toast_text(&v) else {
                     return;
                 };
-                seq.update_value(|n| *n += 1);
-                let mine = seq.get_value();
-                shown.set(Some((mine, text, v["scope"] != "project")));
-                tasks.spawn(async move {
-                    gloo_timers::future::TimeoutFuture::new(TOAST_MS).await;
-                    if shown.with_untracked(|s| s.as_ref().is_some_and(|(n, ..)| *n == mine)) {
-                        shown.set(None);
-                    }
-                });
+                shown.set(Some((text, v["scope"] != "project")));
             },
             || {},
         );
@@ -499,7 +490,7 @@ pub fn MemoryToast() -> impl IntoView {
     let open_page = super::leave_guard::use_open_after_click();
     move || {
         let open_page = open_page.clone();
-        shown.get().map(|(_, text, global)| view! {
+        shown.get().map(|(text, global)| view! {
             <div class="toast-region memory-toast-region">
                 <button class="toast memory-toast" data-testid="memory-toast" role="status"
                     on:click=move |_| {

@@ -6,7 +6,7 @@
 
 use super::export_menu::download;
 use super::icons::{Glyph, icon};
-use super::lib_ui::{CardCheck, Modal, query_param, size_label, upload};
+use super::lib_ui::{CardCheck, Modal, SearchBox, query_param, size_label, upload};
 use super::tasks::{self, Tasks, live};
 use super::{ago, api};
 use crate::i18n::{T, t, tf};
@@ -414,11 +414,7 @@ fn LibraryView(
                         on:click=move |_| kind.set(k.to_owned())>{t(label)}</button>
                 }).collect_view()}
             </div>
-            <label class="lib-search">
-                {icon(Glyph::Search)}
-                <input class="input small" type="search" data-testid="media-search" placeholder=t(T::SearchMedia) aria-label=t(T::SearchMedia)
-                    prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
-            </label>
+            <SearchBox query=query label=t(T::SearchMedia) testid="media-search"/>
             <select class="select-auto small" aria-label=t(T::ProjectLabel) prop:value=move || project.get() on:change=live(move |ev| project.set(event_target_value(&ev)))>
                 <option value="">{t(T::AllProjectsFilter)}</option>
                 {move || projects.get().into_iter().map(|p| view! { <option value=p.id.clone()>{p.name.clone()}</option> }).collect_view()}

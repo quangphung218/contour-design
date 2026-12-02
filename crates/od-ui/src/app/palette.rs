@@ -4,9 +4,8 @@
 
 use super::icons::{Glyph, icon};
 use super::studio::{StudioCtx, file_glyph};
-use super::switcher::{active_option, option_id};
+use super::switcher::QuickList;
 use super::tasks;
-use super::tasks::live;
 use super::{Shell, api, terminal};
 use crate::fuzzy;
 use crate::i18n::{T, t, tf};
@@ -207,8 +206,6 @@ pub fn CommandPalette() -> impl IntoView {
     super::focus::return_focus_on_cleanup();
     let navigate = super::leave_guard::use_leave();
     let query = RwSignal::new(String::new());
-    let selected = RwSignal::new(0usize);
-    let input = NodeRef::<leptos::html::Input>::new();
     let projects = LocalResource::new(|| async {
         let mut list = api::get::<ProjectsResponse>("/api/projects")
             .await
@@ -222,11 +219,6 @@ pub fn CommandPalette() -> impl IntoView {
         let all =
             projects.with(|p| commands(shell.studio.get(), p.as_deref().unwrap_or(&[]), typed));
         query.with(|q| filter(q, all))
-    });
-    Effect::new(move |_| {
-        if let Some(el) = input.get() {
-            let _ = el.focus();
-        }
     });
     // Closed on the next task: closing inside a click would drop the
     // listeners the same click still reaches on its way up (microtasks run
@@ -310,113 +302,37 @@ pub fn CommandPalette() -> impl IntoView {
             }
         }
     };
-    let run_key = run.clone();
-    let on_key = move |ev: web_sys::KeyboardEvent| {
-        let n = results.with_untracked(Vec::len);
-        match ev.key().as_str() {
-            "ArrowDown" => {
-                ev.prevent_default();
-                selected.update(|s| *s = if n == 0 { 0 } else { (*s + 1) % n });
-            }
-            "ArrowUp" => {
-                ev.prevent_default();
-                selected.update(|s| *s = if n == 0 { 0 } else { (*s + n - 1) % n });
-            }
-            "Enter" => {
-                ev.prevent_default();
-                let i = selected.get_untracked();
-                if let Some(c) = results.with_untracked(|r| r.get(i).cloned()) {
-                    run_key(c.action);
-                }
-            }
-            "Escape" => {
-                ev.prevent_default();
-                close();
-            }
-            _ => {}
-        }
-    };
     view! {
-        <div class="overlay">
-            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| close()></div>
-            <div
-                class="switcher palette"
-                role="dialog"
-                aria-modal="true"
-                aria-label=t(T::CommandPalette)
-                data-testid="command-palette"
-            >
-                <div class="switcher-search">
-                    {icon(Glyph::Command)}
-                    <input
-                        class="switcher-input"
-                        node_ref=input
-                        data-testid="palette-input"
-                        role="combobox"
-                        aria-expanded=move || (!results.with(Vec::is_empty)).to_string()
-                        aria-autocomplete="list"
-                        aria-controls=PALETTE_LIST
-                        aria-activedescendant=move || {
-                            active_option(PALETTE_LIST, selected.get(), results.with(Vec::len))
-                        }
-                        placeholder=t(T::PalettePlaceholder)
-                        prop:value=move || query.get()
-                        on:input=live(move |ev| {
-                            query.set(event_target_value(&ev));
-                            selected.set(0);
-                        })
-                        on:keydown=on_key
-                    />
-                    <kbd>"Esc"</kbd>
-                </div>
-                <ul class="switcher-list" role="listbox" id=PALETTE_LIST hidden=move || results.with(Vec::is_empty) aria-label=t(T::PaletteResults)>
-                    {move || {
-                        let list = results.get();
-                        if list.is_empty() {
-                            // The empty line is beside the list: a listbox holds options only.
-                            return ().into_any();
-                        }
-                        let run = run.clone();
-                        list.into_iter()
-                            .enumerate()
-                            .map(|(i, c)| {
-                                let run = run.clone();
-                                let action = c.action.clone();
-                                view! {
-                                    <li
-                                        class="switcher-item"
-                                        class:selected=move || selected.get() == i
-                                        role="option"
-                                        id=option_id(PALETTE_LIST, i)
-                                        aria-selected=move || (selected.get() == i).to_string()
-                                        data-testid="palette-item"
-                                        on:mousemove=move |_| selected.set(i)
-                                        // Running closes the palette: the click must
-                                        // not reach its handlers, gone with it.
-                                        on:click=move |ev| {
-                                            ev.stop_propagation();
-                                            run(action.clone());
-                                        }
-                                    >
-                                        {icon(c.glyph)}
-                                        <span class="switcher-path">{c.label}</span>
-                                        <span class="palette-group subtle">{t(c.group)}</span>
-                                        {c.keys.map(|k| view! { <kbd>{k}</kbd> })}
-                                    </li>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }}
-                </ul>
-                {move || results.with(Vec::is_empty).then(|| view! { <p class="empty small switcher-empty">{tf(T::PaletteEmpty, &[&query.get()])}</p> })}
+        <QuickList
+            query=query
+            results=results
+            class="switcher palette"
+            label=t(T::CommandPalette)
+            testid="command-palette"
+            glyph=Glyph::Command
+            input_testid="palette-input"
+            placeholder=t(T::PalettePlaceholder)
+            list_id=PALETTE_LIST
+            list_label=t(T::PaletteResults)
+            item_testid="palette-item"
+            modal=true
+            item=|c: Command| view! {
+                {icon(c.glyph)}
+                <span class="switcher-path">{c.label}</span>
+                <span class="palette-group subtle">{t(c.group)}</span>
+                {c.keys.map(|k| view! { <kbd>{k}</kbd> })}
+            }
+            on_pick=move |c: Command| run(c.action)
+            on_close=close
+            empty=move || tf(T::PaletteEmpty, &[&query.get()])
+            foot=|| view! {
                 <div class="palette-foot subtle">
                     <span><kbd>"↑"</kbd><kbd>"↓"</kbd>{t(T::PaletteMove)}</span>
                     <span><kbd>"Enter"</kbd>{t(T::PaletteRun)}</span>
                     <span><kbd>"?"</kbd>{t(T::KeyboardShortcuts)}</span>
                 </div>
-            </div>
-        </div>
+            }
+        />
     }
 }
 

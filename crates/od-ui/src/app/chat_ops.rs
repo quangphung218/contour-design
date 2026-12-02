@@ -5,6 +5,7 @@
 
 use super::chat_view::focus_composer;
 use super::icons::{Glyph, icon};
+use super::lib_ui::{Modal, danger_item, menu_item};
 use super::studio::{StudioCtx, file_glyph, main_conversation_title};
 use super::tasks::{Tasks, live};
 use super::{Shell, api, desktop};
@@ -110,18 +111,14 @@ pub fn ConversationMenu(ctx: StudioCtx) -> impl IntoView {
             </button>
             <Show when=move || open.get()>
                 <div class="menu" role="menu">
-                    <button class="menu-item" role="menuitem" data-testid="rename-conversation" on:click=move |_| {
+                    {menu_item(Glyph::Rename, t(T::RenameConversation), "rename-conversation", move |_| {
                         open.set(false);
                         renaming.set(Some(current_title().unwrap_or_default()));
-                    }>
-                        {icon(Glyph::Rename)}{t(T::RenameConversation)}
-                    </button>
-                    <button class="menu-item danger" role="menuitem" data-testid="delete-conversation" on:click=move |_| {
+                    })}
+                    {danger_item(Glyph::Delete, t(T::DeleteConversation), "delete-conversation", move |_| {
                         open.set(false);
                         confirming.set(true);
-                    }>
-                        {icon(Glyph::Delete)}{t(T::DeleteConversation)}
-                    </button>
+                    })}
                 </div>
             </Show>
             {move || renaming.get().map(|title| view! {
@@ -156,25 +153,16 @@ pub fn ConversationMenu(ctx: StudioCtx) -> impl IntoView {
                 </div>
             })}
             <Show when=move || confirming.get()>
-                <div class="overlay center"
-                    on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Escape" { cancel_delete() }>
-                    <div class="modal-backdrop" aria-hidden="true" on:click=move |_| cancel_delete()></div>
-                    <div class="dialog" role="alertdialog" aria-modal="true" data-testid="delete-conversation-dialog">
-                        <div class="dialog-head">
-                            <span class="dialog-icon danger">{icon(Glyph::Delete)}</span>
-                            <div class="grow">
-                                <h2>{t(T::DeleteConversation)}</h2>
-                                <p>{move || tf(T::DeleteConversationConfirm, &[&current_title().unwrap_or_default()])}</p>
-                            </div>
-                        </div>
-                        <div class="dialog-foot">
-                            <button class="btn" on:click=move |_| cancel_delete()>{t(T::Cancel)}</button>
-                            <button class="btn danger" data-testid="confirm-delete-conversation" on:click=move |_| delete()>
-                                {icon(Glyph::Delete)}{t(T::Delete)}
-                            </button>
-                        </div>
+                <Modal title=t(T::DeleteConversation).to_owned() glyph=Glyph::Delete danger=true alert=true
+                    subtitle=Signal::derive(move || Some(tf(T::DeleteConversationConfirm, &[&current_title().unwrap_or_default()])))
+                    testid="delete-conversation-dialog" initial_focus="[data-testid=cancel-delete-conversation]" on_close=Callback::new(move |()| cancel_delete())>
+                    <div class="dialog-foot">
+                        <button class="btn" data-testid="cancel-delete-conversation" on:click=move |_| cancel_delete()>{t(T::Cancel)}</button>
+                        <button class="btn danger" data-testid="confirm-delete-conversation" on:click=move |_| delete()>
+                            {icon(Glyph::Delete)}{t(T::Delete)}
+                        </button>
                     </div>
-                </div>
+                </Modal>
             </Show>
         </div>
     }
@@ -537,7 +525,7 @@ pub fn CopyTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
             on:click=move |_| {
                 let text = turn.with_untracked(guide::copy_text);
                 tasks.spawn(async move {
-                    if super::export_menu::copy_text(&text).await.is_ok() {
+                    if super::lib_ui::copy_text(&text).await.is_ok() {
                         copied.set(true);
                         gloo_timers::future::TimeoutFuture::new(2000).await;
                         copied.set(false);
@@ -666,13 +654,8 @@ pub fn ContextFolders(ctx: StudioCtx) -> impl IntoView {
         }
     };
     view! {
-        <button type="button" class="menu-item" role="menuitem" data-testid="link-local-code" on:click=open_link>
-            {icon(Glyph::Link)}{t(T::LinkLocalCode)}
-        </button>
-        <button type="button" class="menu-item" role="menuitem" data-testid="reference-project"
-            on:click=move |_| dialog.set(Some(FolderDialog::Reference))>
-            {icon(Glyph::Projects)}{t(T::ReferenceProject)}
-        </button>
+        {menu_item(Glyph::Link, t(T::LinkLocalCode), "link-local-code", open_link)}
+        {menu_item(Glyph::Projects, t(T::ReferenceProject), "reference-project", move |_| dialog.set(Some(FolderDialog::Reference)))}
         {move || {
             let dirs = linked();
             (!dirs.is_empty()).then(|| view! {
@@ -843,54 +826,50 @@ fn FolderDialogView(ctx: StudioCtx, kind: FolderDialog, close: Callback<()>) -> 
         FolderDialog::Link => t(T::LinkLocalCode),
         FolderDialog::Reference => t(T::ReferenceProject),
     };
+    let glyph = if kind == FolderDialog::Link {
+        Glyph::Link
+    } else {
+        Glyph::Projects
+    };
     view! {
-        <div class="overlay center"
-            on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Escape" { close.run(()) }>
-            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| close.run(())></div>
-            <div class="dialog" role="dialog" aria-modal="true" data-testid="folder-dialog">
-                <div class="dialog-head">
-                    <span class="dialog-icon">{icon(if kind == FolderDialog::Link { Glyph::Link } else { Glyph::Projects })}</span>
-                    <div class="grow"><h2>{title}</h2><p>{t(T::WorkingDirHint)}</p></div>
-                    <button class="icon-btn" aria-label=t(T::Close) on:click=move |_| close.run(())>{icon(Glyph::Close)}</button>
-                </div>
-                <div class="dialog-body">
-                    {match kind {
-                        FolderDialog::Link => view! {
-                            <label class="field">
-                                <span>{t(T::FolderPathLabel)}</span>
-                                <input class="input mono" data-testid="link-path" placeholder=t(T::FolderPathPlaceholder)
-                                    prop:value=move || path.get()
-                                    on:input=live(move |ev| path.set(event_target_value(&ev)))
-                                    on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" { submit_path() }/>
-                            </label>
-                        }.into_any(),
-                        FolderDialog::Reference => view! {
-                            <div class="reference-list">
-                                {move || {
-                                    let me = ctx.project_id.get_value();
-                                    projects.get().unwrap_or_default().into_iter().filter(|p| p.id != me).map(|p| {
-                                        let (id, name) = (p.id.clone(), p.name.clone());
-                                        view! {
-                                            <button type="button" class="menu-item" data-testid="reference-item"
-                                                on:click=move |_| reference(id.clone(), name.clone())>
-                                                {icon(Glyph::Projects)}<span class="mention-label">{p.name.clone()}</span>
-                                            </button>
-                                        }
-                                    }).collect_view()
-                                }}
-                            </div>
-                        }.into_any(),
-                    }}
-                    {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
-                </div>
-                {(kind == FolderDialog::Link).then(|| view! {
-                    <div class="dialog-foot">
-                        <button class="btn" on:click=move |_| close.run(())>{t(T::Cancel)}</button>
-                        <button class="btn primary" data-testid="link-submit" on:click=move |_| submit_path()>{icon(Glyph::Link)}{t(T::WorkingDirUse)}</button>
-                    </div>
-                })}
+        <Modal title=title.to_owned() subtitle=t(T::WorkingDirHint).to_owned() glyph=glyph testid="folder-dialog" on_close=close>
+            <div class="dialog-body">
+                {match kind {
+                    FolderDialog::Link => view! {
+                        <label class="field">
+                            <span>{t(T::FolderPathLabel)}</span>
+                            <input class="input mono" data-testid="link-path" placeholder=t(T::FolderPathPlaceholder)
+                                prop:value=move || path.get()
+                                on:input=live(move |ev| path.set(event_target_value(&ev)))
+                                on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" { submit_path() }/>
+                        </label>
+                    }.into_any(),
+                    FolderDialog::Reference => view! {
+                        <div class="reference-list">
+                            {move || {
+                                let me = ctx.project_id.get_value();
+                                projects.get().unwrap_or_default().into_iter().filter(|p| p.id != me).map(|p| {
+                                    let (id, name) = (p.id.clone(), p.name.clone());
+                                    view! {
+                                        <button type="button" class="menu-item" data-testid="reference-item"
+                                            on:click=move |_| reference(id.clone(), name.clone())>
+                                            {icon(Glyph::Projects)}<span class="mention-label">{p.name.clone()}</span>
+                                        </button>
+                                    }
+                                }).collect_view()
+                            }}
+                        </div>
+                    }.into_any(),
+                }}
+                {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
             </div>
-        </div>
+            {(kind == FolderDialog::Link).then(|| view! {
+                <div class="dialog-foot">
+                    <button class="btn" on:click=move |_| close.run(())>{t(T::Cancel)}</button>
+                    <button class="btn primary" data-testid="link-submit" on:click=move |_| submit_path()>{icon(Glyph::Link)}{t(T::WorkingDirUse)}</button>
+                </div>
+            })}
+        </Modal>
     }
 }
 

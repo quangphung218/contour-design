@@ -5,6 +5,7 @@
 //! [`crate::models`]; this module is the browser side.
 
 use super::icons::{Glyph, icon};
+use super::lib_ui::menu_item;
 use super::tasks::{self, Tasks, live};
 use super::{Shell, api};
 use crate::i18n::{T, t, tf};
@@ -1354,15 +1355,9 @@ pub fn PlusMenu(
                     {move || match view_of.get() {
                         PlusView::Main => {
                             view! {
-                                <button type="button" class="menu-item" role="menuitem" data-testid="attach-files"
-                                    on:click=move |_| { open.set(false); on_attach.run(()); }>
-                                    {icon(Glyph::Attachment)}{t(T::AttachFiles)}
-                                </button>
+                                {menu_item(Glyph::Attachment, t(T::AttachFiles), "attach-files", move |_| { open.set(false); on_attach.run(()); })}
                                 {on_library.is_some().then(|| view! {
-                                    <button type="button" class="menu-item" role="menuitem" data-testid="plus-library"
-                                        on:click=move |_| { open.set(false); picker.set(true); }>
-                                        {icon(Glyph::Image)}{t(T::ImportFromLibrary)}
-                                    </button>
+                                    {menu_item(Glyph::Image, t(T::ImportFromLibrary), "plus-library", move |_| { open.set(false); picker.set(true); })}
                                 })}
                                 {[MentionKind::Plugin, MentionKind::Skill, MentionKind::Mcp].into_iter().map(|k| view! {
                                     <button type="button" class="menu-item" role="menuitem" data-testid=format!("plus-{}", kind_key(k))
@@ -1438,10 +1433,7 @@ pub fn PlusMenu(
                                     }}
                                 </div>
                                 {(kind == MentionKind::Mcp).then(|| view! {
-                                    <button type="button" class="menu-item" role="menuitem"
-                                        on:click=move |_| { open.set(false); to_mcp.run(()); }>
-                                        {icon(Glyph::Add)}{t(T::AddMcpServer)}
-                                    </button>
+                                    {menu_item(Glyph::Add, t(T::AddMcpServer), None, move |_| { open.set(false); to_mcp.run(()); })}
                                 })}
                             }.into_any()
                         }
