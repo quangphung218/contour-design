@@ -99,6 +99,13 @@ yourself or start once with `OD_DATA_DIR` pointing at the old folder. On
 Windows, builds started without `HOME` kept their data in `.od` inside the
 folder they were started from; Contour does not move that one.
 
+### Settings says app-config.json cannot be read
+
+`<data folder>/app-config.json` is a link, a FIFO, larger than 4 MB or not a
+JSON object. Settings then show their defaults, onboarding does not open,
+and Contour saves nothing over the file, so what it held stays. Fix the
+file, or move it away and set Settings again.
+
 ## Ubuntu and other Linux
 
 ### The window is blank or white (Wayland, NVIDIA)

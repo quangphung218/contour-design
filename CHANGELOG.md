@@ -8,22 +8,28 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Highlights
+
+- **Studio dialogs keep the keyboard.** Tab stays inside an open dialog, and the page behind it waits until the dialog closes.
+- **A second MP4 download is instant.** Exporting the same film again hands over the earlier render instead of recording it again.
+- **Page data stays safe.** Writing over a page keeps its old text, and an unreadable app-config.json is never overwritten.
+
 ### Changed
 
-- Studio dialogs keep the keyboard inside until closed and return focus to their button; more menus close on an outside click.
-- Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again.
+- Studio dialogs keep the keyboard inside until closed and, when opened from a button, return focus to it; more menus close on an outside click (#468).
+- Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again (#459).
 
 ### Fixed
 
-- Quitting or updating while a run is still being recorded keeps its data folder locked until Contour has exited.
-- A comment whose slide was replaced stays where its pin showed instead of jumping to another slide.
+- Quitting or updating while a run is still being recorded keeps its data folder locked until Contour has exited (#470).
+- A comment whose slide was replaced stays where its pin showed instead of jumping to another slide (#466).
 - Settings marks the first section when it opens before its settings arrive, not the last one (#461).
 - End a turn after an internal error, keep finished turns finished after a restart, and leave the first turn alone when a message is resent (#458).
 - Treat names like Straße.html and STRASSE.html as one file on every OS, as macOS does (#454).
-- Tooltips show in one layer above the app, so the collapsed sidebar and the tab bar no longer cut them (#426).
-- Deleting, renaming or moving a project file never reaches a folder outside the project when an agent swaps a folder for a link meanwhile.
+- Tooltips show in one layer above the app, so the collapsed sidebar and the tab bar no longer cut them (#436).
+- Deleting, renaming or moving a project file never reaches a folder outside the project when an agent swaps a folder for a link meanwhile (#455).
 - Writing over a page keeps its previous text, closed page histories are hidden instead of deleted, and an unreadable app-config.json is never overwritten (#460).
-- A web page can no longer make Contour check agent CLIs or keep preview access open by loading its address.
+- A web page can no longer make Contour check agent CLIs or keep preview access open by loading its address (#464).
 
 ## [0.2.0-beta.83] - 2026-12-01
 
