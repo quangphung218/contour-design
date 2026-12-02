@@ -52,7 +52,8 @@ pub fn Modal(
     alert: bool,
     #[prop(optional, into)] testid: Option<&'static str>,
     /// A selector inside the dialog to focus on open (the safe answer)
-    /// instead of the dialog itself.
+    /// instead of the dialog itself. A text field there opens with its
+    /// text picked whole, so typing replaces it (a name to change).
     #[prop(optional, into)]
     initial_focus: Option<&'static str>,
     children: Children,
@@ -80,7 +81,11 @@ pub fn Modal(
                 .and_then(|sel| el.query_selector(sel).ok().flatten())
                 .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
             let _ = match inner {
-                Some(inner) => inner.focus(),
+                Some(inner) => inner.focus().inspect(|()| {
+                    if let Some(field) = inner.dyn_ref::<web_sys::HtmlInputElement>() {
+                        field.select();
+                    }
+                }),
                 None => el.focus(),
             };
         }
@@ -283,6 +288,25 @@ pub fn ErrorToast(
     }
 }
 
+/// A page's header: its `<h1>`, the line under it (`.page-sub`, one line
+/// long: `tests/page_header.rs`), then `children` (the page's main action).
+#[component]
+pub fn PageHead(
+    title: T,
+    #[prop(optional)] sub: Option<T>,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    view! {
+        <header class="page-head">
+            <div class="page-title">
+                <h1>{t(title)}</h1>
+                {sub.map(|s| view! { <p class="page-sub">{t(s)}</p> })}
+            </div>
+            {children.map(|c| c())}
+        </header>
+    }
+}
+
 /// A library page's search field (`.lib-search`): typing sets `query`.
 #[component]
 pub fn SearchBox(
@@ -367,6 +391,9 @@ pub fn MoreMenu(
     /// No tip on the button.
     #[prop(optional)]
     no_tip: bool,
+    /// The button's icon, when not "…" (the files panel's "+").
+    #[prop(optional)]
+    glyph: Option<Glyph>,
     /// The button looks pressed while the menu is open (`.active`).
     #[prop(optional)]
     pressed: bool,
@@ -392,7 +419,7 @@ pub fn MoreMenu(
                     }
                     open.update(|o| *o = !*o);
                 }>
-                {icon(Glyph::More)}
+                {icon(glyph.unwrap_or(Glyph::More))}
             </button>
             <Show when=move || open.get()>
                 <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>

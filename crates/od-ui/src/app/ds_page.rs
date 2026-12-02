@@ -9,8 +9,8 @@ use super::ds_create::CreateFlow;
 use super::export_menu::download;
 use super::icons::{Glyph, icon};
 use super::lib_ui::{
-    ChangedElsewhere, Modal, MoreMenu, SearchBox, copy_text, danger_item, menu_item, picked_files,
-    query_param, size_label, upload,
+    ChangedElsewhere, Modal, MoreMenu, PageHead, SearchBox, copy_text, danger_item, menu_item,
+    picked_files, query_param, size_label, upload,
 };
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
@@ -200,15 +200,11 @@ pub fn DesignSystemsPage() -> impl IntoView {
 
     view! {
         <section class="page wide lib-page" data-testid="design-systems">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::NavDesignSystems)}</h1>
-                    <p class="page-sub">{t(T::DsPageSub)}</p>
-                </div>
+            <PageHead title=T::NavDesignSystems sub=T::DsPageSub>
                 <button class="btn primary" data-testid="ds-page-create" on:click=move |_| creating.set(true)>
                     {icon(Glyph::Add)}{t(T::Create)}
                 </button>
-            </header>
+            </PageHead>
             <div class="segmented lib-tabs" role="tablist" aria-label=t(T::Source) on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {scope_tab(Scope::Mine, T::ScopePersonal)}
                 {scope_tab(Scope::Presets, T::ScopeOfficial)}

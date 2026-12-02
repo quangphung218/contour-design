@@ -6,6 +6,7 @@
 //! reviewed in "Evolution proposals" (track C4-depth).
 
 use super::icons::{Glyph, icon};
+use super::lib_ui::PageHead;
 use super::manage::local_time;
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
@@ -527,11 +528,7 @@ pub fn Automations() -> impl IntoView {
 
     view! {
         <section class="page narrow" data-testid="automations">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::NavAutomations)}</h1>
-                    <p class="page-sub">{t(T::AutomationsIntro)}</p>
-                </div>
+            <PageHead title=T::NavAutomations sub=T::AutomationsIntro>
                 <button class="btn primary" data-testid="routine-new" node_ref=new_button
                     aria-expanded=move || form_open.get().to_string()
                     on:click=move |_| {
@@ -544,7 +541,7 @@ pub fn Automations() -> impl IntoView {
                     }>
                     {icon(Glyph::Add)}{t(T::NewRoutine)}
                 </button>
-            </header>
+            </PageHead>
 
             <Show when=move || form_open.get()>
             <div class="card form-card" id="routine-form" data-testid="routine-form">

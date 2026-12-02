@@ -10,7 +10,7 @@ use super::drafts::Move;
 use super::export_menu::download;
 use super::file_state::Save;
 use super::icons::{Glyph, icon};
-use super::lib_ui::{Modal, copy_text, menu_item};
+use super::lib_ui::{Modal, MoreMenu, copy_text, menu_item};
 use super::menu_scrim::MenuScrim;
 use super::studio::{StudioCtx, file_glyph};
 use super::tasks::{Tasks, live};
@@ -476,32 +476,15 @@ pub fn FilesPanel(ctx: StudioCtx) -> impl IntoView {
                         upload_and_report(ctx, ui, files, ui.scope.get_untracked());
                     })
                 />
-                <div class="menu-wrap">
-                    <button
-                        class="icon-btn"
-                        aria-label=t(T::NewFileMenu)
-                        data-tip=t(T::NewFileMenu)
-                        data-tip-pos="left"
-                        aria-haspopup="menu"
-                        aria-expanded=move || new_open.get().to_string()
-                        data-testid="files-new"
-                        on:click=move |_| new_open.update(|o| *o = !*o)
-                    >
-                        {icon(Glyph::Add)}
-                    </button>
-                    <Show when=move || new_open.get()>
-                        <MenuScrim on_close=move || new_open.set(false)/>
-                        <div class="menu" role="menu" data-testid="files-new-menu">
-                            {menu_item(Glyph::Upload, t(T::UploadFiles), "files-upload", pick_upload)}
-                            {menu_item(Glyph::Clipboard, t(T::PasteAsFile), "files-paste", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::PasteText(ui.scope.get_untracked()))); })}
-                            <div class="menu-sep">{t(T::CreateNew)}</div>
-                            {menu_item(Glyph::Markdown, t(T::NewDocument), "files-new-document", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewDocument(ui.scope.get_untracked()))); })}
-                            {menu_item(Glyph::Pages, t(T::NewPage), "files-new-page", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewPage(ui.scope.get_untracked()))); })}
-                            {menu_item(Glyph::Sketch, t(T::NewSketch), "files-new-sketch", move |_| { new_open.set(false); super::sketch::new_sketch(ctx, ui, ui.scope.get_untracked()); })}
-                            {menu_item(Glyph::FolderAdd, t(T::NewFolder), "files-new-folder", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewFolder(ui.scope.get_untracked()))); })}
-                        </div>
-                    </Show>
-                </div>
+                <MoreMenu open=new_open label=t(T::NewFileMenu) testid="files-new" list_testid="files-new-menu" glyph=Glyph::Add tip_left=true>
+                    {menu_item(Glyph::Upload, t(T::UploadFiles), "files-upload", pick_upload)}
+                    {menu_item(Glyph::Clipboard, t(T::PasteAsFile), "files-paste", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::PasteText(ui.scope.get_untracked()))); })}
+                    <div class="menu-sep">{t(T::CreateNew)}</div>
+                    {menu_item(Glyph::Markdown, t(T::NewDocument), "files-new-document", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewDocument(ui.scope.get_untracked()))); })}
+                    {menu_item(Glyph::Pages, t(T::NewPage), "files-new-page", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewPage(ui.scope.get_untracked()))); })}
+                    {menu_item(Glyph::Sketch, t(T::NewSketch), "files-new-sketch", move |_| { new_open.set(false); super::sketch::new_sketch(ctx, ui, ui.scope.get_untracked()); })}
+                    {menu_item(Glyph::FolderAdd, t(T::NewFolder), "files-new-folder", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewFolder(ui.scope.get_untracked()))); })}
+                </MoreMenu>
                 <button class="icon-btn" aria-label=t(T::QuickOpen) data-tip=t(T::QuickOpen) data-tip-pos="left" data-testid="open-switcher" on:click=move |_| ctx.switcher_open.set(true)>
                     {icon(Glyph::Search)}
                 </button>
@@ -1065,13 +1048,6 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let dialog_tasks = Tasks::here();
-    let input = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move |_| {
-        if let Some(el) = input.get() {
-            let _ = el.focus();
-            el.select();
-        }
-    });
     let (title, glyph, confirm, danger) = match &dialog {
         Dialog::NewFolder(_) => (t(T::NewFolder), Glyph::FolderAdd, t(T::Create), false),
         Dialog::NewDocument(_) => (t(T::NewDocument), Glyph::Markdown, t(T::Create), false),
@@ -1297,7 +1273,7 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
                 {needs_name.then(|| view! {
                     <label class="field">
                         <span>{if is_paste { t(T::FileName) } else { t(T::Name) }}</span>
-                        <input class="input" data-testid="file-dialog-name" node_ref=input
+                        <input class="input" data-testid="file-dialog-name"
                             prop:value=move || name.get()
                             on:input=live(move |ev| name.set(event_target_value(&ev)))
                             on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" && !is_paste { ev.prevent_default(); submit(); }/>

@@ -6,7 +6,7 @@
 
 use super::export_menu::download;
 use super::icons::{Glyph, icon};
-use super::lib_ui::{CardCheck, Modal, SearchBox, query_param, size_label, upload};
+use super::lib_ui::{CardCheck, Modal, PageHead, SearchBox, query_param, size_label, upload};
 use super::tasks::{self, Tasks, live};
 use super::{ago, api};
 use crate::i18n::{T, t, tf};
@@ -243,15 +243,11 @@ pub fn MediaPage() -> impl IntoView {
 
     view! {
         <section class="page wide lib-page" data-testid="media-page">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::NavMedia)}</h1>
-                    <p class="page-sub">{t(T::MediaPageSub)}</p>
-                </div>
+            <PageHead title=T::NavMedia sub=T::MediaPageSub>
                 // The one way in to Generate: it has no tab of its own.
                 <button class="btn primary" data-testid="media-new" aria-pressed=move || (tab.get() == Tab::Generate).to_string()
                     on:click=move |_| tab.set(Tab::Generate)>{icon(Glyph::Sparkle)}{t(T::GenerateMedia)}</button>
-            </header>
+            </PageHead>
             <div class="segmented lib-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {tab_button(Tab::Library, T::Library, Glyph::Grid, "library")}
                 {tab_button(Tab::Queue, T::MediaQueue, Glyph::Queue, "queue")}

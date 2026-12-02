@@ -8,7 +8,7 @@ use super::export_menu::download;
 use super::files_panel::anchor_style;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::{KindLabel, Modal, SearchBox, copy_text, query_param};
+use super::lib_ui::{KindLabel, Modal, PageHead, SearchBox, copy_text, query_param};
 use super::menu_scrim::MenuScrim;
 use super::tasks::{Tasks, live};
 use crate::i18n::{T, locale, t, tf};
@@ -150,12 +150,7 @@ pub fn TemplatesPage() -> impl IntoView {
     };
     view! {
         <section class="page wide lib-page" data-testid="templates-page">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::NavTemplates)}</h1>
-                    <p class="page-sub">{t(T::TemplatesPageSub)}</p>
-                </div>
-            </header>
+            <PageHead title=T::NavTemplates sub=T::TemplatesPageSub/>
             <div class="segmented lib-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {tab_button(Tab::Design, T::DesignTemplates, "design")}
                 {tab_button(Tab::Image, T::ImagePrompts, "image")}

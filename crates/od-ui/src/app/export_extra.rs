@@ -35,13 +35,6 @@ pub fn SaveTemplateDialog(ctx: StudioCtx, open: RwSignal<bool>, status: Status) 
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let tasks = Tasks::here();
-    let input = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move |_| {
-        if let Some(el) = input.get() {
-            let _ = el.focus();
-            el.select();
-        }
-    });
     let file = StoredValue::new(file);
     let save = move || {
         let n = name.get_untracked().trim().to_owned();
@@ -77,7 +70,7 @@ pub fn SaveTemplateDialog(ctx: StudioCtx, open: RwSignal<bool>, status: Status) 
             <div class="dialog-body">
                 <label class="field">
                     <span>{t(T::TemplateName)}</span>
-                    <input class="input" data-testid="template-name" node_ref=input
+                    <input class="input" data-testid="template-name"
                         prop:value=move || name.get() on:input=live(move |ev| name.set(event_target_value(&ev)))
                         on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" { ev.prevent_default(); save(); }/>
                 </label>

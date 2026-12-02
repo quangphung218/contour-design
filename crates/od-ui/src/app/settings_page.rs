@@ -6,6 +6,7 @@
 
 use super::byok_form::{ByokForm, TestResultLine, TestState};
 use super::icons::{Glyph, icon};
+use super::lib_ui::PageHead;
 use super::onboarding::{AgentPicker, CheckAgainButton};
 use super::tasks::{Tasks, live};
 use super::{Shell, api, desktop};
@@ -361,11 +362,7 @@ pub fn SettingsPage() -> impl IntoView {
 
     view! {
         <section class="page settings settings-layout">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::SettingsTitle)}</h1>
-                </div>
-            </header>
+            <PageHead title=T::SettingsTitle/>
             <Show when=move || shell.config.with(|c| c.as_ref().is_some_and(|c| c.config_unreadable))>
                 <p class="error-text small" role="alert" data-testid="app-config-unreadable">{t(T::AppConfigUnreadable)}</p>
             </Show>

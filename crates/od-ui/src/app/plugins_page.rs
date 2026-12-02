@@ -10,7 +10,7 @@
 
 use super::icons::{Glyph, icon};
 use super::lib_ui::{
-    ChangedElsewhere, Modal, SearchBox, copy_text, initials, localized, query_param, tint,
+    ChangedElsewhere, Modal, PageHead, SearchBox, copy_text, initials, localized, query_param, tint,
 };
 use super::tasks::{Tasks, live};
 use super::{Shell, api, desktop};
@@ -624,13 +624,9 @@ fn LibraryPage(kind: Kind) -> impl IntoView {
     };
     view! {
         <section class="page wide lib-page" data-testid=testid>
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(title)}</h1>
-                    <p class="page-sub">{t(sub)}</p>
-                </div>
+            <PageHead title=title sub=sub>
                 <button class="btn primary" data-testid="plugins-create" on:click=move |_| create.run(None)>{icon(Glyph::Add)}{t(T::Create)}</button>
-            </header>
+            </PageHead>
             {move || match open.get() {
                 Some(Open::Plugin(id)) => {
                     let mono = monos.with_untracked(|m| m.get(&id).cloned());
