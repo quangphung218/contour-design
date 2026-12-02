@@ -1013,6 +1013,99 @@ impl Store {
         Ok(file)
     }
 
+    /// The file `name` as an editor opens it (spelled as on disk): the
+    /// bytes [`Self::replace_file_if`] compares for its save, read by the
+    /// same function ([`files::read_regular`]), so a tag taken here is the
+    /// one a save is checked against (#438).
+    ///
+    /// # Errors
+    /// Project and path errors, [`StoreError::FileNotFound`], `BadRequest`
+    /// for a link, a FIFO or a file too large.
+    pub fn read_content(&self, project_id: &str, name: &str) -> Result<(ProjectFile, Vec<u8>)> {
+        let root = self.root_for(project_id)?;
+        let safe = crate::paths::as_on_disk(&root.dir, &validate_project_path(name)?);
+        files::read_regular(&root, &safe)
+    }
+
+    /// [`Self::replace_file`] for an editor's save (#438): only once
+    /// `check` passes on what the file holds now, read as
+    /// [`Self::read_content`] reads it, under the lock every write of the
+    /// store takes, so nothing the daemon writes lands between the compare
+    /// and the write. A check that fails writes nothing. An HTML file is
+    /// compared inside its edit: the page the history keeps before an edit
+    /// may be recorded first, as for a slide move.
+    ///
+    /// # Errors
+    /// As [`Self::replace_file`] and [`Self::read_content`]; whatever
+    /// `check` returns.
+    pub fn replace_file_if<E: From<StoreError>>(
+        &self,
+        project_id: &str,
+        name: &str,
+        bytes: &[u8],
+        label: &str,
+        check: impl FnOnce(&[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<ProjectFile, E> {
+        let root = self.root_for(project_id)?;
+        let safe = crate::paths::as_on_disk(&root.dir, &validate_project_path(name)?);
+        if is_html_name(&safe) {
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| StoreError::BadRequest("HTML must be UTF-8".to_owned()))?
+                .to_owned();
+            return self
+                .edit_html::<E>(project_id, &safe, label, |now| {
+                    check(now.as_bytes())?;
+                    Ok(text)
+                })
+                .map(|(file, _)| file);
+        }
+        let _guard = self.versions_guard();
+        let (_, now) = files::read_regular(&root, &safe)?;
+        check(&now)?;
+        let before = self.away_before(&root, &safe);
+        let file = files::write_file_exact(&root, &safe, bytes)?;
+        self.forget_draft_row(project_id, &file.name);
+        note_write(&root, &file.name, before.as_deref(), bytes);
+        Ok(file)
+    }
+
+    /// Writes `bytes` as a new file beside `name`, named after it
+    /// (`notes (unsaved copy).md`, then `… 2`, `… 3`), never over a file
+    /// there: an editor's save refused as changed since, when no window is
+    /// left to show the conflict, keeps what was typed here (#438).
+    ///
+    /// # Errors
+    /// Project, path or I/O errors.
+    pub fn keep_unsaved_copy(
+        &self,
+        project_id: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ProjectFile> {
+        let root = self.root_for(project_id)?;
+        let safe = crate::paths::as_on_disk(&root.dir, &validate_project_path(name)?);
+        let (dir, base) = safe.rsplit_once('/').unwrap_or(("", safe.as_str()));
+        let (stem, ext) = unsaved_copy_parts(base);
+        for n in 1..=50u32 {
+            let tail = if n == 1 {
+                " (unsaved copy)".to_owned()
+            } else {
+                format!(" (unsaved copy {n})")
+            };
+            let file = format!("{stem}{tail}{ext}");
+            let path = if dir.is_empty() {
+                file
+            } else {
+                format!("{dir}/{file}")
+            };
+            match self.create_file_exact(project_id, &path, bytes) {
+                Err(StoreError::FileExists) => {}
+                other => return other,
+            }
+        }
+        Err(StoreError::FileExists)
+    }
+
     /// # Errors
     /// [`StoreError::ProjectNotFound`] or I/O errors.
     pub fn list_folders(&self, project_id: &str) -> Result<Vec<String>> {
@@ -1545,6 +1638,21 @@ fn records_version(name: &str, bytes: &[u8]) -> bool {
 /// [`versions::note_write`] after a write that already changed the file:
 /// a history that cannot follow is logged, not reported as the write
 /// failing.
+/// `notes.md` → (`notes`, `.md`); a sketch keeps its whole suffix
+/// (`a.sketch.json` → (`a`, `.sketch.json`)), so its copy opens as one.
+fn unsaved_copy_parts(base: &str) -> (&str, &str) {
+    const SKETCH: &str = ".sketch.json";
+    let at = if base.len() > SKETCH.len() && base.to_ascii_lowercase().ends_with(SKETCH) {
+        base.len() - SKETCH.len()
+    } else {
+        match base.rfind('.') {
+            Some(i) if i > 0 => i,
+            _ => base.len(),
+        }
+    };
+    base.split_at(at)
+}
+
 fn note_write(root: &ProjectRoot, name: &str, before: Option<&[u8]>, after: &[u8]) {
     if let Err(err) = versions::note_write(&root.dir, name, before, after) {
         tracing::warn!(file = name, error = %err, "the history of a page renamed away cannot follow a write");
@@ -1713,6 +1821,16 @@ pub(crate) mod test_hooks {
 mod tests {
     use super::*;
     use od_contracts::CreateProjectRequest;
+
+    #[test]
+    fn an_unsaved_copy_keeps_the_kind_of_its_file() {
+        assert_eq!(unsaved_copy_parts("notes.md"), ("notes", ".md"));
+        assert_eq!(unsaved_copy_parts("a.Sketch.JSON"), ("a", ".Sketch.JSON"));
+        assert_eq!(unsaved_copy_parts("ghi chú.v2.md"), ("ghi chú.v2", ".md"));
+        assert_eq!(unsaved_copy_parts(".env"), (".env", ""));
+        assert_eq!(unsaved_copy_parts("README"), ("README", ""));
+        assert_eq!(unsaved_copy_parts(".sketch.json"), (".sketch", ".json"));
+    }
 
     /// The undo of a page renamed away, its history closed by a delete
     /// (a page made again outside the app since): the history stays closed.

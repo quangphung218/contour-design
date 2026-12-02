@@ -9,6 +9,8 @@ autotests = false
 
 [dependencies]
 od-contracts.workspace = true
+hex.workspace = true
+sha2.workspace = true
 console_error_panic_hook = "0.1"
 gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
 gloo-timers = { version = "0.4", features = ["futures"] }

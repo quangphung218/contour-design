@@ -3,11 +3,13 @@
 //! files with Download and Open in new tab (Office files have no preview).
 
 use super::api;
-use super::file_state::{Autosave, ReadState, Save, read_error_banner};
+use super::file_state::{Autosave, OnDisk, ReadState, Save, read_error_banner};
 use super::files_panel::{
-    FilesUi, download_file, open_in_new_tab, raw_url, replace_content, upload,
+    FilesUi, SaveError, content_url, download_file, open_in_new_tab, raw_url, replace_content,
+    upload,
 };
 use super::icons::{Glyph, icon};
+use super::lib_ui::ChangedElsewhere;
 use super::studio::StudioCtx;
 use super::tasks::{Tasks, live};
 use crate::file_tree as ft;
@@ -102,69 +104,129 @@ pub fn MarkdownView(ctx: StudioCtx, path: String) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let read = RwSignal::new(ReadState::<()>::default());
     let status = RwSignal::new(Status::Clean);
-    // What the file holds as far as this editor knows.
-    let on_disk = StoredValue::new(String::new());
+    // What the file holds as far as this editor knows, and its tag (#438).
+    let on_disk = StoredValue::new(OnDisk::default());
+    // A save found the file changed since: what is typed stays, the user
+    // picks Reload or Save anyway; no autosave goes meanwhile.
+    let conflict = RwSignal::new(false);
     let path = StoredValue::new(path);
     let area = NodeRef::<leptos::html::Textarea>::new();
     let tasks = Tasks::here();
-    let load = move || {
+    // `force`: Reload (drops what is typed).
+    let read_file = move |force: bool| {
         read.update(ReadState::retry);
         // Read before the task: its first step runs even after the view went.
-        let url = raw_url(ctx, &path.get_value());
+        let url = content_url(ctx, &path.get_value());
+        let started = on_disk.with_value(OnDisk::start_read);
         tasks.spawn(async move {
-            let res = api::get_text(&url).await;
+            let res = api::get_text_tagged(&url).await;
             let was_loaded = read.with_untracked(ReadState::loaded);
-            let res = res.map(|body| {
-                let disk = on_disk.get_value();
-                let dirty = text.with_untracked(|t| *t != disk);
-                // Unsaved edits win over what the agent wrote.
-                if !was_loaded || (!dirty && body != disk) {
-                    on_disk.set_value(body.clone());
+            let res = res.map(|got| {
+                if force {
+                    on_disk.update_value(|d| d.reloaded(got.value.clone(), got.tag));
+                    conflict.set(false);
+                    status.set(Status::Clean);
+                    text.set(got.value);
+                    return;
+                }
+                let dirty = text.with_untracked(|t| on_disk.with_value(|d| *t != d.text));
+                // Unsaved edits win over what the agent wrote, until their
+                // save is refused for it.
+                let body = got.value.clone();
+                let mut shown = false;
+                on_disk.update_value(|d| {
+                    shown = d.read(started, got.value, got.tag, was_loaded, dirty);
+                });
+                if shown {
                     text.set(body);
                 }
             });
             read.update(|r| r.read(res.map_err(|e| ctx.failed(&e))));
         });
     };
+    let load = move || read_file(false);
     // Load, and reload when the file changes on disk (the agent wrote it)
     // unless there are unsaved edits.
     Effect::new(move |_| {
         ctx.preview_rev.track();
         load();
     });
-    // Saved a moment after typing stops, on blur and Cmd+S, and when the
-    // view goes (tab switch) with a change not saved yet.
-    let autosave = Autosave::new(SAVE_DELAY_MS, move |save: Save| {
+    // The autosave, set once it is made (it calls `send`, which tries a
+    // save again that waited for one on its way).
+    let again = StoredValue::new_local(None::<Autosave>);
+    // Sends what is typed over the copy tagged `tag` (`api::ANY`: Save
+    // anyway).
+    let send = move |save: Save, tag: String| {
         let content = text.get_untracked();
-        if content == on_disk.get_value() {
-            return;
-        }
         status.set(Status::Saving);
+        let mut sent = None;
+        on_disk.update_value(|d| sent = Some(d.sent(content.clone())));
+        let Some(sent) = sent else { return };
         // Started here: on leaving, the save runs after the view is disposed.
         let work = replace_content(
             ctx,
+            tasks,
             &path.get_value(),
             &content,
+            &tag,
             "Markdown",
             T::MdSaveFailed,
             save,
         );
         tasks.spawn_then(work, move |res| {
-            if !save.is_latest() {
-                return;
-            }
-            match res {
-                Ok(_) => {
-                    on_disk.set_value(content);
-                    status.set(Status::Saved(clock()));
-                }
-                Err(e) => {
+            let written = res.as_ref().ok().map(|(_, tag)| tag.clone());
+            let went = res.is_ok();
+            on_disk.update_value(|d| d.landed(sent, written));
+            match &res {
+                Ok(_) => {}
+                Err(SaveError::Changed { .. }) => {
                     save.failed();
-                    status.set(Status::Failed(e));
+                    conflict.set(true);
                 }
+                Err(SaveError::Failed(_)) => save.failed(),
+            }
+            if save.is_latest() {
+                status.set(match res {
+                    Ok(_) => Status::Saved(clock()),
+                    Err(SaveError::Changed { .. }) => Status::Clean,
+                    Err(SaveError::Failed(e)) => Status::Failed(e),
+                });
+            }
+            // Typed while it was on its way: saved now, over it.
+            if went && let Some(a) = again.get_value() {
+                a.flush();
             }
         });
+    };
+    // Saved a moment after typing stops, on blur and Cmd+S, and when the
+    // view goes (tab switch) with a change not saved yet.
+    let autosave = Autosave::new(SAVE_DELAY_MS, move |save: Save| {
+        let (same, tag, busy) = on_disk.with_value(|d| {
+            (
+                text.with_untracked(|t| *t == d.text),
+                d.tag.clone(),
+                d.busy(),
+            )
+        });
+        if same {
+            return;
+        }
+        // The conflict is asked on screen, and a save on its way is waited
+        // for; as the view goes, the save is sent anyway and kept beside
+        // the file when refused.
+        if (conflict.get_untracked() || busy) && !save.leaving() {
+            save.failed();
+            return;
+        }
+        let Some(tag) = tag else {
+            // No copy read to save over: never written blind.
+            save.failed();
+            status.set(Status::Failed(tf(T::MdSaveFailed, &[t(T::MdReadFailed)])));
+            return;
+        };
+        send(save, tag);
     });
+    again.set_value(Some(autosave));
     // Images pasted or dropped on the editor are uploaded next to the
     // document and linked at the cursor.
     let insert_images = move |files: Vec<web_sys::File>| {
@@ -285,6 +347,14 @@ pub fn MarkdownView(ctx: StudioCtx, path: String) -> impl IntoView {
                     }}
                 </span>
             </div>
+            <Show when=move || conflict.get()>
+                <ChangedElsewhere testid="md-save"
+                    on_reload=Callback::new(move |()| read_file(true))
+                    on_save_anyway=Callback::new(move |()| {
+                        conflict.set(false);
+                        send(autosave.manual(), api::ANY.to_owned());
+                    })/>
+            </Show>
             {read_error_banner(read, "empty-state", "md", T::MdReadFailed, load)}
             <Show when=move || read.with(ReadState::loaded) fallback=move || read.with(ReadState::waiting).then(|| view! { <div class="skeleton code-skeleton"></div> })>
                 <div class="md-panes">

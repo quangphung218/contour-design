@@ -157,32 +157,85 @@ impl Default for FilesUi {
     }
 }
 
-/// Overwrites existing file `path` with `body` (exact path, never renamed);
-/// `label` names the version an HTML file gets. `save` is the autosave's:
-/// one made as the page unloads outlives it ([`Save::unloading`]).
+/// What an editor's save of a file got.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SaveError {
+    /// The file changed since the editor read it (412: another window, the
+    /// agent): nothing was written. `kept_as`: the new file the text was
+    /// kept in, when the save went as the editor did.
+    Changed { kept_as: Option<String> },
+    /// Any other failure, as the user reads it.
+    Failed(String),
+}
+
+/// `GET` URL an editor opens `path` on: its bytes and their tag.
+pub fn content_url(ctx: StudioCtx, path: &str) -> String {
+    format!("{}/content/{}", ctx.base(), api::file_path(path))
+}
+
+/// Overwrites existing file `path` with `body` (exact path, never renamed),
+/// only over the copy tagged `tag` (the `ETag` the editor read it with,
+/// [`content_url`]; `api::ANY` for Save anyway); `label` names the version
+/// an HTML file gets. `save` is the autosave's: one made as the page
+/// unloads outlives it ([`Save::unloading`]). Answers the tag of what was
+/// written.
+///
+/// A save made as the editor goes ([`Save::leaving`]) that finds the file
+/// changed keeps its text as a new file beside it (`onConflict=copy`), as
+/// does one that comes back changed once `view` went (#438): no window is
+/// left to show the conflict, and the text must not go. The Studio, while
+/// open, says where it went.
 ///
 /// The request starts at the call, not when the future first runs: a save
 /// made while the Studio goes away must not read its disposed context, and
 /// one made as the page unloads must leave before it does.
+#[allow(clippy::too_many_arguments)]
 pub fn replace_content(
     ctx: StudioCtx,
+    view: Tasks,
     path: &str,
     body: &str,
+    tag: &str,
     label: &str,
     failed: T,
     save: Save,
-) -> impl Future<Output = Result<ProjectFile, String>> + 'static {
+) -> impl Future<Output = Result<(ProjectFile, Option<String>), SaveError>> + 'static {
     let url = format!(
         "{}/content/{}?label={}",
         ctx.base(),
         api::file_path(path),
         api::seg(label)
     );
-    let sent = api::put_text_now::<FileResponse>(&url, body, save.unloading());
+    let keep_url = format!("{url}&onConflict=copy");
+    let first = if save.leaving() { &keep_url } else { &url };
+    let sent = api::put_text_now::<FileResponse>(first, body, tag, save.unloading());
+    let (body, tag, name) = (body.to_owned(), tag.to_owned(), ft::base(path).to_owned());
+    let asked_copy = save.leaving();
+    let failed_text = move |e: &api::HttpError| ctx.failed_to(failed, e);
     async move {
-        sent.await
-            .map(|r| r.file)
-            .map_err(|e| ctx.failed_to(failed, &e))
+        let refused = match sent.await {
+            Ok(done) => return Ok((done.value.file, done.tag)),
+            Err(r) => r,
+        };
+        if !refused.error.changed_since() {
+            return Err(SaveError::Failed(failed_text(&refused.error)));
+        }
+        let mut kept_as = refused.kept_as;
+        if !asked_copy && !view.alive() {
+            // The editor went while this save was on its way.
+            kept_as = match api::put_text_now::<FileResponse>(&keep_url, &body, &tag, false).await {
+                Ok(done) => return Ok((done.value.file, done.tag)),
+                Err(r) => r.kept_as,
+            };
+        }
+        if let Some(kept) = &kept_as
+            && !view.alive()
+        {
+            let _ = ctx
+                .notice
+                .try_set(Some(tf(T::KeptUnsavedCopy, &[&name, kept])));
+        }
+        Err(SaveError::Changed { kept_as })
     }
 }
 

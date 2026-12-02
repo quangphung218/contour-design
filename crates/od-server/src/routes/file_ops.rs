@@ -6,21 +6,26 @@
 //! - `DELETE /api/projects/:id/folders/*path`: a folder and its files.
 //! - `POST /api/projects/:id/move-folder {from, to}`: a folder, whole.
 //! - `POST /api/projects/:id/archive/selection`: ZIP of the chosen files.
+//! - `GET  /api/projects/:id/content/*path`: an editor opens a file, with
+//!   the `ETag` its saves send back (`crate::cas`, #438).
 //! - `PUT  /api/projects/:id/content/*path`: overwrite an existing file at
-//!   exactly that path (HTML gets a manual version).
+//!   exactly that path (HTML gets a manual version), only over the copy
+//!   its `If-Match` tags, else 412 with nothing written.
 //! - `GET  /api/projects/:id/office-text/*path`: text of a docx, pptx or
 //!   xlsx, per slide or sheet.
 //! - `POST /api/projects/:id/save-template`: an HTML file, bundled to one
 //!   file, becomes a user design template (`<data>/design-templates`).
 
+use crate::cas::IfMatch;
 use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::routes::export::{ExportRequest, ExportResult, attachment, bundle, resolve_entry};
 use crate::state::AppState;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::response::Response;
-use axum::routing::{delete, get, post, put};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
 use od_contracts::{
     ArchiveSelectionRequest, CreateFolderRequest, FileResponse, FolderResponse, FoldersResponse,
     MoveFolderRequest, MoveFolderResponse, OfficeSection, OfficeTextResponse, ProjectKind,
@@ -46,7 +51,10 @@ pub fn routes() -> Router<AppState> {
             post(archive_selection),
         )
         .route("/api/projects/{id}/save-template", post(save_template))
-        .route("/api/projects/{id}/content/{*path}", put(replace_content))
+        .route(
+            "/api/projects/{id}/content/{*path}",
+            get(read_content).put(replace_content),
+        )
         .route("/api/projects/{id}/office-text/{*path}", get(office_text))
 }
 
@@ -110,28 +118,111 @@ async fn office_text(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ReplaceQuery {
     /// Version label for HTML files.
     #[serde(default)]
     label: Option<String>,
+    /// `copy`: a save refused as changed since keeps its body as a new file
+    /// beside the file ([`od_store::Store::keep_unsaved_copy`]), named in
+    /// [`KEPT_AS`]. An editor sends it when no window is left to show the
+    /// conflict (the view went, the page unloads).
+    #[serde(default)]
+    on_conflict: Option<String>,
+}
+
+/// The header of a 412 that kept the body as a new file: its path.
+pub const KEPT_AS: &str = "x-od-kept-as";
+
+/// `path` for the [`KEPT_AS`] header: percent-encoded UTF-8 (a header
+/// holds ASCII only; `notes (unsaved copy).md` in any language).
+fn kept_as(path: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// `GET content/<path>`: the bytes an editor opens on, with their `ETag`
+/// (sha256), read as the save compares them ([`od_store::Store::read_content`]).
+/// Sent as text, never as a page: no sniffing, the `raw` sandbox.
+async fn read_content(
+    State(state): State<AppState>,
+    Path((id, path)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let (_, bytes) = state.blocking(move |s| s.read_content(&id, &path)).await?;
+    let tag = crate::cas::tag_of(&bytes);
+    let mut res = (
+        crate::cas::etag(&tag),
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        bytes,
+    )
+        .into_response();
+    let headers = res.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(od_preview::RAW_CSP),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(res)
 }
 
 /// `PUT content/<path>`: the raw body becomes the existing file's content,
-/// at exactly that path (editors save with it: Markdown, sketches, notes).
+/// at exactly that path (editors save with it: Markdown, sketches, notes),
+/// only over the copy its `If-Match` tags (`*`: whatever is there). A file
+/// changed since (another window, the agent) is a 412 with nothing written
+/// (#438); with `?onConflict=copy` the body is kept as a new file beside
+/// it, named in the [`KEPT_AS`] header. Answers the `ETag` of what it wrote.
 async fn replace_content(
     State(state): State<AppState>,
     Path((id, path)): Path<(String, String)>,
     Query(q): Query<ReplaceQuery>,
+    if_match: IfMatch,
     body: Bytes,
-) -> ApiResult<ApiJson<FileResponse>> {
+) -> ApiResult<Response> {
     let label = q
         .label
         .filter(|l| !l.trim().is_empty())
         .unwrap_or_else(|| "Edited in Contour".to_owned());
-    let file = state
-        .blocking(move |s| s.replace_file(&id, &path, &body, &label))
-        .await?;
-    Ok(ApiJson(FileResponse { file }))
+    let keep = q.on_conflict.as_deref() == Some("copy");
+    let tag = crate::cas::tag_of(&body);
+    let res = crate::routes::preview_tools::blocking(&state, move |s| {
+        let written = s.replace_file_if(&id, &path, &body, &label, |now| {
+            // Under the store's lock: nothing it writes lands between.
+            if_match.check(&crate::cas::tag_of(now))
+        });
+        match written {
+            Ok(file) => Ok(Ok(file)),
+            Err(e) if keep && e.status == StatusCode::PRECONDITION_FAILED => {
+                let kept = s
+                    .keep_unsaved_copy(&id, &path, &body)
+                    .map_err(ApiErr::from)?;
+                Ok(Err(kept.path))
+            }
+            Err(e) => Err(e),
+        }
+    })
+    .await?;
+    match res {
+        Ok(file) => Ok((crate::cas::etag(&tag), ApiJson(FileResponse { file })).into_response()),
+        Err(kept) => {
+            let mut res = crate::cas::changed().into_response();
+            if let Ok(v) = HeaderValue::from_str(&kept_as(&kept)) {
+                res.headers_mut().insert(KEPT_AS, v);
+            }
+            Ok(res)
+        }
+    }
 }
 
 async fn list_folders(
