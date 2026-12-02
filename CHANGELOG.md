@@ -22,6 +22,8 @@ All notable changes to Contour are recorded here. The format follows
 ### Removed
 
 - GenUI surfaces, Crystallize and Live artifacts are gone; their old data stays on disk, unread, and old plugins naming them still run.
+- Eleven agent CLIs tested only by recordings are gone; Settings names a retired agent and asks for another, leaving the config untouched.
+- Ten media providers and Tavily research are gone; MiniMax speech stays, and their saved keys stay in the file, unused.
 
 ### Fixed
 
