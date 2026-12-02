@@ -557,8 +557,38 @@ try {
   popup = page.waitForEvent('popup');
   await page.getByTestId('file-new-tab').click();
   await (await popup).close();
-  await page.getByTestId('export').click();
-  await page.getByTestId('save-template').click();
+  // The save-as-template dialog: a named modal over the page whose name
+  // field holds the focus; Esc, ×, Cancel and the backdrop each close it
+  // and save nothing.
+  const templateDialog = page.getByTestId('template-dialog');
+  const openTemplate = async () => {
+    await page.getByTestId('export').click();
+    await page.getByTestId('save-template').click();
+    await templateDialog.waitFor();
+  };
+  await openTemplate();
+  assert.equal(await templateDialog.getAttribute('aria-modal'), 'true');
+  assert.equal(await page.getByRole('dialog', { name: 'Save as template' }).count(), 1, 'the dialog is named by its title');
+  await until(() => page.evaluate(() => document.activeElement?.dataset.testid === 'template-name'), 'name field focused');
+  await page.getByTestId('template-name').fill('Not saved');
+  await page.keyboard.press('Escape');
+  await templateDialog.waitFor({ state: 'detached' });
+  for (const close of [
+    () => templateDialog.getByRole('button', { name: 'Close' }).click(),
+    () => templateDialog.getByRole('button', { name: 'Cancel' }).click(),
+    () => page.locator('.modal-backdrop').click({ position: { x: 5, y: 5 } }),
+  ]) {
+    await openTemplate();
+    await close();
+    await templateDialog.waitFor({ state: 'detached' });
+  }
+  assert.ok(
+    !JSON.stringify(await (await fetch(`${BASE}/api/design-templates`)).json()).includes('not-saved'),
+    'a closed dialog saves nothing',
+  );
+  await openTemplate();
+  await page.getByTestId('template-name').fill(' ');
+  assert.equal(await page.getByTestId('template-save').isDisabled(), true, 'Save needs a name');
   await page.getByTestId('template-name').fill('Tea Landing');
   await page.getByTestId('template-description').fill('Calm tea page');
   await page.getByTestId('template-save').click();
