@@ -372,7 +372,7 @@ impl Bin for OsTrash {
 }
 
 /// The path of `name` in `dir` to hand a path-only trash call: read from
-/// the folder's descriptor, and checked to name the entry opened.
+/// the folder's descriptor, and checked to still lead to the folder opened.
 ///
 /// # Errors
 /// [`TrashError::Failed`] when the path no longer leads to that entry.
@@ -387,12 +387,9 @@ pub fn checked_path(dir: &Dir, name: &OsStr) -> Result<PathBuf, TrashError> {
                 "the folder changed while it was moved to the trash",
             ))
         };
-        let want = dir.identity_of(name).map_err(TrashError::Failed)?;
-        let here = ids(&std::fs::symlink_metadata(&path).map_err(|_| moved())?);
         let folder = dir.identity().map_err(TrashError::Failed)?;
         let folder_here = ids(&std::fs::metadata(&real).map_err(|_| moved())?);
-        if here != want || folder_here != folder || std::fs::canonicalize(&real).ok() != Some(real)
-        {
+        if folder_here != folder || std::fs::canonicalize(&real).ok() != Some(real) {
             return Err(moved());
         }
         Ok(path)

@@ -123,6 +123,22 @@ fn an_imported_project_leaves_its_folder_where_it_is() {
     assert!(store.get_project(&id).is_err());
 }
 
+/// Deleted for good (no trash here), the folder is still the user's own.
+#[test]
+fn an_imported_project_deleted_for_good_keeps_its_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let store = open_with_no_trash(&data);
+    let folder = tmp.path().join("Documents/site");
+    let id = imported(&store, &folder);
+    store.delete_project_permanently(&id).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(folder.join("README.md")).unwrap(),
+        "mine"
+    );
+    assert!(store.get_project(&id).is_err());
+}
+
 #[test]
 fn a_delete_the_trash_cannot_take_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
