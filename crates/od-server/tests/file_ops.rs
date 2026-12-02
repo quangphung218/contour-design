@@ -429,7 +429,7 @@ async fn office_files_show_their_text() {
         ("notes.txt", StatusCode::BAD_REQUEST),
         ("missing.xlsx", StatusCode::NOT_FOUND),
     ] {
-        let (s, _) = call(
+        let (s, b) = call(
             &app,
             "GET",
             &format!("/api/projects/{id}/office-text/{path}"),
@@ -437,5 +437,10 @@ async fn office_files_show_their_text() {
         )
         .await;
         assert_eq!(s, status, "{path}");
+        // #441: a broken package has a code of its own; the zip library's
+        // words stay in `message`, never shown as the reason.
+        if path == "broken.docx" {
+            assert_eq!(json_of(&b)["error"]["code"], "OFFICE_UNREADABLE");
+        }
     }
 }

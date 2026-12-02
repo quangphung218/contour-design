@@ -33,7 +33,9 @@ pub use routes::platform::Platform;
 pub use state::{AppState, DEFAULT_HOST, DEFAULT_PORT, Preview, RunContext, ServerConfig, Stopped};
 
 /// Request bodies up to 200 MiB (largest expected design asset).
-const MAX_BODY_BYTES: usize = 200 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = MAX_BODY_MB as usize * 1024 * 1024;
+/// [`MAX_BODY_BYTES`] in MB, as a refused upload says it.
+pub(crate) const MAX_BODY_MB: u64 = 200;
 
 /// Builds the API router over `state`.
 pub fn router(state: AppState) -> Router {

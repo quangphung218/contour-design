@@ -194,14 +194,59 @@ async fn claude_design_zip_becomes_a_project() {
         .as_array()
         .unwrap()
         .len();
-    for (name, bytes) in [
-        ("evil.zip", zip_of(&[("../escape.html", b"x")])),
-        ("nohtml.zip", zip_of(&[("a.css", b"x")])),
-        ("notzip.zip", b"plain text".to_vec()),
-        ("site.tar", zip_of(&[("index.html", b"x")])),
+    // Each refusal has a code and the values the UI words it with; the
+    // zip library's own words never reach `params` (#441).
+    let many: Vec<(String, Vec<u8>)> = (0..=5000)
+        .map(|i| (format!("f{i}.html"), Vec::new()))
+        .collect();
+    let many: Vec<(&str, &[u8])> = many
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    for (name, bytes, code, params) in [
+        (
+            "evil.zip",
+            zip_of(&[("../escape.html", b"x")]),
+            "INVALID_FILE_NAME",
+            json!({"name": "../escape.html"}),
+        ),
+        (
+            "nohtml.zip",
+            zip_of(&[("a.css", b"x")]),
+            "NO_HTML_ENTRY",
+            Value::Null,
+        ),
+        (
+            "notzip.zip",
+            b"plain text".to_vec(),
+            "NOT_AN_ARCHIVE",
+            Value::Null,
+        ),
+        (
+            "site.tar",
+            zip_of(&[("index.html", b"x")]),
+            "NOT_AN_ARCHIVE",
+            Value::Null,
+        ),
+        (
+            "many.zip",
+            zip_of(&many),
+            "ARCHIVE_TOO_MANY_FILES",
+            json!({"max": "5000"}),
+        ),
+        (
+            "dupes.zip",
+            zip_of(&[("Page.html", b"a"), ("page.html", b"b")]),
+            "NAMES_COLLIDE",
+            json!({"a": "Page.html", "b": "page.html"}),
+        ),
     ] {
         let res = import_zip(&d, name, bytes).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{name}");
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["error"]["code"], code, "{name}: {body}");
+        assert_eq!(body["error"]["params"], params, "{name}: {body}");
+        assert!(!body["error"]["message"].as_str().unwrap().is_empty());
     }
     let after = d.get_json("/api/projects").await["projects"]
         .as_array()

@@ -2116,6 +2116,7 @@ mod tests {
             code,
             message: message.to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         // The daemon's own reason is shown.
         let bad = err(400, Some(ErrorCode::BadRequest), "not an HTML file");
