@@ -167,7 +167,10 @@ fn parse_yaml_subset(src: &str) -> Result<Map<String, Value>, FrontmatterError> 
             let Value::Array(items) = at(&mut root, &top_path) else {
                 return Err(FrontmatterError::ArrayNesting);
             };
-            if let Some(colon) = value.find(':') {
+            // `- "9:16"` is one quoted string, not a `key: value` item.
+            if !is_quoted(value)
+                && let Some(colon) = value.find(':')
+            {
                 let mut obj = Map::new();
                 let key = value[..colon].trim().to_owned();
                 let val_raw = value[colon + 1..].trim();
@@ -285,11 +288,22 @@ fn split_inline_array(inner: &str) -> Vec<String> {
     items
 }
 
+fn is_quoted(v: &str) -> bool {
+    v.chars().count() >= 2
+        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')))
+}
+
 fn coerce(raw: &str) -> Value {
     let v = raw.trim();
-    let quoted = v.chars().count() >= 2
-        && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\'')));
-    if quoted {
+    if is_quoted(v) {
+        // Contour writes strings JSON-quoted (`render_skill_md`, a saved
+        // template), which YAML reads as double-quoted with escapes. Other
+        // quoted text keeps the original's reading: the quotes dropped.
+        if v.starts_with('"')
+            && let Ok(s) = serde_json::from_str::<String>(v)
+        {
+            return Value::String(s);
+        }
         return Value::String(v[1..v.len() - 1].to_owned());
     }
     match v {
@@ -369,6 +383,19 @@ mod tests {
         let v = data("---\na: [x, \"y,z\", don't, \"\"]\nb: []\n---\n");
         assert_eq!(v["a"], json!(["x", "y,z", "don't"]));
         assert_eq!(v["b"], json!([]));
+    }
+
+    /// What Contour writes JSON-quoted reads back as written; a quoted
+    /// list item with a colon is one string (bundled `- "9:16"`).
+    #[test]
+    fn json_quoted_strings_and_quoted_items_read_back() {
+        let v = data(
+            "---\nen_name: \"Tea \\\"House\\\" \\\\ \\t\"\npath: \"C:\\path\"\ntriggers:\n  - \"9:16\"\n  - 'a: b'\n  - key: v\n---\n",
+        );
+        assert_eq!(v["en_name"], "Tea \"House\" \\ \t");
+        // Not valid JSON: the original reading, quotes dropped.
+        assert_eq!(v["path"], "C:\\path");
+        assert_eq!(v["triggers"], json!(["9:16", "a: b", {"key": "v"}]));
     }
 
     #[test]
