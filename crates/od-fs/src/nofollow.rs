@@ -620,7 +620,7 @@ pub(crate) fn write_tree(tree: &Tree, to: &NewDir, last: Option<&Path>) -> std::
 /// The open's, write's or rename's; the new file is removed.
 ///
 /// Public for files outside a user root (`app-config.json`, a generated UI
-/// file in a project: `od-server` `routes/ui.rs`, `routes/genui.rs`). Under
+/// file in a project: `od-server` `routes/ui.rs`). Under
 /// a user root, write through [`crate::user_store::Guard::write`] (rule `fs`).
 pub fn replace_file(
     path: &Path,
@@ -1182,7 +1182,7 @@ mod tests {
     }
 
     /// Every file written with `replace_file` (`app-config.json` and the
-    /// other files outside a user root, a live artifact's files,
+    /// other files outside a user root,
     /// `Guard::write`) is read whole while written over, and found whole
     /// after its writer is killed at any moment (`od_testkit::atomic`).
     #[test]

@@ -25,7 +25,6 @@ pub enum Chip {
     Motion,
     HyperFrames,
     WebGl,
-    LiveArtifact,
 }
 
 /// What the Home media picker asks for a chip.
@@ -72,7 +71,7 @@ pub fn nearest_aspect(width: u32, height: u32) -> Option<&'static str> {
 }
 
 impl Chip {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::Prototype,
         Self::Deck,
         Self::Motion,
@@ -85,7 +84,6 @@ impl Chip {
         Self::Audio,
         Self::HyperFrames,
         Self::WebGl,
-        Self::LiveArtifact,
     ];
     /// Shown in the row; the rest sit under "More".
     pub const PRIMARY: [Self; 3] = [Self::Prototype, Self::Deck, Self::Motion];
@@ -98,8 +96,7 @@ impl Chip {
             | Self::Wireframe
             | Self::MobileApp
             | Self::Document
-            | Self::WebGl
-            | Self::LiveArtifact => SkillMode::Prototype,
+            | Self::WebGl => SkillMode::Prototype,
             Self::Deck => SkillMode::Deck,
             Self::Image => SkillMode::Image,
             Self::Video | Self::Motion | Self::HyperFrames => SkillMode::Video,
@@ -135,7 +132,6 @@ impl Chip {
             Self::Motion => "motion-design",
             Self::HyperFrames => "hyperframes",
             Self::WebGl => "webgl",
-            Self::LiveArtifact => "live-artifact",
         }
     }
 
@@ -152,7 +148,6 @@ impl Chip {
             Self::Motion => &["motion-design", "video-hyperframes"],
             Self::HyperFrames => &["video-hyperframes"],
             Self::WebGl => &["webgl-experience"],
-            Self::LiveArtifact => &["live-artifact", "live-dashboard"],
         }
     }
 
@@ -166,7 +161,6 @@ impl Chip {
             Self::Document => Some("document"),
             Self::Motion => Some("motion-design"),
             Self::WebGl => Some("webgl-experience"),
-            Self::LiveArtifact => Some("live-artifact"),
             _ => None,
         }
     }
@@ -410,7 +404,6 @@ impl Chip {
             Self::Motion => &[T::ExMotion1, T::ExMotion2],
             Self::HyperFrames => &[T::ExHyperFrames1, T::ExHyperFrames2],
             Self::WebGl => &[T::ExWebGl1, T::ExWebGl2],
-            Self::LiveArtifact => &[T::ExLive1, T::ExLive2],
         }
     }
 
@@ -432,7 +425,6 @@ impl Chip {
             Self::Motion => 9,
             Self::HyperFrames => 10,
             Self::WebGl => 11,
-            Self::LiveArtifact => 12,
         };
         t(T::HomeTitleNouns)
             .split(',')
@@ -458,7 +450,6 @@ impl Chip {
             Self::Motion => T::ChipMotion,
             Self::HyperFrames => T::ChipHyperFrames,
             Self::WebGl => T::ChipWebGl,
-            Self::LiveArtifact => T::ChipLiveArtifact,
         }
     }
 }
@@ -679,7 +670,7 @@ mod tests {
         set_locale(Locale::En);
         assert_eq!(Chip::Deck.title_noun(), "a slide deck");
         assert_eq!(Chip::Image.title_noun(), "an image");
-        assert_eq!(Chip::LiveArtifact.title_noun(), "a live artifact");
+        assert_eq!(Chip::WebGl.title_noun(), "a WebGL scene");
         set_locale(Locale::Vi);
         assert_eq!(Chip::Deck.title_noun(), "slide deck");
         set_locale(Locale::En);

@@ -185,7 +185,7 @@ async fn design_system_generation_failures() {
 async fn atoms_and_plugin_pipelines() {
     let d = daemon().await;
     let atoms = d.get_json("/api/atoms").await["atoms"].clone();
-    assert_eq!(atoms.as_array().unwrap().len(), 22);
+    assert_eq!(atoms.as_array().unwrap().len(), 21);
     assert_eq!(atoms[0]["id"], "discovery-question-form");
     let p = d.get_json("/api/plugins/od-new-generation/pipeline").await;
     let stages = p["pipeline"]["stages"].as_array().unwrap();

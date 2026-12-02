@@ -10,7 +10,9 @@ use od_contracts::FileKind;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-/// Internal folders the file API refuses to touch.
+/// Internal folders the file API refuses to touch. `.live-artifacts` holds
+/// what live artifacts wrote before they were removed (decision #15): it
+/// stays reserved so that data is never listed, shipped or written over.
 pub const RESERVED_SEGMENTS: [&str; 3] = [".file-versions", ".live-artifacts", ".open-design"];
 
 /// Case-insensitive: macOS and Windows file systems usually are, so

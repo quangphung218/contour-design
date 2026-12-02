@@ -10,7 +10,7 @@ The README's comparison, with the source for each claim (OpenDesign as of commit
 | Account and cloud | None. Nothing to sign in to. | Optional OpenDesign Cloud with sign-in and its own model service ([README](https://github.com/nexu-io/open-design/blob/e03d5c23f308c39f4de7c057568df66c29a84385/README.md)). |
 | Network | Only the services you configure: your agent or model provider, and any MCP server, media or research provider you add, plus GitHub Releases when you click Check for Updates, and a video link you give for a Motion reference (downloaded with yt-dlp; Contour fetches yt-dlp from its GitHub release when none is installed, checked against its checksums). Nothing is sent or downloaded in the background. Contour never downloads a browser, and updates itself only when you click Update now (a signed build from that release). | Also its cloud, sharing and deploy services when you use them. |
 | Built with | Rust: axum daemon, Leptos/WASM UI, Tauri 2 shell. | TypeScript: Node daemon, Next.js UI, Electron shell. |
-| Features | **205 of 205** scored features of OpenDesign. The 20 that need an account, a cloud service or an online service of OpenDesign's own (connectors, marketplace, team sharing, cloud deploy, auto-update…) are left out on purpose, Home drops the "Recommended for you" strip, and the message center is left out (run results show where they happen). | All of them, including the cloud features. |
+| Features | **205 of 205** scored features of OpenDesign. The 20 that need an account, a cloud service or an online service of OpenDesign's own (connectors, marketplace, team sharing, cloud deploy, auto-update…) are left out on purpose, Home drops the "Recommended for you" strip, the message center is left out (run results show where they happen), and GenUI surfaces, Crystallize and Live artifacts were removed (decision #15). | All of them, including the cloud features. |
 
 The rest of this page scores each feature row by row.
 
@@ -90,8 +90,8 @@ Quick read:
 | Media provider | c3 4–5 | PASS: every new provider has a card; research via Tavily (mock) | `shots/c3/shots/media-page-providers-*` |
 | DeepSeek dialog | c3 2, 6 | PASS: dialog; guide opens before onboarding is finished | `shots/c3/shots/dsh-setup-*` |
 | 20 languages | c4 1–2 | PASS: picker with 20 entries; 19 languages × 12 screens with no layout overflow; ar/fa RTL; browser pt-PT → pt-BR | `shots/c4/settings-language-de-*`, `shots/c4/home-ar-*`, `shots/c4/automations-ja-*` |
-| Crystallize | c4 3 | PASS: crystallize one run, Apply a proposal | `shots/c4/automations-proposals-*` |
-| GenUI | c4 4–5 | PASS: 4 surfaces, answers remembered for the next turn | `shots/c4/chat-genui-*` |
+| Crystallize | c4 3 | Removed 2026-12-02 (decision #15) | — |
+| GenUI | c4 4–5 | Removed 2026-12-02 (decision #15) | — |
 
 The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link") because the copy outside the repo lacked the `../locales/` directory the script reads (`c4-depth.e2e.mjs:58`). Not an app bug: with the locales directory placed next to the copy it PASSES. Failed-run log: `logs/c4-depth.run1-fail.log`, screenshot `shots/c4-run1-failure-missing-locales.png`.
 
@@ -100,7 +100,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | # | Group | Feature (original app) | 40.7% | 90.9% | Now | Evidence (HEAD f4c455b) / what is missing |
 |---|---|---|---|---|---|---|
 | 1 | Home | Brief box; Enter creates the project and sends the first turn | 100 | 100 | 100 | `crates/od-ui/src/app/home.rs:412` (create button), Enter sends the first turn; e2e chat step 6, studio step 2 |
-| 2 | Home | Output-type chips (Prototype, Website clone, Wireframe, Mobile app, Slide deck, Document, Image, Video, Audio, Motion, HyperFrames, WebGL, Live artifact) | 50 | 100 | 100 | 13 chips `crates/od-ui/src/intent.rs:13`; `crates/od-ui/src/app/home.rs:522,540`; e2e chat step 3; `(audit run) shots/b3-home-light.png` |
+| 2 | Home | Output-type chips (Prototype, Website clone, Wireframe, Mobile app, Slide deck, Document, Image, Video, Audio, Motion, HyperFrames, WebGL, Live artifact) | 50 | 100 | 100 | 12 chips `crates/od-ui/src/intent.rs:13` (Live artifact removed, decision #15); `crates/od-ui/src/app/home.rs:522,540`; e2e chat step 3; `(audit run) shots/b3-home-light.png` |
 | 3 | Home | Action chips (Create design system, Create plugin, From Figma, From folder, From template) | 50 | 50 | 100 | Create design system, Create plugin (`crates/od-ui/src/app/home.rs:436`), From folder (`home.rs:850`), template; From Figma **N/A** (Figma settled as N/A), so the row is scored on the rest |
 | 4 | Home | Pick a design system at creation | 100 | 100 | 100 | `crates/od-ui/src/app/home.rs:353` |
 | 5 | Home | Pick a template + "Start from a template" gallery | 100 | 100 | 100 | `crates/od-ui/src/app/home.rs:382,975`; e2e studio step 2b |
@@ -122,7 +122,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 21 | Projects | Project grid with cover images | 100 | 100 | 100 | `crates/od-ui/src/app/projects.rs:534,808`; `(audit run) shots/manage/shots/projects-grid-light.png` |
 | 22 | Projects | Rename, duplicate, delete with confirmation | 100 | 100 | 100 | `crates/od-ui/src/app/project_actions.rs:130-145` project menu (rename, duplicate), delete with confirmation |
 | 23 | Projects | Run status badge (Running, Needs input, Completed…) | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:638` StatusBadge (Running, Needs input, Completed…); e2e manage step 2 |
-| 24 | Projects | Project type tags | 50 | 100 | 100 | `crates/od-ui/src/app/manage.rs:114` 6 tags (Live artifact, Web clone, Slide, Media, Prototype, Other), `projects.rs:851` |
+| 24 | Projects | Project type tags | 50 | 100 | 100 | `crates/od-ui/src/app/manage.rs:114` 5 tags (Web clone, Slide, Media, Prototype, Other; Live artifact removed, decision #15), `projects.rs:851` |
 | 25 | Projects | Board (kanban) by status | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:988-1024` board by status; `(audit run) shots/manage/shots/projects-board-light.png` |
 | 26 | Projects | Multi-select to delete | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:464-495` multi-select, delete with confirmation; e2e manage |
 | 27 | Projects | Filter, sort, list view | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:433` type filter, `:444` sort, `:529` list view; `(audit run) shots/manage/shots/projects-list-light.png` |
@@ -131,7 +131,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 30 | Projects | Open a folder as a project | 100 | 100 | 100 | `crates/od-ui/src/app/projects.rs:366,388-400`; Home `home.rs:850` |
 | 31 | Projects | ZIP import (Claude Design) | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:345-351` Claude Design ZIP import; e2e manage |
 | 32 | Projects | Project instructions | 50 | 100 | 100 | `crates/od-ui/src/app/projects.rs:892-965` instructions dialog; `(audit run) shots/manage/shots/project-instructions-light.png` |
-| 33 | Projects | Live artifact badge on cards | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:649-658` LiveBadges |
+| 33 | Projects | Live artifact badge on cards | 0 | 100 | removed | **Removed** 2026-12-02 (decision #15): live artifacts removed; no connector, so they only refreshed from a project file. Old data stays on disk, unread. |
 | 34 | Projects | Recently viewed | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:414` Recently viewed, recorded by the `mod.rs` ViewTracker |
 | 35 | Projects | Team space, invite, presence, device sync | N/A | N/A | N/A | Team/cloud: DROPPED |
 | 36 | Studio-chat | Assistant turn streaming: text, thinking, tool row, Markdown | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:568`; e2e studio step 3 |
@@ -156,7 +156,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 55 | Studio-chat | Copy message | 0 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:349` |
 | 56 | Studio-chat | "Continue remaining tasks" | 0 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:379-381`; e2e chat step 12 |
 | 57 | Studio-chat | Question form | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:850-865` |
-| 58 | Studio-chat | GenUI surface (Authorize, Accept all…) | 0 | 0 | 100 | `crates/od-ui/src/app/genui_view.rs:88-312` (Continue/Cancel, Authorize/Skip, form, choice, diff Accept all/Reject all/Partial, remembered answers, Revoke), mounted at `chat_view.rs:264`; e2e c4 steps 4–5; `shots/c4/chat-genui-light.png` |
+| 58 | Studio-chat | GenUI surface (Authorize, Accept all…) | 0 | 0 | removed | **Removed** 2026-12-02 (decision #15): no bundled plugin declared a surface; `diff-review` asks with a `<question-form>`. Old data stays on disk, unread. |
 | 59 | Studio-chat | Next-step actions, suggested next steps | 0 | 100 | 100 | Re-checked 2026-11-19: until then the chips were a fixed list (Mobile, Variations) for any turn that wrote a page, so the 100 was overstated (50 at most). Now as the original (`chat-turn-host-protocol.ts` nextSteps, `next-step-marker.ts`): the turn prompt asks for three keyed `<od-next>` markers (`crates/od-content/src/prompt.rs` `next_steps_block`, key minted per run in `crates/od-server/src/routes/runs.rs`), the daemon reads them (wrong key, fenced, >3, >120 chars dropped: `crates/od-contracts/src/next_step.rs`) into a stored `next_steps` event before `end` (`crates/od-runtime/src/engine.rs` `finish_turn`) and strips them from the stored text; chips fill the composer (`crates/od-ui/src/app/chat_view.rs` `NextSteps`). Beyond the original: a lint fix chip comes first for P0/P1 findings on the page the turn wrote (`crates/od-ui/src/guide.rs` `next_steps`). e2e next-steps |
 | 60 | Studio-chat | Design toolbox follow-up (Match, Icons, Motion, Polish…) | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:1036-1050`, `chat_view.rs:713`; e2e chat step 13b |
 | 61 | Studio-chat | Design Jury (critique theater) | 50 | 50 | 100 | `crates/od-ui/src/app/agent_w3.rs:199,608-646` rounds/roles/scores; Interrupt `:535`, Replay `:543` + speed `:511`, `crates/od-ui/src/jury_replay.rs:46`; e2e c2 step 7; `shots/c2-jury-replay-light.png` |
@@ -187,7 +187,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 86 | Studio-preview | Speaker notes: view, edit, save | 50 | 100 | 100 | `crates/od-ui/src/app/deck.rs:357-397` edit and save into the deck; e2e files step 11 |
 | 87 | Studio-preview | Present: in tab / fullscreen / new tab / presenter mode | 50 | 100 | 100 | `crates/od-ui/src/app/deck.rs:167-177` in tab, fullscreen, new tab, presenter (`presenter.rs:245-282`, synced); `(audit run) shots/b4/presenter-light.png` |
 | 88 | Studio-preview | Markdown viewer/editor (Editor/Split/Preview) | 0 | 100 | 100 | `crates/od-ui/src/app/doc_view.rs:25-271` Editor/Split/Preview, auto-save; `(audit run) shots/b4/markdown-split-light.png` |
-| 89 | Studio-preview | Live artifact viewer (Preview/Code/Data/Refresh history) | 0 | 100 | 100 | `crates/od-ui/src/app/live_view.rs:186-232` Preview/Code/Data/Refresh/History; `(audit run) shots/b4/live-artifact-light.png` |
+| 89 | Studio-preview | Live artifact viewer (Preview/Code/Data/Refresh history) | 0 | 100 | removed | **Removed** 2026-12-02 (decision #15): live artifacts removed; no connector, so they only refreshed from a project file. Old data stays on disk, unread. |
 | 90 | Studio-preview | Image viewer | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:1304` |
 | 91 | Studio-preview | PDF/Office/video/audio viewer | 50 | 100 | 100 | `crates/od-ui/src/app/doc_view.rs:345-406` PDF, video, audio, Office with text extraction, Download/Open |
 | 92 | Studio-preview | Finalize design package (DESIGN.md) | 50 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs:343,387-418` Finalize/Re-finalize per DESIGN.md; e2e files step 12c |
@@ -295,10 +295,10 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 194 | Automations | Create an automation (name, prompt, schedule, project) | 50 | 100 | 100 | `crates/od-ui/src/app/automations.rs:496-554,753-817` hourly/daily/weekly presets, timezone, new project per run |
 | 195 | Automations | Row actions: Run now, enable/disable, delete, open conversation, edit | 50 | 100 | 100 | `crates/od-ui/src/app/automations.rs:920-931` enable/disable, Run now, Edit, delete |
 | 196 | Automations | Run history | 100 | 100 | 100 | `crates/od-ui/src/app/automations.rs:948-963` |
-| 197 | Automations | Crystallize, evolution proposals | 0 | 0 | 100 | `crates/od-ui/src/app/automations.rs:877-888` Crystallize a run, `:588-657` proposals Apply/Reject; e2e c4 step 3; `shots/c4/automations-proposals-light.png` |
+| 197 | Automations | Crystallize, evolution proposals | 0 | 0 | removed | **Removed** 2026-12-02 (decision #15): duplicated Save as skill and memory. Old data stays on disk, unread. |
 | 198 | Automations | Automation templates | 0 | 100 | 100 | `crates/od-ui/src/app/automations.rs:114-158` the original app's 7 templates |
 | 199 | Automations | Orbit (daily connector digest) | 0 | 50 | N/A | Orbit: N/A (settled decision) |
-| 200 | Automations | Live artifact refresh | 0 | 100 | 100 | `crates/od-ui/src/app/live_view.rs:199` Refresh + history; live-artifact maintainer template |
+| 200 | Automations | Live artifact refresh | 0 | 100 | removed | **Removed** 2026-12-02 (decision #15): live artifacts removed; no connector, so they only refreshed from a project file. Old data stays on disk, unread. |
 | 201 | Desktop shell | Main window, in-process daemon | 100 | 100 | 100 | `apps/desktop/src/main.rs:270` |
 | 202 | Desktop shell | App/Edit/View/Window menus | 100 | 100 | 100 | `apps/desktop/src/main.rs:198-206` Menu::default + Project |
 | 203 | Desktop shell | Help menu (Documentation, Report Issue) | 0 | 50 | 100 | `apps/desktop/src/main.rs:232-247` Help: Documentation, Report Issue, Show Data Folder, Shortcuts, Command palette; handled at `:287-288` (bundled guide `docs_page.rs:45`, Report copies diagnostics, no network). The Tauri shell has not been run; the web build has the same actions via the Quick menu, e2e c2 step 10; `shots/c2-docs-light.png` |

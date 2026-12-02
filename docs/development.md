@@ -112,7 +112,6 @@ export CARGO_TARGET_DIR="$HOME/.cache/odrs-target-$(basename "$PWD")"
 | `crates/od-export` | browser-free export: standalone HTML, ZIP, PDF/PPTX assembly, `Renderer` trait |
 | `crates/od-render-cdp` | `Renderer` over the Chrome DevTools Protocol; `ffmpeg` for MP4 |
 | `crates/od-media` | image, video and audio generation with user keys |
-| `crates/od-live` | live artifacts: `html_template_v1`, stored under `.live-artifacts` |
 | `crates/od-mcp` | stdio MCP server backed by the daemon, `od mcp install` |
 | `crates/od-mcp-client` | external MCP servers for agents: config, stdio/HTTP client, OAuth 2.1 PKCE |
 | `crates/od-term` | terminal tabs: PTY in the project folder, scrollback replay, process-tree kill |

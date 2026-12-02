@@ -1,5 +1,5 @@
 //! Track W2-media routes through the real handlers: HyperFrames MP4 (fake
-//! frame renderer, real ffmpeg), live artifacts, plugins, media
+//! frame renderer, real ffmpeg), plugins, media
 //! generation against a loopback fake provider.
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
@@ -930,185 +930,6 @@ async fn motion_projects_lists_only_projects_with_a_composition() {
 }
 
 // ---------------------------------------------------------------------------
-// Live artifacts
-
-fn live_input() -> Value {
-    json!({
-        "title": "Sales board",
-        "document": {
-            "dataJson": { "total": 1 },
-            "sourceJson": {
-                "type": "daemon_tool",
-                "toolName": "project_files.read_json",
-                "input": { "path": "sales.json" },
-                "outputMapping": { "dataPaths": [{ "from": "json.total", "to": "total" }] },
-                "refreshPermission": "manual_refresh_granted_for_read_only"
-            }
-        }
-    })
-}
-
-#[tokio::test]
-async fn live_artifacts_over_http() {
-    let h = harness();
-    let id = h.project("Live");
-
-    // <script> is refused before anything is stored.
-    let res = h
-        .post(
-            "/api/tools/live-artifacts/create",
-            json!({ "projectId": id, "input": live_input(), "templateHtml": "<p>{{data.total}}</p><script>alert(1)</script>" }),
-        )
-        .await;
-    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        res.json()["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("script")
-    );
-    assert_eq!(
-        h.get(&format!("/api/live-artifacts?projectId={id}"))
-            .await
-            .json()["artifacts"],
-        json!([])
-    );
-
-    // A run's tool token decides the project and stamps the run id.
-    let token = h
-        .state
-        .runs
-        .tokens
-        .issue("run-7", Some(&id), std::time::Duration::ZERO);
-    let res = h
-        .post_with(
-            "/api/tools/live-artifacts/create",
-            json!({ "input": live_input(), "templateHtml": "<p>Total: {{data.total}}</p>" }),
-            Some(&token),
-        )
-        .await;
-    assert_eq!(
-        res.status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&res.body)
-    );
-    let artifact = res.json()["artifact"].clone();
-    let aid = artifact["id"].as_str().unwrap().to_owned();
-    assert_eq!(artifact["createdByRunId"], "run-7");
-    assert_eq!(artifact["projectId"], id.as_str());
-    // A token for one project cannot name another.
-    let res = h
-        .post_with(
-            "/api/tools/live-artifacts/create",
-            json!({ "projectId": "other", "input": live_input() }),
-            Some(&token),
-        )
-        .await;
-    assert_eq!(res.status, StatusCode::FORBIDDEN);
-
-    let preview = h
-        .get(&format!("/api/live-artifacts/{aid}/preview?projectId={id}"))
-        .await;
-    assert_eq!(preview.status, StatusCode::OK);
-    assert_eq!(String::from_utf8_lossy(&preview.body), "<p>Total: 1</p>");
-    // The template source, for the Studio's code view; unknown ids 404.
-    let template = h
-        .get(&format!(
-            "/api/live-artifacts/{aid}/template?projectId={id}"
-        ))
-        .await;
-    assert_eq!(template.status, StatusCode::OK);
-    assert_eq!(
-        String::from_utf8_lossy(&template.body),
-        "<p>Total: {{data.total}}</p>"
-    );
-    let missing = h
-        .get(&format!("/api/live-artifacts/nope/template?projectId={id}"))
-        .await;
-    assert_eq!(missing.status, StatusCode::NOT_FOUND);
-    let csp = preview.headers[header::CONTENT_SECURITY_POLICY]
-        .to_str()
-        .unwrap();
-    // No scripts, and no loads off the daemon: `<img src="https://…?{{data}}">`
-    // must not carry data out.
-    for directive in [
-        "sandbox;",
-        "default-src 'none'",
-        "img-src 'self' data: blob:",
-        "script-src 'none'",
-        "connect-src 'none'",
-        "form-action 'none'",
-        "base-uri 'none'",
-    ] {
-        assert!(csp.contains(directive), "{directive} in {csp}");
-    }
-
-    h.file(&id, "sales.json", r#"{"total": 1234}"#);
-    let res = h
-        .post(
-            &format!("/api/live-artifacts/{aid}/refresh?projectId={id}"),
-            json!({}),
-        )
-        .await;
-    assert_eq!(
-        res.status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&res.body)
-    );
-    assert_eq!(res.json()["refresh"]["status"], "succeeded");
-    let dir = h.project_dir(&id).join(".live-artifacts").join(&aid);
-    let data: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("data.json")).unwrap()).unwrap();
-    assert_eq!(data, json!({ "total": 1234 }));
-    let preview = h
-        .get(&format!("/api/live-artifacts/{aid}/preview?projectId={id}"))
-        .await;
-    assert_eq!(String::from_utf8_lossy(&preview.body), "<p>Total: 1234</p>");
-    let log = h
-        .get(&format!(
-            "/api/live-artifacts/{aid}/refreshes?projectId={id}"
-        ))
-        .await
-        .json();
-    assert_eq!(log["refreshes"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(dir.join("refreshes.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
-
-    // Tool refresh + update through the agent family.
-    let res = h
-        .post_with(
-            "/api/tools/live-artifacts/refresh",
-            json!({ "artifactId": aid }),
-            Some(&token),
-        )
-        .await;
-    assert_eq!(res.status, StatusCode::OK);
-    let res = h
-        .post_with(
-            "/api/tools/live-artifacts/update",
-            json!({ "artifactId": aid, "input": { "title": "Sales" }, "templateHtml": "<iframe></iframe>" }),
-            Some(&token),
-        )
-        .await;
-    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let list = h
-        .get(&format!("/api/tools/live-artifacts/list?projectId={id}"))
-        .await
-        .json();
-    assert_eq!(list["artifacts"][0]["title"], "Sales board");
-    assert_eq!(list["artifacts"][0]["refreshStatus"], "succeeded");
-    // The file API still refuses the reserved folder.
-    assert!(h.state.store.read_file(&id, ".live-artifacts/x").is_err());
-}
-
-// ---------------------------------------------------------------------------
 // Plugins
 
 #[tokio::test]
@@ -1390,8 +1211,8 @@ async fn prompt_templates_carry_attribution() {
     let list = all["promptTemplates"].as_array().unwrap();
     assert_eq!(
         list.len(),
-        104,
-        "106 upstream minus 2 without a clear license"
+        103,
+        "106 upstream minus 2 without a clear license, minus 1 live artifact (decision #15)"
     );
     for t in list {
         assert!(t.get("prompt").is_none(), "list omits the prompt text");

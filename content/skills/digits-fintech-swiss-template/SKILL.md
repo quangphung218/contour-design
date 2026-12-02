@@ -31,7 +31,7 @@ od:
 
 # Digits Fintech Swiss Template
 
-A premium three-slide live-artifact template for data-storytelling in a Swiss grid language.
+A premium three-slide template for data-storytelling in a Swiss grid language.
 
 ## Resource map
 

@@ -44,7 +44,6 @@ restore a fixed discovery checklist.
       "defaultValue": "prototype",
       "options": [
         { "label": "Prototype", "value": "prototype" },
-        { "label": "Live artifact", "value": "live_artifact" },
         { "label": "Slide deck", "value": "slide_deck" },
         { "label": "Image", "value": "image" },
         { "label": "Video", "value": "video" },
@@ -65,8 +64,6 @@ type as authoritative, match the stable `[value: ...]` token rather than the
 localized label, and continue:
 
 - `prototype` (`Prototype`): run the normal new-generation prototype flow.
-- `live_artifact` (`Live artifact`): create a live HTML/CSS/JS artifact and register it for
-  preview when tooling is available.
 - `slide_deck` (`Slide deck`): follow the deck workflow and framework rules.
 - `image` (`Image`): plan a concrete image prompt, then use the OD media generation
   CLI for image output.

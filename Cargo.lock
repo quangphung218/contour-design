@@ -4311,22 +4311,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "od-live"
-version = "0.2.0-beta.83"
-dependencies = [
- "od-contracts",
- "od-fs",
- "od-store",
- "od-workspace-hack",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
 name = "od-mcp"
 version = "0.2.0-beta.83"
 dependencies = [
@@ -4495,7 +4479,6 @@ dependencies = [
  "od-content",
  "od-contracts",
  "od-export",
- "od-live",
  "od-mcp",
  "od-mcp-client",
  "od-media",

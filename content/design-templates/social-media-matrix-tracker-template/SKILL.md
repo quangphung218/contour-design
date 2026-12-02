@@ -29,7 +29,7 @@ triggers:
 od:
   mode: template
   platform: desktop
-  scenario: live-artifacts
+  scenario: marketing
   preview:
     type: html
     entry: index.html

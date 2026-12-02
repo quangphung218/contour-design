@@ -104,7 +104,7 @@ fn scan(files: &[(String, String)]) -> (Vec<Use>, Vec<Use>) {
             });
         }
         for c in cmd.captures_iter(text) {
-            // Up to three words (`tools live-artifacts create`); a word
+            // Up to three words (`tools connectors list`); a word
             // that is not a subcommand is checked in `check_command`.
             let name = [c.get(1), c.get(2), c.get(3)]
                 .into_iter()
@@ -240,8 +240,8 @@ fn a_missing_host_command_or_variable_fails() {
         // An allowed name outside its folders is still a violation.
         (r#"`"$OD_BIN" tools directions --id x`"#, "tools directions"),
         (
-            r#"`"$OD_BIN" tools live-artifacts publish`"#,
-            "tools live-artifacts publish",
+            r#"`"$OD_BIN" tools connectors publish`"#,
+            "tools connectors publish",
         ),
     ];
     for (text, want) in cases {

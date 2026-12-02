@@ -197,12 +197,6 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
          whether a name is taken",
     ),
     (
-        "crates/od-server/src/routes/genui.rs",
-        "i.to_lowercase() == sid",
-        Rule::FoldedCompare,
-        "a UI surface id, not a file",
-    ),
-    (
         "crates/od-server/src/routes/w3/reference.rs",
         "head.eq_ignore_ascii_case(scheme)",
         Rule::FoldedCompare,

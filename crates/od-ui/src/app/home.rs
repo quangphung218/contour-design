@@ -673,7 +673,6 @@ fn chip_glyph(c: Chip) -> Glyph {
         Chip::Motion => Glyph::Film,
         Chip::HyperFrames => Glyph::Play,
         Chip::WebGl => Glyph::Cube,
-        Chip::LiveArtifact => Glyph::Pulse,
     }
 }
 

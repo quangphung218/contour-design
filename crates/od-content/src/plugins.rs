@@ -193,6 +193,7 @@ pub fn load_plugin(dir: &Path, folder: &str, source: &'static str) -> Option<Plu
             }
         }
     }
+    atoms.retain(|a| !crate::atoms::is_retired_atom(a));
     Some(PluginEntry {
         title: localized(manifest.get("title"), None)
             .or_else(|| str_of(manifest.get("title")))
@@ -300,6 +301,33 @@ pub struct AppliedPlugin {
     /// the plugin's own instructions.
     pub prompt_block: String,
 }
+
+/// The atom whose stage asks the user to accept the run's changes.
+const DIFF_REVIEW_ATOM: &str = "diff-review";
+
+/// How a `diff-review` stage runs: the agent asks with a `<question-form>`
+/// (the chat's own form, `od-ui` `question_form.rs`) and writes
+/// `review/decision.json` from the answer, which comes back as the next
+/// user message (decision #15).
+const DIFF_REVIEW_BLOCK: &str = r#"## Diff review
+
+The plugin's `diff-review` stage asks the user to accept your changes. When you reach it:
+
+1. The touched files are the union of `files[]` in `plan/receipts/*.json`; with no receipts, every file you changed in this conversation. Write `review/diff.patch` (one unified diff of those files) and `review/summary.md` (a short paragraph per file).
+2. Ask with one form, then end your turn and wait for the answer. One radio per touched file, its `id` the file's path:
+
+```text
+<question-form id="diff-review" title="Review the changes">
+{"questions": [
+  {"id": "decision", "label": "Apply these changes?", "type": "radio", "required": true, "options": ["accept", "reject", "partial"]},
+  {"id": "src/app.js", "label": "src/app.js (for partial)", "type": "radio", "options": ["accept", "reject"]},
+  {"id": "reason", "label": "Notes for the patch author", "type": "textarea"}
+]}
+</question-form>
+```
+
+3. The answer starts with `[form answers — diff-review]`. Write `review/decision.json`: `{"decision": "accept" | "reject" | "partial", "accepted_files": [...], "rejected_files": [...], "reviewer": "user", "reason": "..."}`. `accept` puts every touched file in `accepted_files`, `reject` every one in `rejected_files`. On `partial` every touched file must be in exactly one of the two lists: if any has no answer, write no `decision.json` and ask again for those files only.
+4. Put the rejected files back as they were before the run (`git restore` or the reverse of the patch). Never touch a file outside the touched list."#;
 
 fn coerce(v: &Value) -> Option<Value> {
     match v {
@@ -487,6 +515,9 @@ pub fn render_block(p: &AppliedPlugin, instructions: &str) -> String {
             lines.push(line);
         }
     }
+    if p.atoms.iter().any(|a| a == DIFF_REVIEW_ATOM) {
+        lines.extend([String::new(), DIFF_REVIEW_BLOCK.to_owned()]);
+    }
     let instructions = instructions.trim();
     if !instructions.is_empty() {
         lines.extend([
@@ -546,6 +577,67 @@ mod tests {
             a.prompt_block,
             "\n\n## Active plugin\n\nThe user applied plugin **Bản demo** (`demo@1.2.0`).\n\nDoes a demo.\n\nThe plugin's example brief is: _Make a deck about rust_\n\n## Plugin inputs\n\nTreat these as authoritative answers to questions the plugin author baked into the brief — do not re-ask the user about them.\n\n- **extra**: a, b\n- **kind**: deck\n- **topic**: rust\n\n## Plugin atoms\n\nThe plugin opted into these workflow atoms; prefer them over ad-hoc shortcuts:\n\n- `todo-write`\n\n## Plugin pipeline\n\nWork through these stages in order:\n\n1. **plan**: `todo-write`\n\n## Plugin instructions\n\n# Demo\n\nDo the thing."
         );
+    }
+
+    #[test]
+    fn a_diff_review_stage_asks_with_a_question_form_and_a_retired_atom_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = plugin(
+            &tmp.path().join("p"),
+            &json!({
+                "name": "migrate", "title": "Migrate", "version": "0.1.0",
+                "od": {
+                    "kind": "scenario", "taskKind": "code-migration",
+                    "context": { "atoms": ["live-artifact"] },
+                    "genui": { "surfaces": [{ "id": "ok", "kind": "confirmation", "persist": "run" }] },
+                    "pipeline": { "stages": [
+                        { "id": "patch", "atoms": ["patch-edit", "live-artifact"] },
+                        { "id": "review", "atoms": ["diff-review"] }
+                    ] }
+                }
+            }),
+            "",
+        );
+        assert_eq!(p.context.atoms, ["patch-edit", "diff-review"]);
+        let a = p.apply(&Map::new(), None).unwrap();
+        let block = &a.prompt_block;
+        assert!(
+            block.contains("1. **patch**: `patch-edit`\n2. **review**: `diff-review`"),
+            "{block}"
+        );
+        assert!(!block.contains("live-artifact"), "{block}");
+        assert!(block.contains("## Diff review"), "{block}");
+        assert!(
+            block.contains("<question-form id=\"diff-review\""),
+            "{block}"
+        );
+        assert!(block.contains("review/decision.json"), "{block}");
+        assert!(block.contains("exactly one of the two lists"), "{block}");
+        // The form in the block is one the chat renders.
+        let form = block
+            .split("```text\n")
+            .nth(1)
+            .and_then(|f| f.split("\n```").next())
+            .unwrap();
+        assert!(form.starts_with("<question-form") && form.ends_with("</question-form>"));
+        let json = form
+            .split_once('>')
+            .and_then(|(_, rest)| rest.rsplit_once("</question-form>"))
+            .map(|(body, _)| body)
+            .unwrap();
+        let parsed: Value = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            parsed["questions"][0]["options"],
+            json!(["accept", "reject", "partial"])
+        );
+        // No diff-review atom, no block.
+        let plain = plugin(
+            &tmp.path().join("q"),
+            &json!({ "name": "plain", "od": { "kind": "scenario", "pipeline": { "stages": [{ "id": "a", "atoms": ["todo-write"] }] } } }),
+            "",
+        );
+        let a = plain.apply(&Map::new(), None).unwrap();
+        assert!(!a.prompt_block.contains("## Diff review"));
     }
 
     #[test]

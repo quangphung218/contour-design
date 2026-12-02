@@ -18,21 +18,37 @@ use std::time::{Duration, Instant};
 /// Each launch's wait for DevTools in these tests (the product waits 30 s).
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Set on the warm-up run of a fake browser: it exits before logging.
+const WARM_UP: &str = "OD_FAKE_BROWSER_WARM_UP";
+
 /// A fake browser running `body` after writing its arguments to `args.txt`
 /// and a line per launch to `launches.txt`.
+///
+/// It runs once before it is returned: macOS checks a new executable on its
+/// first run, which takes seconds on a loaded Mac, longer than
+/// [`LAUNCH_TIMEOUT`]; the browser was then ended before it wrote a line.
 fn fake_browser(dir: &Path, body: &str) -> std::path::PathBuf {
     let exe = dir.join("fake-chrome");
     let log = dir.join("args.txt");
     std::fs::write(
         &exe,
         format!(
-            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\necho x >> '{}'\n{body}\n",
+            "#!/bin/sh\n[ -n \"${WARM_UP}\" ] && exit 0\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\necho x >> '{}'\n{body}\n",
             log.display(),
             dir.join("launches.txt").display()
         ),
     )
     .unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let warm = std::process::Command::new(&exe)
+        .env(WARM_UP, "1")
+        .status()
+        .unwrap();
+    assert!(warm.success(), "the fake browser's warm-up run: {warm}");
+    assert!(
+        !dir.join("launches.txt").exists(),
+        "the warm-up run is not a launch"
+    );
     exe
 }
 

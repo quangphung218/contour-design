@@ -19,6 +19,10 @@ All notable changes to Contour are recorded here. The format follows
 - Studio dialogs keep the keyboard inside until closed and, when opened from a button, return focus to it; more menus close on an outside click (#468).
 - Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again (#459).
 
+### Removed
+
+- GenUI surfaces, Crystallize and Live artifacts are gone; their old data stays on disk, unread, and old plugins naming them still run.
+
 ### Fixed
 
 - Skill names, triggers and example prompts with quotes or colons read back as written, without stray backslashes (#474).

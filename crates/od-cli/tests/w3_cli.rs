@@ -140,7 +140,7 @@ async fn plugin_commands() {
 
     let out = od(&d, &["--json", "plugin", "atoms"]).await;
     let atoms: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(atoms["atoms"].as_array().unwrap().len(), 22);
+    assert_eq!(atoms["atoms"].as_array().unwrap().len(), 21);
 
     // validate: a good folder passes, a broken one exits 1 with reasons.
     let good = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

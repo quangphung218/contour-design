@@ -1,6 +1,6 @@
 ---
 name: od-media-generation
-description: Default reference pipeline for image, video, and audio projects — routes through media-image / media-video / media-audio atoms based on the project kind, wraps the output in a live artifact, and devloops on critique-theater until the score converges.
+description: Default reference pipeline for image, video, and audio projects — routes through media-image / media-video / media-audio atoms based on the project kind, and devloops on critique-theater until the score converges.
 od:
   scenario: media-generation
   mode: scenario
@@ -21,7 +21,7 @@ this scenario at project / run creation time.
   "stages": [
     { "id": "discovery", "atoms": ["discovery-question-form"] },
     { "id": "plan",      "atoms": ["todo-write"] },
-    { "id": "generate",  "atoms": ["media-image", "media-video", "media-audio", "live-artifact"] },
+    { "id": "generate",  "atoms": ["media-image", "media-video", "media-audio"] },
     {
       "id": "critique", "atoms": ["critique-theater"],
       "repeat": true,
@@ -44,7 +44,7 @@ prefer `media-image` and explain the assumption in the first reply.
 ## Atom call shape
 
 Every media atom takes the same kernel of inputs and returns a media
-artifact reference that `live-artifact` can wrap:
+artifact reference:
 
 - `prompt` — the rendered `useCase.query` after input substitution.
 - `aspect` — one of `1:1` / `16:9` / `9:16` / `4:3` / `3:4`. Default
@@ -57,9 +57,8 @@ artifact reference that `live-artifact` can wrap:
 
 After the media atom returns:
 
-1. Save the binary into `<cwd>/media/<timestamp>.<ext>`.
-2. Call `live-artifact` to register a preview surface pointing at the
-   saved file. The preview is what the user sees in the right pane.
+Save the binary into `<cwd>/media/<timestamp>.<ext>`. The preview pane
+shows the saved file.
 
 ## Critique loop
 

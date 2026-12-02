@@ -177,6 +177,9 @@ pub struct Options {
     pub extra_env: Vec<(String, String)>,
     /// Shell asked for `PATH` on `POST /api/agents/rescan`, as in the app.
     pub login_shell: Option<PathBuf>,
+    /// A data folder that outlives this daemon (a restart over the same
+    /// data), instead of a new one in its own temp folder.
+    pub data: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -187,6 +190,7 @@ impl Default for Options {
             kill_grace: od_runtime::process::KILL_GRACE,
             extra_env: Vec::new(),
             login_shell: None,
+            data: None,
         }
     }
 }
@@ -197,7 +201,7 @@ pub async fn daemon() -> Daemon {
 
 pub async fn daemon_with(opts: Options) -> Daemon {
     let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path().join("data");
+    let data = opts.data.unwrap_or_else(|| tmp.path().join("data"));
     let mocks = tmp.path().join("mocks");
     std::fs::create_dir_all(&mocks).unwrap();
     let store = Store::open(DataDir::new(&data)).unwrap();

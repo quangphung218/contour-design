@@ -1,11 +1,8 @@
 // UI e2e, track C4-depth: every language of the original app picked in
 // Settings (strings load, `lang`/`dir` follow, no layout overflow on the
-// main screens), Crystallize (a succeeded routine run becomes skill and
-// memory proposals, applied and rejected in Automations), and GenUI
-// surfaces (a plugin run asks Continue, Authorize, a choice and a diff
-// review in the chat; answers are taken once; remembered answers are
-// revoked). Light and dark screenshots of the new screens. Every request
-// leaving loopback is blocked and fails the test.
+// main screens). Light and dark screenshots of the new screens. Every
+// request leaving loopback is blocked and fails the test. (Crystallize and
+// GenUI surfaces, once steps 3 to 6 here, were removed: decision #15.)
 //
 // Port: OD_E2E_PORT + 9 (or OD_E2E_C4_PORT). Run through ./run.sh.
 
@@ -59,31 +56,7 @@ const homeLabel = (tag) => {
   return text.split('\n').find((l) => l.startsWith('NavHome = ')).slice('NavHome = '.length);
 };
 
-// A plugin that declares a confirmation, an authorization and a choice,
-// and has a diff-review stage (the daemon derives that surface).
-const PLUGIN = {
-  name: 'surface-demo',
-  title: 'Surface demo',
-  version: '0.1.0',
-  od: {
-    kind: 'scenario',
-    taskKind: 'code-migration',
-    genui: {
-      surfaces: [
-        { id: 'publish-ok', kind: 'confirmation', persist: 'run', prompt: 'Publish the migrated page?' },
-        { id: 'design-auth', kind: 'oauth-prompt', persist: 'project', prompt: 'Authorize the design source',
-          oauth: { route: 'mcp', mcpServerId: 'design-mcp' } },
-        { id: 'tone', kind: 'choice', persist: 'conversation', prompt: 'Which tone?',
-          schema: { type: 'object', properties: { tone: { type: 'string', enum: ['calm', 'bold'] } } } },
-      ],
-    },
-    pipeline: { stages: [{ id: 'patch', atoms: ['patch-edit'] }, { id: 'review', atoms: ['diff-review'] }] },
-  },
-};
-
 const data = mkdtempSync(join(tmpdir(), 'od-e2e-c4-'));
-mkdirSync(join(data, 'plugins', 'surface-demo'), { recursive: true });
-writeFileSync(join(data, 'plugins', 'surface-demo', 'open-design.json'), JSON.stringify(PLUGIN));
 mkdirSync(OUT, { recursive: true });
 mkdirSync(SHOTS, { recursive: true });
 const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
@@ -98,7 +71,6 @@ try {
   await config({ onboardingCompleted: true, agentId: 'claude', locale: 'en' });
   const created = await (await fetch(`${BASE}/api/projects`, json({ name: 'Tea Shop' }))).json();
   const pid = created.project.id;
-  const cid = created.conversationId;
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -318,129 +290,6 @@ try {
   await pt.close();
   await config({ locale: 'en' });
   results.locales = LOCALES.length;
-
-  // 3. Crystallize: a routine run, crystallized, reviewed.
-  const routine = await (await fetch(`${BASE}/api/routines`, json({
-    name: 'Hero refresh', projectId: pid, agentId: 'claude', prompt: 'Refresh the hero section', schedule: '@daily',
-  }))).json();
-  const rid = routine.routine.id;
-  assert.equal((await fetch(`${BASE}/api/routines/${rid}/run`, json({}))).status, 202);
-  await until(async () => {
-    const runs = (await (await fetch(`${BASE}/api/routines/${rid}/runs`)).json()).runs;
-    return runs[0]?.status === 'succeeded';
-  }, 'routine run succeeded', 30_000);
-  await page.goto(`${BASE}/automations`);
-  // The run history is closed at first.
-  await page.getByTestId('routine-history-toggle').click();
-  const crystallize = page.getByTestId('routine-crystallize');
-  await crystallize.waitFor();
-  await crystallize.click();
-  const proposal = page.getByTestId('proposal');
-  await until(async () => (await proposal.count()) === 2, 'two proposals');
-  assert.equal(await page.getByTestId('proposals-count').textContent(), '2 pending');
-  assert.deepEqual(
-    await proposal.evaluateAll((els) => els.map((e) => e.dataset.kind).sort()),
-    ['memory-node', 'skill'],
-  );
-  await page.getByTestId('proposals').scrollIntoViewIfNeeded();
-  await shot('automations-proposals');
-  const skillCard = page.locator('[data-testid="proposal"][data-kind="skill"]');
-  await skillCard.locator('summary').click();
-  await skillCard.locator('pre').getByText('## Workflow').waitFor();
-  await skillCard.getByTestId('proposal-apply').click();
-  await page.getByTestId('proposal-note').getByText('Saved as skill hero-refresh-run-skill.').waitFor();
-  const skill = await (await fetch(`${BASE}/api/skills/hero-refresh-run-skill`)).json();
-  assert.equal(skill.source, 'user', JSON.stringify(skill));
-  await until(async () => (await proposal.count()) === 1, 'one proposal left');
-  await page.locator('[data-testid="proposal"][data-kind="memory-node"]').getByTestId('proposal-reject').click();
-  await until(async () => (await proposal.count()) === 0, 'no proposal left');
-  const rejected = (await (await fetch(`${BASE}/api/automation-proposals?status=rejected`)).json()).proposals;
-  assert.equal(rejected.length, 1);
-  assert.equal(rejected[0].metadata.rejectedReason, 'Dismissed in Automations');
-  results.crystallize = 'ok';
-
-  // 4. GenUI: a plugin run asks four surfaces in the chat.
-  const projectDir = join(data, 'projects', pid);
-  mkdirSync(join(projectDir, 'plan', 'receipts'), { recursive: true });
-  writeFileSync(join(projectDir, 'plan', 'receipts', 'step-1.json'),
-    JSON.stringify({ step: 'step-1', files: ['src/app.js', 'src/old.js'], added: 3, removed: 1 }));
-  const startRun = async (conversationId) => {
-    const res = await fetch(`${BASE}/api/runs`, json({
-      agentId: 'claude', projectId: pid, conversationId, message: 'Migrate the page', pluginId: 'surface-demo',
-    }));
-    assert.equal(res.status, 202, await res.clone().text());
-    const { runId } = await res.json();
-    await until(async () => (await (await fetch(`${BASE}/api/runs/${runId}`)).json()).run.status !== 'running', 'run end', 30_000);
-    return runId;
-  };
-  const run1 = await startRun(cid);
-  await page.goto(`${BASE}/projects/${pid}`);
-  const surface = (id) => page.locator(`[data-testid="genui-surface"][data-surface="${id}"]`);
-  await surface('publish-ok').waitFor();
-  assert.equal(await page.getByTestId('genui-surface').count(), 4);
-  await surface('publish-ok').getByText('Publish the migrated page?').waitFor();
-  await surface('design-auth').getByText('MCP server: design-mcp').waitFor();
-  await shot('chat-genui');
-
-  await surface('publish-ok').getByTestId('genui-confirm').click();
-  await surface('publish-ok').waitFor({ state: 'detached' });
-  await surface('design-auth').getByTestId('genui-authorize').click();
-  await surface('design-auth').waitFor({ state: 'detached' });
-  await surface('tone').getByTestId('genui-choice-bold').click();
-  await surface('tone').waitFor({ state: 'detached' });
-  const review = surface('__auto_diff_review_review');
-  await review.getByText('2 files touched.').waitFor();
-  await review.getByTestId('genui-diff-partial').click();
-  await review.getByTestId('genui-diff-file-accept-src/app.js').click();
-  await review.getByTestId('genui-diff-partial-submit').click();
-  await review.getByText('Pick accept or reject for: src/old.js').waitFor();
-  await review.getByTestId('genui-diff-file-reject-src/old.js').click();
-  await review.getByTestId('genui-diff-reason').fill('Keep the old helper out');
-  await shot('chat-genui-diff-review');
-  await review.getByTestId('genui-diff-partial-submit').click();
-  await review.waitFor({ state: 'detached' });
-  const decision = JSON.parse(readFileSync(join(projectDir, 'review', 'decision.json'), 'utf8'));
-  assert.deepEqual(
-    [decision.decision, decision.accepted_files, decision.rejected_files, decision.reason],
-    ['partial', ['src/app.js'], ['src/old.js'], 'Keep the old helper out'],
-  );
-  const answers = (await (await fetch(`${BASE}/api/runs/${run1}/genui`)).json()).surfaces;
-  assert.deepEqual(answers.map((s) => s.status), ['resolved', 'resolved', 'resolved', 'resolved']);
-  assert.deepEqual(answers[1].value, { authorized: true, mcpServerId: 'design-mcp' });
-  assert.deepEqual(answers[2].value, { tone: 'bold' });
-  // Answered once: a second answer finds nothing pending.
-  const again = await fetch(`${BASE}/api/runs/${run1}/genui/publish-ok/respond`, json({ value: true }));
-  assert.equal(again.status, 404);
-  results.genuiAnswers = 'ok';
-
-  // 5. The next run in this conversation reuses the remembered answers
-  //    (authorization, tone) and asks the others; the inbox revokes.
-  await startRun(cid);
-  await page.reload();
-  await surface('publish-ok').waitFor();
-  assert.equal(await surface('design-auth').count(), 0, 'authorization remembered');
-  assert.equal(await surface('tone').count(), 0, 'tone remembered for the conversation');
-  await page.getByTestId('genui-inbox-toggle').click();
-  const remembered = page.getByTestId('genui-remembered');
-  await until(async () => (await remembered.count()) >= 2, 'remembered answers');
-  await shot('chat-genui-remembered');
-  await page.locator('[data-testid="genui-remembered"][data-surface="design-auth"]').getByTestId('genui-revoke').click();
-  await until(async () => (await page.locator('[data-testid="genui-remembered"][data-surface="design-auth"]').count()) === 0, 'revoked');
-  await surface('publish-ok').getByTestId('genui-cancel').click();
-  await surface('publish-ok').waitFor({ state: 'detached' });
-  await startRun(cid);
-  await page.reload();
-  await surface('design-auth').waitFor();
-  await surface('design-auth').getByTestId('genui-skip').click();
-  await surface('design-auth').waitFor({ state: 'detached' });
-  results.genuiMemory = 'ok';
-
-  // 6. Vietnamese strings on the new controls.
-  await config({ locale: 'vi' });
-  await page.reload();
-  await surface('publish-ok').getByTestId('genui-confirm').getByText('Tiếp tục').waitFor();
-  await config({ locale: 'en' });
-  results.vi = 'ok';
 
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(' | ')}`);
   assert.deepEqual(external, [], `external requests: ${external.join(', ')}`);

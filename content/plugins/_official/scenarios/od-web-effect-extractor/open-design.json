@@ -60,8 +60,7 @@
         {
           "id": "rebuild",
           "atoms": [
-            "file-write",
-            "live-artifact"
+            "file-write"
           ]
         },
         {

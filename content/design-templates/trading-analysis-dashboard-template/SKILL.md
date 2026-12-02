@@ -19,7 +19,7 @@ triggers:
 od:
   mode: template
   platform: desktop
-  scenario: live-artifacts
+  scenario: finance
   preview:
     type: html
     entry: index.html

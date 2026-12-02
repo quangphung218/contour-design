@@ -21,6 +21,4 @@ mod media_reference;
 mod media_reference_link;
 mod motion_cli;
 mod subcommand_prop;
-mod tools_cli;
-mod w2_media;
 mod w3_cli;

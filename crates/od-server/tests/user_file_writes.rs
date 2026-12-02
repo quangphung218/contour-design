@@ -100,7 +100,6 @@ const ZONE: &[&str] = &[
     "src/routes/c2/memory.rs",
     "src/routes/content.rs",
     "src/skill_export.rs",
-    "src/routes/platform/evolution.rs",
     "src/routes/file_ops.rs",
     "src/routes/w3/design_systems.rs",
 ];
