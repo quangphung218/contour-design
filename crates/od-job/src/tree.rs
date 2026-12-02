@@ -1,5 +1,7 @@
 //! POSIX process trees from one `ps` listing of parent links.
 
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::{Pid, getpgrp};
 use std::collections::BTreeSet;
 use std::process::Command;
 
@@ -45,9 +47,45 @@ fn groups_below(root: u32, listing: &str) -> Vec<i32> {
     }
 }
 
+/// Sends `signal` to every group of `groups` (`None`: no signal, only
+/// whether the group is there), skipping `0`, `1` and the caller's own
+/// group: a kill of that would end the daemon. True when a group took it.
+pub fn signal_groups(groups: &[i32], signal: Option<Signal>) -> bool {
+    let own = getpgrp().as_raw();
+    let mut took = false;
+    // Every group, not only up to the first that takes it.
+    for &g in groups.iter().filter(|&&g| g > 1 && g != own) {
+        took |= killpg(Pid::from_raw(g), signal).is_ok();
+    }
+    took
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A group of our own child takes the signal; the daemon's own group,
+    /// `0` (the caller's group to `killpg`) and `1` never do.
+    #[test]
+    fn only_another_group_is_signalled() {
+        use std::os::unix::process::CommandExt;
+        let own = getpgrp().as_raw();
+        assert!(!signal_groups(&[own, 0, 1, -1], None));
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = i32::try_from(child.id()).unwrap();
+        assert!(
+            signal_groups(&[own, group], None),
+            "the child's group is there"
+        );
+        assert!(signal_groups(&[group], Some(Signal::SIGKILL)));
+        let status = child.wait().unwrap();
+        assert!(!status.success(), "killed: {status:?}");
+        assert!(!signal_groups(&[group], None), "gone with its leader");
+    }
 
     /// macOS `ps` is setuid root: inside `sandbox-exec` (how the maintainer's pre-merge check runs
     /// `make check`) it cannot be executed, so the process-tree cleanup these

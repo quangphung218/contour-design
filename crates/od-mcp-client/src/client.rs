@@ -120,14 +120,9 @@ impl KillTree {
         };
         #[cfg(unix)]
         {
-            use nix::sys::signal::{Signal, killpg};
-            use nix::unistd::{Pid, getpgrp};
-            let own = getpgrp().as_raw();
             let mut groups = od_job::descendant_groups(pid);
             groups.extend(i32::try_from(pid));
-            for g in groups.into_iter().filter(|&g| g > 1 && g != own) {
-                let _ = killpg(Pid::from_raw(g), Signal::SIGKILL);
-            }
+            od_job::signal_groups(&groups, Some(nix::sys::signal::Signal::SIGKILL));
         }
         #[cfg(windows)]
         od_job::kill(pid);

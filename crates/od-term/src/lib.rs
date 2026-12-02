@@ -289,9 +289,9 @@ impl Session {
         lock(&self.writer).take();
         #[cfg(unix)]
         {
-            signal_groups(&groups, nix::sys::signal::Signal::SIGHUP);
-            if !self.wait_exit(grace).await || groups_alive(&groups) {
-                signal_groups(&groups, nix::sys::signal::Signal::SIGKILL);
+            od_job::signal_groups(&groups, Some(nix::sys::signal::Signal::SIGHUP));
+            if !self.wait_exit(grace).await || od_job::signal_groups(&groups, None) {
+                od_job::signal_groups(&groups, Some(nix::sys::signal::Signal::SIGKILL));
                 self.wait_exit(grace).await;
             }
         }
@@ -334,7 +334,7 @@ impl Session {
         let now = descendant_groups(pid).await;
         let mut tracked = lock(&self.tracked);
         tracked.extend(now);
-        tracked.retain(|&g| groups_alive(&[g]));
+        tracked.retain(|&g| od_job::signal_groups(&[g], None));
     }
 
     #[cfg(unix)]
@@ -395,25 +395,6 @@ async fn tty_groups(tty: &Path) -> Vec<i32> {
         .split_whitespace()
         .filter_map(|g| g.parse().ok())
         .collect()
-}
-
-#[cfg(unix)]
-fn signal_groups(groups: &[i32], signal: nix::sys::signal::Signal) {
-    use nix::sys::signal::killpg;
-    use nix::unistd::Pid;
-    for &g in groups.iter().filter(|&&g| g > 1) {
-        let _ = killpg(Pid::from_raw(g), signal);
-    }
-}
-
-#[cfg(unix)]
-fn groups_alive(groups: &[i32]) -> bool {
-    use nix::sys::signal::killpg;
-    use nix::unistd::Pid;
-    groups
-        .iter()
-        .filter(|&&g| g > 1)
-        .any(|&g| killpg(Pid::from_raw(g), None).is_ok())
 }
 
 /// Every terminal of this daemon.
