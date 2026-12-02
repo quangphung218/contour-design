@@ -128,7 +128,11 @@ pub fn Home() -> impl IntoView {
         }
     });
 
-    let (skills, templates, systems) = super::new_project::catalog_resources();
+    let super::new_project::Catalog {
+        skills,
+        templates,
+        systems,
+    } = super::new_project::catalog_resources();
 
     Effect::new(move |_| {
         let Some(list) = templates.get() else {

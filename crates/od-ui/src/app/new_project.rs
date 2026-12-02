@@ -61,11 +61,13 @@ fn generated_name(tab: PanelTab) -> String {
 
 /// The skills, design templates and design systems a new project starts
 /// from (empty on a failed read).
-pub(super) fn catalog_resources() -> (
-    LocalResource<Vec<SkillSummary>>,
-    LocalResource<Vec<SkillSummary>>,
-    LocalResource<Vec<DesignSystemSummary>>,
-) {
+pub(super) struct Catalog {
+    pub skills: LocalResource<Vec<SkillSummary>>,
+    pub templates: LocalResource<Vec<SkillSummary>>,
+    pub systems: LocalResource<Vec<DesignSystemSummary>>,
+}
+
+pub(super) fn catalog_resources() -> Catalog {
     let skills = LocalResource::new(|| async {
         api::get::<SkillsResponse>("/api/skills")
             .await
@@ -84,7 +86,11 @@ pub(super) fn catalog_resources() -> (
             .map(|r| r.design_systems)
             .unwrap_or_default()
     });
-    (skills, templates, systems)
+    Catalog {
+        skills,
+        templates,
+        systems,
+    }
 }
 
 #[component]
@@ -94,7 +100,11 @@ pub fn NewProjectPanel(open: RwSignal<bool>) -> impl IntoView {
     let choice = RwSignal::new(PanelChoice::default());
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    let (skills, templates, systems) = catalog_resources();
+    let Catalog {
+        skills,
+        templates,
+        systems,
+    } = catalog_resources();
     let media_models = LocalResource::new(|| async {
         api::get::<serde_json::Value>("/api/media/models")
             .await
