@@ -492,7 +492,7 @@ SearchLibrary = Фильтр по названию или описанию
 # Onboarding
 LocalAgent = Локальный агент
 UseApiKey = API-ключ
-LocalAgentIntro = Используйте Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro и другие. Выбранный агент один раз проверяется коротким запросом.
+LocalAgentIntro = Используйте Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro и другие. Выбранный агент один раз проверяется коротким запросом.
 ByokIntro = Подключите провайдера моделей со своим ключом. Проверьте и сохраните.
 AgentsNoneHint = Coding agent пока не найден. Вставьте команду установки в Терминал и нажмите «Проверить снова».
 InstallGuide = Инструкция по установке
@@ -1555,6 +1555,7 @@ SwitchModel = Сменить агента и модель
 DefaultChoice = По умолчанию
 CustomModel = Своя модель
 NoAgentOnPath = В PATH агент не найден
+AgentRetired = {0} больше не поддерживается. Выберите другой агент.
 ConversationActions = Действия с разговором
 RenameConversation = Переименовать разговор
 DeleteConversation = Удалить разговор
@@ -1617,19 +1618,6 @@ ShortcutSlash = Команды (в начале строки)
 # Kiểu mới (hoà, thuỷ, huỷ) throughout; impersonal UI, no "bạn".
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = Настройка DeepSeek Harness
-DshSetupDescription = Contour запускает dsh CLI на этом компьютере через профиль open-design. Установите оба, затем проверьте снова.
-DshStepCli = 1. Установите dsh CLI
-DshCliFound = dsh найден: {0}
-DshStepProfile = 2. Добавьте профиль open-design
-DshStepProfileHint = Соберите пакет профиля из исходников open-design и добавьте его через dsh.
-DshSetupNote = DeepSeek Harness и его профиль остаются на вашем управлении. Все шаги есть в руководстве.
-DshSetupGuide = Открыть руководство
-DshSetupDetect = Проверить снова
-DshSetupDetecting = Проверка…
-DshSetupNoCli = dsh по-прежнему не найден в PATH. Установите его или добавьте папку в PATH и проверьте снова.
-DshSetupNoProfile = Профиль open-design отсутствует или пока не проходит проверку совместимости.
-DshSetupRequired = Нужна настройка подключения
 FirstArtifactTitle = Ваш первый дизайн готов
 FirstArtifactBody = Правьте и комментируйте прямо в превью, а когда всё устроит, экспортируйте.
 FirstArtifactDismiss = Понятно

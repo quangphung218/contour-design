@@ -1,0 +1,55 @@
+//! The placeholder renderer (`OD_MEDIA_ALLOW_STUBS`, the original's
+//! `renderStub`): a valid but empty file in place of a provider's answer.
+
+use crate::provider::{Rendered, Surface};
+
+pub fn stub(surface: Surface, model: &str, why: &str) -> Rendered {
+    const PNG: [u8; 67] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    const MP4: [u8; 32] = [
+        0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02,
+        0x00, 0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32, 0x00, 0x00, 0x00, 0x08, 0x6d, 0x64,
+        0x61, 0x74,
+    ];
+    const MP3: [u8; 12] = [0xff, 0xfb, 0x90, 0x44, 0, 0, 0, 0, 0, 0, 0, 0];
+    let (bytes, ext): (&[u8], &'static str) = match surface {
+        Surface::Image => (&PNG, ".png"),
+        Surface::Video => (&MP4, ".mp4"),
+        Surface::Audio => (&MP3, ".mp3"),
+    };
+    let kind = match surface {
+        Surface::Image => "image",
+        Surface::Video => "video",
+        Surface::Audio => "audio",
+    };
+    Rendered {
+        bytes: bytes.to_vec(),
+        ext,
+        note: format!("[stub] stub-{kind} · model={model} · {why}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::sniff_image_ext;
+
+    #[test]
+    fn stubs_are_valid_containers() {
+        assert_eq!(
+            sniff_image_ext(&stub(Surface::Image, "m", "x").bytes),
+            ".png"
+        );
+        assert!(stub(Surface::Video, "m", "x").bytes[4..8] == *b"ftyp");
+        assert!(
+            stub(Surface::Audio, "m", "x")
+                .note
+                .starts_with("[stub] stub-audio")
+        );
+    }
+}

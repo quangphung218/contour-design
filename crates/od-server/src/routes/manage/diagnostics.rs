@@ -197,8 +197,7 @@ pub async fn export(
         .and_then(|v| od_runtime::byok::ByokConfig::from_value(&v))
         .is_some();
     let engine = state.runs.engine.config();
-    let agents =
-        od_runtime::detect::detect_all_in(engine.path.clone(), engine.base_env.clone(), byok).await;
+    let agents = od_runtime::detect::detect_all(engine.path.clone(), byok).await;
     let runs: Vec<_> = state
         .runs
         .registry

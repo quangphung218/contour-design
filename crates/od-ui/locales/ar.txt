@@ -492,7 +492,7 @@ SearchLibrary = تصفية بالاسم أو الوصف
 # Onboarding
 LocalAgent = وكيل محلي
 UseApiKey = مفتاح API
-LocalAgentIntro = استخدم Claude Code وCodex وCursor وOpenCode وKimi وQwen وHermes وKiro وغيرها. يُختبر الوكيل المختار مرة واحدة بطلب قصير.
+LocalAgentIntro = استخدم Claude Code وCodex وCursor وOpenCode وKimi وQwen وDevin وKiro وغيرها. يُختبر الوكيل المختار مرة واحدة بطلب قصير.
 ByokIntro = اربط مزوّد نماذج بمفتاحك الخاص. اختبره ثم احفظ.
 AgentsNoneHint = لم يُعثر على coding agent بعد. الصق أمر التثبيت في Terminal ثم اختر «تحقق مجددًا».
 InstallGuide = دليل التثبيت
@@ -1555,6 +1555,7 @@ SwitchModel = تبديل الوكيل والنموذج
 DefaultChoice = افتراضي
 CustomModel = نموذج مخصص
 NoAgentOnPath = لم يُكتشف أي وكيل في PATH
+AgentRetired = لم يعد {0} مدعومًا. اختر وكيلًا آخر.
 ConversationActions = إجراءات المحادثة
 RenameConversation = إعادة تسمية المحادثة
 DeleteConversation = حذف المحادثة
@@ -1611,19 +1612,6 @@ ShortcutMention = الإشارة إلى ملف أو إضافة أو مهارة �
 ShortcutSlash = الأوامر (في بداية السطر)
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = إعداد DeepSeek Harness
-DshSetupDescription = يشغّل Contour أداة dsh CLI على هذا الحاسوب عبر ملف open-design. ثبّت الاثنين ثم أعد الكشف.
-DshStepCli = 1. ثبّت dsh CLI
-DshCliFound = تم العثور على dsh: {0}
-DshStepProfile = 2. أضف ملف open-design
-DshStepProfileHint = ابنِ حزمة الملف من مصدر open-design ثم أضفها عبر dsh.
-DshSetupNote = يبقى DeepSeek Harness وملفه مثبّتين وتديرهما أنت. الدليل يشرح كل خطوة.
-DshSetupGuide = افتح دليل الإعداد
-DshSetupDetect = أعد الكشف
-DshSetupDetecting = جارٍ الكشف…
-DshSetupNoCli = لم يُعثر على dsh في PATH بعد. ثبّته أو أضف مجلده إلى PATH ثم أعد الكشف.
-DshSetupNoProfile = ملف open-design مفقود أو لم يجتز فحص التوافق بعد.
-DshSetupRequired = الاتصال يحتاج إلى إعداد
 FirstArtifactTitle = تصميمك الأول جاهز
 FirstArtifactBody = عدّله وعلّق عليه مباشرة في المعاينة، ثم صدّره عندما يعجبك.
 FirstArtifactDismiss = حسنًا

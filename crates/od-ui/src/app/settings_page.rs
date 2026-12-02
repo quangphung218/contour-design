@@ -7,7 +7,7 @@
 use super::byok_form::{ByokForm, TestResultLine, TestState};
 use super::icons::{Glyph, icon};
 use super::lib_ui::PageHead;
-use super::onboarding::{AgentPicker, CheckAgainButton};
+use super::onboarding::{AgentPicker, CheckAgainButton, RetiredAgentNotice};
 use super::tasks::{Tasks, live};
 use super::{Shell, api, desktop};
 use crate::i18n::{Locale, T, t, tf};
@@ -415,6 +415,7 @@ pub fn SettingsPage() -> impl IntoView {
                             fallback=move || view! { <div class="card padded"><ByokForm/></div> }
                         >
                             <div class="card padded">
+                                <RetiredAgentNotice agent=agent/>
                                 <AgentPicker picked=agent/>
                                 <div class="row agent-rescan">
                                     <CheckAgainButton checking=checking_agents on_click=check_agents testid="settings-check-again"/>

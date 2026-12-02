@@ -200,12 +200,17 @@ directly only in BYOK mode.
 | OpenCode | `opencode-cli`, then `opencode` |
 | Qwen Code | `qwen` |
 
-ACP agents: Kimi CLI (`kimi`), Hermes (`hermes`), Kiro CLI (`kiro-cli`),
-Kilo (`kilo`), Mistral Vibe (`vibe-acp`), Trae CLI (`traecli`), DeepSeek
-Reasonix (`reasonix`), Devin for Terminal (`devin`), Gemini CLI (`gemini`,
-[install](https://github.com/google-gemini/gemini-cli)), DeepSeek Harness
-(`dsh`, then `dsnix`). More CLIs (Aider, Amp, Qoder and others) are listed
-in [parity.md](parity.md) row 174.
+ACP agents: Kimi CLI (`kimi`), Kiro CLI (`kiro-cli`), Devin for Terminal
+(`devin`), Gemini CLI (`gemini`,
+[install](https://github.com/google-gemini/gemini-cli)). More CLIs (Aider,
+Amp, Qoder, Pi, Antigravity) are listed in [parity.md](parity.md) row 174.
+
+Eleven CLIs the original listed are not in Contour (DeepSeek Harness,
+DeepSeek TUI, Reasonix, Trae, Grok Build, Codebuddy, MiMo, AtomCode, Vibe,
+Kilo, Hermes): each was tested only against recordings. A config, chat or
+routine that names one still opens; Settings, the composer and the routine
+form say the agent is no longer supported, and a run with it is refused by
+name until another agent is picked.
 
 **Detection** runs each time the agent picker opens or `GET /api/agents` is
 called: the daemon finds the binary on its `PATH`, runs `--version` and reads
@@ -221,8 +226,7 @@ onboarding puts Claude Code and Codex first, each with its install command
 once installed; on Windows the setup page instead of the command. Check
 again (on Windows too) tests the
 picked agent again and says so when it still finds nothing. Agents
-not installed are folded under **Other agents**; one installed but waiting
-for setup (DeepSeek Harness) stays in view. The API key path comes with its
+not installed are folded under **Other agents**. The API key path comes with its
 limit (one HTML file, no tools). In the desktop app, web links open in the
 system browser. It also warns when no Chrome, Edge or Chromium is
 found (`GET /api/browser`), since PDF, PPTX and image export need one;
@@ -278,8 +282,12 @@ media providers on **Media ▸ Providers**, where they are used.
 ## Media
 
 Image, video and audio projects use your own keys for OpenAI Images, fal.ai,
-ElevenLabs and the other providers in Media ▸ Providers (or
-`OD_OPENAI_API_KEY`, `OD_FAL_KEY`, `OD_ELEVENLABS_API_KEY`). The chat shows
+ElevenLabs and MiniMax speech in Media ▸ Providers (or
+`OD_OPENAI_API_KEY`, `OD_FAL_KEY`, `OD_ELEVENLABS_API_KEY`). The other
+providers of the original (Volcengine, xAI, Gemini, ImageRouter, OpenRouter,
+a custom image endpoint, Leonardo, FishAudio, SenseAudio, AIHubMix) and
+Tavily research are not in Contour; their keys in an older
+`media-config.json` are skipped when read and kept in the file. The chat shows
 a progress row per task and an audio player. The **Library** collects every
 generated or uploaded asset; *Chat to design* starts a project from one.
 

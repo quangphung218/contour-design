@@ -54,7 +54,7 @@ The full walk-through, with what you see at each step, is in [Getting started](d
   <tr>
     <td width="50%" valign="top">
       <h3>Use your own agent</h3>
-      Contour works with 26 coding-agent CLIs, such as Claude Code, Codex, Cursor, Copilot, OpenCode, Qwen Code and Gemini CLI. No agent installed? Use an API key with one of 28 provider presets.
+      Contour works with 15 coding-agent CLIs, such as Claude Code, Codex, Cursor, Copilot, OpenCode, Qwen Code and Gemini CLI. No agent installed? Use an API key with one of 28 provider presets.
     </td>
     <td width="50%" valign="top">
       <h3>See it, comment, edit</h3>

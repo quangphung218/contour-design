@@ -231,7 +231,7 @@ async fn test_agent(
     timeout: Duration,
 ) -> ApiResult<AgentTestResult> {
     let def = od_runtime::def::find(agent)
-        .ok_or_else(|| ApiErr::bad_request(format!("unknown agent {agent:?}")))?;
+        .ok_or_else(|| ApiErr::bad_request(od_contracts::unknown_agent_message(agent)))?;
     let name = def.name.to_owned();
     let result = |ok, kind, ms, sample: Option<String>, detail: Option<String>| AgentTestResult {
         ok,

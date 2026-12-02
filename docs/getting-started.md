@@ -231,7 +231,7 @@ your machine, and the agent writes the files into the project folder.
 Installed an agent while Contour was open? Press **Check again**. An agent
 that is missing shows an **Install guide** with the command to copy.
 
-Contour knows 26 agent CLIs. The common ones:
+Contour knows 15 agent CLIs. The common ones:
 
 | Agent | Command on `PATH` |
 |---|---|
@@ -242,9 +242,9 @@ Contour knows 26 agent CLIs. The common ones:
 | OpenCode | `opencode-cli`, then `opencode` |
 | Qwen Code | `qwen` |
 
-Nine more agents speak ACP (Kimi, Hermes, Kiro, Kilo, Mistral Vibe, Trae,
-DeepSeek Reasonix, Devin for Terminal, Gemini CLI). The rest, such as Amp,
-Aider and DeepSeek Harness, are listed in [features.md](features.md#agents).
+Four more agents speak ACP (Kimi, Kiro, Devin for Terminal, Gemini CLI).
+The rest, such as Amp, Aider and Pi, are listed in
+[features.md](features.md#agents).
 
 **No agent?** Choose **API key** on the first screen (or **Use an API key
 instead**) and paste a key for Anthropic, OpenAI, Azure OpenAI or one of the

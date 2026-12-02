@@ -110,7 +110,7 @@ pub async fn create(
         ApiErr::new(
             StatusCode::BAD_REQUEST,
             ErrorCode::AgentNotFound,
-            format!("unknown agent {:?}", req.agent_id),
+            od_contracts::unknown_agent_message(&req.agent_id),
         )
     })?;
     if req.message.trim().is_empty() {
@@ -1313,13 +1313,12 @@ pub(crate) fn byok_configured(state: &AppState) -> bool {
 /// background, for the next request.
 pub async fn agents(State(state): State<AppState>) -> ApiJson<AgentsResponse> {
     let config = state.runs.engine.config();
-    let env = Arc::new(config.base_env.clone());
     let byok = byok_configured(&state);
-    let detected = state.runs.agents.detect_all(&config.path, &env, byok).await;
+    let detected = state.runs.agents.detect_all(&config.path, byok).await;
     if detected.cached {
         let cache = Arc::clone(&state.runs.agents);
         crate::spawn::spawn_in_span(async move {
-            cache.refresh_if_idle(&config.path, &env, byok).await;
+            cache.refresh_if_idle(&config.path, byok).await;
         });
     }
     found(&state, detected.agents).await
@@ -1344,8 +1343,7 @@ pub fn detect_agents_early(state: &AppState) {
     let byok = byok_configured(state);
     let cache = Arc::clone(&state.runs.agents);
     crate::spawn::spawn_in_span(async move {
-        let env = Arc::new(config.base_env.clone());
-        cache.refresh(&config.path, &env, byok).await;
+        cache.refresh(&config.path, byok).await;
     });
 }
 
@@ -1354,11 +1352,10 @@ pub fn detect_agents_early(state: &AppState) {
 pub async fn rescan_agents(State(state): State<AppState>) -> ApiJson<AgentsResponse> {
     let path_changed = state.runs.engine.rescan_path().await;
     let config = state.runs.engine.config();
-    let env = Arc::new(config.base_env.clone());
     let agents = state
         .runs
         .agents
-        .refresh(&config.path, &env, byok_configured(&state))
+        .refresh(&config.path, byok_configured(&state))
         .await;
     let available = agents
         .iter()

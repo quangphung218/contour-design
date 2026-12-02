@@ -304,8 +304,6 @@ fn remembered_test(agent: &str) -> Option<Value> {
     })
 }
 
-/// On this machine: ready, or installed and waiting for setup (DeepSeek
-/// Harness without its profile). BYOK is not an agent here.
 /// Whether test `mine` is still the latest one. False once onboarding is
 /// gone (Continue or Skip while the test ran): its counter is disposed and
 /// reading it would panic.
@@ -313,8 +311,9 @@ fn is_latest(seq: StoredValue<u32>, mine: u32) -> bool {
     seq.try_get_value() == Some(mine)
 }
 
+/// On this machine and ready. BYOK is not an agent here.
 fn installed(a: &AgentInfo) -> bool {
-    (a.available || a.needs_setup) && a.id != "byok"
+    a.available && a.id != "byok"
 }
 
 /// An agent a new user is pointed to first.
@@ -451,6 +450,21 @@ pub fn AgentPicker(
     }
 }
 
+/// The chosen agent is one Contour no longer runs (a config an older build
+/// saved): says so by name and asks for another. Nothing is saved here;
+/// picking another agent saves as usual. Settings ▸ Agent and the composer.
+#[component]
+pub fn RetiredAgentNotice(#[prop(into)] agent: Signal<Option<String>>) -> impl IntoView {
+    move || {
+        let name = agent.with(|a| a.as_deref().and_then(od_contracts::retired_agent_name))?;
+        Some(view! {
+            <p class="warning-text small" role="status" data-testid="agent-retired">
+                {icon(Glyph::Warning)}{tf(T::AgentRetired, &[name])}
+            </p>
+        })
+    }
+}
+
 /// Detects the agents again (`POST /api/agents/rescan` through
 /// `on_click`); busy while `checking`. Onboarding and Settings ▸ Agent.
 #[component]
@@ -559,20 +573,11 @@ fn InstallCard(agent: AgentInfo, featured: &'static Featured) -> impl IntoView {
 pub fn AgentCard(agent: AgentInfo, picked: RwSignal<Option<String>>) -> impl IntoView {
     let id = agent.id.clone();
     let id_check = id.clone();
-    // DeepSeek Harness not available yet: the card opens the setup dialog
-    // instead of being a dead entry.
-    let setup = super::dsh_setup::needs_setup(&agent);
-    let cli_path = agent.path.clone();
-    let setup_state = RwSignal::new(None::<super::dsh_setup::SetupState>);
-    // Only opening and closing rebuild the dialog, not its busy/error state.
-    let setup_open = Memo::new(move |_| setup_state.with(Option::is_some));
     let detail = if agent.available {
         agent.version.clone().map_or_else(
             || t(T::Installed).to_owned(),
             |v| tf(T::InstalledVersion, &[&v]),
         )
-    } else if agent.needs_setup {
-        t(T::DshSetupRequired).to_owned()
     } else if agent.path.is_none() {
         t(T::NotInstalled).to_owned()
     } else {
@@ -584,7 +589,7 @@ pub fn AgentCard(agent: AgentInfo, picked: RwSignal<Option<String>>) -> impl Int
     let available = agent.available;
     let detail_title = detail.clone();
     // Not installed: a plain row, not a button that cannot be pressed.
-    if !available && !setup {
+    if !available {
         return view! {
             <div class="agent-card compact missing" data-agent=agent.id.clone()>
                 <span class="agent-icon">{icon(Glyph::Download)}</span>
@@ -600,33 +605,19 @@ pub fn AgentCard(agent: AgentInfo, picked: RwSignal<Option<String>>) -> impl Int
     view! {
         <button
             class="agent-card"
-            class:compact=!available
-            class:needs-setup=setup
             class:active=selected.clone()
             role="radio"
             aria-checked=move || selected().to_string()
             data-agent=agent.id.clone()
-            data-needs-setup=setup.then_some("true")
-            on:click=move |_| {
-                if setup {
-                    setup_state.set(Some(super::dsh_setup::SetupState::default()));
-                } else {
-                    picked.set(Some(id.clone()));
-                }
-            }
+            on:click=move |_| picked.set(Some(id.clone()))
         >
-            <span class="agent-icon">{icon(if available { Glyph::Agent } else { Glyph::Settings })}</span>
+            <span class="agent-icon">{icon(Glyph::Agent)}</span>
             <span class="agent-text">
                 <span class="agent-name">{agent.name.clone()}</span>
                 <span class="agent-detail" title=detail_title>{detail}</span>
             </span>
-            {available.then(|| view! {
-                <span class="agent-check" aria-hidden="true">{icon(Glyph::CheckCircle)}</span>
-            })}
+            <span class="agent-check" aria-hidden="true">{icon(Glyph::CheckCircle)}</span>
         </button>
-        {move || setup_open.get().then(|| view! {
-            <super::dsh_setup::DshSetupDialog state=setup_state picked=picked cli_path=cli_path.clone()/>
-        })}
     }
     .into_any()
 }
@@ -648,19 +639,18 @@ mod tests {
         assert_eq!(remembered_test("claude"), None);
     }
 
-    fn agent(id: &str, available: bool, needs_setup: bool) -> AgentInfo {
+    fn agent(id: &str, available: bool) -> AgentInfo {
         AgentInfo {
             id: id.to_owned(),
             name: id.to_owned(),
             bin: id.to_owned(),
             available,
-            path: (available || needs_setup).then(|| format!("/bin/{id}")),
+            path: available.then(|| format!("/bin/{id}")),
             version: None,
             capabilities: Vec::new(),
             supports_resume: false,
             supports_steer: false,
             error: None,
-            needs_setup,
         }
     }
 
@@ -676,10 +666,9 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_waiting_for_setup_counts_as_installed() {
-        assert!(installed(&agent("claude", true, false)));
-        assert!(installed(&agent("deepseek-harness", false, true)));
-        assert!(!installed(&agent("codex", false, false)));
-        assert!(!installed(&agent("byok", true, false)));
+    fn only_an_available_agent_counts_as_installed() {
+        assert!(installed(&agent("claude", true)));
+        assert!(!installed(&agent("codex", false)));
+        assert!(!installed(&agent("byok", true)));
     }
 }

@@ -27,7 +27,7 @@ pub fn DocsPage() -> impl IntoView {
                 .is_some_and(crate::settings::AppConfig::first_run)
         })
     };
-    // A link to a section (`/docs#deepseek-harness`) opens at it.
+    // A link to a section (`/docs#<heading id>`) opens at it.
     // The router's address, not `window.location`: a link inside the app
     // builds this page before the address bar changes.
     let location = leptos_router::hooks::use_location();

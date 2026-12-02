@@ -492,7 +492,7 @@ SearchLibrary = Szűrés név vagy leírás szerint
 # Onboarding
 LocalAgent = Helyi agent
 UseApiKey = API-kulcs
-LocalAgentIntro = Használd a Claude Code-ot, Codexet, Cursort, OpenCode-ot, Kimit, Qwent, Hermest, Kirót és másokat. A kiválasztott agentet egyszer kipróbáljuk egy rövid prompttal.
+LocalAgentIntro = Használd a Claude Code-ot, Codexet, Cursort, OpenCode-ot, Kimit, Qwent, Devint, Kirót és másokat. A kiválasztott agentet egyszer kipróbáljuk egy rövid prompttal.
 ByokIntro = Csatlakoztass modellszolgáltatót a saját kulcsoddal. Teszteld, majd mentsd.
 AgentsNoneHint = Még nincs coding agent. Illessz be egy telepítő parancsot a Terminálba, majd válaszd az Újraellenőrzést.
 InstallGuide = Telepítési útmutató
@@ -1555,6 +1555,7 @@ SwitchModel = Agent és modell váltása
 DefaultChoice = Alapértelmezett
 CustomModel = Egyéni modell
 NoAgentOnPath = Nem található agent a PATH-ban
+AgentRetired = A(z) {0} már nem támogatott. Válassz másik agentet.
 ConversationActions = Beszélgetés műveletei
 RenameConversation = Beszélgetés átnevezése
 DeleteConversation = Beszélgetés törlése
@@ -1611,19 +1612,6 @@ ShortcutMention = Fájl, plugin, skill vagy MCP-szerver megemlítése
 ShortcutSlash = Parancsok (sor elején)
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = DeepSeek Harness beállítása
-DshSetupDescription = Az Contour a dsh CLI-t futtatja ezen a gépen az open-design profillal. Telepítsd mindkettőt, majd észleld újra.
-DshStepCli = 1. Telepítsd a dsh CLI-t
-DshCliFound = dsh megtalálva: {0}
-DshStepProfile = 2. Add hozzá az open-design profilt
-DshStepProfileHint = Építsd fel a profilcsomagot az open-design forrásából, majd add hozzá a dsh-val.
-DshSetupNote = A DeepSeek Harness és profilja telepítve marad, és te kezeled. Az útmutató minden lépést leír.
-DshSetupGuide = Beállítási útmutató megnyitása
-DshSetupDetect = Újraészlelés
-DshSetupDetecting = Észlelés…
-DshSetupNoCli = A dsh még mindig nincs a PATH-on. Telepítsd, vagy add a mappáját a PATH-hoz, majd észleld újra.
-DshSetupNoProfile = Az open-design profil hiányzik, vagy még nem felel meg a kompatibilitási ellenőrzésnek.
-DshSetupRequired = Kapcsolat beállítása szükséges
 FirstArtifactTitle = Az első terved kész
 FirstArtifactBody = Szerkeszd és jegyzeteld közvetlenül az előnézetben, majd exportáld, ha elégedett vagy.
 FirstArtifactDismiss = Értem

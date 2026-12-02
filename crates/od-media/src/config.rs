@@ -171,6 +171,17 @@ impl ConfigFile {
         credentials_of(stored, provider, env)
     }
 
+    /// A stored entry of the retired Custom Image API (beta.83) set to take
+    /// over the OpenAI image model `id` (or its wire name `wire`): its URL
+    /// and model, as the user typed them.
+    #[must_use]
+    pub fn retired_custom_image_for(&self, id: &str, wire: &str) -> Option<String> {
+        let entry = self.read().providers.remove("custom-image")?;
+        let model = entry.model.as_deref().map(str::trim).unwrap_or_default();
+        (!entry.base_url.trim().is_empty() && !model.is_empty() && (model == id || model == wire))
+            .then(|| entry.base_url.trim().to_owned())
+    }
+
     /// `GET /api/media/config`: every provider, keys masked.
     #[must_use]
     pub fn masked(&self, env: &EnvLookup) -> Value {
@@ -213,7 +224,10 @@ impl ConfigFile {
     }
 
     /// `PUT /api/media/config`: `{providers: {id: {apiKey, preserveApiKey,
-    /// baseUrl, model}}}` replaces the stored map. An empty `apiKey` with
+    /// baseUrl, model}}}` replaces the stored map of this build's providers.
+    /// An entry of a provider this build no longer calls
+    /// ([`crate::provider::RETIRED_PROVIDERS`]) is kept as stored, and one
+    /// sent for it is ignored: the user's key stays theirs. An empty `apiKey` with
     /// `preserveApiKey: true` keeps the stored key (the UI only has the
     /// masked tail) while `baseUrl` stays the same. Written with owner-only
     /// permissions.
@@ -243,7 +257,15 @@ impl ConfigFile {
         let prior = self.read_for_write()?;
         after_read();
         let mut next = StoredConfig::default();
+        for (id, entry) in &prior.providers {
+            if Provider::parse(id).is_none() {
+                next.providers.insert(id.clone(), entry.clone());
+            }
+        }
         for (id, entry) in incoming {
+            if crate::provider::RETIRED_PROVIDERS.contains(&id.as_str()) {
+                continue;
+            }
             let provider = Provider::parse(&id)
                 .ok_or_else(|| ConfigError::Invalid(format!("unknown media provider {id:?}")))?;
             let text = |k: &str| {
@@ -577,5 +599,35 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// A key saved for a provider this build no longer calls (beta.83's
+    /// Tavily, Volcengine…) is not shown and not used, but a save of the
+    /// other providers keeps it as it was, and a save naming it changes
+    /// nothing of it.
+    #[test]
+    fn a_save_keeps_the_entries_of_retired_providers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = ConfigFile::in_dir(tmp.path());
+        std::fs::write(
+            tmp.path().join(CONFIG_FILE),
+            r#"{"providers":{"openai":{"apiKey":"sk-old-1111"},"tavily":{"apiKey":"tvly-9999","baseUrl":"https://api.tavily.com"},"volcengine":{"apiKey":"ark-8888","model":"m"}}}"#,
+        )
+        .unwrap();
+        let masked = file.masked(&no_env);
+        let shown: Vec<&String> = masked["providers"].as_object().unwrap().keys().collect();
+        assert_eq!(shown, ["openai", "fal", "elevenlabs", "minimax"]);
+        file.write(&json!({ "providers": {
+            "openai": { "apiKey": "sk-new-2222" },
+            "tavily": { "apiKey": "tvly-new" }
+        } }))
+        .unwrap();
+        let stored = file.read().providers;
+        assert_eq!(stored["openai"].api_key, "sk-new-2222");
+        assert_eq!(stored["tavily"].api_key, "tvly-9999");
+        assert_eq!(stored["tavily"].base_url, "https://api.tavily.com");
+        assert_eq!(stored["volcengine"].api_key, "ark-8888");
+        assert_eq!(stored["volcengine"].model.as_deref(), Some("m"));
+        assert!(file.write(&json!({ "providers": { "nope": {} } })).is_err());
     }
 }

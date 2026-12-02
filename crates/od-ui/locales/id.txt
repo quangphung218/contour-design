@@ -492,7 +492,7 @@ SearchLibrary = Filter menurut nama atau deskripsi
 # Onboarding
 LocalAgent = Agen lokal
 UseApiKey = API key
-LocalAgentIntro = Gunakan Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro, dan lainnya. Agen yang dipilih diuji sekali dengan prompt singkat.
+LocalAgentIntro = Gunakan Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro, dan lainnya. Agen yang dipilih diuji sekali dengan prompt singkat.
 ByokIntro = Hubungkan penyedia model dengan key Anda sendiri. Tes, lalu simpan.
 AgentsNoneHint = Belum ada coding agent. Tempel perintah instal di Terminal, lalu pilih Periksa lagi.
 InstallGuide = Panduan instal
@@ -1555,6 +1555,7 @@ SwitchModel = Ganti agen dan model
 DefaultChoice = Default
 CustomModel = Model kustom
 NoAgentOnPath = Tidak ada agen terdeteksi di PATH
+AgentRetired = {0} tidak lagi didukung. Pilih agen lain.
 ConversationActions = Aksi percakapan
 RenameConversation = Ganti nama percakapan
 DeleteConversation = Hapus percakapan
@@ -1611,19 +1612,6 @@ ShortcutMention = Sebut file, plugin, skill, atau server MCP
 ShortcutSlash = Perintah (di awal baris)
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = Siapkan DeepSeek Harness
-DshSetupDescription = Contour menjalankan dsh CLI di komputer ini lewat profil open-design. Pasang keduanya, lalu deteksi lagi.
-DshStepCli = 1. Pasang dsh CLI
-DshCliFound = dsh ditemukan: {0}
-DshStepProfile = 2. Tambahkan profil open-design
-DshStepProfileHint = Bangun paket profil dari sumber open-design, lalu tambahkan dengan dsh.
-DshSetupNote = DeepSeek Harness dan profilnya Anda pasang dan kelola sendiri. Semua langkah ada di panduan.
-DshSetupGuide = Buka panduan penyiapan
-DshSetupDetect = Deteksi lagi
-DshSetupDetecting = Mendeteksi…
-DshSetupNoCli = dsh masih belum ada di PATH. Pasang, atau tambahkan foldernya ke PATH, lalu deteksi lagi.
-DshSetupNoProfile = Profil open-design belum ada atau belum lolos pemeriksaan kompatibilitas.
-DshSetupRequired = Perlu penyiapan koneksi
 FirstArtifactTitle = Desain pertama Anda sudah siap
 FirstArtifactBody = Edit dan beri anotasi langsung di pratinjau, lalu ekspor saat sudah puas.
 FirstArtifactDismiss = Mengerti

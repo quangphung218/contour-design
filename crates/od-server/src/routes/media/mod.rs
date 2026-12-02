@@ -7,13 +7,11 @@
 //! - `/api/plugins*` ([`plugins`]); runs apply them via `pluginId`.
 //! - `/api/media/*`, `POST /api/projects/:id/media/generate` ([`generate`]).
 //! - `/api/prompt-templates*` ([`templates`]).
-//! - `POST /api/research/search` ([`research`], track C3).
 
 pub mod generate;
 pub mod mp4;
 pub mod plugins;
 pub(crate) mod renders;
-pub mod research;
 pub mod templates;
 
 use crate::error::{ApiErr, ApiResult};
@@ -62,7 +60,6 @@ pub fn routes_with(deps: Deps) -> Router<AppState> {
         )
         .layer(Extension(Arc::clone(&deps.renderer)))
         .route("/api/media/motion-projects", get(mp4::motion_projects))
-        .merge(research::routes().layer(Extension(deps.clone())))
         .merge(generate::routes().layer(Extension(deps)))
         .merge(plugins::routes())
         .merge(templates::routes())

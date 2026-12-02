@@ -492,7 +492,7 @@ SearchLibrary = Filtruj według nazwy lub opisu
 # Onboarding
 LocalAgent = Agent lokalny
 UseApiKey = Klucz API
-LocalAgentIntro = Używaj Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Hermes, Kiro i innych. Wybrany agent jest raz testowany krótkim promptem.
+LocalAgentIntro = Używaj Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro i innych. Wybrany agent jest raz testowany krótkim promptem.
 ByokIntro = Połącz dostawcę modelu za pomocą własnego klucza. Przetestuj, potem zapisz.
 AgentsNoneHint = Nie znaleziono jeszcze coding agenta. Wklej polecenie instalacji w Terminalu, a potem wybierz Sprawdź ponownie.
 InstallGuide = Instrukcja instalacji
@@ -1554,6 +1554,7 @@ SwitchModel = Zmień agenta i model
 DefaultChoice = Domyślne
 CustomModel = Własny model
 NoAgentOnPath = Nie wykryto agenta w PATH
+AgentRetired = {0} nie jest już obsługiwany. Wybierz inny agent.
 ConversationActions = Akcje rozmowy
 RenameConversation = Zmień nazwę rozmowy
 DeleteConversation = Usuń rozmowę
@@ -1616,19 +1617,6 @@ ShortcutSlash = Polecenia (na początku wiersza)
 # Kiểu mới (hoà, thuỷ, huỷ) throughout; impersonal UI, no "bạn".
 
 # Wave C: tracks C1-preview, C2-chat-home, C3-runtimes
-DshSetupTitle = Konfiguracja DeepSeek Harness
-DshSetupDescription = Contour uruchamia na tym komputerze CLI dsh z profilem open-design. Zainstaluj oba i wykryj ponownie.
-DshStepCli = 1. Zainstaluj CLI dsh
-DshCliFound = Znaleziono dsh: {0}
-DshStepProfile = 2. Dodaj profil open-design
-DshStepProfileHint = Zbuduj pakiet profilu ze źródeł open-design i dodaj go przez dsh.
-DshSetupNote = DeepSeek Harness i jego profil instalujesz i zarządzasz nimi samodzielnie. Każdy krok opisuje przewodnik.
-DshSetupGuide = Otwórz przewodnik konfiguracji
-DshSetupDetect = Wykryj ponownie
-DshSetupDetecting = Wykrywanie…
-DshSetupNoCli = Nadal nie ma dsh w PATH. Zainstaluj go lub dodaj jego folder do PATH i wykryj ponownie.
-DshSetupNoProfile = Brakuje profilu open-design albo nie przechodzi jeszcze kontroli zgodności.
-DshSetupRequired = Wymagana konfiguracja połączenia
 FirstArtifactTitle = Twój pierwszy projekt jest gotowy
 FirstArtifactBody = Edytuj i komentuj go w podglądzie, a gdy będzie dobry, wyeksportuj.
 FirstArtifactDismiss = Rozumiem

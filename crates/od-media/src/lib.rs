@@ -1,18 +1,17 @@
 //! Media generation (spec 1.5, 4.2): images, video and audio from OpenAI,
-//! fal.ai, ElevenLabs and the providers of [`extra`] with the user's own
-//! keys, plus Tavily research ([`research`]). The daemon writes the
+//! fal.ai, ElevenLabs and MiniMax speech ([`speech`]) with the user's own
+//! keys. The daemon writes the
 //! bytes into the project; this crate only talks to providers and keeps
 //! `media-config.json`. Nothing is called without a key the user set.
 
 pub mod config;
-pub mod extra;
 pub mod provider;
-pub mod research;
+pub mod speech;
+pub mod stub;
 pub mod tasks;
 
 pub use config::{ConfigFile, Credentials, EnvLookup, KeySource, process_env};
 pub use provider::{Job, Limits, MediaError, ModelDef, Provider, Rendered, Surface, find_model};
-pub use research::{ResearchError, ResearchFindings, ResearchRequest};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -110,7 +109,7 @@ pub async fn generate(
                 .find(|(id, _, surface)| *id == model && *surface == req.surface);
             match pending {
                 Some((_, provider, _)) if limits.allow_stubs => (
-                    extra::stub(
+                    stub::stub(
                         req.surface,
                         model,
                         &format!("provider '{provider}' integration pending"),
@@ -160,30 +159,26 @@ async fn render_or_stub(
     job: &Job,
     limits: Limits,
 ) -> Result<(Rendered, &'static str), MediaError> {
-    let mut creds = config.credentials(def.provider, env);
-    if def.provider == Provider::MiniMax && def.surface == Surface::Image {
-        // Image generation is on another MiniMax host than speech.
-        creds.base_url = env("OD_MINIMAX_IMAGE_BASE_URL").filter(|u| !u.trim().is_empty());
+    // Beta.83 sent this model to the user's own Custom Image API. That API
+    // is gone; sending the prompt to OpenAI instead would hand it to a
+    // service the user did not pick, so nothing is sent.
+    if def.provider == Provider::OpenAi
+        && def.surface == Surface::Image
+        && let Some(url) = config.retired_custom_image_for(def.id, def.wire)
+    {
+        return Err(MediaError::BadRequest(format!(
+            "{} was set to go to your Custom Image API ({url}), which Contour no longer supports; \
+             nothing was sent. Remove \"custom-image\" from media-config.json to use OpenAI for it.",
+            def.id
+        )));
     }
-    // A Custom Image API that names this OpenAI model takes it over.
-    let custom = (def.provider == Provider::OpenAi && def.surface == Surface::Image)
-        .then(|| config.credentials(Provider::CustomImage, env))
-        .filter(|c| extra::custom_image_overrides(c, def));
-    let (result, provider) = match custom {
-        Some(c) => (
-            extra::custom_image(http, def, job, &c).await,
-            Provider::CustomImage,
-        ),
-        None => (
-            provider::render(http, def, job, &creds, limits).await,
-            def.provider,
-        ),
-    };
-    match result {
+    let creds = config.credentials(def.provider, env);
+    let provider = def.provider;
+    match provider::render(http, def, job, &creds, limits).await {
         Ok(r) => Ok((r, provider.id())),
         Err(e) if limits.allow_stubs => {
             tracing::warn!(provider = provider.id(), model = def.id, error = %e, "media provider failed; writing a placeholder");
-            let mut stub = extra::stub(def.surface, def.id, "placeholder");
+            let mut stub = stub::stub(def.surface, def.id, "placeholder");
             stub.note = format!("[stub] [{} error → stub] {e}", provider.id());
             Ok((stub, provider.id()))
         }
