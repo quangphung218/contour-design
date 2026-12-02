@@ -57,6 +57,20 @@ pub struct RunContext {
     /// never end on their own (memory, a project's files) end then, so the
     /// shutdown does not wait the whole drain for an open tab (QA-092).
     stopping: CancellationToken,
+    /// How long [`Self::stop_all`] waits: [`STOP_ALL_LIMIT`].
+    stop_limit: Duration,
+}
+
+/// What [`RunContext::stop_all`] left behind.
+#[must_use = "a run still writing keeps the data folder's lock (`DaemonLock::release_after`)"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// Every run ended and its turn is recorded.
+    All,
+    /// The limit passed first: some run, or a task recording one, may still
+    /// write the data folder. `in_flight` counts the engine's runs only (0
+    /// with a launch or finalize task still going).
+    Left { in_flight: usize },
 }
 
 /// How long shutdown waits for stopped runs: the abort line's grace, then
@@ -75,14 +89,25 @@ impl RunContext {
             shutdown_cut: Mutex::default(),
             tasks: TaskTracker::new(),
             stopping: CancellationToken::new(),
+            stop_limit: STOP_ALL_LIMIT,
         }
+    }
+
+    /// [`Self::stop_all`] waits `limit` instead of [`STOP_ALL_LIMIT`], so a
+    /// test of a run that never ends does not wait the real limit.
+    #[must_use]
+    pub fn with_stop_limit(mut self, limit: Duration) -> Self {
+        self.stop_limit = limit;
+        self
     }
 
     /// Stops every live run the way Stop does (abort line, SIGTERM to the
     /// process group, SIGKILL after the grace) and waits until each has
     /// ended and its turn is recorded (canceled as `app_quit`; a run the
     /// user had stopped already stays canceled with no category), or the limit passes.
-    pub async fn stop_all(&self) {
+    /// [`Stopped::Left`] when the limit passed: a run (or its finalize
+    /// writing the store) may still be writing the data folder.
+    pub async fn stop_all(&self) -> Stopped {
         self.stopping.cancel();
         {
             let mut pending = self.pending_cancels();
@@ -105,12 +130,14 @@ impl RunContext {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         };
-        if tokio::time::timeout(STOP_ALL_LIMIT, done).await.is_err() {
-            tracing::warn!(
-                in_flight = self.engine.in_flight(),
-                "runs still ending at shutdown"
-            );
+        if tokio::time::timeout(self.stop_limit, done).await.is_ok() {
+            return Stopped::All;
         }
+        // The wait ran out, whatever `in_flight` says: a launch or finalize
+        // task the tracker holds is no engine run.
+        let in_flight = self.engine.in_flight();
+        tracing::warn!(in_flight, "runs still ending at shutdown");
+        Stopped::Left { in_flight }
     }
 
     /// How many runs have not ended: launching, running or stopping, in
@@ -189,9 +216,11 @@ impl AppState {
     /// (stopped as by Stop, their turns recorded as canceled with
     /// `app_quit`: Contour was quit, QA-114) and the
     /// terminal tabs' shells and their jobs. Call once the server stopped
-    /// serving.
-    pub async fn shutdown(&self) {
-        tokio::join!(self.runs.stop_all(), self.platform.terminals.close_all());
+    /// serving. The runs' [`Stopped`]: the terminal tabs write nothing in
+    /// the data folder.
+    pub async fn shutdown(&self) -> Stopped {
+        let (stopped, ()) = tokio::join!(self.runs.stop_all(), self.platform.terminals.close_all());
+        stopped
     }
 
     /// Runs blocking store work off the async runtime.

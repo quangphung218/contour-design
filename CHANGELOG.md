@@ -15,6 +15,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Quitting or updating while a run is still being recorded keeps its data folder locked until Contour has exited.
 - A comment whose slide was replaced stays where its pin showed instead of jumping to another slide.
 - Settings marks the first section when it opens before its settings arrive, not the last one (#461).
 - End a turn after an internal error, keep finished turns finished after a restart, and leave the first turn alone when a message is resent (#458).

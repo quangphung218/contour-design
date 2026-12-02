@@ -2,7 +2,8 @@
 //!
 //! One daemon per data folder ([`DaemonLock`]). The app's own copy may
 //! still hold it for a few seconds: one that is quitting stops its agents
-//! first (up to `STOP_ALL_LIMIT`, then the terminals), and Update now opens
+//! first (up to `STOP_ALL_LIMIT`, then the terminals; a run still writing
+//! then keeps the lock until that process exits), and Update now opens
 //! the next copy as the last one leaves. The app records its URL in
 //! [`APP_URL_FILE`] beside the lock, so a launch that finds the lock held
 //! can tell that copy (the URL in `daemon.lock` is the app's) from an

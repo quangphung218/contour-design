@@ -30,7 +30,7 @@ use std::time::Duration;
 
 pub use lock::{DaemonLock, LockError};
 pub use routes::platform::Platform;
-pub use state::{AppState, DEFAULT_HOST, DEFAULT_PORT, Preview, RunContext, ServerConfig};
+pub use state::{AppState, DEFAULT_HOST, DEFAULT_PORT, Preview, RunContext, ServerConfig, Stopped};
 
 /// Request bodies up to 200 MiB (largest expected design asset).
 const MAX_BODY_BYTES: usize = 200 * 1024 * 1024;
@@ -344,7 +344,24 @@ pub async fn serve(opts: ServeOptions) -> anyhow::Result<()> {
         startup_ms = started.elapsed().as_millis(),
         "od daemon listening"
     );
-    serve_until(listener, state, stop).await?;
+    serve_holding(listener, state, lock, stop).await?;
+    Ok(())
+}
+
+/// [`serve_until`], holding `lock` (the data folder's) until every run
+/// ended: a run still writing when the shutdown gives up keeps it until
+/// this process exits ([`DaemonLock::release_after`]).
+///
+/// # Errors
+/// I/O errors from serving.
+pub async fn serve_holding(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+    lock: DaemonLock,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let stopped = serve_until(listener, state, stop).await?;
+    lock.release_after(stopped);
     Ok(())
 }
 
@@ -358,6 +375,8 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(5);
 ///
 /// The runs stop before the drain: a run's event stream stays open until
 /// the run ends, so draining first would let the agent keep working.
+/// Returns the last stop's [`Stopped`] (after the drain: a run started
+/// meanwhile counts).
 ///
 /// # Errors
 /// I/O errors from serving.
@@ -365,12 +384,13 @@ pub async fn serve_until(
     listener: tokio::net::TcpListener,
     state: AppState,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
+) -> std::io::Result<Stopped> {
     let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel::<()>();
     let runs = Arc::clone(&state.runs);
     let graceful = async move {
         stop.await;
-        runs.stop_all().await;
+        // What it leaves is asked again below, after the drain.
+        let _ = runs.stop_all().await;
         let _ = stopped_tx.send(());
     };
     let app = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
@@ -391,6 +411,6 @@ pub async fn serve_until(
             Ok(())
         }
     };
-    state.shutdown().await;
-    served
+    let stopped = state.shutdown().await;
+    served.map(|()| stopped)
 }
