@@ -1844,3 +1844,4 @@ ErrNoHtmlEntry = ZIP ไม่มีหน้า HTML ให้เปิด
 ErrOfficeUnreadable = ไฟล์เสียหาย หรือไม่ใช่ไฟล์ Word, PowerPoint หรือ Excel
 ErrFileTypeRefused = {0}: รับเฉพาะรูปภาพ (PNG, JPG, SVG…) และฟอนต์
 McpSignOutFailed = ออกจากระบบไม่ได้: {0}
+PendingAttachFailed = แนบไฟล์และการกล่าวถึง @ กับข้อความแรกไม่ได้: {0}

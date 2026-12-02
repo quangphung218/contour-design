@@ -301,6 +301,7 @@ messages! {
     ReportIssueFailed => "Could not prepare the issue report: {0}", "Không chuẩn bị được báo cáo lỗi: {0}";
     MediaQueueFailed => "Could not start the generation: {0}", "Không bắt đầu tạo được: {0}";
     ScreenshotAttachFailed => "Could not attach the screenshot: {0}", "Không đính kèm được ảnh chụp: {0}";
+    PendingAttachFailed => "Could not attach the files and @ mentions to the first message: {0}", "Không gắn được file và mục @ vào tin nhắn đầu: {0}";
     SketchAttachFailed => "Could not attach the sketch: {0}", "Không đính kèm được sketch: {0}";
 
     // Home

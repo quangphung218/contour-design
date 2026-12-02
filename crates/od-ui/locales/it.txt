@@ -1850,3 +1850,4 @@ ErrNoHtmlEntry = Lo ZIP non contiene una pagina HTML da aprire.
 ErrOfficeUnreadable = Il file è danneggiato oppure non è un file Word, PowerPoint o Excel.
 ErrFileTypeRefused = {0}: solo immagini (PNG, JPG, SVG…) e font.
 McpSignOutFailed = Impossibile disconnettersi: {0}
+PendingAttachFailed = Impossibile allegare file e menzioni @ al primo messaggio: {0}

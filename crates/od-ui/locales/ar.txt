@@ -1844,3 +1844,4 @@ ErrNoHtmlEntry = لا يحتوي ملف ZIP على صفحة HTML لفتحها.
 ErrOfficeUnreadable = الملف تالف أو ليس ملف Word أو PowerPoint أو Excel.
 ErrFileTypeRefused = {0}: الصور (PNG وJPG وSVG…) والخطوط فقط.
 McpSignOutFailed = تعذّر تسجيل الخروج: {0}
+PendingAttachFailed = تعذّر إرفاق الملفات وإشارات @ بالرسالة الأولى: {0}

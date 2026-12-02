@@ -481,7 +481,7 @@ fn LibraryView(
         {move || preview.get().and_then(|i| visible.with(|l| l.get(i).cloned())).map(|a| {
             let count = visible.with(Vec::len);
             let i = preview.get_untracked().unwrap_or(0);
-            view! { <AssetPreview asset=a index=i count=count preview=preview on_change=on_change library=screen/> }
+            view! { <AssetPreview asset=a index=i count=count preview=preview on_change=on_change library=screen notice=notice/> }
         })}
     }
 }
@@ -496,6 +496,8 @@ fn AssetPreview(
     /// The library's tasks: a delete only updates the library, and the
     /// preview may be closed or moved on meanwhile.
     library: Tasks,
+    /// The library's notice, where a failed delete says why (#442).
+    notice: RwSignal<Option<Result<String, String>>>,
 ) -> impl IntoView {
     let open_page = super::leave_guard::use_open_after_click();
     let src = asset.src();
@@ -531,9 +533,15 @@ fn AssetPreview(
                 api::file_path(&a.path)
             );
             library.spawn(async move {
-                if api::delete::<Value>(&path).await.is_ok() {
-                    preview.set(None);
-                    on_change.run(());
+                match api::delete::<Value>(&path).await {
+                    // Gone already (404) is what was wanted.
+                    Err(e) if e.status != 404 => {
+                        notice.set(Some(Err(api::failure(T::DeleteFailed, &e))));
+                    }
+                    _ => {
+                        preview.set(None);
+                        on_change.run(());
+                    }
                 }
             });
         }
@@ -771,6 +779,9 @@ fn QueueView(
     on_providers: Callback<()>,
 ) -> impl IntoView {
     let screen = Tasks::here();
+    // A cancel the daemon refused (#442); kept here, as the rows are
+    // rebuilt on every refresh.
+    let failure = RwSignal::new(None::<String>);
     let project_name = move |id: &str| {
         projects.with(|l| {
             l.iter()
@@ -779,6 +790,7 @@ fn QueueView(
         })
     };
     view! {
+        {move || failure.get().map(|e| view! { <p class="error-text" role="alert" data-testid="media-queue-error">{e}</p> })}
         <ul class="task-list" data-testid="media-queue">
             {move || {
                 let list = tasks.get();
@@ -811,7 +823,12 @@ fn QueueView(
                                 <button class="btn small ghost" data-testid="media-task-cancel" on:click=move |_| {
                                     let id = id.clone();
                                     screen.spawn(async move {
-                                        let _ = api::post::<_, Value>(&format!("/api/media/tasks/{}/cancel", api::seg(&id)), &json!({})).await;
+                                        // A refused cancel says so: the task still runs (#442).
+                                        if let Err(e) = api::post::<_, Value>(&format!("/api/media/tasks/{}/cancel", api::seg(&id)), &json!({})).await {
+                                            failure.set(Some(api::failure(T::StopFailed, &e)));
+                                        } else {
+                                            failure.set(None);
+                                        }
                                         on_change.run(());
                                     });
                                 }>{icon(Glyph::Stop)}{t(T::Cancel)}</button>

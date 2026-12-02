@@ -1844,3 +1844,4 @@ ErrNoHtmlEntry = A ZIP-ben nincs megnyitható HTML-oldal.
 ErrOfficeUnreadable = A fájl sérült, vagy nem Word-, PowerPoint- vagy Excel-fájl.
 ErrFileTypeRefused = {0}: csak képek (PNG, JPG, SVG…) és betűtípusok.
 McpSignOutFailed = Nem sikerült kijelentkezni: {0}
+PendingAttachFailed = Nem sikerült a fájlokat és @-említéseket az első üzenethez csatolni: {0}

@@ -1850,3 +1850,4 @@ ErrNoHtmlEntry = У ZIP немає HTML-сторінки, яку можна ві
 ErrOfficeUnreadable = Файл пошкоджений або це не файл Word, PowerPoint чи Excel.
 ErrFileTypeRefused = {0}: лише зображення (PNG, JPG, SVG…) і шрифти.
 McpSignOutFailed = Не вдалося вийти: {0}
+PendingAttachFailed = Не вдалося прикріпити файли та @-згадки до першого повідомлення: {0}

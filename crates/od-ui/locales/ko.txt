@@ -1850,3 +1850,4 @@ ErrNoHtmlEntry = ZIP에 열 수 있는 HTML 페이지가 없습니다.
 ErrOfficeUnreadable = 파일이 손상되었거나 Word, PowerPoint, Excel 파일이 아닙니다.
 ErrFileTypeRefused = {0}: 이미지(PNG, JPG, SVG…)와 글꼴만 가능합니다.
 McpSignOutFailed = 로그아웃할 수 없습니다: {0}
+PendingAttachFailed = 첫 메시지에 파일과 @ 멘션을 첨부할 수 없습니다: {0}

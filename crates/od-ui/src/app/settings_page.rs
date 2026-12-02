@@ -808,7 +808,12 @@ fn GlobalMemory() -> impl IntoView {
                         let remove = move |_| {
                             let id = id.clone();
                             tasks.spawn(async move {
-                                let _ = api::delete::<Value>(&format!("/api/memory/{}", api::seg(&id))).await;
+                                // A failure says so (#442); gone already (404) is what was wanted.
+                                if let Err(e) = api::delete::<Value>(&format!("/api/memory/{}", api::seg(&id))).await
+                                    && e.status != 404
+                                {
+                                    error.set(Some(api::failure(T::DeleteFailed, &e)));
+                                }
                                 rev.0.update(|n| *n += 1);
                             });
                         };

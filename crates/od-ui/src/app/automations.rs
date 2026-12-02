@@ -806,8 +806,17 @@ fn RoutineRow(
     let remove = move |_| {
         let path = base();
         page.spawn(async move {
-            let _ = api::delete::<Value>(&path).await;
-            reload();
+            // A failure says so on the row, kept as is (a reload rebuilds the
+            // rows); gone already (404) is what was wanted (#442).
+            match api::delete::<Value>(&path).await {
+                Err(e) if e.status != 404 => {
+                    if screen.alive() {
+                        confirming.set(false);
+                        failure.set(Some(api::failure(T::DeleteFailed, &e)));
+                    }
+                }
+                _ => reload(),
+            }
         });
     };
     let each_run = routine.target_mode == "create_each_run";

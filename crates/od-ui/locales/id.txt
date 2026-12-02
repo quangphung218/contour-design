@@ -1844,3 +1844,4 @@ ErrNoHtmlEntry = ZIP tidak berisi halaman HTML untuk dibuka.
 ErrOfficeUnreadable = File rusak, atau bukan file Word, PowerPoint, atau Excel.
 ErrFileTypeRefused = {0}: hanya gambar (PNG, JPG, SVG…) dan font.
 McpSignOutFailed = Tidak dapat keluar: {0}
+PendingAttachFailed = Tidak dapat melampirkan file dan sebutan @ ke pesan pertama: {0}

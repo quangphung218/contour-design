@@ -1850,3 +1850,4 @@ ErrNoHtmlEntry = ZIP هیچ صفحهٔ HTML برای باز کردن ندارد.
 ErrOfficeUnreadable = فایل آسیب دیده یا فایل Word، PowerPoint یا Excel نیست.
 ErrFileTypeRefused = {0}: فقط تصویر (PNG، JPG، SVG…) و فونت.
 McpSignOutFailed = خروج انجام نشد: {0}
+PendingAttachFailed = پیوست فایل‌ها و اشاره‌های @ به پیام اول انجام نشد: {0}

@@ -1844,3 +1844,4 @@ ErrNoHtmlEntry = 此 ZIP 中沒有可開啟的 HTML 頁面。
 ErrOfficeUnreadable = 檔案已損毀，或不是 Word、PowerPoint、Excel 檔案。
 ErrFileTypeRefused = {0}：僅支援圖片（PNG、JPG、SVG…）和字型。
 McpSignOutFailed = 無法登出：{0}
+PendingAttachFailed = 無法將檔案和 @ 提及附加到第一則訊息：{0}

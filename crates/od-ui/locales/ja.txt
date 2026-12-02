@@ -1850,3 +1850,4 @@ ErrNoHtmlEntry = ZIP に開ける HTML ページがありません。
 ErrOfficeUnreadable = ファイルが破損しているか、Word・PowerPoint・Excel のファイルではありません。
 ErrFileTypeRefused = {0}: 画像（PNG、JPG、SVG…）とフォントのみです。
 McpSignOutFailed = サインアウトできませんでした: {0}
+PendingAttachFailed = 最初のメッセージにファイルと @ メンションを添付できませんでした: {0}
