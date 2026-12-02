@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
-use crate::serve;
+#[path = "support/serve.rs"]
+mod serve;
 
 /// The real daemon router over a temp data dir, in this process.
 async fn real_daemon(tmp: &Path) -> String {
@@ -689,7 +690,8 @@ fn mcp_install_cli_agents_print_their_commands() {
 // ---------------------------------------------------------------------------
 // od export against the real daemon binary
 
-use crate::daemon;
+#[path = "support/daemon.rs"]
+mod daemon;
 
 use daemon::Daemon;
 

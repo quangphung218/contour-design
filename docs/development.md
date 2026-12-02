@@ -85,8 +85,10 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
   module (`autotests = false`), as every binary links the whole tree
   again. A test is `<file>::<name>` (`cargo test -p od-server --test it
   drafts::`); a new file needs its `mod` in `tests/it.rs`
-  (`scripts/test-targets.py` fails otherwise). A file that signals its own
-  process or sets process-wide state stays a `[[test]]` of its own.
+  (`scripts/test-targets.py` fails otherwise). A file stays a `[[test]]`
+  of its own when it signals its own process, sets process-wide state, or
+  times a Chrome start or export: `cargo test` runs the files of one binary
+  at once, and beside the other Chrome tests those ran past their limits.
 - The UI bundle `crates/od-ui/dist` is built once by `make ui-dist`
   (debug, ~76 MB of WASM) and reused (a CI stand-in from
   `make ui-dist-stub` is built over). Release bundles always rebuild it with
@@ -325,7 +327,7 @@ ignored tests that run the real Chrome inside a throwaway `.app` bundle.
 Run them on macOS, outside any sandbox:
 
 ```bash
-cargo test -p od-render-cdp --test it launch_services:: -- --ignored
+cargo test -p od-render-cdp --test launch_services -- --ignored
 ```
 
 They are ignored because Chrome run from a throwaway bundle is slow to

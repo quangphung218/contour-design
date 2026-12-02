@@ -15,7 +15,6 @@ mod cli;
 mod client_fallback;
 mod content_contract;
 mod hyperframes_cli;
-mod m5;
 mod mcp_fallback;
 mod media_reference;
 mod media_reference_link;

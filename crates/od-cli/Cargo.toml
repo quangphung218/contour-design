@@ -54,5 +54,12 @@ zip.workspace = true
 name = "it"
 path = "tests/it.rs"
 
+# Alone in its binary: it times a Chrome start or export. `cargo test` runs
+# the files of one binary at once; beside the crate's other Chrome tests it
+# ran past its limit under `make check`.
+[[test]]
+name = "m5"
+path = "tests/m5.rs"
+
 [lints]
 workspace = true

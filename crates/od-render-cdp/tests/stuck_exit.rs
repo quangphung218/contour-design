@@ -9,7 +9,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use crate::common;
+mod common;
 
 use od_export::{DeckMode, RenderTarget, Renderer};
 use od_render_cdp::find_chrome;

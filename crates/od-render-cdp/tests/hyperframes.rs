@@ -8,7 +8,7 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use crate::common;
+mod common;
 
 use common::pixel;
 

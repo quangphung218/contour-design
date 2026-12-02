@@ -13,7 +13,7 @@
 #![cfg(target_os = "macos")]
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use crate::common;
+mod common;
 
 use od_export::{DeckMode, RenderTarget, Renderer};
 use od_render_cdp::{CdpRenderer, NO_SANDBOX_ENV, find_chrome};

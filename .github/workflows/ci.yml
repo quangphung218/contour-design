@@ -392,7 +392,7 @@ jobs:
           fi
           cargo test -p od-render-cdp --lib the_installed_chrome_starts_through_launch_services
           cargo test -p od-render-cdp --test it chrome::
-          cargo test -p od-cli --test it m5::export_cli_writes_every_format
+          cargo test -p od-cli --test m5 export_cli_writes_every_format
 
   # The workspace tests on Windows: agent lookup (`.cmd` shims, the user's
   # Path in the registry), the Job Object, paths and file URLs.
