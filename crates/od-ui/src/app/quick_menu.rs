@@ -10,7 +10,6 @@
 use super::composer::close_on_press_outside;
 use super::icons::{Glyph, icon};
 use super::leave_guard::use_open_after_click;
-use super::lib_ui::menu_item;
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
 use crate::i18n::{Locale, T, t};
@@ -241,10 +240,19 @@ pub fn QuickMenu(#[prop(into)] rail: Signal<bool>) -> impl IntoView {
                             </button>
                         }
                     }).collect_view()}
-                    {menu_item(Glyph::Keyboard, t(T::KeyboardShortcuts), "quick-shortcuts", move |_| { open.set(false); shell.shortcuts.set(true); })}
+                    <button class="menu-item" data-testid="quick-shortcuts"
+                        on:click=move |_| { open.set(false); shell.shortcuts.set(true); }>
+                        {icon(Glyph::Keyboard)}{t(T::KeyboardShortcuts)}
+                    </button>
                     <div class="menu-sep" role="presentation">{t(T::Help)}</div>
-                    {menu_item(Glyph::Book, t(T::Documentation), "quick-docs", move |_| { open.set(false); go_docs.run(()); })}
-                    {menu_item(Glyph::Warning, t(T::ReportIssue), "quick-report", move |_| { open.set(false); report(); })}
+                    <button class="menu-item" data-testid="quick-docs"
+                        on:click=move |_| { open.set(false); go_docs.run(()); }>
+                        {icon(Glyph::Book)}{t(T::Documentation)}
+                    </button>
+                    <button class="menu-item" data-testid="quick-report"
+                        on:click=move |_| { open.set(false); report(); }>
+                        {icon(Glyph::Warning)}{t(T::ReportIssue)}
+                    </button>
                 </QuickPop>
             </Show>
             {move || manual.get().map(|text| view! {

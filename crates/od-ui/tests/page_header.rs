@@ -229,7 +229,10 @@ fn the_scan_finds_a_key_and_a_line_written_otherwise() {
             "e.rs".to_owned(),
             "let x = T::QuxPageSub;\n<PageHead title=T::Nav sub=sub/>".to_owned(),
         ),
-        ("f.rs".to_owned(), "<PageHead title=T::Nav sub=sub/>".to_owned()),
+        (
+            "f.rs".to_owned(),
+            "<PageHead title=T::Nav sub=sub/>".to_owned(),
+        ),
         ("g.rs".to_owned(), "<PageHead title=T::Nav/>".to_owned()),
     ];
     let (keys, unknown) = page_sub_keys(&files);

@@ -13,7 +13,6 @@ use super::doc_view::{DocView, MarkdownView, is_document};
 use super::export_menu::ExportMenu;
 use super::files_panel::{FilesPanel, FilesToast, FilesUi, TabLauncher};
 use super::icons::{Glyph, icon};
-use super::lib_ui::menu_item;
 use super::preview_comments::CommentLayer;
 use super::preview_tools::{self, DrawLayer, Tool, ToolBar, ToolHints, ToolPanel, Tools};
 use super::sketch::{SketchView, is_sketch};
@@ -2792,7 +2791,10 @@ fn ZoomMenu(ctx: StudioCtx, zoom: Memo<u32>) -> impl IntoView {
                             t(if fits { T::ZoomFitsPane } else { T::ZoomIn })
                         }}
                     </button>
-                    {menu_item(Glyph::Refresh, t(T::ZoomReset), "zoom-reset", move |_| { open.set(false); ctx.reset_zoom(); })}
+                    <button class="menu-item" data-testid="zoom-reset"
+                        on:click=move |_| { open.set(false); ctx.reset_zoom(); }>
+                        {icon(Glyph::Refresh)}{t(T::ZoomReset)}
+                    </button>
                 </div>
             </Show>
         </div>
