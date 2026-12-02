@@ -91,6 +91,18 @@ async fn a_data_folder_naming_retired_agents_and_providers_still_opens() {
         .as_str()
         .unwrap()
         .to_owned();
+    let res = d
+        .post(
+            "/api/routines",
+            &json!({"name": "Fresh", "targetMode": "create_each_run", "agentId": "claude",
+                    "prompt": "Start over", "schedule": "0 4 * * *"}),
+        )
+        .await;
+    assert_eq!(res.status(), 201);
+    let each_run = res.json::<Value>().await.unwrap()["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     d.stop_serving().await.unwrap();
     drop(d);
 
@@ -194,19 +206,36 @@ async fn a_data_folder_naming_retired_agents_and_providers_still_opens() {
         .run_id;
     assert_eq!(end_of(&d.events(&next, None).await)["status"], "succeeded");
 
-    // The routine shows its agent; it runs again once that is changed.
-    let shown = d.get_json(&format!("/api/routines/{routine}")).await;
-    assert_eq!(shown["routine"]["agentId"], "kilo", "{shown}");
-    let res = d
-        .post(&format!("/api/routines/{routine}/run"), &json!({}))
-        .await;
-    assert_eq!(res.status(), 202);
-    let failed = last_routine_run(&d, &routine).await;
-    assert_eq!(failed["status"], "failed", "{failed}");
-    assert!(
-        failed.to_string().contains("Kilo is no longer supported"),
-        "{failed}"
+    // The routines show their agent. A run of either fails by name before
+    // it makes a conversation (reuse) or a project (one per run): runs on
+    // schedule leave nothing behind.
+    let conversations = format!("/api/projects/{project}/conversations");
+    let count = |v: Value, key: &str| v[key].as_array().unwrap().len();
+    let convs_before = count(d.get_json(&conversations).await, "conversations");
+    let projects_before = count(d.get_json("/api/projects").await, "projects");
+    for id in [&routine, &each_run] {
+        let shown = d.get_json(&format!("/api/routines/{id}")).await;
+        assert_eq!(shown["routine"]["agentId"], "kilo", "{shown}");
+        for _ in 0..2 {
+            let res = d.post(&format!("/api/routines/{id}/run"), &json!({})).await;
+            assert_eq!(res.status(), 202);
+            let failed = last_routine_run(&d, id).await;
+            assert_eq!(failed["status"], "failed", "{failed}");
+            assert!(
+                failed.to_string().contains("Kilo is no longer supported"),
+                "{failed}"
+            );
+        }
+    }
+    assert_eq!(
+        count(d.get_json(&conversations).await, "conversations"),
+        convs_before
     );
+    assert_eq!(
+        count(d.get_json("/api/projects").await, "projects"),
+        projects_before
+    );
+    // Once its agent is changed, the routine runs again.
     let res = d
         .http
         .patch(format!("{}/api/routines/{routine}", d.base))

@@ -113,6 +113,17 @@ impl ConfigFile {
         }
     }
 
+    /// A stored entry of the retired Custom Image API (beta.83) set to take
+    /// over the OpenAI image model `id` (or its wire name `wire`): its URL
+    /// and model, as the user typed them.
+    #[must_use]
+    pub fn retired_custom_image_for(&self, id: &str, wire: &str) -> Option<String> {
+        let entry = self.read().providers.remove("custom-image")?;
+        let model = entry.model.as_deref().map(str::trim).unwrap_or_default();
+        (!entry.base_url.trim().is_empty() && !model.is_empty() && (model == id || model == wire))
+            .then(|| entry.base_url.trim().to_owned())
+    }
+
     /// `GET /api/media/config`: every provider, keys masked.
     #[must_use]
     pub fn masked(&self, env: &EnvLookup) -> Value {

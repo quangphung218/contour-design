@@ -297,3 +297,73 @@ async fn failures_are_reported_without_calling_out() {
         req(json!({ "surface": "image", "model": "m" })).surface
     );
 }
+
+/// Beta.83's Custom Image API took over an OpenAI image model it named. It
+/// is gone: that model sends nothing (not to OpenAI, even with placeholders
+/// on) and says why; an OpenAI model it did not name, or an entry with no
+/// URL (which never took over), still goes to OpenAI. The file stays as is.
+#[tokio::test]
+async fn a_retired_custom_image_api_keeps_its_model_from_openai() {
+    let (base, seen) = fake().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let config = ConfigFile::in_dir(tmp.path());
+    let file = tmp.path().join(od_media::config::CONFIG_FILE);
+    let old = |custom: Value| {
+        json!({ "providers": {
+            "openai": { "apiKey": "sk-test", "baseUrl": format!("{base}/v1") },
+            "custom-image": custom,
+        } })
+        .to_string()
+    };
+    let written = old(json!({ "baseUrl": "http://127.0.0.1:9/v1", "model": "gpt-image-1" }));
+    std::fs::write(&file, &written).unwrap();
+    let http = od_media::provider::http_client().unwrap();
+    let image = |model: &str| {
+        req(json!({ "surface": "image", "model": model, "prompt": "private prompt" }))
+    };
+
+    for allow_stubs in [false, true] {
+        let err = generate(
+            &http,
+            &config,
+            &no_env,
+            &image("gpt-image-1"),
+            Limits {
+                allow_stubs,
+                ..limits()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, MediaError::BadRequest(_)), "{err}");
+        assert!(
+            err.to_string()
+                .contains("Custom Image API (http://127.0.0.1:9/v1)"),
+            "{err}"
+        );
+    }
+    assert!(
+        seen.lock().unwrap().calls.is_empty(),
+        "nothing reached OpenAI"
+    );
+
+    generate(&http, &config, &no_env, &image("gpt-image-1.5"), limits())
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock().unwrap().calls.len(),
+        1,
+        "a model it did not name"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+
+    std::fs::write(&file, old(json!({ "model": "gpt-image-1" }))).unwrap();
+    generate(&http, &config, &no_env, &image("gpt-image-1"), limits())
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock().unwrap().calls.len(),
+        2,
+        "no URL: it never took over"
+    );
+}

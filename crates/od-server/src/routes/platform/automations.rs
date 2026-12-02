@@ -83,6 +83,9 @@ impl Launcher for RunLauncher {
 }
 
 async fn launch(state: AppState, routine: Routine) -> ApiResult<Launched> {
+    // Before the conversation or project is made: a routine of an agent
+    // this build no longer has (beta.83 data) leaves nothing behind.
+    known_agent(&routine.agent_id)?;
     let title = format!(
         "{} · {}",
         routine.name,

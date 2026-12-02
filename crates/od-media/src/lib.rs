@@ -159,6 +159,19 @@ async fn render_or_stub(
     job: &Job,
     limits: Limits,
 ) -> Result<(Rendered, &'static str), MediaError> {
+    // Beta.83 sent this model to the user's own Custom Image API. That API
+    // is gone; sending the prompt to OpenAI instead would hand it to a
+    // service the user did not pick, so nothing is sent.
+    if def.provider == Provider::OpenAi
+        && def.surface == Surface::Image
+        && let Some(url) = config.retired_custom_image_for(def.id, def.wire)
+    {
+        return Err(MediaError::BadRequest(format!(
+            "{} was set to go to your Custom Image API ({url}), which Contour no longer supports; \
+             nothing was sent. Remove \"custom-image\" from media-config.json to use OpenAI for it.",
+            def.id
+        )));
+    }
     let creds = config.credentials(def.provider, env);
     let provider = def.provider;
     match provider::render(http, def, job, &creds, limits).await {
