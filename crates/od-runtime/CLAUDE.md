@@ -4,7 +4,7 @@ Runs an agent CLI (or a BYOK provider) for one turn and turns its output into `A
 Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 
 ## Owns
-- Agent definitions as data (`src/def.rs:RuntimeDef`) and detection on `PATH` (`src/detect.rs:detect_all_in`;
+- Agent definitions as data (`src/def.rs:RuntimeDef`) and detection on `PATH` (`src/detect.rs:detect_all`;
   the daemon's in-memory results per agent, keyed by `PATH` and binary stamp: `src/agent_cache.rs:AgentCache`),
   plus the login-shell `PATH` (`src/login_path.rs:login_shell_path`).
 - The run engine (`src/engine.rs:RunEngine`): spawn, parse, steer, cancel, idle timeout, retry, resume fallback.

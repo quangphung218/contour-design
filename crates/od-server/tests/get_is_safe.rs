@@ -422,10 +422,9 @@ fn the_rule_finds_a_side_effect_written_any_way() {
         "async fn h() {\n    let c = tokio::process::Command\n        ::new(\n\"x\",\n);\n}",
         // The agent probes and setup steps, as paths and as methods.
         "async fn h() { od_runtime::detect::detect_all(p, b).await; }",
-        "async fn h() { od_runtime::detect::detect_all_in(p, e, b).await; }",
-        "use od_runtime::detect::detect_all_in as probe; async fn h() { probe(p, e, b).await; }",
-        "async fn h(s: S) { s.runs.agents.detect_all(p, e, b).await; }",
-        "async fn h(s: S) { s.agents.detect_one(d, p, e, b).await; }",
+        "use od_runtime::detect::detect_all as probe; async fn h() { probe(p, b).await; }",
+        "async fn h(s: S) { s.runs.agents.detect_all(p, b).await; }",
+        "async fn h(s: S) { s.agents.detect_one(d, p, b).await; }",
         "async fn h(s: S) { super::usage::record_setup(&s, Step::A).await; }",
         "async fn h(s: S) { crate::routes::ui::patch_config(&s, v); }",
         // A file written.
