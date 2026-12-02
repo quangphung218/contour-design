@@ -10,7 +10,7 @@ use super::desktop;
 use super::ds_create::CreateFlow;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::{KindLabel, query_param};
+use super::lib_ui::{KindLabel, SearchBox, menu_item, query_param};
 use super::tasks::{Tasks, detached, live};
 use super::{Shell, api};
 use crate::i18n::{T, locale, t, tf};
@@ -23,10 +23,7 @@ use crate::settings::AppConfig;
 use crate::template_find::{self, Purpose, matches_query, purposes_of};
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
-use od_contracts::{
-    CreateProjectResponse, DesignSystemSummary, DesignSystemsResponse, DesignTemplatesResponse,
-    Platform, SkillSummary, SkillsResponse,
-};
+use od_contracts::{CreateProjectResponse, DesignSystemSummary, Platform, SkillSummary};
 
 /// Templates shown before "Show all".
 const GALLERY: usize = 8;
@@ -131,24 +128,11 @@ pub fn Home() -> impl IntoView {
         }
     });
 
-    let skills = LocalResource::new(|| async {
-        api::get::<SkillsResponse>("/api/skills")
-            .await
-            .map(|r| r.skills)
-            .unwrap_or_default()
-    });
-    let templates = LocalResource::new(|| async {
-        api::get::<DesignTemplatesResponse>("/api/design-templates")
-            .await
-            .map(|r| r.design_templates)
-            .unwrap_or_default()
-    });
-    let systems = LocalResource::new(|| async {
-        api::get::<DesignSystemsResponse>("/api/design-systems")
-            .await
-            .map(|r| r.design_systems)
-            .unwrap_or_default()
-    });
+    let super::new_project::Catalog {
+        skills,
+        templates,
+        systems,
+    } = super::new_project::catalog_resources();
 
     Effect::new(move |_| {
         let Some(list) = templates.get() else {
@@ -654,10 +638,7 @@ fn HomeActions(
             aria-haspopup="dialog" on:click=move |_| { close(); ds_open.set(true); }>
             {icon(Glyph::DesignSystem)}{t(T::NewDesignSystem)}
         </button>
-        <button type="button" class="menu-item" role="menuitem" data-testid="action-create-plugin"
-            on:click=move |_| { close(); on_plugin.run(()); }>
-            {icon(Glyph::Plugin)}{t(T::CreatePlugin)}
-        </button>
+        {menu_item(Glyph::Plugin, t(T::CreatePlugin), "action-create-plugin", move |_| { close(); on_plugin.run(()); })}
         <button type="button" class="menu-item" role="menuitem" data-testid="action-from-folder"
             on:click=pick_folder>
             // Not the working directory's icon: this one leaves for a new project.
@@ -970,10 +951,7 @@ fn WorkingDirItems(dir: RwSignal<Option<String>>, tasks: Tasks) -> impl IntoView
     };
     view! {
         <div class="menu-sep" role="presentation">{t(T::WorkingDir)}</div>
-        <button type="button" class="menu-item" role="menuitem" data-testid="working-dir-pick" on:click=pick>
-            {icon(Glyph::FolderOpen)}
-            {move || if dir.with(Option::is_some) { t(T::WorkingDirReplace) } else { t(T::WorkingDirPick) }}
-        </button>
+        {menu_item(Glyph::FolderOpen, move || if dir.with(Option::is_some) { t(T::WorkingDirReplace) } else { t(T::WorkingDirPick) }, "working-dir-pick", pick)}
         {move || typing.get().map(|value| view! {
             <div class="working-dir-field">
                 <input class="input small mono" data-testid="working-dir-path" placeholder=t(T::FolderPathPlaceholder)
@@ -1007,9 +985,7 @@ fn WorkingDirItems(dir: RwSignal<Option<String>>, tasks: Tasks) -> impl IntoView
             })
         }}
         <Show when=move || dir.with(Option::is_some)>
-            <button type="button" class="menu-item" role="menuitem" data-testid="working-dir-clear" on:click=move |_| dir.set(None)>
-                {icon(Glyph::Close)}{t(T::WorkingDirClear)}
-            </button>
+            {menu_item(Glyph::Close, t(T::WorkingDirClear), "working-dir-clear", move |_| dir.set(None))}
         </Show>
         <p class="menu-note subtle">{t(T::WorkingDirHint)}</p>
     }
@@ -1177,19 +1153,7 @@ fn Gallery(
             </div>
             <Show when=searchable>
                 <div class="template-tools">
-                    <label class="lib-search">
-                        {icon(Glyph::Search)}
-                        <input
-                            class="input small"
-                            type="search"
-                            data-testid="home-tpl-search"
-                            node_ref=search_ref
-                            placeholder=t(T::SearchTemplates)
-                            aria-label=t(T::SearchTemplates)
-                            prop:value=move || query.get()
-                            on:input=live(move |ev| query.set(event_target_value(&ev)))
-                        />
-                    </label>
+                    <SearchBox query=query label=t(T::SearchTemplates) testid="home-tpl-search" input_ref=search_ref/>
                     {move || (purposes.with(Vec::len) > 1).then(|| view! {
                         <div class="purpose-chips" role="group" aria-label=t(T::TemplatesPurposes)>
                             <button

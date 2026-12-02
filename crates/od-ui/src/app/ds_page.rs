@@ -9,7 +9,8 @@ use super::ds_create::CreateFlow;
 use super::export_menu::download;
 use super::icons::{Glyph, icon};
 use super::lib_ui::{
-    ChangedElsewhere, Modal, copy_text, picked_files, query_param, size_label, upload,
+    ChangedElsewhere, Modal, MoreMenu, PageHead, SearchBox, copy_text, danger_item, menu_item,
+    picked_files, query_param, size_label, upload,
 };
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
@@ -199,33 +200,17 @@ pub fn DesignSystemsPage() -> impl IntoView {
 
     view! {
         <section class="page wide lib-page" data-testid="design-systems">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::NavDesignSystems)}</h1>
-                    <p class="page-sub">{t(T::DsPageSub)}</p>
-                </div>
+            <PageHead title=T::NavDesignSystems sub=T::DsPageSub>
                 <button class="btn primary" data-testid="ds-page-create" on:click=move |_| creating.set(true)>
                     {icon(Glyph::Add)}{t(T::Create)}
                 </button>
-            </header>
+            </PageHead>
             <div class="segmented lib-tabs" role="tablist" aria-label=t(T::Source) on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {scope_tab(Scope::Mine, T::ScopePersonal)}
                 {scope_tab(Scope::Presets, T::ScopeOfficial)}
             </div>
             <div class="lib-toolbar">
-                <label class="lib-search">
-                    {icon(Glyph::Search)}
-                    <input
-                        class="input small"
-                        type="search"
-                        data-testid="ds-search"
-                        node_ref=search_ref
-                        placeholder=t(T::DsSearch)
-                        aria-label=t(T::DsSearch)
-                        prop:value=move || query.get()
-                        on:input=live(move |ev| query.set(event_target_value(&ev)))
-                    />
-                </label>
+                <SearchBox query=query label=t(T::DsSearch) testid="ds-search" input_ref=search_ref/>
                 // One platform only ("All | Web 152"): nothing to filter, no
                 // filter, unless one is picked (it stays, to be cleared).
                 <Show when=move || surface_filter_shown(SURFACES.iter().filter(|sf| surface_count(**sf) > 0).count(), surface.get().is_some())>
@@ -1028,24 +1013,14 @@ fn DsDetail(
                         {move || icon(if id_is_default() { Glyph::StarFill } else { Glyph::Star })}
                         {t(T::DefaultForNewChats)}
                     </button>
-                    <div class="menu-wrap">
-                        <button class="icon-btn" aria-label=t(T::MoreActions) data-testid="ds-more" aria-expanded=move || menu.get().to_string() on:click=move |_| menu.update(|m| *m = !*m)>
-                            {icon(Glyph::More)}
-                        </button>
-                        <Show when=move || menu.get()>
-                            <div class="menu" role="menu">
-                                <button class="menu-item" role="menuitem" data-testid="ds-download" on:click=download_zip.clone()>{icon(Glyph::Download)}{t(T::DownloadZip)}</button>
-                                <button class="menu-item" role="menuitem" on:click=copy_system.clone()>{icon(Glyph::Duplicate)}{t(T::DuplicateAction)}</button>
-                                {mine.then(|| view! {
-                                    <button class="menu-item" role="menuitem" data-testid="ds-toggle-status" on:click=toggle_status.clone()>
-                                        {icon(Glyph::CheckCircle)}
-                                        {if summary.status == DesignSystemStatus::Published { t(T::MarkDraft) } else { t(T::Publish) }}
-                                    </button>
-                                    <button class="menu-item danger" role="menuitem" data-testid="ds-delete" on:click=move |_| { menu.set(false); confirm_delete.set(true); }>{icon(Glyph::Delete)}{t(T::Delete)}</button>
-                                })}
-                            </div>
-                        </Show>
-                    </div>
+                    <MoreMenu open=menu label=t(T::MoreActions) testid="ds-more" no_tip=true>
+                        {menu_item(Glyph::Download, t(T::DownloadZip), "ds-download", download_zip.clone())}
+                        {menu_item(Glyph::Duplicate, t(T::DuplicateAction), None, copy_system.clone())}
+                        {mine.then(|| view! {
+                            {menu_item(Glyph::CheckCircle, if summary.status == DesignSystemStatus::Published { t(T::MarkDraft) } else { t(T::Publish) }, "ds-toggle-status", toggle_status.clone())}
+                            {danger_item(Glyph::Delete, t(T::Delete), "ds-delete", move |_| { menu.set(false); confirm_delete.set(true); })}
+                        })}
+                    </MoreMenu>
                 </div>
             </header>
             {summary_for_people(&summary.description).map(|text| view! { <p class="muted ds-summary">{text}</p> })}

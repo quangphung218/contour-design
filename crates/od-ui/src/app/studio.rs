@@ -3045,33 +3045,15 @@ const NOTICE_MS: u32 = 8000;
 /// leaves by itself after [`NOTICE_MS`] unless a newer one replaced it.
 #[component]
 fn NoticeToast(ctx: StudioCtx) -> impl IntoView {
-    let tasks = Tasks::here();
-    let shown = StoredValue::new(0u32);
-    Effect::new(move |_| {
-        if ctx.notice.with(Option::is_some) {
-            let n = shown.get_value().wrapping_add(1);
-            shown.set_value(n);
-            tasks.spawn(async move {
-                gloo_timers::future::TimeoutFuture::new(NOTICE_MS).await;
-                if shown.try_get_value() == Some(n) {
-                    ctx.notice.set(None);
-                }
-            });
-        }
+    super::lib_ui::auto_clear(Tasks::here(), ctx.notice, NOTICE_MS);
+    // The project gone, a failure in it is no news: the not-found state
+    // says why (QA-079).
+    let text = Signal::derive(move || {
+        ctx.notice
+            .get()
+            .filter(|_| !ctx.phase.with(StudioPhase::is_gone))
     });
-    view! {
-        <div class="toast-region notice" aria-live="assertive">
-            // The project gone, a failure in it is no news: the not-found
-            // state says why (QA-079).
-            {move || ctx.notice.get().filter(|_| !ctx.phase.with(StudioPhase::is_gone)).map(|text| view! {
-                <div class="toast error" role="alert" data-testid="notice">
-                    <span class="toast-ico">{icon(Glyph::Warning)}</span>
-                    <span class="toast-text">{text}</span>
-                    <button class="chip-x" aria-label=t(T::Close) on:click=move |_| ctx.notice.set(None)>{icon(Glyph::Close)}</button>
-                </div>
-            })}
-        </div>
-    }
+    view! { <super::lib_ui::ErrorToast text=text testid="notice" on_close=Callback::new(move |()| ctx.notice.set(None))/> }
 }
 
 /// Longest source shown in the code view; the rest is cut with a note.

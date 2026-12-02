@@ -6,7 +6,7 @@
 
 use super::export_menu::download;
 use super::icons::{Glyph, icon};
-use super::lib_ui::{CardCheck, Modal, query_param, size_label, upload};
+use super::lib_ui::{CardCheck, Modal, PageHead, SearchBox, query_param, size_label, upload};
 use super::tasks::{self, Tasks, live};
 use super::{ago, api};
 use crate::i18n::{T, t, tf};
@@ -243,15 +243,11 @@ pub fn MediaPage() -> impl IntoView {
 
     view! {
         <section class="page wide lib-page" data-testid="media-page">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::NavMedia)}</h1>
-                    <p class="page-sub">{t(T::MediaPageSub)}</p>
-                </div>
+            <PageHead title=T::NavMedia sub=T::MediaPageSub>
                 // The one way in to Generate: it has no tab of its own.
                 <button class="btn primary" data-testid="media-new" aria-pressed=move || (tab.get() == Tab::Generate).to_string()
                     on:click=move |_| tab.set(Tab::Generate)>{icon(Glyph::Sparkle)}{t(T::GenerateMedia)}</button>
-            </header>
+            </PageHead>
             <div class="segmented lib-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {tab_button(Tab::Library, T::Library, Glyph::Grid, "library")}
                 {tab_button(Tab::Queue, T::MediaQueue, Glyph::Queue, "queue")}
@@ -414,11 +410,7 @@ fn LibraryView(
                         on:click=move |_| kind.set(k.to_owned())>{t(label)}</button>
                 }).collect_view()}
             </div>
-            <label class="lib-search">
-                {icon(Glyph::Search)}
-                <input class="input small" type="search" data-testid="media-search" placeholder=t(T::SearchMedia) aria-label=t(T::SearchMedia)
-                    prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
-            </label>
+            <SearchBox query=query label=t(T::SearchMedia) testid="media-search"/>
             <select class="select-auto small" aria-label=t(T::ProjectLabel) prop:value=move || project.get() on:change=live(move |ev| project.set(event_target_value(&ev)))>
                 <option value="">{t(T::AllProjectsFilter)}</option>
                 {move || projects.get().into_iter().map(|p| view! { <option value=p.id.clone()>{p.name.clone()}</option> }).collect_view()}

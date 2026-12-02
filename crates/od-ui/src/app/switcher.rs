@@ -29,8 +29,6 @@ pub(super) fn active_option(list: &str, selected: usize, len: usize) -> Option<S
 #[component]
 pub fn QuickSwitcher(ctx: StudioCtx) -> impl IntoView {
     let query = RwSignal::new(String::new());
-    let selected = RwSignal::new(0usize);
-    let input = NodeRef::<leptos::html::Input>::new();
     let results = Memo::new(move |_| {
         let paths: Vec<String> = ctx
             .files
@@ -44,16 +42,86 @@ pub fn QuickSwitcher(ctx: StudioCtx) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
+    let close = move || ctx.switcher_open.set(false);
+    view! {
+        <QuickList
+            query=query
+            results=results
+            class="switcher"
+            label=t(T::QuickOpen)
+            testid="quick-switcher"
+            glyph=Glyph::Search
+            input_testid="switcher-input"
+            placeholder=t(T::SwitcherPlaceholder)
+            list_id=SWITCHER_LIST
+            list_label=t(T::SwitcherResults)
+            item_testid="switcher-item"
+            item=move |path: String| {
+                let is_recent = ctx.recent.with(|r| r.contains(&path));
+                view! {
+                    {icon(super::studio::file_glyph(&path))}
+                    <span class="switcher-path mono">{path}</span>
+                    {is_recent.then(|| view! { <span class="badge outline">{t(T::RecentBadge)}</span> })}
+                }
+                .into_any()
+            }
+            on_pick=move |path: String| {
+                ctx.open_file(&path);
+                close();
+            }
+            on_close=close
+            empty=move || t(T::SwitcherEmpty).to_owned()
+        />
+    }
+}
+
+/// The search field and list the quick switcher and the command palette
+/// share: typing filters `results`, the arrows move through them, Enter
+/// or a click picks one, Esc closes. The input is a combobox that names
+/// the option it is on (`aria-activedescendant`).
+#[component]
+pub fn QuickList<T, I, IV, P, C, E>(
+    query: RwSignal<String>,
+    #[prop(into)] results: Signal<Vec<T>>,
+    /// The overlay's dialog classes (`switcher`, `switcher palette`).
+    class: &'static str,
+    label: &'static str,
+    testid: &'static str,
+    glyph: Glyph,
+    input_testid: &'static str,
+    placeholder: &'static str,
+    list_id: &'static str,
+    list_label: &'static str,
+    item_testid: &'static str,
+    /// What an option shows.
+    item: I,
+    on_pick: P,
+    on_close: C,
+    /// The line shown when nothing matches.
+    empty: E,
+    /// `aria-modal` on the dialog (the palette).
+    #[prop(optional)]
+    modal: bool,
+    /// Under the list (the palette's key hints).
+    #[prop(optional, into)]
+    foot: Option<ViewFn>,
+) -> impl IntoView
+where
+    T: Clone + Send + Sync + 'static,
+    I: Fn(T) -> IV + Clone + Send + Sync + 'static,
+    IV: IntoView + 'static,
+    P: Fn(T) + Clone + Send + Sync + 'static,
+    C: Fn() + Copy + Send + Sync + 'static,
+    E: Fn() -> String + Send + Sync + 'static,
+{
+    let selected = RwSignal::new(0usize);
+    let input = NodeRef::<leptos::html::Input>::new();
     Effect::new(move |_| {
         if let Some(el) = input.get() {
             let _ = el.focus();
         }
     });
-    let close = move || ctx.switcher_open.set(false);
-    let pick = move |path: String| {
-        ctx.open_file(&path);
-        close();
-    };
+    let pick_key = on_pick.clone();
     let on_key = move |ev: web_sys::KeyboardEvent| {
         let n = results.with_untracked(Vec::len);
         match ev.key().as_str() {
@@ -68,81 +136,74 @@ pub fn QuickSwitcher(ctx: StudioCtx) -> impl IntoView {
             "Enter" => {
                 ev.prevent_default();
                 let i = selected.get_untracked();
-                if let Some(p) = results.with_untracked(|r| r.get(i).cloned()) {
-                    pick(p);
+                if let Some(x) = results.with_untracked(|r| r.get(i).cloned()) {
+                    pick_key(x);
                 }
             }
             "Escape" => {
                 ev.prevent_default();
-                close();
+                on_close();
             }
             _ => {}
         }
     };
     view! {
         <div class="overlay">
-            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| close()></div>
-            <div
-                class="switcher"
-                role="dialog"
-                aria-label=t(T::QuickOpen)
-                data-testid="quick-switcher"
-            >
+            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| on_close()></div>
+            <div class=class role="dialog" aria-modal=modal.then_some("true") aria-label=label data-testid=testid>
                 <div class="switcher-search">
-                {icon(Glyph::Search)}
-                <input
-                    class="switcher-input"
-                    node_ref=input
-                    data-testid="switcher-input"
-                    role="combobox"
-                    aria-expanded=move || (!results.with(Vec::is_empty)).to_string()
-                    aria-autocomplete="list"
-                    aria-controls=SWITCHER_LIST
-                    aria-activedescendant=move || {
-                        active_option(SWITCHER_LIST, selected.get(), results.with(Vec::len))
-                    }
-                    placeholder=t(T::SwitcherPlaceholder)
-                    prop:value=move || query.get()
-                    on:input=live(move |ev| {
-                        query.set(event_target_value(&ev));
-                        selected.set(0);
-                    })
-                    on:keydown=on_key
-                />
-                <kbd>"Esc"</kbd>
+                    {icon(glyph)}
+                    <input
+                        class="switcher-input"
+                        node_ref=input
+                        data-testid=input_testid
+                        role="combobox"
+                        aria-expanded=move || (!results.with(Vec::is_empty)).to_string()
+                        aria-autocomplete="list"
+                        aria-controls=list_id
+                        aria-activedescendant=move || {
+                            active_option(list_id, selected.get(), results.with(Vec::len))
+                        }
+                        placeholder=placeholder
+                        prop:value=move || query.get()
+                        on:input=live(move |ev| {
+                            query.set(event_target_value(&ev));
+                            selected.set(0);
+                        })
+                        on:keydown=on_key
+                    />
+                    <kbd>"Esc"</kbd>
                 </div>
-                <ul class="switcher-list" role="listbox" id=SWITCHER_LIST hidden=move || results.with(Vec::is_empty) aria-label=t(T::SwitcherResults)>
+                <ul class="switcher-list" role="listbox" id=list_id hidden=move || results.with(Vec::is_empty) aria-label=list_label>
                     {move || {
                         let list = results.get();
                         if list.is_empty() {
                             // The empty line is beside the list: a listbox holds options only.
                             return ().into_any();
                         }
-                        let recent = ctx.recent.get();
+                        let (item, on_pick) = (item.clone(), on_pick.clone());
                         list.into_iter()
                             .enumerate()
-                            .map(|(i, path)| {
-                                let is_recent = recent.contains(&path);
-                                let target = path.clone();
+                            .map(|(i, x)| {
+                                let on_pick = on_pick.clone();
+                                let shown = item(x.clone());
                                 view! {
                                     <li
                                         class="switcher-item"
                                         class:selected=move || selected.get() == i
                                         role="option"
-                                        id=option_id(SWITCHER_LIST, i)
+                                        id=option_id(list_id, i)
                                         aria-selected=move || (selected.get() == i).to_string()
-                                        data-testid="switcher-item"
+                                        data-testid=item_testid
                                         on:mousemove=move |_| selected.set(i)
-                                        // The pick closes the switcher: the click
+                                        // The pick closes the list: the click
                                         // must not reach its handlers, gone with it.
                                         on:click=move |ev| {
                                             ev.stop_propagation();
-                                            pick(target.clone());
+                                            on_pick(x.clone());
                                         }
                                     >
-                                        {icon(super::studio::file_glyph(&path))}
-                                        <span class="switcher-path mono">{path}</span>
-                                        {is_recent.then(|| view! { <span class="badge outline">{t(T::RecentBadge)}</span> })}
+                                        {shown}
                                     </li>
                                 }
                             })
@@ -150,7 +211,8 @@ pub fn QuickSwitcher(ctx: StudioCtx) -> impl IntoView {
                             .into_any()
                     }}
                 </ul>
-                {move || results.with(Vec::is_empty).then(|| view! { <p class="empty small switcher-empty">{t(T::SwitcherEmpty)}</p> })}
+                {move || results.with(Vec::is_empty).then(|| view! { <p class="empty small switcher-empty">{empty()}</p> })}
+                {foot.map(|f| f.run())}
             </div>
         </div>
     }

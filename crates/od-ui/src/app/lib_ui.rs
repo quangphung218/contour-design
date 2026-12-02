@@ -2,7 +2,7 @@
 //! Templates): a modal, an initials tile, uploads, clipboard, file reads.
 
 use super::icons::{Glyph, icon};
-use super::tasks::live;
+use super::tasks::{Tasks, live};
 use crate::i18n::{T, t};
 use gloo_net::http::Request;
 use leptos::prelude::*;
@@ -37,13 +37,23 @@ pub fn KindLabel(
 #[component]
 pub fn Modal(
     title: String,
-    #[prop(optional)] subtitle: Option<String>,
+    #[prop(optional, into)] subtitle: MaybeProp<String>,
     glyph: Glyph,
     on_close: Callback<()>,
     #[prop(optional)] wide: bool,
+    /// More classes on the dialog (`wide`: 680 px).
+    #[prop(optional)]
+    class: &'static str,
+    /// A destructive question: the icon in the danger color.
+    #[prop(optional)]
+    danger: bool,
+    /// An `alertdialog` (a question that needs an answer) with no ×.
+    #[prop(optional)]
+    alert: bool,
     #[prop(optional, into)] testid: Option<&'static str>,
     /// A selector inside the dialog to focus on open (the safe answer)
-    /// instead of the dialog itself.
+    /// instead of the dialog itself. A text field there opens with its
+    /// text picked whole, so typing replaces it (a name to change).
     #[prop(optional, into)]
     initial_focus: Option<&'static str>,
     children: Children,
@@ -71,7 +81,11 @@ pub fn Modal(
                 .and_then(|sel| el.query_selector(sel).ok().flatten())
                 .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
             let _ = match inner {
-                Some(inner) => inner.focus(),
+                Some(inner) => inner.focus().inspect(|()| {
+                    if let Some(field) = inner.dyn_ref::<web_sys::HtmlInputElement>() {
+                        field.select();
+                    }
+                }),
                 None => el.focus(),
             };
         }
@@ -80,9 +94,9 @@ pub fn Modal(
         <div class="overlay center">
             <div class="modal-backdrop" aria-hidden="true" on:click=move |_| on_close.run(())></div>
             <div
-                class="dialog"
+                class=format!("dialog {class}")
                 class:lib-wide=wide
-                role="dialog"
+                role=if alert { "alertdialog" } else { "dialog" }
                 aria-modal="true"
                 aria-label=label
                 data-testid=testid
@@ -102,14 +116,17 @@ pub fn Modal(
                 }
             >
                 <div class="dialog-head">
-                    <span class="dialog-icon">{icon(glyph)}</span>
+                    <span class="dialog-icon" class:danger=danger>{icon(glyph)}</span>
                     <div class="grow">
                         <h2>{title}</h2>
-                        {subtitle.map(|s| view! { <p>{s}</p> })}
+                        {move || subtitle.get().map(|s| view! { <p>{s}</p> })}
                     </div>
-                    <button class="icon-btn" aria-label=t(T::Close) on:click=move |_| on_close.run(())>
-                        {icon(Glyph::Close)}
-                    </button>
+                    {(!alert).then(|| view! {
+                        <button class="icon-btn" aria-label=t(T::Close) data-testid=testid.map(|t| format!("{t}-close"))
+                            on:click=move |_| on_close.run(())>
+                            {icon(Glyph::Close)}
+                        </button>
+                    })}
                 </div>
                 {children()}
             </div>
@@ -230,6 +247,190 @@ pub fn from_dialog(ev: &web_sys::Event) -> bool {
         .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
         .and_then(|el| el.closest(".dialog").ok().flatten())
         .is_some()
+}
+
+/// Clears `shown` `ms` after it was last set to something, while `tasks`'
+/// owner is there: a toast leaves by itself, a newer one waits its full time.
+pub fn auto_clear<T: Send + Sync + 'static>(tasks: Tasks, shown: RwSignal<Option<T>>, ms: u32) {
+    let seq = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        if shown.with(Option::is_none) {
+            return;
+        }
+        let n = seq.get_value().wrapping_add(1);
+        seq.set_value(n);
+        tasks.spawn(async move {
+            gloo_timers::future::TimeoutFuture::new(ms).await;
+            if seq.try_get_value() == Some(n) {
+                shown.set(None);
+            }
+        });
+    });
+}
+
+/// A failure as a toast the user can close (`role="alert"`).
+#[component]
+pub fn ErrorToast(
+    #[prop(into)] text: Signal<Option<String>>,
+    on_close: Callback<()>,
+    testid: &'static str,
+) -> impl IntoView {
+    view! {
+        <div class="toast-region notice" aria-live="assertive">
+            {move || text.get().map(|text| view! {
+                <div class="toast error" role="alert" data-testid=testid>
+                    <span class="toast-ico">{icon(Glyph::Warning)}</span>
+                    <span class="toast-text">{text}</span>
+                    <button class="chip-x" aria-label=t(T::Close) on:click=move |_| on_close.run(())>{icon(Glyph::Close)}</button>
+                </div>
+            })}
+        </div>
+    }
+}
+
+/// A page's header: its `<h1>`, the line under it (`.page-sub`, one line
+/// long: `tests/page_header.rs`), then `children` (the page's main action).
+#[component]
+pub fn PageHead(
+    title: T,
+    #[prop(optional)] sub: Option<T>,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    view! {
+        <header class="page-head">
+            <div class="page-title">
+                <h1>{t(title)}</h1>
+                {sub.map(|s| view! { <p class="page-sub">{t(s)}</p> })}
+            </div>
+            {children.map(|c| c())}
+        </header>
+    }
+}
+
+/// A library page's search field (`.lib-search`): typing sets `query`.
+#[component]
+pub fn SearchBox(
+    query: RwSignal<String>,
+    /// Its placeholder and name.
+    label: &'static str,
+    testid: &'static str,
+    #[prop(optional)] input_ref: Option<NodeRef<leptos::html::Input>>,
+) -> impl IntoView {
+    view! {
+        <label class="lib-search">
+            {icon(Glyph::Search)}
+            <input class="input small" type="search" data-testid=testid node_ref=input_ref.unwrap_or_default()
+                placeholder=label aria-label=label
+                prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
+        </label>
+    }
+}
+
+/// A menu entry: its icon and label (`.menu-item`, `role="menuitem"`).
+pub fn menu_item(
+    glyph: Glyph,
+    label: impl IntoView + 'static,
+    testid: impl Into<Option<&'static str>>,
+    on_click: impl FnMut(web_sys::MouseEvent) + 'static,
+) -> impl IntoView {
+    item_of("menu-item", glyph, label, testid.into(), on_click)
+}
+
+/// A menu entry that deletes or drops something (`.menu-item.danger`).
+pub fn danger_item(
+    glyph: Glyph,
+    label: impl IntoView + 'static,
+    testid: impl Into<Option<&'static str>>,
+    on_click: impl FnMut(web_sys::MouseEvent) + 'static,
+) -> impl IntoView {
+    item_of("menu-item danger", glyph, label, testid.into(), on_click)
+}
+
+fn item_of(
+    class: &'static str,
+    glyph: Glyph,
+    label: impl IntoView + 'static,
+    testid: Option<&'static str>,
+    on_click: impl FnMut(web_sys::MouseEvent) + 'static,
+) -> impl IntoView {
+    view! {
+        <button type="button" class=class role="menuitem" data-testid=testid on:click=on_click>
+            {icon(glyph)}{label}
+        </button>
+    }
+}
+
+/// A "…" button and the menu it opens: a [`MenuScrim`] under the menu
+/// (a click outside or Esc closes it, the first item takes the focus) and
+/// the arrows through its items. `open` is the caller's, so a menu inside
+/// a list rebuilt under it stays open (#400).
+///
+/// [`MenuScrim`]: super::menu_scrim::MenuScrim
+#[component]
+pub fn MoreMenu(
+    open: RwSignal<bool>,
+    /// The button's name and tip, and the menu's name.
+    label: &'static str,
+    /// The button's test id.
+    testid: &'static str,
+    /// The menu's test id.
+    #[prop(optional)]
+    list_testid: Option<&'static str>,
+    /// More classes on the `.menu-wrap`.
+    #[prop(optional)]
+    wrap_class: &'static str,
+    /// More classes on the `.menu` (`up left`).
+    #[prop(optional)]
+    menu_class: &'static str,
+    /// A small button (`.icon-btn.small`).
+    #[prop(optional)]
+    small: bool,
+    /// The tip on the button's left (`data-tip-pos="left"`).
+    #[prop(optional)]
+    tip_left: bool,
+    /// No tip on the button.
+    #[prop(optional)]
+    no_tip: bool,
+    /// The button's icon, when not "…" (the files panel's "+").
+    #[prop(optional)]
+    glyph: Option<Glyph>,
+    /// The button looks pressed while the menu is open (`.active`).
+    #[prop(optional)]
+    pressed: bool,
+    #[prop(optional)] button_ref: Option<NodeRef<leptos::html::Button>>,
+    /// Placed beside the button in window coordinates
+    /// ([`anchor_style`](super::files_panel::anchor_style)): a menu in a
+    /// box that scrolls or clips. Not in `.preview` (see `menu_class`).
+    #[prop(optional)]
+    anchored: bool,
+    children: ChildrenFn,
+) -> impl IntoView {
+    let button_ref = button_ref.unwrap_or_default();
+    let style = RwSignal::new(String::new());
+    let children = StoredValue::new(children);
+    view! {
+        <div class=format!("menu-wrap {wrap_class}")>
+            <button class="icon-btn" class:small=small class:active=move || pressed && open.get() data-testid=testid node_ref=button_ref
+                aria-label=label data-tip=(!no_tip).then_some(label) data-tip-pos=tip_left.then_some("left")
+                aria-haspopup="menu" aria-expanded=move || open.get().to_string()
+                on:click=move |ev| {
+                    if anchored {
+                        style.set(super::files_panel::anchor_style(&ev, false));
+                    }
+                    open.update(|o| *o = !*o);
+                }>
+                {icon(glyph.unwrap_or(Glyph::More))}
+            </button>
+            <Show when=move || open.get()>
+                <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
+                <div class=format!("menu {menu_class}") role="menu" data-testid=list_testid aria-label=label
+                    style=move || style.get()
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                    {children.with_value(|c| c())}
+                </div>
+            </Show>
+        </div>
+    }
 }
 
 /// An inline "are you sure" line (the Projects page pattern; a blocking

@@ -1,7 +1,8 @@
 //! Keyboard shortcuts help (`?`, or from the command palette).
 
 use super::Shell;
-use super::icons::{Glyph, icon};
+use super::icons::Glyph;
+use super::lib_ui::Modal;
 use crate::i18n::{T, t};
 use leptos::prelude::*;
 
@@ -78,10 +79,6 @@ const GROUPS: [(T, &[(&str, T)]); 5] = [
 #[component]
 pub fn ShortcutsDialog() -> impl IntoView {
     let shell = Shell::get();
-    // A modal: it takes the focus, so Esc reaches it before a popup under
-    // it, and gives it back where it was (that popup, the composer).
-    let dialog = NodeRef::<leptos::html::Div>::new();
-    super::focus::focus_while_open(dialog, |_| None);
     let m = modifier();
     // Closed on the next task: closing inside a click would drop the
     // listeners the same click still reaches on its way up (microtasks run
@@ -93,52 +90,29 @@ pub fn ShortcutsDialog() -> impl IntoView {
         });
     };
     view! {
-        <div class="overlay center">
-            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| close()></div>
-            <div
-                class="dialog shortcuts"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="shortcuts-title"
-                data-testid="shortcuts"
-                tabindex="-1"
-                node_ref=dialog
-                on:keydown=move |ev: web_sys::KeyboardEvent| {
-                    if ev.key() == "Escape" {
-                        close();
-                    }
-                }
-            >
-                <div class="dialog-head">
-                    <span class="dialog-icon">{icon(Glyph::Keyboard)}</span>
-                    <h2 id="shortcuts-title">{t(T::KeyboardShortcuts)}</h2>
-                    <span class="spacer"></span>
-                    <button class="icon-btn" aria-label=t(T::Close) data-testid="shortcuts-close" on:click=move |_| close()>
-                        {icon(Glyph::Close)}
-                    </button>
-                </div>
-                <div class="dialog-body shortcut-groups">
-                    {GROUPS
-                        .iter()
-                        .map(|(title, rows)| view! {
-                            <section class="shortcut-group">
-                                <h3 class="eyebrow">{t(*title)}</h3>
-                                <dl>
-                                    {rows
-                                        .iter()
-                                        .map(|(keys, label)| view! {
-                                            <div class="shortcut-row">
-                                                <dt>{t(*label)}</dt>
-                                                <dd><kbd>{keys.replace("{m}", m).replace("{space}", t(T::KeySpace))}</kbd></dd>
-                                            </div>
-                                        })
-                                        .collect_view()}
-                                </dl>
-                            </section>
-                        })
-                        .collect_view()}
-                </div>
+        <Modal title=t(T::KeyboardShortcuts).to_owned() glyph=Glyph::Keyboard class="shortcuts" testid="shortcuts"
+            on_close=Callback::new(move |()| close())>
+            <div class="dialog-body shortcut-groups">
+                {GROUPS
+                    .iter()
+                    .map(|(title, rows)| view! {
+                        <section class="shortcut-group">
+                            <h3 class="eyebrow">{t(*title)}</h3>
+                            <dl>
+                                {rows
+                                    .iter()
+                                    .map(|(keys, label)| view! {
+                                        <div class="shortcut-row">
+                                            <dt>{t(*label)}</dt>
+                                            <dd><kbd>{keys.replace("{m}", m).replace("{space}", t(T::KeySpace))}</kbd></dd>
+                                        </div>
+                                    })
+                                    .collect_view()}
+                            </dl>
+                        </section>
+                    })
+                    .collect_view()}
             </div>
-        </div>
+        </Modal>
     }
 }

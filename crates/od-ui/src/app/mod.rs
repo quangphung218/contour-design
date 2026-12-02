@@ -532,8 +532,6 @@ const SHELL_NOTICE_MS: u32 = 8000;
 #[component]
 fn ShellNotice() -> impl IntoView {
     let shell = Shell::get();
-    let tasks = Tasks::here();
-    let shown = StoredValue::new(0u32);
     Effect::new(move |_| {
         // A Studio open has a toast of its own in the same corner: the
         // text goes there, one toast region at a time.
@@ -542,30 +540,10 @@ fn ShellNotice() -> impl IntoView {
         {
             studio.notice.try_set(Some(text));
             shell.notice.set(None);
-            return;
-        }
-        if shell.notice.with(Option::is_some) {
-            let n = shown.get_value().wrapping_add(1);
-            shown.set_value(n);
-            tasks.spawn(async move {
-                gloo_timers::future::TimeoutFuture::new(SHELL_NOTICE_MS).await;
-                if shown.get_value() == n {
-                    shell.notice.set(None);
-                }
-            });
         }
     });
-    view! {
-        <div class="toast-region notice" aria-live="assertive">
-            {move || shell.notice.get().map(|text| view! {
-                <div class="toast error" role="alert" data-testid="shell-notice">
-                    <span class="toast-ico">{icon(Glyph::Warning)}</span>
-                    <span class="toast-text">{text}</span>
-                    <button class="chip-x" aria-label=t(T::Close) on:click=move |_| shell.notice.set(None)>{icon(Glyph::Close)}</button>
-                </div>
-            })}
-        </div>
-    }
+    lib_ui::auto_clear(Tasks::here(), shell.notice, SHELL_NOTICE_MS);
+    view! { <lib_ui::ErrorToast text=shell.notice testid="shell-notice" on_close=Callback::new(move |()| shell.notice.set(None))/> }
 }
 
 /// The desktop shell's `od:menu` detail for File ▸ Open Folder…: this,

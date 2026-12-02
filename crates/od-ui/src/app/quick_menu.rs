@@ -38,7 +38,7 @@ pub async fn report_issue() -> Result<Report, String> {
         .await
         .map_err(|e| api::failure(T::ReportIssueFailed, &e))?;
     let text = v["text"].as_str().unwrap_or_default().to_owned();
-    let copied = super::export_menu::copy_text(&text).await.is_ok();
+    let copied = super::lib_ui::copy_text(&text).await.is_ok();
     api::post::<_, Value>("/api/diagnostics/open-logs", &serde_json::json!({}))
         .await
         .map_err(|e| api::failure(T::ReportIssueFailed, &e))?;
@@ -107,18 +107,8 @@ pub fn QuickMenu(#[prop(into)] rail: Signal<bool>) -> impl IntoView {
     let notice = RwSignal::new(None::<Result<String, String>>);
     // The summary to copy by hand when the clipboard refused it.
     let manual = RwSignal::new(None::<String>);
-    let seq = StoredValue::new(0u32);
-    let show = move |r: Result<String, String>| {
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
-        notice.set(Some(r));
-        tasks.spawn(async move {
-            gloo_timers::future::TimeoutFuture::new(NOTICE_MS).await;
-            if seq.get_value() == mine {
-                notice.set(None);
-            }
-        });
-    };
+    super::lib_ui::auto_clear(tasks, notice, NOTICE_MS);
+    let show = move |r: Result<String, String>| notice.set(Some(r));
     // Several steps (summary, clipboard, log folder): all of them run.
     let report = move || {
         tasks.spawn_then(report_issue(), move |res| match res {

@@ -10,6 +10,10 @@
 //! `…PageSub` keys of its file; a file with none fails, so a new way of
 //! writing the line is never skipped. Each `page-head` holds a
 //! `page-title` with the page's `<h1>` first.
+//!
+//! A page built with `lib_ui::PageHead` gives its line as `sub=T::Key`
+//! (or a variable, read as above); the `.page-sub` inside `PageHead`
+//! itself shows whatever it is given and is not a page's.
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
@@ -80,15 +84,48 @@ fn sources() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The `<PageHead …>` tag starting on `line` (and the lines after it),
+/// if one does.
+fn page_head_tag(lines: &[&str], n: usize) -> Option<String> {
+    let at = lines[n].find("<PageHead")?;
+    let mut tag = String::new();
+    for line in &lines[n..] {
+        let line = if tag.is_empty() { &line[at..] } else { line };
+        match line.find('>') {
+            Some(end) => {
+                tag.push_str(&line[..end]);
+                return Some(tag);
+            }
+            None => tag.push_str(line),
+        }
+    }
+    Some(tag)
+}
+
 /// The keys every `.page-sub` shows, and the places it found none.
 fn page_sub_keys(files: &[(String, String)]) -> (BTreeSet<String>, Vec<String>) {
     let mut keys = BTreeSet::new();
     let mut unknown = Vec::new();
     for (name, text) in files {
-        for (n, line) in text.lines().enumerate() {
-            if !line.contains("class=\"page-sub\"") {
-                continue;
-            }
+        let lines: Vec<&str> = text.lines().collect();
+        for (n, line) in lines.iter().enumerate() {
+            let shown = match page_head_tag(&lines, n) {
+                // Only what `sub=` is given: the title is a key too.
+                Some(tag) if tag.contains("sub=") => {
+                    let value = &tag[tag.find("sub=").unwrap() + 4..];
+                    value
+                        .split(|c: char| c.is_whitespace() || c == '/')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned()
+                }
+                Some(_) => continue,
+                // The component's own line shows what it is given.
+                None if line.contains("{t(s)}") && text.contains("pub fn PageHead(") => continue,
+                None if line.contains("class=\"page-sub\"") => (*line).to_owned(),
+                None => continue,
+            };
+            let line = shown.as_str();
             let direct = keys_in(line);
             if !direct.is_empty() {
                 keys.extend(direct);
@@ -145,6 +182,11 @@ fn every_page_head_leads_with_its_title() {
     for (name, text) in sources() {
         let lines: Vec<&str> = text.lines().collect();
         for (n, line) in lines.iter().enumerate() {
+            if page_head_tag(&lines, n).is_some() {
+                // `PageHead` writes the title first itself.
+                seen += 1;
+                continue;
+            }
             if !line.contains("<header class=\"page-head\"") {
                 continue;
             }
@@ -179,13 +221,26 @@ fn the_scan_finds_a_key_and_a_line_written_otherwise() {
             "c.rs".to_owned(),
             "<p class=\"page-sub\">{text}</p>".to_owned(),
         ),
+        (
+            "d.rs".to_owned(),
+            "<PageHead title=T::Nav\n    sub=T::BazPageSub>".to_owned(),
+        ),
+        (
+            "e.rs".to_owned(),
+            "let x = T::QuxPageSub;\n<PageHead title=T::Nav sub=sub/>".to_owned(),
+        ),
+        (
+            "f.rs".to_owned(),
+            "<PageHead title=T::Nav sub=sub/>".to_owned(),
+        ),
+        ("g.rs".to_owned(), "<PageHead title=T::Nav/>".to_owned()),
     ];
     let (keys, unknown) = page_sub_keys(&files);
     assert_eq!(
         keys.into_iter().collect::<Vec<_>>(),
-        ["BarPageSub", "FooPageSub"]
+        ["BarPageSub", "BazPageSub", "FooPageSub", "QuxPageSub"]
     );
-    assert_eq!(unknown, ["c.rs:1"]);
+    assert_eq!(unknown, ["c.rs:1", "f.rs:1"]);
     let i18n = "    FooPageSub => \"Short.\", \"Ngắn.\";";
     assert_eq!(
         texts(i18n, "FooPageSub"),

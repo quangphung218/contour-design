@@ -3,6 +3,7 @@
 
 use super::api;
 use super::icons::{Glyph, icon};
+use super::lib_ui::{copy_text, menu_item};
 use super::menu_scrim::MenuScrim;
 use super::studio::StudioCtx;
 use super::tasks::{self, Tasks};
@@ -618,10 +619,7 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
                         {icon(Glyph::Grid)}{t(T::SaveAsTemplate)}
                     </button>
                     <div class="menu-sep">{t(T::Handoff)}</div>
-                    <button class="menu-item" role="menuitem" data-testid="handoff-open" on:click=open_folder>
-                        {icon(Glyph::FolderOpen)}
-                        {t(T::HandoffOpenFolder)}
-                    </button>
+                    {menu_item(Glyph::FolderOpen, t(T::HandoffOpenFolder), "handoff-open", open_folder)}
                     <button class="menu-item" role="menuitem" data-testid="handoff-copy" on:click=copy_prompt>
                         {icon(Glyph::Handoff)}
                         {t(T::HandoffCopyPrompt)}
@@ -632,10 +630,7 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
                         {icon(Glyph::Markdown)}
                         {move || finalize_label(ctx)}
                     </button>
-                    <button class="menu-item" role="menuitem" data-testid="handoff-options" on:click=move |_| { open.set(false); handoff_open.set(true); }>
-                        {icon(Glyph::Settings)}
-                        {t(T::HandoffChoose)}
-                    </button>
+                    {menu_item(Glyph::Settings, t(T::HandoffChoose), "handoff-options", move |_| { open.set(false); handoff_open.set(true); })}
                 </div>
             </Show>
             <Show when=move || template_open.get()>
@@ -806,18 +801,6 @@ fn finalize_label(ctx: StudioCtx) -> &'static str {
 /// coding agent starts from.
 fn finalize(ctx: StudioCtx) {
     ctx.send_prepared(t(T::FinalizePrompt).to_owned(), None, ctx.shell);
-}
-
-/// Copies `text` to the clipboard.
-pub(super) async fn copy_text(text: &str) -> Result<(), String> {
-    let clipboard = web_sys::window()
-        .ok_or("no window")?
-        .navigator()
-        .clipboard();
-    wasm_bindgen_futures::JsFuture::from(clipboard.write_text(text))
-        .await
-        .map(|_| ())
-        .map_err(|e| format!("{e:?}"))
 }
 
 /// ` · no audio` or ` · N audio tracks` after an MP4 export, from its

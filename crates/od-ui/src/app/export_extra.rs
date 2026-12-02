@@ -2,8 +2,8 @@
 //! the design off with a chosen stack and coding agent or editor.
 
 use super::api;
-use super::export_menu::copy_text;
 use super::icons::{Glyph, icon};
+use super::lib_ui::{Modal, copy_text};
 use super::studio::StudioCtx;
 use super::tasks::{Tasks, live};
 use super::terminal;
@@ -35,13 +35,6 @@ pub fn SaveTemplateDialog(ctx: StudioCtx, open: RwSignal<bool>, status: Status) 
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let tasks = Tasks::here();
-    let input = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move |_| {
-        if let Some(el) = input.get() {
-            let _ = el.focus();
-            el.select();
-        }
-    });
     let file = StoredValue::new(file);
     let save = move || {
         let n = name.get_untracked().trim().to_owned();
@@ -72,42 +65,31 @@ pub fn SaveTemplateDialog(ctx: StudioCtx, open: RwSignal<bool>, status: Status) 
         });
     };
     view! {
-        <div class="overlay center"
-            on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Escape" { close_later(tasks, open); }>
-            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| close_later(tasks, open)></div>
-            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="template-title" data-testid="template-dialog">
-                <div class="dialog-head">
-                    <span class="dialog-icon">{icon(Glyph::Grid)}</span>
-                    <div class="grow">
-                        <h2 id="template-title">{t(T::SaveAsTemplate)}</h2>
-                        <p>{t(T::SaveTemplateBody)}</p>
-                    </div>
-                    <button class="icon-btn" aria-label=t(T::Close) on:click=move |_| close_later(tasks, open)>{icon(Glyph::Close)}</button>
-                </div>
-                <div class="dialog-body">
-                    <label class="field">
-                        <span>{t(T::TemplateName)}</span>
-                        <input class="input" data-testid="template-name" node_ref=input
-                            prop:value=move || name.get() on:input=live(move |ev| name.set(event_target_value(&ev)))
-                            on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" { ev.prevent_default(); save(); }/>
-                    </label>
-                    <label class="field">
-                        <span>{t(T::TemplateDescription)}</span>
-                        <textarea class="input" rows="3" data-testid="template-description" placeholder=t(T::TemplateDescriptionHint)
-                            prop:value=move || description.get() on:input=live(move |ev| description.set(event_target_value(&ev)))></textarea>
-                    </label>
-                    {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
-                </div>
-                <div class="dialog-foot">
-                    <button class="btn ghost" on:click=move |_| close_later(tasks, open)>{t(T::Cancel)}</button>
-                    <button class="btn primary" data-testid="template-save" disabled=move || busy.get() || name.with(|n| n.trim().is_empty())
-                        on:click=move |_| save()>
-                        {move || busy.get().then(|| view! { <span class="spinner on-accent"></span> })}
-                        {t(T::Save)}
-                    </button>
-                </div>
+        <Modal title=t(T::SaveAsTemplate).to_owned() subtitle=t(T::SaveTemplateBody).to_owned() glyph=Glyph::Grid
+            testid="template-dialog" initial_focus="[data-testid=template-name]" on_close=Callback::new(move |()| close_later(tasks, open))>
+            <div class="dialog-body">
+                <label class="field">
+                    <span>{t(T::TemplateName)}</span>
+                    <input class="input" data-testid="template-name"
+                        prop:value=move || name.get() on:input=live(move |ev| name.set(event_target_value(&ev)))
+                        on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" { ev.prevent_default(); save(); }/>
+                </label>
+                <label class="field">
+                    <span>{t(T::TemplateDescription)}</span>
+                    <textarea class="input" rows="3" data-testid="template-description" placeholder=t(T::TemplateDescriptionHint)
+                        prop:value=move || description.get() on:input=live(move |ev| description.set(event_target_value(&ev)))></textarea>
+                </label>
+                {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
             </div>
-        </div>
+            <div class="dialog-foot">
+                <button class="btn ghost" on:click=move |_| close_later(tasks, open)>{t(T::Cancel)}</button>
+                <button class="btn primary" data-testid="template-save" disabled=move || busy.get() || name.with(|n| n.trim().is_empty())
+                    on:click=move |_| save()>
+                    {move || busy.get().then(|| view! { <span class="spinner on-accent"></span> })}
+                    {t(T::Save)}
+                </button>
+            </div>
+        </Modal>
     }
 }
 
@@ -155,55 +137,44 @@ pub fn HandoffDialog(ctx: StudioCtx, open: RwSignal<bool>, status: Status) -> im
         });
     };
     view! {
-        <div class="overlay center"
-            on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Escape" { close_later(tasks, open); }>
-            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| close_later(tasks, open)></div>
-            <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="handoff-title" data-testid="handoff-dialog">
-                <div class="dialog-head">
-                    <span class="dialog-icon">{icon(Glyph::Handoff)}</span>
-                    <div class="grow">
-                        <h2 id="handoff-title">{t(T::HandoffChoose)}</h2>
-                        <p>{t(T::HandoffBody)}</p>
-                    </div>
-                    <button class="icon-btn" aria-label=t(T::Close) on:click=move |_| close_later(tasks, open)>{icon(Glyph::Close)}</button>
-                </div>
-                <div class="dialog-body">
-                    <div class="row tight">
-                        <label class="field grow">
-                            <span>{t(T::HandoffFramework)}</span>
-                            <select class="input" data-testid="handoff-framework" on:change=live(move |ev| framework.set(Framework::from_key(&event_target_value(&ev))))>
-                                {Framework::ALL.into_iter().map(|f| view! {
-                                    <option value=f.key() selected=move || framework.get() == f>{f.name().unwrap_or(t(T::HandoffExistingStack))}</option>
-                                }).collect_view()}
-                            </select>
-                        </label>
-                        <label class="field grow">
-                            <span>{t(T::HandoffTarget)}</span>
-                            <select class="input" data-testid="handoff-target" on:change=live(move |ev| target.set(Target::from_key(&event_target_value(&ev))))>
-                                {Target::ALL.into_iter().map(|x| view! {
-                                    <option value=x.key() selected=move || target.get() == x>{x.name()}</option>
-                                }).collect_view()}
-                            </select>
-                        </label>
-                    </div>
-                    <label class="field">
-                        <span>{t(T::HandoffPrompt)}</span>
-                        <textarea class="input mono" rows="9" readonly data-testid="handoff-prompt"
-                            prop:value=move || prompt().unwrap_or_default()></textarea>
+        <Modal title=t(T::HandoffChoose).to_owned() subtitle=t(T::HandoffBody).to_owned() glyph=Glyph::Handoff class="wide"
+            testid="handoff-dialog" on_close=Callback::new(move |()| close_later(tasks, open))>
+            <div class="dialog-body">
+                <div class="row tight">
+                    <label class="field grow">
+                        <span>{t(T::HandoffFramework)}</span>
+                        <select class="input" data-testid="handoff-framework" on:change=live(move |ev| framework.set(Framework::from_key(&event_target_value(&ev))))>
+                            {Framework::ALL.into_iter().map(|f| view! {
+                                <option value=f.key() selected=move || framework.get() == f>{f.name().unwrap_or(t(T::HandoffExistingStack))}</option>
+                            }).collect_view()}
+                        </select>
                     </label>
-                    {move || info.get().and_then(Result::err).map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
+                    <label class="field grow">
+                        <span>{t(T::HandoffTarget)}</span>
+                        <select class="input" data-testid="handoff-target" on:change=live(move |ev| target.set(Target::from_key(&event_target_value(&ev))))>
+                            {Target::ALL.into_iter().map(|x| view! {
+                                <option value=x.key() selected=move || target.get() == x>{x.name()}</option>
+                            }).collect_view()}
+                        </select>
+                    </label>
                 </div>
-                <div class="dialog-foot">
-                    <button class="btn ghost" on:click=move |_| close_later(tasks, open)>{t(T::Cancel)}</button>
-                    <button class="btn primary" data-testid="handoff-go" disabled=move || prompt().is_none() on:click=move |_| go()>
-                        {move || if target.get().is_cli() {
-                            view! { {icon(Glyph::Terminal)}{t(T::HandoffCopyOpenTerminal)} }.into_any()
-                        } else {
-                            view! { {icon(Glyph::ExternalLink)}{tf(T::HandoffCopyOpenEditor, &[target.get().name()])} }.into_any()
-                        }}
-                    </button>
-                </div>
+                <label class="field">
+                    <span>{t(T::HandoffPrompt)}</span>
+                    <textarea class="input mono" rows="9" readonly data-testid="handoff-prompt"
+                        prop:value=move || prompt().unwrap_or_default()></textarea>
+                </label>
+                {move || info.get().and_then(Result::err).map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
             </div>
-        </div>
+            <div class="dialog-foot">
+                <button class="btn ghost" on:click=move |_| close_later(tasks, open)>{t(T::Cancel)}</button>
+                <button class="btn primary" data-testid="handoff-go" disabled=move || prompt().is_none() on:click=move |_| go()>
+                    {move || if target.get().is_cli() {
+                        view! { {icon(Glyph::Terminal)}{t(T::HandoffCopyOpenTerminal)} }.into_any()
+                    } else {
+                        view! { {icon(Glyph::ExternalLink)}{tf(T::HandoffCopyOpenEditor, &[target.get().name()])} }.into_any()
+                    }}
+                </button>
+            </div>
+        </Modal>
     }
 }

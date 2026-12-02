@@ -7,9 +7,10 @@
 
 use super::api;
 use super::drafts::Move;
-use super::export_menu::{copy_text, download};
+use super::export_menu::download;
 use super::file_state::Save;
 use super::icons::{Glyph, icon};
+use super::lib_ui::{Modal, MoreMenu, copy_text, menu_item};
 use super::menu_scrim::MenuScrim;
 use super::studio::{StudioCtx, file_glyph};
 use super::tasks::{Tasks, live};
@@ -74,7 +75,6 @@ pub struct FilesUi {
     pub ds_job: RwSignal<Option<super::project_actions::DsJob>>,
     /// Info toast (copied, uploaded…); errors go to the Studio notice.
     pub toast: RwSignal<Option<String>>,
-    toast_seq: StoredValue<u32>,
     /// Tasks of the Studio that made it.
     tasks: Tasks,
 }
@@ -99,7 +99,6 @@ impl FilesUi {
             ds_job: RwSignal::new(None),
             live: RwSignal::new(Vec::new()),
             toast: RwSignal::new(None),
-            toast_seq: StoredValue::new(0),
             tasks: Tasks::here(),
         }
     }
@@ -109,17 +108,9 @@ impl FilesUi {
         expect_context::<Self>()
     }
 
-    /// Shows `text` for a few seconds.
+    /// Shows `text` for a few seconds ([`FilesToast`]).
     pub fn say(self, text: String) {
-        let n = self.toast_seq.get_value().wrapping_add(1);
-        self.toast_seq.set_value(n);
         self.toast.set(Some(text));
-        self.tasks.spawn(async move {
-            gloo_timers::future::TimeoutFuture::new(TOAST_MS).await;
-            if self.toast_seq.try_get_value() == Some(n) {
-                self.toast.set(None);
-            }
-        });
     }
 
     /// Re-reads the folder list (empty folders are not in the file list)
@@ -485,44 +476,15 @@ pub fn FilesPanel(ctx: StudioCtx) -> impl IntoView {
                         upload_and_report(ctx, ui, files, ui.scope.get_untracked());
                     })
                 />
-                <div class="menu-wrap">
-                    <button
-                        class="icon-btn"
-                        aria-label=t(T::NewFileMenu)
-                        data-tip=t(T::NewFileMenu)
-                        data-tip-pos="left"
-                        aria-haspopup="menu"
-                        aria-expanded=move || new_open.get().to_string()
-                        data-testid="files-new"
-                        on:click=move |_| new_open.update(|o| *o = !*o)
-                    >
-                        {icon(Glyph::Add)}
-                    </button>
-                    <Show when=move || new_open.get()>
-                        <MenuScrim on_close=move || new_open.set(false)/>
-                        <div class="menu" role="menu" data-testid="files-new-menu">
-                            <button class="menu-item" role="menuitem" data-testid="files-upload" on:click=pick_upload>
-                                {icon(Glyph::Upload)}{t(T::UploadFiles)}
-                            </button>
-                            <button class="menu-item" role="menuitem" data-testid="files-paste" on:click=move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::PasteText(ui.scope.get_untracked()))); }>
-                                {icon(Glyph::Clipboard)}{t(T::PasteAsFile)}
-                            </button>
-                            <div class="menu-sep">{t(T::CreateNew)}</div>
-                            <button class="menu-item" role="menuitem" data-testid="files-new-document" on:click=move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewDocument(ui.scope.get_untracked()))); }>
-                                {icon(Glyph::Markdown)}{t(T::NewDocument)}
-                            </button>
-                            <button class="menu-item" role="menuitem" data-testid="files-new-page" on:click=move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewPage(ui.scope.get_untracked()))); }>
-                                {icon(Glyph::Pages)}{t(T::NewPage)}
-                            </button>
-                            <button class="menu-item" role="menuitem" data-testid="files-new-sketch" on:click=move |_| { new_open.set(false); super::sketch::new_sketch(ctx, ui, ui.scope.get_untracked()); }>
-                                {icon(Glyph::Sketch)}{t(T::NewSketch)}
-                            </button>
-                            <button class="menu-item" role="menuitem" data-testid="files-new-folder" on:click=move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewFolder(ui.scope.get_untracked()))); }>
-                                {icon(Glyph::FolderAdd)}{t(T::NewFolder)}
-                            </button>
-                        </div>
-                    </Show>
-                </div>
+                <MoreMenu open=new_open label=t(T::NewFileMenu) testid="files-new" list_testid="files-new-menu" glyph=Glyph::Add tip_left=true>
+                    {menu_item(Glyph::Upload, t(T::UploadFiles), "files-upload", pick_upload)}
+                    {menu_item(Glyph::Clipboard, t(T::PasteAsFile), "files-paste", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::PasteText(ui.scope.get_untracked()))); })}
+                    <div class="menu-sep">{t(T::CreateNew)}</div>
+                    {menu_item(Glyph::Markdown, t(T::NewDocument), "files-new-document", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewDocument(ui.scope.get_untracked()))); })}
+                    {menu_item(Glyph::Pages, t(T::NewPage), "files-new-page", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewPage(ui.scope.get_untracked()))); })}
+                    {menu_item(Glyph::Sketch, t(T::NewSketch), "files-new-sketch", move |_| { new_open.set(false); super::sketch::new_sketch(ctx, ui, ui.scope.get_untracked()); })}
+                    {menu_item(Glyph::FolderAdd, t(T::NewFolder), "files-new-folder", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewFolder(ui.scope.get_untracked()))); })}
+                </MoreMenu>
                 <button class="icon-btn" aria-label=t(T::QuickOpen) data-tip=t(T::QuickOpen) data-tip-pos="left" data-testid="open-switcher" on:click=move |_| ctx.switcher_open.set(true)>
                     {icon(Glyph::Search)}
                 </button>
@@ -904,7 +866,7 @@ fn RowMenu(ctx: StudioCtx, ui: FilesUi, key: String) -> impl IntoView {
                     <button class="menu-item" role="menuitem" data-testid="row-open-folder" on:click=move |_| { close(); ui.scope.set(d1.clone()); }>{icon(Glyph::FolderOpen)}{t(T::OpenThisFolder)}</button>
                     <button class="menu-item" role="menuitem" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::NewDocument(d2.clone()))); }>{icon(Glyph::Markdown)}{t(T::NewDocumentHere)}</button>
                     <button class="menu-item" role="menuitem" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::NewFolder(d3.clone()))); }>{icon(Glyph::FolderAdd)}{t(T::NewFolderHere)}</button>
-                    <button class="menu-item" role="menuitem" data-testid="row-zip-folder" on:click=move |_| {
+                    {menu_item(Glyph::Download, t(T::DownloadZip), "row-zip-folder", move |_| {
                         close();
                         let dir = d4.clone();
                         ctx.tasks.spawn(async move {
@@ -917,7 +879,7 @@ fn RowMenu(ctx: StudioCtx, ui: FilesUi, key: String) -> impl IntoView {
                                 Err(e) => ctx.notice.set(Some(ctx.failed_to(T::DownloadFailed, &e))),
                             }
                         });
-                    }>{icon(Glyph::Download)}{t(T::DownloadZip)}</button>
+                    })}
                     <button class="menu-item" role="menuitem" on:click=move |_| { close(); copy_path(ctx, ui, &d5, false); }>{icon(Glyph::Link)}{t(T::CopyPath)}</button>
                     <button class="menu-item" role="menuitem" data-testid="row-move-folder" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::Move(vec![format!("{d6}/")]))); }>{icon(Glyph::FolderMove)}{t(T::MoveTo)}</button>
                     <div class="menu-sep"></div>
@@ -1086,13 +1048,6 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let dialog_tasks = Tasks::here();
-    let input = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move |_| {
-        if let Some(el) = input.get() {
-            let _ = el.focus();
-            el.select();
-        }
-    });
     let (title, glyph, confirm, danger) = match &dialog {
         Dialog::NewFolder(_) => (t(T::NewFolder), Glyph::FolderAdd, t(T::Create), false),
         Dialog::NewDocument(_) => (t(T::NewDocument), Glyph::Markdown, t(T::Create), false),
@@ -1312,60 +1267,49 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
     };
     let cancel = move || ui.close_dialog();
     view! {
-        <div class="overlay center"
-            on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Escape" { cancel(); }>
-            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| cancel()></div>
-            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="file-dialog-title" data-testid="file-dialog">
-                <div class="dialog-head">
-                    <span class="dialog-icon" class:danger=danger>{icon(glyph)}</span>
-                    <div class="grow">
-                        <h2 id="file-dialog-title">{title}</h2>
-                        {body.map(|b| view! { <p>{b}</p> })}
-                    </div>
-                    <button class="icon-btn" aria-label=t(T::Close) on:click=move |_| cancel()>{icon(Glyph::Close)}</button>
-                </div>
-                <div class="dialog-body">
-                    {needs_name.then(|| view! {
-                        <label class="field">
-                            <span>{if is_paste { t(T::FileName) } else { t(T::Name) }}</span>
-                            <input class="input" data-testid="file-dialog-name" node_ref=input
-                                prop:value=move || name.get()
-                                on:input=live(move |ev| name.set(event_target_value(&ev)))
-                                on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" && !is_paste { ev.prevent_default(); submit(); }/>
-                        </label>
-                    })}
-                    {is_paste.then(|| view! {
-                        <label class="field">
-                            <span>{t(T::PastedText)}</span>
-                            <textarea class="input mono" rows="8" data-testid="file-dialog-text"
-                                prop:value=move || text.get()
-                                on:input=live(move |ev| text.set(event_target_value(&ev)))></textarea>
-                        </label>
-                    })}
-                    {targets.map(|list| view! {
-                        <label class="field">
-                            <span>{t(T::DestinationFolder)}</span>
-                            <select class="input" data-testid="file-dialog-dest" on:change=live(move |ev| dest.set(event_target_value(&ev)))>
-                                {list.into_iter().map(|d| {
-                                    let label = if d.is_empty() { t(T::ProjectRoot).to_owned() } else { d.clone() };
-                                    view! { <option value=d.clone() selected=move || dest.get() == d>{label}</option> }
-                                }).collect_view()}
-                            </select>
-                        </label>
-                    })}
-                    {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
-                </div>
-                <div class="dialog-foot">
-                    <button class="btn ghost" on:click=move |_| cancel()>{t(T::Cancel)}</button>
-                    <button class="btn" class:primary=!danger class:danger=danger data-testid="file-dialog-confirm"
-                        disabled=move || busy.get() || (needs_name && name.with(|n| n.trim().is_empty()))
-                        on:click=move |_| submit()>
-                        {move || busy.get().then(|| view! { <span class="spinner on-accent"></span> })}
-                        {confirm}
-                    </button>
-                </div>
+        <Modal title=title.to_owned() subtitle=body glyph=glyph danger=danger testid="file-dialog"
+            initial_focus="[data-testid=file-dialog-name]" on_close=Callback::new(move |()| cancel())>
+            <div class="dialog-body">
+                {needs_name.then(|| view! {
+                    <label class="field">
+                        <span>{if is_paste { t(T::FileName) } else { t(T::Name) }}</span>
+                        <input class="input" data-testid="file-dialog-name"
+                            prop:value=move || name.get()
+                            on:input=live(move |ev| name.set(event_target_value(&ev)))
+                            on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Enter" && !is_paste { ev.prevent_default(); submit(); }/>
+                    </label>
+                })}
+                {is_paste.then(|| view! {
+                    <label class="field">
+                        <span>{t(T::PastedText)}</span>
+                        <textarea class="input mono" rows="8" data-testid="file-dialog-text"
+                            prop:value=move || text.get()
+                            on:input=live(move |ev| text.set(event_target_value(&ev)))></textarea>
+                    </label>
+                })}
+                {targets.map(|list| view! {
+                    <label class="field">
+                        <span>{t(T::DestinationFolder)}</span>
+                        <select class="input" data-testid="file-dialog-dest" on:change=live(move |ev| dest.set(event_target_value(&ev)))>
+                            {list.into_iter().map(|d| {
+                                let label = if d.is_empty() { t(T::ProjectRoot).to_owned() } else { d.clone() };
+                                view! { <option value=d.clone() selected=move || dest.get() == d>{label}</option> }
+                            }).collect_view()}
+                        </select>
+                    </label>
+                })}
+                {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
             </div>
-        </div>
+            <div class="dialog-foot">
+                <button class="btn ghost" on:click=move |_| cancel()>{t(T::Cancel)}</button>
+                <button class="btn" class:primary=!danger class:danger=danger data-testid="file-dialog-confirm"
+                    disabled=move || busy.get() || (needs_name && name.with(|n| n.trim().is_empty()))
+                    on:click=move |_| submit()>
+                    {move || busy.get().then(|| view! { <span class="spinner on-accent"></span> })}
+                    {confirm}
+                </button>
+            </div>
+        </Modal>
     }
 }
 
@@ -1402,18 +1346,10 @@ pub fn TabLauncher(ctx: StudioCtx) -> impl IntoView {
                     <button class="menu-item" role="menuitem" data-testid="launch-open-file" on:click=move |_| { close(); ctx.switcher_open.set(true); }>
                         {icon(Glyph::Search)}{t(T::OpenFileEllipsis)}<span class="menu-hint">{format!("{}P", super::shortcuts::modifier())}</span>
                     </button>
-                    <button class="menu-item" role="menuitem" data-testid="launch-new-document" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::NewDocument(String::new()))); }>
-                        {icon(Glyph::Markdown)}{t(T::NewDocument)}
-                    </button>
-                    <button class="menu-item" role="menuitem" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::NewPage(String::new()))); }>
-                        {icon(Glyph::Pages)}{t(T::NewPage)}
-                    </button>
-                    <button class="menu-item" role="menuitem" on:click=move |_| { close(); super::sketch::new_sketch(ctx, ui, String::new()); }>
-                        {icon(Glyph::Sketch)}{t(T::NewSketch)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="new-terminal" on:click=move |_| { close(); terminal::open(ctx); }>
-                        {icon(Glyph::Terminal)}{t(T::NewTerminal)}
-                    </button>
+                    {menu_item(Glyph::Markdown, t(T::NewDocument), "launch-new-document", move |_| { close(); ui.dialog.set(Some(Dialog::NewDocument(String::new()))); })}
+                    {menu_item(Glyph::Pages, t(T::NewPage), None, move |_| { close(); ui.dialog.set(Some(Dialog::NewPage(String::new()))); })}
+                    {menu_item(Glyph::Sketch, t(T::NewSketch), None, move |_| { close(); super::sketch::new_sketch(ctx, ui, String::new()); })}
+                    {menu_item(Glyph::Terminal, t(T::NewTerminal), "new-terminal", move |_| { close(); terminal::open(ctx); })}
                 </div>
             </Show>
         </div>
@@ -1428,6 +1364,7 @@ pub fn TabLauncher(ctx: StudioCtx) -> impl IntoView {
 #[component]
 pub fn FilesToast() -> impl IntoView {
     let ui = FilesUi::get();
+    super::lib_ui::auto_clear(ui.tasks, ui.toast, TOAST_MS);
     view! {
         <div class="toast-region" aria-live="polite">
             {move || ui.toast.get().map(|text| view! {

@@ -6,6 +6,7 @@ use super::chat_view::{ChatItem, ItemKind, render_block};
 use super::export_menu::download;
 use super::follow::{JumpToLatest, StickToBottom};
 use super::icons::{Glyph, icon};
+use super::lib_ui::menu_item;
 use super::sse::Sse;
 use super::studio::StudioCtx;
 use super::tasks::{self, Tasks, live};
@@ -386,14 +387,8 @@ pub(super) fn TranscriptMenu(ctx: StudioCtx) -> impl IntoView {
             </button>
             <Show when=move || open.get()>
                 <div class="menu" role="menu">
-                    <button class="menu-item" role="menuitem" data-testid="export-md" on:click=move |_| export("md")>
-                        {icon(Glyph::Markdown)}
-                        {t(T::ExportMarkdown)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="export-json" on:click=move |_| export("json")>
-                        {icon(Glyph::Braces)}
-                        {t(T::ExportJson)}
-                    </button>
+                    {menu_item(Glyph::Markdown, t(T::ExportMarkdown), "export-md", move |_| export("md"))}
+                    {menu_item(Glyph::Braces, t(T::ExportJson), "export-json", move |_| export("json"))}
                 </div>
             </Show>
         </div>

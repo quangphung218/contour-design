@@ -4,6 +4,7 @@
 use super::api;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::Near;
+use super::lib_ui::menu_item;
 use super::menu_scrim::MenuScrim;
 use super::presenter::{DeckChannel, channel_name};
 use super::studio::StudioCtx;
@@ -362,18 +363,10 @@ fn PresentMenu(ctx: StudioCtx) -> impl IntoView {
                 // fixed menu would be placed against `.preview`, a size
                 // container, not the window.
                 <div class="menu up" role="menu" data-testid="present-menu">
-                    <button class="menu-item" role="menuitem" data-testid="present-tab" on:click=move |_| { open.set(false); present_in_tab(ctx); }>
-                        {icon(Glyph::Present)}{t(T::PresentInTab)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="present-fullscreen" on:click=move |_| { open.set(false); fullscreen(); }>
-                        {icon(Glyph::Fullscreen)}{t(T::PresentFullscreen)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="present-new-tab" on:click=move |_| { open.set(false); new_tab(); }>
-                        {icon(Glyph::ExternalLink)}{t(T::PresentNewTab)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="present-presenter" on:click=move |_| { open.set(false); presenter(); }>
-                        {icon(Glyph::Presenter)}{t(T::PresenterView)}
-                    </button>
+                    {menu_item(Glyph::Present, t(T::PresentInTab), "present-tab", move |_| { open.set(false); present_in_tab(ctx); })}
+                    {menu_item(Glyph::Fullscreen, t(T::PresentFullscreen), "present-fullscreen", move |_| { open.set(false); fullscreen(); })}
+                    {menu_item(Glyph::ExternalLink, t(T::PresentNewTab), "present-new-tab", move |_| { open.set(false); new_tab(); })}
+                    {menu_item(Glyph::Presenter, t(T::PresenterView), "present-presenter", move |_| { open.set(false); presenter(); })}
                 </div>
             </Show>
         </div>

@@ -8,6 +8,7 @@ use super::composer::{
 };
 use super::follow::{JumpToLatest, StickToBottom};
 use super::icons::{Glyph, icon};
+use super::lib_ui::{MoreMenu, menu_item};
 use super::preview_comments::comment_label;
 use super::preview_tools::DeliverableWarning;
 use super::studio::{StudioCtx, StudioPhase, conversation_title, main_conversations};
@@ -1814,66 +1815,41 @@ where
     let shell = Shell::get();
     let more = StoredValue::new(more);
     let run_step = StoredValue::new_local(run_step);
+    // Up, over the turn it belongs to: the latest turn ends the list.
     view! {
-        <div class="menu-wrap next-more">
-            <button class="icon-btn small" data-testid="next-more" aria-haspopup="menu"
-                aria-label=t(T::MoreActions) data-tip=t(T::MoreActions)
-                aria-expanded=move || open.get().to_string() class:active=move || open.get()
-                on:click=move |_| open.update(|o| *o = !*o)>
-                {icon(Glyph::More)}
-            </button>
-            <Show when=move || open.get()>
-                <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
-                // Up, over the turn it belongs to: the latest turn ends the list.
-                <div class="menu up left" role="menu" data-testid="next-more-menu" aria-label=t(T::MoreActions)
-                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
-                    {more.get_value().into_iter().map(|step| {
-                        let (glyph, label, testid) = step_face(&step);
-                        view! {
-                            <button class="menu-item" role="menuitem" data-testid=testid
-                                on:click=move |_| {
-                                    open.set(false);
-                                    run_step.with_value(|run| run(&step));
-                                }>
-                                {icon(glyph)}<span class="next-text">{label}</span>
-                            </button>
+        <MoreMenu open=open label=t(T::MoreActions) testid="next-more" list_testid="next-more-menu"
+            wrap_class="next-more" menu_class="up left" small=true pressed=true>
+            {more.get_value().into_iter().map(|step| {
+                let (glyph, label, testid) = step_face(&step);
+                let label = view! { <span class="next-text">{label}</span> };
+                menu_item(glyph, label, testid, move |_| {
+                    open.set(false);
+                    run_step.with_value(|run| run(&step));
+                })
+            }).collect_view()}
+            // The way out: on a phone the Export menu sits on the
+            // Preview pane, so this opens it there.
+            {export.then(|| menu_item(Glyph::Export, t(T::Export), "next-export", move |_| {
+                open.set(false);
+                ctx.pane.set(super::studio::NarrowPane::Preview);
+                ctx.export_open.set(true);
+            }))}
+            {toolbox.then(|| crate::toolbox::FEATURED.iter().filter_map(|id| crate::toolbox::find(id)).map(|a| view! {
+                <button class="menu-item" role="menuitem" data-testid="next-toolbox" data-action=a.id
+                    on:click=move |_| {
+                        open.set(false);
+                        if let Some(sources) = sources {
+                            super::composer::apply_toolbox(a, sources, ctx.chat.context, ctx.draft);
                         }
-                    }).collect_view()}
-                    // The way out: on a phone the Export menu sits on the
-                    // Preview pane, so this opens it there.
-                    {export.then(|| view! {
-                        <button class="menu-item" role="menuitem" data-testid="next-export"
-                            on:click=move |_| {
-                                open.set(false);
-                                ctx.pane.set(super::studio::NarrowPane::Preview);
-                                ctx.export_open.set(true);
-                            }>
-                            {icon(Glyph::Export)}{t(T::Export)}
-                        </button>
-                    })}
-                    {toolbox.then(|| crate::toolbox::FEATURED.iter().filter_map(|id| crate::toolbox::find(id)).map(|a| view! {
-                        <button class="menu-item" role="menuitem" data-testid="next-toolbox" data-action=a.id
-                            on:click=move |_| {
-                                open.set(false);
-                                if let Some(sources) = sources {
-                                    super::composer::apply_toolbox(a, sources, ctx.chat.context, ctx.draft);
-                                }
-                            }>
-                            {icon(Glyph::Sparkle)}{t(a.title)}
-                        </button>
-                    }).collect_view())}
-                    {offer_skill.then(|| view! {
-                        <button class="menu-item" role="menuitem" data-testid="next-save-skill"
-                            on:click=move |_| {
-                                open.set(false);
-                                super::chat_ops::save_as_skill(ctx, shell);
-                            }>
-                            {icon(Glyph::Sparkle)}{t(T::SaveAsSkill)}
-                        </button>
-                    })}
-                </div>
-            </Show>
-        </div>
+                    }>
+                    {icon(Glyph::Sparkle)}{t(a.title)}
+                </button>
+            }).collect_view())}
+            {offer_skill.then(|| menu_item(Glyph::Sparkle, t(T::SaveAsSkill), "next-save-skill", move |_| {
+                open.set(false);
+                super::chat_ops::save_as_skill(ctx, shell);
+            }))}
+        </MoreMenu>
     }
 }
 

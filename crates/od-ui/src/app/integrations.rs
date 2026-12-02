@@ -4,6 +4,7 @@
 //! for claude, codex and cursor); "Use everywhere" (CLI, MCP, HTTP API).
 
 use super::icons::{Glyph, icon};
+use super::lib_ui::PageHead;
 use super::mcp_settings::{McpSection, McpServers};
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
@@ -54,12 +55,7 @@ pub fn Integrations() -> impl IntoView {
     };
     view! {
         <section class="page narrow integrations" data-testid="integrations">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::NavIntegrations)}</h1>
-                    <p class="page-sub">{t(T::IntegrationsIntro)}</p>
-                </div>
-            </header>
+            <PageHead title=T::NavIntegrations sub=T::IntegrationsIntro/>
             <div class="segmented integration-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {tab_button(Tab::Mcp, Glyph::Mcp, T::McpTitle, T::ExternalTools, "tab-mcp")}
                 {tab_button(Tab::Agents, Glyph::Agent, T::ConnectAgentTab, T::ConnectAgents, "tab-agents")}

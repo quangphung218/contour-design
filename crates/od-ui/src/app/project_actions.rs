@@ -3,9 +3,9 @@
 //! system is ready and offers to use it here) and duplicate the project.
 
 use super::api;
-use super::files_panel::{FilesUi, anchor_style};
+use super::files_panel::FilesUi;
 use super::icons::{Glyph, icon};
-use super::menu_scrim::MenuScrim;
+use super::lib_ui::{MoreMenu, menu_item};
 use super::studio::StudioCtx;
 use super::tasks::Tasks;
 use crate::i18n::{T, t, tf};
@@ -156,33 +156,16 @@ fn duplicate_now(ctx: StudioCtx, release: super::leave_guard::Release) {
 pub fn ProjectMenu(ctx: StudioCtx) -> impl IntoView {
     let ui = FilesUi::get();
     let open = RwSignal::new(false);
-    let pos = RwSignal::new(String::new());
     let running = move || ui.ds_job.with(|j| matches!(j, Some(DsJob::Running(_))));
     view! {
-        <div class="menu-wrap">
-            <button class="icon-btn" aria-label=t(T::ProjectActions) data-tip=t(T::ProjectActions) data-tip-pos="left"
-                aria-haspopup="menu" aria-expanded=move || open.get().to_string() data-testid="project-menu"
-                on:click=move |ev| { pos.set(anchor_style(&ev, false)); open.update(|o| *o = !*o); }>
-                {icon(Glyph::More)}
+        <MoreMenu open=open label=t(T::ProjectActions) testid="project-menu" list_testid="project-menu-list" tip_left=true anchored=true>
+            {menu_item(Glyph::Refresh, t(T::RefreshFiles), "project-refresh", move |_| { open.set(false); ui.changed(ctx); })}
+            <button class="menu-item" role="menuitem" data-testid="project-ds" disabled=running
+                on:click=move |_| { open.set(false); start(ctx, ui); }>
+                {icon(Glyph::DesignSystem)}{t(T::DsFromProject)}
             </button>
-            <Show when=move || open.get()>
-                <MenuScrim on_close=move || open.set(false)/>
-                <div class="menu" role="menu" data-testid="project-menu-list" style=move || pos.get()>
-                    <button class="menu-item" role="menuitem" data-testid="project-refresh"
-                        on:click=move |_| { open.set(false); ui.changed(ctx); }>
-                        {icon(Glyph::Refresh)}{t(T::RefreshFiles)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="project-ds" disabled=running
-                        on:click=move |_| { open.set(false); start(ctx, ui); }>
-                        {icon(Glyph::DesignSystem)}{t(T::DsFromProject)}
-                    </button>
-                    <button class="menu-item" role="menuitem" data-testid="project-duplicate"
-                        on:click=move |_| { open.set(false); duplicate(ctx); }>
-                        {icon(Glyph::Duplicate)}{t(T::DuplicateProject)}
-                    </button>
-                </div>
-            </Show>
-        </div>
+            {menu_item(Glyph::Duplicate, t(T::DuplicateProject), "project-duplicate", move |_| { open.set(false); duplicate(ctx); })}
+        </MoreMenu>
     }
 }
 

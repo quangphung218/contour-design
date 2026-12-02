@@ -8,7 +8,7 @@ use super::export_menu::download;
 use super::files_panel::anchor_style;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
-use super::lib_ui::{KindLabel, Modal, copy_text, query_param};
+use super::lib_ui::{KindLabel, Modal, PageHead, SearchBox, copy_text, query_param};
 use super::menu_scrim::MenuScrim;
 use super::tasks::{Tasks, live};
 use crate::i18n::{T, locale, t, tf};
@@ -150,12 +150,7 @@ pub fn TemplatesPage() -> impl IntoView {
     };
     view! {
         <section class="page wide lib-page" data-testid="templates-page">
-            <header class="page-head">
-                <div class="page-title">
-                    <h1>{t(T::NavTemplates)}</h1>
-                    <p class="page-sub">{t(T::TemplatesPageSub)}</p>
-                </div>
-            </header>
+            <PageHead title=T::NavTemplates sub=T::TemplatesPageSub/>
             <div class="segmented lib-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true)>
                 {tab_button(Tab::Design, T::DesignTemplates, "design")}
                 {tab_button(Tab::Image, T::ImagePrompts, "image")}
@@ -243,11 +238,7 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
             }).collect_view()}
         </div>
         <div class="lib-toolbar">
-            <label class="lib-search">
-                {icon(Glyph::Search)}
-                <input class="input small" type="search" data-testid="tpl-search" node_ref=search_ref placeholder=t(T::SearchTemplates) aria-label=t(T::SearchTemplates)
-                    prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
-            </label>
+            <SearchBox query=query label=t(T::SearchTemplates) testid="tpl-search" input_ref=search_ref/>
             // Device and industry: one "Filters" pop-up, so the page keeps
             // one row of type chips and one of search.
             <div class="menu-wrap">
@@ -500,11 +491,7 @@ fn PromptGallery(
     });
     view! {
         <div class="lib-toolbar">
-            <label class="lib-search">
-                {icon(Glyph::Search)}
-                <input class="input small" type="search" data-testid="prompt-search" placeholder=t(T::SearchPrompts) aria-label=t(T::SearchPrompts)
-                    prop:value=move || query.get() on:input=live(move |ev| query.set(event_target_value(&ev)))/>
-            </label>
+            <SearchBox query=query label=t(T::SearchPrompts) testid="prompt-search"/>
             <select class="select-auto small" aria-label=t(T::Category) prop:value=move || category.get() on:change=live(move |ev| category.set(event_target_value(&ev)))>
                 <option value="">{t(T::AllCategories)}</option>
                 {move || categories.get().into_iter().map(|c| view! { <option value=c.clone()>{c.clone()}</option> }).collect_view()}

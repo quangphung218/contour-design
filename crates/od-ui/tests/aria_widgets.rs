@@ -296,11 +296,11 @@ fn every_combobox_controls_its_list_and_every_listbox_has_a_name() {
         "invalid ARIA widget (#427):\n{}",
         found.join("\n")
     );
-    // The scan sees the widgets it is for.
+    // The scan sees the widgets it is for: the palette and the quick
+    // switcher share `QuickList` (switcher.rs).
     for (file, role) in [
-        ("app/palette.rs", "combobox"),
         ("app/switcher.rs", "combobox"),
-        ("app/palette.rs", "listbox"),
+        ("app/switcher.rs", "listbox"),
     ] {
         let there = files
             .iter()
