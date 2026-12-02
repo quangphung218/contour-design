@@ -10,6 +10,7 @@
 //! by the clients that look up the running app's URL in it (`od mcp`, the
 //! client commands), so the lock is on a file nobody reads.
 
+use crate::state::Stopped;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
@@ -126,6 +127,24 @@ impl DaemonLock {
                     path: held_path,
                     source,
                 }),
+            }
+        }
+    }
+
+    /// Lets go of the data folder once the daemon stopped: at once when
+    /// every run ended ([`Stopped::All`]). A run still writing it
+    /// ([`Stopped::Left`]) keeps the lock until this process exits and the
+    /// OS lets go: the next daemon (the app restarted after Update now)
+    /// waits for it instead of opening the store under that run.
+    pub fn release_after(self, stopped: Stopped) {
+        match stopped {
+            Stopped::All => drop(self),
+            Stopped::Left { in_flight } => {
+                tracing::warn!(
+                    in_flight,
+                    "runs still ending: the data folder stays locked until the process exits"
+                );
+                std::mem::forget(self);
             }
         }
     }

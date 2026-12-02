@@ -105,9 +105,10 @@ async fn shutdown_before_launch_is_not_lost() {
     write_mock(&d.mocks, "claude", &format!("{PROBES}{SLOW}"));
     let (project, conversation) = d.project().await;
     let (fut, run_id) = create_until_registered(&d, &project).await;
-    tokio::time::timeout(Duration::from_secs(10), d.state.runs.stop_all())
+    let stopped = tokio::time::timeout(Duration::from_secs(10), d.state.runs.stop_all())
         .await
         .expect("stop_all did not return");
+    assert_eq!(stopped, od_server::Stopped::All);
     // Told as Contour quitting (QA-114), apart from a Stop (no category).
     let reg = d.state.runs.registry.get(&run_id).unwrap();
     assert_eq!(reg.status(), od_contracts::RunStatus::Canceled);
@@ -149,9 +150,10 @@ async fn a_stop_before_launch_stays_a_stop_when_contour_quits() {
         .post(&format!("/api/runs/{run_id}/cancel"), &json!({}))
         .await;
     assert_eq!(res.status().as_u16(), 200);
-    tokio::time::timeout(Duration::from_secs(10), d.state.runs.stop_all())
+    let stopped = tokio::time::timeout(Duration::from_secs(10), d.state.runs.stop_all())
         .await
         .expect("stop_all did not return");
+    assert_eq!(stopped, od_server::Stopped::All);
     let _ = fut.await;
     assert_eq!(end_status(&d, &run_id).await, "canceled");
     let reg = d.state.runs.registry.get(&run_id).unwrap();
@@ -198,10 +200,11 @@ async fn a_stop_stays_a_stop_when_contour_quits_while_the_launch_step_ends_it() 
     }
     assert!(d.state.runs.tasks.is_closed(), "stop_all never ran");
     genui.execute_batch("COMMIT").unwrap();
-    tokio::time::timeout(Duration::from_secs(10), stop)
+    let stopped = tokio::time::timeout(Duration::from_secs(10), stop)
         .await
         .expect("stop_all did not return")
         .unwrap();
+    assert_eq!(stopped, od_server::Stopped::All);
     let _ = create.await;
     let reg = d.state.runs.registry.get(&run_id).unwrap();
     assert_eq!(reg.status(), od_contracts::RunStatus::Canceled);

@@ -710,9 +710,10 @@ async fn closing_contour_mid_jury_ships_the_best_round() {
         .await
         .unwrap();
 
-    tokio::time::timeout(Duration::from_secs(10), d.state.shutdown())
+    let stopped = tokio::time::timeout(Duration::from_secs(10), d.state.shutdown())
         .await
         .expect("shutdown did not return");
+    assert_eq!(stopped, od_server::Stopped::All);
     let messages = d.settled_messages(&project, &conversation).await;
     assert_eq!(messages[1]["runStatus"], "canceled");
     let report = messages[1]["events"]
