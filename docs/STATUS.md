@@ -1,7 +1,7 @@
 # Status
 
 What works in Contour today, how each part was checked, and what has not been checked. Last updated
-2026-12-02, for `0.2.0-beta.84` (`main` at `410eb1c`, #469).
+2026-12-02, for the next release after `0.2.0-beta.83` (`main` at `410eb1c`, #469).
 Each user-visible change is in [CHANGELOG.md](../CHANGELOG.md); the feature-by-feature comparison with
 OpenDesign is in [parity.md](parity.md).
 
