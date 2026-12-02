@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Changed
 
+- Studio dialogs keep the keyboard inside until closed and return focus to their button; more menus close on an outside click.
 - Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again.
 
 ### Fixed
