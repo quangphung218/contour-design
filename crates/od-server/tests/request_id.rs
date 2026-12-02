@@ -12,15 +12,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use futures_util::future::BoxFuture;
-use od_content::{ContentRoots, ContentStore};
+use od_content::ContentRoots;
 use od_contracts::CreateProjectRequest;
 use od_export::{
     CaptureOptions, DeckMode, FrameOptions, RenderError, RenderResult, RenderTarget, Renderer,
     Slides,
 };
+use od_server::AppState;
 use od_server::request_id::HEADER;
-use od_server::{AppState, ServerConfig};
-use od_store::{DataDir, Store};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use tower::ServiceExt;
@@ -102,25 +101,7 @@ impl Renderer for Crashing {
 }
 
 fn export_app(data: &Path, content: &Path) -> (AppState, Router) {
-    let state = AppState {
-        store: Arc::new(Store::open(DataDir::new(data)).unwrap()),
-        content: Arc::new(ContentStore::load(ContentRoots::bundled(content))),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: vec![7456],
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: content.to_path_buf(),
-            daemon_url: None,
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(od_server::RunContext::new(
-            Arc::new(od_runs::Runs::new(data.join("runs"))),
-            od_runtime::EngineConfig::from_env(),
-        )),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
+    let state = common::state(data, ContentRoots::bundled(content), content);
     // As `od_server::router` wraps every route.
     let app = Router::new()
         .merge(od_server::routes::export::routes_with(Arc::new(Crashing)))

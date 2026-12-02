@@ -13,7 +13,6 @@ use base64::Engine;
 use od_export::image::solid_png;
 use od_export::pptx_editable::{Element, layouts_to_pptx};
 use od_export::{RenderTarget, Renderer};
-use od_render_cdp::find_chrome;
 
 fn deck() -> String {
     let png =
@@ -52,11 +51,9 @@ fn texts(el: &[Element]) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chrome_measures_slides_into_native_objects() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("deck.html");
     std::fs::write(&path, deck()).unwrap();
@@ -165,11 +162,9 @@ fn centre_pixel(src: &str) -> [u8; 4] {
 /// and its `currentColor`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sprite_icons_keep_their_symbol_and_colour() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("deck.html");
     std::fs::write(
@@ -204,11 +199,9 @@ html,body{margin:0}
 /// the icon's picture; it starts where the text starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn text_after_an_inline_icon_starts_after_it() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("deck.html");
     std::fs::write(
@@ -257,11 +250,9 @@ svg{vertical-align:middle;margin-right:20px}
 /// outline), `vi-VN` text and `<a:buChar>` markers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fonts_borders_language_and_bullets_survive() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("deck.html");
     std::fs::write(

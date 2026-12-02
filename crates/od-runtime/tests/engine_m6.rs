@@ -6,130 +6,27 @@
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 #![cfg(unix)]
 
+#[path = "common/engine.rs"]
+mod engine;
+
+use engine::{Harness, events_of, write_mock};
+
 use od_contracts::{FailureCategory, RunStatus, sse};
-use od_runs::{RunEvent, RunMeta, Runs};
+use od_runs::RunEvent;
 use od_runtime::byok::{ByokConfig, ByokProtocol};
 use od_runtime::def::{BYOK, DSH, KIMI, QWEN, RuntimeDef};
-use od_runtime::{EngineConfig, LaunchSpec, PermissionMode, RunEngine, RunOutcome};
+use od_runtime::{LaunchSpec, PermissionMode, RunOutcome};
 use serde_json::Value;
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-fn write_mock(dir: &Path, name: &str, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-struct Harness {
-    tmp: tempfile::TempDir,
-    mocks: PathBuf,
-    project: PathBuf,
-    engine: RunEngine,
-    runs: Runs,
-}
-
 impl Harness {
-    fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let mocks = tmp.path().join("mocks");
-        let project = tmp.path().join("project");
-        std::fs::create_dir_all(&mocks).unwrap();
-        std::fs::create_dir_all(&project).unwrap();
-        let mut config = EngineConfig::from_env().with_path_prefix(&mocks);
-        config.kill_grace = Duration::from_millis(500);
-        config.retry_base = Duration::from_millis(10);
-        // A hang shows up as a failed run, not a stuck test. No test here
-        // waits for it: 30 s, as 5 s failed up to 7 of these tests at once
-        // in `make check` on a loaded Mac, where a dozen mocks written at
-        // the same moment are scanned on their first exec before they
-        // print anything.
-        config.idle_timeout = Some(Duration::from_secs(30));
-        // A mock shell reading EOF can take over the 500 ms default on a
-        // loaded machine; the lingering-agent test still sees SIGTERM.
-        config.exit_after_completion = Duration::from_secs(3);
-        let runs = Runs::new(tmp.path().join("runs"));
-        Self {
-            engine: RunEngine::new(config),
-            tmp,
-            mocks,
-            project,
-            runs,
-        }
-    }
-
-    fn log(&self) -> PathBuf {
-        self.tmp.path().join("mock.log")
-    }
-
     fn spec(&self, id: &str, def: &'static RuntimeDef, extra_env: &[(&str, &str)]) -> LaunchSpec {
-        let (run, _) = self
-            .runs
-            .create_or_reuse(RunMeta {
-                run_id: id.into(),
-                agent_id: def.id.into(),
-                ..RunMeta::default()
-            })
-            .unwrap();
-        let mut env: Vec<(OsString, OsString)> = vec![
-            ("PATH".into(), self.engine.config().path.clone()),
-            ("MOCK_LOG".into(), self.log().into()),
-        ];
-        env.extend(extra_env.iter().map(|(k, v)| ((*k).into(), (*v).into())));
-        LaunchSpec {
-            run,
-            def,
-            cwd: self.project.clone(),
-            prompt: "Build a landing page".into(),
-            fallback_prompt: None,
-            model: None,
-            reasoning: None,
-            service_tier: None,
-            bin: None,
-            extra_dirs: Vec::new(),
-            resume_session_id: None,
-            permission: PermissionMode::Auto,
-            env,
-            project_id: None,
-            byok: None,
-            mcp: od_runtime::McpLaunch::default(),
-            next_step_key: None,
-        }
+        let extra = extra_env.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+        self.launch(id, def, extra.collect())
     }
-
-    /// Mock log lines: JSON frames as their method (`<response>` for a
-    /// reply), other lines verbatim.
-    fn log_entries(&self) -> Vec<String> {
-        std::fs::read_to_string(self.log())
-            .unwrap_or_default()
-            .lines()
-            .map(|l| match serde_json::from_str::<Value>(l) {
-                Ok(v) => v["method"].as_str().unwrap_or("<response>").to_owned(),
-                Err(_) => l.to_owned(),
-            })
-            .collect()
-    }
-
-    fn log_frames(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.log())
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
-    }
-}
-
-async fn events_of(run: &Arc<od_runs::Run>) -> Vec<Arc<RunEvent>> {
-    let mut sub = run.subscribe(0);
-    let mut out = Vec::new();
-    while let Some(ev) = sub.next().await {
-        out.push(ev);
-    }
-    out
 }
 
 fn agent_events<'a>(events: &'a [Arc<RunEvent>], kind: &str) -> Vec<&'a Value> {

@@ -3,52 +3,30 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use od_content::{ContentRoots, ContentStore};
-use od_server::{AppState, RunContext, ServerConfig};
-use od_store::{DataDir, Store};
+use od_content::ContentRoots;
+use od_server::RunContext;
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::transport::TokioChildProcess;
 use serde_json::{Map, Value, json};
-use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
+#[path = "support/serve.rs"]
+mod serve;
+
 /// The real daemon router over a temp data dir, in this process; returns
 /// its URL and run context (to mint tool tokens).
 async fn real_daemon(tmp: &Path) -> (String, Arc<RunContext>) {
-    let data = tmp.join("data");
     let empty = tmp.join("content");
-    let store = Store::open(DataDir::new(&data)).unwrap();
-    let runs = od_server::open_runs(&store, &od_server::DaemonLock::acquire(&data).unwrap())
-        .await
-        .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let run_ctx = Arc::new(RunContext::new(runs, od_runtime::EngineConfig::from_env()));
-    let state = AppState {
-        store: Arc::new(store),
-        content: Arc::new(ContentStore::load(ContentRoots::bundled(&empty))),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: Vec::new(),
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: empty,
-            daemon_url: Some(url.clone()),
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::clone(&run_ctx),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
-    let app = od_server::router(state).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, run_ctx)
+    let roots = ContentRoots::bundled(&empty);
+    let engine = od_runtime::EngineConfig::from_env();
+    let (url, state) = serve::serve(&tmp.join("data"), roots, empty, engine).await;
+    (url, state.runs)
 }
 
 type Client = RunningService<rmcp::RoleClient, ()>;

@@ -1,5 +1,9 @@
 //! Shared by the real-browser tests.
 
+#![allow(dead_code)] // each test binary uses a subset
+
+use od_export::RenderTarget;
+use od_export::image::decode_rgb;
 use od_render_cdp::{CdpRenderer, chrome_sandbox_works, find_chrome};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -8,7 +12,6 @@ use std::sync::OnceLock;
 /// sandbox (the maintainer's pre-merge check runs `make check` under `sandbox-exec`) Chrome
 /// cannot start its own, so the tests opt out of it there, as
 /// `OD_CHROME_NO_SANDBOX=1` would. The product never decides this itself.
-#[allow(dead_code)] // not every test binary uses it
 pub fn renderer(exe: &Path) -> CdpRenderer {
     static SANDBOX_OK: OnceLock<bool> = OnceLock::new();
     let ok = *SANDBOX_OK.get_or_init(|| find_chrome().is_ok_and(|c| chrome_sandbox_works(&c)));
@@ -20,13 +23,23 @@ pub fn renderer(exe: &Path) -> CdpRenderer {
     }
 }
 
+/// [`renderer`] for the browser this machine has, or `None` (the test
+/// skips) when `OD_SKIP_CHROME_TESTS=1`. No browser found fails the test
+/// with `missing`: these tests need one.
+pub fn chrome_or_skip(missing: &str) -> Option<CdpRenderer> {
+    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
+        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+        return None;
+    }
+    Some(renderer(&find_chrome().expect(missing)))
+}
+
 /// Removes Gatekeeper's quarantine from `path` and everything inside it,
 /// and checks none is left. A file this test process writes can carry it
 /// (when what runs the tests quarantines what it creates), and LaunchServices
 /// would then show "… Not Opened" on the screen of whoever runs the tests
 /// for an unsigned bundle. A test must never show a dialog.
 #[cfg(target_os = "macos")]
-#[allow(dead_code)] // not every test binary uses it
 pub fn unquarantine(path: &Path) {
     const QUARANTINE: &str = "com.apple.quarantine";
     let _ = xattr::remove(path, QUARANTINE);
@@ -38,4 +51,23 @@ pub fn unquarantine(path: &Path) {
             unquarantine(&entry.unwrap().path());
         }
     }
+}
+
+/// `c` as a CSS colour, `#rrggbb`.
+pub fn hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+/// Writes `html` to `dir/name` and targets it.
+pub fn write(dir: &Path, name: &str, html: &str) -> RenderTarget {
+    let path = dir.join(name);
+    std::fs::write(&path, html).unwrap();
+    RenderTarget::new(path)
+}
+
+/// The colour of the pixel at (`x`, `y`) of a PNG.
+pub fn pixel(png: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let rgb = decode_rgb(png).unwrap();
+    let i = (y * rgb.width as usize + x) * 3;
+    [rgb.pixels[i], rgb.pixels[i + 1], rgb.pixels[i + 2]]
 }

@@ -8,17 +8,17 @@
 
 use axum::Router;
 use base64::Engine;
-use od_content::{ContentRoots, ContentStore};
-use od_server::{AppState, RunContext, ServerConfig};
-use od_store::{DataDir, Store};
+use od_content::ContentRoots;
+use od_server::AppState;
 use serde_json::{Value, json};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::Arc;
 use std::time::Duration;
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
+
+#[path = "support/serve.rs"]
+mod serve;
 
 struct Daemon {
     url: String,
@@ -43,32 +43,9 @@ async fn daemon() -> Daemon {
         "---\nname: needs-mcp\n---\nUse the MCP server.\n",
     )
     .unwrap();
-    let store = Store::open(DataDir::new(&data)).unwrap();
-    let runs = od_server::open_runs(&store, &od_server::DaemonLock::acquire(&data).unwrap())
-        .await
-        .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let state = AppState {
-        store: Arc::new(store),
-        content: Arc::new(ContentStore::load(
-            ContentRoots::bundled(&content).with_user_root(&data),
-        )),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: Vec::new(),
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: content,
-            daemon_url: Some(url.clone()),
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(RunContext::new(runs, od_runtime::EngineConfig::from_env())),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
-    let app = od_server::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let roots = ContentRoots::bundled(&content).with_user_root(&data);
+    let engine = od_runtime::EngineConfig::from_env();
+    let (url, state) = serve::serve(&data, roots, content, engine).await;
     Daemon {
         url,
         state,
