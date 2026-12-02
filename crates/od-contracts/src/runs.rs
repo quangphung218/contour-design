@@ -556,6 +556,10 @@ pub enum MessageRole {
     Assistant,
 }
 
+/// A stored message's stand-in for the text it shows: the next `bytes` of
+/// the message's `content` ([`Message::events`]).
+pub const STORED_TEXT_SPAN: &str = "text_span";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -572,7 +576,10 @@ pub struct Message {
     #[serde(default)]
     pub last_run_event_id: Option<u64>,
     pub position: i64,
-    /// Persisted `agent` payloads of the run, in order.
+    /// Persisted `agent` payloads of the run, in order. The text is in
+    /// `content` once (#444): each run of `text_delta`s it holds is one
+    /// `{"type": "text_span", "bytes": n}` ([`STORED_TEXT_SPAN`]), the next
+    /// `n` bytes of `content`; text it does not hold stays a `text_delta`.
     #[serde(default)]
     pub events: Vec<Value>,
     #[serde(default)]

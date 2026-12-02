@@ -199,6 +199,25 @@ impl Preview {
     }
 }
 
+/// How long a shutdown waits for a copy in progress to stop at its next
+/// file and remove what it wrote (#439).
+const LONG_WORK_LIMIT: Duration = Duration::from_secs(5);
+
+/// Waits until the store's long tasks (a duplicate, a ZIP import), asked
+/// to stop, ended and removed their folder, or `limit` passed: the data
+/// folder's lock is let go only after, so the next daemon never sweeps a
+/// folder still being written.
+async fn long_work_ended(store: &Store, limit: Duration) {
+    let ended = async {
+        while store.long_work_running() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    if tokio::time::timeout(limit, ended).await.is_err() {
+        tracing::warn!("a copy still runs at shutdown");
+    }
+}
+
 /// Shared handler state.
 #[derive(Clone)]
 pub struct AppState {
@@ -219,7 +238,12 @@ impl AppState {
     /// serving. The runs' [`Stopped`]: the terminal tabs write nothing in
     /// the data folder.
     pub async fn shutdown(&self) -> Stopped {
-        let (stopped, ()) = tokio::join!(self.runs.stop_all(), self.platform.terminals.close_all());
+        self.store.stop_long_work();
+        let (stopped, (), ()) = tokio::join!(
+            self.runs.stop_all(),
+            self.platform.terminals.close_all(),
+            long_work_ended(&self.store, LONG_WORK_LIMIT)
+        );
         stopped
     }
 

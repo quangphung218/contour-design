@@ -688,7 +688,7 @@ async fn prepare_and_launch(
     let engine = &state.runs.engine;
     // The pictures the agent takes of its render (`od export --look`):
     // a folder of the turn's own, outside the project, removed at its end.
-    let look_dir = prepared.look.then(look_dir).flatten();
+    let look_dir = prepared.look.then(|| look_dir(run.id())).flatten();
     let launched = {
         // Held across the check and `launch` so a concurrent cancel either
         // finds the run in the engine or leaves a pending cancel seen here.
@@ -831,15 +831,70 @@ struct Finalize {
 /// Where `od export --look` writes (`od-cli` reads the same name).
 const LOOK_DIR_ENV: &str = "OD_LOOK_DIR";
 
+/// The name every turn's look folder starts with: `contour-look-<run>.<random>`.
+const LOOK_PREFIX: &str = "contour-look-";
+
+/// A look folder of no run this daemon knows (another data folder's, or
+/// from before the run id was in the name) goes after this long.
+pub(crate) const LOOK_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
 /// A new folder for one turn's pictures in the system temp folder (never
-/// in the project: the file list and the turn's changes never see it).
-/// `None` when it cannot be made: the agent then skips the look.
-fn look_dir() -> Option<tempfile::TempDir> {
+/// in the project: the file list and the turn's changes never see it),
+/// named after its run so a start-up after a crash finds it
+/// ([`sweep_look_dirs`]). `None` when it cannot be made: the agent then
+/// skips the look.
+fn look_dir(run_id: &str) -> Option<tempfile::TempDir> {
     tempfile::Builder::new()
-        .prefix("contour-look-")
+        .prefix(&format!("{LOOK_PREFIX}{run_id}."))
         .tempdir()
         .inspect_err(|e| tracing::warn!(error = %e, "no folder for the agent's look"))
         .ok()
+}
+
+/// Removes the look folders in `tmp` a crash left (#443): those of a run
+/// `ended` says is over (every run of this data folder, at start-up), and
+/// any older than `max_age`. A folder of another daemon's run, still going,
+/// stays; a link is never followed. Returns how many went.
+pub(crate) fn sweep_look_dirs(
+    tmp: &std::path::Path,
+    ended: impl Fn(&str) -> bool,
+    max_age: Duration,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(LOOK_PREFIX) else {
+            continue;
+        };
+        // `DirEntry::metadata` does not follow a link.
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let of_an_ended_run = rest.rsplit_once('.').is_some_and(|(run, _)| ended(run));
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if !(of_an_ended_run || old) {
+            continue;
+        }
+        match std::fs::remove_dir_all(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(e) => {
+                tracing::warn!(folder = %name, error = %e, "a look folder left by a crash stays")
+            }
+        }
+    }
+    removed
 }
 
 /// Agent payloads that are only meaningful live.
@@ -1312,6 +1367,61 @@ pub async fn rescan_agents(State(state): State<AppState>) -> ApiJson<AgentsRespo
 
 #[cfg(test)]
 mod tests {
+    /// A crash (`kill -9` mid-turn) leaves the turn's look folder; the next
+    /// start removes it, and only what is this daemon's or old (#443).
+    #[test]
+    fn a_look_folder_left_by_a_crash_goes_at_start() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let made = |run: &str| {
+            let d = tempfile::Builder::new()
+                .prefix(&format!("{}{run}.", super::LOOK_PREFIX))
+                .tempdir_in(tmp.path())
+                .unwrap()
+                .keep();
+            fs::write(d.join("look-1.png"), b"png").unwrap();
+            d
+        };
+        let ours = made("r-1.a");
+        let theirs = made("r-2");
+        let unnamed = tmp.path().join("contour-look-AbC123");
+        fs::create_dir(&unnamed).unwrap();
+        let file = tmp.path().join("contour-look-r-1.a.file");
+        fs::write(&file, b"x").unwrap();
+        let other = tmp.path().join("other-r-1.a.x");
+        fs::create_dir(&other).unwrap();
+        let ended = |run: &str| run == "r-1.a";
+        assert_eq!(
+            super::sweep_look_dirs(tmp.path(), ended, super::LOOK_MAX_AGE),
+            1
+        );
+        assert!(!ours.exists());
+        assert!(theirs.join("look-1.png").exists(), "another daemon's run");
+        assert!(unnamed.exists() && file.exists() && other.exists());
+        // Past the age, any look folder goes, but no other name.
+        assert_eq!(
+            super::sweep_look_dirs(tmp.path(), |_| false, Duration::ZERO),
+            2
+        );
+        assert!(!theirs.exists() && !unnamed.exists());
+        assert!(file.exists() && other.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_sweep_never_follows_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.png"), b"x").unwrap();
+        let link = tmp.path().join("contour-look-r-1.x");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        assert_eq!(
+            super::sweep_look_dirs(tmp.path(), |_| true, Duration::ZERO),
+            0
+        );
+        assert!(outside.path().join("keep.png").exists());
+    }
+
     use super::*;
     use od_contracts::SkillSource::{Mention, Plugin, Project};
 

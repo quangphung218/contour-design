@@ -70,6 +70,9 @@ pub struct ClaudeParser {
     /// The last `result` closed the turn (an error, or a `stop_reason`
     /// other than `tool_use`): the agent has nothing left to say.
     turn_over: bool,
+    /// The main turn's in-stream error since the last `result` (code,
+    /// message): the `result` that ends it says the same, once (#443).
+    stream_error: Option<(String, String)>,
 }
 
 /// `tool_in_flight` for a file-writing call whose arguments grew by
@@ -434,12 +437,14 @@ impl ClaudeParser {
             && parent.is_none()
         {
             let text = assistant_text(content);
+            let message = if text.is_empty() {
+                code.to_owned()
+            } else {
+                text
+            };
+            self.stream_error = Some((code.to_owned(), message.clone()));
             out.push(AgentEvent::Error {
-                message: if text.is_empty() {
-                    code.to_owned()
-                } else {
-                    text
-                },
+                message,
                 code: Some(code.to_owned()),
                 terminal: false,
             });
@@ -488,15 +493,29 @@ impl ClaudeParser {
             stop_reason,
             is_error,
         });
+        let said = self.stream_error.take();
         if is_error {
             let message = error_result_message(obj);
-            let code = if PROMPT_TOO_LONG_RE.is_match(message.trim()) {
+            let too_long = PROMPT_TOO_LONG_RE.is_match(message.trim());
+            // The error the stream already gave (an auth failure: Claude
+            // Code's result says it again, as `subtype: "success"`). A
+            // prompt too long still gets its own code: the chat explains it.
+            if !too_long
+                && said
+                    .as_ref()
+                    .is_some_and(|(_, m)| m.trim() == message.trim())
+            {
+                return;
+            }
+            let code = if too_long {
                 "AGENT_PROMPT_TOO_LARGE".to_owned()
             } else {
+                // `success` says how the turn ended, not what went wrong.
                 str_field(obj, "subtype")
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("result_error")
-                    .to_owned()
+                    .filter(|s| !s.is_empty() && *s != "success")
+                    .map(str::to_owned)
+                    .or_else(|| said.map(|(code, _)| code))
+                    .unwrap_or_else(|| "result_error".to_owned())
             };
             out.push(AgentEvent::Error {
                 message,
@@ -824,6 +843,156 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, AgentEvent::ToolUse { id, name, .. } if id == "t4" && name == "TaskUpdate")
         ));
+    }
+
+    /// Every error event of a turn: (code, message).
+    fn errors(events: &[AgentEvent]) -> Vec<(String, String)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { code, message, .. } => {
+                    Some((code.clone().unwrap_or_default(), message.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A failed turn says its error once, with a code that names it, never
+    /// `success` (#443): {error in the stream or not} × {the result's text
+    /// the same or not} × subtype {success, none, a real one, too long}.
+    #[test]
+    fn a_failed_turn_says_its_error_once_with_its_code() {
+        let stream = json!({"type":"assistant","error":"authentication_failed",
+            "message":{"id":"m","content":[{"type":"text","text":"Invalid API key"}]}});
+        let result = |subtype: Option<&str>, text: &str| {
+            let mut r = json!({"type":"result","is_error":true,"result":text});
+            if let Some(s) = subtype {
+                r["subtype"] = json!(s);
+            }
+            r
+        };
+        let too_long = "Prompt is too long";
+        let e = |c: &str, m: &str| (c.to_owned(), m.to_owned());
+        type Case<'a> = (bool, Option<&'a str>, &'a str, Vec<(String, String)>);
+        let cases: Vec<Case<'_>> = vec![
+            // Claude Code's auth failure: the result repeats the stream.
+            (
+                true,
+                Some("success"),
+                "Invalid API key",
+                vec![e("authentication_failed", "Invalid API key")],
+            ),
+            (
+                true,
+                None,
+                "Invalid API key",
+                vec![e("authentication_failed", "Invalid API key")],
+            ),
+            (
+                true,
+                Some("error_during_execution"),
+                "Invalid API key",
+                vec![e("authentication_failed", "Invalid API key")],
+            ),
+            // Another text: both are shown; `success` takes the stream's code.
+            (
+                true,
+                Some("success"),
+                "Boom",
+                vec![
+                    e("authentication_failed", "Invalid API key"),
+                    e("authentication_failed", "Boom"),
+                ],
+            ),
+            (
+                true,
+                None,
+                "Boom",
+                vec![
+                    e("authentication_failed", "Invalid API key"),
+                    e("authentication_failed", "Boom"),
+                ],
+            ),
+            (
+                true,
+                Some("error_during_execution"),
+                "Boom",
+                vec![
+                    e("authentication_failed", "Invalid API key"),
+                    e("error_during_execution", "Boom"),
+                ],
+            ),
+            (
+                true,
+                Some("success"),
+                too_long,
+                vec![
+                    e("authentication_failed", "Invalid API key"),
+                    e("AGENT_PROMPT_TOO_LARGE", too_long),
+                ],
+            ),
+            // No error in the stream.
+            (
+                false,
+                Some("success"),
+                "Boom",
+                vec![e("result_error", "Boom")],
+            ),
+            (false, None, "Boom", vec![e("result_error", "Boom")]),
+            (
+                false,
+                Some("error_during_execution"),
+                "Boom",
+                vec![e("error_during_execution", "Boom")],
+            ),
+            (
+                false,
+                Some("success"),
+                too_long,
+                vec![e("AGENT_PROMPT_TOO_LARGE", too_long)],
+            ),
+        ];
+        for (in_stream, subtype, text, want) in cases {
+            let mut lines = Vec::new();
+            if in_stream {
+                lines.push(stream.clone());
+            }
+            lines.push(result(subtype, text));
+            assert_eq!(errors(&run(&lines)), want, "{in_stream} {subtype:?} {text}");
+        }
+    }
+
+    /// A prompt too long that the stream said already still ends with its
+    /// own code: the chat explains that one.
+    #[test]
+    fn a_prompt_too_long_keeps_its_code_said_twice() {
+        let events = run(&[
+            json!({"type":"assistant","error":"invalid_request",
+                "message":{"id":"m","content":[{"type":"text","text":"Prompt is too long"}]}}),
+            json!({"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long"}),
+        ]);
+        let codes: Vec<String> = errors(&events).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(codes, ["invalid_request", "AGENT_PROMPT_TOO_LARGE"]);
+    }
+
+    /// The stream's error belongs to its turn: a later turn's failure is
+    /// said on its own.
+    #[test]
+    fn a_stream_error_is_forgotten_at_its_result() {
+        let events = run(&[
+            json!({"type":"assistant","error":"overloaded",
+                "message":{"id":"m","content":[{"type":"text","text":"Overloaded"}]}}),
+            json!({"type":"result","subtype":"success","is_error":false,"stop_reason":"tool_use"}),
+            json!({"type":"result","subtype":"success","is_error":true,"result":"Overloaded"}),
+        ]);
+        assert_eq!(
+            errors(&events),
+            [
+                ("overloaded".to_owned(), "Overloaded".to_owned()),
+                ("result_error".to_owned(), "Overloaded".to_owned())
+            ]
+        );
     }
 
     #[test]

@@ -1978,6 +1978,37 @@ async fn restart(data: &std::path::Path) -> (od_store::Store, std::sync::Arc<od_
     (store, runs)
 }
 
+/// A crash mid-turn (`kill -9`) leaves the turn's look folder in the
+/// system temp folder; the next start-up removes it, and leaves a folder of
+/// a run it does not know (another data folder's daemon) alone (#443).
+#[tokio::test]
+async fn a_look_folder_left_by_a_crash_goes_at_start_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ours = format!("r-look-{}", uuid::Uuid::new_v4().simple());
+    let theirs = format!("r-other-{}", uuid::Uuid::new_v4().simple());
+    turn_and_run_ended_on_disk(tmp.path(), &ours, RunStatus::Succeeded);
+    let look = |run: &str| std::env::temp_dir().join(format!("contour-look-{run}.Ab12Cd"));
+    for run in [&ours, &theirs] {
+        std::fs::create_dir_all(look(run)).unwrap();
+        std::fs::write(look(run).join("look-1.png"), b"png").unwrap();
+    }
+    let (_store, _runs) = restart(tmp.path()).await;
+    let left = (look(&ours).exists(), look(&theirs).exists());
+    let _ = std::fs::remove_dir_all(look(&theirs));
+    assert_eq!(left, (false, true));
+}
+
+/// A copy a crash cut short goes at the next start-up (#439).
+#[tokio::test]
+async fn a_copy_cut_short_by_a_crash_goes_at_start_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let staged = tmp.path().join("projects/.copying-p1/f");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("a.html"), b"x").unwrap();
+    let (_store, _runs) = restart(tmp.path()).await;
+    assert!(!tmp.path().join("projects/.copying-p1").exists());
+}
+
 /// The daemon stopped after a run's `end` reached its log but before the
 /// run's state, or its message, said so: the next start-up records the
 /// turn as the run ended (its reply, the events not yet stored), not as
@@ -1991,12 +2022,18 @@ async fn a_turn_whose_run_ended_on_disk_is_recorded_at_start_up() {
     let reply = store.get_message("a1").unwrap().unwrap();
     assert_eq!(reply.run_status, Some(RunStatus::Succeeded));
     assert_eq!(reply.content, "hello there");
-    let deltas: Vec<&str> = reply
-        .events
+    // Both deltas, the stored one and the one only in the log, stored once
+    // as the reply's text (#444).
+    let shown: String = od_store::chat::expand_text_spans(reply.events.clone(), &reply.content)
         .iter()
         .filter_map(|e| e["delta"].as_str())
         .collect();
-    assert_eq!(deltas, ["hello ", "there"]);
+    assert_eq!(shown, "hello there");
+    assert!(
+        reply.events.iter().all(|e| e["type"] != "text_delta"),
+        "{:?}",
+        reply.events
+    );
     assert_eq!(reply.last_run_event_id, Some(4));
     // Recorded once: a second start-up changes nothing.
     drop((store, runs));

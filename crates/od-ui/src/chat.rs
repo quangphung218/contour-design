@@ -286,7 +286,23 @@ impl AssistantTurn {
         turn.started_at = msg.started_at;
         turn.ended_at = msg.ended_at;
         turn.skills.clone_from(&msg.skills);
+        // Where the next text span starts in `content` (#444).
+        let mut at = 0usize;
         for raw in &msg.events {
+            if raw.get("type").and_then(Value::as_str) == Some(od_contracts::STORED_TEXT_SPAN) {
+                let len = raw
+                    .get("bytes")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0);
+                if let Some(text) = at.checked_add(len).and_then(|end| msg.content.get(at..end)) {
+                    turn.apply(RunFrame::Agent(AgentEvent::TextDelta {
+                        delta: text.to_owned(),
+                    }));
+                }
+                at = at.saturating_add(len);
+                continue;
+            }
             if let Ok(ev) = serde_json::from_value::<AgentEvent>(raw.clone()) {
                 turn.apply(RunFrame::Agent(ev));
             }
@@ -1416,6 +1432,59 @@ mod tests {
         assert_eq!(t.state, TurnState::Failed);
         assert_eq!(t.blocks, vec![Block::Error("agent crashed".into())]);
         assert!(!t.state.is_live());
+    }
+
+    /// A turn stored with its text once (#444) shows as the one stored with
+    /// every delta: the text split by its tool calls, an `<od-next>` mark
+    /// kept as text after the spans.
+    #[test]
+    fn a_turn_with_text_spans_shows_as_with_its_deltas() {
+        let msg = |content: &str, events: Value| -> Message {
+            serde_json::from_value(json!({
+                "id": "m2", "conversationId": "c1", "role": "assistant", "content": content,
+                "position": 1, "createdAt": 1, "runId": "r9", "runStatus": "succeeded",
+                "events": events
+            }))
+            .unwrap_or_else(|e| panic!("{e}"))
+        };
+        let tool = json!({"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": "a.html"}});
+        let next = "<od-next key=\"k1\" value=\"More\"/>";
+        let old = msg(
+            "Xin chào bạn",
+            json!([
+                {"type": "text_delta", "delta": "Xin "},
+                {"type": "text_delta", "delta": "chào"},
+                tool.clone(),
+                {"type": "text_delta", "delta": " bạn"},
+                {"type": "text_delta", "delta": next}
+            ]),
+        );
+        let new = msg(
+            "Xin chào bạn",
+            json!([
+                {"type": "text_span", "bytes": "Xin chào".len()},
+                tool,
+                {"type": "text_span", "bytes": " bạn".len()},
+                {"type": "text_delta", "delta": next}
+            ]),
+        );
+        let (old, new) = (
+            AssistantTurn::from_stored(&old),
+            AssistantTurn::from_stored(&new),
+        );
+        assert_eq!(new.blocks, old.blocks);
+        assert_eq!(new.blocks.len(), 3, "{:?}", new.blocks);
+        assert_eq!(new.blocks[0], Block::Text("Xin chào".into()));
+        // A span past the text, or off a character, shows nothing of it.
+        let bad = msg(
+            "chào",
+            json!([{"type": "text_span", "bytes": 3}, {"type": "text_span", "bytes": 99}]),
+        );
+        // Nothing shown: the turn falls back to its `content`, as before.
+        assert_eq!(
+            AssistantTurn::from_stored(&bad).blocks,
+            vec![Block::Text("chào".into())]
+        );
     }
 
     #[test]

@@ -14,12 +14,58 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// Relative path of the self-describing manifest inside each project.
 pub const PROJECT_MANIFEST_PATH: &str = ".open-design/project.json";
 
 const MAX_NAME_CHARS: usize = 160;
+
+/// A project being made off the list: `<data>/projects/.copying-<id>`,
+/// renamed to `<id>` in the transaction that adds its row (#439).
+const STAGING_PREFIX: &str = ".copying-";
+
+/// In a staged project until its row is committed: a `<id>` folder that
+/// holds it and has no row is a copy cut short between the rename and the
+/// commit ([`Store::sweep_unfinished_copies`]).
+const STAGED_MARK: &str = ".contour-copying";
+
+/// A project name as stored: control characters out (a line break or a
+/// tab as a space), trimmed, at most [`MAX_NAME_CHARS`]; `None` when
+/// nothing is left (#443).
+fn clean_name(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .filter_map(|c| match c {
+            c if c.is_control() && c.is_whitespace() => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    let name = truncate_chars(kept.trim(), MAX_NAME_CHARS);
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// How a new project gets its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// As asked.
+    Given,
+    /// As asked, with ` (2)`, ` (3)`… when a project has it: chosen in the
+    /// transaction that adds the row, so two copies at once never share one.
+    FreeCopy,
+}
+
+/// Counts a long store task while it runs ([`Store::long_work_running`]).
+struct Working<'a>(&'a AtomicUsize);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Project metadata plus files on disk. Thread-safe; every method blocks, so
 /// async callers should use `spawn_blocking`.
@@ -29,6 +75,10 @@ pub struct Store {
     conn: Mutex<Connection>,
     /// Serializes version-history read-modify-write cycles.
     versions_lock: Mutex<()>,
+    /// The daemon is closing: a copy in progress stops ([`Self::stop_long_work`]).
+    stopping: AtomicBool,
+    /// Copies in progress ([`Self::long_work_running`]).
+    long_work: AtomicUsize,
 }
 
 impl Store {
@@ -43,6 +93,8 @@ impl Store {
             data,
             conn: Mutex::new(conn),
             versions_lock: Mutex::new(()),
+            stopping: AtomicBool::new(false),
+            long_work: AtomicUsize::new(0),
         };
         // Images a page write took but never put in its page (the daemon
         // stopped first) are drafts again, before the sweep looks.
@@ -85,6 +137,38 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn versions_busy(&self) -> bool {
         self.versions_lock.try_lock().is_err()
+    }
+
+    /// Asks the long tasks in progress (a duplicate, a ZIP import) to stop
+    /// at their next file and remove what they made: the daemon is closing
+    /// and must not wait for them (#439). New ones stop at once.
+    pub fn stop_long_work(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a long task still runs (it may be removing what it made).
+    #[must_use]
+    pub fn long_work_running(&self) -> bool {
+        self.long_work.load(Ordering::SeqCst) > 0
+    }
+
+    /// For a long task, before each step: an error once the daemon closes.
+    ///
+    /// # Errors
+    /// [`StoreError::Io`] (`Interrupted`) after [`Self::stop_long_work`].
+    pub fn keep_going(&self) -> Result<()> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Contour is closing; the project was not made",
+            )));
+        }
+        Ok(())
+    }
+
+    fn working(&self) -> Working<'_> {
+        self.long_work.fetch_add(1, Ordering::SeqCst);
+        Working(&self.long_work)
     }
 
     /// Runs `f` with the raw connection. For tests and future crates.
@@ -213,10 +297,23 @@ impl Store {
         req: CreateProjectRequest,
         by_person: bool,
     ) -> Result<(Project, String)> {
-        let name = req.name.trim();
-        if name.is_empty() {
+        self.insert_project(req, by_person, Naming::Given, None)
+    }
+
+    /// Adds the project's row and its folder in one transaction. `staged`:
+    /// the name of a full folder in `projects/` ([`Self::create_project_staged`]),
+    /// renamed to the project's own before the commit; else the folder is
+    /// made empty.
+    fn insert_project(
+        &self,
+        req: CreateProjectRequest,
+        by_person: bool,
+        naming: Naming,
+        staged: Option<&str>,
+    ) -> Result<(Project, String)> {
+        let Some(name) = clean_name(&req.name) else {
             return Err(StoreError::BadRequest("name required".to_owned()));
-        }
+        };
         let id = match req.id {
             Some(id) if is_safe_id(&id) => id,
             Some(_) => return Err(StoreError::BadRequest("invalid project id".to_owned())),
@@ -228,9 +325,9 @@ impl Store {
             None => new_id(),
         };
         let now = crate::now_ms();
-        let project = Project {
+        let mut project = Project {
             id,
-            name: truncate_chars(name, MAX_NAME_CHARS),
+            name,
             skill_id: non_empty(req.skill_id),
             design_system_id: non_empty(req.design_system_id),
             pending_prompt: non_empty(req.pending_prompt),
@@ -249,6 +346,13 @@ impl Store {
                     "project id already exists".to_owned(),
                 ));
             }
+            if naming == Naming::FreeCopy {
+                let taken: Vec<String> = db::list_projects(&tx)?
+                    .into_iter()
+                    .map(|p| p.name)
+                    .collect();
+                project.name = free_copy_name(&project.name, &taken);
+            }
             db::insert_project(&tx, &project)?;
             db::insert_conversation(&tx, &conversation_id, &project.id, now)?;
             // The media library is made on its own; it is nobody's first project.
@@ -257,20 +361,158 @@ impl Store {
             if by_person && !media {
                 crate::setup::insert(&tx, od_contracts::SetupStep::Project, now)?;
             }
-            root.ensure_exists()?;
+            match staged {
+                // The copy goes in place with its row: one never without
+                // the other, but for a crash between (the mark tells).
+                Some(staged) => od_fs::at::rename(
+                    &self.data.projects_dir(),
+                    Path::new(staged),
+                    Path::new(&project.id),
+                )?,
+                None => root.ensure_exists()?,
+            }
             // The manifest goes first: a folder that cannot be written to
             // (read-only, full disk) rolls the row back instead of leaving
             // a half project (QA-028).
-            if let Err(err) = self.write_manifest(&project) {
+            let done = self.write_manifest(&project).and_then(|()| {
+                #[cfg(test)]
+                test_hooks::before_commit(&project.id)?;
+                Ok(tx.commit()?)
+            });
+            if let Err(err) = done {
                 if !root.imported {
-                    // Only the folder made just above; never a user folder.
-                    let _ = fs::remove_dir_all(&root.dir);
+                    // Only the folder made (or moved) just above; never a
+                    // user folder.
+                    let _ =
+                        od_fs::at::remove_tree(&self.data.projects_dir(), Path::new(&project.id));
                 }
                 return Err(err);
             }
-            tx.commit()?;
+        }
+        if staged.is_some()
+            && let Err(e) = od_fs::at::remove_file(&root.dir, Path::new(STAGED_MARK))
+        {
+            tracing::warn!(project = %project.id, error = %e, "the copy's mark stays");
         }
         Ok((project, conversation_id))
+    }
+
+    /// Makes a project off the list: `fill` writes its files into a hidden
+    /// folder (`projects/.copying-<id>`, with the `*_staged` writes of
+    /// [`files`], no sync per file) and may still change the request (its
+    /// entry file); the folder is flushed once, then renamed into place in
+    /// the transaction that adds the row (#439). Until then the project is
+    /// in no list; a failure, or [`Self::stop_long_work`], removes the
+    /// folder. A crash leaves it to [`Self::sweep_unfinished_copies`].
+    ///
+    /// # Errors
+    /// `fill`'s, I/O, SQLite, or the stop's.
+    pub fn create_project_staged<T>(
+        &self,
+        req: CreateProjectRequest,
+        fill: impl FnOnce(&ProjectRoot, &mut CreateProjectRequest) -> Result<T>,
+    ) -> Result<(Project, String, T)> {
+        self.create_staged(req, true, Naming::Given, fill)
+    }
+
+    fn create_staged<T>(
+        &self,
+        mut req: CreateProjectRequest,
+        by_person: bool,
+        naming: Naming,
+        fill: impl FnOnce(&ProjectRoot, &mut CreateProjectRequest) -> Result<T>,
+    ) -> Result<(Project, String, T)> {
+        let _working = self.working();
+        self.keep_going()?;
+        if clean_name(&req.name).is_none() {
+            return Err(StoreError::BadRequest("name required".to_owned()));
+        }
+        let id = match req.id.take() {
+            Some(id) if is_safe_id(&id) => id,
+            Some(_) => return Err(StoreError::BadRequest("invalid project id".to_owned())),
+            None => new_id(),
+        };
+        req.id = Some(id.clone());
+        let projects = self.data.projects_dir();
+        let staged = format!("{STAGING_PREFIX}{id}");
+        // Made new (`mkdir`), never one there already, and the mark in it
+        // opened from it: nothing written through a link.
+        let top = od_fs::at::Dir::open(&projects, Path::new(""))?;
+        top.make_dir(std::ffi::OsStr::new(&staged))?;
+        let remove = || {
+            if let Err(e) = top.remove_tree(std::ffi::OsStr::new(&staged)) {
+                tracing::warn!(error = %e, "removing a copy that did not finish");
+            }
+        };
+        let root = ProjectRoot {
+            dir: projects.join(&staged),
+            imported: false,
+        };
+        let filled = top
+            .child(std::ffi::OsStr::new(&staged))
+            .and_then(|dir| dir.new_file(std::ffi::OsStr::new(STAGED_MARK)))
+            .map_err(StoreError::from)
+            .and_then(|_| fill(&root, &mut req))
+            .and_then(|out| {
+                self.keep_going()?;
+                files::flush_staged(&root.dir)?;
+                Ok(out)
+            });
+        let out = match filled {
+            Ok(out) => out,
+            Err(e) => {
+                remove();
+                return Err(e);
+            }
+        };
+        match self.insert_project(req, by_person, naming, Some(&staged)) {
+            Ok((project, conversation_id)) => Ok((project, conversation_id, out)),
+            Err(e) => {
+                // Not renamed yet (refused before): still under its name.
+                if fs::symlink_metadata(&root.dir).is_ok() {
+                    remove();
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// At start-up, holding the data folder's lock: removes the copies a
+    /// crash cut short ([`Self::create_project_staged`]): every
+    /// `projects/.copying-*`, and a project folder that holds the copy's
+    /// mark but has no row. Returns how many went.
+    ///
+    /// # Errors
+    /// When `projects/` cannot be listed, or SQLite errors.
+    pub fn sweep_unfinished_copies(&self) -> Result<usize> {
+        let projects = self.data.projects_dir();
+        let top = match od_fs::at::Dir::open(&projects, Path::new("")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            other => other?,
+        };
+        let mut removed = 0;
+        for entry in fs::read_dir(&projects)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let cut_short = if name.starts_with(STAGING_PREFIX) {
+                true
+            } else {
+                // A real folder (not a link) holding the mark, no row.
+                entry.file_type()?.is_dir()
+                    && is_safe_id(&name)
+                    && fs::symlink_metadata(entry.path().join(STAGED_MARK)).is_ok()
+                    && db::get_project(&self.conn(), &name)?.is_none()
+            };
+            if cut_short {
+                match top.remove_tree(std::ffi::OsStr::new(&name)) {
+                    Ok(()) => removed += 1,
+                    Err(e) => tracing::warn!(folder = %name, error = %e, "a copy cut short stays"),
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// # Errors
@@ -279,11 +521,10 @@ impl Store {
     pub fn update_project(&self, id: &str, patch: UpdateProjectRequest) -> Result<Project> {
         let mut project = self.get_project(id)?;
         if let Some(name) = patch.name {
-            let name = name.trim();
-            if name.is_empty() {
+            let Some(name) = clean_name(&name) else {
                 return Err(StoreError::BadRequest("name required".to_owned()));
-            }
-            project.name = truncate_chars(name, MAX_NAME_CHARS);
+            };
+            project.name = name;
         }
         if let Some(v) = patch.skill_id {
             project.skill_id = non_empty(v);
@@ -362,11 +603,8 @@ impl Store {
         let source = self.get_project(id)?;
         let source_root = self.project_root(&source)?;
         let wanted = name
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .map_or_else(|| format!("Copy of {}", source.name.trim()), str::to_owned);
-        let taken: Vec<String> = self.list_projects()?.into_iter().map(|p| p.name).collect();
-        let target_name = free_copy_name(&wanted, &taken);
+            .and_then(clean_name)
+            .unwrap_or_else(|| format!("Copy of {}", source.name.trim()));
         let mut metadata = source.metadata.clone();
         if let Some(m) = metadata.as_mut() {
             m.base_dir = None;
@@ -374,7 +612,7 @@ impl Store {
         }
         let req = CreateProjectRequest {
             id: None,
-            name: target_name,
+            name: wanted,
             skill_id: source.skill_id.clone(),
             design_system_id: source.design_system_id.clone(),
             pending_prompt: None,
@@ -382,26 +620,29 @@ impl Store {
             custom_instructions: source.custom_instructions.clone(),
             conversation_id: None,
         };
-        let (project, conversation_id) = self.create_project(req)?;
         // Images of comments not sent yet are no part of the project.
         let drafts = self.unclaimed_draft_uploads(id)?;
-        let copy = || -> Result<Vec<String>> {
-            let target_root = self.project_root(&project)?;
+        let copy = |target_root: &ProjectRoot, _: &mut CreateProjectRequest| {
             let mut copied = Vec::new();
+            let mut names = files::StagedNames::default();
             for file in files::list_files(&source_root)?
                 .into_iter()
                 .filter(|f| !drafts.contains(&f.name))
             {
+                self.keep_going()?;
                 let (_, bytes) = files::read_file(&source_root, &file.name)?;
-                files::write_file(
-                    &target_root,
+                files::write_file_staged(
+                    target_root,
+                    &mut names,
                     &file.name,
                     &bytes,
-                    true,
                     file.artifact_manifest.as_ref(),
                 )?;
                 copied.push(file.name);
+                #[cfg(test)]
+                test_hooks::file_copied(self);
             }
+            self.keep_going()?;
             // The pages' version history comes along; the chat does not.
             let _guard = self.versions_guard();
             versions::copy_histories(
@@ -411,20 +652,17 @@ impl Store {
             )?;
             Ok(copied)
         };
-        match copy().and_then(|copied| {
-            self.mark_usage(&project.id, crate::usage::UsageMark::Copied)?;
-            Ok(copied)
-        }) {
-            Ok(copied_files) => Ok(DuplicateProjectResponse {
-                project,
-                conversation_id,
-                copied_files,
-            }),
-            Err(err) => {
-                let _ = self.delete_project(&project.id);
-                Err(err)
-            }
+        let (project, conversation_id, copied_files) =
+            self.create_staged(req, true, Naming::FreeCopy, copy)?;
+        if let Err(err) = self.mark_usage(&project.id, crate::usage::UsageMark::Copied) {
+            let _ = self.delete_project(&project.id);
+            return Err(err);
         }
+        Ok(DuplicateProjectResponse {
+            project,
+            conversation_id,
+            copied_files,
+        })
     }
 
     pub(crate) fn root_for(&self, project_id: &str) -> Result<ProjectRoot> {
@@ -1399,16 +1637,76 @@ fn non_empty(value: Option<String>) -> Option<String> {
 /// form ignored): two cards never show one name.
 fn free_copy_name(wanted: &str, taken: &[String]) -> String {
     use crate::paths::name_key;
+    // ` (2)` is never cut off by the length cap.
+    let numbered = |n: usize| {
+        let suffix = format!(" ({n})");
+        let room = MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
+        format!("{}{suffix}", truncate_chars(wanted, room).trim_end())
+    };
     let taken: std::collections::HashSet<String> =
         taken.iter().map(|n| name_key(n.trim())).collect();
     std::iter::once(wanted.to_owned())
-        .chain((2..).map(|n| format!("{wanted} ({n})")))
+        .chain((2..).map(numbered))
         .find(|name| !taken.contains(&name_key(name)))
         .unwrap_or_else(|| wanted.to_owned())
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// Test-only failure points, keyed by thread.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use crate::error::{Result, StoreError};
+    use std::cell::Cell;
+
+    thread_local! {
+        static FAIL_BEFORE_COMMIT: Cell<bool> = const { Cell::new(false) };
+        /// Files a duplicate copies before the daemon closes (`None`: never).
+        static STOP_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+        /// Files it copied after the daemon asked it to stop.
+        static COPIED_AFTER_STOP: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A duplicate on this thread asks the store to stop after `files`
+    /// files; [`copied_after_stop`] counts what it copied after.
+    pub(crate) fn stop_after(files: usize) {
+        STOP_AFTER.with(|s| s.set(Some(files)));
+        COPIED_AFTER_STOP.with(|c| c.set(0));
+    }
+
+    pub(crate) fn copied_after_stop() -> usize {
+        COPIED_AFTER_STOP.with(Cell::get)
+    }
+
+    pub(super) fn file_copied(store: &super::Store) {
+        STOP_AFTER.with(|s| match s.get() {
+            Some(0) => COPIED_AFTER_STOP.with(|c| c.set(c.get() + 1)),
+            Some(n) => {
+                s.set(Some(n - 1));
+                if n == 1 {
+                    store.stop_long_work();
+                }
+            }
+            None => {}
+        });
+    }
+
+    /// The next project made on this thread fails after its folder is in
+    /// place and before its row is committed.
+    pub(crate) fn fail_before_commit() {
+        FAIL_BEFORE_COMMIT.with(|f| f.set(true));
+    }
+
+    pub(super) fn before_commit(_id: &str) -> Result<()> {
+        if FAIL_BEFORE_COMMIT.with(|f| f.replace(false)) {
+            return Err(StoreError::BadRequest(
+                "test: failed before the commit".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -177,7 +177,13 @@ fn unreachable_daemon_is_a_clear_error() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot reach the daemon"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cannot reach the daemon"), "{stderr}");
+    // On a Mac `od` alone is the system's octal dump (#443).
+    assert!(
+        stderr.contains("open Contour, or run `od daemon start`"),
+        "{stderr}"
+    );
 }
 
 #[test]

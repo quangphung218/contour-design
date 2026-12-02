@@ -426,3 +426,286 @@ fn a_history_with_a_mark_left_behind_duplicates() {
         6
     );
 }
+
+/// What is in `projects/` besides the project folders listed.
+fn strays(store: &Store, tmp: &Path) -> Vec<String> {
+    let listed: Vec<String> = store
+        .list_projects()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    let mut out: Vec<String> = fs::read_dir(tmp.join("projects"))
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().into_string().ok())
+        .filter(|n| !listed.contains(n))
+        .collect();
+    out.sort();
+    out
+}
+
+fn many_files(store: &Store, id: &str, n: usize) {
+    for i in 0..n {
+        store
+            .write_file(id, &format!("f/{i}.txt"), b"x", true, None)
+            .unwrap();
+    }
+}
+
+/// A project name keeps no control character and at most 160 characters,
+/// made, renamed or copied (#443); one with nothing left is refused.
+#[test]
+fn a_project_name_has_no_control_characters_and_160_at_most() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "a\nb\u{0}c\u{7f}\td ");
+    assert_eq!(store.get_project(&id).unwrap().name, "a bc d");
+    let long = "x".repeat(5000);
+    let made = project(&store, &long);
+    assert_eq!(store.get_project(&made).unwrap().name.chars().count(), 160);
+    let renamed = store
+        .update_project(
+            &id,
+            od_contracts::UpdateProjectRequest {
+                name: Some("\u{1b}[31mred\r\n".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(renamed.name, "[31mred");
+    for blank in ["\u{0}\u{1}", " \n\t "] {
+        assert!(matches!(
+            store.create_project(CreateProjectRequest {
+                name: blank.to_owned(),
+                ..CreateProjectRequest::default()
+            }),
+            Err(StoreError::BadRequest(_))
+        ));
+        assert!(matches!(
+            store.update_project(
+                &id,
+                od_contracts::UpdateProjectRequest {
+                    name: Some(blank.to_owned()),
+                    ..Default::default()
+                },
+            ),
+            Err(StoreError::BadRequest(_))
+        ));
+    }
+    let copy = store
+        .duplicate_project(&id, Some("Copy\u{0} of\nit"))
+        .unwrap();
+    assert_eq!(copy.project.name, "Copy of it");
+    // A copy of the longest name keeps the cap, and its number.
+    let first = store.duplicate_project(&made, None).unwrap().project.name;
+    assert_eq!(first.chars().count(), 160);
+    let second = store.duplicate_project(&made, None).unwrap().project.name;
+    assert_eq!(second.chars().count(), 160);
+    assert!(second.ends_with("x (2)"), "{second}");
+}
+
+/// The copy is made off the list and comes in whole (#439): while its files
+/// are written no project has its name, and `projects/` holds only a hidden
+/// folder for it.
+#[test]
+fn a_project_made_staged_is_listed_only_once_complete() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let before = store.list_projects().unwrap().len();
+    let (project, _, written) = store
+        .create_project_staged(
+            CreateProjectRequest {
+                name: "Staged".to_owned(),
+                ..CreateProjectRequest::default()
+            },
+            |root, _| {
+                od_store::files::write_file_staged(
+                    root,
+                    &mut Default::default(),
+                    "index.html",
+                    b"<p>hi</p>",
+                    None,
+                )?;
+                assert_eq!(store.list_projects().unwrap().len(), before);
+                let hidden = strays(&store, tmp.path());
+                assert_eq!(hidden.len(), 1, "{hidden:?}");
+                assert!(hidden[0].starts_with(".copying-"), "{hidden:?}");
+                Ok(1)
+            },
+        )
+        .unwrap();
+    assert_eq!(written, 1);
+    assert_eq!(store.list_projects().unwrap().len(), before + 1);
+    assert_eq!(
+        store.read_file(&project.id, "index.html").unwrap().1,
+        b"<p>hi</p>"
+    );
+    assert!(strays(&store, tmp.path()).is_empty());
+    // The mark goes with the commit.
+    assert!(
+        !dir_of(&store, &project.id)
+            .join(".contour-copying")
+            .exists()
+    );
+}
+
+/// A copy stopped (the daemon closing) or failed at any step leaves no
+/// project, no folder, and the original as it was.
+#[test]
+fn a_copy_stopped_or_failed_leaves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Source");
+    six_versions(&store, &id);
+    many_files(&store, &id, 5);
+    let count = store.list_projects().unwrap().len();
+    let left = |store: &Store| {
+        assert_eq!(store.list_projects().unwrap().len(), count);
+        assert!(strays(store, tmp.path()).is_empty());
+        assert_eq!(store.list_files(&id).unwrap().len(), 6);
+        assert_eq!(
+            store
+                .list_versions(&id, "index.html")
+                .unwrap()
+                .versions
+                .len(),
+            6
+        );
+    };
+    let req = || CreateProjectRequest {
+        name: "Copy".to_owned(),
+        ..CreateProjectRequest::default()
+    };
+    // Failed while writing files.
+    let res = store.create_project_staged(req(), |root, _| {
+        od_store::files::write_file_staged(root, &mut Default::default(), "a.html", b"x", None)?;
+        Err::<(), _>(StoreError::BadRequest("disk".to_owned()))
+    });
+    assert!(res.is_err());
+    left(&store);
+    // Stopped between two files.
+    let res = store.create_project_staged(req(), |root, _| {
+        od_store::files::write_file_staged(root, &mut Default::default(), "a.html", b"x", None)?;
+        store.stop_long_work();
+        store.keep_going()?;
+        od_store::files::write_file_staged(root, &mut Default::default(), "b.html", b"x", None)?;
+        Ok(())
+    });
+    assert!(res.is_err());
+    left(&store);
+    assert!(!store.long_work_running());
+    // Stopped: a new copy does not start.
+    assert!(store.duplicate_project(&id, None).is_err());
+    left(&store);
+}
+
+/// A copy stopped from another thread, the way the daemon closes, ends at
+/// its next file and removes what it wrote.
+#[test]
+fn a_copy_stopped_meanwhile_ends_at_its_next_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Source");
+    many_files(&store, &id, 3);
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let store = &store;
+    std::thread::scope(|scope| {
+        let copy = scope.spawn(move || {
+            store.create_project_staged(
+                CreateProjectRequest {
+                    name: "Copy".to_owned(),
+                    ..CreateProjectRequest::default()
+                },
+                |root, _| {
+                    for name in ["a.html", "b.html", "c.html"] {
+                        store.keep_going()?;
+                        od_store::files::write_file_staged(
+                            root,
+                            &mut Default::default(),
+                            name,
+                            b"x",
+                            None,
+                        )?;
+                        gate_tx.send(()).unwrap();
+                        go_rx.recv().unwrap();
+                    }
+                    Ok(())
+                },
+            )
+        });
+        gate_rx.recv().unwrap();
+        assert!(store.long_work_running());
+        store.stop_long_work();
+        go_tx.send(()).unwrap();
+        assert!(copy.join().unwrap().is_err());
+    });
+    assert!(!store.long_work_running());
+    assert!(strays(store, tmp.path()).is_empty());
+    assert_eq!(store.list_projects().unwrap().len(), 1);
+}
+
+/// Two copies of one project at once get two names: the name is chosen
+/// with the row, after the copy, not before it.
+#[test]
+fn two_copies_at_once_get_two_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Landing");
+    many_files(&store, &id, 200);
+    let names: Vec<String> = std::thread::scope(|scope| {
+        let a = scope.spawn(|| store.duplicate_project(&id, None).unwrap().project.name);
+        let b = scope.spawn(|| store.duplicate_project(&id, None).unwrap().project.name);
+        vec![a.join().unwrap(), b.join().unwrap()]
+    });
+    let mut names = names;
+    names.sort();
+    assert_eq!(names, ["Copy of Landing", "Copy of Landing (2)"]);
+}
+
+/// At start-up the copies a crash cut short go: a hidden staging folder,
+/// and a project folder still marked with no row. A marked folder with its
+/// row, an unmarked one, and what a link points at stay.
+#[test]
+fn copies_cut_short_by_a_crash_are_swept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let projects = tmp.path().join("projects");
+    let kept = project(&store, "Kept");
+    fs::write(dir_of(&store, &kept).join(".contour-copying"), b"").unwrap();
+    fs::create_dir_all(projects.join(".copying-abc/f")).unwrap();
+    fs::write(projects.join(".copying-abc/f/a.html"), b"x").unwrap();
+    fs::create_dir(projects.join("p-crashed")).unwrap();
+    fs::write(projects.join("p-crashed/.contour-copying"), b"").unwrap();
+    fs::write(projects.join("p-crashed/index.html"), b"x").unwrap();
+    fs::create_dir(projects.join("p-unmarked")).unwrap();
+    fs::write(projects.join("p-unmarked/index.html"), b"x").unwrap();
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join(".contour-copying"), b"").unwrap();
+    fs::write(outside.join("keep.html"), b"x").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, projects.join(".copying-link")).unwrap();
+        std::os::unix::fs::symlink(&outside, projects.join("p-link")).unwrap();
+    }
+    let removed = store.sweep_unfinished_copies().unwrap();
+    assert!(!projects.join(".copying-abc").exists());
+    assert!(!projects.join("p-crashed").exists());
+    assert!(projects.join("p-unmarked/index.html").exists());
+    assert!(
+        dir_of(&store, &kept).is_dir(),
+        "a marked folder with its row stays"
+    );
+    assert!(
+        outside.join("keep.html").exists(),
+        "a link is never followed"
+    );
+    #[cfg(unix)]
+    {
+        assert_eq!(removed, 3, "the two folders and the staging link");
+        assert!(fs::symlink_metadata(projects.join("p-link")).is_ok());
+    }
+    #[cfg(not(unix))]
+    assert_eq!(removed, 2);
+}

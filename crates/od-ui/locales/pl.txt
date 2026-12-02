@@ -1316,6 +1316,7 @@ ShortcutDeckReset = Wróć do pierwszego slajdu (i zresetuj timer prezentera)
 ProjectActions = Akcje projektu
 DsFromProject = Utwórz system projektowy z tego projektu
 DuplicateProject = Duplikuj projekt
+Duplicating = Duplikowanie…
 DsFromProjectRunning = Tworzenie systemu projektowego {0}…
 DsFromProjectHint = Agent czyta strony i style tego projektu. Potrwa to minutę lub dwie.
 DsFromProjectFailed = Nie udało się utworzyć systemu projektowego

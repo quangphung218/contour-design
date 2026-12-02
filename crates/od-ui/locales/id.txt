@@ -1317,6 +1317,7 @@ ShortcutDeckReset = Kembali ke slide pertama (dan atur ulang timer presenter)
 ProjectActions = Aksi proyek
 DsFromProject = Buat sistem desain dari proyek ini
 DuplicateProject = Duplikat proyek
+Duplicating = Menduplikasi…
 DsFromProjectRunning = Membuat sistem desain {0}…
 DsFromProjectHint = Agen membaca halaman dan gaya proyek ini. Memakan waktu sekitar 1 sampai 2 menit.
 DsFromProjectFailed = Gagal membuat sistem desain
