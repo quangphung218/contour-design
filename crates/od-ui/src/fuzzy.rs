@@ -1,16 +1,21 @@
 //! Quick switcher ranking (spec 1.2): fuzzy subsequence match over file
 //! paths, recently opened files first.
 
+use od_contracts::text_fold::fold;
+
 /// Score of `query` against `path`, `None` when the characters of `query`
-/// do not all appear in order. Higher is better. Case-insensitive.
+/// do not all appear in order. Higher is better. Case and diacritics
+/// aside on both sides ([`fold`]): "cai dat" finds "Cài đặt" (#448).
 #[must_use]
 pub fn score(query: &str, path: &str) -> Option<i64> {
-    let q: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    let q: Vec<char> = fold(query).chars().collect();
     if q.is_empty() {
         return Some(0);
     }
-    let p: Vec<char> = path.chars().flat_map(char::to_lowercase).collect();
-    let name_start = path.rfind('/').map_or(0, |i| path[..=i].chars().count());
+    // Positions are counted in the folded path: folding text typed with
+    // combining marks drops chars.
+    let p: Vec<char> = fold(path).chars().collect();
+    let name_start = p.iter().rposition(|c| *c == '/').map_or(0, |i| i + 1);
     let mut qi = 0;
     let mut total = 0i64;
     let mut prev: Option<usize> = None;
@@ -42,15 +47,16 @@ pub fn score(query: &str, path: &str) -> Option<i64> {
 /// every word of `query` is in `label` as written or as its words'
 /// initials ("np" for "New project"). Stricter than [`score`], which takes
 /// any scattered letters: "set" must not find "Quarterly marketing site".
+/// Case and diacritics aside, as in [`score`].
 #[must_use]
 pub fn words(query: &str, label: &str) -> Option<i64> {
-    let lower = label.to_lowercase();
+    let lower = fold(label);
     let initials: String = lower
         .split(|c: char| c.is_whitespace() || matches!(c, '/' | '-' | '_' | '.'))
         .filter_map(|w| w.chars().next())
         .collect();
     let all = query.split_whitespace().all(|w| {
-        let w = w.to_lowercase();
+        let w = fold(w);
         lower.contains(&w) || initials.contains(&w)
     });
     if !all {
@@ -95,6 +101,25 @@ mod tests {
         assert!(
             words("sett", "Settings").unwrap() > words("s", "Quarterly marketing site").unwrap(),
             "a closer match ranks first"
+        );
+    }
+
+    #[test]
+    fn accents_and_case_aside_on_both_sides() {
+        assert!(words("cai dat", "Cài đặt").is_some());
+        assert!(words("giao dien", "Giao diện: tối").is_some());
+        assert!(words("ngon ngu", "Ngôn ngữ").is_some());
+        assert!(words("ngan hang", "Thiết kế trang chủ ngân hàng").is_some());
+        assert!(words("NGÂN HÀNG", "Thiết kế trang chủ ngân hàng").is_some());
+        assert!(words("cài đặt", "Cai dat").is_some());
+        assert!(words("cai dap", "Cài đặt").is_none());
+        // Decomposed (NFD) label: the marks are separate chars.
+        let nfd = "Ca\u{300}i \u{111}a\u{306}\u{323}t";
+        assert!(words("cai dat", nfd).is_some());
+        assert!(score("bao cao", "docs/Báo cáo.md").is_some());
+        assert!(
+            score("bao", "docs/Báo cáo.md") > score("bao", "báo/x.md"),
+            "the file name still beats the folder"
         );
     }
 

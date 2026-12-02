@@ -451,15 +451,10 @@ pub(crate) fn translated(words: Vec<String>, table: &[(&str, &str)]) -> Vec<Stri
 }
 
 /// The words of `text`, lower case without diacritics (precomposed or
-/// combining) and in the singular, split at anything not a letter or digit.
+/// combining, [`od_contracts::text_fold`]) and in the singular, split at
+/// anything not a letter or digit.
 pub(crate) fn words_of(text: &str) -> Vec<String> {
-    let folded: String = text
-        .chars()
-        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
-        .flat_map(char::to_lowercase)
-        .map(fold)
-        .collect();
-    folded
+    od_contracts::text_fold::fold(text)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(singular)
@@ -474,36 +469,6 @@ fn singular(w: &str) -> String {
     let plural =
         w.len() > 3 && w.ends_with('s') && !["ss", "us", "is"].iter().any(|e| w.ends_with(e));
     if plural { &w[..w.len() - 1] } else { w }.to_owned()
-}
-
-/// A lower-case Latin letter without its diacritics (Vietnamese and the
-/// common European ones); other chars as given. Combining marks (text
-/// typed decomposed) are dropped by [`words_of`] before this.
-fn fold(c: char) -> char {
-    const TABLE: &[(char, &str)] = &[
-        ('a', "àáâãäåāăąạảấầẩẫậắằẳẵặ"),
-        ('e', "èéêëēĕėęěẹẻẽếềểễệ"),
-        ('i', "ìíîïĩīĭįıỉị"),
-        ('o', "òóôõöøōŏőơọỏốồổỗộớờởỡợ"),
-        ('u', "ùúûüũūŭůűųưụủứừửữự"),
-        ('y', "ýÿŷỳỵỷỹ"),
-        ('d', "đď"),
-        ('c', "çćĉċč"),
-        ('n', "ñńņň"),
-        ('s', "śŝşšș"),
-        ('t', "ţťț"),
-        ('z', "źżž"),
-        ('g', "ğ"),
-        ('l', "ł"),
-        ('r', "ř"),
-    ];
-    if c.is_ascii() {
-        return c;
-    }
-    TABLE
-        .iter()
-        .find(|(_, marked)| marked.contains(c))
-        .map_or(c, |(base, _)| *base)
 }
 
 /// Keeps only the staged mentions whose `@label` is still in the draft, so

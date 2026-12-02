@@ -197,7 +197,7 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
     });
     let visible = Memo::new(move |_| {
         let (md, pf, sc) = (mode.get(), platform.get(), scenario.get());
-        let q = query.get().to_lowercase();
+        let q = query.get();
         let mut list: Vec<SkillSummary> = all()
             .into_iter()
             .filter(|s| md.is_empty() || mode_key(s.info.mode) == md)
@@ -207,11 +207,14 @@ fn DesignTemplates(templates: LocalResource<Vec<SkillSummary>>) -> impl IntoView
                 _ => true,
             })
             .filter(|s| sc.is_empty() || s.info.scenario == sc)
+            // Words in any order, case and diacritics aside, over the
+            // names, description, tags and the chips' labels (#448).
             .filter(|s| {
-                q.is_empty()
-                    || format!("{} {}", name_of(s), description_of(s))
-                        .to_lowercase()
-                        .contains(&q)
+                let chip = mode_label(&mode_key(s.info.mode));
+                let scenario = scenario_label(&s.info.scenario);
+                let name = name_of(s);
+                let about = description_of(s);
+                crate::template_find::matches_query_with(s, &q, &[&name, &about, &chip, &scenario])
             })
             .collect();
         list.sort_by(|a, b| {
@@ -503,7 +506,7 @@ fn PromptGallery(
                 let cat = category.get();
                 mine().into_iter()
                     .filter(|p| cat.is_empty() || p.category == cat)
-                    .filter(|p| q.is_empty() || format!("{} {} {}", p.title, p.summary, p.tags.join(" ")).to_lowercase().contains(&q))
+                    .filter(|p| q.is_empty() || od_contracts::text_fold::contains(&format!("{} {} {}", p.title, p.summary, p.tags.join(" ")), &q))
                     .map(|p| {
                         let id = p.id.clone();
                         let path = format!("/api/prompt-templates/{}/{}", surface, api::seg(&p.id));
