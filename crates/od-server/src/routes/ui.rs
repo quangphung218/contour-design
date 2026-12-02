@@ -1045,3 +1045,6 @@ mod tests {
         assert_eq!(dist_file(d, "/.git/config"), None);
     }
 }
+
+#[cfg(test)]
+mod merge_props;

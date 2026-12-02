@@ -21,6 +21,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 od-testkit.workspace = true
+proptest.workspace = true
 axum.workspace = true
 tokio.workspace = true
 

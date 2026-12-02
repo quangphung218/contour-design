@@ -28,6 +28,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    arrays replace (`src/routes/ui.rs:merge_patch`, `merge_object`).
    - `src/routes/ui.rs::merge_null_removes`, `src/routes/ui.rs::merge_is_recursive_for_objects`
    - `src/routes/ui.rs::merge_replaces_arrays_and_non_objects`, `tests/ui.rs::app_config_round_trip`
+   - properties `src/routes/ui/merge_props.rs`: `::the_diff_of_two_configs_merges_one_into_the_other`, `::a_patch_of_some_changed_leaves_keeps_every_other_leaf`
 3. The generic PUT never changes `projectLocations` or `defaultProjectLocationId`;
    it drops `locations::CONFIG_KEYS`. Only `src/routes/manage/locations.rs:put` writes them.
    - `tests/manage.rs::a_settings_save_with_an_old_copy_keeps_the_locations`
@@ -37,6 +38,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `src/routes/ui.rs::an_azure_byok_needs_its_endpoint_after_the_merge`, `src/routes/ui.rs::byok_on_a_cloud_preset_needs_a_key`
    - `src/routes/ui.rs::merge_keeps_the_byok_key_only_on_its_route`, `src/routes/ui.rs::the_byok_model_follows_its_route`
    - `tests/runtimes_m6.rs::a_byok_patch_is_checked_after_the_merge`
+   - properties: `src/routes/ui/merge_props.rs::the_byok_key_and_model_stay_only_on_their_route` (BYOK);
+     `tests/agent_env_prop.rs` (an agent's own key, `PUT /api/agent-cli-env`); `../od-media/tests/key_prop.rs` (media keys)
 5. Recent folders are added on the server under the lock (`POST /api/app-config/recent-dirs`,
    `src/routes/ui.rs:push_recent_dir`), never sent as a whole array.
    - `src/routes/ui.rs::a_recent_dir_goes_first_once`
@@ -125,7 +128,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `tests/library.rs::an_imported_skill_is_replaced_from_its_source_and_restored`;
       `../od-content/src/user_content.rs::a_replace_keeps_the_copy_in_contour_for_one_restore`,
       `::a_replace_writes_nothing_for_a_source_changed_or_renamed`, `::a_replace_follows_no_link_and_waits_on_no_fifo`,
-      `::only_a_listed_agent_folder_is_taken`; `::a_replace_cut_short_at_any_step_loses_nothing`, `::a_first_replace_or_install_cut_short_at_any_step_loses_nothing`, `::a_restore_cut_short_at_any_step_loses_nothing`, `::a_replace_that_fails_keeps_the_copy_kept_before`, `::a_plugin_install_cut_short_at_any_step_keeps_a_plugin`, `::a_deleted_skill_never_comes_back_from_what_a_restore_left`, `::one_leftover_that_cannot_move_stops_nothing_else`; `../od-content/src/skills.rs::hidden_folders_are_no_skills`; `../od-content/src/index.rs::loading_puts_back_a_skill_a_replace_or_restore_cut_short_left`; `../od-fs/src/user_store_tests.rs::a_put_cut_short_at_any_step_leaves_the_entry_before_or_after`, `::a_put_step_that_fails_puts_everything_back`, `::a_restore_cut_short_at_any_step_keeps_both_copies`, `::recover_never_removes_an_entry_set_aside_alone`, `::recover_moves_nothing_over_what_took_the_entrys_place`, `::a_journal_naming_other_paths_moves_nothing`, `::a_put_done_then_deleted_never_comes_back`, `::a_restore_that_cannot_journal_keeps_both_copies`; `../od-fs/tests/user_store_prop.rs` (property: random runs of put, remove, restore, each cut at a random step, then `recover`); `tests/user_file_writes.rs` rule `swap` (no function both `remove_dir_all`s and `rename`s; `KEPT` with why)
+      `::only_a_listed_agent_folder_is_taken`; `::a_replace_cut_short_at_any_step_loses_nothing`, `::a_first_replace_or_install_cut_short_at_any_step_loses_nothing`, `::a_restore_cut_short_at_any_step_loses_nothing`, `::a_replace_that_fails_keeps_the_copy_kept_before`, `::a_plugin_install_cut_short_at_any_step_keeps_a_plugin`, `::a_deleted_skill_never_comes_back_from_what_a_restore_left`, `::one_leftover_that_cannot_move_stops_nothing_else`; `../od-content/src/skills.rs::hidden_folders_are_no_skills`; `../od-content/src/index.rs::loading_puts_back_a_skill_a_replace_or_restore_cut_short_left`; `../od-fs/src/user_store_tests.rs::a_put_cut_short_at_any_step_leaves_the_entry_before_or_after`, `::a_put_step_that_fails_puts_everything_back`, `::a_restore_cut_short_at_any_step_keeps_both_copies`, `::recover_never_removes_an_entry_set_aside_alone`, `::recover_moves_nothing_over_what_took_the_entrys_place`, `::a_journal_naming_other_paths_moves_nothing`, `::a_put_done_then_deleted_never_comes_back`, `::a_restore_that_cannot_journal_keeps_both_copies`; `../od-fs/tests/user_store_prop.rs` (property: random runs of put, remove, restore, each cut at a random step, then `recover`); `../od-fs/tests/expect_prop.rs` (property: a `Guard::write` lands only over what its `Expect` names, an agent writing or removing the file between); `tests/user_file_writes.rs` rule `swap` (no function both `remove_dir_all`s and `rename`s; `KEPT` with why)
 16. A form that saves a user's file saves only over the copy it opened on (`src/cas.rs`): the `GET` it opens on
     answers an `ETag` (sha256 of the content shown: `GET /api/skills/{id}`, `GET /api/design-systems/{id}/kit`,
     `GET /api/memory/index`), its `PUT` sends it as `If-Match`, and a file changed since is a 412 with nothing written.
