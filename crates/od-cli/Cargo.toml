@@ -36,6 +36,9 @@ lopdf.workspace = true
 od-export.workspace = true
 od-render-cdp.workspace = true
 od-runtime.workspace = true
+# `od_testkit::config`: the proptest set-up (tests/subcommand_prop.rs).
+od-testkit.workspace = true
+proptest.workspace = true
 regex.workspace = true
 hex.workspace = true
 sha2.workspace = true
