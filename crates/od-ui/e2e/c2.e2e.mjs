@@ -499,9 +499,54 @@ try {
   });
   assert.equal(unreadablePut.status, 409, 'a save over an unreadable config is refused');
   assert.ok(readFileSync(appConfig).equals(cut), 'the file is left byte for byte');
+  // #476: one notice on every page, and a save the daemon refuses from the
+  // palette's theme or the composer's model picker is said, with the
+  // control back on the setting in effect.
+  await page.goto(BASE + '/projects');
+  await page.getByTestId('app-config-unreadable').waitFor();
+  assert.equal(await page.getByTestId('config-unreadable').count(), 1, 'one notice on Projects');
+  assert.equal(await page.getByTestId('media-config-unreadable').count(), 0, 'media-config.json reads');
+  const themeBefore = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.getByTestId('palette-input').fill('Theme: dark');
+  await page.getByTestId('palette-item').filter({ hasText: 'Theme: dark' }).first().waitFor();
+  await page.keyboard.press('Enter');
+  await page.getByTestId('shell-notice').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), themeBefore, 'the theme in effect stays');
+  await page.getByTestId('shell-notice').getByRole('button').click();
+  await page.goto(BASE + `/projects/${projectId}`);
+  await page.getByTestId('app-config-unreadable').waitFor();
+  await page.getByTestId('model-picker').click();
+  const modelSelect = page.getByTestId('model-select');
+  await modelSelect.waitFor();
+  const picked = await modelSelect.locator('option').nth(1).getAttribute('value');
+  await modelSelect.selectOption(picked);
+  await page.getByTestId('notice').waitFor();
+  await until(async () => (await modelSelect.inputValue()) === 'default', `the picker shows the model in effect, not ${picked}`);
+  assert.ok(readFileSync(appConfig).equals(cut), 'still left byte for byte');
   writeFileSync(appConfig, appConfigBefore);
   await page.reload();
   await until(async () => (await page.getByTestId('app-config-unreadable').count()) === 0, 'the notice goes once readable');
+  // media-config.json there but not JSON: its keys are never written over,
+  // and every page says so (#437, #476).
+  const mediaConfig = join(data, 'media-config.json');
+  const brokenMedia = Buffer.from('{"providers": {"openai": {"apiKey": "sk-e2e-1111"},}}');
+  writeFileSync(mediaConfig, brokenMedia);
+  await page.goto(BASE + '/projects');
+  await page.getByTestId('media-config-unreadable').waitFor();
+  assert.equal(await page.getByTestId('app-config-unreadable').count(), 0, 'app-config.json reads');
+  const mediaPut = await fetch(BASE + '/api/media/config', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ providers: { openai: { apiKey: '', preserveApiKey: true }, tavily: { apiKey: 'tvly-new' } } }),
+  });
+  assert.equal(mediaPut.status, 409, 'a save over an unreadable media config is refused');
+  assert.ok(readFileSync(mediaConfig).equals(brokenMedia), 'the keys are left byte for byte');
+  rmSync(mediaConfig);
+  await page.reload();
+  await page.locator('.projects-page').waitFor();
+  assert.equal((await api('/api/app-config')).mediaConfigUnreadable, undefined, 'no flag once the file is gone');
+  await until(async () => (await page.getByTestId('config-unreadable').count()) === 0, 'no notice once both files read');
   await page.goto(BASE + '/settings#settings-memory');
   // The config written starts from the defaults (the one linked was never
   // read): "Learn from chats", which the toast below needs, is on again.

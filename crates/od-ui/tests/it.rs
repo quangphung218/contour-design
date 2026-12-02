@@ -9,6 +9,7 @@
 mod aria_widgets;
 mod badge_roles;
 mod click_navigate;
+mod config_saves;
 mod failure_text;
 mod modal_focus;
 mod mount_location;

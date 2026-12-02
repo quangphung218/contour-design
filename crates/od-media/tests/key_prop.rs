@@ -7,12 +7,16 @@
 //! writes nothing when it is refused (unknown provider, a base URL that is
 //! not http(s)).
 //!
+//! A file there that does not parse as a config (cut short, a stray comma,
+//! a byte changed) is never written over: every save is refused and the
+//! bytes stay (#437).
+//!
 //! `PROPTEST_CASES` cases (64 by default).
 
 #![allow(clippy::unwrap_used, clippy::panic)] // a test fails loudly by design
 
 use od_media::ConfigFile;
-use od_media::config::{ProviderEntry, StoredConfig};
+use od_media::config::{ConfigError, ProviderEntry, StoredConfig};
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 
@@ -145,6 +149,97 @@ fn a_kept_key_stays_only_on_the_base_url_it_was_saved_with() {
     let config = od_testkit::config_cases(64);
     let mut runner = proptest::test_runner::TestRunner::new(config);
     let result = runner.run(&prop::collection::vec(save(), 1..12), |saves| check(&saves));
+    if let Err(e) = result {
+        panic!("{e}");
+    }
+}
+
+/// How a config written by a save is damaged.
+#[derive(Debug, Clone)]
+enum Damage {
+    /// Cut to this share (per mille) of its length.
+    Cut(u16),
+    /// A comma before the last `}` (a hand edit).
+    TrailingComma,
+    /// The byte at this share (per mille) set to this one.
+    Byte(u16, u8),
+}
+
+fn damage() -> impl Strategy<Value = Damage> {
+    prop_oneof![
+        (0..1000_u16).prop_map(Damage::Cut),
+        Just(Damage::TrailingComma),
+        (0..1000_u16, any::<u8>()).prop_map(|(at, b)| Damage::Byte(at, b)),
+    ]
+}
+
+fn damaged(bytes: &[u8], how: &Damage) -> Vec<u8> {
+    let at = |per_mille: u16| bytes.len() * usize::from(per_mille) / 1000;
+    match *how {
+        Damage::Cut(share) => bytes[..at(share)].to_vec(),
+        Damage::TrailingComma => {
+            let mut out = bytes.to_vec();
+            if let Some(i) = out.iter().rposition(|b| *b == b'}') {
+                out.insert(i, b',');
+            }
+            out
+        }
+        Damage::Byte(share, b) => {
+            let mut out = bytes.to_vec();
+            let i = at(share).min(out.len().saturating_sub(1));
+            if let Some(slot) = out.get_mut(i) {
+                *slot = b;
+            }
+            out
+        }
+    }
+}
+
+fn check_damaged(
+    first: &[(usize, Entry)],
+    how: &Damage,
+    saves: &[Vec<(usize, Entry)>],
+) -> Result<(), TestCaseError> {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = ConfigFile::in_dir(tmp.path());
+    let path = tmp.path().join(od_media::config::CONFIG_FILE);
+    // A file as a save writes it (refused saves leave none: start from `{}`).
+    if file.write(&body(first)).is_err() {
+        std::fs::write(&path, b"{}\n").unwrap();
+    }
+    let bad = damaged(&std::fs::read(&path).unwrap(), how);
+    // Damage that still parses (a cut newline, a byte in a string) is a
+    // config: other properties cover it.
+    prop_assume!(serde_json::from_slice::<StoredConfig>(&bad).is_err());
+    std::fs::write(&path, &bad).unwrap();
+    prop_assert!(file.unreadable());
+    for save in saves {
+        let body = body(save);
+        let done = file.write(&body);
+        prop_assert!(
+            matches!(done, Err(ConfigError::Unreadable(_))),
+            "{}: {:?}",
+            body,
+            done
+        );
+        prop_assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bad.clone(),
+            "{}: written over",
+            body
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_config_that_does_not_parse_is_never_written_over() {
+    let config = od_testkit::config_cases(64);
+    let mut runner = proptest::test_runner::TestRunner::new(config);
+    let result = runner.run(
+        &(save(), damage(), prop::collection::vec(save(), 1..6)),
+        |(first, how, saves)| check_damaged(&first, &how, &saves),
+    );
     if let Err(e) = result {
         panic!("{e}");
     }

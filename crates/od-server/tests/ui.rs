@@ -150,6 +150,97 @@ async fn the_unreadable_flag_is_never_stored() {
     assert_eq!(json_of(&b), json!({"theme": "dark"}));
 }
 
+/// `media-config.json` there but unreadable (#437): `PUT
+/// /api/media/config` answers 409 and keeps its bytes (the stored API
+/// keys), and `GET /api/app-config` says so beside the settings, readable
+/// or not, so every page can (#476). Each cell of app ok/broken × media
+/// ok/broken: the flags answered are those of the files broken, and no
+/// write stores either flag.
+#[tokio::test]
+async fn an_unreadable_media_config_is_never_written_over_and_said_everywhere() {
+    let broken_app: &[u8] = br#"{"theme": "dark",}"#;
+    let broken_media: &[u8] = br#"{"providers": {"openai": {"apiKey": "sk-1111"},}}"#;
+    for app_ok in [true, false] {
+        for media_ok in [true, false] {
+            let cell = format!("app ok {app_ok}, media ok {media_ok}");
+            let tmp = tempfile::tempdir().unwrap();
+            let app = router(state(tmp.path()));
+            let data = tmp.path().join("data");
+            let app_path = data.join("app-config.json");
+            let media_path = data.join("media-config.json");
+            std::fs::write(
+                &app_path,
+                if app_ok {
+                    &br#"{"theme": "dark"}"#[..]
+                } else {
+                    broken_app
+                },
+            )
+            .unwrap();
+            if !media_ok {
+                std::fs::write(&media_path, broken_media).unwrap();
+            }
+
+            let (s, b) = call(&app, "GET", "/api/app-config", None).await;
+            assert_eq!(s, StatusCode::OK, "{cell}");
+            let mut expected = if app_ok {
+                json!({"theme": "dark"})
+            } else {
+                json!({"configUnreadable": true})
+            };
+            if !media_ok {
+                expected["mediaConfigUnreadable"] = json!(true);
+            }
+            assert_eq!(json_of(&b), expected, "{cell}");
+
+            // A save sends both flags back: neither is stored.
+            let patch =
+                json!({"theme": "light", "configUnreadable": true, "mediaConfigUnreadable": true});
+            let (s, b) = call(&app, "PUT", "/api/app-config", Some(patch)).await;
+            if app_ok {
+                assert_eq!(s, StatusCode::OK, "{cell}");
+                let mut expected = json!({"theme": "light"});
+                if !media_ok {
+                    expected["mediaConfigUnreadable"] = json!(true);
+                }
+                assert_eq!(json_of(&b), expected, "{cell}: answer");
+                let stored = std::fs::read(&app_path).unwrap();
+                assert_eq!(
+                    json_of(&stored),
+                    json!({"theme": "light"}),
+                    "{cell}: stored"
+                );
+            } else {
+                assert_eq!(s, StatusCode::CONFLICT, "{cell}");
+                assert_eq!(std::fs::read(&app_path).unwrap(), broken_app, "{cell}");
+            }
+
+            let save = json!({"providers": {
+                "openai": {"apiKey": "", "preserveApiKey": true},
+                "tavily": {"apiKey": "tvly-new"}
+            }});
+            let (s, b) = call(&app, "PUT", "/api/media/config", Some(save)).await;
+            if media_ok {
+                assert_eq!(s, StatusCode::OK, "{cell}");
+            } else {
+                assert_eq!(
+                    s,
+                    StatusCode::CONFLICT,
+                    "{cell}: {}",
+                    String::from_utf8_lossy(&b)
+                );
+                assert_eq!(
+                    std::fs::read(&media_path).unwrap(),
+                    broken_media,
+                    "{cell}: keys lost"
+                );
+                let (_, b) = call(&app, "GET", "/api/media/config", None).await;
+                assert_eq!(json_of(&b)["configUnreadable"], true, "{cell}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn import_folder_points_at_folder() {
     // `tempdir()` names start with `.tmp`, a hidden segment import refuses.
