@@ -99,11 +99,12 @@ fn the_subcommand_is_the_one_clap_runs() {
     if let Err(e) = result {
         panic!("{e}");
     }
-    // A third of the lists at least are ones clap takes: the property is
-    // not vacuous.
+    // A fifth of the lists at least are ones clap takes: the property is
+    // not vacuous. "A third" sat at the low tail (a failing run: 83 of
+    // 256) and failed 5 runs in 300; a fifth failed 0 in 500.
     let cases = od_testkit::config().cases;
     let agreed = agreed.into_inner();
-    assert!(agreed * 3 >= cases, "{agreed} of {cases} lists clap takes");
+    assert!(agreed * 5 >= cases, "{agreed} of {cases} lists clap takes");
 }
 
 #[test]
