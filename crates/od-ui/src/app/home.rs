@@ -278,7 +278,7 @@ pub fn Home() -> impl IntoView {
                     .try_with_untracked(|u| u.iter().any(|x| x.id == s.item.id))
                     .unwrap_or(true)
             };
-            let failed: Vec<String> = sent
+            let mut failed: Vec<String> = sent
                 .iter()
                 .filter(|s| kept(s))
                 .filter_map(|s| {
@@ -307,11 +307,16 @@ pub fn Home() -> impl IntoView {
                     meta.extra
                         .insert(PENDING_CONTEXT.to_owned(), serde_json::json!(live));
                 }
-                let _ = api::patch::<_, serde_json::Value>(
+                // Not stored: the Studio's first message goes without them,
+                // so the notice says so (#442).
+                if let Err(e) = api::patch::<_, serde_json::Value>(
                     &base,
                     &serde_json::json!({ "metadata": meta }),
                 )
-                .await;
+                .await
+                {
+                    failed.push(api::failure(T::PendingAttachFailed, &e));
+                }
             }
             // Sent: the next visit starts from a blank brief.
             store(PROMPT_KEY, None);

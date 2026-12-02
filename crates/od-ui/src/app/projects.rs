@@ -1188,7 +1188,13 @@ fn BoardCard(project: Project, page: Page) -> impl IntoView {
     let delete = move |_| {
         let path = format!("/api/projects/{}", api::seg(&id.get_value()));
         page.tasks.spawn(async move {
-            let _ = api::delete::<OkResponse>(&path).await;
+            // As the grid card's delete: a failure says so (#442); gone
+            // already (404) is what was wanted.
+            if let Err(e) = api::delete::<OkResponse>(&path).await
+                && e.status != 404
+            {
+                page.error.set(Some(api::failure(T::DeleteFailed, &e)));
+            }
             page.reload();
         });
     };

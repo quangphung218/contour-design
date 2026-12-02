@@ -7,7 +7,7 @@ use od_contracts::{ApiErrorResponse, ErrorCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 /// A failed call: HTTP status (0 for network errors), the daemon's error
@@ -20,6 +20,9 @@ pub struct HttpError {
     /// The daemon's id for the request (`x-od-request-id`): shown as
     /// "ref …" beside an export failure, to look up in its log.
     pub request_id: Option<String>,
+    /// The values the daemon sent with `code` (a file name, a limit), for
+    /// [`refusal_text`]: empty for most codes.
+    pub params: BTreeMap<String, String>,
 }
 
 impl HttpError {
@@ -109,6 +112,12 @@ impl fmt::Display for HttpError {
         if self.code == Some(ErrorCode::NotAComposition) {
             return write!(f, "{}", t(Msg::ErrNotMotion));
         }
+        // A refusal with a code of its own: the whole reason in the user's
+        // language, never the daemon's English after a translated prefix
+        // (#441).
+        if let Some(text) = self.code.and_then(|code| refusal_text(code, &self.params)) {
+            return write!(f, "{text}");
+        }
         // A cause the user can act on: their words, no status, no "daemon".
         if let Some(hint) = self.code.and_then(code_hint) {
             // The message may already say it ("Contour has no permission
@@ -158,6 +167,38 @@ fn status_hint(status: u16) -> Option<Msg> {
     })
 }
 
+/// The reason for `code` in the user's language, filled with `params`;
+/// `None` for a code without words of its own, or one whose values did
+/// not come (the daemon's message is shown then, as before).
+fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<String> {
+    let p = |key: &str| {
+        params
+            .get(key)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    Some(match code {
+        ErrorCode::InvalidFileName => match p("name") {
+            Some(name) => tf(Msg::ErrInvalidFileNameNamed, &[name]),
+            None => t(Msg::ErrInvalidFileName).to_owned(),
+        },
+        ErrorCode::NotAnArchive => t(Msg::ErrNotAnArchive).to_owned(),
+        ErrorCode::ArchiveEncrypted => t(Msg::ErrArchiveEncrypted).to_owned(),
+        ErrorCode::ArchiveEntryRefused => tf(Msg::ErrArchiveEntryRefused, &[p("name")?]),
+        ErrorCode::ArchiveTooManyFiles => tf(Msg::ErrArchiveTooManyFiles, &[p("max")?]),
+        ErrorCode::ArchiveTooLarge => tf(Msg::ErrArchiveTooLarge, &[p("maxMb")?]),
+        ErrorCode::FileTooLarge => match p("name") {
+            Some(name) => tf(Msg::ErrFileTooLarge, &[name, p("maxMb")?]),
+            None => tf(Msg::ErrOverLimit, &[p("maxMb")?]),
+        },
+        ErrorCode::NamesCollide => tf(Msg::ErrNamesCollide, &[p("a")?, p("b")?]),
+        ErrorCode::NoHtmlEntry => t(Msg::ErrNoHtmlEntry).to_owned(),
+        ErrorCode::OfficeUnreadable => t(Msg::ErrOfficeUnreadable).to_owned(),
+        ErrorCode::FileTypeRefused => tf(Msg::ErrFileTypeRefused, &[p("name")?]),
+        _ => return None,
+    })
+}
+
 /// Codes whose message already says what to do (QA-029).
 fn code_hint(code: ErrorCode) -> Option<Msg> {
     match code {
@@ -186,6 +227,7 @@ fn unreachable_daemon(why: &dyn fmt::Display) -> HttpError {
         code: None,
         message: t(Msg::DaemonUnreachable).to_owned(),
         request_id: None,
+        params: Default::default(),
     }
 }
 
@@ -208,15 +250,15 @@ pub(crate) async fn error_of(path: &str, res: Response) -> HttpError {
         .get(REQUEST_ID_HEADER)
         .filter(|id| !id.is_empty() && id.len() <= 64);
     let body = res.text().await.unwrap_or_default();
-    let (code, message) = serde_json::from_str::<ApiErrorResponse>(&body)
-        .map(|e| (Some(e.error.code), e.error.message))
+    let (code, message, params) = serde_json::from_str::<ApiErrorResponse>(&body)
+        .map(|e| (Some(e.error.code), e.error.message, e.error.params))
         .unwrap_or_else(|_| {
             let text = if plain_reason(&body) {
                 body.trim().to_owned()
             } else {
                 res.status_text()
             };
-            (None, text)
+            (None, text, BTreeMap::new())
         });
     // The status and the daemon's own words, for whoever debugs it; the
     // user reads `Display` (QA-081). The raw body too, when a proxy's page
@@ -233,6 +275,7 @@ pub(crate) async fn error_of(path: &str, res: Response) -> HttpError {
         code,
         message,
         request_id,
+        params,
     };
     note_gone(path, &e);
     e
@@ -435,6 +478,7 @@ async fn decode<T: DeserializeOwned>(path: &str, res: Response) -> ApiResult<T> 
         code: None,
         message: tf(Msg::UnexpectedResponse, &[&e.to_string()]),
         request_id: None,
+        params: Default::default(),
     })
 }
 
@@ -671,6 +715,7 @@ mod tests {
             code: None,
             message: "project p1 not found".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert_eq!(e(404).to_string(), "Not found: project p1 not found");
         assert_eq!(e(418).to_string(), "project p1 not found");
@@ -700,6 +745,7 @@ mod tests {
             code: Some(ErrorCode::UpstreamUnavailable),
             message: "render failed: the browser quit".to_owned(),
             request_id: Some("1a2b3c4d".to_owned()),
+            params: Default::default(),
         };
         assert_eq!(
             failure_with_ref(Msg::ExportFailed, &e),
@@ -715,6 +761,164 @@ mod tests {
         assert!(!failure_with_ref(Msg::ExportFailed, &e).contains("Ref"));
     }
 
+    fn refused(code: ErrorCode, message: &str, params: &[(&str, &str)]) -> HttpError {
+        HttpError {
+            status: 400,
+            code: Some(code),
+            message: message.to_owned(),
+            request_id: None,
+            params: params
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        }
+    }
+
+    /// #441: each refusal with a code of its own reads whole in the UI's
+    /// language, values kept, and none of the daemon's English (nor the
+    /// zip library's words) after a translated prefix.
+    #[test]
+    fn a_coded_refusal_is_said_whole_in_the_users_language() {
+        use crate::i18n::{Locale, set_locale};
+        use ErrorCode as C;
+        /// Code, the daemon's message, its params, the English and the
+        /// Vietnamese reason.
+        type Case<'a> = (
+            ErrorCode,
+            &'a str,
+            &'a [(&'a str, &'a str)],
+            &'a str,
+            &'a str,
+        );
+        let cases: &[Case] = &[
+            (
+                C::ArchiveTooManyFiles,
+                "more than 5000 files",
+                &[("max", "5000")],
+                "The ZIP has more than 5000 files.",
+                "File ZIP có hơn 5000 file.",
+            ),
+            (
+                C::FileTooLarge,
+                "big.png is larger than 25 MB",
+                &[("name", "big.png"), ("maxMb", "25")],
+                "big.png is larger than 25 MB.",
+                "big.png lớn hơn 25 MB.",
+            ),
+            (
+                C::FileTooLarge,
+                "length limit exceeded",
+                &[("maxMb", "200")],
+                "Too large: the limit is 200 MB.",
+                "Quá lớn: giới hạn là 200 MB.",
+            ),
+            (
+                C::ArchiveTooLarge,
+                "the archive is larger than 100 MB",
+                &[("maxMb", "100")],
+                "The ZIP is larger than 100 MB.",
+                "File ZIP lớn hơn 100 MB.",
+            ),
+            (
+                C::NamesCollide,
+                "A.html and a.html name the same file",
+                &[("a", "A.html"), ("b", "a.html")],
+                "A.html and a.html name the same file.",
+                "A.html và a.html trùng tên nhau.",
+            ),
+            (
+                C::NoHtmlEntry,
+                "the archive has no HTML file to open",
+                &[],
+                "The ZIP has no HTML page to open.",
+                "File ZIP không có trang HTML nào để mở.",
+            ),
+            (
+                C::NotAnArchive,
+                "not a zip archive: invalid Zip archive: Could not find EOCD",
+                &[],
+                "The file is not a ZIP archive, or it is damaged.",
+                "File không phải ZIP hoặc đã hỏng.",
+            ),
+            (
+                C::ArchiveEncrypted,
+                "encrypted archives are not supported",
+                &[],
+                "The ZIP is password-protected.",
+                "File ZIP có đặt mật khẩu.",
+            ),
+            (
+                C::ArchiveEntryRefused,
+                "x.html: unsupported compression",
+                &[("name", "x.html")],
+                "x.html in the ZIP cannot be imported.",
+                "Không nhập được x.html trong file ZIP.",
+            ),
+            (
+                C::InvalidFileName,
+                "invalid file name",
+                &[],
+                "The file name is not allowed.",
+                "Tên file không hợp lệ.",
+            ),
+            (
+                C::InvalidFileName,
+                "invalid file name",
+                &[("name", "../a.html")],
+                "../a.html: the file name is not allowed.",
+                "../a.html: tên file không hợp lệ.",
+            ),
+            (
+                C::OfficeUnreadable,
+                "the file is not a readable Office package: invalid Zip archive",
+                &[],
+                "The file is damaged, or not a Word, PowerPoint or Excel file.",
+                "File bị hỏng hoặc không phải file Word, PowerPoint, Excel.",
+            ),
+            (
+                C::FileTypeRefused,
+                "a.exe: only images (PNG, JPG, SVG…) and fonts",
+                &[("name", "a.exe")],
+                "a.exe: only images (PNG, JPG, SVG…) and fonts.",
+                "a.exe: chỉ nhận ảnh (PNG, JPG, SVG…) và font.",
+            ),
+        ];
+        for (code, message, params, en, vi) in cases {
+            let refusal = refused(*code, message, params);
+            set_locale(Locale::En);
+            assert_eq!(refusal.to_string(), *en, "{code:?}");
+            assert_eq!(
+                failure(Msg::ImportZipFailed, &refusal),
+                format!("Import failed: {en}")
+            );
+            set_locale(Locale::Vi);
+            let shown = failure(Msg::ImportZipFailed, &refusal);
+            set_locale(Locale::En);
+            assert_eq!(shown, format!("Import lỗi: {vi}"), "{code:?}");
+            for english in [
+                "more than",
+                "larger than",
+                "archive",
+                "Zip",
+                "invalid",
+                "Could not",
+            ] {
+                assert!(!shown.contains(english), "{english} in {shown}");
+            }
+        }
+    }
+
+    /// A coded refusal without its values (an older daemon) says what it
+    /// said before: the prefix and the daemon's message.
+    #[test]
+    fn a_coded_refusal_without_its_values_keeps_the_daemons_words() {
+        let refusal = refused(ErrorCode::ArchiveTooManyFiles, "more than 5000 files", &[]);
+        assert_eq!(
+            refusal.to_string(),
+            "The request was not accepted: more than 5000 files"
+        );
+    }
+
     #[test]
     fn a_page_sent_to_mp4_says_it_is_no_motion_video() {
         let e = HttpError {
@@ -722,6 +926,7 @@ mod tests {
             code: Some(ErrorCode::NotAComposition),
             message: "This project is not a motion video: index.html has no HyperFrames composition ([data-composition-id] root). Make one with a Motion project.".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         let shown = failure(Msg::ExportFailed, &e);
         assert!(shown.contains(t(Msg::ErrNotMotion)), "{shown}");
@@ -737,6 +942,7 @@ mod tests {
             code: Some(ErrorCode::InternalError),
             message: "database is locked".to_owned(),
             request_id: None,
+            params: Default::default(),
         }
     }
 
@@ -753,6 +959,7 @@ mod tests {
             code: None,
             message: "<html>Bad Gateway</html>".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert!(bare.internal());
         assert_eq!(bare.to_string(), shown);
@@ -762,6 +969,7 @@ mod tests {
             code: Some(ErrorCode::UpstreamUnavailable),
             message: "Chrome is not installed.".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert!(!chrome.internal());
         assert_eq!(chrome.to_string(), "Chrome is not installed.");
@@ -779,6 +987,7 @@ mod tests {
             code: Some(ErrorCode::FileNotFound),
             message: "index.html".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert_eq!(
             failure_text(template, &missing),
@@ -789,6 +998,7 @@ mod tests {
             code: None,
             message: t(Msg::DaemonUnreachable).to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert_eq!(
             failure_text(template, &offline),
@@ -824,6 +1034,7 @@ mod tests {
             code: Some(code),
             message: message.to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         let denied = e(
             403,
@@ -877,6 +1088,7 @@ mod tests {
             code,
             message: "x".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert!(e(Some(ErrorCode::ProjectNotFound)).project_missing());
         for other in [
@@ -896,6 +1108,7 @@ mod tests {
             code,
             message: "x".to_owned(),
             request_id: None,
+            params: Default::default(),
         }
     }
 
@@ -968,6 +1181,7 @@ mod tests {
             code: None,
             message: "x".to_owned(),
             request_id: None,
+            params: Default::default(),
         };
         assert_eq!(project_to_check("/api/projects/p1/files", &locked), None);
         assert_eq!(

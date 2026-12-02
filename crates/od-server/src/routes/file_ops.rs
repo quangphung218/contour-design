@@ -76,22 +76,32 @@ async fn office_text(
         .blocking(move |s| {
             let (file, _) = s.stat_file(&id, &path)?;
             if file.size > MAX_OFFICE_BYTES {
-                return Err(od_store::StoreError::BadRequest(
-                    "file too large to read".to_owned(),
-                ));
+                return Ok((file, None));
             }
-            s.read_file(&id, &path)
+            let (_, bytes) = s.read_file(&id, &path)?;
+            Ok((file, Some(bytes)))
         })
         .await?;
+    let Some(bytes) = bytes else {
+        return Err(ApiErr::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            od_contracts::ErrorCode::FileTooLarge,
+            "file too large to read",
+        )
+        .with("name", &file.name)
+        .with("maxMb", MAX_OFFICE_BYTES / (1024 * 1024)));
+    };
     let (kind, sections) = crate::spawn::spawn_blocking_in_span(move || {
         od_export::office::extract(&file.name, &bytes)
     })
     .await
     .map_err(|e| ApiErr::internal(e.to_string()))?
     .map_err(|e| {
+        // The zip library's words stay in `message`; the UI says the file
+        // cannot be read (#441).
         ApiErr::new(
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            od_contracts::ErrorCode::ValidationFailed,
+            od_contracts::ErrorCode::OfficeUnreadable,
             e.to_string(),
         )
     })?;

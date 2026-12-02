@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Machine-readable error code carried in every non-2xx JSON body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -45,16 +46,75 @@ pub enum ErrorCode {
     NoReadPermission,
     /// The disk is full.
     StorageFull,
+    // A refusal the user reads in their own language: the UI words it
+    // from the code and `params`, never from the English `message` (#441).
+    /// The file or folder name is not allowed (empty, `..`, a reserved or
+    /// absolute path).
+    InvalidFileName,
+    /// Not a ZIP archive, or one that cannot be read. No `params`: the
+    /// zip library's own words stay in `message`.
+    NotAnArchive,
+    /// The ZIP archive is encrypted.
+    ArchiveEncrypted,
+    /// An entry of the ZIP cannot be taken (unsafe path, unsupported
+    /// compression); `params.name`.
+    ArchiveEntryRefused,
+    /// The ZIP has more files than allowed; `params.max`.
+    ArchiveTooManyFiles,
+    /// The ZIP, or its files together, is larger than allowed;
+    /// `params.maxMb`.
+    ArchiveTooLarge,
+    /// One file is larger than allowed; `params.name`, `params.maxMb`.
+    FileTooLarge,
+    /// Two files would land on one name (on a case-insensitive disk);
+    /// `params.a`, `params.b`.
+    NamesCollide,
+    /// The ZIP has no HTML page to open the project on.
+    NoHtmlEntry,
+    /// An Office file (docx, pptx, xlsx) that cannot be read.
+    OfficeUnreadable,
+    /// An upload of a kind not taken there (a design system takes images
+    /// and fonts); `params.name`.
+    FileTypeRefused,
 }
 
-/// Error payload: `{ "error": { "code": "...", "message": "..." } }`.
+/// Error payload: `{ "error": { "code": "...", "message": "...",
+/// "params": { ... } } }`. `message` is English, for logs and the CLI;
+/// `params` holds the values a client puts in its own words for `code`
+/// (a file name, a limit), and is left out when empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiError {
     pub code: ErrorCode,
     pub message: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiErrorResponse {
     pub error: ApiError,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body without `params` (an older daemon) reads; empty `params`
+    /// are left out; a new code goes as SCREAMING_SNAKE_CASE.
+    #[test]
+    fn params_are_optional_both_ways() {
+        let old: ApiErrorResponse =
+            serde_json::from_str(r#"{"error":{"code":"BAD_REQUEST","message":"no"}}"#).unwrap();
+        assert!(old.error.params.is_empty());
+        let out = serde_json::to_string(&old).unwrap();
+        assert!(!out.contains("params"), "{out}");
+        let coded = ApiError {
+            code: ErrorCode::ArchiveTooManyFiles,
+            message: "more than 5000 files".to_owned(),
+            params: BTreeMap::from([("max".to_owned(), "5000".to_owned())]),
+        };
+        let json = serde_json::to_value(&coded).unwrap();
+        assert_eq!(json["code"], "ARCHIVE_TOO_MANY_FILES");
+        assert_eq!(json["params"]["max"], "5000");
+    }
 }

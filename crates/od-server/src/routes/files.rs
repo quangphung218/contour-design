@@ -333,7 +333,7 @@ async fn next_field(m: &mut Multipart) -> ApiResult<Option<axum::extract::multip
 }
 
 fn multipart_err(e: axum::extract::multipart::MultipartError) -> ApiErr {
-    ApiErr::bad_request(e.body_text())
+    ApiErr::multipart(&e)
 }
 
 #[cfg(test)]
