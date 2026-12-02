@@ -95,7 +95,7 @@ impl Renderer for Crashing {
         &'a self,
         _: &'a RenderTarget,
         _: CaptureOptions,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+    ) -> BoxFuture<'a, RenderResult<od_export::Capture>> {
         Box::pin(async { Err(Self::fail().await) })
     }
 }

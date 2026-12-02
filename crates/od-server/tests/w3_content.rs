@@ -499,6 +499,44 @@ async fn editable_pptx_route() {
     );
     let bytes = res.bytes().await.unwrap();
     assert_eq!(od_export::pptx::count_slides(&bytes).unwrap(), (3, 3));
+    assert!(
+        notes_pages(&bytes).is_empty(),
+        "a deck without notes has no notes pages"
+    );
+
+    // Speaker notes (#440): the JSON block wins over inline notes, each
+    // slide's note on its notes page, an empty one gets none.
+    d.state
+        .store
+        .write_file(
+            &project,
+            "noted.html",
+            br#"<!doctype html><h1>Deck</h1>
+<section class="slide"><aside class="notes">inline loses</aside></section>
+<script type="application/json" id="speaker-notes">["Notes for slide one", null, "Notes for slide three", "past the deck"]</script>"#,
+            true,
+            None,
+        )
+        .unwrap();
+    let res = d
+        .http
+        .post(format!(
+            "{base}/api/projects/{project}/export/pptx-editable"
+        ))
+        .json(&json!({"fileName": "noted.html"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let pages = notes_pages(&res.bytes().await.unwrap());
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert!(pages["ppt/notesSlides/notesSlide1.xml"].contains("Notes for slide one"));
+    assert!(pages["ppt/notesSlides/notesSlide3.xml"].contains("Notes for slide three"));
+    assert!(
+        !pages
+            .values()
+            .any(|p| p.contains("inline loses") || p.contains("past the deck"))
+    );
 
     // The daemon's default route table carries it too; a renderer without
     // layouts answers 501.
@@ -523,4 +561,22 @@ async fn editable_pptx_route() {
     )
     .await;
     assert_eq!(s, 404);
+}
+
+/// The notes pages of a .pptx, by part name.
+fn notes_pages(pptx: &[u8]) -> std::collections::BTreeMap<String, String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(pptx)).unwrap();
+    let names: Vec<String> = zip
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .filter(|n| n.starts_with("ppt/notesSlides/notesSlide"))
+        .collect();
+    names
+        .into_iter()
+        .map(|n| {
+            let mut body = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name(&n).unwrap(), &mut body).unwrap();
+            (n, body)
+        })
+        .collect()
 }
