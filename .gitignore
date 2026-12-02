@@ -19,3 +19,7 @@ dist-release/
 .env.*
 .claude/settings.local.json
 .claude/worktrees/
+
+# Python bytecode (scripts/*.py)
+__pycache__/
+*.pyc

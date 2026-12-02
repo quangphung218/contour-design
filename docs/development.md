@@ -66,6 +66,11 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
   (`debug/incremental`, `wasm32-unknown-unknown/debug/incremental`); prefix
   a command with `CARGO_INCREMENTAL=0` to build without them. CI sets
   `CARGO_INCREMENTAL=0` in every workflow that builds.
+  To verify a checkout once on an empty target dir (a review, a measure),
+  run `CARGO_INCREMENTAL=0 make check`: it leaves no incremental caches
+  (about 6 GB). Not on a target dir you also build with `make quick`: the
+  setting is part of each workspace crate's artifact hash, so cargo builds
+  every workspace crate and test binary again and keeps both copies.
 - The dev profile keeps only line tables for workspace crates and no debug
   info for dependencies, which keeps the target dir at a few GB. Set
   `CARGO_PROFILE_DEV_DEBUG=full` when you need full variable info in a
@@ -78,7 +83,8 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
   one `cargo test -p od-server`). Release and `cargo build` do not see
   it. After adding or changing a dependency, run `scripts/workspace-hack.py`
   and commit its Cargo.toml and `Cargo.lock`; CI's lint job runs it with
-  `--check`. A new crate takes `od-workspace-hack.workspace = true` under
+  `--check`, which fails when either differs from what the script writes: a
+  feature missing, or one no crate asks for any more. A new crate takes `od-workspace-hack.workspace = true` under
   `[dev-dependencies]`.
 - **One test binary per crate** for od-server, od-render-cdp, od-cli,
   od-ui and od-runtime: `tests/it.rs` takes each file in `tests/` as a
