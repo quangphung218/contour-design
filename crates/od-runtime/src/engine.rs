@@ -1780,17 +1780,20 @@ mod tests {
         (engine, run, handle)
     }
 
-    /// Every event of `run`, until its `end`, within 5 s.
+    /// Every event of `run`, until its `end`. The limit only stops a hung
+    /// test: it covers the help probe of the fake agent (up to
+    /// `detect::PROBE_TIMEOUT` twice), which took over 5 s with the whole
+    /// suite running, and the 10 s `panic_after_spawn` waits for `ready`.
     async fn events_until_end(run: &Arc<Run>) -> Vec<od_runs::RunEvent> {
         let mut sub = run.subscribe(0);
         let mut out = Vec::new();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while let Some(ev) = sub.next().await {
                 out.push((*ev).clone());
             }
         })
         .await
-        .expect("no end within 5 s");
+        .expect("no end within 30 s");
         out
     }
 
