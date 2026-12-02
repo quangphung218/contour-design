@@ -9,6 +9,7 @@
 
 pub mod atomic;
 pub mod slides;
+pub mod tree;
 
 use proptest::prelude::*;
 use proptest::test_runner::Config;
