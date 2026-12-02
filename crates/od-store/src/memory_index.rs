@@ -434,6 +434,8 @@ pub struct Suggestion {
 /// a `## User` / `## Rules`… heading above the bullets, else `user`.
 #[must_use]
 pub fn parse_import(text: &str) -> Vec<Suggestion> {
+    // A file saved with a BOM (Windows editors) still opens with `---`.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let text = text.replace("\r\n", "\n");
     let (front_kind, body) = split_frontmatter(&text);
     let mut kind = front_kind.unwrap_or_else(|| "user".to_owned());
@@ -495,8 +497,9 @@ fn split_frontmatter(text: &str) -> (Option<String>, &str) {
     let Some((head, body)) = rest.split_once("\n---") else {
         return (None, text);
     };
+    // `type:` at the top, or under `metadata:` as Claude Code writes it now.
     let kind = head.lines().find_map(|l| {
-        let v = l.strip_prefix("type:")?.trim();
+        let v = l.trim_start().strip_prefix("type:")?.trim();
         crate::manage::MEMORY_KINDS
             .contains(&v)
             .then(|| v.to_owned())
@@ -754,6 +757,16 @@ mod tests {
             vec![Suggestion {
                 kind: "feedback".into(),
                 text: "Keep copy short. No exclamation marks.".into()
+            }]
+        );
+        // A BOM, and `type` under `metadata:` (Claude Code's files now).
+        let nested =
+            "\u{feff}---\r\nname: tone\r\nmetadata:\r\n  type: feedback\r\n---\r\nShort.\r\n";
+        assert_eq!(
+            parse_import(nested),
+            vec![Suggestion {
+                kind: "feedback".into(),
+                text: "Short.".into()
             }]
         );
         assert!(parse_import("just prose, no list").is_empty());
