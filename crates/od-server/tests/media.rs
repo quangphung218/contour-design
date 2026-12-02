@@ -1122,14 +1122,17 @@ async fn media_config_and_generation_write_into_the_project() {
             )
         })
         .collect();
+    // MiniMax stays for speech (decision #16), not configured here.
     assert_eq!(
-        configured[..3],
-        [("openai", true), ("fal", false), ("elevenlabs", true)]
+        configured,
+        [
+            ("openai", true),
+            ("fal", false),
+            ("elevenlabs", true),
+            ("minimax", false)
+        ]
     );
-    // Track C3 added twelve more, none configured here.
-    assert_eq!(configured.len(), 15);
-    assert!(configured[3..].iter().all(|(_, on)| !on));
-    assert!(models["models"].as_array().unwrap().len() >= 15);
+    assert!(models["models"].as_array().unwrap().len() >= 4);
     let res = h
         .post(
             "/api/projects/missing/media/generate",

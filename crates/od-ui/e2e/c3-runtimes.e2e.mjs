@@ -177,6 +177,33 @@ try {
   await page.getByTestId('assistant-msg').first().getByText('Qoder says hello from the mock.').waitFor();
   results.qoderChat = 'ok';
 
+  // 4b. A routine saved with a retired agent (the list answer says `kilo`):
+  // the edit form says so, and Save moves it to the chosen agent (qoder).
+  const made = await post('/api/routines', { name: 'Nightly', projectId: proj.project.id, agentId: 'claude',
+    prompt: 'Refresh the page', schedule: '0 3 * * *' });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  await page.route('**/api/routines', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const r of body.routines) r.agentId = 'kilo';
+    return route.fulfill({ response: res, json: body });
+  });
+  const patches = [];
+  page.on('request', (r) => {
+    if (r.method() === 'PATCH' && new URL(r.url()).pathname.startsWith('/api/routines/')) patches.push(r.postDataJSON());
+  });
+  await page.goto(BASE + '/automations');
+  await page.getByTestId('routine').filter({ hasText: 'Nightly' }).getByTestId('routine-edit').click();
+  const routineNotice = page.getByTestId('routine-form').getByTestId('agent-retired');
+  await routineNotice.waitFor();
+  assert.match(await routineNotice.textContent(), /Kilo is no longer supported/);
+  await page.getByTestId('routine-add').click();
+  await until(async () => patches.length === 1, 'the routine saved');
+  assert.equal(patches[0].agentId, 'qoder', JSON.stringify(patches[0]));
+  await page.unroute('**/api/routines');
+  results.retiredRoutine = 'ok';
+
   // 5. Media ▸ Providers (their one place; Settings links there): the kept
   // providers have a card, the retired ones none; a save keeps the keys of
   // the others, and a model is set and cleared there too.
