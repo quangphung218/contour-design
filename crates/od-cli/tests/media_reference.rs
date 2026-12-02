@@ -1348,62 +1348,24 @@ fn without_ffmpeg_it_says_how_to_install_it() {
 // ---------------------------------------------------------------------------
 // Through the daemon (`--project`, as an agent calls it)
 
-struct Daemon {
-    child: Child,
-    url: String,
-    data: PathBuf,
-    _tmp: tempfile::TempDir,
-}
+#[path = "support/daemon.rs"]
+mod daemon;
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-#[path = "support/lock_url.rs"]
-mod lock_url;
+use daemon::Daemon;
 
 fn start(env: &[(&str, &str)]) -> Daemon {
-    for _ in 0..3 {
-        let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let mut child = Command::new(OD)
-            .args(["daemon", "start", "--port", "0"])
-            .env("OD_DATA_DIR", &data)
-            .env("OD_RESOURCE_ROOT", tmp.path().join("resources"))
-            .env("RUST_LOG", "warn")
-            .env_remove("OD_LOG_FILE")
-            .env_remove("OD_FFMPEG_PATH")
-            .env("OD_YTDLP_SYSTEM", "0")
-            .env("OD_YTDLP_PATH", "/no/yt-dlp/in/these/tests")
-            .envs(env.iter().copied())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let Some(url) = lock_url::wait(&data, &mut child) else {
-            continue;
-        };
-        let mut d = Daemon {
-            child,
-            url,
-            data,
-            _tmp: tmp,
-        };
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            if client(&d, &["daemon", "status"]).status.success() {
-                return d;
-            }
-            if d.child.try_wait().unwrap().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    panic!("daemon did not start");
+    daemon::start(
+        3,
+        &["daemon", "start", "--port", "0"],
+        |cmd, _| {
+            cmd.env_remove("OD_LOG_FILE")
+                .env_remove("OD_FFMPEG_PATH")
+                .env("OD_YTDLP_SYSTEM", "0")
+                .env("OD_YTDLP_PATH", "/no/yt-dlp/in/these/tests")
+                .envs(env.iter().copied());
+        },
+        |d| client(d, &["daemon", "status"]).status.success(),
+    )
 }
 
 /// `od` against the daemon, from a folder that is not the project.

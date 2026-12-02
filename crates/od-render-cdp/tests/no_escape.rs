@@ -10,7 +10,6 @@ mod common;
 
 use od_export::image::decode_rgb;
 use od_export::{CaptureOptions, RenderTarget, Renderer};
-use od_render_cdp::find_chrome;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -23,11 +22,9 @@ fn center(png: &[u8]) -> [u8; 3] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn page_cannot_frame_local_files_or_reach_ip_literals() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
 
     // A file outside the export: solid red if it ever shows.
     let outside = tempfile::tempdir().unwrap();

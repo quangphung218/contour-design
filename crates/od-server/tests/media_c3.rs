@@ -5,21 +5,18 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use base64::Engine;
-use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
-use od_content::{ContentRoots, ContentStore};
+use od_content::ContentRoots;
 use od_contracts::CreateProjectRequest;
-use od_export::{
-    CaptureOptions, DeckMode, FrameOptions, FrameSet, RenderError, RenderResult, RenderTarget,
-    Renderer, Slides,
-};
+use od_export::Renderer;
+use od_server::AppState;
 use od_server::routes::media::{Deps, routes_with};
-use od_server::{AppState, ServerConfig};
-use od_store::{DataDir, Store};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -27,35 +24,7 @@ use tower::ServiceExt;
 struct NoRender;
 
 impl Renderer for NoRender {
-    fn render_slides<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Slides>> {
-        Box::pin(async { Err(RenderError::Unsupported("slides")) })
-    }
-    fn render_frames<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: FrameOptions,
-        _: &'a std::path::Path,
-    ) -> BoxFuture<'a, RenderResult<FrameSet>> {
-        Box::pin(async { Err(RenderError::Unsupported("frames")) })
-    }
-    fn print_pdf<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
-        Box::pin(async { Err(RenderError::Unsupported("pdf")) })
-    }
-    fn capture_page<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: CaptureOptions,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
-        Box::pin(async { Err(RenderError::Unsupported("capture")) })
-    }
+    common::unsupported!(render_slides, render_frames, print_pdf, capture_page);
 }
 
 struct Harness {
@@ -68,25 +37,7 @@ fn harness() -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     let content = tmp.path().join("no-content");
-    let state = AppState {
-        store: Arc::new(Store::open(DataDir::new(&data)).unwrap()),
-        content: Arc::new(ContentStore::load(ContentRoots::bundled(&content))),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: vec![7456],
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: content,
-            daemon_url: None,
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(od_server::RunContext::new(
-            Arc::new(od_runs::Runs::new(data.join("runs"))),
-            od_runtime::EngineConfig::from_env(),
-        )),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
+    let state = common::state(&data, ContentRoots::bundled(&content), &content);
     let deps = Deps {
         renderer: Arc::new(NoRender),
         // Never pick up a real key from the machine running the tests.

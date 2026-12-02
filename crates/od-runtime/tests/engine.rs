@@ -3,11 +3,16 @@
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 #![cfg(unix)]
 
+#[path = "common/engine.rs"]
+mod engine;
+
+use engine::{launch_spec, write_mock};
+
 use od_contracts::{FailureCategory, RunStatus, sse};
 use od_runs::{RunMeta, Runs};
 use od_runtime::def::{CLAUDE, OPENCODE};
 use od_runtime::process::{self, SpawnSpec, group_alive, reap_orphan};
-use od_runtime::{EngineConfig, LaunchSpec, PermissionMode, RunEngine};
+use od_runtime::{EngineConfig, RunEngine};
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,13 +24,6 @@ fn ps_unavailable() -> bool {
         .args(["-p", "1"])
         .output()
         .is_err()
-}
-
-fn write_mock(dir: &Path, name: &str, body: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(name);
-    std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[tokio::test]
@@ -58,25 +56,13 @@ sleep 300
             })
             .unwrap();
         let engine = RunEngine::new(EngineConfig::from_env().with_path_prefix(&mocks));
-        let handle = engine.launch(LaunchSpec {
-            run: run.clone(),
-            def: &CLAUDE,
-            cwd: tmp.path().to_path_buf(),
-            prompt: "go".into(),
-            fallback_prompt: None,
-            model: None,
-            reasoning: None,
-            service_tier: None,
-            bin: None,
-            extra_dirs: Vec::new(),
-            resume_session_id: None,
-            permission: PermissionMode::Auto,
-            env: vec![("PATH".into(), engine.config().path.clone())],
-            project_id: None,
-            byok: None,
-            mcp: od_runtime::McpLaunch::default(),
-            next_step_key: None,
-        });
+        let handle = engine.launch(launch_spec(
+            run.clone(),
+            &CLAUDE,
+            tmp.path(),
+            "go",
+            vec![("PATH".into(), engine.config().path.clone())],
+        ));
         let mut sub = run.subscribe(0);
         while let Some(ev) = sub.next().await {
             if ev.event == sse::AGENT {
@@ -172,25 +158,13 @@ printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"en
     config.kill_grace = Duration::from_millis(500);
     let engine = RunEngine::new(config);
     let outcome = engine
-        .launch(LaunchSpec {
-            run: run.clone(),
-            def: &CLAUDE,
-            cwd: tmp.path().to_path_buf(),
-            prompt: "go".into(),
-            fallback_prompt: None,
-            model: None,
-            reasoning: None,
-            service_tier: None,
-            bin: None,
-            extra_dirs: Vec::new(),
-            resume_session_id: None,
-            permission: PermissionMode::Auto,
-            env: vec![("PATH".into(), engine.config().path.clone())],
-            project_id: None,
-            byok: None,
-            mcp: od_runtime::McpLaunch::default(),
-            next_step_key: None,
-        })
+        .launch(launch_spec(
+            run.clone(),
+            &CLAUDE,
+            tmp.path(),
+            "go",
+            vec![("PATH".into(), engine.config().path.clone())],
+        ))
         .await
         .unwrap();
     assert_eq!(outcome.status, RunStatus::Succeeded);
@@ -263,25 +237,13 @@ printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"en
             })
             .unwrap();
         let outcome = engine
-            .launch(LaunchSpec {
-                run: run.clone(),
-                def: &CLAUDE,
-                cwd: tmp.path().to_path_buf(),
-                prompt: "go".into(),
-                fallback_prompt: None,
-                model: None,
-                reasoning: None,
-                service_tier: None,
-                bin: None,
-                extra_dirs: Vec::new(),
-                resume_session_id: None,
-                permission: PermissionMode::Auto,
-                env: vec![("PATH".into(), engine.config().path.clone())],
-                project_id: None,
-                byok: None,
-                mcp: od_runtime::McpLaunch::default(),
-                next_step_key: None,
-            })
+            .launch(launch_spec(
+                run.clone(),
+                &CLAUDE,
+                tmp.path(),
+                "go",
+                vec![("PATH".into(), engine.config().path.clone())],
+            ))
             .await
             .unwrap();
         assert_eq!(outcome.status, RunStatus::Succeeded, "{id}");
@@ -336,25 +298,13 @@ printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"en
             })
             .unwrap();
         let outcome = engine
-            .launch(LaunchSpec {
-                run: run.clone(),
-                def: &CLAUDE,
-                cwd: tmp.path().to_path_buf(),
-                prompt: "go".into(),
-                fallback_prompt: None,
-                model: None,
-                reasoning: None,
-                service_tier: None,
-                bin: None,
-                extra_dirs: Vec::new(),
-                resume_session_id: None,
-                permission: PermissionMode::Auto,
-                env: vec![("PATH".into(), engine.config().path.clone())],
-                project_id: None,
-                byok: None,
-                mcp: od_runtime::McpLaunch::default(),
-                next_step_key: None,
-            })
+            .launch(launch_spec(
+                run.clone(),
+                &CLAUDE,
+                tmp.path(),
+                "go",
+                vec![("PATH".into(), engine.config().path.clone())],
+            ))
             .await
             .unwrap();
         assert_eq!(outcome.status, RunStatus::Succeeded, "{id}");
@@ -431,25 +381,13 @@ async fn run_opencode(engine: &RunEngine, runs: &Runs, id: &str, cwd: &Path) {
         })
         .unwrap();
     engine
-        .launch(LaunchSpec {
-            run: run.clone(),
-            def: &OPENCODE,
-            cwd: cwd.to_path_buf(),
-            prompt: "go".into(),
-            fallback_prompt: None,
-            model: None,
-            reasoning: None,
-            service_tier: None,
-            bin: None,
-            extra_dirs: Vec::new(),
-            resume_session_id: None,
-            permission: PermissionMode::Auto,
-            env: vec![("PATH".into(), engine.config().path.clone())],
-            project_id: None,
-            byok: None,
-            mcp: od_runtime::McpLaunch::default(),
-            next_step_key: None,
-        })
+        .launch(launch_spec(
+            run.clone(),
+            &OPENCODE,
+            cwd,
+            "go",
+            vec![("PATH".into(), engine.config().path.clone())],
+        ))
         .await
         .unwrap();
 }
@@ -617,25 +555,13 @@ cat "{}"
     let engine = RunEngine::new(EngineConfig::from_env().with_path_prefix(&mocks));
     let started = std::time::Instant::now();
     let outcome = engine
-        .launch(LaunchSpec {
-            run: run.clone(),
-            def: &CLAUDE,
-            cwd: tmp.path().to_path_buf(),
-            prompt: "go".into(),
-            fallback_prompt: None,
-            model: None,
-            reasoning: None,
-            service_tier: None,
-            bin: None,
-            extra_dirs: Vec::new(),
-            resume_session_id: None,
-            permission: PermissionMode::Auto,
-            env: vec![("PATH".into(), engine.config().path.clone())],
-            project_id: None,
-            byok: None,
-            mcp: od_runtime::McpLaunch::default(),
-            next_step_key: None,
-        })
+        .launch(launch_spec(
+            run.clone(),
+            &CLAUDE,
+            tmp.path(),
+            "go",
+            vec![("PATH".into(), engine.config().path.clone())],
+        ))
         .await
         .unwrap();
     let took = started.elapsed();
@@ -702,25 +628,13 @@ async fn run_claude_mock(
     tune(&mut config);
     let engine = RunEngine::new(config);
     let started = std::time::Instant::now();
-    let handle = engine.launch(LaunchSpec {
-        run: run.clone(),
-        def: &CLAUDE,
-        cwd: tmp.path().to_path_buf(),
-        prompt: "go".into(),
-        fallback_prompt: None,
-        model: None,
-        reasoning: None,
-        service_tier: None,
-        bin: None,
-        extra_dirs: Vec::new(),
-        resume_session_id: None,
-        permission: PermissionMode::Auto,
-        env: vec![("PATH".into(), engine.config().path.clone())],
-        project_id: None,
-        byok: None,
-        mcp: od_runtime::McpLaunch::default(),
-        next_step_key: None,
-    });
+    let handle = engine.launch(launch_spec(
+        run.clone(),
+        &CLAUDE,
+        tmp.path(),
+        "go",
+        vec![("PATH".into(), engine.config().path.clone())],
+    ));
     if let Some(message) = steer {
         // Stdin opens right after the spawn.
         let deadline = std::time::Instant::now() + Duration::from_secs(30);

@@ -8,26 +8,20 @@
 
 mod common;
 
+use common::content_root;
+
 use axum::Router;
 use base64::Engine;
 use common::{Daemon, Options, PROBES, daemon_with, write_mock};
 use futures_util::future::BoxFuture;
 use od_export::image::solid_png;
 use od_export::pptx_editable::{Element, Paragraph, Rect, SlideLayout, TextRun};
-use od_export::{
-    CaptureOptions, DeckMode, FrameOptions, FrameSet, RenderError, RenderResult, RenderTarget,
-    Renderer, Slides,
-};
+use od_export::{RenderResult, RenderTarget, Renderer};
 use od_media::tasks::{TaskPersist, TaskRecord, TaskStatus};
 use od_server::routes::w3::{Deps, media_tasks::SqlitePersist, routes_with};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-
-fn content_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")
-}
 
 async fn daemon() -> Daemon {
     daemon_with(Options {
@@ -226,35 +220,7 @@ async fn atoms_and_plugin_pipelines() {
 struct FakeLayouts;
 
 impl Renderer for FakeLayouts {
-    fn render_slides<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Slides>> {
-        Box::pin(async { Err(RenderError::Unsupported("slides")) })
-    }
-    fn render_frames<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: FrameOptions,
-        _: &'a Path,
-    ) -> BoxFuture<'a, RenderResult<FrameSet>> {
-        Box::pin(async { Err(RenderError::Unsupported("frames")) })
-    }
-    fn print_pdf<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
-        Box::pin(async { Err(RenderError::Unsupported("pdf")) })
-    }
-    fn capture_page<'a>(
-        &'a self,
-        _: &'a RenderTarget,
-        _: CaptureOptions,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
-        Box::pin(async { Err(RenderError::Unsupported("capture")) })
-    }
+    common::unsupported!(render_slides, render_frames, print_pdf, capture_page);
     fn extract_layouts<'a>(
         &'a self,
         target: &'a RenderTarget,
@@ -538,35 +504,7 @@ async fn editable_pptx_route() {
     // layouts answers 501.
     struct NoLayouts;
     impl Renderer for NoLayouts {
-        fn render_slides<'a>(
-            &'a self,
-            _: &'a RenderTarget,
-            _: DeckMode,
-        ) -> BoxFuture<'a, RenderResult<Slides>> {
-            Box::pin(async { Err(RenderError::Unsupported("slides")) })
-        }
-        fn render_frames<'a>(
-            &'a self,
-            _: &'a RenderTarget,
-            _: FrameOptions,
-            _: &'a Path,
-        ) -> BoxFuture<'a, RenderResult<FrameSet>> {
-            Box::pin(async { Err(RenderError::Unsupported("frames")) })
-        }
-        fn print_pdf<'a>(
-            &'a self,
-            _: &'a RenderTarget,
-            _: DeckMode,
-        ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
-            Box::pin(async { Err(RenderError::Unsupported("pdf")) })
-        }
-        fn capture_page<'a>(
-            &'a self,
-            _: &'a RenderTarget,
-            _: CaptureOptions,
-        ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
-            Box::pin(async { Err(RenderError::Unsupported("capture")) })
-        }
+        common::unsupported!(render_slides, render_frames, print_pdf, capture_page);
     }
     let base = serve(&d, deps(Arc::new(NoLayouts), 1)).await;
     let (s, v) = call(

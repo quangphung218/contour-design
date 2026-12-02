@@ -10,14 +10,12 @@
 
 mod common;
 
+use common::{hex, write};
+
 use od_export::image::{decode_rgb, png_size, solid_png};
 use od_export::standalone;
-use od_export::{
-    AssetMeta, AssetSource, CaptureOptions, DeckMode, Options, RenderTarget, Renderer,
-};
-use od_render_cdp::find_chrome;
+use od_export::{AssetMeta, AssetSource, CaptureOptions, DeckMode, Options, Renderer};
 use std::collections::HashMap;
-use std::path::Path;
 
 const COLORS: [[u8; 3]; 5] = [
     [230, 30, 30],
@@ -26,10 +24,6 @@ const COLORS: [[u8; 3]; 5] = [
     [220, 200, 20],
     [140, 20, 160],
 ];
-
-fn hex(c: [u8; 3]) -> String {
-    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
-}
 
 /// A deck in the common "only `.active` is shown" style, scaled by a
 /// transformed stage like many templates.
@@ -72,12 +66,6 @@ impl AssetSource for Mem {
     }
 }
 
-fn write(dir: &Path, name: &str, html: &str) -> RenderTarget {
-    let path = dir.join(name);
-    std::fs::write(&path, html).unwrap();
-    RenderTarget::new(path)
-}
-
 fn center(png: &[u8]) -> [u8; 3] {
     let rgb = decode_rgb(png).unwrap();
     let (x, y) = (rgb.width as usize / 2, rgb.height as usize * 3 / 4);
@@ -95,12 +83,10 @@ fn pdf_pages(pdf: &[u8]) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chrome_exports() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome/Edge/Chromium is required for these tests")
+    else {
         return;
-    }
-    let chrome = find_chrome().expect("Chrome/Edge/Chromium is required for these tests");
-    let renderer = common::renderer(&chrome);
+    };
     let dir = tempfile::tempdir().unwrap();
 
     // --- Deck: one PNG per slide, 1920×1080, the right slide each time.

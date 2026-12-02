@@ -3,18 +3,19 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+mod common;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use http_body_util::BodyExt;
-use od_content::{ContentRoots, ContentStore};
+use od_content::ContentRoots;
 use od_contracts::{CreateProjectResponse, SetupStep, UsageResponse};
 use od_preview::{PREVIEW_CSP, PreviewUrlResponse};
-use od_server::{AppState, ServerConfig, router};
+use od_server::router;
 use od_store::{DataDir, Store};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
@@ -54,25 +55,7 @@ fn app() -> App {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
     let empty = std::env::temp_dir().join("od-empty-content-for-tests");
-    let state = AppState {
-        store: Arc::new(Store::open(DataDir::new(&data)).unwrap()),
-        content: Arc::new(ContentStore::load(ContentRoots::bundled(&empty))),
-        config: Arc::new(ServerConfig {
-            host: "127.0.0.1".to_owned(),
-            ports: vec![7456],
-            api_token: None,
-            allowed_origins: Vec::new(),
-            resource_root: empty,
-            daemon_url: None,
-            mcp_daemon_url: true,
-        }),
-        runs: Arc::new(od_server::RunContext::new(
-            Arc::new(od_runs::Runs::new(data.join("runs"))),
-            od_runtime::EngineConfig::from_env(),
-        )),
-        preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
-    };
+    let state = common::state(&data, ContentRoots::bundled(&empty), &empty);
     let preview = state.preview.clone();
     App {
         _tmp: tmp,

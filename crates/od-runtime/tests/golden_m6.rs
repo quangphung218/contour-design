@@ -11,144 +11,21 @@
 
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 
+#[path = "common/golden.rs"]
+mod golden;
+
 use od_contracts::AgentEvent;
 use od_runtime::PermissionMode;
 use od_runtime::def::StreamFormat;
-use od_runtime::parse::{SessionContext, StreamParser, parser_for};
+use od_runtime::parse::parser_for;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
 
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
-}
-
-fn ctx() -> SessionContext {
-    SessionContext {
-        prompt: "Build a landing page".to_owned(),
-        cwd: PathBuf::from("/proj"),
-        request_id: "req-1".to_owned(),
-        ..SessionContext::default()
-    }
-}
-
-/// Feeds a recording line by line, collecting events and stdin writes.
-fn replay(
-    format: StreamFormat,
-    ctx: &SessionContext,
-    file: &str,
-) -> (Vec<AgentEvent>, Vec<String>) {
-    let text = std::fs::read_to_string(fixtures().join(file)).unwrap();
-    let mut parser: Box<dyn StreamParser> = parser_for(format, ctx);
-    let mut events = Vec::new();
-    let mut writes = parser.take_writes();
-    for line in text.lines() {
-        parser.line(line, &mut events);
-        writes.extend(parser.take_writes());
-    }
-    parser.finish(&mut events);
-    (events, writes)
-}
-
-fn check_lines(golden: &Path, actual: &str) {
-    if std::env::var_os("OD_UPDATE_GOLDEN").is_some() {
-        std::fs::write(golden, actual).unwrap();
-        return;
-    }
-    let expected = std::fs::read_to_string(golden)
-        .unwrap_or_else(|_| panic!("missing golden {}", golden.display()));
-    for (i, (a, e)) in actual.lines().zip(expected.lines()).enumerate() {
-        assert_eq!(a, e, "{}: line {i} differs", golden.display());
-    }
-    assert_eq!(
-        actual.lines().count(),
-        expected.lines().count(),
-        "{}: line count differs",
-        golden.display()
-    );
-}
+use golden::{
+    ctx, errors, fixtures, frames, jsonl, replay, session_ids, text, tool_results, tool_uses,
+};
 
 fn check_golden(name: &str, events: &[AgentEvent], writes: &[String]) {
-    let golden = fixtures().join("golden");
-    let events: String = events
-        .iter()
-        .map(|e| serde_json::to_string(e).unwrap() + "\n")
-        .collect();
-    check_lines(&golden.join(format!("{name}.events.jsonl")), &events);
-    if !writes.is_empty() {
-        check_lines(
-            &golden.join(format!("{name}.writes.jsonl")),
-            &writes.concat(),
-        );
-    }
-}
-
-fn text(events: &[AgentEvent]) -> String {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            AgentEvent::TextDelta { delta } => Some(delta.as_str()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn tool_uses(events: &[AgentEvent]) -> Vec<(String, String, Value)> {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            AgentEvent::ToolUse { id, name, input } => {
-                Some((id.clone(), name.clone(), input.clone()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn tool_results(events: &[AgentEvent]) -> Vec<(String, bool)> {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            AgentEvent::ToolResult {
-                tool_use_id,
-                is_error,
-                ..
-            } => Some((tool_use_id.clone(), *is_error)),
-            _ => None,
-        })
-        .collect()
-}
-
-fn session_ids(events: &[AgentEvent]) -> Vec<String> {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            AgentEvent::Status {
-                session_id: Some(id),
-                ..
-            } => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn errors(events: &[AgentEvent]) -> Vec<String> {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            AgentEvent::Error { message, .. } => Some(message.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn frames(writes: &[String]) -> Vec<Value> {
-    writes
-        .iter()
-        .map(|w| {
-            assert!(w.ends_with('\n'), "one frame per line: {w:?}");
-            serde_json::from_str(w.trim_end()).unwrap()
-        })
-        .collect()
+    golden::check_golden_with(name, &jsonl(events), writes);
 }
 
 #[test]

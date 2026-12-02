@@ -216,11 +216,9 @@ async fn wrong_values_in(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_inlined_motion_runtime_moves_films_as_gsap_does() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let mut wrong = wrong_values(
         &renderer,
         "8-bit-orbit-video-template/assets/template.html",

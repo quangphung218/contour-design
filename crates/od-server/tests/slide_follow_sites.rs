@@ -22,8 +22,13 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+#[path = "common/scan.rs"]
+mod scan;
+
+use scan::rust_files;
+
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use syn::visit::{self, Visit};
 
 /// Store calls that carry no comment along, and what to call instead.
@@ -111,17 +116,6 @@ impl<'ast> Visit<'ast> for Fns {
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         self.take(f.sig.ident.to_string(), &f.block);
         visit::visit_impl_item_fn(self, f);
-    }
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
     }
 }
 

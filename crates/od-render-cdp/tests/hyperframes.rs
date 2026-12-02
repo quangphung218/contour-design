@@ -10,12 +10,13 @@
 
 mod common;
 
+use common::pixel;
+
 use od_export::hyperframes::composition;
-use od_export::image::{decode_rgb, png_size};
+use od_export::image::png_size;
 use od_export::renderer::frame_file_name;
 use od_export::{FrameOptions, RenderTarget, Renderer};
 use od_render_cdp::ffmpeg::{encode_mp4, find_ffmpeg};
-use od_render_cdp::find_chrome;
 use serde_json::Value;
 
 /// Odd size on purpose: the encoder pads to 642×362. The timeline is a
@@ -45,12 +46,6 @@ html,body{margin:0;background:#000}
     },
   };
 </script></body></html>"#;
-
-fn pixel(png: &[u8], x: usize, y: usize) -> [u8; 3] {
-    let rgb = decode_rgb(png).unwrap();
-    let i = (y * rgb.width as usize + x) * 3;
-    [rgb.pixels[i], rgb.pixels[i + 1], rgb.pixels[i + 2]]
-}
 
 fn ffprobe(ffmpeg: &std::path::Path, mp4: &std::path::Path) -> Value {
     let probe = ffmpeg.with_file_name(if cfg!(windows) {
@@ -89,11 +84,9 @@ fn ffprobe(ffmpeg: &std::path::Path, mp4: &std::path::Path) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn composition_becomes_a_60_frame_h264_mp4() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let ffmpeg = find_ffmpeg().expect("ffmpeg is required");
     let dir = tempfile::tempdir().unwrap();
     let html = dir.path().join("index.html");
@@ -159,11 +152,9 @@ html,body{margin:0;background:#000}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_composition_without_timelines_does_not_wait_15_s() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let dir = tempfile::tempdir().unwrap();
     let html = dir.path().join("index.html");
     std::fs::write(&html, CSS_ONLY).unwrap();
@@ -211,11 +202,9 @@ html,body{margin:0;background:#000}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_required_timeline_registered_late_still_renders() {
-    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
-        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
-    }
-    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    };
     let dir = tempfile::tempdir().unwrap();
     let html = dir.path().join("index.html");
     std::fs::write(&html, LATE_TIMELINE).unwrap();
