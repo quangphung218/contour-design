@@ -339,11 +339,25 @@ fn a_result_used_is_left_alone() {
             "tail",
             &["let work = async move { shell.save_config(next).await };"],
         ),
-        ("comment", &["// let _ = shell.save_config(next).await;"]),
+        // A `;` before the call in the comment or string: read as code,
+        // the call would start a statement of its own.
+        (
+            "comment",
+            &["// done; let _ = shell.save_config(next).await;"],
+        ),
+        (
+            "block comment",
+            &["/* done; let _ = shell.save_config(next).await; */"],
+        ),
         (
             "string",
-            &["let s = \"let _ = shell.save_config(next).await;\";"],
+            &["let s = \"done; let _ = shell.save_config(next).await;\";"],
         ),
+        (
+            "raw string",
+            &["let s = r#\"done; let _ = shell.save_config(next).await;\"#;"],
+        ),
+        ("char literal", &["let c = ';'; let _s = ';';"]),
         (
             "definition",
             &["pub async fn save_config(self, next: AppConfig) -> Result<(), String> {}"],
