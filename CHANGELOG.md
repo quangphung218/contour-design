@@ -27,6 +27,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Markdown and sketch autosave no longer overwrites a newer file; the editor offers Reload or Save anyway, or keeps an unsaved copy (#484).
 - Failed deletes, comment changes, MCP sign-out and task cancels now say so, and a refused comment change shows the stored state again (#483).
 - Refused ZIP imports and uploads explain the reason fully in the interface language, keeping file names and limits (#483).
 - Duplicating a large project takes seconds, shows Duplicating… until done, lists the copy only when complete, and no longer delays quitting (#481).
