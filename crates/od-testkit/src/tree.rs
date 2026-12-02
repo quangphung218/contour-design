@@ -126,10 +126,12 @@ pub fn entries() -> impl Strategy<Value = Entries> {
             "---\nname: in-root\ndescription: A skill in the root.\n---\n\n# In root\n".to_owned()
         )),
         1 => Just(Node::Fifo),
-        2 => link_below().prop_map(Node::Link),
+        // The file every reader opens first: often a link to one outside.
+        1 => Just(Node::Link(Link::OutsideFile)),
+        1 => link_below().prop_map(Node::Link),
     ];
     let folder = (
-        prop::option::of(skill_md),
+        prop::option::weighted(0.8, skill_md),
         prop::collection::btree_map(prop::sample::select(NAMES.to_vec()), below(3), 0..4),
     )
         .prop_map(|(skill, rest)| {

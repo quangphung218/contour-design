@@ -11,7 +11,9 @@
 //! - no read answers a byte from outside (a read follows a link only
 //!   inside the project);
 //! - a call that fails leaves every file of the project as it was
-//!   (refused first, then the disk changed: invariant 5; 52a9122a).
+//!   (refused first, then the disk changed: invariant 5);
+//! - a page written or made while `.file-versions` is a link is refused,
+//!   before it is written (invariant 3; 52a9122a).
 //!
 //! `PROPTEST_CASES` cases (64 by default).
 
@@ -30,7 +32,7 @@ use std::sync::Arc;
 enum Op {
     Read(usize),
     Write(usize, bool),
-    Create(usize),
+    Create(usize, bool),
     Rename(usize, usize),
     Delete(usize),
     MakeFolder(usize),
@@ -43,7 +45,7 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         3 => at().prop_map(Op::Read),
         4 => (at(), any::<bool>()).prop_map(|(a, html)| Op::Write(a, html)),
-        2 => at().prop_map(Op::Create),
+        2 => (at(), any::<bool>()).prop_map(|(a, html)| Op::Create(a, html)),
         2 => (at(), at()).prop_map(|(a, b)| Op::Rename(a, b)),
         2 => at().prop_map(Op::Delete),
         1 => at().prop_map(Op::MakeFolder),
@@ -74,7 +76,7 @@ fn run(store: &Store, id: &str, op: Op, a: &str, b: &str) -> Result<String, Stri
             .write_file(id, a, b"<p>written</p>", true, None)
             .map(|f| format!("{f:?}"))
             .map_err(e),
-        Op::Create(_) => store
+        Op::Create(..) => store
             .create_file_exact(id, a, b"<p>created</p>")
             .map(|f| format!("{f:?}"))
             .map_err(e),
@@ -132,13 +134,11 @@ fn no_file_call_reaches_out_of_the_project_or_waits_on_a_fifo() {
             let outside = p.outside_now();
             for op in ops {
                 let (a, b, html) = match op {
-                    Op::Write(a, html) => (a, a, html),
+                    Op::Write(a, html) | Op::Create(a, html) => (a, a, html),
                     Op::Rename(a, b) | Op::MoveFolder(a, b) => (a, b, false),
-                    Op::Read(a)
-                    | Op::Create(a)
-                    | Op::Delete(a)
-                    | Op::MakeFolder(a)
-                    | Op::DeleteFolder(a) => (a, a, false),
+                    Op::Read(a) | Op::Delete(a) | Op::MakeFolder(a) | Op::DeleteFolder(a) => {
+                        (a, a, false)
+                    }
                 };
                 let a = name_of(&paths[a % paths.len()], html);
                 let b = name_of(&paths[b % paths.len()], false);
@@ -164,6 +164,15 @@ fn no_file_call_reaches_out_of_the_project_or_waits_on_a_fifo() {
                     at,
                     answer
                 );
+                // A page records a version: with the folder of all
+                // histories a link, it is refused before it is written.
+                if linked_history && matches!(op, Op::Write(_, true) | Op::Create(_, true)) {
+                    prop_assert!(
+                        answer.is_err(),
+                        "{}: a page written with its history a link",
+                        at
+                    );
+                }
                 if answer.is_err() {
                     prop_assert_eq!(
                         files_of(&p.root),
