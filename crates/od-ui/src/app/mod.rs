@@ -493,6 +493,7 @@ fn Shelled() -> impl IntoView {
             <ShellNotice/>
             <div class="app">
                 {mac.then(|| view! { <div class="titlebar" data-tauri-drag-region=""></div> })}
+                <ConfigUnreadable/>
                 <div class="app-body">
                     <Sidebar/>
                     <main class="main" id="main">
@@ -517,6 +518,54 @@ fn Shelled() -> impl IntoView {
                 </div>
             </div>
         </Router>
+    }
+}
+
+/// One notice on every page while a settings file is there but cannot be
+/// read (`configUnreadable`, `mediaConfigUnreadable` in [`Shell::config`]):
+/// the daemon refuses every save over it, so each line names its file and
+/// where to fix it (#476). It goes once the file reads again and the
+/// config is read again (a reload, a save). A row above the page, outside
+/// `<main>`: the page under it is never built again for it.
+#[component]
+fn ConfigUnreadable() -> impl IntoView {
+    let shell = Shell::get();
+    let flags = Memo::new(move |_| {
+        shell.config.with(|c| {
+            c.as_ref().map_or((false, false), |c| {
+                (c.config_unreadable, c.media_config_unreadable)
+            })
+        })
+    });
+    // In the app the data folder is one menu away (Help ▸ Show Data Folder).
+    let where_hint = move || {
+        desktop::is_desktop().then(|| {
+            let menu = format!("{} ▸ {}", t(T::Help), t(T::MenuShowDataFolder));
+            view! { <span class="muted">{tf(T::ConfigFileWhere, &[&menu])}</span> }
+        })
+    };
+    view! {
+        <Show when=move || flags.with(|(app, media)| *app || *media)>
+            <div class="config-unreadable" role="alert" data-testid="config-unreadable">
+                <span class="ico">{icon(Glyph::Warning)}</span>
+                <div class="config-unreadable-lines">
+                    <Show when=move || flags.with(|(app, _)| *app)>
+                        <p data-testid="app-config-unreadable">
+                            {t(T::AppConfigUnreadable)}" "
+                            <a href="/settings">{t(T::OpenSettings)}</a>" "
+                            {where_hint}
+                        </p>
+                    </Show>
+                    <Show when=move || flags.with(|(_, media)| *media)>
+                        <p data-testid="media-config-unreadable">
+                            {t(T::MediaConfigUnreadable)}" "
+                            <a href="/media?tab=providers">{t(T::MediaProviders)}</a>" "
+                            {where_hint}
+                        </p>
+                    </Show>
+                </div>
+            </div>
+        </Show>
     }
 }
 

@@ -259,8 +259,12 @@ pub fn CommandPalette() -> impl IntoView {
                     c
                 });
                 if let Some(next) = next {
+                    // A refused save is said; the theme stays the one
+                    // in effect (#476).
                     tasks::detached(async move {
-                        let _ = shell.save_config(next).await;
+                        if let Err(e) = shell.save_config(next).await {
+                            shell.notice.set(Some(e));
+                        }
                     });
                 }
             }

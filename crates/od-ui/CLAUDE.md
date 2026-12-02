@@ -29,6 +29,11 @@ Paths below are relative to this folder.
 3. Build `next` from `shell.config` right before the call and change only your own fields.
    `save_config` puts `next` in the copy before the PUT; a failed PUT reloads from the daemon.
    - e2e `e2e/qa/settings.qa.mjs:"SET-15"`, `e2e/qa/settings.qa.mjs:"SET-18"`
+   A refused save is never silent: every `save_config`/`add_recent_dir` result is shown (`shell.notice`, the form's
+   status line) or passed on; while a settings file cannot be read (`configUnreadable`, `mediaConfigUnreadable`),
+   one notice above every page names it (`src/app/mod.rs:ConfigUnreadable`, #476).
+   - `tests/config_saves.rs` (text scan of `src`: `let _ =`, a bare `….await;`, `drop`, `spawn_then(…, |_| …)`);
+     e2e `e2e/c2.e2e.mjs` (palette theme, model picker, both notices)
 4. Config requests take a turn when called and send in call order; only the last turn writes the copy
    (`src/turns.rs:Turn::is_last`, `src/app/mod.rs:Shell::keep_config`).
    - `src/turns.rs::a_reload_waits_for_the_save_before_it`, `src/turns.rs::a_turn_dropped_before_it_came_is_skipped`

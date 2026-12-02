@@ -117,6 +117,22 @@ fn config_path(store: &Store) -> PathBuf {
 /// not first-run onboarding. Never stored: every patch drops it.
 pub const CONFIG_UNREADABLE: &str = "configUnreadable";
 
+/// Said beside the settings `GET /api/app-config` and every write of them
+/// answer when `media-config.json` is there but cannot be read: the UI
+/// reads the config on every page, so it says so on every page (#476).
+/// Never stored: every patch drops it.
+pub const MEDIA_CONFIG_UNREADABLE: &str = "mediaConfigUnreadable";
+
+/// `config` as answered: the stored settings (keys redacted) and the
+/// flags of the files beside it that cannot be read.
+fn answered(store: &Store, config: Map<String, Value>) -> Value {
+    let mut out = redacted(config);
+    if od_media::ConfigFile::in_dir(store.data_dir().root()).unreadable() {
+        out[MEDIA_CONFIG_UNREADABLE] = Value::Bool(true);
+    }
+    out
+}
+
 /// The most of `app-config.json` that is read (it holds a few settings).
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -386,7 +402,7 @@ async fn get_config(State(state): State<AppState>) -> ApiResult<ApiJson<Value>> 
             })
         })
         .await?;
-    Ok(ApiJson(redacted(config)))
+    Ok(ApiJson(answered(&state.store, config)))
 }
 
 /// Merges `patch` (an object, see [`merge_patch`]) into the stored config
@@ -416,6 +432,7 @@ async fn put_config(
         patch.remove(key);
     }
     patch.remove(CONFIG_UNREADABLE);
+    patch.remove(MEDIA_CONFIG_UNREADABLE);
     let config = state
         .blocking(move |s| {
             let _guard = CONFIG_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -476,7 +493,7 @@ async fn put_config(
             Ok(config)
         })
         .await?;
-    Ok(ApiJson(redacted(config)))
+    Ok(ApiJson(answered(&state.store, config)))
 }
 
 /// Settings key of the recent working folders (the original's name).
@@ -521,7 +538,7 @@ async fn add_recent_dir_route(
         return Err(ApiErr::bad_request("path must not be empty"));
     }
     let config = state.blocking(move |s| add_recent_dir(s, &dir)).await?;
-    Ok(ApiJson(redacted(config)))
+    Ok(ApiJson(answered(&state.store, config)))
 }
 
 // ------------------------------------------------------------- folder import

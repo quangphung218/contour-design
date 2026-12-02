@@ -61,8 +61,26 @@ pub fn process_env(name: &str) -> Option<String> {
 pub enum ConfigError {
     #[error("{0}")]
     Invalid(String),
+    /// The file is there but cannot be read ([`Stored::Unreadable`]):
+    /// nothing was written over it.
+    #[error("{0}")]
+    Unreadable(String),
     #[error("media-config.json: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// The most of `media-config.json` that is read (it holds a few keys).
+pub const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+/// `media-config.json` as read: missing is not unreadable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stored {
+    /// No file: no provider is set up.
+    Missing,
+    Read(StoredConfig),
+    /// There, but a link, a FIFO, too large, not readable or not a config:
+    /// it holds the user's API keys, so it is never written over (#437).
+    Unreadable(String),
 }
 
 /// `media-config.json` under a data folder.
@@ -79,13 +97,67 @@ impl ConfigFile {
         }
     }
 
-    /// The stored config; a missing or unreadable file is empty.
+    /// Reads the file without following a link at it, waiting on a FIFO
+    /// or reading past [`MAX_CONFIG_BYTES`] (`od_fs::nofollow`).
+    #[must_use]
+    pub fn read_stored(&self) -> Stored {
+        match std::fs::symlink_metadata(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Stored::Missing,
+            Err(e) => return Stored::Unreadable(e.to_string()),
+            Ok(_) => {}
+        }
+        match od_fs::nofollow::read_file(&self.path, MAX_CONFIG_BYTES) {
+            Ok(Some(file)) => match serde_json::from_slice::<StoredConfig>(&file.bytes) {
+                Ok(config) => Stored::Read(config),
+                Err(e) => Stored::Unreadable(format!("not a media config: {e}")),
+            },
+            Ok(None) => Stored::Unreadable("a link, a FIFO or no regular file".to_owned()),
+            Err(od_fs::nofollow::TreeError::TooLarge) => {
+                Stored::Unreadable(format!("larger than {MAX_CONFIG_BYTES} bytes"))
+            }
+            Err(od_fs::nofollow::TreeError::Io(e)) => Stored::Unreadable(e.to_string()),
+        }
+    }
+
+    /// The stored config for a read (a provider call, the masked view):
+    /// empty when missing or unreadable. A write never starts from this
+    /// ([`Self::write`] reads [`Self::read_stored`]).
     #[must_use]
     pub fn read(&self) -> StoredConfig {
-        std::fs::read(&self.path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        match self.read_stored() {
+            Stored::Missing => StoredConfig::default(),
+            Stored::Read(config) => config,
+            Stored::Unreadable(why) => {
+                tracing::warn!(reason = %why, "media-config.json cannot be read");
+                StoredConfig::default()
+            }
+        }
+    }
+
+    /// The stored config a write starts from: empty when missing,
+    /// [`ConfigError::Unreadable`] (nothing written) when it is there but
+    /// cannot be read.
+    ///
+    /// # Errors
+    /// [`ConfigError::Unreadable`].
+    pub fn read_for_write(&self) -> Result<StoredConfig, ConfigError> {
+        match self.read_stored() {
+            Stored::Missing => Ok(StoredConfig::default()),
+            Stored::Read(config) => Ok(config),
+            Stored::Unreadable(why) => {
+                tracing::warn!(reason = %why, "media-config.json cannot be read; not written over");
+                Err(ConfigError::Unreadable(format!(
+                    "{} cannot be read ({why}); nothing was saved. Fix or remove that file, then try again.",
+                    self.path.display()
+                )))
+            }
+        }
+    }
+
+    /// Whether the file is there but cannot be read.
+    #[must_use]
+    pub fn unreadable(&self) -> bool {
+        matches!(self.read_stored(), Stored::Unreadable(_))
     }
 
     /// Credentials for `provider`: env key first, then the stored key.
@@ -96,21 +168,7 @@ impl ConfigFile {
             .providers
             .remove(provider.id())
             .unwrap_or_default();
-        let env_key = provider
-            .env_keys()
-            .iter()
-            .find_map(|k| env(k).filter(|v| !v.trim().is_empty()));
-        let (api_key, source) = match env_key {
-            Some(k) => (Some(k.trim().to_owned()), KeySource::Env),
-            None if !stored.api_key.is_empty() => (Some(stored.api_key), KeySource::Stored),
-            None => (None, KeySource::Unset),
-        };
-        Credentials {
-            api_key,
-            base_url: Some(stored.base_url).filter(|u| !u.is_empty()),
-            model: stored.model.filter(|m| !m.is_empty()),
-            source,
-        }
+        credentials_of(stored, provider, env)
     }
 
     /// A stored entry of the retired Custom Image API (beta.83) set to take
@@ -127,11 +185,20 @@ impl ConfigFile {
     /// `GET /api/media/config`: every provider, keys masked.
     #[must_use]
     pub fn masked(&self, env: &EnvLookup) -> Value {
-        let stored = self.read();
+        // One read: a file that cannot be read is said so once, and every
+        // provider is shown from the same bytes.
+        let (stored, unreadable) = match self.read_stored() {
+            Stored::Missing => (StoredConfig::default(), false),
+            Stored::Read(config) => (config, false),
+            Stored::Unreadable(why) => {
+                tracing::warn!(reason = %why, "media-config.json cannot be read");
+                (StoredConfig::default(), true)
+            }
+        };
         let mut providers = Map::new();
         for p in Provider::ALL {
             let entry = stored.providers.get(p.id()).cloned().unwrap_or_default();
-            let creds = self.credentials(p, env);
+            let creds = credentials_of(entry.clone(), p, env);
             let tail: String = if creds.source == KeySource::Stored {
                 let chars: Vec<char> = entry.api_key.chars().collect();
                 chars[chars.len().saturating_sub(4)..].iter().collect()
@@ -149,7 +216,11 @@ impl ConfigFile {
             }
             providers.insert(p.id().to_owned(), v);
         }
-        json!({ "providers": providers })
+        let mut out = json!({ "providers": providers });
+        if unreadable {
+            out["configUnreadable"] = Value::Bool(true);
+        }
+        out
     }
 
     /// `PUT /api/media/config`: `{providers: {id: {apiKey, preserveApiKey,
@@ -161,8 +232,11 @@ impl ConfigFile {
     /// masked tail) while `baseUrl` stays the same. Written with owner-only
     /// permissions.
     ///
+    /// A file there that cannot be read is never written over
+    /// ([`ConfigError::Unreadable`]).
+    ///
     /// # Errors
-    /// Unknown providers, non-http(s) base URLs, I/O.
+    /// Unknown providers, non-http(s) base URLs, an unreadable file, I/O.
     pub fn write(&self, body: &Value) -> Result<(), ConfigError> {
         self.write_with(body, || {})
     }
@@ -180,7 +254,7 @@ impl ConfigFile {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let prior = self.read();
+        let prior = self.read_for_write()?;
         after_read();
         let mut next = StoredConfig::default();
         for (id, entry) in &prior.providers {
@@ -247,6 +321,25 @@ impl ConfigFile {
     }
 }
 
+/// Credentials for `provider` from its stored entry: env key first.
+fn credentials_of(stored: ProviderEntry, provider: Provider, env: &EnvLookup) -> Credentials {
+    let env_key = provider
+        .env_keys()
+        .iter()
+        .find_map(|k| env(k).filter(|v| !v.trim().is_empty()));
+    let (api_key, source) = match env_key {
+        Some(k) => (Some(k.trim().to_owned()), KeySource::Env),
+        None if !stored.api_key.is_empty() => (Some(stored.api_key), KeySource::Stored),
+        None => (None, KeySource::Unset),
+    };
+    Credentials {
+        api_key,
+        base_url: Some(stored.base_url).filter(|u| !u.is_empty()),
+        model: stored.model.filter(|m| !m.is_empty()),
+        source,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +364,94 @@ mod tests {
             .unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// Puts something unreadable at `media-config.json`.
+    type Make = Box<dyn Fn(&Path)>;
+
+    /// A `media-config.json` there but unreadable holds the user's API
+    /// keys: no save replaces it (#437), and the masked view says so
+    /// rather than showing every provider as not set up.
+    #[test]
+    fn an_unreadable_config_is_never_written_over() {
+        let too_large = format!(
+            "{{\"providers\": {{\"openai\": {{\"apiKey\": \"sk-{}\"}}}}}}",
+            "x".repeat(5 * 1024 * 1024)
+        );
+        let cases: Vec<(&str, Make)> = vec![
+            (
+                "a trailing comma",
+                Box::new(|p: &Path| {
+                    std::fs::write(p, br#"{"providers": {"openai": {"apiKey": "sk-1111"},}}"#)
+                        .unwrap();
+                }),
+            ),
+            (
+                "an array",
+                Box::new(|p: &Path| std::fs::write(p, b"[1]").unwrap()),
+            ),
+            (
+                "providers not a map",
+                Box::new(|p: &Path| std::fs::write(p, br#"{"providers": 5}"#).unwrap()),
+            ),
+            (
+                "too large",
+                Box::new(move |p: &Path| std::fs::write(p, &too_large).unwrap()),
+            ),
+            #[cfg(unix)]
+            (
+                "a link",
+                Box::new(|p: &Path| {
+                    let target = p.with_file_name("elsewhere.json");
+                    std::fs::write(&target, br#"{"providers": {}}"#).unwrap();
+                    std::os::unix::fs::symlink(&target, p).unwrap();
+                }),
+            ),
+            #[cfg(unix)]
+            ("a fifo", Box::new(|p: &Path| od_testkit::tree::fifo(p))),
+        ];
+        for (what, make) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = ConfigFile::in_dir(tmp.path());
+            let path = tmp.path().join(CONFIG_FILE);
+            make(&path);
+            let before = std::fs::symlink_metadata(&path).unwrap();
+            let held = before
+                .file_type()
+                .is_file()
+                .then(|| std::fs::read(&path).unwrap());
+            assert!(file.unreadable(), "{what}");
+            assert_eq!(file.masked(&no_env)["configUnreadable"], true, "{what}");
+            let saves = [
+                json!({ "providers": { "tavily": { "apiKey": "tvly-new" } } }),
+                json!({ "providers": { "openai": { "apiKey": "", "preserveApiKey": true } } }),
+                json!({ "providers": {} }),
+            ];
+            for body in saves {
+                let res = file.write(&body);
+                assert!(
+                    matches!(res, Err(ConfigError::Unreadable(_))),
+                    "{what}: {body} gave {res:?}"
+                );
+            }
+            let after = std::fs::symlink_metadata(&path).unwrap();
+            assert_eq!(after.file_type(), before.file_type(), "{what}: replaced");
+            if let Some(held) = held {
+                assert_eq!(std::fs::read(&path).unwrap(), held, "{what}: written over");
+            }
+        }
+    }
+
+    /// A missing file is no setting, not an unreadable one.
+    #[test]
+    fn a_missing_config_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = ConfigFile::in_dir(tmp.path());
+        assert_eq!(file.read_stored(), Stored::Missing);
+        assert!(file.masked(&no_env).get("configUnreadable").is_none());
+        file.write(&json!({ "providers": { "fal": { "apiKey": "fal-2222" } } }))
+            .unwrap();
+        assert_eq!(file.read().providers["fal"].api_key, "fal-2222");
     }
 
     #[test]

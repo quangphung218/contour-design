@@ -363,9 +363,8 @@ pub fn SettingsPage() -> impl IntoView {
     view! {
         <section class="page settings settings-layout">
             <PageHead title=T::SettingsTitle/>
-            <Show when=move || shell.config.with(|c| c.as_ref().is_some_and(|c| c.config_unreadable))>
-                <p class="error-text small" role="alert" data-testid="app-config-unreadable">{t(T::AppConfigUnreadable)}</p>
-            </Show>
+            // An unreadable app-config.json is said by the notice on every
+            // page (`app::ConfigUnreadable`), not here again (#476).
             <div class="settings-columns">
                 <nav class="settings-nav" aria-label=t(T::SettingsSections)>
                     {SECTIONS.into_iter().map(|(id, label)| view! {
