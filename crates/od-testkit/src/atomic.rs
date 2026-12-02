@@ -1,10 +1,12 @@
-//! The property every `write_atomic` of the workspace holds (each crate
-//! keeps its own copy for now): a file written over is read, and found
-//! after the writer is killed, as the old bytes or the new bytes, whole.
+//! The property every atomic write of the workspace holds: a file written
+//! over is read, and found after the writer is killed, as the old bytes or
+//! the new bytes, whole.
 //!
-//! Copies checked: `od-store` `files::write_atomic`, `od-server`
-//! `routes::ui::write_atomic`, `od-live` `store::write_atomic`, `od-mcp`
-//! `install::write_atomic`, `od-media` `config::write_private`.
+//! Writers checked: `od-fs` `nofollow::replace_file` and
+//! `nofollow::replace_private_file` (every app file outside a project:
+//! app config, media and MCP configs, an agent's MCP config, a live
+//! artifact, a staged prompt), `od-store` `files::write_atomic` (a
+//! project's files, through descriptors opened from the project folder).
 //!
 //! A crate checks its own (private) function from its `mod tests`:
 //!

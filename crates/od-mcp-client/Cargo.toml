@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 base64.workspace = true
+od-fs.workspace = true
 od-job.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 serde.workspace = true
@@ -23,7 +24,6 @@ uuid.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
-axum.workspace = true
 tempfile.workspace = true
 
 [lints]

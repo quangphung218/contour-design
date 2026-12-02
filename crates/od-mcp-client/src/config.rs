@@ -6,7 +6,6 @@
 use crate::McpError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::Path;
 
 /// Shown instead of env and header values; sending it back keeps the
@@ -281,7 +280,7 @@ pub fn load(path: &Path) -> Result<McpConfig, McpError> {
 pub fn save(path: &Path, cfg: &McpConfig) -> Result<(), McpError> {
     cfg.validate()?;
     let bytes = serde_json::to_vec_pretty(cfg).map_err(|e| McpError::Invalid(e.to_string()))?;
-    write_private(path, &bytes)?;
+    save_private(path, &bytes)?;
     Ok(())
 }
 
@@ -300,38 +299,18 @@ pub(crate) fn tighten(path: &Path) {
     let _ = path;
 }
 
-/// Writes `bytes` to `path` atomically, readable by the owner only. On
-/// Windows the file inherits the per-user data folder's ACL.
+/// Writes `bytes` to `path` atomically, readable by the owner only
+/// (`od_fs::nofollow::replace_private_file`), making its folder if
+/// missing. On Windows the file inherits the per-user data folder's ACL.
 ///
 /// # Errors
 /// I/O errors.
-pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn save_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent directory"))?;
     std::fs::create_dir_all(dir)?;
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let result = (|| {
-        let mut f = opts.open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    od_fs::nofollow::replace_private_file(path, bytes)
 }
 
 #[cfg(test)]
@@ -358,6 +337,25 @@ mod tests {
         let mut swapped = old.masked_all();
         swapped.servers[1].command = Some("srv-b".into());
         assert!(swapped.unmask(&old).is_err(), "env for another program");
+    }
+
+    /// The config (it holds header and env secrets) is written owner only,
+    /// in a folder made for it, over a file of wider bits too.
+    #[cfg(unix)]
+    #[test]
+    fn the_config_is_saved_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("mcp").join("servers.json");
+        let config = cfg(serde_json::json!({"servers": [
+            {"id": "h", "transport": "http", "url": "https://a.example/mcp", "headers": {"K": "ka"}}
+        ]}));
+        save(&path, &config).expect("first save");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        save(&path, &config).expect("save over");
+        let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(load(&path).expect("load"), config);
     }
 
     impl McpConfig {

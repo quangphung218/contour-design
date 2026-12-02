@@ -536,7 +536,8 @@ pub async fn put_agent_env(
             }
         }
         let bytes = serde_json::to_vec_pretty(&env).map_err(|e| e.to_string())?;
-        crate::routes::ui::write_atomic(&env_path(&root), &bytes).map_err(|e| e.to_string())?;
+        od_content::nofollow::replace_private_file(&env_path(&root), &bytes)
+            .map_err(|e| e.to_string())?;
         Ok(env)
     })
     .await

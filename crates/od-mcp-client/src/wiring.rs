@@ -110,7 +110,7 @@ pub fn write_run_config(data_root: &Path, run_id: &str, doc: &Value) -> std::io:
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
     let path = run_config_dir(data_root).join(format!("{safe}.json"));
-    crate::config::write_private(&path, doc.to_string().as_bytes())?;
+    crate::config::save_private(&path, doc.to_string().as_bytes())?;
     Ok(path)
 }
 
