@@ -22,6 +22,8 @@ pub mod paths;
 #[cfg(all(test, unix))]
 mod race_tests;
 pub mod setup;
+#[cfg(test)]
+mod staged_tests;
 pub mod store;
 pub mod usage;
 pub mod versions;

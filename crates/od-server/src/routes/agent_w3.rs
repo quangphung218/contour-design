@@ -78,7 +78,13 @@ async fn transcript(
         .blocking(move |s| {
             let project = s.get_project(&project_id)?;
             let conversation = s.get_conversation(&project.id, &conversation_id)?;
-            let messages = s.list_messages(&conversation.id)?;
+            let mut messages = s.list_messages(&conversation.id)?;
+            // The file keeps the text where it was, not a span of
+            // `content` (#444).
+            for m in &mut messages {
+                m.events =
+                    od_store::chat::expand_text_spans(std::mem::take(&mut m.events), &m.content);
+            }
             Ok((project, conversation, messages))
         })
         .await?;

@@ -71,6 +71,8 @@ pub struct FilesUi {
     pub focus: RwSignal<bool>,
     /// Design system being made from this project.
     pub ds_job: RwSignal<Option<super::project_actions::DsJob>>,
+    /// A Duplicate of this project waits for the daemon (#439).
+    pub duplicating: RwSignal<bool>,
     /// Info toast (copied, uploaded…); errors go to the Studio notice.
     pub toast: RwSignal<Option<String>>,
     /// Tasks of the Studio that made it.
@@ -95,6 +97,7 @@ impl FilesUi {
             launcher: RwSignal::new(false),
             focus: RwSignal::new(super::stored_flag(FOCUS_KEY).unwrap_or(false)),
             ds_job: RwSignal::new(None),
+            duplicating: RwSignal::new(false),
             toast: RwSignal::new(None),
             tasks: Tasks::here(),
         }

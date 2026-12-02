@@ -1319,6 +1319,7 @@ ShortcutDeckReset = 最初のスライドに戻る（発表者タイマーもリ
 ProjectActions = プロジェクトの操作
 DsFromProject = このプロジェクトからデザインシステムを作成
 DuplicateProject = プロジェクトを複製
+Duplicating = 複製中…
 DsFromProjectRunning = {0} デザインシステムを作成中…
 DsFromProjectHint = エージェントがこのプロジェクトのページとスタイルを読み取ります。1〜2分かかります。
 DsFromProjectFailed = デザインシステムを作成できませんでした

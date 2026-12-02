@@ -94,9 +94,137 @@ fn json_list<T: serde::de::DeserializeOwned>(raw: Option<String>) -> Vec<T> {
         .unwrap_or_default()
 }
 
+/// The string a `{"type": <kind>, "delta": …}` event adds, if it is one.
+fn delta_of<'a>(event: &'a Value, kind: &str) -> Option<&'a str> {
+    let obj = event.as_object()?;
+    if obj.len() != 2 || obj.get("type")?.as_str()? != kind {
+        return None;
+    }
+    obj.get("delta")?.as_str()
+}
+
+/// How many leading bytes `a` and `b` share, at a char boundary of both.
+fn common_prefix(a: &str, b: &str) -> usize {
+    let mut n = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    while !a.is_char_boundary(n) || !b.is_char_boundary(n) {
+        n -= 1;
+    }
+    n
+}
+
+/// A message's events with its text stored once (#444): a run of
+/// `text_delta`s becomes one, and each run's text that `content` holds
+/// next (from its start, in order) becomes a
+/// [`od_contracts::STORED_TEXT_SPAN`] of its length. From the first text
+/// `content` does not hold (a `<od-next>` mark taken out, an attempt
+/// retried) the rest stays `text_delta`, so the chat shows the same text
+/// as before. A run of `thinking_delta`s becomes one. Spans already there
+/// count; anything else is kept as it is. The chat renders the same turn
+/// from either form (`od-ui` `Turn::from_stored`).
+#[must_use]
+pub fn compact_events(events: Vec<Value>, content: &str) -> Vec<Value> {
+    #[derive(PartialEq)]
+    enum Run {
+        None,
+        Text,
+        Thinking,
+    }
+    let mut out: Vec<Value> = Vec::with_capacity(events.len().min(64));
+    let mut pending = String::new();
+    let mut run = Run::None;
+    // Where the next span starts in `content`; `None` once a text was not
+    // found there.
+    let mut cursor = Some(0usize);
+    let flush = |out: &mut Vec<Value>,
+                 pending: &mut String,
+                 run: &Run,
+                 cursor: &mut Option<usize>| {
+        if pending.is_empty() {
+            return;
+        }
+        let text = std::mem::take(pending);
+        match run {
+            Run::Thinking => out.push(serde_json::json!({"type": "thinking_delta", "delta": text})),
+            Run::Text => {
+                let held = cursor.map_or(0, |at| {
+                    common_prefix(content.get(at..).unwrap_or(""), &text)
+                });
+                if held > 0 {
+                    out.push(
+                        serde_json::json!({"type": od_contracts::STORED_TEXT_SPAN, "bytes": held}),
+                    );
+                    *cursor = cursor.map(|at| at + held);
+                }
+                if held < text.len() {
+                    out.push(serde_json::json!({"type": "text_delta", "delta": &text[held..]}));
+                    *cursor = None;
+                }
+            }
+            Run::None => {}
+        }
+    };
+    for event in events {
+        let next = if delta_of(&event, "text_delta").is_some() {
+            Run::Text
+        } else if delta_of(&event, "thinking_delta").is_some() {
+            Run::Thinking
+        } else {
+            Run::None
+        };
+        if next != run {
+            flush(&mut out, &mut pending, &run, &mut cursor);
+            run = next;
+        }
+        match run {
+            Run::Text => pending.push_str(delta_of(&event, "text_delta").unwrap_or_default()),
+            Run::Thinking => {
+                pending.push_str(delta_of(&event, "thinking_delta").unwrap_or_default())
+            }
+            Run::None => {
+                if let Some(n) = span_bytes(&event) {
+                    cursor = cursor.and_then(|at| at.checked_add(n));
+                }
+                out.push(event);
+            }
+        }
+    }
+    flush(&mut out, &mut pending, &run, &mut cursor);
+    out
+}
+
+/// The length of a [`od_contracts::STORED_TEXT_SPAN`] event.
+fn span_bytes(event: &Value) -> Option<usize> {
+    if event.get("type")?.as_str()? != od_contracts::STORED_TEXT_SPAN {
+        return None;
+    }
+    usize::try_from(event.get("bytes")?.as_u64()?).ok()
+}
+
+/// [`compact_events`] undone: each span back as the `text_delta` of the
+/// `content` it stands for (a transcript export carries the text where it
+/// was). A span past the end of `content` is left out.
+#[must_use]
+pub fn expand_text_spans(events: Vec<Value>, content: &str) -> Vec<Value> {
+    let mut cursor = 0usize;
+    events
+        .into_iter()
+        .filter_map(|event| match span_bytes(&event) {
+            Some(n) => {
+                let text = content.get(cursor..cursor.checked_add(n)?)?;
+                cursor += n;
+                Some(serde_json::json!({"type": "text_delta", "delta": text}))
+            }
+            None => Some(event),
+        })
+        .collect()
+}
+
 fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     let role: String = row.get(2)?;
     let last: Option<i64> = row.get(7)?;
+    let content: String = row.get(3)?;
+    // A message stored before #444 holds every delta: sent compact too.
+    let events = compact_events(json_list(row.get(9)?), &content);
     Ok(Message {
         id: row.get(0)?,
         conversation_id: row.get(1)?,
@@ -105,13 +233,13 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         } else {
             MessageRole::User
         },
-        content: row.get(3)?,
+        content,
         agent_id: row.get(4)?,
         run_id: row.get(5)?,
         run_status: parse_status(row.get(6)?),
         last_run_event_id: last.and_then(|v| u64::try_from(v).ok()),
         position: row.get(8)?,
-        events: json_list(row.get(9)?),
+        events,
         attachments: json_list(row.get(10)?),
         started_at: row.get(11)?,
         ended_at: row.get(12)?,
@@ -535,6 +663,8 @@ impl Store {
                 for batch in batches {
                     events.extend(serde_json::from_str::<Vec<Value>>(&batch)?);
                 }
+                // The text once, in `content` (#444).
+                let events = compact_events(events, content);
                 conn.execute(
                     "UPDATE messages SET content = ?2, run_status = ?3, last_run_event_id = ?4, \
                      events_json = ?5, ended_at = ?6 WHERE id = ?1",
@@ -912,10 +1042,15 @@ mod tests {
         assert_eq!(messages[1].run_status, Some(RunStatus::Failed));
         // The cause goes with the turn (QA-030): the chat tells "Contour
         // closed" apart from an agent error without the run's log.
-        assert_eq!(messages[1].events.len(), 3);
-        assert_eq!(messages[1].events[2]["type"], "error");
+        // The two deltas as one: the text the turn showed (#444).
+        assert_eq!(messages[1].events.len(), 2);
         assert_eq!(
-            messages[1].events[2]["code"],
+            messages[1].events[0],
+            json!({"type":"text_delta","delta":"hello"})
+        );
+        assert_eq!(messages[1].events[1]["type"], "error");
+        assert_eq!(
+            messages[1].events[1]["code"],
             od_contracts::DAEMON_RESTART_CODE
         );
         assert_eq!(messages[1].last_run_event_id, Some(5));
@@ -1033,5 +1168,235 @@ mod tests {
             store.update_conversation(&project.id, "nope", UpdateConversationRequest::default()),
             Err(StoreError::ConversationNotFound)
         ));
+    }
+
+    /// What the chat shows from events: runs of the same delta joined,
+    /// spans read from `content`, everything else as it is.
+    fn shown(events: &[Value], content: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for e in expand_text_spans(events.to_vec(), content) {
+            let kind = e["type"].as_str().unwrap_or_default().to_owned();
+            match (kind.as_str(), out.last_mut()) {
+                ("text_delta" | "thinking_delta", Some((last, text))) if *last == kind => {
+                    text.push_str(e["delta"].as_str().unwrap_or_default());
+                }
+                ("text_delta" | "thinking_delta", _) => {
+                    out.push((kind, e["delta"].as_str().unwrap_or_default().to_owned()));
+                }
+                _ => out.push((kind, e.to_string())),
+            }
+        }
+        out
+    }
+
+    fn text(t: &str) -> Value {
+        json!({"type": "text_delta", "delta": t})
+    }
+
+    /// Each case: what the chat shows is the same, compacted or not; the
+    /// text `content` holds is stored only as spans (#444).
+    #[test]
+    fn compacted_events_show_the_same_turn() {
+        let tool = json!({"type": "tool_use", "id": "t1", "name": "Write", "input": {}});
+        let think = |t: &str| json!({"type": "thinking_delta", "delta": t});
+        let next = "<od-next key=\"k1\" value=\"Add a page\"/>";
+        let cases: Vec<(&str, Vec<Value>, String, usize)> = vec![
+            // (name, events, content, text bytes left as text_delta)
+            (
+                "all held",
+                vec![text("Hel"), text("lo"), tool.clone(), text(" done")],
+                "Hello done".into(),
+                0,
+            ),
+            (
+                "a mark at the end",
+                vec![text("Done."), text(next)],
+                "Done.".into(),
+                next.len(),
+            ),
+            (
+                "a mark in the middle",
+                vec![text("A"), text(next), tool.clone(), text("B")],
+                "AB".into(),
+                next.len() + 1,
+            ),
+            (
+                "a retried attempt",
+                vec![text("first try"), tool.clone(), text("Hi")],
+                "Hi".into(),
+                "first try".len() + 2,
+            ),
+            (
+                "no content yet",
+                vec![text("he"), text("llo")],
+                String::new(),
+                5,
+            ),
+            (
+                "thinking between",
+                vec![think("a"), think("b"), text("x"), think("c"), text("y")],
+                "xy".into(),
+                0,
+            ),
+            (
+                "a multibyte split",
+                vec![text("Xin chà"), text("o")],
+                "Xin chào bạn".into(),
+                0,
+            ),
+            (
+                "content differs mid-char",
+                vec![text("chà")],
+                "chá".into(),
+                "à".len(),
+            ),
+        ];
+        for (name, events, content, literal) in cases {
+            let compact = compact_events(events.clone(), &content);
+            assert_eq!(
+                shown(&compact, &content),
+                shown(&events, &content),
+                "{name}"
+            );
+            let left: usize = compact
+                .iter()
+                .filter_map(|e| delta_of(e, "text_delta"))
+                .map(str::len)
+                .sum();
+            assert_eq!(left, literal, "{name}: {compact:?}");
+            assert_eq!(
+                compact_events(compact.clone(), &content),
+                compact,
+                "{name}: compact twice"
+            );
+        }
+    }
+
+    /// Not every `text_delta` shape is ours to fold: one with another key
+    /// (`text`) or a field more stays as it is.
+    #[test]
+    fn only_plain_deltas_are_folded() {
+        let odd = [
+            json!({"type": "text_delta", "text": "a"}),
+            json!({"type": "text_delta", "delta": "b", "id": 1}),
+            json!({"type": "text_delta", "delta": 3}),
+        ];
+        assert_eq!(compact_events(odd.to_vec(), "ab"), odd.to_vec());
+    }
+
+    /// A turn of 20 000 chunks of 1 KB (#444): stored and listed about once
+    /// its size, not twice.
+    #[test]
+    fn a_long_turn_is_stored_and_listed_once() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(DataDir::new(tmp.path())).unwrap_or_else(|e| panic!("{e}"));
+        let (_, conv) = store
+            .create_project(CreateProjectRequest {
+                name: "p".into(),
+                ..CreateProjectRequest::default()
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        store
+            .begin_turn(&NewTurn {
+                prepared_message: None,
+                conversation_id: &conv,
+                user_message_id: "u1",
+                assistant_message_id: "a1",
+                content: "long",
+                attachments: &[],
+                agent_id: "claude",
+                run_id: "r1",
+                skills: &[],
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let chunk = "x".repeat(1023) + "\n";
+        let mut content = String::new();
+        for seq in 0..20 {
+            let batch: Vec<Value> = (0..1000)
+                .map(|i| {
+                    if i == 500 {
+                        json!({"type": "tool_use", "id": format!("t{seq}"), "name": "Read", "input": {}})
+                    } else {
+                        content.push_str(&chunk);
+                        text(&chunk)
+                    }
+                })
+                .collect();
+            store
+                .append_event_batch("a1", "r1", seq, &batch, 0)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        store
+            .finish_assistant_message("a1", &content, RunStatus::Succeeded, 0)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let messages = store.list_messages(&conv).unwrap_or_default();
+        let listed = serde_json::to_vec(&messages).map(|v| v.len()).unwrap_or(0);
+        let stored: usize = store
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT length(events_json) FROM messages WHERE id = 'a1'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+            .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        eprintln!(
+            "content {} B, events_json {stored} B, messages answer {listed} B",
+            content.len()
+        );
+        assert!(stored < 10_000, "events_json {stored} B");
+        assert!(listed < content.len() + content.len() / 10, "{listed} B");
+        assert_eq!(
+            messages[1].events.len(),
+            41,
+            "spans with the 20 tool calls between"
+        );
+    }
+
+    /// A message stored before #444 (every delta and the content) opens the
+    /// same and goes out compact.
+    #[test]
+    fn a_message_stored_with_every_delta_is_listed_compact() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(DataDir::new(tmp.path())).unwrap_or_else(|e| panic!("{e}"));
+        let (_, conv) = store
+            .create_project(CreateProjectRequest {
+                name: "p".into(),
+                ..CreateProjectRequest::default()
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        store
+            .begin_turn(&NewTurn {
+                prepared_message: None,
+                conversation_id: &conv,
+                user_message_id: "u1",
+                assistant_message_id: "a1",
+                content: "hi",
+                attachments: &[],
+                agent_id: "claude",
+                run_id: "r1",
+                skills: &[],
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let old: Vec<Value> = (0..100).map(|i| text(&format!("{i},"))).collect();
+        let content: String = (0..100).map(|i| format!("{i},")).collect();
+        let raw = serde_json::to_string(&old).unwrap_or_default();
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE messages SET content = ?2, events_json = ?3, run_status = 'succeeded' WHERE id = ?1",
+                    rusqlite::params!["a1", content, raw],
+                )?;
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let listed = store.list_messages(&conv).unwrap_or_default();
+        assert_eq!(
+            listed[1].events,
+            [json!({"type": od_contracts::STORED_TEXT_SPAN, "bytes": content.len()})]
+        );
+        assert_eq!(shown(&listed[1].events, &content), shown(&old, &content));
+        let one = store.get_message("a1").unwrap_or_default();
+        assert_eq!(one.map(|m| m.events), Some(listed[1].events.clone()));
     }
 }

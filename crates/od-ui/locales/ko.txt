@@ -1319,6 +1319,7 @@ ShortcutDeckReset = 첫 슬라이드로 이동 (발표자 타이머 초기화)
 ProjectActions = 프로젝트 작업
 DsFromProject = 이 프로젝트로 디자인 시스템 만들기
 DuplicateProject = 프로젝트 복제
+Duplicating = 복제 중…
 DsFromProjectRunning = 디자인 시스템 {0}을(를) 만드는 중…
 DsFromProjectHint = 에이전트가 이 프로젝트의 페이지와 스타일을 읽습니다. 1~2분 정도 걸립니다.
 DsFromProjectFailed = 디자인 시스템을 만들 수 없습니다

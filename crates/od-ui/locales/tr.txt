@@ -1318,6 +1318,7 @@ ShortcutDeckReset = İlk slayta dön (ve sunucu zamanlayıcısını sıfırla)
 ProjectActions = Proje eylemleri
 DsFromProject = Bu projeden tasarım sistemi oluştur
 DuplicateProject = Projeyi çoğalt
+Duplicating = Çoğaltılıyor…
 DsFromProjectRunning = {0} tasarım sistemi oluşturuluyor…
 DsFromProjectHint = Agent bu projenin sayfalarını ve stillerini okur. Bir iki dakika sürer.
 DsFromProjectFailed = Tasarım sistemi oluşturulamadı

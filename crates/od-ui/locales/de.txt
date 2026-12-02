@@ -1319,6 +1319,7 @@ ShortcutDeckReset = Zurück zur ersten Folie (und Referenten-Timer zurücksetzen
 ProjectActions = Projektaktionen
 DsFromProject = Designsystem aus diesem Projekt erstellen
 DuplicateProject = Projekt duplizieren
+Duplicating = Wird dupliziert…
 DsFromProjectRunning = Designsystem {0} wird erstellt…
 DsFromProjectHint = Der Agent liest die Seiten und Stile dieses Projekts. Das dauert ein bis zwei Minuten.
 DsFromProjectFailed = Das Designsystem konnte nicht erstellt werden

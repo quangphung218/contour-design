@@ -1319,6 +1319,7 @@ ShortcutDeckReset = Retour à la première diapositive (et remise à zéro du ch
 ProjectActions = Actions du projet
 DsFromProject = Créer un système de design à partir de ce projet
 DuplicateProject = Dupliquer le projet
+Duplicating = Duplication…
 DsFromProjectRunning = Création du système de design {0}…
 DsFromProjectHint = L'agent lit les pages et styles de ce projet. Cela prend une à deux minutes.
 DsFromProjectFailed = Impossible de créer le système de design

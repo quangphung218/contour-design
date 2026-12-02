@@ -1319,6 +1319,7 @@ ShortcutDeckReset = กลับไปสไลด์แรก (และรี�
 ProjectActions = การดำเนินการของโปรเจกต์
 DsFromProject = สร้างดีไซน์ซิสเต็มจากโปรเจกต์นี้
 DuplicateProject = ทำสำเนาโปรเจกต์
+Duplicating = กำลังทำสำเนา…
 DsFromProjectRunning = กำลังสร้างดีไซน์ซิสเต็ม {0}…
 DsFromProjectHint = เอเจนต์อ่านหน้าและสไตล์ของโปรเจกต์นี้ ใช้เวลา 1-2 นาที
 DsFromProjectFailed = สร้างดีไซน์ซิสเต็มไม่สำเร็จ

@@ -134,8 +134,13 @@ pub fn check_dir(store: &Store, dir: &FsPath) -> Result<PathBuf, &'static str> {
     }
     let root = store.data_dir().root();
     let data_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    // Another project's own folder ("Reference another project").
-    if dir.parent() == Some(data_root.join("projects").as_path()) {
+    // Another project's own folder ("Reference another project"); not a
+    // hidden one (a copy still being made, `.copying-<id>`).
+    if dir.parent() == Some(data_root.join("projects").as_path())
+        && !dir
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+    {
         return Ok(dir);
     }
     if dir.starts_with(&data_root) || data_root.starts_with(&dir) {
@@ -171,4 +176,20 @@ pub fn linked_dirs(store: &Store, project: &Project) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    /// "Reference another project" takes a project's folder, never a copy
+    /// still being made off the list (`.copying-<id>`, #439).
+    #[test]
+    fn a_copy_being_made_is_no_project_to_reference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = od_store::Store::open(od_store::DataDir::new(tmp.path())).unwrap();
+        let projects = tmp.path().join("projects");
+        std::fs::create_dir(projects.join("p1")).unwrap();
+        std::fs::create_dir(projects.join(".copying-p2")).unwrap();
+        assert!(super::check_dir(&store, &projects.join("p1")).is_ok());
+        assert!(super::check_dir(&store, &projects.join(".copying-p2")).is_err());
+    }
 }

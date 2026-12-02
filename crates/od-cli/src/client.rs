@@ -75,7 +75,7 @@ impl Client {
         let res = req.send().map_err(|e| {
             if e.is_connect() {
                 anyhow!(
-                    "cannot reach the daemon at {} (start it with `od`)",
+                    "cannot reach the daemon at {} (open Contour, or run `od daemon start`)",
                     self.base
                 )
             } else {
