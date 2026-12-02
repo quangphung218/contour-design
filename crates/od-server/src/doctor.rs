@@ -809,11 +809,14 @@ mod tests {
             &'a self,
             target: &'a RenderTarget,
             _: CaptureOptions,
-        ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+        ) -> BoxFuture<'a, RenderResult<od_export::Capture>> {
             Box::pin(async move {
                 assert!(target.html_path.is_file(), "the test page is written");
                 match self {
-                    Self::Shows => Ok(b"png".to_vec()),
+                    Self::Shows => Ok(od_export::Capture {
+                        bytes: b"png".to_vec(),
+                        fit: od_export::fit_page(1080, od_export::renderer::MAX_PAGE_HEIGHT),
+                    }),
                     Self::Fails => Err(RenderError::Failed("the browser quit".into())),
                     Self::Hangs => std::future::pending().await,
                 }

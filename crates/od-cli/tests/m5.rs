@@ -888,6 +888,54 @@ fn export_cli_writes_every_format() {
         od_export::image::png_size(&std::fs::read(&png_out).unwrap()),
         Some((1920, 1080))
     );
+
+    // A page past the image limit (#450): the note on stderr, the image
+    // alone on stdout, `pageFit` in the one JSON line.
+    let long = "<!doctype html><body style='margin:0'><div style='height:30000px;background:#123456'></div></body>";
+    od_ok(&d, &["files", "write", &id, "long.html", "--content", long]);
+    let out = od_ok(
+        &d,
+        &[
+            "export",
+            &id,
+            "long.html",
+            "--format",
+            "image",
+            "--out",
+            "-",
+        ],
+    );
+    assert_eq!(
+        od_export::image::png_size(&out.stdout),
+        Some((1280, 20_000)),
+        "scaled to 2/3, whole"
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("page is 30,000 px tall: image scaled to 67% to fit"),
+        "{err}"
+    );
+    let long_out = work.join("long.png");
+    let out = od_ok(
+        &d,
+        &[
+            "--json",
+            "export",
+            &id,
+            "long.html",
+            "--format",
+            "image",
+            "--out",
+            long_out.to_str().unwrap(),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        v["pageFit"],
+        serde_json::json!({ "pageHeight": 30_000, "scalePercent": 67 })
+    );
 }
 
 /// `od export --format image` in the agent's working folder (the project).

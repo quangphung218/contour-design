@@ -588,7 +588,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 | Raster PDF (default, CLI included) | Yes | Capture each slide then merge; the original app chose this because `printToPDF` loses CJK glyphs | CDP `Page.captureScreenshot` + pdf-lib [S `export-cli-routing.ts`, `deck-export.ts`] |
 | Image PPTX | Yes (for capture) | One full-bleed image per slide, 13.333 in wide | pptxgenjs [S] |
 | Editable PPTX | Yes | Measures real DOM layout | dom-to-pptx [S] |
-| PNG/JPEG image | Yes | One slide, deck stacked vertically, or a long page up to 20,000 px | CDP or `capturePage` [S] |
+| PNG/JPEG/WebP image | Yes | One slide, deck stacked vertically, or a long page: an image up to 20,000 px (PNG, stitched from 8,192 px strips) or 8,192 px (JPEG/WebP, one shot), scaled down to 0.5 to keep the page whole, cut past that; a scale or cut is sent as `x-od-page-fit` and shown in the toast and by `od export` | CDP or `capturePage` [S] |
 | Project cover image | Yes | Render the first 1440×900 viewport; budget 5 s for resources, 8 s total | Hidden window [S] |
 | HyperFrames MP4 | Yes, plus ffmpeg | Must run the GSAP timeline and seek frame by frame | CDP frame capture + ffmpeg (see below) [S] |
 | Video cover image | No | Take the first frame | ffmpeg |

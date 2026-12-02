@@ -135,7 +135,8 @@ async fn exports_wait_for_entrance_animations() {
                 },
             )
             .await
-            .unwrap();
+            .unwrap()
+            .bytes;
         if format != od_export::ImageFormat::Png {
             continue; // decode_rgb reads PNG; the path is the same
         }
