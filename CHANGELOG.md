@@ -25,6 +25,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- A PNG of a page taller than 20,000 px keeps the whole page, scaled to fit; the export toast names any scale or cut (#480).
+- Both PowerPoint exports keep each slide's speaker notes in its notes page (#480).
 - An unreadable media-config.json or MCP token file is never overwritten; saving answers an error and the stored keys stay (#478).
 - A refused settings save from the model picker or palette shows an error, and every page names an unreadable settings file (#478).
 - Skill names, triggers and example prompts with quotes or colons read back as written, without stray backslashes (#474).
