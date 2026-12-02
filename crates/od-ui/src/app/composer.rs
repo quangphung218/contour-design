@@ -1487,8 +1487,13 @@ pub fn ModelPicker(#[prop(optional)] up: bool) -> impl IntoView {
             return;
         };
         let next = models::with_selection(&base, &agent_id, &sel);
+        // Detached: the save goes out whatever the screen does. A refusal
+        // (an unreadable settings file: 409) is said: the picker shows the
+        // setting in effect again, and a turn would use it (#476).
         tasks::detached(async move {
-            let _ = shell.save_config(next).await;
+            if let Err(e) = shell.save_config(next).await {
+                shell.notice.set(Some(e));
+            }
         });
     };
     // "Agent · model · reasoning", shown on the button and held in its name.
