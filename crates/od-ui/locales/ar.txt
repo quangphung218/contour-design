@@ -1317,6 +1317,7 @@ ShortcutDeckReset = العودة إلى الشريحة الأولى (وإعاد�
 ProjectActions = إجراءات المشروع
 DsFromProject = إنشاء نظام تصميم من هذا المشروع
 DuplicateProject = تكرار المشروع
+Duplicating = جارٍ النسخ…
 DsFromProjectRunning = جارٍ إنشاء نظام التصميم {0}…
 DsFromProjectHint = يقرأ الوكيل صفحات هذا المشروع وأنماطه. يستغرق ذلك دقيقة أو دقيقتين.
 DsFromProjectFailed = تعذّر إنشاء نظام التصميم

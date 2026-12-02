@@ -1317,6 +1317,7 @@ ShortcutDeckReset = 回到第一张幻灯片（并重置演讲计时）
 ProjectActions = 项目操作
 DsFromProject = 基于此项目创建设计系统
 DuplicateProject = 复制项目
+Duplicating = 正在复制…
 DsFromProjectRunning = 正在创建 {0} 设计系统…
 DsFromProjectHint = agent 会读取此项目的页面和样式，需要一两分钟。
 DsFromProjectFailed = 无法创建设计系统

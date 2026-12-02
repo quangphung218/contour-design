@@ -1317,6 +1317,7 @@ ShortcutDeckReset = 回到第一張投影片（並重設講者計時器）
 ProjectActions = 專案動作
 DsFromProject = 從此專案建立設計系統
 DuplicateProject = 複製專案
+Duplicating = 正在複製…
 DsFromProjectRunning = 正在建立 {0} 設計系統…
 DsFromProjectHint = Agent 會讀取此專案的頁面與樣式，約需一到兩分鐘。
 DsFromProjectFailed = 無法建立設計系統

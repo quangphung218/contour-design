@@ -227,6 +227,18 @@ async fn transcript_exports_as_markdown_and_json() {
     assert_eq!(v["conversation"]["id"], conversation.as_str());
     assert_eq!(v["messages"].as_array().unwrap().len(), 2);
     assert_eq!(v["messages"][1]["content"], "done");
+    // The events carry the text, never a span of `content` (#444).
+    let events = v["messages"][1]["events"].as_array().unwrap();
+    assert!(
+        events.iter().all(|e| e["type"] != "text_span"),
+        "{events:?}"
+    );
+    let text: String = events
+        .iter()
+        .filter(|e| e["type"] == "text_delta")
+        .filter_map(|e| e["delta"].as_str())
+        .collect();
+    assert_eq!(text, "done");
 
     assert_eq!(
         d.http

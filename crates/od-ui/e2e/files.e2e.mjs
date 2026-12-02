@@ -716,12 +716,24 @@ try {
   await page.locator('.menu-scrim').click();
   results.vi = 'ok';
 
-  // 15. Duplicate the project from the files panel: the copy opens.
+  // 15. Duplicate the project from the files panel: it says it is copying
+  // and takes no second click meanwhile (#439); then the copy opens.
+  let releaseCopy;
+  const copyHeld = new Promise((r) => { releaseCopy = r; });
+  let copyPosts = 0;
+  await page.route('**/duplicate', async (route) => { copyPosts += 1; await copyHeld; await route.continue(); });
   await page.getByTestId('project-menu').click();
   await page.getByTestId('project-duplicate').click();
+  await page.getByTestId('duplicate-progress').waitFor();
+  await page.getByTestId('project-menu').click();
+  assert.equal(await page.getByTestId('project-duplicate').isDisabled(), true, 'no second Duplicate while one runs');
+  await page.keyboard.press('Escape');
+  releaseCopy();
   await page.waitForURL((u) => u.pathname.startsWith('/projects/') && !u.pathname.endsWith(pid));
   await page.getByTestId('file-tree').waitFor();
   await row('index.html').waitFor();
+  await page.unroute('**/duplicate');
+  assert.equal(copyPosts, 1, 'one copy asked for');
   results.duplicate = 'ok';
 
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(' | ')}`);

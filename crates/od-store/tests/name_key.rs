@@ -326,13 +326,6 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
          (spelled there); what it holds and the delete share `path`",
     ),
     (
-        "crates/od-store/src/store.rs",
-        "pub fn duplicate_project(",
-        Rule::DecidedApart,
-        "copies each file under the name `files::list_files` read from \
-         disk: spelled as on disk already",
-    ),
-    (
         "crates/od-store/src/drafts.rs",
         "fn fate_spelled(",
         Rule::DecidedApart,

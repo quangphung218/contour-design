@@ -1566,6 +1566,7 @@ messages! {
     ProjectActions => "Project actions", "Thao tác với project";
     DsFromProject => "Create design system from this project", "Tạo design system từ project này";
     DuplicateProject => "Duplicate project", "Nhân bản project";
+    Duplicating => "Duplicating…", "Đang nhân bản…";
     DsFromProjectRunning => "Creating the {0} design system…", "Đang tạo design system {0}…";
     DsFromProjectHint => "The agent reads this project's pages and styles. This takes a minute or two.", "Agent đọc các trang và style của project. Mất khoảng 1–2 phút.";
     DsFromProjectFailed => "Could not create the design system", "Không tạo được design system";

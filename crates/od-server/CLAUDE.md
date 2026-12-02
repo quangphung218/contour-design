@@ -235,6 +235,9 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     `OD_LOOK_DIR` (`src/routes/runs.rs:look_dir`, a system temp folder, also `--add-dir`), `od export --look` writes
     there under a new name, and the folder goes when the run ends (`Finalize::look_dir`) or never launches.
     - `tests/runs.rs::a_claude_turn_looks_into_a_folder_removed_when_it_ends`
+    The folder is named `contour-look-<run id>.<random>`: at start-up (`lib.rs:open_runs`, holding the lock) a look
+    folder of a run of this data folder, or any older than 7 days, goes; never through a link (#443).
+    - `src/routes/runs.rs::a_look_folder_left_by_a_crash_goes_at_start`, `::a_look_sweep_never_follows_a_link`
     - `../od-cli/tests/m5.rs::a_look_lands_in_the_turns_folder_never_in_the_project`, `../od-content/src/prompt.rs::an_agent_that_reads_images_looks_at_its_render_after_the_lint`
 18. A slide move writes only over the source it was read from: `GET /api/projects/{id}/slides/<path>` tags the
     bytes `Store::read_page` reads (the read `edit_html_tracked` makes), and `POST …/slides/move` takes `IfMatch`
