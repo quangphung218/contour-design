@@ -726,7 +726,16 @@ mod tests {
     fn a_coded_refusal_is_said_whole_in_the_users_language() {
         use crate::i18n::{Locale, set_locale};
         use ErrorCode as C;
-        let cases: &[(ErrorCode, &str, &[(&str, &str)], &str, &str)] = &[
+        /// Code, the daemon's message, its params, the English and the
+        /// Vietnamese reason.
+        type Case<'a> = (
+            ErrorCode,
+            &'a str,
+            &'a [(&'a str, &'a str)],
+            &'a str,
+            &'a str,
+        );
+        let cases: &[Case] = &[
             (
                 C::ArchiveTooManyFiles,
                 "more than 5000 files",
