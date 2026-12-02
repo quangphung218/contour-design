@@ -64,7 +64,8 @@ async fn page_cannot_frame_local_files_or_reach_ip_literals() {
     let png = renderer
         .capture_page(&RenderTarget::new(page), CaptureOptions::default())
         .await
-        .unwrap();
+        .unwrap()
+        .bytes;
     let px = center(&png);
     // Blocked, the frame shows Chrome's grey error page instead.
     let red = px[0] > 200 && px[1] < 60 && px[2] < 60;

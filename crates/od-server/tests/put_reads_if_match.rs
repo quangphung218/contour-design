@@ -59,10 +59,6 @@ const KEPT: &[(&str, &str)] = &[
         "/api/projects/{id}/conversations/{cid}/messages/{mid}",
         "an upsert of one chat message by its id for API clients (no form in the app opens on it); not a user's file",
     ),
-    (
-        "/api/projects/{id}/content/{*path}",
-        "the Studio editors' autosave (Markdown, sketch, speaker notes): unsaved edits win over the agent's by design (`doc_view.rs`), an HTML write keeps a version",
-    ),
 ];
 
 fn binds_a_name(pat: &Pat) -> bool {

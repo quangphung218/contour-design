@@ -799,6 +799,19 @@ fn slide_xml(layout: &SlideLayout, scale: Scale, slide_no: usize) -> (String, Ve
 /// # Errors
 /// [`EditableError::Empty`], [`EditableError::BadSize`], zip errors.
 pub fn layouts_to_pptx(layouts: &[SlideLayout], title: &str) -> Result<Vec<u8>, EditableError> {
+    layouts_to_pptx_with_notes(layouts, title, &[])
+}
+
+/// [`layouts_to_pptx`] with the deck's speaker notes, one per slide by
+/// place (#440): each slide with a note gets a notes page.
+///
+/// # Errors
+/// As [`layouts_to_pptx`].
+pub fn layouts_to_pptx_with_notes(
+    layouts: &[SlideLayout],
+    title: &str,
+    notes: &[String],
+) -> Result<Vec<u8>, EditableError> {
     let first = layouts.first().ok_or(EditableError::Empty)?;
     for (i, l) in layouts.iter().enumerate() {
         if !(l.width.is_finite() && l.height.is_finite() && l.width >= 1.0 && l.height >= 1.0) {
@@ -817,6 +830,9 @@ pub fn layouts_to_pptx(layouts: &[SlideLayout], title: &str) -> Result<Vec<u8>, 
         pt_per_px: emu_per_px / 12_700.0,
     };
     let n = layouts.len();
+    let notes = crate::pptx_notes::per_slide(notes, n);
+    // The notes master's rel in the presentation's, after the slides'.
+    let notes_rid = format!("rId{}", n + 3);
 
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -841,6 +857,9 @@ pub fn layouts_to_pptx(layouts: &[SlideLayout], title: &str) -> Result<Vec<u8>, 
             types,
             r#"<Override PartName="/ppt/slides/slide{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>"#
         );
+    }
+    if let Some(notes) = &notes {
+        types.push_str(&crate::pptx_notes::content_types(notes));
     }
     types.push_str("</Types>");
     put("[Content_Types].xml", types.as_bytes(), opts)?;
@@ -877,8 +896,12 @@ pub fn layouts_to_pptx(layouts: &[SlideLayout], title: &str) -> Result<Vec<u8>, 
     )?;
 
     let mut presentation = format!(
-        r#"{XML_DECL}<p:presentation {NS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>"#
+        r#"{XML_DECL}<p:presentation {NS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>"#
     );
+    if notes.is_some() {
+        presentation.push_str(&crate::pptx_notes::master_list(&notes_rid));
+    }
+    presentation.push_str("<p:sldIdLst>");
     let mut pres_rels: Vec<(String, String, String)> = vec![
         (
             "rId1".into(),
@@ -899,6 +922,9 @@ pub fn layouts_to_pptx(layouts: &[SlideLayout], title: &str) -> Result<Vec<u8>, 
             format!("{R_DOC}/slide"),
             format!("slides/slide{i}.xml"),
         ));
+    }
+    if notes.is_some() {
+        pres_rels.push(crate::pptx_notes::master_rel(&notes_rid));
     }
     let _ = write!(
         presentation,
@@ -958,6 +984,9 @@ pub fn layouts_to_pptx(layouts: &[SlideLayout], title: &str) -> Result<Vec<u8>, 
         opts,
     )?;
     put("ppt/theme/theme1.xml", THEME.as_bytes(), opts)?;
+    for (name, xml) in notes.iter().flat_map(|n| crate::pptx_notes::parts(n)) {
+        put(&name, xml.as_bytes(), opts)?;
+    }
 
     for (i, (xml, media)) in slides.iter().enumerate() {
         let i = i + 1;
@@ -974,6 +1003,12 @@ pub fn layouts_to_pptx(layouts: &[SlideLayout], title: &str) -> Result<Vec<u8>, 
                 format!("../media/{}", m.name),
             ));
         }
+        let notes_rid = format!("rId{}", media.len() + 2);
+        entries.extend(
+            notes
+                .as_deref()
+                .and_then(|n| crate::pptx_notes::slide_rel(n, i, &notes_rid)),
+        );
         let entries: Vec<(&str, String, String)> = entries
             .iter()
             .map(|(id, k, t)| (id.as_str(), k.clone(), t.clone()))

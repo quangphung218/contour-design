@@ -128,6 +128,12 @@ Paths below are relative to this folder.
   a 412 (`HttpError::changed_since`) keeps what is typed and shows `lib_ui::ChangedElsewhere` (Reload / Save anyway).
   No tag yet (read late or failed) is not "Save anyway" (`api::ANY`): the form takes no typing, or sends nothing and asks.
   A GET-then-PUT from the page left a window between the two and wrote anyway when the read failed (#347 review, #349).
+- The Studio editors (Markdown, sketch) autosave the same way (#438): opened on `files_panel::content_url`, saved by
+  `replace_content` with the tag. `file_state::OnDisk` counts a save as on disk once sent (one at a time), skips a read
+  landing during a save or started before one, and keeps typed text over a newer copy with its old tag. A 412 keeps what
+  is typed and shows `ChangedElsewhere`; a save made as the view or page goes (`Save::leaving`), or refused after the view
+  went, has the daemon keep the text as `<name> (unsaved copy)` and says so in `ctx.notice`. Before, unsaved edits won and
+  the autosave wrote over the agent's or another window's file, which has no history.
 - Sending the whole config copy put back another window's theme, agent and locations (#227, #241).
 - Two saves in a row from one window: the second diffed against an old copy and sent `{}` (#241).
 - Removing a key needs an explicit `null`; leaving it out of a merge patch keeps it (#241, #244).
