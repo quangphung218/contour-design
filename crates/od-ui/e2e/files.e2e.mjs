@@ -599,6 +599,23 @@ try {
   };
   results.exportJpeg = await tryExport('export-jpg', 'index.html');
   results.exportWebp = await tryExport('export-webp', 'index.html');
+  // A long page's image says in the toast that it was scaled to fit (#450):
+  // the daemon's x-od-page-fit header, the answer held to one we write.
+  await page.route('**/export/image', (route) => route.fulfill({
+    status: 200,
+    headers: {
+      'content-type': 'image/png',
+      'content-disposition': 'attachment; filename="index.png"',
+      'x-od-page-fit': 'page=30379; scale=66',
+    },
+    body: Buffer.from('89504e470d0a1a0a', 'hex'),
+  }));
+  results.exportLongPng = await tryExport('export-png', 'index.html');
+  await page.unroute('**/export/image');
+  await until(
+    async () => /page is 30,379 px tall: image scaled to 66% to fit/.test(await page.getByTestId('export-status').textContent()),
+    'the toast names the scale',
+  );
   results.exportPptxEditable = await tryExport('export-pptx-editable', 'deck.html');
   results.exportPptxImages = await tryExport('export-pptx', 'deck.html');
   assert.ok(/download index\.webp|Chrome/.test(results.exportWebp), results.exportWebp);

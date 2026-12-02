@@ -927,6 +927,8 @@ messages! {
     ExportNoAudio => "no audio", "không có tiếng";
     ExportAudioTrack => "1 audio track", "1 track âm thanh";
     ExportAudioTracks => "{0} audio tracks", "{0} track âm thanh";
+    ExportImageScaled => "page is {0} px tall: image scaled to {1}% to fit", "trang cao {0} px: ảnh thu nhỏ còn {1}% cho vừa";
+    ExportImageCut => "image cut at {0} px (page is {1} px): export PDF for the whole page", "ảnh bị cắt ở {0} px (trang cao {1} px): xuất PDF để có cả trang";
     ExportFailed => "Export failed: {0}", "Xuất không thành công: {0}";
     ErrorRef => "Ref: {0}", "Mã tra cứu: {0}";
     Handoff => "Handoff", "Bàn giao";

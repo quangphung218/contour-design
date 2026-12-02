@@ -33,10 +33,10 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use od_export::hyperframes::{MAX_FPS, frame_count};
 use od_export::pptx_editable::SlideLayout;
-use od_export::renderer::{MAX_PAGE_HEIGHT, frame_file_name};
+use od_export::renderer::{MAX_PAGE_HEIGHT, MAX_SHOT_HEIGHT, fit_page, frame_file_name};
 use od_export::{
-    CaptureOptions, DeckMode, FrameOptions, FrameSet, ImageFormat, RenderError, RenderResult,
-    RenderTarget, Renderer, Slides,
+    Capture, CaptureOptions, DeckMode, FrameOptions, FrameSet, ImageFormat, PageFit, RenderError,
+    RenderResult, RenderTarget, Renderer, Slides,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -1319,6 +1319,29 @@ fn percent_decode(s: &str) -> Vec<u8> {
     out
 }
 
+/// Image px of `css` CSS px at `scale`, rounded up.
+fn scaled_px(css: u32, scale: f64) -> u32 {
+    let px = (f64::from(css) * scale).ceil();
+    if px >= f64::from(u32::MAX) {
+        u32::MAX
+    } else {
+        // In range, checked just above; never negative.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = px as u32;
+        px
+    }
+}
+
+/// CSS px of one strip of a stitched capture at `scale`: as many as fit in
+/// one [`MAX_SHOT_HEIGHT`] screenshot.
+fn strip_height(scale: f64) -> u32 {
+    let css = (f64::from(MAX_SHOT_HEIGHT) / scale).floor().max(1.0);
+    // In 1..=MAX_SHOT_HEIGHT / MIN_PAGE_SCALE.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let css = css as u32;
+    css
+}
+
 fn is_deck(mode: DeckMode, info: &PageInfo) -> RenderResult<bool> {
     match mode {
         DeckMode::Deck if info.slides == 0 => Err(RenderError::NotADeck),
@@ -1352,9 +1375,13 @@ impl CdpRenderer {
                     width: s.width,
                     height: s.height,
                     images,
+                    cut: None,
                 })
             } else {
-                let total = info.scroll_height.clamp(1, MAX_PAGE_HEIGHT);
+                // Slices have no image limit; the page stops where a
+                // full-page PNG would, and says so.
+                let fit = fit_page(info.scroll_height, MAX_PAGE_HEIGHT);
+                let total = fit.height;
                 let mut images = Vec::new();
                 let mut y = 0;
                 while y < total {
@@ -1370,6 +1397,10 @@ impl CdpRenderer {
                     width: s.width,
                     height: s.height,
                     images,
+                    cut: fit
+                        .cut_at
+                        .is_some()
+                        .then_some(PageFit { scale: 1.0, ..fit }),
                 })
             }
         }
@@ -1417,21 +1448,42 @@ impl CdpRenderer {
         &self,
         target: &RenderTarget,
         options: CaptureOptions,
-    ) -> RenderResult<Vec<u8>> {
+    ) -> RenderResult<Capture> {
         let s = self.open(target).await?;
         let result = async {
             let info = s.settle(script::Animations::Finish).await?;
-            let height = if options.full_page {
-                info.scroll_height.clamp(1, MAX_PAGE_HEIGHT)
+            // A page taller than the image limit is scaled down to fit
+            // whole (#450), down to a floor; past it, cut and said so.
+            let max_image = options.format.max_page_image();
+            let fit = if options.full_page {
+                fit_page(info.scroll_height, max_image)
             } else {
-                s.height
+                fit_page(s.height, max_image)
             };
-            s.screenshot(
-                s.viewport_clip(0, height),
-                options.format,
-                options.full_page,
-            )
-            .await
+            let bytes = if scaled_px(fit.height, fit.scale) <= MAX_SHOT_HEIGHT {
+                let mut clip = s.viewport_clip(0, fit.height);
+                clip.scale = fit.scale;
+                s.screenshot(clip, options.format, options.full_page)
+                    .await?
+            } else {
+                // Only a PNG gets here (`max_page_image`): taken in strips
+                // one screenshot gets right, stitched here.
+                let strip = strip_height(fit.scale);
+                let mut strips = Vec::new();
+                let mut y = 0;
+                while y < fit.height {
+                    let h = strip.min(fit.height - y);
+                    let mut clip = s.viewport_clip(y, h);
+                    clip.scale = fit.scale;
+                    strips.push(s.screenshot(clip, ImageFormat::Png, true).await?);
+                    y += h;
+                }
+                tokio::task::spawn_blocking(move || od_export::image::stitch_vertical(&strips))
+                    .await
+                    .map_err(|e| RenderError::Failed(format!("stitching the page: {e}")))?
+                    .map_err(|e| RenderError::Failed(format!("stitching the page: {e}")))?
+            };
+            Ok(Capture { bytes, fit })
         }
         .await;
         s.close().await;
@@ -1601,7 +1653,7 @@ impl Renderer for CdpRenderer {
         &'a self,
         target: &'a RenderTarget,
         options: CaptureOptions,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+    ) -> BoxFuture<'a, RenderResult<Capture>> {
         Box::pin(self.capture(target, options))
     }
 

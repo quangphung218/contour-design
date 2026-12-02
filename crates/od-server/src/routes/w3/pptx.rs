@@ -4,6 +4,7 @@
 
 use crate::routes::export::{
     ExportErr, ExportResult, attachment, internal, parse_body, resolve_entry, scratch,
+    speaker_notes,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -37,8 +38,9 @@ pub async fn export_pptx_editable(
         .title
         .clone()
         .unwrap_or_else(|| entry.project.name.clone());
+    let notes = speaker_notes(&scratch, layouts.len()).await;
     let pptx = crate::spawn::spawn_blocking_in_span(move || {
-        od_export::pptx_editable::layouts_to_pptx(&layouts, &title)
+        od_export::pptx_editable::layouts_to_pptx_with_notes(&layouts, &title, &notes)
     })
     .await
     .map_err(internal)?

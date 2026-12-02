@@ -8,8 +8,76 @@ use std::path::{Path, PathBuf};
 /// Default capture size: 1920×1080, the deck stage of the original app.
 pub const DEFAULT_WIDTH: u32 = 1920;
 pub const DEFAULT_HEIGHT: u32 = 1080;
-/// Longest full-page capture (spec 4.2).
+/// Tallest PNG a full-page capture produces (spec 4.2).
 pub const MAX_PAGE_HEIGHT: u32 = 20_000;
+/// Tallest image one browser screenshot gives right. Past the GPU's
+/// texture size (16,384 px on an Apple GPU, less on some) Chrome repeats
+/// the top of the page instead (#450), so a taller PNG is taken in
+/// strips of this height and stitched; JPEG and WebP, which only the
+/// browser encodes, stop at it.
+pub const MAX_SHOT_HEIGHT: u32 = 8_192;
+/// Smallest scale a full-page capture goes down to so a long page fits:
+/// below it text gets too small to read.
+pub const MIN_PAGE_SCALE: f64 = 0.5;
+
+/// Tallest page kept whole in an image at most `max_image` px tall: that
+/// height at [`MIN_PAGE_SCALE`].
+#[must_use]
+pub fn max_captured_page(max_image: u32) -> u32 {
+    let px = (f64::from(max_image) / MIN_PAGE_SCALE).floor();
+    if px >= f64::from(u32::MAX) {
+        u32::MAX
+    } else {
+        // In range, checked just above.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = px as u32;
+        px
+    }
+}
+
+/// How a page of a given scroll height goes into a full-page capture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageFit {
+    /// The page's full scroll height, CSS px.
+    pub page_height: u32,
+    /// CSS px captured from the top: the whole page unless cut.
+    pub height: u32,
+    /// Image px per CSS px: `1.0`, or less so the capture fits.
+    pub scale: f64,
+    /// Set when the page is taller than [`max_captured_page`]: the CSS px
+    /// height where the capture stops.
+    pub cut_at: Option<u32>,
+}
+
+impl PageFit {
+    /// `true` when the image is the page as is (no scale, no cut): nothing
+    /// to tell the user.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.cut_at.is_none() && self.scale >= 1.0
+    }
+}
+
+/// Fits a page `scroll_height` CSS px tall into a full-page image at most
+/// `max_image` px tall: whole at scale 1 up to `max_image`, scaled down to
+/// fit up to [`max_captured_page`], cut there beyond. The width scales too
+/// (a 1920 px page at 0.5 is 960 px wide; a narrower viewport narrower).
+#[must_use]
+pub fn fit_page(scroll_height: u32, max_image: u32) -> PageFit {
+    let page_height = scroll_height.max(1);
+    let height = page_height.min(max_captured_page(max_image));
+    let scale = if height <= max_image {
+        1.0
+    } else {
+        (f64::from(max_image) / f64::from(height)).max(MIN_PAGE_SCALE)
+    };
+    PageFit {
+        page_height,
+        height,
+        scale,
+        cut_at: (page_height > height).then_some(height),
+    }
+}
 
 /// CSS selector for slide surfaces; presenter clones are filtered out.
 pub const SLIDE_SELECTOR: &str = ".slide, [data-screen-label], .deck-slide, .ppt-slide";
@@ -35,6 +103,16 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
+    /// Tallest full-page image of this format: [`MAX_PAGE_HEIGHT`] for a
+    /// PNG (stitched), [`MAX_SHOT_HEIGHT`] for JPEG and WebP (one shot).
+    #[must_use]
+    pub fn max_page_image(self) -> u32 {
+        match self {
+            Self::Png => MAX_PAGE_HEIGHT,
+            Self::Jpeg | Self::Webp => MAX_SHOT_HEIGHT,
+        }
+    }
+
     #[must_use]
     pub fn mime(self) -> &'static str {
         match self {
@@ -75,7 +153,7 @@ impl RenderTarget {
 }
 
 /// Output of [`Renderer::render_slides`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Slides {
     /// `true` when slides were found (deck); `false` for page mode, where the
     /// images are consecutive viewport-high slices of the page.
@@ -84,12 +162,24 @@ pub struct Slides {
     pub height: u32,
     /// One PNG per slide (or page slice), in order.
     pub images: Vec<Vec<u8>>,
+    /// Page mode only, when the page is taller than the slices go (where a
+    /// full-page PNG stops): its height and the cut. Slices are at scale 1.
+    pub cut: Option<PageFit>,
+}
+
+/// Output of [`Renderer::capture_page`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Capture {
+    /// The image, in the format asked for.
+    pub bytes: Vec<u8>,
+    /// How the page went in: always whole for a viewport capture.
+    pub fit: PageFit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CaptureOptions {
     pub format: ImageFormat,
-    /// Capture the whole scroll height (capped at [`MAX_PAGE_HEIGHT`]).
+    /// Capture the whole scroll height, as [`fit_page`] fits it.
     pub full_page: bool,
 }
 
@@ -168,12 +258,12 @@ pub trait Renderer: Send + Sync {
         mode: DeckMode,
     ) -> BoxFuture<'a, RenderResult<Vec<u8>>>;
 
-    /// One image of the page.
+    /// One image of the page, and how a full page went into it.
     fn capture_page<'a>(
         &'a self,
         target: &'a RenderTarget,
         options: CaptureOptions,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>>;
+    ) -> BoxFuture<'a, RenderResult<Capture>>;
 
     /// Deck → one measured layout per slide, for the editable PPTX
     /// ([`crate::pptx_editable`]). Renderers without it say so.
@@ -183,5 +273,68 @@ pub trait Renderer: Send + Sync {
     ) -> BoxFuture<'a, RenderResult<Vec<crate::pptx_editable::SlideLayout>>> {
         let _ = target;
         Box::pin(async { Err(RenderError::Unsupported("editable PPTX")) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: u32 = MAX_PAGE_HEIGHT;
+
+    #[test]
+    fn a_page_up_to_the_image_limit_is_captured_as_is() {
+        for h in [0, 1, 1080, PNG] {
+            let fit = fit_page(h, PNG);
+            assert!(fit.is_whole(), "{h}: {fit:?}");
+            assert_eq!(fit.height, h.max(1));
+        }
+    }
+
+    #[test]
+    fn a_longer_page_is_scaled_down_whole_until_the_scale_floor() {
+        // The issue's page: 30,379 px at 1920 px wide.
+        let fit = fit_page(30_379, PNG);
+        assert_eq!((fit.height, fit.cut_at), (30_379, None));
+        assert!((fit.scale - 20_000.0 / 30_379.0).abs() < 1e-9);
+        assert!(f64::from(fit.height) * fit.scale <= f64::from(PNG));
+        assert!(!fit.is_whole());
+        let top = max_captured_page(PNG);
+        assert_eq!(top, 40_000);
+        let at_floor = fit_page(top, PNG);
+        assert_eq!((at_floor.scale, at_floor.cut_at), (MIN_PAGE_SCALE, None));
+        assert_eq!(f64::from(top) * MIN_PAGE_SCALE, f64::from(PNG));
+    }
+
+    #[test]
+    fn a_page_past_the_floor_is_cut_and_says_where() {
+        let fit = fit_page(100_000, PNG);
+        assert_eq!(fit.page_height, 100_000);
+        assert_eq!(fit.height, 40_000);
+        assert_eq!(fit.cut_at, Some(40_000));
+        assert_eq!(fit.scale, MIN_PAGE_SCALE);
+    }
+
+    #[test]
+    fn jpeg_and_webp_stop_at_one_shot() {
+        for f in [ImageFormat::Jpeg, ImageFormat::Webp] {
+            let max = f.max_page_image();
+            assert_eq!(max, MAX_SHOT_HEIGHT);
+            assert!(fit_page(MAX_SHOT_HEIGHT, max).is_whole());
+            let fit = fit_page(12_000, max);
+            assert_eq!(fit.cut_at, None);
+            assert!(f64::from(fit.height) * fit.scale <= f64::from(max));
+            let fit = fit_page(30_379, max);
+            assert_eq!(fit.cut_at, Some(16_384));
+            assert_eq!(fit.scale, MIN_PAGE_SCALE);
+        }
+        assert_eq!(ImageFormat::Png.max_page_image(), MAX_PAGE_HEIGHT);
+    }
+
+    #[test]
+    fn the_width_scales_with_the_height() {
+        // `--width 390` on a 30,000 px page: 260 px wide, still whole.
+        let fit = fit_page(30_000, PNG);
+        assert!((390.0 * fit.scale - 260.0).abs() < 1.0, "{fit:?}");
     }
 }

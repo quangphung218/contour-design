@@ -709,16 +709,17 @@ async fn run_export(
             } else if format == Format::Webp {
                 body["imageFormat"] = json!("webp");
             }
-            // An MP4 says how many audio tracks it mixes.
-            api::post_bytes_with_header(
-                &format!("{base}/export/{kind}"),
-                &body,
-                "x-od-audio-tracks",
-            )
-            .await
+            // An MP4 says how many audio tracks it mixes; a long page's
+            // image whether it was scaled or cut (#450).
+            let header = if kind == "image" {
+                od_contracts::page_fit::HEADER
+            } else {
+                "x-od-audio-tracks"
+            };
+            api::post_bytes_with_header(&format!("{base}/export/{kind}"), &body, header).await
         }
     };
-    let (bytes, tracks) = match res {
+    let (bytes, note_header) = match res {
         Ok(r) => r,
         Err(e) => return Some(Err(api::failure_with_ref(T::ExportFailed, &e))),
     };
@@ -736,7 +737,11 @@ async fn run_export(
     };
     match saved {
         Ok(Some(saved)) => {
-            let note = audio_note(tracks.and_then(|n| n.trim().parse().ok()));
+            let note = if matches!(format, Format::Png | Format::Jpeg | Format::Webp) {
+                page_fit_note(note_header.as_deref())
+            } else {
+                audio_note(note_header.and_then(|n| n.trim().parse().ok()))
+            };
             mark_exported(base).await;
             Some(Ok(format!("{}{note}", tf(T::Exported, &[&saved]))))
         }
@@ -814,9 +819,33 @@ pub fn audio_note(tracks: Option<u64>) -> String {
     }
 }
 
+/// What the export toast adds for a long page's image (#450): the
+/// [`od_contracts::page_fit::HEADER`] in words; nothing when absent.
+fn page_fit_note(header: Option<&str>) -> String {
+    use od_contracts::page_fit::{PageFit, group};
+    match header.and_then(PageFit::parse) {
+        None => String::new(),
+        Some(PageFit {
+            page_height,
+            cut_at: Some(cut),
+            ..
+        }) => format!(
+            " · {}",
+            tf(T::ExportImageCut, &[&group(cut), &group(page_height)])
+        ),
+        Some(fit) => format!(
+            " · {}",
+            tf(
+                T::ExportImageScaled,
+                &[&group(fit.page_height), &fit.scale_percent.to_string()]
+            )
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DesignMd, audio_note, design_md_state, toast_expired};
+    use super::{DesignMd, audio_note, design_md_state, page_fit_note, toast_expired};
     use od_contracts::{FileKind, ProjectFile};
 
     fn file(path: &str, mtime: f64) -> ProjectFile {
@@ -886,6 +915,22 @@ mod tests {
         assert!(audio_note(Some(0)).contains("no audio"));
         assert!(audio_note(Some(1)).contains("1 audio track"));
         assert!(audio_note(Some(2)).contains("2 audio tracks"));
+    }
+
+    #[test]
+    fn a_long_pages_image_says_it_was_scaled_or_cut() {
+        assert_eq!(page_fit_note(None), "");
+        assert_eq!(page_fit_note(Some("garbage")), "");
+        let scaled = page_fit_note(Some("page=30379; scale=66"));
+        assert!(
+            scaled.contains("30,379 px") && scaled.contains("66%"),
+            "{scaled}"
+        );
+        let cut = page_fit_note(Some("page=100000; scale=50; cut=40000"));
+        assert!(
+            cut.contains("40,000 px") && cut.contains("100,000 px") && cut.contains("PDF"),
+            "{cut}"
+        );
     }
 
     #[test]
