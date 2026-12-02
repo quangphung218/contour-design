@@ -88,15 +88,22 @@ pub fn routes() -> Router<AppState> {
 fn api_err(e: McpError) -> ApiErr {
     match e {
         McpError::Invalid(m) => ApiErr::bad_request(m),
+        // There but unreadable: nothing was written over it (#437).
+        McpError::Unreadable(m) => {
+            ApiErr::new(StatusCode::CONFLICT, od_contracts::ErrorCode::Conflict, m)
+        }
         McpError::Io(err) => {
             tracing::error!(error = %err, "MCP config I/O");
             ApiErr::internal("could not read or write the MCP config")
         }
-        other => ApiErr::new(
-            StatusCode::BAD_GATEWAY,
-            od_contracts::ErrorCode::UpstreamUnavailable,
-            other.to_string(),
-        ),
+        // Named one by one: a new kind of error is a choice, not a 502.
+        other @ (McpError::NeedsAuth { .. } | McpError::Protocol(_) | McpError::Http(_)) => {
+            ApiErr::new(
+                StatusCode::BAD_GATEWAY,
+                od_contracts::ErrorCode::UpstreamUnavailable,
+                other.to_string(),
+            )
+        }
     }
 }
 
@@ -153,12 +160,30 @@ async fn replace(
         next.clone(),
     );
     // A token is kept only for a server still at the URL it was given for.
+    // A server removed or moved needs its token dropped: with a token file
+    // that cannot be read, nothing is saved (409), or the token would go
+    // to the new URL once the file is fixed (#437). Otherwise there is no
+    // token to drop, and the servers are saved.
+    let moved = old
+        .servers
+        .iter()
+        .any(|o| next.find(&o.id).is_none_or(|s| s.url != o.url));
     crate::spawn::spawn_blocking_in_span(move || {
+        if moved {
+            tokens.check_writable()?;
+        }
         config::save(&path, &cfg)?;
-        tokens.retain(|id| {
+        let kept = tokens.retain(|id| {
             cfg.find(id)
                 .is_some_and(|s| old.find(id).is_some_and(|o| o.url == s.url))
-        })
+        });
+        match kept {
+            Err(McpError::Unreadable(why)) if !moved => {
+                tracing::warn!(reason = %why, "MCP servers saved; the token file cannot be read");
+                Ok(())
+            }
+            other => other,
+        }
     })
     .await
     .map_err(|e| ApiErr::internal(e.to_string()))?
@@ -190,7 +215,7 @@ async fn test(
     Path(sid): Path<String>,
 ) -> ApiResult<ApiJson<TestResponse>> {
     let s = server(&mcp, &sid).await?;
-    let bearer = oauth::access_token(&mcp.http, &mcp.tokens, &s.id, od_runs::now_ms()).await;
+    let bearer = oauth::access_token(&mcp.http, &mcp.tokens, &s, od_runs::now_ms()).await;
     let res = od_mcp_client::client::list_tools(&s, &mcp.http, bearer.as_deref()).await;
     Ok(ApiJson(match res {
         Ok(tools) => TestResponse {
@@ -380,7 +405,7 @@ pub async fn for_agent(state: &AppState, injection: McpInjection, run_id: &str) 
             .iter()
             .filter(|s| s.enabled && s.auth == od_mcp_client::AuthMode::Oauth)
         {
-            if let Some(t) = oauth::access_token(&http, &tokens, &s.id, od_runs::now_ms()).await {
+            if let Some(t) = oauth::access_token(&http, &tokens, s, od_runs::now_ms()).await {
                 bearer.insert(s.id.clone(), t);
             }
         }

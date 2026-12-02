@@ -155,6 +155,8 @@ struct Auth {
     codes: HashMap<String, String>,
     token_calls: Vec<HashMap<String, String>>,
     valid: Vec<String>,
+    /// Requests to `/register` and to the discovery documents.
+    asked: usize,
 }
 
 type Shared = Arc<Mutex<Auth>>;
@@ -255,12 +257,16 @@ async fn mock_auth_server() -> (String, Shared) {
             "/.well-known/oauth-protected-resource",
             get({
                 let b = b.clone();
-                move || async move { axum::Json(json!({"resource": format!("{b}/mcp"), "authorization_servers": [b], "scopes_supported": ["images"]})) }
+                move |State(a): State<Shared>| async move {
+                    a.lock().unwrap().asked += 1;
+                    axum::Json(json!({"resource": format!("{b}/mcp"), "authorization_servers": [b], "scopes_supported": ["images"]}))
+                }
             }),
         )
         .route(
             "/.well-known/oauth-authorization-server",
-            get(move || async move {
+            get(move |State(a): State<Shared>| async move {
+                a.lock().unwrap().asked += 1;
                 axum::Json(json!({"issuer": b, "authorization_endpoint": format!("{b}/authorize"),
                     "token_endpoint": format!("{b}/token"), "registration_endpoint": format!("{b}/register"),
                     "code_challenge_methods_supported": ["S256"]}))
@@ -268,7 +274,8 @@ async fn mock_auth_server() -> (String, Shared) {
         )
         .route(
             "/register",
-            post(|axum::Json(r): axum::Json<Value>| async move {
+            post(|State(a): State<Shared>, axum::Json(r): axum::Json<Value>| async move {
+                a.lock().unwrap().asked += 1;
                 assert_eq!(r["token_endpoint_auth_method"], "none");
                 axum::Json(json!({"client_id": "cid-1"}))
             }),
@@ -505,4 +512,78 @@ async fn a_new_url_drops_the_token_and_masked_headers() {
             .unwrap()
             .contains("at-old")
     );
+}
+
+/// A token file there but unreadable holds the user's sign-ins (#437): no
+/// route writes over it. Saving the servers still works while no token
+/// would have to go; a server removed or moved is refused (its token would
+/// go to the new URL once the file is fixed). A sign-in is refused before
+/// any request to the authorization server.
+#[tokio::test]
+async fn an_unreadable_token_file_is_never_written_over() {
+    let d = common::daemon().await;
+    let (base, auth) = mock_auth_server().await;
+    let bin = stdio_server(&d.mocks);
+    let servers = |url: &str, with_files: bool| {
+        let mut list =
+            vec![json!({"id": "images", "transport": "http", "url": url, "auth": "oauth"})];
+        if with_files {
+            list.push(json!({"id": "files", "transport": "stdio", "command": bin, "env": {"MCP_ROOT": "docs"}}));
+        }
+        json!({ "servers": list })
+    };
+    let url = format!("{base}/mcp");
+    let res = put_servers(&d, &servers(&url, true)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let tokens_path = d.data.join("mcp-tokens.json");
+    let config_path = d.data.join("mcp-config.json");
+    let broken = br#"{"servers": {"images": {"accessToken": "at-old", "tokenEndpoint": "t", "clientId": "c", "resource": "r"}},}"#;
+    std::fs::write(&tokens_path, broken).unwrap();
+    let held = || std::fs::read(&tokens_path).unwrap();
+
+    // Nothing moved: saved, the token file left as it is.
+    let res = put_servers(&d, &servers(&url, true)).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "{}",
+        res.text().await.unwrap()
+    );
+    assert_eq!(held(), broken);
+
+    // A server moved or removed: refused, nothing written.
+    let config = std::fs::read(&config_path).unwrap();
+    for (what, body) in [
+        ("moved", servers("https://b.example/mcp", true)),
+        ("removed", servers(&url, false)),
+    ] {
+        let res = put_servers(&d, &body).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT, "{what}");
+        assert_eq!(
+            std::fs::read(&config_path).unwrap(),
+            config,
+            "{what}: config saved"
+        );
+        assert_eq!(held(), broken, "{what}: tokens written");
+    }
+
+    // Sign in: refused before any request.
+    let res = d
+        .post("/api/mcp/servers/images/oauth/start", &json!({}))
+        .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        auth.lock().unwrap().asked,
+        0,
+        "the authorization server was asked"
+    );
+    // Sign out: refused.
+    let res = d
+        .http
+        .delete(format!("{}/api/mcp/servers/images/oauth", d.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(held(), broken);
 }

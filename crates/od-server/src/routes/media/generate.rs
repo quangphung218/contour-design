@@ -51,6 +51,8 @@ impl From<ConfigError> for ApiErr {
     fn from(e: ConfigError) -> Self {
         match e {
             ConfigError::Invalid(m) => ApiErr::bad_request(m),
+            // There but unreadable: nothing was written (#437).
+            ConfigError::Unreadable(m) => ApiErr::new(StatusCode::CONFLICT, ErrorCode::Conflict, m),
             ConfigError::Io(e) => ApiErr::internal(e.to_string()),
         }
     }
@@ -98,10 +100,11 @@ fn write_config(
     let _guard = PUT_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let prior = file.read();
+    // A file there but unreadable is a 409 before anything is written.
+    let prior = file.read_for_write()?;
     after_read();
     file.write(body)?;
-    Ok(dropped_keys(body, &prior, &file.read()))
+    Ok(dropped_keys(body, &prior, &file.read_for_write()?))
 }
 
 /// Providers whose saved key the PUT asked to keep but the daemon dropped,
