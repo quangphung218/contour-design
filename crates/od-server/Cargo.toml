@@ -80,6 +80,11 @@ path = "tests/shutdown.rs"
 name = "shutdown_sigterm"
 path = "tests/shutdown_sigterm.rs"
 
+# Alone in its binary: it signals its own process (SIGTERM) during a copy.
+[[test]]
+name = "shutdown_copy"
+path = "tests/shutdown_copy.rs"
+
 # Alone in its binary: it installs the global log subscriber for its binary.
 [[test]]
 name = "request_id"

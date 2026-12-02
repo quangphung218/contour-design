@@ -1317,6 +1317,7 @@ ShortcutDeckReset = بازگشت به اسلاید اول (و بازنشانی �
 ProjectActions = اقدامات پروژه
 DsFromProject = ساخت سیستم طراحی از این پروژه
 DuplicateProject = تکثیر پروژه
+Duplicating = در حال تکثیر…
 DsFromProjectRunning = در حال ساخت سیستم طراحی {0}…
 DsFromProjectHint = agent صفحه‌ها و سبک‌های این پروژه را می‌خواند. یکی دو دقیقه طول می‌کشد.
 DsFromProjectFailed = ساخت سیستم طراحی ممکن نشد

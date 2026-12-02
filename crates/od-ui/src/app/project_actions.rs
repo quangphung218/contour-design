@@ -119,12 +119,18 @@ fn follow(ctx: StudioCtx, ui: FilesUi, job: String) {
 }
 
 /// Asks first when an edit is not applied: the copy opens with a full load
-/// (QA-020).
-fn duplicate(ctx: StudioCtx) {
-    super::leave_guard::leave_then(ctx.shell, move |release| duplicate_now(ctx, release));
+/// (QA-020). `ui` comes from the menu: the guard may call back outside
+/// the Studio's context, where `FilesUi::get` panics.
+fn duplicate(ctx: StudioCtx, ui: FilesUi) {
+    super::leave_guard::leave_then(ctx.shell, move |release| duplicate_now(ctx, ui, release));
 }
 
-fn duplicate_now(ctx: StudioCtx, release: super::leave_guard::Release) {
+fn duplicate_now(ctx: StudioCtx, ui: FilesUi, release: super::leave_guard::Release) {
+    // One copy at a time: a second click while it runs makes no other.
+    if ui.duplicating.get_untracked() {
+        return;
+    }
+    ui.duplicating.set(true);
     // Named in the user's language; the daemon adds " (2)" when taken.
     let name = ctx
         .project
@@ -146,7 +152,10 @@ fn duplicate_now(ctx: StudioCtx, release: super::leave_guard::Release) {
                         .set_href(&format!("/projects/{}", api::seg(&r.project.id)));
                 }
             }
-            Err(e) => ctx.notice.set(Some(ctx.failed_to(T::DuplicateFailed, &e))),
+            Err(e) => {
+                ui.duplicating.set(false);
+                ctx.notice.set(Some(ctx.failed_to(T::DuplicateFailed, &e)));
+            }
         }
     });
 }
@@ -157,6 +166,7 @@ pub fn ProjectMenu(ctx: StudioCtx) -> impl IntoView {
     let ui = FilesUi::get();
     let open = RwSignal::new(false);
     let running = move || ui.ds_job.with(|j| matches!(j, Some(DsJob::Running(_))));
+    let copying = move || ui.duplicating.get();
     view! {
         <MoreMenu open=open label=t(T::ProjectActions) testid="project-menu" list_testid="project-menu-list" tip_left=true anchored=true>
             {menu_item(Glyph::Refresh, t(T::RefreshFiles), "project-refresh", move |_| { open.set(false); ui.changed(ctx); })}
@@ -164,7 +174,10 @@ pub fn ProjectMenu(ctx: StudioCtx) -> impl IntoView {
                 on:click=move |_| { open.set(false); start(ctx, ui); }>
                 {icon(Glyph::DesignSystem)}{t(T::DsFromProject)}
             </button>
-            {menu_item(Glyph::Duplicate, t(T::DuplicateProject), "project-duplicate", move |_| { open.set(false); duplicate(ctx); })}
+            <button class="menu-item" role="menuitem" data-testid="project-duplicate" disabled=copying
+                on:click=move |_| { open.set(false); duplicate(ctx, ui); }>
+                {icon(Glyph::Duplicate)}{t(T::DuplicateProject)}
+            </button>
         </MoreMenu>
     }
 }
@@ -195,6 +208,17 @@ pub fn BrandReady(ctx: StudioCtx) -> impl IntoView {
         });
     };
     move || {
+        if ui.duplicating.get() {
+            return Some(
+                view! {
+                    <div class="brand-ready" role="status" data-testid="duplicate-progress">
+                        <span class="spinner"></span>
+                        <div class="grow"><strong>{t(T::Duplicating)}</strong></div>
+                    </div>
+                }
+                .into_any(),
+            );
+        }
         let job = ui.ds_job.get()?;
         let dismiss = move |_| ui.ds_job.set(None);
         Some(match job {

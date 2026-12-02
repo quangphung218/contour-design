@@ -1317,6 +1317,7 @@ ShortcutDeckReset = Повернутися до першого слайда (і 
 ProjectActions = Дії з проєктом
 DsFromProject = Створити дизайн-систему з цього проєкту
 DuplicateProject = Дублювати проєкт
+Duplicating = Дублювання…
 DsFromProjectRunning = Створення дизайн-системи {0}…
 DsFromProjectHint = Агент читає сторінки й стилі цього проєкту. Це займе одну-дві хвилини.
 DsFromProjectFailed = Не вдалося створити дизайн-систему

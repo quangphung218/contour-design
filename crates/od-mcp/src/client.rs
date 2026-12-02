@@ -12,7 +12,7 @@ pub const DEFAULT_DAEMON_URL: &str = "http://127.0.0.1:7456";
 
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
-    #[error("cannot reach the Contour daemon at {0} (start it with `od`)")]
+    #[error("cannot reach the Contour daemon at {0} (open Contour, or run `od daemon start`)")]
     Unreachable(String),
     #[error("daemon {status} on {path}: {message}")]
     Status {
@@ -456,6 +456,11 @@ mod tests {
         let daemon = Daemon::new(GONE).unwrap();
         let err = daemon.get(&["api", "x"]).await.unwrap_err();
         assert!(matches!(err, DaemonError::Unreachable(_)), "{err}");
+        // On a Mac `od` is the system's octal dump; the app is what a
+        // desktop user starts (#443).
+        let said = err.to_string();
+        assert!(said.contains("open Contour"), "{said}");
+        assert!(!said.contains("start it with `od`)"), "{said}");
     }
 
     #[test]

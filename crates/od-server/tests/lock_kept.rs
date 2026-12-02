@@ -98,3 +98,54 @@ async fn a_task_still_going_is_a_run_left_though_no_engine_run_is() {
     writing.await.unwrap();
     assert_eq!(state.shutdown().await, od_server::Stopped::All);
 }
+
+/// The desktop's quit (`AppState::shutdown`, no SIGTERM) stops a copy in
+/// progress and waits until it removed its folder, so the lock is let go
+/// only after (#439).
+#[tokio::test]
+async fn a_quit_stops_a_copy_and_waits_for_it_to_clean_up() {
+    let d = common::daemon().await;
+    let store = Arc::clone(&d.state.store);
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let copy = std::thread::spawn(move || {
+        let mut started = Some(started_tx);
+        store.create_project_staged(
+            od_contracts::CreateProjectRequest {
+                name: "Copy".to_owned(),
+                ..Default::default()
+            },
+            |root, _| {
+                let mut names = od_store::files::StagedNames::default();
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                for i in 0.. {
+                    store.keep_going()?;
+                    assert!(std::time::Instant::now() < deadline, "never asked to stop");
+                    od_store::files::write_file_staged(
+                        root,
+                        &mut names,
+                        &format!("{i}.txt"),
+                        b"x",
+                        None,
+                    )?;
+                    if let Some(tx) = started.take() {
+                        tx.send(()).unwrap();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(())
+            },
+        )
+    });
+    started_rx.recv().unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(15), d.state.shutdown())
+        .await
+        .expect("the quit waited past its limit");
+    assert_eq!(stopped, od_server::Stopped::All);
+    assert!(!d.state.store.long_work_running(), "the copy still runs");
+    let copying = std::fs::read_dir(d.data.join("projects"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with(".copying-"));
+    assert!(!copying, "the copy's folder stayed");
+    assert!(copy.join().unwrap().is_err());
+}

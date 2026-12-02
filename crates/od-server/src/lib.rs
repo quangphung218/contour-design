@@ -230,11 +230,24 @@ pub async fn open_runs(store: &Store, _lock: &DaemonLock) -> anyhow::Result<Arc<
     let recorded =
         routes::runs::record_runs_ended_on_disk(store, &runs, &report.ended_on_disk).await?;
     let failed = store.fail_interrupted_messages()?;
+    // No run of this folder goes on now: their look folders a crash left
+    // go, and the copies it cut short (#443, #439).
+    let looks = routes::runs::sweep_look_dirs(
+        &std::env::temp_dir(),
+        |id| runs.get(id).is_some(),
+        routes::runs::LOOK_MAX_AGE,
+    );
+    let copies = store.sweep_unfinished_copies().unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "cannot sweep the copies a crash cut short");
+        0
+    });
     tracing::info!(
         runs = report.loaded,
         interrupted = report.interrupted.len(),
         ended_on_disk = recorded,
         messages_failed = failed,
+        look_folders_removed = looks,
+        copies_removed = copies,
         "restored runs"
     );
     Ok(Arc::new(runs))
@@ -388,8 +401,12 @@ pub async fn serve_until(
 ) -> std::io::Result<Stopped> {
     let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel::<()>();
     let runs = Arc::clone(&state.runs);
+    let store = Arc::clone(&state.store);
     let graceful = async move {
         stop.await;
+        // A copy in progress stops at its next file instead of holding
+        // the process (and `daemon.lock`) until it ends (#439).
+        store.stop_long_work();
         // What it leaves is asked again below, after the drain.
         let _ = runs.stop_all().await;
         let _ = stopped_tx.send(());
