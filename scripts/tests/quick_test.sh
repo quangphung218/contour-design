@@ -15,7 +15,7 @@ expect() {
 }
 
 expect "a crate and its direct dependents" "od-job od-mcp-client od-runtime od-term" crates/od-job/src/lib.rs
-expect "only direct dependents, not theirs" "od-cli od-content od-contracts od-live od-mcp od-preview od-runs od-runtime od-server od-store od-ui" crates/od-contracts/src/lib.rs
+expect "only direct dependents, not theirs" "od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui" crates/od-contracts/src/lib.rs
 expect "a crate nothing depends on" "od-ui" crates/od-ui/src/app.rs
 expect "the desktop app" "od-desktop" apps/desktop/src/main.rs
 expect "two crates" "od-desktop od-media od-server" crates/od-media/src/lib.rs apps/desktop/build.rs
@@ -45,10 +45,10 @@ guards="od-store:name_key od-server:cors_sites od-server:reference_downloads od-
 expect_ci "ci: od-ui alone pulls in no other crate, od-store neither" \
   "packages=od-ui | doc-packages=od-ui | guards=$guards" crates/od-ui/src/app.rs
 expect_ci "ci: od-contracts pulls in every crate that depends on it, however far (od-desktop)" \
-  "packages=od-cli od-content od-contracts od-desktop od-live od-mcp od-preview od-runs od-runtime od-server od-store od-ui | doc-packages=od-cli od-content od-contracts od-live od-mcp od-preview od-runs od-runtime od-server od-store od-ui | guards=" \
+  "packages=od-cli od-content od-contracts od-desktop od-mcp od-preview od-runs od-runtime od-server od-store od-ui | doc-packages=od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui | guards=" \
   crates/od-contracts/src/lib.rs
 expect_ci "ci: od-store reaches od-desktop through od-server" \
-  "packages=od-cli od-desktop od-live od-mcp od-preview od-runtime od-server od-store | doc-packages=od-cli od-live od-mcp od-preview od-runtime od-server od-store | guards=" \
+  "packages=od-cli od-desktop od-mcp od-preview od-runtime od-server od-store | doc-packages=od-cli od-mcp od-preview od-runtime od-server od-store | guards=" \
   crates/od-store/src/lib.rs
 expect_ci "ci: content selects the crates whose tests read it, not their dependents; no guard (no .rs)" \
   "packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui | doc-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui | guards=" \

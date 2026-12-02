@@ -162,7 +162,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     names on disk are checked (`tests/user_file_writes.rs`, `syn` scan of `od-content`, `od-server` and `../od-store/src/memory_index.rs`, `KEPT` with why). The memory index and config are written with `Guard::write` too (`../od-store/tests/memory_files.rs`).
     A module that reads and writes a user root (`ZONE` in `tests/user_file_writes.rs`: `user_content.rs`, `skills.rs`,
     `plugins.rs`, `index.rs`, `design_system_gen.rs`, `memory_index.rs`, `routes/library/**`, the memory routes,
-    `routes/content.rs`, `skill_export.rs`, `routes/platform/evolution.rs`, `routes/file_ops.rs`: Save as template, `routes/w3/design_systems.rs`) changes the disk only through `od_fs::user_store` (`Guard::write`, `remove`,
+    `routes/content.rs`, `skill_export.rs`, `routes/file_ops.rs`: Save as template, `routes/w3/design_systems.rs`) changes the disk only through `od_fs::user_store` (`Guard::write`, `remove`,
     `put_tree`, `put_copy`, `put_new`, `make_tree`, `remove_unfinished`, `restore`, `make_dir`, `remove_file`,
     `remove_hidden`, `UserRoot::make_root`): rule `fs` refuses there any
     `std::fs`/`tokio::fs` write, remove, rename, copy, link, bits or owner, `File::create`, `DirBuilder`, open options that

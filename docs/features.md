@@ -31,8 +31,8 @@ replace `od` with `cargo run -q -p od-cli --bin od --`.
 creates the project and sends the first turn to the agent.
 
 - **Output type** chips: Prototype, Slide deck and Motion in the row; Website
-  clone, Wireframe, Mobile app, Document, Image, Video, Audio, HyperFrames,
-  WebGL and Live artifact under **More**.
+  clone, Wireframe, Mobile app, Document, Image, Video, Audio, HyperFrames
+  and WebGL under **More**.
 - **Design system** and **template** pickers, plus a *Start from a
   template* gallery.
 - **"+" menu** and **@ search** to attach files, plugins, skills and MCP
@@ -79,8 +79,7 @@ The left pane of a project talks to the agent.
   code, pick a design system, `@` mentions, slash commands (`/mcp`,
   `/search`), switch agent or model inline, queue messages and steer a
   running turn.
-- **Question forms** and **GenUI** surfaces when the agent needs an answer;
-  remembered answers are reused.
+- **Question forms** when the agent needs an answer.
 - **Design Jury**: an optional critique pass after a run (`OD_CRITIQUE_ENABLED`
   turns it on by default), with interrupt and replay.
 - **Project memory**: "Remember that…" saves facts the agent sees next time;
@@ -114,7 +113,7 @@ file changes.
 - **Decks**: thumbnail rail, speaker notes, present in the tab, fullscreen,
   a new tab or presenter mode.
 - Viewers for Markdown (Editor/Split/Preview), images, PDF, Office files,
-  video, audio, live artifacts and `.jsx`/`.tsx` React components.
+  video, audio and `.jsx`/`.tsx` React components.
 - **Finalize** writes a `DESIGN.md` package; **Hand off** builds a prompt
   for another editor or framework, or continues in the CLI.
 
@@ -316,8 +315,6 @@ after the routine, so it can be reviewed in the Studio.
 - A routine never overlaps itself: a run due while the previous one is still
   going is recorded as `skipped`.
 - Missed runs are not caught up while the daemon is off.
-- **Crystallize** turns a good run into a routine; evolution proposals
-  suggest changes you can apply. Live artifacts can be refreshed on demand.
 - API: `GET/POST /api/routines`, `POST /api/routines/:rid/run`,
   `GET /api/routines/:rid/runs`.
 
@@ -334,8 +331,7 @@ od mcp install cursor              # write ~/.cursor/mcp.json, keeping other ser
 od mcp install claude --uninstall
 ```
 
-`od mcp` with no arguments is that stdio server; `od mcp live-artifacts` is a
-second server for live artifacts.
+`od mcp` with no arguments is that stdio server.
 
 **Contour as an MCP client**: Settings ▸ MCP servers declares your stdio or
 HTTP servers (env, headers, OAuth 2.1 when the server asks). The daemon tests
@@ -442,7 +438,6 @@ daemon, `od <command> --help` lists the options.
 | `od media compare <a> <b> [--points N] [--out <dir>]` | score two local videos 0–1 (SSIM) at N points (default 8) at the same share of their length; table, or JSON with `--json`; `--out` writes each pair side by side into a new, empty or earlier `--out` folder (marked `.od-compare`). Runs here, needs `ffmpeg` |
 | `od plugin list\|info\|apply\|validate` | plugins |
 | `od mcp`, `od mcp install` | MCP server and installer |
-| `od tools live-artifacts create\|list\|update\|refresh` | live artifacts of an agent run's project (needs the run's `OD_TOOL_TOKEN`) |
 | `od tools connectors list\|execute` | none yet: `list` is empty, `execute` fails |
 
 ## Environment variables

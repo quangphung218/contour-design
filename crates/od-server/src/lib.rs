@@ -114,8 +114,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::manage::routes())
         .merge(routes::manual_edit::routes())
         .merge(routes::c2::routes())
-        .merge(routes::agent_setup::routes())
-        .merge(routes::genui::routes());
+        .merge(routes::agent_setup::routes());
     let api = routes::preview::mount(api, &state);
     let api = routes::platform::mount(api, &state);
     api.layer(axum::middleware::from_fn_with_state(

@@ -9,7 +9,6 @@ use serde_json::{Map, Value, json};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelTab {
     Prototype,
-    LiveArtifact,
     Deck,
     Template,
     Media,
@@ -17,9 +16,8 @@ pub enum PanelTab {
 }
 
 impl PanelTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Prototype,
-        Self::LiveArtifact,
         Self::Deck,
         Self::Template,
         Self::Media,
@@ -30,7 +28,6 @@ impl PanelTab {
     pub fn id(self) -> &'static str {
         match self {
             Self::Prototype => "prototype",
-            Self::LiveArtifact => "live-artifact",
             Self::Deck => "deck",
             Self::Template => "template",
             Self::Media => "media",
@@ -41,10 +38,7 @@ impl PanelTab {
     /// Tabs that pick target platforms.
     #[must_use]
     pub fn has_platforms(self) -> bool {
-        matches!(
-            self,
-            Self::Prototype | Self::LiveArtifact | Self::Template | Self::Other
-        )
+        matches!(self, Self::Prototype | Self::Template | Self::Other)
     }
 }
 
@@ -194,15 +188,6 @@ impl PanelChoice {
                 meta.fidelity = Some(self.fidelity.clone());
                 default_skill(Chip::Prototype, skills)
             }
-            PanelTab::LiveArtifact => {
-                meta.kind = Some(ProjectKind::Prototype);
-                meta.intent = Some("live-artifact".to_owned());
-                meta.fidelity = Some("high-fidelity".to_owned());
-                skills
-                    .iter()
-                    .find(|s| s.info.id == "live-artifact")
-                    .map(|s| s.info.id.clone())
-            }
             PanelTab::Deck => {
                 meta.kind = Some(ProjectKind::Deck);
                 extra.insert("speakerNotes".to_owned(), Value::Bool(self.speaker_notes));
@@ -311,7 +296,7 @@ mod tests {
     }
 
     #[test]
-    fn deck_template_media_and_live_artifact() {
+    fn deck_template_and_media() {
         let deck = PanelChoice {
             tab: PanelTab::Deck,
             speaker_notes: true,
@@ -349,14 +334,5 @@ mod tests {
             (json!("audio"), json!(30))
         );
         assert_eq!(m["audioModel"], "eleven-sfx");
-        let live = PanelChoice {
-            tab: PanelTab::LiveArtifact,
-            ..PanelChoice::default()
-        };
-        let m = meta(&live.create_request(&[], "x"));
-        assert_eq!(
-            (m["intent"].clone(), m["fidelity"].clone()),
-            (json!("live-artifact"), json!("high-fidelity"))
-        );
     }
 }

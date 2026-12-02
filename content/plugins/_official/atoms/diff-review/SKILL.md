@@ -1,6 +1,6 @@
 ---
 name: diff-review
-description: Render the patch-edit run's accumulated changes as a reviewable diff, surface it through a GenUI choice surface, and persist the user's accept / reject decision into the artifact manifest.
+description: Render the patch-edit run's accumulated changes as a reviewable diff, ask the user through a `<question-form>`, and persist the user's accept / reject decision into the artifact manifest.
 od:
   scenario: code-migration
   mode: review
@@ -29,9 +29,14 @@ project-cwd/
     └── meta.json         # { generatedAt, atomDigest, planRevision }
 ```
 
-The atom raises a `choice` GenUI surface with the three top-level
-decisions (`accept` / `reject` / `partial`). On `partial` the user
-flips per-file decisions through follow-up surfaces.
+The atom asks with a `<question-form id="diff-review">` in the
+assistant message: a radio with the three top-level decisions
+(`accept` / `reject` / `partial`), one radio per touched file
+(`accept` / `reject`, read on `partial` only) and an optional note.
+The answer comes back as the next user message
+(`[form answers — diff-review]`); the agent then writes
+`decision.json` itself. On `partial` every touched file must be in
+`accepted_files` or `rejected_files`; ask again for the missing ones.
 
 ## Convergence
 
@@ -43,7 +48,7 @@ or the equivalent in the `code-import`-bound repo path.
 
 ## Anti-patterns the prompt fragment forbids
 
-- Skipping the surface and assuming acceptance.
+- Skipping the form and assuming acceptance.
 - Generating a `decision.json` that lacks `accepted_files` /
   `rejected_files` on `partial` decisions.
 - Rolling back files outside `plan/steps.json`'s union of
@@ -51,6 +56,5 @@ or the equivalent in the `code-import`-bound repo path.
 
 ## Status
 
-Implemented by the daemon runner in
-`apps/daemon/src/plugins/atoms/diff-review.ts`, with GenUI decisions persisted
-by `apps/daemon/src/plugins/atoms/diff-review-genui-bridge.ts`.
+In Contour the agent runs this atom from the prompt: the plugin prompt's
+`## Diff review` block names the form and the `decision.json` shape.

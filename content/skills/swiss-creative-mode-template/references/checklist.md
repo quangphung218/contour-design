@@ -4,7 +4,7 @@
 
 - [ ] `assets/template.html` exists and opens directly from disk.
 - [ ] `example.html` exists and is a complete hand-built sample.
-- [ ] Frontmatter is `od.mode: template`, `od.scenario: live-artifacts`,
+- [ ] Frontmatter is `od.mode: template`,
       `od.preview.type: html`, and `od.outputs.primary: index.html`.
 - [ ] Layout includes 3 scenes:
   - [ ] hero / title scene

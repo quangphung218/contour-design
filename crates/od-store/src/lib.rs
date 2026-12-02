@@ -11,7 +11,6 @@ pub mod drafts;
 pub mod edit;
 pub mod error;
 pub mod files;
-pub mod genui;
 #[cfg(test)]
 mod history_tests;
 pub mod manage;

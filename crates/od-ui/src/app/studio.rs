@@ -764,14 +764,12 @@ impl StudioCtx {
             let mut files: Vec<ProjectFile> =
                 res.files.into_iter().filter(is_previewable).collect();
             files.sort_by(|a, b| a.path.cmp(&b.path));
-            // Live artifact tabs are not files.
-            // A file being renamed keeps its tab: the rename moves it.
+            // A file being renamed keeps its tab: the rename moves it. A tab
+            // that is no file (a live artifact's, before decision #15) goes.
             let moving = self.moving.get_value();
             self.tabs.update(|t| {
                 t.retain_existing(|p| {
-                    super::live_view::is_live(p)
-                        || files.iter().any(|f| f.path == p)
-                        || super::drafts::is_moving(&moving, p)
+                    files.iter().any(|f| f.path == p) || super::drafts::is_moving(&moving, p)
                 })
             });
             if self.active_untracked().is_none() {
@@ -2247,7 +2245,6 @@ pub fn Studio() -> impl IntoView {
 
 #[component]
 fn TabsBar(ctx: StudioCtx) -> impl IntoView {
-    let files_ui = FilesUi::get();
     // Left/Right move between tabs, as in the WAI-ARIA tabs pattern; a
     // tab opens on Enter or a click, not on focus (it loads a file).
     let tab_keys = move |ev: ev::KeyboardEvent| super::focus::group_keys(&ev, false);
@@ -2285,12 +2282,7 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
                     .iter()
                     .map(|path| {
                         let active = !term_active && tabs.active.as_deref() == Some(path.as_str());
-                        let live = super::live_view::is_live(path);
-                        let name = if live {
-                            super::live_view::tab_label(files_ui, path)
-                        } else {
-                            path.rsplit('/').next().unwrap_or(path).to_owned()
-                        };
+                        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
                         let open = path.clone();
                         let close = path.clone();
                         let close_key = path.clone();
@@ -2299,7 +2291,7 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
                                 <button class="tab-name" role="tab" aria-selected=active.to_string() aria-keyshortcuts="Delete Backspace"
                                     on:click=move |_| ctx.open_file(&open)
                                     on:keydown=move |ev| if is_delete_key(&ev) { ev.prevent_default(); ctx.tabs.update(|t| t.close(&close_key)); }
-                                >{icon(if live { Glyph::Sparkle } else { file_glyph(&name) })}<span class="tab-label">{name.clone()}</span></button>
+                                >{icon(file_glyph(&name))}<span class="tab-label">{name.clone()}</span></button>
                                 <button
                                     class="tab-close"
                                     tabindex="-1"
@@ -2508,9 +2500,6 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
     // preview reloads (an auto-save reloads the preview).
     let special = Memo::new(move |_| {
         let path = ctx.active()?;
-        if super::live_view::is_live(&path) {
-            return Some(Special::Live(path));
-        }
         if ctx.show_code.get() || ctx.is_viewing() {
             return None;
         }
@@ -2732,7 +2721,6 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                     {move || match special.get() {
                         Some(Special::Markdown(path)) => view! { <MarkdownView ctx=ctx path=path/> }.into_any(),
                         Some(Special::Sketch(path)) => view! { <SketchView ctx=ctx path=path/> }.into_any(),
-                        Some(Special::Live(path)) => view! { <super::live_view::LiveView ctx=ctx path=path/> }.into_any(),
                         Some(Special::Doc(path)) => match ctx.files.with_untracked(|f| f.iter().find(|f| f.path == path).cloned()) {
                             Some(file) => view! { <DocView ctx=ctx file=file/> }.into_any(),
                             None => ().into_any(),
@@ -2812,7 +2800,6 @@ fn StackFrame(children: Children) -> impl IntoView {
 /// A file shown by its own view instead of the preview frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Special {
-    Live(String),
     Markdown(String),
     Sketch(String),
     Doc(String),

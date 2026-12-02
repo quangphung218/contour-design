@@ -15,7 +15,6 @@ od-runtime.workspace = true
 od-preview.workspace = true
 od-export.workspace = true
 od-render-cdp.workspace = true
-od-live.workspace = true
 od-media.workspace = true
 od-term.workspace = true
 od-automation.workspace = true

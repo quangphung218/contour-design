@@ -22,7 +22,7 @@ explicit re-import.
 | Source | Required | Notes |
 | --- | --- | --- |
 | `repoPath` | yes | Absolute path to the repo's root, supplied via `od project import` or an upstream `od.context.assets[]` reference |
-| `targetStack` | yes | { framework, packageManager, styleSystem, componentLibrary } via the matching `form` GenUI surface |
+| `targetStack` | yes | { framework, packageManager, styleSystem, componentLibrary } via a `<question-form>` answer |
 
 ## Output
 

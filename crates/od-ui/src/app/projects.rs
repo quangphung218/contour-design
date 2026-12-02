@@ -99,7 +99,6 @@ struct ViewsResponse {
 struct Page {
     projects: RwSignal<Option<Vec<Project>>>,
     statuses: RwSignal<BTreeMap<String, manage::Status>>,
-    live: RwSignal<BTreeMap<String, Vec<Value>>>,
     selecting: RwSignal<bool>,
     selected: RwSignal<BTreeSet<String>>,
     error: RwSignal<Option<String>>,
@@ -120,20 +119,8 @@ impl Page {
         self.tasks.spawn(async move {
             match api::get::<ProjectsResponse>("/api/projects").await {
                 Ok(r) => {
-                    let ids: Vec<String> = r.projects.iter().map(|p| p.id.clone()).collect();
                     self.projects.set(Some(r.projects));
                     self.statuses.set(manage::fetch_statuses().await);
-                    let mut live = BTreeMap::new();
-                    for id in ids {
-                        let path = format!("/api/live-artifacts?projectId={}", api::seg(&id));
-                        if let Ok(v) = api::get::<Value>(&path).await {
-                            let list = v["artifacts"].as_array().cloned().unwrap_or_default();
-                            if !list.is_empty() {
-                                live.insert(id, list);
-                            }
-                        }
-                    }
-                    self.live.set(live);
                 }
                 Err(e) => self.error.set(Some(e.to_string())),
             }
@@ -157,7 +144,6 @@ pub fn Projects() -> impl IntoView {
     let page = Page {
         projects: RwSignal::new(None),
         statuses: RwSignal::new(BTreeMap::new()),
-        live: RwSignal::new(BTreeMap::new()),
         selecting: RwSignal::new(false),
         selected: RwSignal::new(BTreeSet::new()),
         error: RwSignal::new(None),
@@ -727,25 +713,6 @@ pub fn StatusBadge(#[prop(into)] state: Signal<RunState>) -> impl IntoView {
     }
 }
 
-/// "Live", plus refresh and archive state, for projects with live artifacts.
-#[component]
-fn LiveBadges(artifacts: Vec<Value>) -> impl IntoView {
-    if artifacts.is_empty() {
-        return None;
-    }
-    let refreshing = artifacts.iter().any(|a| a["refreshStatus"] == "running");
-    let failed = artifacts.iter().any(|a| a["refreshStatus"] == "failed");
-    let archived = artifacts.iter().all(|a| a["status"] == "archived");
-    Some(view! {
-        <span class="live-badges" aria-label=t(T::LiveArtifactBadges) data-testid="live-badges">
-            <span class="badge accent">{icon(Glyph::LiveArtifact)}{tf(T::LiveCount, &[&artifacts.len().to_string()])}</span>
-            {refreshing.then(|| view! { <span class="badge">{t(T::LiveRefreshing)}</span> })}
-            {failed.then(|| view! { <span class="badge danger">{t(T::LiveRefreshFailed)}</span> })}
-            {archived.then(|| view! { <span class="badge outline">{t(T::LiveArchived)}</span> })}
-        </span>
-    })
-}
-
 /// How many recent projects Home lists.
 const RECENT: usize = 6;
 
@@ -883,10 +850,6 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
     let tag = Tag::of(&project);
     let imported = project.metadata.as_ref().and_then(|m| m.base_dir.clone());
     let updated = project.updated_at;
-    let artifacts = Memo::new(move |_| {
-        page.live
-            .with(|l| l.get(&id.get_value()).cloned().unwrap_or_default())
-    });
     let badge = Memo::new(move |_| page.badge(&id.get_value()));
     let menu_open = RwSignal::new(false);
     let checked = move || page.selected.with(|s| s.contains(&id.get_value()));
@@ -1058,10 +1021,6 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                         {danger_item(Glyph::Delete, t(T::Delete), "project-delete", move |_| { menu_open.set(false); confirming.set(true); })}
                     </MoreMenu>
                 </div>
-                {move || {
-                    let l = artifacts.get();
-                    view! { <LiveBadges artifacts=l/> }
-                }}
                 {move || instructions.with(|i| !i.trim().is_empty()).then(|| view! {
                     <span class="project-path" data-testid="instructions-active">{icon(Glyph::Notes)}{t(T::InstructionsActive)}</span>
                 })}

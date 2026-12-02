@@ -434,11 +434,7 @@ pub fn forget_gone_drafts(ctx: StudioCtx) {
             .files
             .with(|files| files.iter().map(|f| f.path.clone()).collect());
         let moving = ctx.moving.get_value();
-        let keep = |p: &str| {
-            super::live_view::is_live(p)
-                || present.contains(p)
-                || super::drafts::is_moving(&moving, p)
-        };
+        let keep = |p: &str| present.contains(p) || super::drafts::is_moving(&moving, p);
         let mut lost = ctx.tools.manual.drop_gone(keep);
         let say = move |mut lost: Vec<String>| {
             if lost.is_empty() {

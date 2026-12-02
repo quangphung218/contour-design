@@ -101,12 +101,6 @@ pub const ATOMS: &[Atom] = &[
         "Audio generation through media providers.",
         GEN_TUNE,
     ),
-    atom(
-        "live-artifact",
-        "Live artifact",
-        "Create/refresh live artifacts.",
-        GEN_TUNE,
-    ),
     atom("connector", "Connector", "Connector tool calls.", GEN_TUNE),
     atom(
         "critique-theater",
@@ -180,6 +174,16 @@ pub fn is_known_atom(id: &str) -> bool {
     find_atom(id).is_some()
 }
 
+/// Atoms Contour removed with their feature (decision #15: `live-artifact`).
+/// A plugin that names one still loads: the atom is left out of its
+/// pipeline, its atoms and its prompt.
+pub const RETIRED_ATOMS: [&str; 1] = ["live-artifact"];
+
+#[must_use]
+pub fn is_retired_atom(id: &str) -> bool {
+    RETIRED_ATOMS.contains(&id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,9 +194,12 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), ATOMS.len());
-        assert_eq!(ATOMS.len(), 22);
+        assert_eq!(ATOMS.len(), 21);
         assert!(is_known_atom("critique-theater"));
         assert!(!is_known_atom("rm-rf"));
         assert_eq!(find_atom("build-test").map(|a| a.task_kinds), Some(CODE));
+        for retired in RETIRED_ATOMS {
+            assert!(is_retired_atom(retired) && !is_known_atom(retired));
+        }
     }
 }
