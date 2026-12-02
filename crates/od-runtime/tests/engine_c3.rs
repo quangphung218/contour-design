@@ -14,9 +14,7 @@ use engine::{Harness, events_of, write_mock};
 
 use od_contracts::{FailureCategory, RunStatus, sse};
 use od_runtime::LaunchSpec;
-use od_runtime::def::{
-    AIDER, ANTIGRAVITY, MAX_PROMPT_ARG_BYTES, PI, QODER, RuntimeDef,
-};
+use od_runtime::def::{AIDER, ANTIGRAVITY, MAX_PROMPT_ARG_BYTES, PI, QODER, RuntimeDef};
 use serde_json::Value;
 use std::path::Path;
 

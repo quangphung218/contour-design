@@ -180,7 +180,6 @@ pub(crate) fn unavailable(def: &RuntimeDef, error: Option<String>) -> AgentInfo 
         supports_resume: def.session != SessionIdSource::None,
         supports_steer: def.supports_steer(),
         error,
-        needs_setup: false,
     }
 }
 

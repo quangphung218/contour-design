@@ -224,7 +224,7 @@ fn known_agent(id: &str) -> ApiResult<()> {
         ApiErr::new(
             StatusCode::BAD_REQUEST,
             ErrorCode::AgentNotFound,
-            format!("unknown agent {id:?}"),
+            od_contracts::unknown_agent_message(id),
         )
     })
 }

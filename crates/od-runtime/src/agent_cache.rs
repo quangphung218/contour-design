@@ -106,11 +106,7 @@ impl AgentCache {
     /// Every agent (and BYOK, never cached: it starts nothing), in
     /// [`ALL`]'s order: from the cache where the key still holds, the
     /// others probed now.
-    pub async fn detect_all(
-        &self,
-        path: &OsStr,
-        byok_configured: bool,
-    ) -> Detected {
+    pub async fn detect_all(&self, path: &OsStr, byok_configured: bool) -> Detected {
         if let Some(agents) = self.all_cached(path, byok_configured).await {
             return Detected {
                 agents,
@@ -133,11 +129,7 @@ impl AgentCache {
         }
     }
 
-    async fn all_cached(
-        &self,
-        path: &OsStr,
-        byok_configured: bool,
-    ) -> Option<Vec<AgentInfo>> {
+    async fn all_cached(&self, path: &OsStr, byok_configured: bool) -> Option<Vec<AgentInfo>> {
         let mut out = Vec::with_capacity(ALL.len());
         for def in ALL {
             if def.stream_format == StreamFormat::Byok {
@@ -151,12 +143,7 @@ impl AgentCache {
 
     /// Probes the agents whose key changed (`all`: every agent) and keeps
     /// what they gave. Caller holds the gate.
-    async fn probe(
-        &self,
-        path: &OsStr,
-        byok_configured: bool,
-        all: bool,
-    ) -> Vec<AgentInfo> {
+    async fn probe(&self, path: &OsStr, byok_configured: bool, all: bool) -> Vec<AgentInfo> {
         let tasks: Vec<_> = ALL
             .into_iter()
             .map(|def| {
@@ -207,11 +194,7 @@ impl AgentCache {
 
     /// Probes every agent again and keeps the results (Check again, and
     /// start-up's first detection).
-    pub async fn refresh(
-        &self,
-        path: &OsStr,
-        byok_configured: bool,
-    ) -> Vec<AgentInfo> {
+    pub async fn refresh(&self, path: &OsStr, byok_configured: bool) -> Vec<AgentInfo> {
         let _one = self.gate.lock().await;
         self.probe(path, byok_configured, true).await
     }

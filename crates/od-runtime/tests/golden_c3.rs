@@ -404,13 +404,7 @@ fn every_adapter_argv_in_both_modes() {
 fn adapters_are_wired_like_the_original() {
     use def::McpInjection;
     let find = |id: &str| def::find(id).unwrap_or_else(|| panic!("{id} not registered"));
-    for id in [
-        "aider",
-        "amp",
-        "pi",
-        "qoder",
-        "antigravity",
-    ] {
+    for id in ["aider", "amp", "pi", "qoder", "antigravity"] {
         assert!(def::BUILTIN.iter().any(|d| d.id == id), "{id} not detected");
         find(id);
     }

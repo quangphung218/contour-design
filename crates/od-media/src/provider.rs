@@ -18,51 +18,31 @@ pub enum Provider {
     Fal,
     #[serde(rename = "elevenlabs")]
     ElevenLabs,
-    /// Volcengine Ark (Doubao Seedance / Seedream).
-    Volcengine,
-    /// xAI Grok Imagine and TTS.
-    Grok,
-    /// Google's Gemini image API ("Nano Banana") or a compatible gateway.
-    #[serde(rename = "nanobanana")]
-    NanoBanana,
-    #[serde(rename = "imagerouter")]
-    ImageRouter,
-    #[serde(rename = "openrouter")]
-    OpenRouter,
-    /// Any OpenAI-compatible images endpoint the user points at.
-    #[serde(rename = "custom-image")]
-    CustomImage,
-    Leonardo,
+    /// MiniMax `t2a_v2` speech.
     #[serde(rename = "minimax")]
     MiniMax,
-    #[serde(rename = "fishaudio")]
-    FishAudio,
-    #[serde(rename = "senseaudio")]
-    SenseAudio,
-    #[serde(rename = "aihubmix")]
-    AiHubMix,
-    /// Tavily web search (`POST /api/research/search`), not a renderer.
-    Tavily,
 }
 
+/// Media providers earlier versions called and this one does not (PR 5
+/// of the cleanup, Dec 2026). A `media-config.json` entry under one of
+/// these ids is skipped when read and kept as it is when the config is
+/// saved.
+pub const RETIRED_PROVIDERS: [&str; 11] = [
+    "volcengine",
+    "grok",
+    "nanobanana",
+    "imagerouter",
+    "openrouter",
+    "custom-image",
+    "leonardo",
+    "fishaudio",
+    "senseaudio",
+    "aihubmix",
+    "tavily",
+];
+
 impl Provider {
-    pub const ALL: [Self; 15] = [
-        Self::OpenAi,
-        Self::Fal,
-        Self::ElevenLabs,
-        Self::Volcengine,
-        Self::Grok,
-        Self::NanoBanana,
-        Self::ImageRouter,
-        Self::OpenRouter,
-        Self::CustomImage,
-        Self::Leonardo,
-        Self::MiniMax,
-        Self::FishAudio,
-        Self::SenseAudio,
-        Self::AiHubMix,
-        Self::Tavily,
-    ];
+    pub const ALL: [Self; 4] = [Self::OpenAi, Self::Fal, Self::ElevenLabs, Self::MiniMax];
 
     #[must_use]
     pub fn id(self) -> &'static str {
@@ -70,18 +50,7 @@ impl Provider {
             Self::OpenAi => "openai",
             Self::Fal => "fal",
             Self::ElevenLabs => "elevenlabs",
-            Self::Volcengine => "volcengine",
-            Self::Grok => "grok",
-            Self::NanoBanana => "nanobanana",
-            Self::ImageRouter => "imagerouter",
-            Self::OpenRouter => "openrouter",
-            Self::CustomImage => "custom-image",
-            Self::Leonardo => "leonardo",
             Self::MiniMax => "minimax",
-            Self::FishAudio => "fishaudio",
-            Self::SenseAudio => "senseaudio",
-            Self::AiHubMix => "aihubmix",
-            Self::Tavily => "tavily",
         }
     }
 
@@ -98,18 +67,7 @@ impl Provider {
             Self::OpenAi => &["OD_OPENAI_API_KEY", "OPENAI_API_KEY"],
             Self::Fal => &["OD_FAL_KEY", "FAL_KEY"],
             Self::ElevenLabs => &["OD_ELEVENLABS_API_KEY", "ELEVENLABS_API_KEY"],
-            Self::Volcengine => &["OD_VOLCENGINE_API_KEY", "ARK_API_KEY", "VOLCENGINE_API_KEY"],
-            Self::Grok => &["OD_GROK_API_KEY", "XAI_API_KEY"],
-            Self::NanoBanana => &["OD_NANOBANANA_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"],
-            Self::ImageRouter => &["OD_IMAGEROUTER_API_KEY", "IMAGEROUTER_API_KEY"],
-            Self::OpenRouter => &["OD_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"],
-            Self::CustomImage => &["OD_CUSTOM_IMAGE_API_KEY", "CUSTOM_IMAGE_API_KEY"],
-            Self::Leonardo => &["OD_LEONARDO_API_KEY", "LEONARDO_API_KEY"],
             Self::MiniMax => &["OD_MINIMAX_API_KEY", "MINIMAX_API_KEY"],
-            Self::FishAudio => &["OD_FISHAUDIO_API_KEY", "FISH_AUDIO_API_KEY"],
-            Self::SenseAudio => &["OD_SENSEAUDIO_API_KEY", "SENSEAUDIO_API_KEY"],
-            Self::AiHubMix => &["OD_AIHUBMIX_API_KEY", "AIHUBMIX_API_KEY"],
-            Self::Tavily => &["OD_TAVILY_API_KEY", "TAVILY_API_KEY"],
         }
     }
 
@@ -121,18 +79,7 @@ impl Provider {
             Self::OpenAi => "https://api.openai.com/v1",
             Self::Fal => "https://queue.fal.run",
             Self::ElevenLabs => "https://api.elevenlabs.io",
-            Self::Volcengine => "https://ark.cn-beijing.volces.com/api/v3",
-            Self::Grok => "https://api.x.ai/v1",
-            Self::NanoBanana => "https://generativelanguage.googleapis.com",
-            Self::ImageRouter => "https://api.imagerouter.io/v1/openai",
-            Self::OpenRouter => "https://openrouter.ai/api/v1",
-            Self::CustomImage => "",
-            Self::Leonardo => "https://cloud.leonardo.ai/api/rest/v1",
             Self::MiniMax => "https://api.minimaxi.chat/v1",
-            Self::FishAudio => "https://api.fish.audio",
-            Self::SenseAudio => "https://api.senseaudio.cn",
-            Self::AiHubMix => "https://aihubmix.com/v1",
-            Self::Tavily => "https://api.tavily.com",
         }
     }
 }
@@ -339,303 +286,15 @@ pub const MODELS: &[ModelDef] = &[
     ),
 ];
 
-/// The track C3 providers' models (the original's `media/models.ts`).
-pub const MORE_MODELS: &[ModelDef] = &[
-    m(
-        "doubao-seedream-3-0-t2i-250415",
-        "seedream-3.0",
-        Provider::Volcengine,
-        Surface::Image,
-        "doubao-seedream-3-0-t2i-250415",
-    ),
-    m(
-        "doubao-seededit-3-0-i2i-250628",
-        "seededit-3.0",
-        Provider::Volcengine,
-        Surface::Image,
-        "doubao-seededit-3-0-i2i-250628",
-    ),
-    m(
-        "doubao-seedance-2-0-260128",
-        "seedance-2.0",
-        Provider::Volcengine,
-        Surface::Video,
-        "doubao-seedance-2-0-260128",
-    ),
-    m(
-        "doubao-seedance-2-0-fast-260128",
-        "seedance-2.0-fast",
-        Provider::Volcengine,
-        Surface::Video,
-        "doubao-seedance-2-0-fast-260128",
-    ),
-    m(
-        "doubao-seedance-1-0-pro-250528",
-        "seedance-1.0-pro",
-        Provider::Volcengine,
-        Surface::Video,
-        "doubao-seedance-1-0-pro-250528",
-    ),
-    m(
-        "doubao-seedance-1-0-lite-i2v-250428",
-        "seedance-1.0-lite-i2v",
-        Provider::Volcengine,
-        Surface::Video,
-        "doubao-seedance-1-0-lite-i2v-250428",
-    ),
-    m(
-        "doubao-seedance-1-0-lite-t2v-250428",
-        "seedance-1.0-lite-t2v",
-        Provider::Volcengine,
-        Surface::Video,
-        "doubao-seedance-1-0-lite-t2v-250428",
-    ),
-    m(
-        "grok-imagine-image",
-        "grok-imagine-image",
-        Provider::Grok,
-        Surface::Image,
-        "grok-imagine-image",
-    ),
-    m(
-        "grok-imagine-video",
-        "grok-imagine-video",
-        Provider::Grok,
-        Surface::Video,
-        "grok-imagine-video",
-    ),
-    m(
-        "grok-tts",
-        "grok-tts",
-        Provider::Grok,
-        Surface::Audio,
-        "grok-tts",
-    ),
-    m(
-        "gemini-3.1-flash-image-preview",
-        "nano-banana-2",
-        Provider::NanoBanana,
-        Surface::Image,
-        "gemini-3.1-flash-image-preview",
-    ),
-    m(
-        "openai/gpt-image-2",
-        "openai/gpt-image-2",
-        Provider::ImageRouter,
-        Surface::Image,
-        "openai/gpt-image-2",
-    ),
-    m(
-        "openai/gpt-image-1.5",
-        "openai/gpt-image-1.5",
-        Provider::ImageRouter,
-        Surface::Image,
-        "openai/gpt-image-1.5",
-    ),
-    m(
-        "black-forest-labs/FLUX-1.1-pro",
-        "FLUX-1.1-pro",
-        Provider::ImageRouter,
-        Surface::Image,
-        "black-forest-labs/FLUX-1.1-pro",
-    ),
-    m(
-        "xAI/grok-imagine-video",
-        "xAI/grok-imagine-video",
-        Provider::ImageRouter,
-        Surface::Video,
-        "xAI/grok-imagine-video",
-    ),
-    m(
-        "bytedance/seedance-1.5-pro",
-        "seedance-1.5-pro",
-        Provider::ImageRouter,
-        Surface::Video,
-        "bytedance/seedance-1.5-pro",
-    ),
-    m(
-        "google/veo-3.1-lite",
-        "veo-3.1-lite",
-        Provider::ImageRouter,
-        Surface::Video,
-        "google/veo-3.1-lite",
-    ),
-    m(
-        "openrouter/google/gemini-2.5-flash-image",
-        "gemini-flash-image (OR)",
-        Provider::OpenRouter,
-        Surface::Image,
-        "openrouter/google/gemini-2.5-flash-image",
-    ),
-    m(
-        "openrouter/black-forest-labs/flux-1.1-pro",
-        "flux-1.1-pro (OR)",
-        Provider::OpenRouter,
-        Surface::Image,
-        "openrouter/black-forest-labs/flux-1.1-pro",
-    ),
-    m(
-        "openrouter/recraft/recraft-v3",
-        "recraft-v3 (OR)",
-        Provider::OpenRouter,
-        Surface::Image,
-        "openrouter/recraft/recraft-v3",
-    ),
-    m(
-        "openrouter/bytedance/seedance-2.0:1080p",
-        "seedance-2.0 1080p (OR)",
-        Provider::OpenRouter,
-        Surface::Video,
-        "openrouter/bytedance/seedance-2.0:1080p",
-    ),
-    m(
-        "openrouter/bytedance/seedance-2.0",
-        "seedance-2.0 720p (OR)",
-        Provider::OpenRouter,
-        Surface::Video,
-        "openrouter/bytedance/seedance-2.0",
-    ),
-    m(
-        "openrouter/bytedance/seedance-2.0:480p",
-        "seedance-2.0 480p (OR)",
-        Provider::OpenRouter,
-        Surface::Video,
-        "openrouter/bytedance/seedance-2.0:480p",
-    ),
-    m(
-        "openrouter/google/veo-3.1",
-        "veo-3.1 (OR)",
-        Provider::OpenRouter,
-        Surface::Video,
-        "openrouter/google/veo-3.1",
-    ),
-    m(
-        "openrouter/alibaba/wan-2.7",
-        "wan-2.7 (OR)",
-        Provider::OpenRouter,
-        Surface::Video,
-        "openrouter/alibaba/wan-2.7",
-    ),
-    m(
-        "openrouter/kwaivgi/kling-v3.0-pro",
-        "kling-v3.0-pro (OR)",
-        Provider::OpenRouter,
-        Surface::Video,
-        "openrouter/kwaivgi/kling-v3.0-pro",
-    ),
-    m(
-        "custom-image",
-        "custom-image",
-        Provider::CustomImage,
-        Surface::Image,
-        "custom-image",
-    ),
-    m(
-        "leonardo-phoenix",
-        "Phoenix",
-        Provider::Leonardo,
-        Surface::Image,
-        "6b645e3a-d64f-4341-a6d8-7a3690fbf042",
-    ),
-    m(
-        "leonardo-kino-xl",
-        "Kino XL",
-        Provider::Leonardo,
-        Surface::Image,
-        "aa77f04e-3eec-4034-9c07-d0f619684628",
-    ),
-    m(
-        "leonardo-flux-dev",
-        "FLUX Dev",
-        Provider::Leonardo,
-        Surface::Image,
-        "b2614463-296c-462a-9586-aafdb8f00e36",
-    ),
-    m(
-        "leonardo-flux-schnell",
-        "FLUX Schnell",
-        Provider::Leonardo,
-        Surface::Image,
-        "1dd50843-d653-4516-a8e3-f0238ee453ff",
-    ),
-    m(
-        "leonardo-anime-pastel",
-        "Anime Pastel Dream",
-        Provider::Leonardo,
-        Surface::Image,
-        "1e60896f-3c26-4296-8ecc-53e2afecc132",
-    ),
-    m(
-        "minimax-image-01",
-        "image-01",
-        Provider::MiniMax,
-        Surface::Image,
-        "image-01",
-    ),
-    m(
-        "minimax-tts",
-        "minimax-tts",
-        Provider::MiniMax,
-        Surface::Audio,
-        "speech-02-turbo",
-    ),
-    m(
-        "fish-speech-2",
-        "fish-speech-2",
-        Provider::FishAudio,
-        Surface::Audio,
-        "speech-1.6",
-    ),
-    m(
-        "senseaudio-image-2.0-260319",
-        "senseaudio-image-2.0",
-        Provider::SenseAudio,
-        Surface::Image,
-        "senseaudio-image-2.0-260319",
-    ),
-    m(
-        "senseaudio-image-1.0-260319",
-        "senseaudio-image-1.0",
-        Provider::SenseAudio,
-        Surface::Image,
-        "senseaudio-image-1.0-260319",
-    ),
-    m(
-        "doubao-seedream-5-0-260128",
-        "seedream-5.0",
-        Provider::SenseAudio,
-        Surface::Image,
-        "doubao-seedream-5-0-260128",
-    ),
-    m(
-        "senseaudio-tts",
-        "senseaudio-tts",
-        Provider::SenseAudio,
-        Surface::Audio,
-        "senseaudio-tts-1.5-260319",
-    ),
-    m(
-        "aihubmix-gpt-image-1",
-        "gpt-image-1 (AIHubMix)",
-        Provider::AiHubMix,
-        Surface::Image,
-        "gpt-image-1",
-    ),
-    m(
-        "aihubmix-dall-e-3",
-        "dall-e-3 (AIHubMix)",
-        Provider::AiHubMix,
-        Surface::Image,
-        "dall-e-3",
-    ),
-    m(
-        "aihubmix-tts-1",
-        "tts-1 (AIHubMix)",
-        Provider::AiHubMix,
-        Surface::Audio,
-        "tts-1",
-    ),
-];
+/// MiniMax speech, the bundled `audio-jingle` template's speech default
+/// (the one model left of the original's track C3 `media/models.ts`).
+pub const MORE_MODELS: &[ModelDef] = &[m(
+    "minimax-tts",
+    "minimax-tts",
+    Provider::MiniMax,
+    Surface::Audio,
+    "speech-02-turbo",
+)];
 
 /// Catalogue models no renderer serves yet (the original lists them for
 /// providers it has not integrated); they render only as placeholders when
@@ -1250,7 +909,7 @@ pub async fn render(
         (Provider::Fal, Surface::Image) => fal_image(http, def, job, creds, limits).await,
         (Provider::Fal, Surface::Video) => fal_video(http, def, job, creds, limits).await,
         (Provider::ElevenLabs, Surface::Audio) => elevenlabs(http, def, job, creds).await,
-        _ => crate::extra::render(http, def, job, creds, limits).await,
+        _ => crate::speech::render(http, def, job, creds).await,
     }
 }
 

@@ -1,7 +1,7 @@
-//! Track C3 media routes through the real handlers: the catalogue lists the
-//! added providers and models, a Settings save keeps every provider, a
-//! generation reaches a loopback fake, and `POST /api/research/search`
-//! returns Tavily findings or the original's error codes.
+//! Track C3 media routes through the real handlers: the catalogue lists
+//! MiniMax speech and none of the retired providers, a Settings save keeps
+//! a retired provider's stored key as it was, a MiniMax generation reaches
+//! a loopback fake, and Tavily research is gone.
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
@@ -10,7 +10,6 @@ use crate::common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use base64::Engine;
 use http_body_util::BodyExt;
 use od_content::ContentRoots;
 use od_contracts::CreateProjectRequest;
@@ -80,26 +79,24 @@ impl Harness {
     }
 }
 
-/// A Grok images endpoint and a Tavily search endpoint on 127.0.0.1.
+/// A MiniMax `t2a_v2` endpoint on 127.0.0.1: hex MP3 bytes for key `mm-1`.
 async fn fake() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfake");
-    let app = Router::new()
-        .route(
-            "/xai/images/generations",
-            axum::routing::post(move || async move { axum::Json(json!({"data": [{"b64_json": png}]})) }),
-        )
-        .route(
-            "/tav/search",
-            axum::routing::post(|h: axum::http::HeaderMap| async move {
-                if h.get("authorization").unwrap() != "Bearer tav-1" {
-                    return (StatusCode::UNAUTHORIZED, "bad key").into_response();
-                }
-                axum::Json(json!({"answer": "Foxes live in dens.", "results": [{"title": "Fox", "url": "https://a.example/fox", "content": "Dens"}]}))
-                    .into_response()
-            }),
-        );
+    let app = Router::new().route(
+        "/mm/t2a_v2",
+        axum::routing::post(|h: axum::http::HeaderMap| async move {
+            if h.get("authorization").unwrap() != "Bearer mm-1" {
+                return (StatusCode::UNAUTHORIZED, "bad key").into_response();
+            }
+            axum::Json(json!({
+                "data": {"audio": "fffb9044"},
+                "extra_info": {"audio_length": 1200},
+                "base_resp": {"status_code": 0}
+            }))
+            .into_response()
+        }),
+    );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
 }
@@ -107,7 +104,7 @@ async fn fake() -> String {
 use axum::response::IntoResponse;
 
 #[tokio::test]
-async fn added_providers_are_listed_saved_and_called() {
+async fn minimax_speech_is_listed_saved_and_called_and_retired_providers_are_not() {
     let h = harness();
     let (_, models) = h.send("GET", "/api/media/models", None).await;
     let ids: Vec<&str> = models["providers"]
@@ -116,52 +113,42 @@ async fn added_providers_are_listed_saved_and_called() {
         .iter()
         .filter_map(|p| p["id"].as_str())
         .collect();
-    for id in [
-        "volcengine",
-        "grok",
-        "nanobanana",
-        "imagerouter",
-        "openrouter",
-        "custom-image",
-        "leonardo",
-        "minimax",
-        "fishaudio",
-        "senseaudio",
-        "aihubmix",
-        "tavily",
-    ] {
-        assert!(ids.contains(&id), "{id} missing from {ids:?}");
-    }
+    assert_eq!(ids, ["openai", "fal", "elevenlabs", "minimax"]);
     let model_ids: Vec<&str> = models["models"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|m| m["id"].as_str())
         .collect();
-    for id in [
-        "grok-imagine-video",
-        "minimax-tts",
-        "openrouter/google/veo-3.1",
-        "leonardo-phoenix",
-        "gpt-4o-mini-tts",
-    ] {
+    for id in ["minimax-tts", "gpt-4o-mini-tts"] {
         assert!(model_ids.contains(&id), "{id} missing");
     }
+    for id in ["grok-imagine-video", "leonardo-phoenix", "minimax-image-01"] {
+        assert!(!model_ids.contains(&id), "{id} is retired");
+    }
 
+    // beta.83 saved a Tavily key: not shown, kept by a save of the others.
+    let config = h.state.store.data_dir().root().join("media-config.json");
+    std::fs::write(
+        &config,
+        r#"{"providers":{"tavily":{"apiKey":"tvly-9999"}}}"#,
+    )
+    .unwrap();
     let base = fake().await;
     let (status, saved) = h
         .send(
             "PUT",
             "/api/media/config",
             Some(json!({"providers": {
-                "grok": {"apiKey": "xai-1234", "baseUrl": format!("{base}/xai")},
-                "tavily": {"apiKey": "tav-1", "baseUrl": format!("{base}/tav")},
+                "minimax": {"apiKey": "mm-1", "baseUrl": format!("{base}/mm")},
             }})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
-    assert_eq!(saved["providers"]["grok"]["apiKeyTail"], "1234");
-    assert_eq!(saved["providers"]["tavily"]["configured"], true);
+    assert_eq!(saved["providers"]["minimax"]["configured"], true);
+    assert!(saved["providers"].get("tavily").is_none(), "{saved}");
+    let stored: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(stored["providers"]["tavily"]["apiKey"], "tvly-9999");
 
     let (project, _) = h
         .state
@@ -175,44 +162,26 @@ async fn added_providers_are_listed_saved_and_called() {
         .send(
             "POST",
             &format!("/api/projects/{}/media/generate", project.id),
-            Some(json!({"surface": "image", "model": "grok-imagine-image", "prompt": "fox", "output": "fox"})),
+            Some(json!({"surface": "audio", "model": "minimax-tts", "prompt": "hello", "output": "hello"})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         (body["name"].as_str(), body["provider"].as_str()),
-        (Some("fox.png"), Some("grok"))
+        (Some("hello.mp3"), Some("minimax"))
     );
-
-    let (status, found) = h
+    // A model of a retired provider (an old project's metadata) is refused.
+    let (status, body) = h
         .send(
             "POST",
-            "/api/research/search",
-            Some(json!({"query": "fox dens", "maxSources": 3})),
+            &format!("/api/projects/{}/media/generate", project.id),
+            Some(json!({"surface": "image", "model": "grok-imagine-image", "prompt": "fox"})),
         )
         .await;
-    assert_eq!(status, StatusCode::OK, "{found}");
-    assert_eq!(found["findings"]["summary"], "Foxes live in dens.");
-    assert_eq!(
-        found["findings"]["sources"][0]["url"],
-        "https://a.example/fox"
-    );
-    assert_eq!(found["findings"]["depth"], "shallow");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
-    let (status, err) = h
-        .send("POST", "/api/research/search", Some(json!({"query": ""})))
-        .await;
-    assert_eq!(
-        (status, err["error"]["code"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("QUERY_REQUIRED"))
-    );
-    h.send("PUT", "/api/media/config", Some(json!({"providers": {}})))
-        .await;
-    let (status, err) = h
+    let (status, _) = h
         .send("POST", "/api/research/search", Some(json!({"query": "q"})))
         .await;
-    assert_eq!(
-        (status, err["error"]["code"].as_str()),
-        (StatusCode::BAD_REQUEST, Some("TAVILY_API_KEY_MISSING"))
-    );
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

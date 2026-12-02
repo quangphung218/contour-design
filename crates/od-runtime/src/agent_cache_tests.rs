@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used)] // tests fail loudly by design
 
 use super::*;
-use std::sync::Arc;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
 
 /// A `claude` that logs each start in `runs.log` beside it and prints
 /// `version`.
@@ -139,9 +139,7 @@ async fn another_path_is_probed_again() {
     let other = tempfile::tempdir().unwrap();
     mock(dir.path(), "mock 1.0");
     let cache = AgentCache::default();
-    cache
-        .detect_all(dir.path().as_os_str(), false)
-        .await;
+    cache.detect_all(dir.path().as_os_str(), false).await;
     let probed = starts(dir.path());
     let longer = std::env::join_paths([dir.path(), other.path()]).unwrap();
     let after = cache.detect_all(&longer, false).await;
@@ -196,12 +194,7 @@ async fn a_refresh_probes_again_one_at_a_time() {
     assert!(claude(&fresh).available);
     assert!(starts(dir.path()) > probed);
     let held = cache.gate.lock().await;
-    assert!(
-        cache
-            .refresh_if_idle(path, false)
-            .await
-            .is_none()
-    );
+    assert!(cache.refresh_if_idle(path, false).await.is_none());
     drop(held);
 }
 
@@ -233,9 +226,7 @@ async fn a_request_during_a_detection_waits_for_it() {
     assert!(!asked.cached, "read the first detection's result as fresh");
     assert!(claude(&asked.agents).available);
     let once = starts(dir.path());
-    AgentCache::default()
-        .detect_all(&path, false)
-        .await;
+    AgentCache::default().detect_all(&path, false).await;
     assert_eq!(
         starts(dir.path()),
         2 * once,

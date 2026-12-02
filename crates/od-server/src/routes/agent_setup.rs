@@ -1,9 +1,6 @@
 //! Agent connection setup (track C3): `POST /api/agents/:agentId/detect`
-//! detects one agent again, so a setup dialog can check the user's own
-//! install without rescanning every CLI. The original installs a bundled
-//! DeepSeek Harness component here; this app does not ship it, and the
-//! user installs `dsh` and its `open-design` profile themselves (see
-//! [`od_runtime::dsh_companion`]). Mounted with one `merge` in
+//! detects one agent again, so a client can check the user's own install
+//! without rescanning every CLI. Mounted with one `merge` in
 //! [`crate::router`].
 
 use crate::error::ApiErr;
@@ -30,12 +27,7 @@ async fn detect(State(state): State<AppState>, Path(agent_id): Path<String>) -> 
     let agent = state
         .runs
         .agents
-        .detect_one(
-            def,
-            &engine.path,
-            &engine.base_env,
-            super::runs::byok_configured(&state),
-        )
+        .detect_one(def, &engine.path, super::runs::byok_configured(&state))
         .await;
     // Found here first (the user installed it from the setup dialog): setup
     // step 2, as in `GET /api/agents`. A saved API key is not an agent.

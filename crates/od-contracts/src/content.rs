@@ -254,8 +254,8 @@ pub struct CraftDetail {
 
 /// `od` subcommands: `od media …` in a skill is a Contour tool.
 pub const OD_COMMANDS: &[&str] = &[
-    "daemon", "doctor", "export", "files", "lint", "mcp", "media", "plugin", "project", "research",
-    "run", "skill", "tools",
+    "daemon", "doctor", "export", "files", "lint", "mcp", "media", "plugin", "project", "run",
+    "skill", "tools",
 ];
 
 /// Variables a Contour run gives its agent; outside Contour they are unset.
@@ -314,7 +314,7 @@ mod contour_tools_tests {
             "Run `od media generate --prompt x`.",
             "od files read index.html",
             "```sh\n$ od tools directions\n```",
-            "cat a | od  research search tea",
+            "cat a | od  files read tea.txt",
             "Call \"$OD_BIN\" media generate.",
             "Use ${OD_BIN} to export.",
             "curl \"$OD_DAEMON_URL/api/skills/install\"",
