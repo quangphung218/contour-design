@@ -2271,13 +2271,28 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
     let list = NodeRef::<leptos::html::Div>::new();
     // The list scrolls sideways in a narrow window: keep the active tab in
     // view when it changes (UI-015).
+    // Tabs off either edge: the list fades there (`more-left`,
+    // `more-right`), its scrollbar being hidden (#452).
+    let more = RwSignal::new((false, false));
+    let measure = move || {
+        if let Some(el) = list.get_untracked() {
+            let (left, width, all) = (el.scroll_left(), el.client_width(), el.scroll_width());
+            more.set((left > 1, left + width < all - 1));
+        }
+    };
     Effect::new(move |_| {
-        ctx.tabs.with(|t| t.active.clone());
+        ctx.tabs.with(|t| (t.active.clone(), t.open.len()));
         ctx.active_term.track();
+        ctx.terms.with(Vec::len);
         if let Some(el) = list.get() {
-            request_animation_frame(move || reveal_active_tab(&el));
+            request_animation_frame(move || {
+                reveal_active_tab(&el);
+                measure();
+            });
         }
     });
+    let resize = window_event_listener(ev::resize, move |_| measure());
+    on_cleanup(move || resize.remove());
     // A mouse wheel without a horizontal axis scrolls the list sideways.
     let wheel = move |ev: ev::WheelEvent| {
         let Some(el) = list.get_untracked() else {
@@ -2294,15 +2309,22 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
             // Only the tabs sit in the tablist: the "+" launcher and the focus
             // toggle are siblings, and each close "×" is a mouse shortcut
             // hidden from assistive tech (Delete on a focused tab closes it).
-            <div class="tab-list" role="tablist" node_ref=list on:keydown=tab_keys on:wheel=wheel>
+            <div class="tab-list" role="tablist" node_ref=list on:keydown=tab_keys on:wheel=wheel
+                on:scroll=move |_| measure()
+                class:more-left=move || more.get().0 class:more-right=move || more.get().1
+                data-testid="tab-list">
             {move || {
                 let tabs = ctx.tabs.get();
                 let term_active = ctx.active_term.with(Option::is_some);
+                let names: Vec<&str> = tabs.open.iter().map(|p| p.rsplit('/').next().unwrap_or(p)).collect();
                 tabs.open
                     .iter()
                     .map(|path| {
                         let active = !term_active && tabs.active.as_deref() == Some(path.as_str());
                         let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+                        // Cut where the names do not differ, by CSS: the
+                        // label's text stays the whole name (#452).
+                        let parts = crate::workspace::tab_parts(&name, &names);
                         let open = path.clone();
                         let close = path.clone();
                         let close_key = path.clone();
@@ -2311,7 +2333,7 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
                                 <button class="tab-name" role="tab" aria-selected=active.to_string() aria-keyshortcuts="Delete Backspace"
                                     on:click=move |_| ctx.open_file(&open)
                                     on:keydown=move |ev| if is_delete_key(&ev) { ev.prevent_default(); ctx.tabs.update(|t| t.close(&close_key)); }
-                                >{icon(file_glyph(&name))}<span class="tab-label">{name.clone()}</span></button>
+                                >{icon(file_glyph(&name))}<span class="tab-label"><span class="tab-head">{parts.head}</span><span class="tab-keep">{parts.keep}</span><span class="tab-mid">{parts.mid}</span><span class="tab-end">{parts.end}</span></span></button>
                                 <button
                                     class="tab-close"
                                     tabindex="-1"

@@ -1503,7 +1503,11 @@ pub fn ModelPicker(#[prop(optional)] up: bool) -> impl IntoView {
         let sel = current();
         let model = sel.model.unwrap_or_else(|| t(T::DefaultChoice).to_owned());
         match sel.reasoning {
-            Some(r) => format!("{} · {model} · {r}", agent_name()),
+            Some(r) => format!(
+                "{} · {model} · {}",
+                agent_name(),
+                crate::models::reasoning_label(&r)
+            ),
             None => format!("{} · {model}", agent_name()),
         }
     };
@@ -1605,7 +1609,7 @@ pub fn ModelPicker(#[prop(optional)] up: bool) -> impl IntoView {
                                             save(id_r.clone(), Selection { reasoning: Some(v).filter(|v| v != "default"), ..sel_r.clone() });
                                         })>
                                             {efforts.iter().map(|e| {
-                                                let label = if *e == "default" { t(T::DefaultChoice).to_owned() } else { (*e).to_owned() };
+                                                let label = crate::models::reasoning_label(e);
                                                 view! { <option value=*e selected=*e == effort>{label}</option> }
                                             }).collect_view()}
                                         </select>

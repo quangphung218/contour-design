@@ -199,6 +199,23 @@ button.nav-link { width: 100%; border: 0; background: transparent; font: inherit
   text-overflow: ellipsis;
 }
 .picker select:focus { box-shadow: none; }
+/* A picker that shows its pick in `.picker-shown` (Home's composer): the
+   name is cut with an ellipsis there, and the select lies over the whole
+   pill, unseen, taking clicks and keys. WKWebView ignores `text-overflow`
+   on a select and cut "Không dùng design system" mid-letter (#452). */
+.picker-shown {
+  min-width: 0; max-width: 200px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding-right: var(--space-6);
+  background-image: linear-gradient(45deg, transparent 50%, var(--color-text-tertiary) 50%), linear-gradient(135deg, var(--color-text-tertiary) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 50%, calc(100% - 9px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  color: var(--color-text);
+  font-size: var(--text-sm); font-weight: var(--weight-medium);
+  line-height: var(--control-sm);
+}
+.picker:has(> .picker-shown) > select { position: absolute; inset: 0; width: 100%; max-width: none; height: 100%; opacity: 0; }
 /* A wide Home composer (a 1440 window) keeps its controls on one row: the
    two pickers in the bar are capped at their default names ("No design
    system", "Default template", QA-111), the room taken from the chips'
@@ -207,11 +224,17 @@ button.nav-link { width: 100%; border: 0; background: transparent; font: inherit
 .composer-card { container: composer / inline-size; }
 @container composer (min-width: 800px) {
   .composer-bar .chip { padding: 0 var(--space-2); }
+  .composer-bar > .picker .picker-shown {
+    max-width: 130px;
+    padding-right: var(--space-5);
+    background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
+  }
   .composer-bar > .picker select {
     max-width: 130px;
     padding-right: var(--space-5);
     background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
   }
+  .composer-bar > .picker:has(> .picker-shown) > select { max-width: none; }
 }
 .swatches { display: inline-flex; gap: 2px; margin-right: var(--space-2); }
 .swatches i { width: 10px; height: 10px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12); }
@@ -434,6 +457,9 @@ details.agent-missing > summary .ico, details.advanced-env > summary .ico { widt
 /* :last-child outranks the generic open-details rule (180°). */
 details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open] > summary .ico:last-child { transform: rotate(90deg); }
 .check-again-row, .agent-rescan { margin-top: var(--space-2); }
+/* Model, Reasoning and Service tier start on one line: the Model field's
+   hint below it made it taller and pushed the selects down (#452). */
+.model-row { align-items: flex-start; }
 .byok-alt { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); margin: var(--space-3) 0 0; }
 .byok-alt button { padding: 0; border: 0; background: none; font: inherit; font-weight: var(--weight-medium); color: var(--color-accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .byok-limits, .onboarding-note {
@@ -790,6 +816,13 @@ pre.snippet { margin: var(--space-2) 0; padding: var(--space-3); border-radius: 
 .md code { padding: 1px 5px; border-radius: var(--radius-xs); background: var(--color-fill); font-size: 0.86em; }
 .md pre code { padding: 0; background: none; }
 .md a { color: var(--color-accent-text); text-decoration: underline; text-underline-offset: 2px; }
+/* Tables, quotes and rules in chat, as a Markdown file shows them (#445).
+   A wide table scrolls inside its own box, the chat column never does;
+   its cells keep words whole (`.msg` breaks anywhere for long tokens). */
+.md table { display: block; max-width: 100%; width: max-content; overflow-x: auto; margin: var(--space-2) 0; border-collapse: collapse; font-size: var(--text-sm); }
+.md :is(th, td) { min-width: 4ch; overflow-wrap: normal; word-break: normal; }
+.md th { font-weight: var(--weight-semibold); background: var(--color-surface-sunken); }
+.md hr { margin: var(--space-3) 0; border: 0; border-top: 1px solid var(--color-border); }
 .thinking, .plan { font-size: var(--text-sm); color: var(--color-text-secondary); }
 .thinking summary, .plan summary {
   display: inline-flex; align-items: center; gap: var(--space-1-5);
@@ -1033,6 +1066,16 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .preview-top .tab-list > .tab { flex: 0 1 auto; min-width: 112px; }
 .preview-top .tab-name { min-width: 0; flex: 1; }
 .preview-top .tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A name cut where it does not differ from the other tabs' (#452): the
+   shared start and middle shrink to an ellipsis, the part that tells the
+   tab apart and the end with the extension stay (workspace::tab_parts). */
+.preview-top .tab-label { display: inline-flex; min-width: 0; white-space: nowrap; }
+.tab-head, .tab-mid { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tab-keep, .tab-end { flex: none; }
+/* Tabs off an edge of the list (its scrollbar is hidden): that edge fades. */
+.preview-top .tab-list.more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.preview-top .tab-list.more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); }
+.preview-top .tab-list.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
 .preview-top > .tabs > :not(.tab-list):not(.spacer) { flex: none; }
 .preview-actions { flex: none; display: flex; align-items: center; gap: var(--space-1); padding-right: var(--space-2); }
 .preview-actions:empty { display: none; }
@@ -1375,7 +1418,10 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
   .sidebar .nav-link { width: 40px; justify-content: center; padding: 0; margin: 0 auto; }
   .page, .home-inner { padding-left: var(--space-5); padding-right: var(--space-5); }
 }
-@media (max-width: 900px) {
+/* Stacked below the desktop window's narrowest (`min_inner_size` 900 in
+   apps/desktop/src/main.rs): at 900 the Studio stays side by side, as at
+   901 (#446; tests/min_window.rs ties the two). */
+@media (max-width: 899px) {
   .studio { grid-template-columns: 1fr; grid-template-rows: 50% 50%; }
   .chat { border-right: 0; border-bottom: 1px solid var(--color-border); }
   .workspace { grid-template-columns: 1fr; }
@@ -1401,7 +1447,7 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
 @media (max-width: 1180px) {
   .workspace:not(.files-closed) > .side-chat { right: calc(196px + var(--space-4)); width: min(380px, calc(100% - 196px - 2 * var(--space-4))); }
 }
-@media (max-width: 900px) {
+@media (max-width: 899px) {
   .workspace:not(.files-closed) > .side-chat { right: var(--space-4); width: min(380px, calc(100% - 2 * var(--space-4))); }
 }
 /* Phone width: the panel is a sheet over the whole window. */
@@ -1647,8 +1693,8 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
 .md-preview h2 { font-size: var(--text-lg); }
 .md-preview img { max-width: 100%; border-radius: var(--radius-sm); }
 .md-preview table { border-collapse: collapse; margin: var(--space-2) 0; font-size: var(--text-sm); }
-.md-preview th, .md-preview td { border: 1px solid var(--color-border); padding: var(--space-1) var(--space-2); text-align: left; }
-.md-preview blockquote { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--color-border-strong); color: var(--color-text-secondary); }
+.md-preview :is(th, td), .md :is(th, td) { border: 1px solid var(--color-border); padding: var(--space-1) var(--space-2); text-align: left; vertical-align: top; }
+.md-preview blockquote, .md blockquote { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--color-border-strong); color: var(--color-text-secondary); }
 .doc-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: var(--color-stage); }
 .doc-frame { width: 100%; height: 100%; border: 0; background: var(--color-paper); }
 .doc-media { max-width: 100%; max-height: 100%; }

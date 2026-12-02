@@ -21,6 +21,7 @@ use crate::intent::{
 use crate::mention::Candidate;
 use crate::settings::AppConfig;
 use crate::template_find::{self, Purpose, matches_query, purposes_of};
+use leptos::ev;
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 use od_contracts::{CreateProjectResponse, DesignSystemSummary, Platform, SkillSummary};
@@ -178,24 +179,81 @@ pub fn Home() -> impl IntoView {
             .map(|k| t(*k).to_owned())
             .unwrap_or_default()
     };
-    // Stops while the window is hidden (#389): each step restyles the page.
-    super::visible::every_shown(std::time::Duration::from_millis(42), move || {
-        if reduced {
-            return;
+    // Each step restyles the page, so the typing runs only while someone
+    // can be reading it (#447): the window shown (#389) and focused, the
+    // palette closed, and for CAROUSEL_ROUNDS examples; then it rests on a
+    // whole example. The window shown or focused again, it types again.
+    // With no typing there is no timer at all.
+    let rounds = RwSignal::new(0usize);
+    let win_focused = RwSignal::new(
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.has_focus().ok())
+            .unwrap_or(true),
+    );
+    let on_focus = window_event_listener(ev::focus, move |_| {
+        win_focused.set(true);
+        rounds.set(0);
+    });
+    let on_blur = window_event_listener(ev::blur, move |_| win_focused.set(false));
+    let on_shown = super::visible::watch(move |shown| {
+        if shown {
+            rounds.set(0);
         }
-        if carousel_on() {
-            let text = scenario_text();
-            let step = typed.get_untracked().map_or(0, |s| s + 1);
-            match typewriter(&text, step) {
-                Some(_) => typed.set(Some(step)),
-                None => {
-                    typed.set(Some(0));
-                    scenario.update(|n| *n += 1);
-                }
+    });
+    on_cleanup(move || {
+        on_focus.remove();
+        on_blur.remove();
+        on_shown.stop();
+    });
+    let typing_on = Memo::new(move |_| {
+        !reduced
+            && carousel_on()
+            && win_focused.get()
+            && !shell.palette.get()
+            && rounds.get() < crate::intent::CAROUSEL_ROUNDS
+    });
+    let ticker = StoredValue::new(None::<super::visible::Ticker>);
+    let step = move || {
+        use crate::intent::CarouselStep;
+        let text = scenario_text();
+        let next = typed.get_untracked().map_or(0, |s| s + 1);
+        match crate::intent::carousel_step(&text, next, rounds.get_untracked()) {
+            CarouselStep::Type(s) => typed.set(Some(s)),
+            CarouselStep::Next => {
+                typed.set(Some(0));
+                scenario.update(|n| *n += 1);
+                rounds.update(|n| *n += 1);
+            }
+            CarouselStep::Rest => {
+                typed.set(Some(text.chars().count()));
+                rounds.set(crate::intent::CAROUSEL_ROUNDS);
             }
         }
-    })
-    .until_cleanup();
+    };
+    Effect::new(move |_| {
+        let on = typing_on.get();
+        if let Some(t) = ticker.get_value() {
+            t.stop();
+            ticker.set_value(None);
+        }
+        if on {
+            ticker.set_value(Some(super::visible::every_shown(
+                std::time::Duration::from_millis(42),
+                step,
+            )));
+        } else if !reduced {
+            // Stopped mid-example (blur, palette): show it whole, the text
+            // an empty Send starts (`submit`).
+            let n = untrack(scenario_text).chars().count();
+            typed.set(Some(n));
+        }
+    });
+    on_cleanup(move || {
+        if let Some(t) = ticker.get_value() {
+            t.stop();
+        }
+    });
     let placeholder = Signal::derive(move || {
         if !carousel_on() {
             return t(T::BriefPlaceholder).to_owned();
@@ -218,6 +276,7 @@ pub fn Home() -> impl IntoView {
         media.set(MediaOptions::defaults(c));
         scenario.set(0);
         typed.set(None);
+        rounds.set(0);
     };
 
     let submit = move || {
@@ -431,6 +490,21 @@ pub fn Home() -> impl IntoView {
                         <ChipRow chip=chip picked=chip_picked set_chip=Callback::new(set_chip)/>
                         <label class="picker">
                             {icon(Glyph::DesignSystem)}
+                            // The pick's name as shown, cut with an ellipsis;
+                            // the select lies over it, unseen. WKWebView cuts
+                            // a select's own text mid-letter (#452).
+                            <span class="picker-shown" aria-hidden="true" data-testid="design-system-shown">{move || {
+                                let Some(id) = design_system.get() else {
+                                    return t(T::NoneOption).to_owned();
+                                };
+                                systems.with(|l| match l {
+                                    None => t(T::Loading).to_owned(),
+                                    Some(l) => l.iter().find(|s| s.id == id).map_or_else(
+                                        || t(T::NoneOption).to_owned(),
+                                        |s| format!("{} · {}", crate::i18n::rebrand(&s.title), s.category),
+                                    ),
+                                })
+                            }}</span>
                             <select
                                 data-testid="design-system"
                                 aria-label=t(T::DesignSystem)
@@ -483,6 +557,13 @@ pub fn Home() -> impl IntoView {
                         </label>
                         <label class="picker">
                             {icon(Glyph::Grid)}
+                            <span class="picker-shown" aria-hidden="true" data-testid="template-shown">{move || {
+                                let id = template.get();
+                                chip_templates.with(|l| match (l, id) {
+                                    (Some(l), Some(id)) => l.iter().find(|s| s.info.id == id).map(template_name),
+                                    _ => None,
+                                }).unwrap_or_else(|| t(T::DefaultTemplate).to_owned())
+                            }}</span>
                             <select
                                 data-testid="template"
                                 aria-label=t(T::Template)
