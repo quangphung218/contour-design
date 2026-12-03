@@ -2289,10 +2289,12 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
     // Tabs off either edge: the list fades there (`more-left`,
     // `more-right`), its scrollbar being hidden (#452).
     let more = RwSignal::new((false, false));
+    // `try_`: the frame queued below can run after the Studio is gone, when
+    // `list` and `more` are already disposed (c4-depth e2e panic).
     let measure = move || {
-        if let Some(el) = list.get_untracked() {
+        if let Some(el) = list.try_get_untracked().flatten() {
             let (left, width, all) = (el.scroll_left(), el.client_width(), el.scroll_width());
-            more.set((left > 1, left + width < all - 1));
+            more.try_set((left > 1, left + width < all - 1));
         }
     };
     Effect::new(move |_| {
