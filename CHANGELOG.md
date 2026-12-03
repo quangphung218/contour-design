@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The Projects board view, the first-design hint, the brand font banner, Home's typed placeholder and the JSX exports; `.jsx` previews stay (#499).
+
 ### Fixed
 
 - Leaving the Studio while its tab bar was measuring no longer panics the page.
