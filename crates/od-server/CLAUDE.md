@@ -334,6 +334,13 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/get_is_safe.rs` (`syn` scan of the route table; calls into other crates and method calls are not followed)
     - `tests/preview.rs::a_bridged_load_that_serves_no_page_keeps_no_scope`
     - `tests/c2.rs::diagnostics_run_only_on_a_post_from_the_app`, `::the_doctor_runs_only_on_a_post_from_the_app`
+23. A run that ended never changes again and its stream holds one `end`, last. A Stop between a run's registration
+    and its launch ends it canceled and its agent never starts (`RunContext::pending_cancels`, held across the
+    check and `RunEngine::launch`). A run has one agent process at most, none once it has ended; the daemon holds no
+    lock per project (two runs of one project go side by side; the composer's queue is the UI's). Deleting a project
+    ends its runs before the folder goes (`RunContext::stop_project`, #497).
+    - `tests/run_create_drop.rs::cancel_before_launch_is_not_lost`, `tests/project_delete_runs.rs`
+    - property: `tests/run_lifecycle_prop.rs` (random starts, Stops before and after launch, agent output, ends, deletes)
 
 ## Traps
 - A refusal the user reads (ZIP import, a file name, a size limit, an Office file) gets its own `ErrorCode` and its values

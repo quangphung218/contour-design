@@ -44,6 +44,7 @@ mod project_delete_runs;
 mod put_reads_if_match;
 mod reference_downloads;
 mod run_create_drop;
+mod run_lifecycle_prop;
 mod run_request;
 mod runs;
 mod runtimes_c3;
