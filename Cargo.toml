@@ -54,6 +54,7 @@ http-body-util = "0.1"
 httpdate = "1"
 lol_html = "3"
 lopdf = { version = "0.47", default-features = false }
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
 nix = { version = "0.32", default-features = false, features = ["signal", "process", "fs", "dir"] }
 notify = "8"
 notify-debouncer-full = "0.7"

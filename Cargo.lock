@@ -4300,6 +4300,7 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "tracing",
+ "trash",
 ]
 
 [[package]]
@@ -4480,6 +4481,7 @@ dependencies = [
  "od-content",
  "od-contracts",
  "od-export",
+ "od-fs",
  "od-mcp",
  "od-mcp-client",
  "od-media",
@@ -4522,6 +4524,7 @@ dependencies = [
  "nix 0.32.0",
  "od-contracts",
  "od-fs",
+ "od-store",
  "od-testkit",
  "od-workspace-hack",
  "proptest",
@@ -4597,6 +4600,7 @@ version = "0.2.0-beta.83"
 dependencies = [
  "axum",
  "bitflags 2.13.2",
+ "block2",
  "brotli-decompressor",
  "camino",
  "clap",
@@ -4632,6 +4636,7 @@ dependencies = [
  "num-traits",
  "objc2",
  "objc2-core-foundation",
+ "objc2-foundation",
  "od-fs",
  "once_cell",
  "proc-macro2",
@@ -4669,6 +4674,7 @@ dependencies = [
  "uuid",
  "winapi",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.60.2",
  "windows-sys 0.61.2",
  "winnow 1.0.4",
@@ -7685,6 +7691,22 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "trash"
+version = "5.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7363f9516b65bd2e855f4e6c3338b1a98efc2773c25349c958908897e1170ded"
+dependencies = [
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "once_cell",
+ "percent-encoding",
+ "scopeguard",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

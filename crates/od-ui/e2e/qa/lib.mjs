@@ -79,6 +79,8 @@ export async function startDaemon({ agents = true, env = {}, data } = {}) {
         ...process.env,
         OD_DATA_DIR: dir,
         HOME: home,
+        // Deletes go to the Trash (#449): here a folder, never the user's.
+        OD_TRASH_DIR: join(home, 'trash'),
         PATH: path,
         OD_OPEN_COMMAND: '/usr/bin/true',
         SHELL: '/bin/sh',

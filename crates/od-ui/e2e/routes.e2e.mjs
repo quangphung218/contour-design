@@ -336,9 +336,12 @@ try {
     log(label, 'asked, stayed');
   };
   await stays(() => menu('back'), 'View ▸ Back');
+  // Back again within REPEAT_MS (300 ms, commands.rs) is the same press; a person is slower.
+  await sleep(400);
   await stays(() => ap.keyboard.press('Meta+BracketLeft'), '⌘[');
   await stays(() => menu('new-design'), 'File ▸ New Design');
   // ⌘N, then Leave well after a second: Home still focuses the brief.
+  await sleep(400); // New Design again, past REPEAT_MS
   await ap.keyboard.press('Meta+N');
   await ap.getByTestId('leave-dialog').waitFor();
   await sleep(1500); // the user reads the question

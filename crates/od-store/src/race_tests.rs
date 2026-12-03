@@ -13,7 +13,7 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use crate::files::{self, ProjectRoot};
+use crate::files::{self, ProjectRoot, Removal};
 use crate::versions;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -157,6 +157,11 @@ impl Case {
         }
     }
 
+    /// A trash beside the project and the folder outside.
+    fn bin(&self) -> od_fs::trash::FolderBin {
+        od_fs::trash::FolderBin::new(self._tmp.path().join("trash"))
+    }
+
     fn root(&self) -> ProjectRoot {
         ProjectRoot {
             dir: self.proj.clone(),
@@ -235,7 +240,7 @@ fn a_folder_swapped_for_a_link_mid_delete_spares_what_it_points_to() {
     case.race(
         "home",
         |home| fill(&home.join("Documents"), 500),
-        || files::delete_folder(&root, "home/Documents").is_ok(),
+        || files::delete_folder(&root, "home/Documents", Removal::Permanent).is_ok(),
         |home| !home.join("Documents").exists(),
     );
 }
@@ -249,7 +254,7 @@ fn a_deeper_folder_swapped_for_a_link_mid_delete_spares_what_it_points_to() {
     case.race(
         "a/home",
         |home| fill(&home.join("Documents"), 500),
-        || files::delete_folder(&root, "a/home/Documents").is_ok(),
+        || files::delete_folder(&root, "a/home/Documents", Removal::Permanent).is_ok(),
         |home| !home.join("Documents").exists(),
     );
 }
@@ -267,7 +272,41 @@ fn a_folder_swapped_for_a_link_mid_file_delete_spares_what_it_points_to() {
             std::fs::write(home.join("f.txt"), b"ours").unwrap();
             std::fs::write(home.join("f.txt.artifact.json"), b"{}").unwrap();
         },
-        || files::delete_file(&root, "home/f.txt").is_ok(),
+        || files::delete_file(&root, "home/f.txt", Removal::Permanent).is_ok(),
+        |home| !home.join("f.txt").exists(),
+    );
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_mid_trash_sends_nothing_outside_to_it() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    fill(&case.outside.join("Documents"), 1);
+    let root = case.root();
+    let bin = case.bin();
+    case.race(
+        "home",
+        |home| fill(&home.join("Documents"), 5),
+        || files::delete_folder(&root, "home/Documents", Removal::Trash(&bin)).is_ok(),
+        |home| !home.join("Documents").exists(),
+    );
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_mid_file_trash_sends_nothing_outside_to_it() {
+    let case = Case::new();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    std::fs::write(case.outside.join("f.txt"), b"theirs").unwrap();
+    std::fs::write(case.outside.join("f.txt.artifact.json"), b"{}").unwrap();
+    let root = case.root();
+    let bin = case.bin();
+    case.race(
+        "home",
+        |home| {
+            std::fs::write(home.join("f.txt"), b"ours").unwrap();
+            std::fs::write(home.join("f.txt.artifact.json"), b"{}").unwrap();
+        },
+        || files::delete_file(&root, "home/f.txt", Removal::Trash(&bin)).is_ok(),
         |home| !home.join("f.txt").exists(),
     );
 }

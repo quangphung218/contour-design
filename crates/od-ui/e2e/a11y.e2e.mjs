@@ -74,7 +74,7 @@ const data = mkdtempSync(join(tmpdir(), 'od-a11y-e2e-'));
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
   stdio: ['ignore', 'ignore', 'inherit'],
-  env: { ...process.env, OD_DATA_DIR: data, PATH: `${MOCK_AGENTS}:/usr/bin:/bin`, OD_OPEN_COMMAND: '/usr/bin/true', SHELL: '/bin/sh' },
+  env: { ...process.env, OD_DATA_DIR: data, OD_TRASH_DIR: `${data}-trash`, PATH: `${MOCK_AGENTS}:/usr/bin:/bin`, OD_OPEN_COMMAND: '/usr/bin/true', SHELL: '/bin/sh' },
 });
 let browser;
 const failures = [];

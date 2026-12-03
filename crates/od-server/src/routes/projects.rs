@@ -1,7 +1,7 @@
 use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::state::AppState;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use od_contracts::{
     CreateProjectRequest, CreateProjectResponse, DuplicateProjectRequest, DuplicateProjectResponse,
     OkResponse, ProjectResponse, ProjectsResponse, UpdateProjectRequest,
@@ -85,11 +85,16 @@ pub async fn update(
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<crate::routes::file_ops::DeleteQuery>,
 ) -> ApiResult<ApiJson<OkResponse>> {
     let pid = id.clone();
     state
         .blocking(move |s| {
-            s.delete_project(&pid)?;
+            if q.permanent {
+                s.delete_project_permanently(&pid)?;
+            } else {
+                s.delete_project(&pid)?;
+            }
             // The films it rendered are gone with it.
             if let Err(e) = crate::routes::media::renders::forget(s.data_dir().root(), &pid) {
                 tracing::warn!(error = %e, "could not drop the project's film records");

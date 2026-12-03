@@ -515,7 +515,7 @@ test('FAIL-17', 'Projects: a duplicate or a delete that failed says which, and t
   const remove = async () => {
     await fromMenu('Delete');
     await card.locator('.confirm').waitFor();
-    await card.getByRole('button', { name: 'Delete', exact: true }).click();
+    await card.getByRole('button', { name: 'Move to Trash', exact: true }).click();
   };
   await fromMenu('Duplicate');
   await until(() => brk.hits === 1, 'the copy failed');

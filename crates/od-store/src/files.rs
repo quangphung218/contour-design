@@ -520,11 +520,45 @@ fn write_named(
     Ok(describe(&root.real_dir(), rel, &meta))
 }
 
-/// Deletes a file and its artifact sidecar.
+/// How a delete the user asked for removes what it names (#449).
+#[derive(Debug, Clone, Copy)]
+pub enum Removal<'a> {
+    /// To the system's trash (Finder's Put Back takes it back); a trash
+    /// that cannot take it is [`StoreError::TrashUnavailable`], nothing
+    /// changed.
+    Trash(&'a dyn od_fs::trash::Bin),
+    /// For good: the user said so once the trash could not take it, or the
+    /// app removes what it made itself (a draft image, a half-made copy).
+    Permanent,
+}
+
+impl Removal<'_> {
+    /// Removes `rel` under `base` this way, no folder on the way followed.
+    fn apply(self, base: &Path, rel: &str) -> Result<()> {
+        match self {
+            Self::Permanent => {
+                at::remove_tree(base, Path::new(rel)).map_err(StoreError::from_file_io)
+            }
+            Self::Trash(bin) => {
+                od_fs::trash::to_trash(base, Path::new(rel), bin).map_err(|e| match e {
+                    od_fs::trash::TrashError::Unavailable(err) => {
+                        tracing::info!(file = %rel, error = %err, "the trash cannot take it");
+                        StoreError::TrashUnavailable
+                    }
+                    od_fs::trash::TrashError::Failed(err) => StoreError::from_file_io(err),
+                })
+            }
+        }
+    }
+}
+
+/// Deletes a file ([`Removal`]: to the trash or for good) and its artifact
+/// sidecar (app data, removed).
 ///
 /// # Errors
-/// Path errors or [`StoreError::FileNotFound`].
-pub fn delete_file(root: &ProjectRoot, name: &str) -> Result<String> {
+/// Path errors, [`StoreError::FileNotFound`], or
+/// [`StoreError::TrashUnavailable`] with nothing changed.
+pub fn delete_file(root: &ProjectRoot, name: &str, how: Removal<'_>) -> Result<String> {
     // `B.html` sent for `b.html` deletes `b.html` on every disk, and the
     // name returned is that one, whose history closes.
     let rel = as_on_disk(&root.dir, &validate_project_path(name)?);
@@ -539,10 +573,19 @@ pub fn delete_file(root: &ProjectRoot, name: &str) -> Result<String> {
         return Err(StoreError::BadRequest("path is a directory".to_owned()));
     }
     // Through its folder's descriptor: a folder on the way swapped for a
-    // link since the check is refused, its file never removed.
+    // link since the check is refused, its file never removed. The file
+    // itself must still be one (`remove_file` takes no folder).
     let (dir, name) =
         Dir::parent_of(&root.dir, Path::new(&rel)).map_err(StoreError::from_file_io)?;
-    dir.remove_file(name).map_err(StoreError::from_file_io)?;
+    match how {
+        Removal::Permanent => dir.remove_file(name).map_err(StoreError::from_file_io)?,
+        Removal::Trash(_) => {
+            if dir.kind_of(name).map_err(StoreError::from_file_io)? != Some(at::Kind::File) {
+                return Err(StoreError::FileNotFound);
+            }
+            how.apply(&root.dir, &rel)?;
+        }
+    }
     let mut sidecar = name.to_os_string();
     sidecar.push(ARTIFACT_SUFFIX);
     let _ = dir.remove_file(&sidecar);
@@ -836,13 +879,19 @@ pub fn create_folder(root: &ProjectRoot, path: &str) -> Result<String> {
     Ok(rel)
 }
 
-/// Deletes folder `path` with everything in it. Returns its project path
-/// and the files it held, so their histories can be closed.
+/// Deletes folder `path` with everything in it ([`Removal`]: to the trash
+/// or for good). Returns its project path and the files it held, so their
+/// histories can be closed.
 ///
 /// # Errors
 /// Path errors, [`StoreError::FileNotFound`] when it is not a folder,
-/// [`StoreError::ReservedPath`] for hidden folders (app state lives there).
-pub fn delete_folder(root: &ProjectRoot, path: &str) -> Result<(String, Vec<String>)> {
+/// [`StoreError::ReservedPath`] for hidden folders (app state lives there),
+/// [`StoreError::TrashUnavailable`] with nothing changed.
+pub fn delete_folder(
+    root: &ProjectRoot,
+    path: &str,
+    how: Removal<'_>,
+) -> Result<(String, Vec<String>)> {
     // `pages` sent for `Pages`: the files it held are named under `Pages`.
     let rel = as_on_disk(&root.dir, &validate_project_path(path)?);
     if rel.split('/').any(|s| s.starts_with('.')) {
@@ -859,8 +908,8 @@ pub fn delete_folder(root: &ProjectRoot, path: &str) -> Result<(String, Vec<Stri
     collect(&full, &rel, &mut held)?;
     // Through descriptors from the project, no link on the way or in it
     // followed: a folder above it swapped for a link since the check above
-    // is refused, never what the link points at removed.
-    at::remove_tree(&root.dir, Path::new(&rel)).map_err(StoreError::from_file_io)?;
+    // is refused, never what the link points at removed or trashed.
+    how.apply(&root.dir, &rel)?;
     Ok((rel, held.into_iter().map(|f| f.name).collect()))
 }
 
@@ -1158,18 +1207,25 @@ mod tests {
     fn deleting_through_a_link_spares_what_it_points_to() {
         let tmp = tempfile::tempdir().unwrap();
         let root = linked(&tmp);
-        for name in ["l.html", "ld/b.html"] {
-            assert!(
-                matches!(delete_file(&root, name), Err(StoreError::FileNotFound)),
-                "{name}"
-            );
+        let bin = od_fs::trash::FolderBin::new(tmp.path().join("trash"));
+        for how in [Removal::Permanent, Removal::Trash(&bin)] {
+            for name in ["l.html", "ld/b.html"] {
+                assert!(
+                    matches!(delete_file(&root, name, how), Err(StoreError::FileNotFound)),
+                    "{name}"
+                );
+            }
+            for path in ["ld", "ld/sub"] {
+                assert!(
+                    matches!(
+                        delete_folder(&root, path, how),
+                        Err(StoreError::FileNotFound)
+                    ),
+                    "{path}"
+                );
+            }
         }
-        for path in ["ld", "ld/sub"] {
-            assert!(
-                matches!(delete_folder(&root, path), Err(StoreError::FileNotFound)),
-                "{path}"
-            );
-        }
+        assert!(bin.names().is_empty());
         untouched(&tmp);
     }
 
@@ -1401,7 +1457,7 @@ mod tests {
         fs::create_dir_all(tmp.path().join("a/b")).unwrap();
         fs::write(tmp.path().join("a/one.html"), b"1").unwrap();
         fs::write(tmp.path().join("a/b/two.css"), b"2").unwrap();
-        let (rel, mut held) = delete_folder(&root, "a").unwrap();
+        let (rel, mut held) = delete_folder(&root, "a", Removal::Permanent).unwrap();
         held.sort();
         assert_eq!(rel, "a");
         assert_eq!(held, ["a/b/two.css", "a/one.html"]);
@@ -1409,16 +1465,16 @@ mod tests {
 
         fs::create_dir_all(tmp.path().join(".od")).unwrap();
         assert!(matches!(
-            delete_folder(&root, ".od"),
+            delete_folder(&root, ".od", Removal::Permanent),
             Err(StoreError::ReservedPath)
         ));
         assert!(tmp.path().join(".od").exists());
         fs::write(tmp.path().join("f.txt"), b"x").unwrap();
         assert!(matches!(
-            delete_folder(&root, "f.txt"),
+            delete_folder(&root, "f.txt", Removal::Permanent),
             Err(StoreError::FileNotFound)
         ));
-        assert!(delete_folder(&root, "").is_err());
+        assert!(delete_folder(&root, "", Removal::Permanent).is_err());
     }
 
     /// A staged copy spells each name as `as_on_disk` would on the folder
