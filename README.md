@@ -64,7 +64,7 @@ The full walk-through, with what you see at each step, is in [Getting started](d
   <tr>
     <td width="50%" valign="top">
       <h3>Start from good material</h3>
-      169 skills, 174 templates and 152 design systems are included. Make your own design system from a website, a repo or a brand description.
+      169 skills, 173 templates and 152 design systems are included. Make your own design system from a website, a repo or a brand description.
     </td>
     <td width="50%" valign="top">
       <h3>Keep every version, export anywhere</h3>
@@ -191,7 +191,7 @@ reasons behind each choice in [docs/decisions.md](docs/decisions.md).
 ## License and credits
 
 Contour is licensed under the [Apache License 2.0](LICENSE), like OpenDesign. It is built on OpenDesign by
-nexu-io and contributors. The skills, design systems, 113 of the 174 templates, craft guides, plugins and
+nexu-io and contributors. The skills, design systems, 112 of the 173 templates, craft guides, plugins and
 prompts come from OpenDesign (commit `e03d5c2`) and keep their own licences and attribution. The other 61
 templates were made for Contour. [NOTICE](NOTICE) lists the bundled third-party code and the files Contour
 changed. [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES) holds the licence text of every Rust crate and

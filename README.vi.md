@@ -64,7 +64,7 @@ Hướng dẫn đầy đủ, ghi rõ mỗi bước sẽ thấy gì, ở [Getting
   <tr>
     <td width="50%" valign="top">
       <h3>Có sẵn chất liệu tốt</h3>
-      Kèm sẵn 169 skill, 174 template và 152 design system. Tự tạo design system riêng từ một website, một repo hay một đoạn mô tả thương hiệu.
+      Kèm sẵn 169 skill, 173 template và 152 design system. Tự tạo design system riêng từ một website, một repo hay một đoạn mô tả thương hiệu.
     </td>
     <td width="50%" valign="top">
       <h3>Giữ mọi phiên bản, export đủ kiểu</h3>
@@ -192,7 +192,7 @@ Tài liệu chi tiết viết bằng tiếng Anh.
 ## Giấy phép và ghi công
 
 Contour dùng [Apache License 2.0](LICENSE), giống OpenDesign. Contour xây trên OpenDesign của nexu-io và các
-contributor. Skill, design system, 113 trên 174 template, craft guide, plugin và prompt lấy từ OpenDesign
+contributor. Skill, design system, 112 trên 173 template, craft guide, plugin và prompt lấy từ OpenDesign
 (commit `e03d5c2`) và giữ nguyên giấy phép, ghi công gốc. 61 template còn lại làm riêng cho Contour.
 [NOTICE](NOTICE) liệt kê code bên thứ ba đi kèm và các file Contour đã sửa.
 [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES) chứa văn bản giấy phép của mọi Rust crate và asset đi kèm.

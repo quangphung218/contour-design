@@ -106,6 +106,37 @@ JSON object. Settings then show their defaults, onboarding does not open,
 and Contour saves nothing over the file, so what it held stays. Fix the
 file, or move it away and set Settings again.
 
+`media-config.json` (media provider keys) follows the same rule, with its own
+notice above every page. An MCP token file that cannot be read is not
+written over either: signing in or saving answers an error.
+
+### "The Trash is not available here; nothing was deleted"
+
+Deleting a project, file or folder moves it to the system Trash (Recycle
+Bin on Windows). Some places have none: a network volume, another disk, a
+Linux desktop without a trash folder. Contour then deletes nothing and asks
+**Delete permanently?** Answer it only if you do not need the files back.
+`od` and MCP deletes show the error and offer no permanent delete.
+
+A project opened from a folder (Open Folder, or the folder button) leaves
+that folder where it is: delete removes it from the list only.
+
+### "Changed elsewhere since you opened it"
+
+The Markdown or sketch editor saw a newer copy of the file on disk: the
+agent or another window wrote it after you opened it. **Reload** shows the
+new copy and drops what you typed; **Save anyway** writes your text over it.
+When you leave before choosing, Contour keeps your text in a copy next to
+the file, such as `notes (unsaved copy).md`, and says so.
+
+### "… is no longer supported. Pick another agent."
+
+Your settings, a chat or a routine names an agent CLI that Contour removed
+in 0.2.0-beta.85 (DeepSeek Harness, DeepSeek TUI, Reasonix, Trae, Grok
+Build, Codebuddy, MiMo, AtomCode, Vibe, Kilo, Hermes). Pick another agent in
+Settings ▸ Models & providers, the composer or the routine form. Nothing in
+the config is rewritten until you do.
+
 ## Ubuntu and other Linux
 
 ### The window is blank or white (Wayland, NVIDIA)
@@ -258,6 +289,14 @@ Chrome cannot start at all, export fails with "cannot start": at once when the b
 
 It needs `ffmpeg` on `PATH`, in Homebrew's folder, or at `OD_FFMPEG_PATH`:
 `brew install ffmpeg`.
+
+### A PNG export says "image scaled to …% to fit" or "image cut at … px"
+
+A PNG of a whole page is at most 20,000 px tall. A taller page is scaled
+down to fit, to 50% at the least, so a page up to 40,000 px stays whole.
+Past that the image stops at 40,000 px of the page, and the toast says
+where. JPEG and WebP work the same way with 8,192 px (whole up to a
+16,384 px page). For the whole page at full size, export PDF.
 
 ### The agent cannot run `"$OD_HYPERFRAMES_BIN" lint`
 
