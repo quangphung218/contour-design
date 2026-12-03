@@ -362,6 +362,42 @@ cargo bench -p od-server --bench sse_latency      # agent stdout → SSE latency
 cargo bench -p od-export --bench standalone       # standalone HTML export
 ```
 
+The main user paths, timed against a real release daemon (`scripts/bench`):
+daemon spawn → `/api/health`, Home cold in Chromium and WebKit, a 40-slide
+deck → slide 1, a brief sent → first token (a mock `claude` that answers at
+once), PDF and PPTX export of a 10-slide deck, an 8 s 1080p30 MP4 export
+first and again (the second from the download cache). `bench.yml` runs it
+every night on the Linux runner (and from the Actions tab, and on a pull
+request that changes `scripts/bench/**`): five runs of each, the medians
+compared with `scripts/bench/baseline.json`; red when a metric takes more
+than 2× its baseline (and over 50 ms more) or was not measured. The table
+is in the run summary.
+
+```bash
+(cd crates/od-ui/e2e && npm ci && npx playwright install chromium webkit)
+scripts/bench/run.sh --quick          # one run of each, then the table
+BENCH_SKIP_BUILD=1 scripts/bench/run.sh home deck   # some parts, no rebuild
+```
+
+It builds the release UI and `od` first (10–20 minutes cold, several GB of
+memory): on a 16 GB machine run it once, not in a loop. It needs Chrome,
+ffmpeg, perl and jq. Numbers on a dev machine differ from the runner's, so
+the table there is a rough guide; the baseline holds only runner numbers.
+To update the baseline (after a change that makes a path faster, or slower
+on purpose): run Bench from the Actions tab on `main`, download the run's
+`bench` artifact, copy its `baseline.json` (the run's medians and the run's
+URL) over `scripts/bench/baseline.json`, and open a pull request.
+
+The mock agent (`scripts/bench/agent/claude`) reads one line of stdin,
+not to EOF: Contour keeps the agent's stdin open (`--input-format
+stream-json`), and a mock that waits for EOF never answers.
+
+On a pull request that tests every crate, the last step of the Linux test
+job (`scripts/bench/test-time.sh`) warns, without failing, when the job
+took more than 1.5× the median of the same job in main's last 10 pushes
+(from its start to the end of Doc tests). A pull request that tests only
+some crates is not compared, nor one when fewer than 10 runs are found.
+
 ## Continuous integration
 
 CI has two tiers. **Pull requests run only the jobs their change needs**;
@@ -456,6 +492,7 @@ nightly reports them red; the tag is where they block. See [release.md](release.
 |---|---|---|
 | `docs.yml` | every pull request and push to `main` | `scripts/check-links.sh`, script tests, actionlint; commitlint over the PR's commits |
 | `linux-smoke.yml` | PRs touching `apps/desktop/**` or the smoke files; release (blocks the draft); manual | builds the AppImage and `.deb`, then `scripts/linux-smoke.sh` in ubuntu:22.04 and ubuntu:24.04 containers |
+| `bench.yml` | nightly at 20:00 UTC; PRs touching `scripts/bench/**`; manual | `scripts/bench/run.sh` on ubuntu-24.04: the main user paths against `scripts/bench/baseline.json`, red over 2× (Benchmarks above) |
 | `windows-smoke.yml` | PRs touching `apps/desktop/**`, the agent lookup or the smoke files; release (blocks the draft when the `.msi` built); manual | builds the `.msi`, then `scripts/windows-smoke.ps1` on windows-2025 and windows-2022 |
 
 ### Speed and stability

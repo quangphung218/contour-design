@@ -1,0 +1,16 @@
+#!/usr/bin/perl
+# Timing mock of the claude CLI: logs when it starts and when stdin closes,
+# then answers at once (no model), so the wait measured is Contour's own.
+use Time::HiRes qw(time);
+my $t0 = time;
+if (@ARGV && $ARGV[0] eq '--version') { print "mock-claude 1.0.0\n"; exit 0 }
+if (@ARGV >= 2 && $ARGV[0] eq '-p' && $ARGV[1] eq '--help') { print "usage: mock\n"; exit 0 }
+my ($sid, $prev) = ('', '');
+for (@ARGV) { $sid = $_ if $prev eq '--session-id' || $prev eq '--resume'; $prev = $_ }
+my $in = <STDIN>; my $t1 = time;
+$| = 1;
+print qq({"type":"system","subtype":"init","session_id":"$sid","model":"mock-1"}\n);
+print qq({"type":"assistant","message":{"id":"t-$$","role":"assistant","content":[{"type":"text","text":"first"}]}}\n);
+my $t2 = time;
+print qq({"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}\n);
+if (open(my $f, '>>', $ENV{MOCK_LOG} || '/dev/null')) { printf $f "%.4f %.4f %.4f %d\n", $t0, $t1, $t2, length($in) }
