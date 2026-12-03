@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A message sent while a new project's Studio is still opening no longer stays on "Starting the agent…" after its turn ends (#496).
+
 ## [0.2.0-beta.86] - 2026-12-03
 
 ### Highlights
