@@ -56,6 +56,10 @@ jobs:
     name: tests
     needs: check
     uses: ./.github/workflows/ci.yml
+    # What ci.yml's jobs ask for (the test job reads its run's job times).
+    permissions:
+      contents: read
+      actions: read
     with:
       only: release
       # `env` is not available here.
@@ -68,6 +72,10 @@ jobs:
     name: Windows build (does not block)
     needs: check
     uses: ./.github/workflows/ci.yml
+    # What ci.yml's jobs ask for (the test job reads its run's job times).
+    permissions:
+      contents: read
+      actions: read
     with:
       only: windows
       ref: ${{ github.event.inputs.tag || github.ref_name }}

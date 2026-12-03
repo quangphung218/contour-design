@@ -1,0 +1,20 @@
+{
+  "note": "Medians of scripts/bench/bench.mjs (N=5) on the GitHub ubuntu-24.04 runner, never a dev machine. Update: docs/development.md, Benchmarks.",
+  "source": "https://github.com/quangphung218/contour-design/actions/runs/47187447682",
+  "date": "2026-12-03",
+  "factor": 2,
+  "slack_ms": 50,
+  "metrics": {
+    "daemon_start_empty": 46.2,
+    "home_cold_chromium": 214,
+    "home_cold_webkit": 462.8,
+    "deck40_slide1_chromium": 65.7,
+    "deck40_slide1_webkit": 90.3,
+    "first_token": 42.4,
+    "export_pdf_deck10": 491.6,
+    "export_pptx_deck10": 1613.2,
+    "export_mp4_first": 23391.9,
+    "export_mp4_again": 1.6,
+    "daemon_start_seeded": 39.6
+  }
+}

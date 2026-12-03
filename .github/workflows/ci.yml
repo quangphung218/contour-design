@@ -260,6 +260,13 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.test-os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # actions: read for the job time check at the end (gh api). A job's
+    # permissions replace the workflow's, and a workflow that calls this one
+    # (nightly.yml, release.yml) must grant them too, even when the step
+    # does not run there.
+    permissions:
+      contents: read
+      actions: read
     env:
       # Into ./target, which rust-cache saves (as in the e2e job).
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -368,6 +375,17 @@ jobs:
           args=()
           for p in $PACKAGES; do args+=(-p "$p"); done
           if [ "${#args[@]}" -gt 0 ]; then cargo test --doc "${args[@]}"; fi
+      # A warning, never a failure: this job took more than 1.5× the median
+      # of the same job in main's last 10 pushes. Only a pull request that
+      # tests every crate is compared (main tests them all).
+      - name: Test job time
+        if: github.event_name == 'pull_request' && runner.os == 'Linux'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: test (${{ matrix.os }})
+          PACKAGES: ${{ needs.changes.outputs.packages }}
+        run: scripts/bench/test-time.sh
 
   # The Chrome tests on macOS: there a browser in an `.app` starts through
   # LaunchServices, which the Linux job never runs (v0.2.0-beta.42 shipped a

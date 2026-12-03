@@ -1,0 +1,124 @@
+# Speed guard: times the main user paths (scripts/bench/run.sh) against a
+# real daemon on the Linux runner, five runs each, and compares the medians
+# with scripts/bench/baseline.json. Red when a metric of the baseline took
+# more than 2× its baseline (and over 50 ms more), or was not measured. The
+# table goes into the run summary; results.json and a baseline.json made
+# from this run are kept as the `bench` artifact (docs/development.md,
+# Benchmarks: updating the baseline).
+# Runs every night after nightly.yml's start, from the Actions tab, and on
+# a pull request that changes the bench.
+name: Bench
+
+on:
+  schedule:
+    # 20:00 UTC, 03:00 in Vietnam.
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/bench/**"
+      - ".github/workflows/bench.yml"
+
+concurrency:
+  group: bench-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "4"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  bench:
+    name: bench (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Into ./target, which rust-cache saves.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: 1.100.0  # pinned: a new stable brings new clippy lints; bump by PR
+          targets: wasm32-unknown-unknown
+      # The release build has a cache of its own (the key holds the job).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: trunk
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/od-ui/e2e/package-lock.json
+      - name: npm packages
+        working-directory: crates/od-ui/e2e
+        run: ../../../scripts/ci-retry.sh npm ci --no-audit --no-fund
+      # Playwright's system packages and ffmpeg, as in ci.yml's e2e job.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: apt-cache
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            apt-${{ github.job }}-
+            apt-e2e-
+      - name: Linux packages (Playwright, ffmpeg)
+        id: deps
+        env:
+          APT_BUDGET_SECONDS: "600"
+        run: APT_ARCHIVES="$HOME/.cache/apt-archives" scripts/linux-deps.sh --playwright crates/od-ui/e2e ffmpeg
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || steps.deps.outcome == 'failure' || !startsWith(steps.apt-cache.outputs.cache-matched-key, format('apt-{0}-', github.job))) && steps.deps.outputs.archives-changed == 'true' }}
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Playwright browsers
+        working-directory: crates/od-ui/e2e
+        run: ../../../scripts/ci-retry.sh timeout 300 npx playwright install chromium webkit
+      - name: Chrome and ffmpeg
+        run: |
+          google-chrome --version
+          ffmpeg -version | head -n1
+      - name: Bench
+        id: bench
+        env:
+          BENCH_OUT: ${{ runner.temp }}/bench
+        run: scripts/bench/run.sh
+      - name: Summary and artifact
+        if: ${{ !cancelled() }}
+        env:
+          OUT: ${{ runner.temp }}/bench
+          RESULT: ${{ steps.bench.outcome }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "## Bench: $RESULT"
+            echo
+            echo "Commit $GITHUB_SHA, medians of 5 runs in ms; red over 2× the baseline (scripts/bench/baseline.json)."
+            echo
+            if [ -s "$OUT/table.md" ]; then cat "$OUT/table.md"; else echo "No table: the bench did not get to compare (see the Bench step's log)."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -s "$OUT/results.json" ]; then
+            scripts/bench/compare.sh --baseline "$OUT/results.json" "$RUN" > "$OUT/baseline.json" || rm -f "$OUT/baseline.json"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: bench
+          path: |
+            ${{ runner.temp }}/bench/results.json
+            ${{ runner.temp }}/bench/baseline.json
+            ${{ runner.temp }}/bench/table.md
+            ${{ runner.temp }}/bench/bench.log
+          if-no-files-found: ignore
+          retention-days: 30

@@ -209,6 +209,30 @@ check "nightly reads only (no issue, no comment)" 'grep -qx "permissions: {\"con
 check "nightly reports even when CI failed" 'grep -qx "report needs ci always: true" "$work/out"'
 check "nightly opens no issue" '! grep -qiE "gh issue|issues:" "$workflows/nightly.yml"'
 
+# A workflow that calls ci.yml grants every permission ci.yml or one of
+# its jobs asks for: else GitHub refuses to load the caller (every job,
+# even one its `if` skips), and nightly and release run nothing.
+ruby -ryaml -e '
+  rank = { "none" => 0, "read" => 1, "write" => 2 }
+  ci = YAML.load_file(ARGV[0])
+  want = Hash.new(0)
+  ([ci["permissions"]] + ci["jobs"].values.map { |j| j["permissions"] }).compact.each do |p|
+    p.each { |k, v| want[k] = [want[k], rank[v.to_s]].max }
+  end
+  ARGV[1..].each do |f|
+    wf = YAML.load_file(f)
+    (wf["jobs"] || {}).each do |name, j|
+      next unless j["uses"].to_s == "./.github/workflows/ci.yml"
+      have = j["permissions"] || wf["permissions"] || {}
+      short = want.select { |k, v| rank[have[k].to_s].to_i < v }.keys
+      puts "#{File.basename(f)} #{name}: grants #{have.inspect}, short of #{short.join(",")}" unless short.empty?
+    end
+  end
+' "$ci" "$workflows"/*.yml > "$work/out" 2>&1
+check "every workflow that calls ci.yml grants the permissions its jobs ask for" '[ ! -s "$work/out" ]'
+grep -l "uses: ./.github/workflows/ci.yml" "$workflows"/*.yml | wc -l | tr -d " " > "$work/out"
+check "nightly.yml and release.yml call ci.yml (the check above reads them)" 'grep -qx 2 "$work/out"'
+
 # Playwright's `--with-deps` runs its own `sudo apt-get`: no time limit
 # (`timeout` stopped npx but left that apt-get holding the dpkg lock), no
 # retry, no .deb cache; on 18-19/11 it took 35 to 44 minutes. The e2e job

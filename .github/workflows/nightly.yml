@@ -24,6 +24,10 @@ jobs:
   ci:
     name: full CI
     uses: ./.github/workflows/ci.yml
+    # What ci.yml's jobs ask for (the test job reads its run's job times).
+    permissions:
+      contents: read
+      actions: read
     with:
       only: full
 
