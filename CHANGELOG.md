@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- MP4 export captures frames in up to four browser tabs at once: an 8 s 1080p film now takes 8 s instead of 26 s (#505).
+
 ### Removed
 
 - The Projects board view, the first-design hint, the brand font banner, Home's typed placeholder and the JSX exports; `.jsx` previews stay (#499).
