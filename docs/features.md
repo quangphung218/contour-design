@@ -161,7 +161,7 @@ Files go to the current folder by default; `--out -` writes to stdout.
 | `zip` | the whole project (or `--root <folder>`) | — |
 | `pdf` | raster PDF, one page per slide | Chrome |
 | `pdf-vector` | vector PDF through the print pipeline | Chrome |
-| `image` | PNG/JPEG of one slide (`--index`), the whole deck stacked, or the page; a page taller than 20,000 px is scaled to fit | Chrome |
+| `image` | PNG/JPEG of one slide (`--index`), the whole deck stacked, or the page; a page taller than 20,000 px (JPEG 8,192 px) is scaled to fit | Chrome |
 | `pptx` | PowerPoint, one image per slide, speaker notes in each notes page | Chrome |
 | `pptx-editable` | PowerPoint with native text boxes and shapes, speaker notes kept | Chrome |
 | `mp4` | video from a HyperFrames composition, with its local `<audio>` tracks mixed in (Export ▸ MP4, `od export --format mp4` and `od media generate` alike) | Chrome, `ffmpeg`; 4.4 or newer for a film with 2 or more audio tracks |

@@ -12,7 +12,7 @@ Contour biến một mô tả thành thiết kế: trang web, prototype, slide d
 
 - Các chip đầu ra (Prototype, Slide deck, Tài liệu, Ảnh, Video…) quyết định agent làm gì. Chip media có thêm tỉ lệ, thời lượng, độ phân giải.
 - **+** đính file, plugin, skill, MCP server hoặc tài nguyên trong thư viện media. Gõ **@** để nhắc tới các thứ đó ngay trong câu, **/** để gọi lệnh.
-- **Gợi ý** đề xuất một điểm bắt đầu theo những gì đã làm. Các tab bên dưới mở thiết kế, template, design system và template prompt ảnh hoặc video.
+- Các tab bên dưới mở thiết kế, template, design system và template prompt ảnh hoặc video.
 
 ## Studio
 

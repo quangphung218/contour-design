@@ -320,9 +320,9 @@ Chrome, Edge or Chromium installed; MP4 also needs `ffmpeg`. Details in
   desktop notification.
 - **Search or run a command.** Press Cmd/Ctrl+K to find a project, a
   conversation or a command. Accents and case do not matter.
-- **Desktop menu.** File ▸ New Design (Cmd+N), New Conversation
-  (Shift+Cmd+N), Open Folder… and Import ZIP…; View ▸ Back (Cmd+[) and
-  Forward (Cmd+]).
+- **Desktop menu.** File ▸ New Design (Cmd/Ctrl+N), New Conversation
+  (Shift+Cmd/Ctrl+N), Open Folder… and Import ZIP…; View ▸ Back (Cmd+[) and
+  Forward (Cmd+]), Alt+← and Alt+→ on Windows and Linux.
 - **Delete.** A deleted project, file or folder goes to the system Trash
   (Recycle Bin on Windows), so you can put it back.
 - **Side chat.** The round button at the bottom right of the preview asks

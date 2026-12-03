@@ -12,7 +12,7 @@ Contour turns a description into a design: pages, prototypes, slide decks, docum
 
 - The output chips (Prototype, Slide deck, Document, Image, Video…) set what the agent makes. Media chips show ratio, duration and resolution.
 - **+** attaches files, a plugin, a skill, an MCP server or assets from your media library. Type **@** to mention the same things inline, **/** for commands.
-- **Recommended for you** suggests a starter based on what you made before. The tabs below open your designs, templates, design systems and image or video prompt templates.
+- The tabs below open your designs, templates, design systems and image or video prompt templates.
 
 ## Studio
 

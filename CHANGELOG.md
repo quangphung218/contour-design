@@ -10,9 +10,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Highlights
 
-- **Studio dialogs keep the keyboard.** Tab stays inside an open dialog, and the page behind it waits until the dialog closes.
-- **A second MP4 download is instant.** Exporting the same film again hands over the earlier render instead of recording it again.
-- **Page data stays safe.** Writing over a page keeps its old text, and an unreadable app-config.json is never overwritten.
+- **Deleted projects and files go to the system Trash.** Put them back from Trash or the Recycle Bin (#487).
+- **The editor never saves over a newer file.** Markdown and sketches offer Reload or Save anyway, or keep an unsaved copy (#484).
+- **Desktop File and View menus.** New Design, New Conversation, Import ZIP, Back and Forward, with their keys (#486).
+- **Search ignores accents and case.** `cai dat` finds Cài đặt in the palette, Projects and Templates (#488).
 
 ### Added
 
