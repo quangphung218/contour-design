@@ -252,6 +252,12 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
     ),
     (
         "crates/od-store/src/files.rs",
+        "fn write_atomic_over(",
+        Rule::UnspelledWrite,
+        "the write itself: every caller spells its target first",
+    ),
+    (
+        "crates/od-store/src/files.rs",
         "Ok(fs::create_dir_all(&self.dir)?)",
         Rule::PathWrite,
         "the project folder itself, which is followed by design (a user's \
@@ -273,7 +279,7 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
     ),
     (
         "crates/od-store/src/files.rs",
-        "fn write_named(",
+        "fn write_named_over(",
         Rule::UnspelledWrite,
         "its callers spell the name first, which `UnspelledName` checks",
     ),
@@ -392,6 +398,7 @@ const WRITES_CHECKED: &[&str] = &["crates/od-store/src/files.rs"];
 const WRITE_CALLS: &[&str] = &[
     "root.resolve(",
     "write_atomic(",
+    "write_atomic_over(",
     "at::rename(",
     "at::remove_tree(",
     "at::remove_file(",
@@ -555,6 +562,8 @@ const DECIDE_CALLS: &[(&str, usize)] = &[
 const ACT_CALLS: &[(&str, usize)] = &[
     ("files::write_file(", 1),
     ("files::write_file_exact(", 1),
+    ("files::write_file_if(", 1),
+    ("files::write_file_exact_if(", 1),
     ("files::create_file_exact(", 1),
     ("files::delete_file(", 1),
     ("files::rename_file(", 1),

@@ -199,7 +199,7 @@ fn run(first: &Page, ops: &[Op]) -> Result<(), TestCaseError> {
                 let now = slides::moved(&m.disk, from, to);
                 let written = text(&now);
                 s.edit_html_tracked::<StoreError>(&p, FILE, "move", &follow(Some(&known)), |_| {
-                    Ok(written)
+                    Ok(written.clone())
                 })
                 .unwrap();
                 let before = m.disk.clone();

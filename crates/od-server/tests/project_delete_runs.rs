@@ -14,14 +14,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Writes `late.txt` in its cwd a second after it starts, unless stopped
-/// first. On SIGTERM it takes half a second to end, noting it in the mocks
-/// folder (`term-<pid>`) and in its cwd (`stopped.txt`): a delete that does
-/// not wait would move the folder while it still writes.
+/// first. On SIGTERM it takes a second and a half to end, noting it in the
+/// mocks folder (`term-<pid>`) and in its cwd (`stopped.txt`): a delete
+/// that does not wait would move the folder while it still writes, and one
+/// that stops a run started meanwhile only once the first has ended would
+/// let it write `late.txt`.
 fn agent(mocks: &Path) -> String {
     format!(
         r#"{PROBES}
 IFS= read -r line
-trap 'echo x > "{mocks}/term-$$"; sleep 0.5; echo stopped > stopped.txt; exit 0' TERM
+trap 'echo x > "{mocks}/term-$$"; sleep 1.5; echo stopped > stopped.txt; exit 0' TERM
 ( sleep 1; echo late > late.txt ) &
 printf '{{"type":"system","subtype":"init","session_id":"s","model":"mock"}}\n'
 sleep 300 &
@@ -147,7 +149,12 @@ async fn a_run_started_while_the_delete_waits_is_stopped_too() {
     tokio::time::timeout(Duration::from_secs(10), term)
         .await
         .expect("the first run was never stopped");
-    let second = running(&d, &project).await;
+    // Not waited on: it is stopped as soon as the delete sees it, maybe
+    // before its agent is up.
+    let second = d
+        .start(json!({"agentId": "claude", "projectId": project, "message": "go"}))
+        .await
+        .run_id;
 
     assert_eq!(deleting.await.unwrap(), 200);
     assert_eq!(status(&d, &first), RunStatus::Canceled);

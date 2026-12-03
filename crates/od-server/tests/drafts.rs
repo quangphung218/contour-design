@@ -648,3 +648,43 @@ async fn an_upload_one_file_of_which_fails_keeps_none() {
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["files"][0]["path"], "comments/a.png", "Try again: {v}");
 }
+
+/// The agent writes the page (its shell: no lock of the store) once the
+/// edit's page is made and before it is moved into place: the edit is made
+/// again on the agent's page, where its element is gone, so nothing is
+/// written and its image goes back to the draft (od-server invariant 7).
+#[tokio::test]
+async fn a_manual_write_raced_by_an_agent_gives_its_image_back() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files"),
+            &json!({"name": "index.html", "content": "<!doctype html><html><body><img src=\"x.png\"></body></html>"}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let img = upload(&d, &project, "hero.png", Some("s1")).await["files"][0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = d.data.join("projects").join(&project).join("index.html");
+    let at = page.clone();
+    let agent = "<!doctype html><html><body><p>agent</p></body></html>";
+    od_store::files::agent_hook::arm(&page, 1, move || std::fs::write(&at, agent).unwrap());
+    assert!(write_src(&d, &project, &img, &[&img]).await >= 400);
+    assert!(
+        !od_store::files::agent_hook::armed(&page),
+        "the agent never wrote"
+    );
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), agent);
+    assert!(
+        !zip_names(&d, &project).await.contains(&img),
+        "still the page's"
+    );
+    assert_eq!(release(&d, &project, "s1").await, 200);
+    assert!(
+        !files(&d, &project).await.contains(&img),
+        "the draft's image stayed"
+    );
+}

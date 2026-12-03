@@ -290,6 +290,63 @@ pub fn flush_staged(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A test's agent: a write straight to disk (an agent's shell, no store,
+/// no lock) made at the moment [`write_atomic`] has its temp file for a
+/// path ready and has not yet moved it into place. Built for this crate's
+/// tests and, with the `test-hooks` feature (a dev-dependency only), for
+/// the daemon's.
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod agent_hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    type Hook = (PathBuf, usize, Box<dyn FnMut() + Send>);
+
+    /// Keyed by the whole path: tests running at once never meet.
+    static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
+
+    fn hooks() -> std::sync::MutexGuard<'static, Vec<Hook>> {
+        HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Runs `write` the next `times` times the store writes `path`.
+    pub fn arm(path: &Path, times: usize, write: impl FnMut() + Send + 'static) {
+        let mut hooks = hooks();
+        hooks.retain(|(at, _, _)| at != path);
+        hooks.push((path.to_owned(), times, Box::new(write)));
+    }
+
+    /// Whether a write armed at `path` has not run yet.
+    #[must_use]
+    pub fn armed(path: &Path) -> bool {
+        hooks().iter().any(|(at, _, _)| at == path)
+    }
+
+    /// Forgets what is armed at `path`.
+    pub fn disarm(path: &Path) {
+        hooks().retain(|(at, _, _)| at != path);
+    }
+
+    pub(super) fn fire(path: &Path) {
+        let hook = {
+            let mut hooks = hooks();
+            hooks
+                .iter()
+                .position(|(at, _, _)| at == path)
+                .map(|i| hooks.swap_remove(i))
+        };
+        // Run with the list unlocked: the write may go through the store.
+        if let Some((at, times, mut write)) = hook {
+            write();
+            if times > 1 {
+                hooks().push((at, times - 1, write));
+            }
+        }
+    }
+}
+
 /// How [`write_atomic`] puts the finished temp file in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -313,31 +370,98 @@ fn write_atomic(
     place: Place,
     durability: Durability,
 ) -> Result<()> {
+    match write_atomic_over(base, rel, bytes, place, durability, None)? {
+        Over::Written(()) => Ok(()),
+        // Nothing was expected, so nothing moved.
+        Over::Moved(_) => Err(StoreError::Conflict("the file moved on".to_owned())),
+    }
+}
+
+/// What a write over a page found once its bytes were ready.
+#[derive(Debug)]
+pub enum Over<T> {
+    /// Written.
+    Written(T),
+    /// Not written: the file no longer held what the caller read (an
+    /// agent's shell wrote or deleted it meanwhile). It holds this now
+    /// (`None`: no file).
+    Moved(Option<Vec<u8>>),
+}
+
+/// The most [`holds_now`] reads to compare: a page past it cannot be
+/// compared, so it is not written over.
+const MAX_COMPARE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What `name` in `dir` holds, read with no link followed and no wait on a
+/// FIFO (`None`: nothing there). A link, a FIFO, a folder or a file past
+/// [`MAX_COMPARE_BYTES`] there cannot be compared: `BadRequest`.
+fn holds_now(dir: &Dir, name: &OsStr) -> Result<Option<Vec<u8>>> {
+    let unreadable =
+        || StoreError::BadRequest("the file is no longer one that can be written over".to_owned());
+    match od_fs::nofollow::read_file(&dir.path().join(name), MAX_COMPARE_BYTES) {
+        Ok(Some(read)) => Ok(Some(read.bytes)),
+        // Not opened: no file there, or one that is no regular file (a
+        // link, a FIFO, a folder), which cannot be compared.
+        Ok(None) if matches!(dir.kind_of(name), Ok(None)) => Ok(None),
+        Ok(None) | Err(od_fs::nofollow::TreeError::TooLarge) => Err(unreadable()),
+        Err(od_fs::nofollow::TreeError::Io(e)) => Err(StoreError::from_read_io(e)),
+    }
+}
+
+/// [`write_atomic`]; with `was` given (an overwrite only), the target is
+/// read again once the temp file is ready, right before the rename, and
+/// replaced only while it still holds `was` (`None`: no file). An agent's
+/// shell writes a page with no lock of the store, so this compare is what
+/// keeps its write from being overwritten unseen. The window left is from
+/// that read to the `rename`: no write, no sync between them.
+fn write_atomic_over(
+    base: &Path,
+    rel: &str,
+    bytes: &[u8],
+    place: Place,
+    durability: Durability,
+    was: Option<Option<&[u8]>>,
+) -> Result<Over<()>> {
     let (dirs, name) = at::split(Path::new(rel)).map_err(|_| StoreError::InvalidPath)?;
     let dir = Dir::open_made(base, &dirs.iter().collect::<PathBuf>())?;
     let tmp = format!(".od-tmp-{}", uuid::Uuid::new_v4().simple());
     let tmp = OsStr::new(&tmp);
-    let result = (|| -> std::io::Result<()> {
+    let ready = (|| -> std::io::Result<()> {
         let mut file = dir.new_file(tmp)?;
         file.write_all(bytes)?;
         sync_now(&file, durability)?;
         drop(file);
-        match place {
-            Place::Overwrite => dir.rename(tmp, &dir, name),
-            Place::CreateNew => place_new(
-                bytes,
-                durability,
-                || dir.hard_link(tmp, &dir, name),
-                || dir.new_file(name),
-            ),
-        }
+        Ok(())
     })();
+    #[cfg(any(test, feature = "test-hooks"))]
+    agent_hook::fire(&base.join(rel));
+    let moved = match (&ready, was) {
+        (Ok(()), Some(was)) if place == Place::Overwrite => match holds_now(&dir, name) {
+            Ok(now) if now.as_deref() == was => None,
+            Ok(now) => Some(Ok(now)),
+            Err(err) => Some(Err(err)),
+        },
+        _ => None,
+    };
+    if let Some(moved) = moved {
+        let _ = dir.remove_file(tmp);
+        return moved.map(Over::Moved);
+    }
+    let result = ready.and_then(|()| match place {
+        Place::Overwrite => dir.rename(tmp, &dir, name),
+        Place::CreateNew => place_new(
+            bytes,
+            durability,
+            || dir.hard_link(tmp, &dir, name),
+            || dir.new_file(name),
+        ),
+    });
     if place == Place::CreateNew || result.is_err() {
         let _ = dir.remove_file(tmp);
     }
     match result {
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(StoreError::FileExists),
-        other => Ok(other?),
+        other => Ok(Over::Written(other?)),
     }
 }
 
@@ -453,6 +577,48 @@ pub fn write_file_exact(root: &ProjectRoot, name: &str, bytes: &[u8]) -> Result<
     write_named(root, exact, bytes, true, None, Durability::Now)
 }
 
+/// [`write_file_exact`] only over a file that still holds `was` (`None`:
+/// no file) once the new bytes are ready to move into place: else nothing
+/// is written and [`Over::Moved`] tells what the file holds now.
+///
+/// # Errors
+/// As [`write_file_exact`]; `BadRequest` when the file there can no
+/// longer be compared (a link, a FIFO, too large).
+pub fn write_file_exact_if(
+    root: &ProjectRoot,
+    name: &str,
+    bytes: &[u8],
+    was: Option<&[u8]>,
+) -> Result<Over<ProjectFile>> {
+    let exact = as_on_disk(&root.dir, &validate_project_path(name)?);
+    write_named_over(root, exact, bytes, true, None, Durability::Now, Some(was))
+}
+
+/// [`write_file`] (overwriting) only over a file that still holds `was`,
+/// as [`write_file_exact_if`].
+///
+/// # Errors
+/// As [`write_file_exact_if`].
+pub fn write_file_if(
+    root: &ProjectRoot,
+    name: &str,
+    bytes: &[u8],
+    artifact_manifest: Option<&Value>,
+    was: Option<&[u8]>,
+) -> Result<Over<ProjectFile>> {
+    assert_visible_for_import(name, root.imported)?;
+    let rel = as_on_disk(&root.dir, &sanitize_path(name)?);
+    write_named_over(
+        root,
+        rel,
+        bytes,
+        true,
+        artifact_manifest,
+        Durability::Now,
+        Some(was),
+    )
+}
+
 /// Creates `name` at exactly that path (validated, not sanitized), never
 /// overwriting: an import keeps the names its pages link to.
 ///
@@ -489,6 +655,31 @@ fn write_named(
     artifact_manifest: Option<&Value>,
     durability: Durability,
 ) -> Result<ProjectFile> {
+    match write_named_over(
+        root,
+        rel,
+        bytes,
+        overwrite,
+        artifact_manifest,
+        durability,
+        None,
+    )? {
+        Over::Written(file) => Ok(file),
+        Over::Moved(_) => Err(StoreError::Conflict("the file moved on".to_owned())),
+    }
+}
+
+/// [`write_named`]; with `was`, only over a file that still holds it
+/// ([`write_atomic_over`]).
+fn write_named_over(
+    root: &ProjectRoot,
+    rel: String,
+    bytes: &[u8],
+    overwrite: bool,
+    artifact_manifest: Option<&Value>,
+    durability: Durability,
+    was: Option<Option<&[u8]>>,
+) -> Result<Over<ProjectFile>> {
     root.ensure_exists()?;
     let target = root.resolve(&rel)?;
     if target.is_dir() {
@@ -505,7 +696,9 @@ fn write_named(
     } else {
         Place::CreateNew
     };
-    write_atomic(&root.dir, &rel, bytes, place, durability)?;
+    if let Over::Moved(now) = write_atomic_over(&root.dir, &rel, bytes, place, durability, was)? {
+        return Ok(Over::Moved(now));
+    }
     if let Some(manifest) = manifest {
         root.resolve(&sidecar_rel)?;
         write_atomic(
@@ -517,7 +710,7 @@ fn write_named(
         )?;
     }
     let meta = fs::metadata(&target)?;
-    Ok(describe(&root.real_dir(), rel, &meta))
+    Ok(Over::Written(describe(&root.real_dir(), rel, &meta)))
 }
 
 /// How a delete the user asked for removes what it names (#449).

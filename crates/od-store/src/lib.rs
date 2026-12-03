@@ -2,6 +2,8 @@
 //! directory layout, project folders, file version history, and the safe
 //! path resolution every file operation goes through.
 
+#[cfg(test)]
+mod agent_write_tests;
 pub mod chat;
 pub mod comment_pages;
 pub mod comments;
