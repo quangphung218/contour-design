@@ -14,6 +14,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- An agent's edit to a page made during a Restore, Manual edit or Save is kept in History or refused, never silently overwritten (#502).
 - Deleting a project now stops its running agents first, so none keeps writing into the folder moved to the Trash (#497).
 - Leaving the Studio while its tab bar was measuring no longer panics the page.
 - A message sent while a new project's Studio is still opening no longer stays on "Starting the agent…" after its turn ends (#496).
