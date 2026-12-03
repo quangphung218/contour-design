@@ -222,11 +222,18 @@ async fn a_runs_lines_carry_its_run_id_and_the_request_that_started_it() {
     );
     assert!(why[0].contains("exit_code=Some(3)"), "{}", why[0]);
     assert!(why[0].contains("category=Some("), "{}", why[0]);
-    // The failed run leads Report Issue and Export diagnostics.
-    assert_eq!(
-        od_server::routes::manage::diagnostics::lookup_id(None).as_deref(),
-        Some(run.run_id.as_str())
-    );
+    // The failed run leads Report Issue and Export diagnostics. The run's
+    // `end` event goes out before its task is reaped and remembered
+    // (`routes/runs.rs:persist_run`), so wait a moment for it.
+    let mut led = None;
+    for _ in 0..100 {
+        led = od_server::routes::manage::diagnostics::lookup_id(None);
+        if led.as_deref() == Some(run.run_id.as_str()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(led.as_deref(), Some(run.run_id.as_str()));
     // The engine's own lines sit in the run's span, not only name it.
     assert!(
         lines
