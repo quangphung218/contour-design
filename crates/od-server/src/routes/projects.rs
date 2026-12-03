@@ -109,6 +109,9 @@ async fn delete_stopping_runs(state: AppState, id: String, permanent: bool) -> A
     if left > 0 {
         tracing::warn!(project = %id, left, "runs still going as the project is deleted");
     }
+    // Its shells too: a command still running there would write on into the
+    // moved folder until the terminal's kill grace ends.
+    state.platform.terminals.close_project(&id).await;
     let pid = id.clone();
     state
         .blocking(move |s| {
@@ -124,8 +127,6 @@ async fn delete_stopping_runs(state: AppState, id: String, permanent: bool) -> A
             Ok(())
         })
         .await?;
-    // Its shells would keep running in a folder that is gone.
-    state.platform.terminals.close_project(&id).await;
     Ok(())
 }
 
