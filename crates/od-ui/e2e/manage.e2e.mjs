@@ -297,7 +297,9 @@ try {
   assert.ok(!left.includes(extra3.project.id) && left.includes(extra4.project.id), 'only the one the Trash took went');
   await page.getByTestId('confirm-delete-for-good').click();
   await until(async () => !(await api('/api/projects')).body.projects.some((p) => p.id === extra4.project.id), 'deleted for good');
-  assert.deepEqual(deletes, [extra3.project.id, extra4.project.id, `${extra4.project.id}?permanent=true`]);
+  // The two Trash deletes go out together, in either order; the permanent one comes after.
+  assert.deepEqual([...deletes.slice(0, 2)].sort(), [extra3.project.id, extra4.project.id].sort());
+  assert.deepEqual(deletes.slice(2), [`${extra4.project.id}?permanent=true`]);
   const card5 = page.locator(`[data-project="${extra5.project.id}"]`);
   await card5.getByTestId('project-card-menu').click();
   await card5.getByTestId('project-delete').click();

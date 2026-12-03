@@ -241,7 +241,7 @@ try {
   await until(async () => (await api('/api/media/config')).body.providers.minimax?.model !== 'speech-02-hd', 'minimax cleared');
   cfg = (await api('/api/media/config')).body.providers;
   assert.equal(cfg.fal.configured, true, 'Clear keeps the other providers');
-  assert.equal(await page.getByTestId('provider-model-minimax').inputValue(), '', 'the model field emptied');
+  await until(async () => (await page.getByTestId('provider-model-minimax').inputValue()) === '', 'the model field emptied');
   const file = JSON.parse(readFileSync(join(data, 'media-config.json'), 'utf8'));
   assert.equal(file.providers.tavily.apiKey, 'tvly-old-1', 'the retired entry stays in the file');
   results.settingsKeyDropped = 'ok';
