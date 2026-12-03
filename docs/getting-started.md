@@ -319,7 +319,12 @@ Chrome, Edge or Chromium installed; MP4 also needs `ffmpeg`. Details in
   on the routine's last run in **Automations**. A hidden window also gets a
   desktop notification.
 - **Search or run a command.** Press Cmd/Ctrl+K to find a project, a
-  conversation or a command.
+  conversation or a command. Accents and case do not matter.
+- **Desktop menu.** File ▸ New Design (Cmd+N), New Conversation
+  (Shift+Cmd+N), Open Folder… and Import ZIP…; View ▸ Back (Cmd+[) and
+  Forward (Cmd+]).
+- **Delete.** A deleted project, file or folder goes to the system Trash
+  (Recycle Bin on Windows), so you can put it back.
 - **Side chat.** The round button at the bottom right of the preview asks
   the same agent on the side; the main chat keeps its place.
 - **Settings.** Models & providers, permissions, appearance (light, dark,

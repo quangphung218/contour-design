@@ -51,7 +51,13 @@ history.
 
 **Projects** (left rail) lists every project as a grid, list or kanban board
 by run status. Rename, duplicate, delete (also several at once), filter and
-sort; **Cmd/Ctrl+K** searches projects and conversations.
+sort; **Cmd/Ctrl+K** searches projects and conversations. Search ignores
+accents and case: `cai dat` finds *Cài đặt*.
+
+- **Delete** moves a project and its folder to the system Trash (Recycle Bin
+  on Windows), where you can put it back. A project opened from a folder
+  only leaves the list; its folder stays. Where there is no Trash (a network
+  volume, some Linux desktops), Contour asks before deleting permanently.
 
 - **Open a folder as a project**: File ▸ Open Folder… (Cmd+O) in the
   desktop app, or the folder button on Projects.
@@ -124,8 +130,13 @@ od lint <project-id> [file] --fail-on p1    # exit 1 on findings at p1 or worse
 ## Files, tabs and terminal
 
 - **File panel**: tree, breadcrumb, upload, drag and drop, paste as a file,
-  folders, move, download as ZIP, copy path, delete; group by kind.
+  folders, move, download as ZIP, copy path, delete (to the Trash, as
+  projects); group by kind.
 - **New sketch** and **new document** (Markdown from a template).
+- **Markdown and sketch editors** save as you type, but never over a newer
+  file: when the agent or another window wrote it since you opened it, the
+  editor says *Changed elsewhere* and offers **Reload** or **Save anyway**.
+  Leaving before you choose keeps your text in `<name> (unsaved copy)`.
 - **Tabs** for files, with a "+" launcher, Cmd/Ctrl+P quick switcher and
   Cmd/Ctrl+1…9.
 - **Terminal tab** (`>_`): your shell (or `OD_TERMINAL_SHELL`) in the
@@ -150,9 +161,9 @@ Files go to the current folder by default; `--out -` writes to stdout.
 | `zip` | the whole project (or `--root <folder>`) | — |
 | `pdf` | raster PDF, one page per slide | Chrome |
 | `pdf-vector` | vector PDF through the print pipeline | Chrome |
-| `image` | PNG/JPEG of one slide (`--index`), the whole deck stacked, or the page | Chrome |
-| `pptx` | PowerPoint, one image per slide | Chrome |
-| `pptx-editable` | PowerPoint with native text boxes and shapes | Chrome |
+| `image` | PNG/JPEG of one slide (`--index`), the whole deck stacked, or the page; a page taller than 20,000 px is scaled to fit | Chrome |
+| `pptx` | PowerPoint, one image per slide, speaker notes in each notes page | Chrome |
+| `pptx-editable` | PowerPoint with native text boxes and shapes, speaker notes kept | Chrome |
 | `mp4` | video from a HyperFrames composition, with its local `<audio>` tracks mixed in (Export ▸ MP4, `od export --format mp4` and `od media generate` alike) | Chrome, `ffmpeg`; 4.4 or newer for a film with 2 or more audio tracks |
 
 The UI also exports Markdown, a React component as standalone HTML (React
@@ -174,7 +185,7 @@ browser ([decisions.md](decisions.md) §2).
   watch the phased generation; review (Looks good / Needs work); browse the
   kit (Showcase, Tokens, `DESIGN.md`); upload fonts and logos; set a default
   for new chats; download or edit with the agent.
-- **Templates**: 174 design templates (113 from OpenDesign `e03d5c2`, 61 made for Contour) with live previews and filters, plus
+- **Templates**: 173 design templates (112 from OpenDesign `e03d5c2`, 61 made for Contour) with live previews and filters, plus
   image and video prompt templates (Copy prompt) and your saved templates.
 - **Plugins**: list and detail pages, Use and Remix, input forms, add from a
   prompt, a link or a folder.
@@ -409,6 +420,9 @@ files under the data folder and the API returns them masked.
   quit while they ran; the files they wrote are kept and listed.
 - The window follows the system theme and opens on a splash screen while
   the daemon starts.
+- A Studio dialog keeps the keyboard: Tab and Shift+Tab move inside it, the
+  page behind waits until it closes, and focus goes back to the button that
+  opened it.
 
 ## Keyboard shortcuts
 
@@ -486,3 +500,8 @@ connectors (Composio), Orbit digests, Figma import, marketplace and registry,
 the floating pet, the built-in browser tab, Web Clipper, xAI OAuth, team
 spaces and sharing, deploy to Vercel/Cloudflare, cloud sign-in and
 background auto-update (Check for Updates looks, and Update now installs, only when clicked). [parity.md](parity.md) marks them N/A.
+
+Removed in 0.2.0-beta.85, each with its reason in [parity.md](parity.md):
+GenUI surfaces, Crystallize and Live artifacts; eleven agent CLIs (see
+[Agents](#agents)); ten media providers and Tavily research (see
+[Media](#media)). Data they left in the data folder stays there, unread.
