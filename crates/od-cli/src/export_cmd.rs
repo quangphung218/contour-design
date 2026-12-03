@@ -109,7 +109,13 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
         name,
         mime,
         audio_tracks,
+        page_fit,
     } = download;
+    // A long page that did not fit is said on stderr (#450): stdout keeps
+    // the image (`--out -`) or the one JSON line (`--json`).
+    if let Some(fit) = page_fit {
+        eprintln!("note: {}", fit.describe());
+    }
     let target = match args.out {
         _ if args.look => {
             let dir = std::env::var_os(LOOK_DIR_ENV).filter(|d| !d.is_empty());
@@ -135,7 +141,7 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
     if json {
         println!(
             "{}",
-            json!({ "path": target, "bytes": bytes.len(), "contentType": mime, "audioTracks": audio_tracks })
+            json!({ "path": target, "bytes": bytes.len(), "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit })
         );
     } else {
         println!(

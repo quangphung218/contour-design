@@ -66,6 +66,19 @@ pub(crate) fn slide_height(width: u32, height: u32) -> u64 {
 /// # Errors
 /// [`PptxError::Empty`], [`PptxError::NotPng`], zip errors.
 pub fn pngs_to_pptx(pngs: &[Vec<u8>], title: &str) -> Result<Vec<u8>, PptxError> {
+    pngs_to_pptx_with_notes(pngs, title, &[])
+}
+
+/// [`pngs_to_pptx`] with the deck's speaker notes, one per slide by place
+/// (#440): each slide with a note gets a notes page.
+///
+/// # Errors
+/// As [`pngs_to_pptx`].
+pub fn pngs_to_pptx_with_notes(
+    pngs: &[Vec<u8>],
+    title: &str,
+    notes: &[String],
+) -> Result<Vec<u8>, PptxError> {
     let first = pngs.first().ok_or(PptxError::Empty)?;
     for (i, png) in pngs.iter().enumerate() {
         png_size(png).ok_or(PptxError::NotPng(i + 1))?;
@@ -74,6 +87,9 @@ pub fn pngs_to_pptx(pngs: &[Vec<u8>], title: &str) -> Result<Vec<u8>, PptxError>
     let cx = SLIDE_WIDTH_EMU;
     let cy = slide_height(w, h);
     let n = pngs.len();
+    let notes = crate::pptx_notes::per_slide(notes, n);
+    // The notes master's rel in the presentation's, after the slides'.
+    let notes_rid = format!("rId{}", n + 3);
 
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -96,6 +112,9 @@ pub fn pngs_to_pptx(pngs: &[Vec<u8>], title: &str) -> Result<Vec<u8>, PptxError>
         types.push_str(&format!(
             r#"<Override PartName="/ppt/slides/slide{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>"#
         ));
+    }
+    if let Some(notes) = &notes {
+        types.push_str(&crate::pptx_notes::content_types(notes));
     }
     types.push_str("</Types>");
     put(&mut zip, "[Content_Types].xml", types.as_bytes(), opts)?;
@@ -136,8 +155,12 @@ pub fn pngs_to_pptx(pngs: &[Vec<u8>], title: &str) -> Result<Vec<u8>, PptxError>
     )?;
 
     let mut presentation = format!(
-        r#"{XML_DECL}<p:presentation {NS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>"#
+        r#"{XML_DECL}<p:presentation {NS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>"#
     );
+    if notes.is_some() {
+        presentation.push_str(&crate::pptx_notes::master_list(&notes_rid));
+    }
+    presentation.push_str("<p:sldIdLst>");
     let mut pres_rels = vec![
         (
             "rId1".to_owned(),
@@ -158,6 +181,9 @@ pub fn pngs_to_pptx(pngs: &[Vec<u8>], title: &str) -> Result<Vec<u8>, PptxError>
             format!("{R_DOC}/slide"),
             format!("slides/slide{i}.xml"),
         ));
+    }
+    if notes.is_some() {
+        pres_rels.push(crate::pptx_notes::master_rel(&notes_rid));
     }
     presentation.push_str(&format!(
         r#"</p:sldIdLst><p:sldSz cx="{cx}" cy="{cy}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>"#
@@ -227,6 +253,9 @@ pub fn pngs_to_pptx(pngs: &[Vec<u8>], title: &str) -> Result<Vec<u8>, PptxError>
         opts,
     )?;
     put(&mut zip, "ppt/theme/theme1.xml", THEME.as_bytes(), opts)?;
+    for (name, xml) in notes.iter().flat_map(|n| crate::pptx_notes::parts(n)) {
+        put(&mut zip, &name, xml.as_bytes(), opts)?;
+    }
 
     for (i, png) in pngs.iter().enumerate() {
         let i = i + 1;
@@ -239,22 +268,31 @@ pub fn pngs_to_pptx(pngs: &[Vec<u8>], title: &str) -> Result<Vec<u8>, PptxError>
             slide.as_bytes(),
             opts,
         )?;
+        let mut entries = vec![
+            (
+                "rId1".to_owned(),
+                format!("{R_DOC}/slideLayout"),
+                "../slideLayouts/slideLayout1.xml".to_owned(),
+            ),
+            (
+                "rId2".to_owned(),
+                format!("{R_DOC}/image"),
+                format!("../media/image{i}.png"),
+            ),
+        ];
+        entries.extend(
+            notes
+                .as_deref()
+                .and_then(|n| crate::pptx_notes::slide_rel(n, i, "rId3")),
+        );
+        let entries: Vec<(&str, String, String)> = entries
+            .iter()
+            .map(|(id, k, t)| (id.as_str(), k.clone(), t.clone()))
+            .collect();
         put(
             &mut zip,
             &format!("ppt/slides/_rels/slide{i}.xml.rels"),
-            rels(&[
-                (
-                    "rId1",
-                    format!("{R_DOC}/slideLayout"),
-                    "../slideLayouts/slideLayout1.xml".into(),
-                ),
-                (
-                    "rId2",
-                    format!("{R_DOC}/image"),
-                    format!("../media/image{i}.png"),
-                ),
-            ])
-            .as_bytes(),
+            rels(&entries).as_bytes(),
             opts,
         )?;
         // PNG is already compressed.

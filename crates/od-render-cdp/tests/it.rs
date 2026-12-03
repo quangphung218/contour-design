@@ -14,6 +14,7 @@ mod chrome;
 mod deck_framework;
 mod deck_templates;
 mod launch_flags;
+mod long_page;
 mod motion_runtime;
 mod motion_templates;
 mod no_escape;

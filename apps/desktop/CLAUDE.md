@@ -69,6 +69,9 @@ Paths below are relative to this folder.
 - The App Management prompt comes from headless Chrome charged to Contour, not from a data file (#226; see od-render-cdp).
 - The release app is ad-hoc signed; each update is a new signature, so macOS asks for folder access again (#260).
 - The design iframe shares the web content process with the app UI; test the JS bridge on WebKit.
+- A menu key (⌘N, ⌘[) is taken by the menu before the page on macOS, and may reach both elsewhere: an item the page
+  carries out also has its key in the page, and od-ui `AppCommands` runs one press once (#451). On Linux the menu's
+  key wins over the Studio's terminal, so Back/Forward there are Alt+← / Alt+→, not Ctrl+[ (Esc in a terminal).
 
 ## Check
 - `cargo test -p od-desktop`; scripts `../../scripts/tests/e2e_cleanup_test.sh`, `../../scripts/tests/release_workflow_test.sh`.

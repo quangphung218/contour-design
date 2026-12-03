@@ -70,11 +70,15 @@ fn commands(
 ) -> Vec<Command> {
     let m = super::shortcuts::modifier();
     let mut out = vec![
-        command(
-            T::PaletteActions,
-            t(T::NewProject),
-            Glyph::Add,
-            Action::NewProject,
+        // File ▸ New Design's key (#451).
+        with_keys(
+            command(
+                T::PaletteActions,
+                t(T::NewProject),
+                Glyph::Add,
+                Action::NewProject,
+            ),
+            &format!("{m}N"),
         ),
         command(
             T::PaletteActions,
@@ -146,7 +150,10 @@ fn commands(
             ),
             command(s, t(T::TogglePreviewCode), Glyph::Code, Action::ToggleCode),
             command(s, t(T::CommentMode), Glyph::Comment, Action::Comment),
-            command(s, t(T::NewConversation), Glyph::Chat, Action::Conversation),
+            with_keys(
+                command(s, t(T::NewConversation), Glyph::Chat, Action::Conversation),
+                &format!("{m}⇧N"),
+            ),
             command(s, t(T::NewTerminal), Glyph::Terminal, Action::Terminal),
         ]);
         // Files only once the user types: the empty list stays short.
@@ -235,8 +242,10 @@ pub fn CommandPalette() -> impl IntoView {
         match action {
             Action::Go(path) => navigate(path),
             Action::NewProject => {
+                // Home focuses the brief once it shows, after a leave
+                // question too (a timed retry gave up after 1 s).
+                shell.focus_brief.set(true);
                 navigate("/");
-                focus_later("[data-testid=brief]");
             }
             Action::Project(id) => {
                 let path = format!("/projects/{}", api::seg(&id));
@@ -338,22 +347,4 @@ pub fn CommandPalette() -> impl IntoView {
             }
         />
     }
-}
-
-/// Focuses `selector` once the next page has rendered.
-fn focus_later(selector: &'static str) {
-    tasks::detached(async move {
-        use wasm_bindgen::JsCast;
-        for _ in 0..20 {
-            gloo_timers::future::TimeoutFuture::new(50).await;
-            let el = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.query_selector(selector).ok().flatten())
-                .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
-            if let Some(el) = el {
-                let _ = el.focus();
-                return;
-            }
-        }
-    });
 }

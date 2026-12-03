@@ -33,12 +33,6 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
         "30 reads 100 ms apart for the stored critique of a turn just ended: 3 s at most",
     ),
     (
-        "app/palette.rs",
-        "focus_later",
-        1,
-        "20 tries 50 ms apart to focus a field the palette just opened: 1 s at most",
-    ),
-    (
         "app/preview_tools.rs",
         "take_snapshot",
         1,

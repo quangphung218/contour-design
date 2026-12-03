@@ -253,6 +253,8 @@ pub struct Download {
     pub mime: String,
     /// `x-od-audio-tracks` of an MP4 export: how many tracks it mixes.
     pub audio_tracks: Option<u32>,
+    /// `x-od-page-fit` of a page image or page-sliced PDF: scaled or cut.
+    pub page_fit: Option<od_contracts::page_fit::PageFit>,
 }
 
 fn download(res: Response) -> anyhow::Result<Download> {
@@ -268,11 +270,16 @@ fn download(res: Response) -> anyhow::Result<Download> {
         "x-od-audio-tracks",
     ))
     .and_then(|n| n.trim().parse().ok());
+    let page_fit = header(reqwest::header::HeaderName::from_static(
+        od_contracts::page_fit::HEADER,
+    ))
+    .and_then(|v| od_contracts::page_fit::PageFit::parse(&v));
     Ok(Download {
         bytes: res.bytes()?.to_vec(),
         name,
         mime,
         audio_tracks,
+        page_fit,
     })
 }
 

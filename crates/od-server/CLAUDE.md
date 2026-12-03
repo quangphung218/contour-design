@@ -240,6 +240,15 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `::an_override_named_otherwise_is_shown_and_kept`, `tests/user_file_writes.rs`,
       `../od-content/src/user_content.rs::a_save_never_lands_in_a_skill_named_alike`, `::a_save_replaces_a_link_and_writes_nothing_through_it`
     - e2e `../od-ui/e2e/library.e2e.mjs` (skill form, DESIGN.md editor), `../od-ui/e2e/c2.e2e.mjs` (memory index)
+    The Studio editors (Markdown, sketch, speaker notes) open a project file on `GET /api/projects/{id}/content/<path>`
+    (text, `nosniff`, `RAW_CSP`, the `ETag` of the bytes `Store::read_content` read) and save with `PUT` of that path
+    and `If-Match`: `Store::replace_file_if` compares under `versions_guard` with the same read (`files::read_regular`:
+    regular file, no FIFO waited on, at most `MAX_EDIT_BYTES`; a page inside `edit_html`, so its page before may be
+    recorded first). A refused save sent as the editor goes (`?onConflict=copy`) keeps its body beside the file as
+    `<name> (unsaved copy).<ext>` (`Store::keep_unsaved_copy`, never over a file), named in `x-od-kept-as` (#438).
+    - `tests/file_ops.rs::a_content_save_over_a_file_changed_since_is_refused`, `::a_content_save_needs_a_tag_and_an_existing_file`,
+      `::a_save_refused_as_the_editor_goes_keeps_its_text_beside_the_file`, `::content_opens_as_text_and_never_writes_through_a_link_or_waits_on_a_fifo`;
+      e2e `../od-ui/e2e/files.e2e.mjs` (8b, two writers)
 17. The pictures an agent takes of its render never reach the project: a Claude turn outside Ask mode gets
     `OD_LOOK_DIR` (`src/routes/runs.rs:look_dir`, a system temp folder, also `--add-dir`), `od export --look` writes
     there under a new name, and the folder goes when the run ends (`Finalize::look_dir`) or never launches.

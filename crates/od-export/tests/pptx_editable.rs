@@ -375,3 +375,126 @@ fn real_fonts_one_sided_borders_page_language_and_bullets() {
         "{s1}"
     );
 }
+
+/// Speaker notes (#440) go into a notes page per slide in both PPTX
+/// exports: each part parses, every rel lands on a part listed in the
+/// content types, the notes master sits where the schema puts it, a slide
+/// without a note has no page, and notes past the deck are dropped.
+#[test]
+fn speaker_notes_land_in_notes_pages_of_both_pptx_exports() {
+    let (slides, png) = fixture();
+    let notes: Vec<String> = vec![
+        "Notes for slide one\nsecond line <b> & \u{1}done".into(),
+        String::new(),
+        "past the deck".into(),
+        "past it too".into(),
+    ];
+    let editable =
+        od_export::pptx_editable::layouts_to_pptx_with_notes(&slides, "deck", &notes).unwrap();
+    let pictures =
+        od_export::pptx::pngs_to_pptx_with_notes(&[png.clone(), png.clone()], "deck", &notes)
+            .unwrap();
+    for (kind, pptx) in [("editable", &editable), ("image", &pictures)] {
+        let parts = parts(pptx);
+        for (name, body) in &parts {
+            if name.ends_with(".xml") || name.ends_with(".rels") {
+                parse(&format!("{kind} {name}"), body);
+            }
+        }
+        let text = |name: &str| {
+            String::from_utf8(
+                parts
+                    .get(name)
+                    .unwrap_or_else(|| panic!("{kind}: no {name}"))
+                    .clone(),
+            )
+            .unwrap()
+        };
+        let notes_parts: Vec<&String> = parts
+            .keys()
+            .filter(|n| n.starts_with("ppt/notesSlides/notesSlide"))
+            .collect();
+        assert_eq!(notes_parts, ["ppt/notesSlides/notesSlide1.xml"], "{kind}");
+        let (_, said) = parse("notes", text("ppt/notesSlides/notesSlide1.xml").as_bytes());
+        assert_eq!(said, "Notes for slide onesecond line <b> & done", "{kind}");
+        let page = text("ppt/notesSlides/notesSlide1.xml");
+        assert_eq!(
+            page.matches("<a:p>").count(),
+            2,
+            "{kind}: one paragraph per line"
+        );
+        assert!(!page.contains("past the deck"), "{kind}");
+
+        // Slide 1 points at its notes page, slide 2 at none.
+        assert!(
+            text("ppt/slides/_rels/slide1.xml.rels")
+                .contains(r#"Target="../notesSlides/notesSlide1.xml""#),
+            "{kind}"
+        );
+        assert!(
+            !text("ppt/slides/_rels/slide2.xml.rels").contains("notesSlide"),
+            "{kind}"
+        );
+        let page_rels = text("ppt/notesSlides/_rels/notesSlide1.xml.rels");
+        assert!(
+            page_rels.contains("../notesMasters/notesMaster1.xml"),
+            "{kind}"
+        );
+        assert!(page_rels.contains("../slides/slide1.xml"), "{kind}");
+
+        // presentation.xml: sldMasterIdLst, notesMasterIdLst, sldIdLst.
+        let pres = text("ppt/presentation.xml");
+        let at = |tag: &str| pres.find(tag).unwrap_or_else(|| panic!("{kind}: no {tag}"));
+        assert!(
+            at("<p:sldMasterIdLst>") < at("<p:notesMasterIdLst>"),
+            "{kind}"
+        );
+        assert!(at("<p:notesMasterIdLst>") < at("<p:sldIdLst>"), "{kind}");
+
+        // Every rel target exists and every XML part has a content type.
+        let types = text("[Content_Types].xml");
+        for (name, body) in &parts {
+            if let Some(dir) = name.strip_suffix(".rels") {
+                let base = dir.replace("/_rels/", "/");
+                let folder = Path::new(&base).parent().unwrap().to_path_buf();
+                let rels = String::from_utf8(body.clone()).unwrap();
+                for target in rels.split("Target=\"").skip(1) {
+                    let target = target.split('"').next().unwrap();
+                    let mut path = folder.clone();
+                    for seg in target.split('/') {
+                        if seg == ".." {
+                            path.pop();
+                        } else {
+                            path.push(seg);
+                        }
+                    }
+                    let path = path.to_string_lossy().replace('\\', "/");
+                    let path = path.trim_start_matches('/');
+                    assert!(
+                        parts.contains_key(path),
+                        "{kind}: {name} points at missing {path}"
+                    );
+                }
+            } else if name.ends_with(".xml") && name != "[Content_Types].xml" {
+                assert!(
+                    types.contains(&format!("PartName=\"/{name}\"")),
+                    "{kind}: {name} has no content type"
+                );
+            }
+        }
+    }
+    // No notes: no notes parts at all (the file stays as before).
+    let plain = parts(&layouts_to_pptx(&slides, "deck").unwrap());
+    assert!(
+        plain.keys().all(|n| !n.contains("notes")),
+        "{:?}",
+        plain.keys()
+    );
+    let blank = vec![" ".to_owned(), String::new()];
+    let plain = parts(&od_export::pptx::pngs_to_pptx_with_notes(&[png], "deck", &blank).unwrap());
+    assert!(
+        plain.keys().all(|n| !n.contains("notes")),
+        "{:?}",
+        plain.keys()
+    );
+}

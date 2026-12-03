@@ -344,6 +344,7 @@ async fn content_is_replaced_at_the_exact_path() {
         Request::builder()
             .method("PUT")
             .uri(format!("/api/projects/{id}/content/{path}"))
+            .header(header::IF_MATCH, "*")
             .body(Body::from(body.to_owned()))
             .unwrap()
     };
@@ -389,6 +390,325 @@ async fn content_is_replaced_at_the_exact_path() {
         .await
         .unwrap();
     assert!(res.status().is_client_error());
+}
+
+/// `GET content/<path>`: status, `ETag` (unquoted), body.
+async fn open_content(app: &Router, id: &str, path: &str) -> (StatusCode, Option<String>, Vec<u8>) {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/projects/{id}/content/{path}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let tag = res
+        .headers()
+        .get(header::ETAG)
+        .map(|v| v.to_str().unwrap().trim_matches('"').to_owned());
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, tag, body)
+}
+
+/// `PUT content/<path>` of `body` with `if_match` (none: no header).
+async fn save_content(
+    app: &Router,
+    id: &str,
+    path: &str,
+    body: &str,
+    if_match: Option<&str>,
+) -> axum::response::Response {
+    let mut req = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/projects/{id}/content/{path}"));
+    if let Some(tag) = if_match {
+        req = req.header(header::IF_MATCH, format!("\"{tag}\""));
+    }
+    app.clone()
+        .oneshot(req.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap()
+}
+
+fn sha(bytes: &[u8]) -> String {
+    od_server::cas::tag_of(bytes)
+}
+
+/// #438: the Markdown editor opened `notes.md`; another window (or the
+/// agent) saved it meanwhile; the editor's save of its older copy is
+/// refused and the other text stays. Opened again, its save goes.
+#[tokio::test]
+async fn a_content_save_over_a_file_changed_since_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let id = project(&app, &[("notes.md", "# Notes\n\nline one\n")]).await;
+    let file = tmp.path().join(format!("data/projects/{id}/notes.md"));
+
+    let (s, tag, body) = open_content(&app, &id, "notes.md").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body, b"# Notes\n\nline one\n");
+    let tag = tag.expect("an ETag");
+    assert_eq!(tag, sha(&body), "the tag of the bytes shown");
+
+    // Window B saves first, from the same copy.
+    let res = save_content(
+        &app,
+        &id,
+        "notes.md",
+        "# Notes\n\nline one\nWINDOW-B important\n",
+        Some(&tag),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let b_tag = res
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .trim_matches('"')
+        .to_owned();
+    assert_eq!(
+        b_tag,
+        sha(b"# Notes\n\nline one\nWINDOW-B important\n"),
+        "the tag of what was written"
+    );
+
+    // Window A's autosave of its older copy: refused, nothing written.
+    let res = save_content(
+        &app,
+        &id,
+        "notes.md",
+        "# Notes\n\nline one\n WINDOW-A",
+        Some(&tag),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+    assert!(
+        res.headers().get("x-od-kept-as").is_none(),
+        "no copy unless asked"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# Notes\n\nline one\nWINDOW-B important\n"
+    );
+
+    // Reload: the new copy and its tag; a save from it goes.
+    let (_, tag, _) = open_content(&app, &id, "notes.md").await;
+    assert_eq!(tag.as_deref(), Some(b_tag.as_str()));
+    let res = save_content(&app, &id, "notes.md", "both", tag.as_deref()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "both");
+
+    // An agent's shell writes the file outside the daemon: refused too.
+    std::fs::write(&file, "agent").unwrap();
+    let res = save_content(&app, &id, "notes.md", "mine", tag.as_deref()).await;
+    assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent");
+
+    // Save anyway (`*`) writes over whatever is there.
+    let res = save_content(&app, &id, "notes.md", "mine", Some("*")).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+
+    // Spelled in another case, the save compares the file on disk.
+    let res = save_content(&app, &id, "Notes.md", "case", Some(&sha(b"mine"))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "case");
+}
+
+/// No `If-Match` is a 428 with nothing written; a file gone is a 404,
+/// "Save anyway" too; a page's save from an older copy is a 412.
+#[tokio::test]
+async fn a_content_save_needs_a_tag_and_an_existing_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let id = project(&app, &[("a.md", "A"), ("page.html", "<p>1</p>")]).await;
+    let dir = tmp.path().join(format!("data/projects/{id}"));
+
+    let res = save_content(&app, &id, "a.md", "blind", None).await;
+    assert_eq!(res.status(), StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(std::fs::read_to_string(dir.join("a.md")).unwrap(), "A");
+
+    std::fs::remove_file(dir.join("a.md")).unwrap();
+    let res = save_content(&app, &id, "a.md", "back", Some("*")).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert!(!dir.join("a.md").exists(), "a save never makes a file");
+    let (s, _, _) = open_content(&app, &id, "a.md").await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (_, tag, _) = open_content(&app, &id, "page.html").await;
+    std::fs::write(dir.join("page.html"), "<p>agent</p>").unwrap();
+    let res = save_content(&app, &id, "page.html", "<p>notes</p>", tag.as_deref()).await;
+    assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("page.html")).unwrap(),
+        "<p>agent</p>"
+    );
+}
+
+/// A save made as the editor goes (`onConflict=copy`) that finds the file
+/// changed keeps its text as a new file beside it, named in `x-od-kept-as`,
+/// never over a file there; the file changed stays as it is.
+#[tokio::test]
+async fn a_save_refused_as_the_editor_goes_keeps_its_text_beside_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let id = project(
+        &app,
+        &[("docs/ghi chú.md", "old"), ("s/a.sketch.json", "{}")],
+    )
+    .await;
+    let dir = tmp.path().join(format!("data/projects/{id}"));
+    let stale = sha(b"old");
+    std::fs::write(dir.join("docs/ghi chú.md"), "agent").unwrap();
+
+    for (n, want) in [
+        (1, "docs/ghi chú (unsaved copy).md"),
+        (2, "docs/ghi chú (unsaved copy 2).md"),
+    ] {
+        let text = format!("typed {n}");
+        let res = save_content(
+            &app,
+            &id,
+            "docs/ghi%20ch%C3%BA.md?onConflict=copy",
+            &text,
+            Some(&stale),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+        let kept = res
+            .headers()
+            .get("x-od-kept-as")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let kept = percent_decode(&kept);
+        assert_eq!(kept, want);
+        assert_eq!(std::fs::read_to_string(dir.join(&kept)).unwrap(), text);
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("docs/ghi chú.md")).unwrap(),
+        "agent"
+    );
+
+    // A sketch's copy is still a sketch.
+    std::fs::write(dir.join("s/a.sketch.json"), "{\"v\":2}").unwrap();
+    let res = save_content(
+        &app,
+        &id,
+        "s/a.sketch.json?onConflict=copy",
+        "{\"v\":1}",
+        Some(&sha(b"{}")),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("s/a (unsaved copy).sketch.json")).unwrap(),
+        "{\"v\":1}"
+    );
+
+    // A save that goes keeps no copy.
+    let res = save_content(
+        &app,
+        &id,
+        "s/a.sketch.json?onConflict=copy",
+        "{}",
+        Some(&sha(b"{\"v\":2}")),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!dir.join("s/a (unsaved copy 2).sketch.json").exists());
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+/// What an editor opens is text, never run as a page; a link (an agent's
+/// shell can make one) is never saved through, and a FIFO never holds the
+/// open or the save.
+#[tokio::test]
+async fn content_opens_as_text_and_never_writes_through_a_link_or_waits_on_a_fifo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let id = project(
+        &app,
+        &[("page.html", "<script>x()</script>"), ("real.md", "real")],
+    )
+    .await;
+    let dir = tmp.path().join(format!("data/projects/{id}"));
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/projects/{id}/content/page.html"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let h = res.headers();
+    assert_eq!(h[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert!(h.get(header::CONTENT_SECURITY_POLICY).is_some());
+
+    // Past what an editor opens: refused, never read whole into the answer.
+    let big = vec![b'a'; usize::try_from(od_store::files::MAX_EDIT_BYTES).unwrap() + 1];
+    std::fs::write(dir.join("big.md"), &big).unwrap();
+    let (s, _, _) = open_content(&app, &id, "big.md").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("real.md"), dir.join("link.md")).unwrap();
+        // Reads may follow a link inside the project (as `raw`); the save
+        // never writes through it.
+        let (s, _, _) = open_content(&app, &id, "link.md").await;
+        assert_eq!(s, StatusCode::OK);
+        let res = save_content(&app, &id, "link.md", "through", Some("*")).await;
+        assert!(res.status().is_client_error());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("real.md")).unwrap(),
+            "real"
+        );
+
+        nix::unistd::mkfifo(&dir.join("pipe.md"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let open = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            open_content(&app, &id, "pipe.md"),
+        );
+        let (s, _, _) = open.await.expect("a FIFO never holds the read");
+        assert!(s.is_client_error(), "{s}");
+        let save = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            save_content(&app, &id, "pipe.md", "x", Some("*")),
+        );
+        assert!(
+            save.await
+                .expect("a FIFO never holds the save")
+                .status()
+                .is_client_error()
+        );
+    }
 }
 
 #[tokio::test]
