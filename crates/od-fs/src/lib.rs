@@ -5,6 +5,7 @@
 
 pub mod at;
 pub mod nofollow;
+pub mod trash;
 pub mod user_store;
 
 /// A root as an agent leaves it at its worst, for tests (here, and in

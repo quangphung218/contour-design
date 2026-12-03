@@ -245,6 +245,7 @@ messages! {
     ErrNoWritePermission => "No permission to write", "Không có quyền ghi";
     ErrNoReadPermission => "No permission to read", "Không có quyền đọc";
     ErrStorageFull => "Disk full", "Ổ đĩa đã đầy";
+    ErrTrashUnavailable => "The Trash is not available here; nothing was deleted", "Không có Thùng rác ở đây, chưa xoá gì";
     // A refusal with a code of its own, worded here from its values,
     // never from the daemon's English (#441).
     ErrInvalidFileName => "The file name is not allowed.", "Tên file không hợp lệ.";
@@ -339,7 +340,9 @@ messages! {
     NoProjects => "No projects yet.", "Chưa có project nào.";
     Rename => "Rename", "Đổi tên";
     Duplicate => "Duplicate", "Nhân bản";
-    ConfirmDeleteProject => "Delete this project?", "Xoá project này?";
+    ConfirmDeleteProject => "Move this project to the Trash? Its files go too.", "Chuyển project này vào Thùng rác? Các file của project cũng đi theo.";
+    ConfirmRemoveImported => "Remove this project from Contour? Its folder stays where it is.", "Gỡ project này khỏi Contour? Thư mục của project vẫn giữ nguyên.";
+    ConfirmDeleteProjectsForGood => "The Trash is not available here. Delete {0} project(s) and their files permanently? This cannot be undone.", "Không có Thùng rác ở đây. Xoá vĩnh viễn {0} project cùng các file? Không hoàn tác được.";
     FolderPathLabel => "Folder path", "Đường dẫn thư mục";
     FolderPathPlaceholder => "/Users/me/my-site", "/Users/me/my-site";
     OpenAsProject => "Open as project", "Mở thành project";
@@ -372,9 +375,9 @@ messages! {
     SelectProject => "Select project", "Chọn project";
     SelectedCount => "{0} selected", "Đã chọn {0}";
     DeleteSelected => "Delete selected", "Xoá mục đã chọn";
-    ConfirmDeleteSelected => "Delete {0} project(s)?", "Xoá {0} project?";
-    DeletedProjects => "{0} project(s) deleted.", "Đã xoá {0} project.";
-    DeletedProjectsPartial => "Deleted {0} project(s); {1} failed.", "Đã xoá {0} project, {1} project lỗi.";
+    ConfirmDeleteSelected => "Move {0} project(s) to the Trash? Opened folders stay where they are.", "Chuyển {0} project vào Thùng rác? Thư mục đã mở từ máy vẫn giữ nguyên.";
+    DeletedProjects => "{0} project(s) moved to the Trash.", "Đã chuyển {0} project vào Thùng rác.";
+    DeletedProjectsPartial => "Moved {0} project(s) to the Trash; {1} failed.", "Đã chuyển {0} project vào Thùng rác, {1} project lỗi.";
     StatusNotStarted => "Not started", "Chưa chạy";
     StatusRunning => "Running", "Đang chạy";
     StatusAwaitingInput => "Needs input", "Cần trả lời";
@@ -1477,12 +1480,17 @@ messages! {
     FileName => "File name", "Tên file";
     PastedText => "Text", "Nội dung";
     DeleteFiles => "Delete files", "Xoá file";
-    ConfirmDeleteFiles => "Delete {0} file(s)? This cannot be undone.", "Xoá {0} file? Không hoàn tác được.";
+    ConfirmDeleteFiles => "Move {0} file(s) to the Trash?", "Chuyển {0} file vào Thùng rác?";
+    MoveToTrash => "Move to Trash", "Chuyển vào Thùng rác";
+    DeleteForGood => "Delete permanently", "Xoá vĩnh viễn";
+    ConfirmDeleteForGood => "The Trash is not available here. Delete {0} item(s) permanently? This cannot be undone.", "Không có Thùng rác ở đây. Xoá vĩnh viễn {0} mục? Không hoàn tác được.";
     DeleteFolder => "Delete folder", "Xoá thư mục";
-    ConfirmDeleteFolder => "Delete the folder {0} and everything in it? This cannot be undone.", "Xoá thư mục {0} và mọi thứ bên trong? Không hoàn tác được.";
+    ConfirmDeleteFolder => "Move the folder {0} and everything in it to the Trash?", "Chuyển thư mục {0} và mọi thứ bên trong vào Thùng rác?";
     FilesDeleted => "Deleted {0} item(s)", "Đã xoá {0} mục";
+    FilesTrashed => "Moved {0} item(s) to the Trash", "Đã chuyển {0} mục vào Thùng rác";
     FolderCreated => "Created folder {0}", "Đã tạo thư mục {0}";
     FolderDeleted => "Deleted folder {0}", "Đã xoá thư mục {0}";
+    FolderTrashed => "Moved folder {0} to the Trash", "Đã chuyển thư mục {0} vào Thùng rác";
     FilesUploaded => "Uploaded {0} file(s)", "Đã tải lên {0} file";
     UploadFailed => "Upload failed: {0}", "Tải lên không thành công: {0}";
     NSelected => "{0} selected", "Đã chọn {0}";

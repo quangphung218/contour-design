@@ -22,6 +22,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Its deletes go to `<data>/test-trash`, never the user's Trash (#449).
+od-store = { workspace = true, features = ["test-trash"] }
 od-workspace-hack.workspace = true
 chromiumoxide.workspace = true
 futures-util.workspace = true

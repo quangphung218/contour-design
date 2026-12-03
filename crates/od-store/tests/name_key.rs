@@ -279,6 +279,13 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
     ),
     (
         "crates/od-store/src/files.rs",
+        "fn apply(self, base: &Path, rel: &str)",
+        Rule::UnspelledWrite,
+        "`Removal::apply`, the delete itself: its callers (`delete_file`, \
+         `delete_folder`) spell the name first",
+    ),
+    (
+        "crates/od-store/src/files.rs",
         "fn put_back(",
         Rule::UnspelledWrite,
         "moves a file back to the name it had on disk a moment ago",
@@ -1331,7 +1338,7 @@ fn one_name(root: &ProjectRoot, path: &str) -> bool {
 fn param(root: &ProjectRoot, name: &str, before: Option<&[u8]>) -> Result<()> {
     match before {
         Some(bytes) => files::write_file_exact(root, name, bytes).map(drop),
-        None => files::delete_file(root, name).map(drop),
+        None => files::delete_file(root, name, files::Removal::Permanent).map(drop),
     }
 }
 fn history(root: &ProjectRoot, name: &str) -> Result<()> {

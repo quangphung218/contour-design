@@ -290,6 +290,20 @@ pub(crate) fn forget(conn: &Connection, project_id: &str, path: &str) -> rusqlit
     })
 }
 
+/// Whether `path` is a draft's image no comment took yet: the app's own
+/// file, deleted for good, never sent to the user's trash (#449).
+pub(crate) fn is_unclaimed(
+    conn: &Connection,
+    project_id: &str,
+    path: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM draft_uploads WHERE project_id = ?1 AND path = ?2)",
+        params![project_id, path],
+        |r| r.get(0),
+    )
+}
+
 /// Every row under folder `dir` goes with the folder deleted.
 pub(crate) fn forget_folder(
     conn: &Connection,
@@ -365,7 +379,7 @@ fn settle(root: &ProjectRoot, path: &str, fate: Fate) -> bool {
             tracing::warn!(path, "a draft image cannot be read: kept for later");
             false
         }
-        Fate::Delete => match files::delete_file(root, path) {
+        Fate::Delete => match files::delete_file(root, path, files::Removal::Permanent) {
             Ok(_) | Err(StoreError::FileNotFound) => true,
             Err(e) => {
                 tracing::warn!(path, error = %e, "cannot delete a draft image");
@@ -1170,6 +1184,35 @@ mod tests {
         s.delete_file(&p, &moved.path)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(s.unclaimed_draft_uploads(&p).unwrap_or_default().is_empty());
+    }
+
+    /// A draft's image no comment took is the app's own: its delete (the
+    /// draft's x, Cancel) never reaches the user's trash, and needs none.
+    #[test]
+    fn an_unclaimed_draft_image_is_deleted_for_good() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let s = Store::open(DataDir::new(tmp.path()))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .with_bin(std::sync::Arc::new(od_fs::trash::NoBin));
+        let (project, _) = s
+            .create_project(CreateProjectRequest {
+                name: "p".into(),
+                ..CreateProjectRequest::default()
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let p = project.id;
+        let (img, _) = upload(&s, &p, "s1", "a.png");
+        s.delete_file(&p, &img).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!exists(&s, &p, &img));
+        // A file of the user's own still asks the trash.
+        let own = s
+            .upload_file(&p, Some("comments"), "own.png", PNG)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(
+            s.delete_file(&p, &own.path),
+            Err(StoreError::TrashUnavailable)
+        ));
+        assert!(exists(&s, &p, &own.path));
     }
 
     #[test]

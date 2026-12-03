@@ -2,6 +2,7 @@ use crate::comment_pages::{Around, SlideFollow, history_current};
 use crate::data_dir::DataDir;
 use crate::db;
 use crate::error::{Result, StoreError};
+use crate::files::Removal;
 use crate::files::{self, ProjectRoot};
 use crate::paths::{is_html_name, is_safe_id, validate_project_path};
 use crate::versions::{self, NewVersion};
@@ -10,12 +11,13 @@ use od_contracts::{
     FileVersionsResponse, Project, ProjectFile, ProjectManifest, PromptSource,
     UpdateProjectRequest, UploadedFile, VersionSource,
 };
+use od_fs::trash::Bin;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Relative path of the self-describing manifest inside each project.
 pub const PROJECT_MANIFEST_PATH: &str = ".open-design/project.json";
@@ -79,7 +81,26 @@ pub struct Store {
     stopping: AtomicBool,
     /// Copies in progress ([`Self::long_work_running`]).
     long_work: AtomicUsize,
+    /// Where a delete the user asked for goes (#449): the system's trash,
+    /// or what `OD_TRASH_DIR` names ([`default_bin`]).
+    bin: Arc<dyn Bin>,
 }
+
+/// The trash of a store just opened: `OD_TRASH_DIR` when set; in a test
+/// build (the feature `test-trash`, taken only as a dev-dependency) a
+/// folder in the data dir, so no test puts a file in the user's Trash;
+/// else the system's.
+fn default_bin(data: &DataDir) -> Arc<dyn Bin> {
+    if std::env::var_os(od_fs::trash::TRASH_DIR_ENV).is_none()
+        && (cfg!(test) || cfg!(feature = "test-trash"))
+    {
+        return Arc::new(od_fs::trash::FolderBin::new(data.root().join(TEST_TRASH)));
+    }
+    od_fs::trash::from_env()
+}
+
+/// The folder in the data dir a test build's deletes go to.
+pub const TEST_TRASH: &str = "test-trash";
 
 impl Store {
     /// Creates the data layout and opens the database.
@@ -89,7 +110,9 @@ impl Store {
     pub fn open(data: DataDir) -> Result<Self> {
         data.ensure()?;
         let conn = db::open(&data.db_path())?;
+        let bin = default_bin(&data);
         let store = Self {
+            bin,
             data,
             conn: Mutex::new(conn),
             versions_lock: Mutex::new(()),
@@ -116,6 +139,14 @@ impl Store {
     #[must_use]
     pub fn data_dir(&self) -> &DataDir {
         &self.data
+    }
+
+    /// Sends the user's deletes to `bin` from now on (tests: a
+    /// [`od_fs::trash::NoBin`], a [`od_fs::trash::FolderBin`]).
+    #[must_use]
+    pub fn with_bin(mut self, bin: Arc<dyn Bin>) -> Self {
+        self.bin = bin;
+        self
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -570,19 +601,70 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes the row and, for managed projects, the folder. Imported
-    /// folders belong to the user and are left on disk.
+    /// Deletes a project the user asked to: a managed one's folder goes to
+    /// the trash first, then its row (a trash that cannot take it is
+    /// [`StoreError::TrashUnavailable`], the project still listed). An
+    /// imported folder belongs to the user and stays where it is; only the
+    /// row goes.
+    ///
+    /// # Errors
+    /// [`StoreError::ProjectNotFound`], [`StoreError::TrashUnavailable`] or
+    /// I/O errors.
+    pub fn delete_project(&self, id: &str) -> Result<()> {
+        self.delete_project_as(id, Removal::Trash(&*self.bin))
+    }
+
+    /// [`Self::delete_project`], a managed folder deleted for good: the user
+    /// said so once the trash could not take it, or the app removes a
+    /// project it made itself and could not finish.
     ///
     /// # Errors
     /// [`StoreError::ProjectNotFound`] or I/O errors.
-    pub fn delete_project(&self, id: &str) -> Result<()> {
+    pub fn delete_project_permanently(&self, id: &str) -> Result<()> {
+        self.delete_project_as(id, Removal::Permanent)
+    }
+
+    fn delete_project_as(&self, id: &str, how: Removal<'_>) -> Result<()> {
         let project = self.get_project(id)?;
         let root = self.project_root(&project)?;
-        db::delete_project(&self.conn(), id)?;
-        if !root.imported {
-            match fs::remove_dir_all(&root.dir) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
-                _ => {}
+        if root.imported {
+            db::delete_project(&self.conn(), id)?;
+            return Ok(());
+        }
+        match how {
+            Removal::Permanent => {
+                db::delete_project(&self.conn(), id)?;
+                match fs::remove_dir_all(&root.dir) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(err.into());
+                    }
+                    _ => {}
+                }
+            }
+            Removal::Trash(bin) => {
+                // The folder first: a trash that cannot take it leaves the
+                // project as it was. A folder gone already (a delete whose
+                // row could not go) lets the row go now.
+                let projects = self.data.projects_dir();
+                match od_fs::trash::to_trash(&projects, Path::new(id), bin) {
+                    Ok(()) => {}
+                    Err(od_fs::trash::TrashError::Unavailable(err)) => {
+                        tracing::info!(project = %id, error = %err, "the trash cannot take the project");
+                        return Err(StoreError::TrashUnavailable);
+                    }
+                    Err(od_fs::trash::TrashError::Failed(err))
+                        if err.kind() == std::io::ErrorKind::NotFound => {}
+                    // Its folder a link (an agent's shell made it one): the
+                    // link goes, never what it points at.
+                    Err(od_fs::trash::TrashError::Failed(err))
+                        if err.kind() == std::io::ErrorKind::InvalidInput =>
+                    {
+                        od_fs::at::remove_file(&projects, Path::new(id))
+                            .map_err(StoreError::from_file_io)?;
+                    }
+                    Err(od_fs::trash::TrashError::Failed(err)) => return Err(err.into()),
+                }
+                db::delete_project(&self.conn(), id)?;
             }
         }
         Ok(())
@@ -655,7 +737,7 @@ impl Store {
         let (project, conversation_id, copied_files) =
             self.create_staged(req, true, Naming::FreeCopy, copy)?;
         if let Err(err) = self.mark_usage(&project.id, crate::usage::UsageMark::Copied) {
-            let _ = self.delete_project(&project.id);
+            let _ = self.delete_project_permanently(&project.id);
             return Err(err);
         }
         Ok(DuplicateProjectResponse {
@@ -860,16 +942,55 @@ impl Store {
         Ok(file)
     }
 
+    /// Deletes a file the user asked to: to the trash (#449). A draft's
+    /// image no comment took is the app's own and goes for good.
+    ///
+    /// # Errors
+    /// Project, path or I/O errors; [`StoreError::TrashUnavailable`] with
+    /// nothing changed.
+    pub fn delete_file(&self, project_id: &str, name: &str) -> Result<()> {
+        self.delete_file_as(project_id, name, false)
+    }
+
+    /// [`Self::delete_file`] for good: the user said so once the trash could
+    /// not take it.
+    ///
     /// # Errors
     /// Project, path or I/O errors.
-    pub fn delete_file(&self, project_id: &str, name: &str) -> Result<()> {
+    pub fn delete_file_permanently(&self, project_id: &str, name: &str) -> Result<()> {
+        self.delete_file_as(project_id, name, true)
+    }
+
+    fn delete_file_as(&self, project_id: &str, name: &str, permanent: bool) -> Result<()> {
         let root = self.root_for(project_id)?;
         let _guard = self.versions_guard();
-        self.delete_file_held(&root, project_id, name)
+        // Decided on the name the delete takes.
+        let spelled = crate::paths::as_on_disk(&root.dir, &validate_project_path(name)?);
+        // A record that cannot be read is no draft: the user's delete
+        // still goes, to the trash.
+        let draft = !permanent
+            && self
+                .with_conn(|c| Ok(crate::drafts::is_unclaimed(c, project_id, &spelled)?))
+                .unwrap_or_else(|e| {
+                    tracing::warn!(file = %spelled, error = %e, "cannot tell whether it is a draft image");
+                    false
+                });
+        let how = if permanent || draft {
+            Removal::Permanent
+        } else {
+            Removal::Trash(&*self.bin)
+        };
+        self.delete_file_held(&root, project_id, &spelled, how)
     }
 
     /// [`Self::delete_file`] for a caller holding [`Self::versions_guard`].
-    fn delete_file_held(&self, root: &ProjectRoot, project_id: &str, name: &str) -> Result<()> {
+    fn delete_file_held(
+        &self,
+        root: &ProjectRoot,
+        project_id: &str,
+        name: &str,
+        how: Removal<'_>,
+    ) -> Result<()> {
         // A draft's image deleted (its x, Cancel), or found gone already
         // (the agent, Finder): no longer one to release, and a file put at
         // its path later is not taken for it. The comments on the file go
@@ -885,7 +1006,7 @@ impl Store {
             log_unforgotten(rel, forgot);
             close_history(root, rel);
         };
-        match files::delete_file(root, name) {
+        match files::delete_file(root, name, how) {
             Ok(rel) => {
                 forget(&rel);
                 Ok(())
@@ -1123,9 +1244,22 @@ impl Store {
     /// # Errors
     /// Project, path or I/O errors.
     pub fn delete_folder(&self, project_id: &str, path: &str) -> Result<String> {
+        self.delete_folder_as(project_id, path, Removal::Trash(&*self.bin))
+    }
+
+    /// [`Self::delete_folder`] for good: the user said so once the trash
+    /// could not take it.
+    ///
+    /// # Errors
+    /// As [`Self::delete_folder`].
+    pub fn delete_folder_permanently(&self, project_id: &str, path: &str) -> Result<String> {
+        self.delete_folder_as(project_id, path, Removal::Permanent)
+    }
+
+    fn delete_folder_as(&self, project_id: &str, path: &str, how: Removal<'_>) -> Result<String> {
         let root = self.root_for(project_id)?;
         let _guard = self.versions_guard();
-        let (rel, held) = files::delete_folder(&root, path)?;
+        let (rel, held) = files::delete_folder(&root, path, how)?;
         // The drafts' images in it went too: their rows go with them, or a
         // file put at one of those paths later would be taken for one. So
         // do the comments on its files, and the images in it from comments.
@@ -1209,7 +1343,7 @@ impl Store {
             if crate::drafts::holds(root, &path, &crate::drafts::content_ident(bytes))
                 == crate::drafts::Holds::Same
             {
-                let _ = files::delete_file(root, &path);
+                let _ = files::delete_file(root, &path, Removal::Permanent);
             }
             return Err(err);
         }
@@ -1305,7 +1439,8 @@ impl Store {
                 tracing::info!(file = %path, "a failed upload's path holds another file or none: kept");
                 continue;
             }
-            match self.delete_file_held(root, project_id, path) {
+            // The app's own undo: not the user's delete, never the trash.
+            match self.delete_file_held(root, project_id, path, Removal::Permanent) {
                 Ok(()) | Err(StoreError::FileNotFound) => {}
                 Err(undo) => {
                     tracing::warn!(file = %path, error = %undo, "an upload that failed cannot be undone");
@@ -1330,7 +1465,7 @@ impl Store {
         match fill(&project, &conversation_id) {
             Ok(filled) => Ok((project, conversation_id, filled)),
             Err(err) => {
-                if let Err(cleanup) = self.delete_project(&project.id) {
+                if let Err(cleanup) = self.delete_project_permanently(&project.id) {
                     tracing::warn!(project = %project.id, error = %cleanup, "a project half made cannot be removed");
                 }
                 Err(err)
@@ -1602,7 +1737,7 @@ pub(crate) fn record_or_put_back<T>(
     record().inspect_err(|err| {
         let put_back = match before {
             Some(bytes) => files::write_file_exact(root, name, bytes).map(drop),
-            None => files::delete_file(root, name).map(drop),
+            None => files::delete_file(root, name, Removal::Permanent).map(drop),
         };
         if let Err(back) = put_back {
             tracing::warn!(file = name, error = %err, put_back = %back, "a page written cannot be recorded in its history, nor put back");

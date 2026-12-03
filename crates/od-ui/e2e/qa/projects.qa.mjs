@@ -78,7 +78,7 @@ test('PRJ-04', 'Cancelling the delete confirmation keeps the project', async ({ 
   const c = card(page, 'Do not delete');
   await c.getByTestId('project-card-menu').click();
   await c.getByRole('menuitem', { name: 'Delete' }).click();
-  await c.getByText(/delete/i).first().waitFor();
+  await c.getByText(/to the Trash/i).first().waitFor();
   await c.getByRole('button', { name: 'Cancel' }).click();
   assert.ok((await listProjects(d)).some((p) => p.id === id));
   // The question goes; the card's menu is back, with the focus on it.
@@ -92,7 +92,7 @@ test('PRJ-05', 'Deleting a project removes it, and its old link says it is gone'
   const c = card(page, 'Delete me');
   await c.getByTestId('project-card-menu').click();
   await c.getByRole('menuitem', { name: 'Delete' }).click();
-  await c.getByRole('button', { name: 'Delete' }).click();
+  await c.getByRole('button', { name: 'Move to Trash' }).click();
   await until(async () => !(await listProjects(d)).some((p) => p.id === id), 'project gone from the API');
   await until(async () => (await card(page, 'Delete me').count()) === 0, 'card gone');
   assert.equal((await api(`/api/projects/${id}`)).status, 404);

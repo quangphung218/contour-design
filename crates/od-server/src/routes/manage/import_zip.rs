@@ -329,7 +329,8 @@ pub fn import(store: &Store, checked: Checked) -> Result<ImportZipResponse, Stor
             session_mode: None,
         },
     ) {
-        if let Err(cleanup) = store.delete_project(&project.id) {
+        // The app's own half-made project: for good, never the trash.
+        if let Err(cleanup) = store.delete_project_permanently(&project.id) {
             tracing::warn!(error = %cleanup, "removing a failed ZIP import");
         }
         return Err(e);
