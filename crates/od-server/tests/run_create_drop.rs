@@ -36,7 +36,7 @@ type Pending = Pin<
 
 /// Sends `POST /api/runs` in process and polls it only until the run is
 /// registered; returns the half-done request future and the run id.
-async fn create_until_registered(d: &Daemon, project: &str) -> (Pending, String) {
+pub(crate) async fn create_until_registered(d: &Daemon, project: &str) -> (Pending, String) {
     let body = json!({"agentId": "claude", "projectId": project, "message": "go"});
     let mut req = Request::post("/api/runs")
         .header(header::CONTENT_TYPE, "application/json")
