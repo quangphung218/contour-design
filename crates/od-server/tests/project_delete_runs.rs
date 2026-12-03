@@ -189,3 +189,33 @@ async fn another_projects_run_keeps_going() {
     let res = d.post(&format!("/api/runs/{run}/cancel"), &json!({})).await;
     assert_eq!(res.status().as_u16(), 200);
 }
+
+#[tokio::test]
+async fn a_delete_whose_client_goes_while_it_waits_still_happens() {
+    // An agent deleting its own project through `od mcp`: stopping the run
+    // ends that client too, before the answer.
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &agent(&d.mocks));
+    let (project, _) = d.project().await;
+    let run = running(&d, &project).await;
+
+    let res = d
+        .http
+        .delete(format!("{}/api/projects/{project}", d.base))
+        .timeout(Duration::from_millis(200))
+        .send()
+        .await;
+    assert!(
+        res.is_err_and(|e| e.is_timeout()),
+        "answered before the run ended"
+    );
+    let gone = async {
+        while d.get_json(&format!("/api/projects/{project}")).await["project"].is_object() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), gone)
+        .await
+        .expect("the project was never deleted");
+    assert_eq!(status(&d, &run), RunStatus::Canceled);
+}
