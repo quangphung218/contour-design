@@ -152,13 +152,16 @@ impl RunContext {
 
     /// Stops every run of `project` that has not ended, as Stop does, and
     /// waits until each has ended or `limit` passes. A run started while it
-    /// waits is stopped too: it looks again until none is left. Returns how
-    /// many were still going when the limit passed.
+    /// waits is stopped too, as soon as a look finds it (every 25 ms), not
+    /// once the runs stopped before it have ended: its agent would write
+    /// into the project meanwhile. Returns how many were still going when
+    /// the limit passed.
     ///
     /// Ended means its agent's process group is gone (the engine ends a run
     /// after `terminate_group`); its turn may still be being recorded.
     pub async fn stop_project(&self, project: &str, limit: Duration) -> usize {
         let deadline = tokio::time::Instant::now() + limit;
+        let mut asked: HashSet<String> = HashSet::new();
         loop {
             let live: Vec<Arc<Run>> = self
                 .registry
@@ -172,17 +175,14 @@ impl RunContext {
                 return 0;
             }
             for run in &live {
-                self.stop(run);
-            }
-            while live.iter().any(|run| !run.status().is_terminal()) {
-                if tokio::time::Instant::now() >= deadline {
-                    return live
-                        .iter()
-                        .filter(|run| !run.status().is_terminal())
-                        .count();
+                if asked.insert(run.id().to_owned()) {
+                    self.stop(run);
                 }
-                tokio::time::sleep(Duration::from_millis(25)).await;
             }
+            if tokio::time::Instant::now() >= deadline {
+                return live.len();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
