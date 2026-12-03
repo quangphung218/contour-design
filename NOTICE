@@ -6,7 +6,7 @@ Content in content/ (skills, design-templates, design-systems, craft…) comes f
 Copied content (git archive at e03d5c2, git-tracked files only):
 - content/craft/            13 files (11 craft entries + README.md + FUTURE_SECTIONS.md)
 - content/skills/           169 directories
-- content/design-templates/ 113 directories (open-design-landing and open-design-landing-deck are left out:
+- content/design-templates/ 112 directories (open-design-landing and open-design-landing-deck are left out:
   they are OpenDesign's own marketing page and deck)
 - content/design-systems/   152 packages + _schema; brand names and attribution kept per docs/decisions.md §3 (see Trademarks below)
 - 73 nested LICENSE files kept in place.
