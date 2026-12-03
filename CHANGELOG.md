@@ -23,6 +23,7 @@ All notable changes to Contour are recorded here. The format follows
 - Deleted files, folders and projects go to the system Trash or Recycle Bin; with none, Contour asks before deleting permanently (#487).
 - Studio dialogs keep the keyboard inside until closed and, when opened from a button, return focus to it; more menus close on an outside click (#468).
 - Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again (#459).
+- The README demo, screenshots and docs show beta.85: desktop menus, delete to Trash, editor conflicts, removed features (#489).
 
 ### Removed
 
