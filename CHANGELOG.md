@@ -8,7 +8,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.2.0-beta.85] - 2026-12-03
+## [0.2.0-beta.86] - 2026-12-03
 
 ### Highlights
 
@@ -26,7 +26,7 @@ All notable changes to Contour are recorded here. The format follows
 - Deleted files, folders and projects go to the system Trash or Recycle Bin; with none, Contour asks before deleting permanently (#487).
 - Studio dialogs keep the keyboard inside until closed and, when opened from a button, return focus to it; more menus close on an outside click (#468).
 - Exporting the same motion film again as MP4 downloads the earlier render at once instead of capturing it again (#459).
-- The README demo, screenshots and docs show beta.85: desktop menus, delete to Trash, editor conflicts, removed features (#489).
+- The README demo, screenshots and docs show beta.86: desktop menus, delete to Trash, editor conflicts, removed features (#489).
 
 ### Removed
 
@@ -1697,8 +1697,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.85...HEAD
-[0.2.0-beta.85]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.83...v0.2.0-beta.85
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.86...HEAD
+[0.2.0-beta.86]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.83...v0.2.0-beta.86
 [0.2.0-beta.83]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.82...v0.2.0-beta.83
 [0.2.0-beta.82]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.81...v0.2.0-beta.82
 [0.2.0-beta.81]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.80...v0.2.0-beta.81
