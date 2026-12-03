@@ -60,37 +60,38 @@ want() { grep -qxF -- "$1" "$work/out"; }
 
 ALL_OS='["ubuntu-24.04","macos-15"]'
 plan workflow_dispatch ""
-check "a manual run runs every job" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=true chrome=true packages=* doc-packages=* guards= rc=0"'
+check "a manual run runs every job" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=true chrome=true packages=* doc-packages=* guards= macos-packages=* macos-light=false rc=0"'
 plan push full
-check "only=full (nightly) runs every job" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=true chrome=true packages=* doc-packages=* guards= rc=0"'
+check "only=full (nightly) runs every job" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=true chrome=true packages=* doc-packages=* guards= macos-packages=* macos-light=false rc=0"'
 plan push release
-check "only=release (tag) runs every test, the Windows tests included" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=false chrome=true packages=* doc-packages=* guards= rc=0"'
+check "only=release (tag) runs every test, the Windows tests included" 'want "kind=code lint=true test-os=$ALL_OS e2e=true deny=true windows-test=true windows-build=false chrome=true packages=* doc-packages=* guards= macos-packages=* macos-light=false rc=0"'
 plan push windows
-check "only=windows runs the Windows build only" 'want "kind=code lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=true chrome=false packages=* doc-packages=* guards= rc=0"'
+check "only=windows runs the Windows build only" 'want "kind=code lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=true chrome=false packages=* doc-packages=* guards= macos-packages=* macos-light=false rc=0"'
 plan push macos
 check "an unknown only fails the plan" 'grep -q "rc=1" "$work/out" && grep -q "::error::unknown only" "$work/log"'
 
 PR_CODE='kind=code lint=true test-os=["ubuntu-24.04"] e2e=true deny=true'
-FAKE_CRATES="packages=od-ui|doc-packages=od-ui|guards=od-store:name_key od-mcp:stdio_entry" plan pull_request "" "kind=code windows=false chrome=false"
-check "a code change: lint, Linux tests, e2e, deny; the crates quick.sh --ci picks" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages=od-ui doc-packages=od-ui guards=od-store:name_key od-mcp:stdio_entry rc=0"'
+PR_MACOS='kind=code lint=true test-os=["ubuntu-24.04","macos-15"] e2e=true deny=true'
+FAKE_CRATES="packages=od-ui|doc-packages=od-ui|guards=od-store:name_key od-mcp:stdio_entry|macos-packages=od-ui" plan pull_request "" "kind=code windows=false chrome=false"
+check "a code change: lint, Linux and light macOS tests, e2e, deny; the crates quick.sh --ci picks" 'want "$PR_MACOS windows-test=false windows-build=false chrome=false packages=od-ui doc-packages=od-ui guards=od-store:name_key od-mcp:stdio_entry macos-packages=od-ui macos-light=true rc=0"'
 check "a pull request is compared with the merge commit's first parent" 'grep -qx "base $(git -C "$repo" rev-parse HEAD^1)" "$work/log"'
 check "quick.sh --ci gets every file the pull request changes, names outside ASCII as they are" '[ "$(cat "$work/quick-files")" = "$(printf "crates/od-ui/src/app.rs\nthử.md")" ]'
-check "the summary names the crates tested" 'grep -qx "crates tested: od-ui · source guards: od-store:name_key od-mcp:stdio_entry" "$work/summary"'
-FAKE_CRATES="packages=od-desktop|doc-packages=|guards=" plan pull_request "" "kind=code windows=true chrome=true"
-check "a code change reaching Windows and Chrome adds both; a crate with no library has no doc tests" 'want "$PR_CODE windows-test=true windows-build=false chrome=true packages=od-desktop doc-packages= guards= rc=0"'
-FAKE_CRATES="packages=|doc-packages=|guards=" plan pull_request "" "kind=code windows=false chrome=false"
-check "a code change to no crate tests none" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages= doc-packages= guards= rc=0"'
-check "the summary says no crate is tested" 'grep -qx "crates tested: none · source guards: none" "$work/summary"'
-FAKE_CRATES="packages=*|doc-packages=*|guards=" plan pull_request "" "kind=code windows=false chrome=false"
-check "a build change tests every crate" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0"'
+check "the summary names the crates tested" 'grep -qx "crates tested: od-ui · source guards: od-store:name_key od-mcp:stdio_entry · macOS: od-ui" "$work/summary"'
+FAKE_CRATES="packages=od-cli od-desktop|doc-packages=od-cli|guards=|macos-packages=od-desktop" plan pull_request "" "kind=code windows=true chrome=true"
+check "a code change reaching Windows and Chrome adds both; macOS takes its own crates" 'want "$PR_MACOS windows-test=true windows-build=false chrome=true packages=od-cli od-desktop doc-packages=od-cli guards= macos-packages=od-desktop macos-light=true rc=0"'
+FAKE_CRATES="packages=|doc-packages=|guards=|macos-packages=" plan pull_request "" "kind=code windows=false chrome=false"
+check "a code change to no crate tests none, and no macOS job" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages= doc-packages= guards= macos-packages= macos-light=false rc=0"'
+check "the summary says no crate is tested" 'grep -qx "crates tested: none · source guards: none · macOS: none" "$work/summary"'
+FAKE_CRATES="packages=*|doc-packages=*|guards=|macos-packages=*" plan pull_request "" "kind=code windows=false chrome=false"
+check "a build change tests every crate on Linux, and leaves macOS to the nightly" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= macos-packages= macos-light=false rc=0" && grep -q "macOS: the build changed" "$work/summary"'
 FAKE_CRATES=fail plan pull_request "" "kind=code windows=false chrome=false"
-check "quick.sh --ci failing tests every crate, with a warning in the log and the summary" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0" && grep -q "::warning::scripts/quick.sh --ci failed" "$work/log" && grep -q "quick.sh --ci failed" "$work/summary"'
-FAKE_CRATES="packages=od-ui|doc-packages=od-ui|guards=" plan push "" "kind=code windows=false chrome=false" abc123
-check "a push to main tests every crate, whatever quick.sh would pick" 'want "kind=code lint=true test-os=[\"ubuntu-24.04\"] e2e=true deny=true windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0" && [ ! -e "$work/quick-files" ]'
+check "quick.sh --ci failing tests every crate on Linux and none on macOS, with a warning in the log and the summary" 'want "$PR_CODE windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= macos-packages= macos-light=false rc=0" && grep -q "::warning::scripts/quick.sh --ci failed" "$work/log" && grep -q "quick.sh --ci failed" "$work/summary"'
+FAKE_CRATES="packages=od-ui|doc-packages=od-ui|guards=|macos-packages=od-ui" plan push "" "kind=code windows=false chrome=false" abc123
+check "a push to main tests every crate on Linux, whatever quick.sh would pick; no macOS" 'want "kind=code lint=true test-os=[\"ubuntu-24.04\"] e2e=true deny=true windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= macos-packages= macos-light=false rc=0" && [ ! -e "$work/quick-files" ]'
 plan pull_request "" "kind=version windows=false chrome=false"
-check "a version bump runs no other job" 'want "kind=version lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0"'
+check "a version bump runs no other job" 'want "kind=version lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= macos-packages= macos-light=false rc=0"'
 plan pull_request "" "kind=docs windows=false chrome=false"
-check "a docs change runs no other job" 'want "kind=docs lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= rc=0"'
+check "a docs change runs no other job" 'want "kind=docs lint=false test-os=[] e2e=false deny=false windows-test=false windows-build=false chrome=false packages=* doc-packages=* guards= macos-packages= macos-light=false rc=0"'
 plan push "" "kind=code windows=false chrome=false" abc123
 check "a push is compared with the commit before it" 'grep -qx "base abc123" "$work/log"'
 check "the plan goes to the job summary" 'grep -q "^## Plan: changes, code" "$work/summary"'
@@ -121,8 +122,13 @@ ruby -ryaml -e '
   puts "nextest: #{nextest["run"].to_s.include?("cargo nextest run --workspace --profile ci")} doc tests: #{doc["run"].to_s.include?("cargo test --workspace --doc")}"
   puts "nextest reads: #{nextest.dig("env", "PACKAGES")} #{nextest.dig("env", "GUARDS")} doc tests read: #{doc.dig("env", "PACKAGES")}"
   puts "ui bundle reads: #{ui.dig("env", "PACKAGES")}"
-  puts "outputs: #{%w[packages doc-packages guards].map { |k| jobs["changes"]["outputs"][k] }.join(" ")}"
+  puts "outputs: #{%w[packages doc-packages guards macos-packages macos-light].map { |k| jobs["changes"]["outputs"][k] }.join(" ")}"
+  scripts = tests.find { |s| s["run"] == "make test-scripts" } || {}
+  puts "light macOS skips: #{[scripts["if"], doc["if"]].uniq.join(" / ")}"
+  cache = tests.find { |s| s["uses"].to_s.start_with?("Swatinem/rust-cache") } || {}
+  puts "test cache on failure: #{cache.dig("with", "cache-on-failure")}"
 ' "$ci" > "$work/out" 2>&1
+Q="'"  # a single quote, for the patterns below
 check "CI result waits for every other job, even after a failure" 'grep -qx "result needs all: true" "$work/out" && grep -qx "result if: always()" "$work/out"'
 check "every job but changes and CI result is picked by changes" 'grep -qx "jobs not gated by changes: " "$work/out"'
 check "every Rust cache is saved from main only" 'grep -qE "^caches: [1-9][0-9]*, saved from main only: true$" "$work/out"'
@@ -132,7 +138,9 @@ check "e2e installs the Playwright and ffmpeg packages through linux-deps.sh" 'g
 check "e2e runs a failed scenario once more" 'grep -qx "e2e retries: 1" "$work/out"'
 check "e2e runs in two shards that together cover the list" 'grep -qx "e2e shards: 1,2 env: \${{ matrix.shard }}/2" "$work/out"'
 check "the test job runs nextest and the doc tests" 'grep -qx "nextest: true doc tests: true" "$work/out"'
-check "the test job takes its crates from changed paths" 'grep -qxF "nextest reads: \${{ needs.changes.outputs.packages }} \${{ needs.changes.outputs.guards }} doc tests read: \${{ needs.changes.outputs.doc-packages }}" "$work/out" && grep -qxF "outputs: \${{ steps.plan.outputs.packages }} \${{ steps.plan.outputs.doc-packages }} \${{ steps.plan.outputs.guards }}" "$work/out"'
+check "the test job takes its crates from changed paths, macOS its own and no guards" 'grep -qxF "nextest reads: \${{ matrix.os == ${Q}macos-15$Q && needs.changes.outputs.macos-packages || needs.changes.outputs.packages }} \${{ matrix.os != ${Q}macos-15$Q && needs.changes.outputs.guards || $Q$Q }} doc tests read: \${{ needs.changes.outputs.doc-packages }}" "$work/out" && grep -qxF "outputs: \${{ steps.plan.outputs.packages }} \${{ steps.plan.outputs.doc-packages }} \${{ steps.plan.outputs.guards }} \${{ steps.plan.outputs.macos-packages }} \${{ steps.plan.outputs.macos-light }}" "$work/out"'
+check "light macOS skips the script tests and the doc tests" 'grep -qxF "light macOS skips: matrix.os != ${Q}macos-15$Q || needs.changes.outputs.macos-light != ${Q}true$Q" "$work/out"'
+check "the macOS test job saves its build to the cache even when a test fails (nightly)" 'grep -qxF "test cache on failure: \${{ runner.os == ${Q}macOS$Q }}" "$work/out"'
 check "the UI bundle step picks real or stand-in by the crates" 'grep -qxF "ui bundle reads: \${{ needs.changes.outputs.packages }}" "$work/out"'
 
 # The test job's steps with a cargo and a make that log what they are

@@ -1,14 +1,84 @@
 #!/usr/bin/env bash
-# Checks that turned PRs red after the push most often (review-rate, 23/11):
-# commit messages, CHANGELOG lines and placement, licenses after a
-# Cargo.lock change. Each takes seconds. Install once: `make hooks`.
-# Skip one push: `git push --no-verify`.
+# The checks that turned pull requests red after the push, each a few
+# seconds here (review-rate 23/11, CI reds 01-03/12): commit messages,
+# CHANGELOG lines and placement, rustfmt, removed feature names
+# (scripts/stale-names.sh), cargo-deny (a yanked crate turns it red with no
+# change of ours), and when the branch touches them: doc links, licenses and
+# the workspace hack after a dependency change, the tests of changed scripts.
+# Each failure prints the command that fixes it; every check runs.
+# It checks the commit being pushed (HEAD), in a checkout of its own, not
+# the files on disk: a fix not yet committed does not hide a red, and a
+# file still being edited does not block the push.
+# Install once: `make hooks`. Skip one push: `git push --no-verify`.
+# Tests: scripts/tests/pre_push_test.sh.
 set -uo pipefail
 base="$(git merge-base origin/main HEAD 2>/dev/null)" || exit 0
+changed="$(git -c core.quotepath=off diff --name-only --no-renames "$base" HEAD)"
+# touches REGEX: the branch changes a file matching REGEX.
+touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
+
+# The commit, checked out alone; removed however the hook ends.
+top="$(git rev-parse --show-toplevel)" || exit 1
+tree="$(mktemp -d)/tree"
+cleanup() {
+  cd "$top" || return
+  git worktree remove --force "$tree" > /dev/null 2>&1
+  rm -rf "$(dirname "$tree")"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+if ! git worktree add --quiet --detach "$tree" HEAD > /dev/null 2>&1; then
+  echo "pre-push: could not check out HEAD in $tree" >&2
+  exit 1
+fi
+cd "$tree" || exit 1
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 fail=0
-run() { "$@" || { echo "pre-push: failed: $*" >&2; fail=1; }; }
-run scripts/commitlint.sh "$base" HEAD
-run scripts/changelog-lint.sh
-run scripts/changelog-placement.sh "$base" HEAD
-if ! git diff --quiet "$base" HEAD -- Cargo.lock; then run scripts/licenses.py check; fi
+# run FIX CMD…: runs CMD; when it fails, says so and how to fix it.
+run() {
+  local fix="$1"
+  shift
+  "$@" || { echo "pre-push: failed: $*" >&2; echo "pre-push:   fix: $fix" >&2; fail=1; }
+}
+run "reword it on a new branch: CLAUDE.md, Before you push" scripts/commitlint.sh "$base" HEAD
+run "edit the CHANGELOG.md line it names" scripts/changelog-lint.sh
+run "move the line under ## [Unreleased]" scripts/changelog-placement.sh "$base" HEAD
+run "cargo fmt --all" cargo fmt --all --check
+run "the lines it lists: reword, or allow the file in scripts/stale-names.txt" scripts/stale-names.sh
+if cargo deny --version > /dev/null 2>&1; then
+  run "cargo update -p <crate> for a yanked or vulnerable crate; deny.toml for a license" \
+    cargo deny check licenses advisories bans sources
+else
+  echo "pre-push: failed: cargo-deny is not installed" >&2
+  echo "pre-push:   fix: cargo install cargo-deny --locked  (or: brew install cargo-deny)" >&2
+  fail=1
+fi
+if touches '\.md$|^docs/'; then
+  run "fix the link it names" scripts/check-links.sh
+fi
+if touches '^Cargo\.lock$'; then
+  run "make licenses (OPEN_DESIGN=<open-design checkout>)" scripts/licenses.py check
+fi
+if touches '(^|/)Cargo\.(toml|lock)$'; then
+  run "scripts/workspace-hack.py" scripts/workspace-hack.py --check
+fi
+# The script tests that name a changed script or workflow, and changed
+# tests (make test-scripts runs all of them in ~90 s; docs.yml does).
+if touches '^(scripts|\.github/workflows|\.githooks)/'; then
+  tests=()
+  for t in scripts/tests/*_test.sh; do
+    [ -f "$t" ] || continue
+    while IFS= read -r f; do
+      case "$f" in scripts/* | .github/workflows/* | .githooks/*) ;; *) continue ;; esac
+      if [ "$f" = "$t" ] || grep -qF "$(basename "$f")" "$t"; then
+        tests+=("$t")
+        break
+      fi
+    done <<< "$changed"
+  done
+  for t in ${tests[@]+"${tests[@]}"}; do
+    run "$t, then fix what it lists" "$t"
+  done
+fi
 exit "$fail"

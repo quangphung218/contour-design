@@ -89,7 +89,7 @@ links: ## Check that relative links in the docs resolve
 commitlint: ## Check commit messages since main (Conventional Commits)
 	@scripts/commitlint.sh main HEAD
 
-hooks: ## Use .githooks (pre-push: commitlint, CHANGELOG, licenses) in this clone and its worktrees
+hooks: ## Use .githooks (pre-push: the cheap CI checks, CONTRIBUTING.md) in this clone and its worktrees
 	@git config core.hooksPath .githooks && echo "hooks: .githooks/pre-push is on"
 
 # apps/desktop bundles crates/od-ui/dist (gitignored); build it once if missing.

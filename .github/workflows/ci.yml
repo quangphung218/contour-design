@@ -3,7 +3,8 @@
 # Pull requests and pushes to main: the `changes` job reads what changed
 # (scripts/ci-changes.sh) and picks the jobs.
 #   code     lint, test (Linux), e2e, cargo-deny; plus the Windows tests and
-#            the Chrome tests on macOS when the change reaches them
+#            the Chrome tests on macOS when the change reaches them, and on
+#            a pull request a light test (macos-15) of the changed crates
 #   version  nothing beyond `changes`, which checks that the diff is only
 #            what `make version` writes; the tag build tests the release
 #   docs     nothing beyond `changes` (docs.yml checks the links)
@@ -73,6 +74,8 @@ jobs:
       packages: ${{ steps.plan.outputs.packages }}
       doc-packages: ${{ steps.plan.outputs.doc-packages }}
       guards: ${{ steps.plan.outputs.guards }}
+      macos-packages: ${{ steps.plan.outputs.macos-packages }}
+      macos-light: ${{ steps.plan.outputs.macos-light }}
     steps:
       # A pull request: the merge commit and its first parent, the base
       # branch. A push: the pushed commit; the one before is fetched below.
@@ -97,6 +100,13 @@ jobs:
           # request, which takes the changed crates and all that depend on
           # them (scripts/quick.sh --ci). Pushes to main run every crate.
           packages='*' doc_packages='*' guards=''
+          # macOS: every crate in the full tier. A pull request that
+          # changes a crate gets a light job instead (macos_light): that
+          # crate and its direct dependents (quick.sh --ci, macos-packages),
+          # nextest only. One that changes the build (every crate, ~50
+          # minutes on macOS) or that quick.sh cannot read leaves macOS to
+          # the nightly and the tag.
+          macos_packages='*' macos_light=false
           case "$mode" in
             full)
               lint=true linux=true macos=true e2e=true deny=true
@@ -116,6 +126,7 @@ jobs:
               scripts/ci-changes.sh "$base" HEAD > "$RUNNER_TEMP/changes" 2> "$RUNNER_TEMP/why"
               cat "$RUNNER_TEMP/why"
               kind="$(sed -n 's/^kind=//p' "$RUNNER_TEMP/changes")"
+              macos_packages=''
               if [ "$kind" = code ]; then
                 lint=true linux=true e2e=true deny=true
                 windows_test="$(sed -n 's/^windows=//p' "$RUNNER_TEMP/changes")"
@@ -128,10 +139,16 @@ jobs:
                     packages="$(sed -n 's/^packages=//p' "$RUNNER_TEMP/crates")"
                     doc_packages="$(sed -n 's/^doc-packages=//p' "$RUNNER_TEMP/crates")"
                     guards="$(sed -n 's/^guards=//p' "$RUNNER_TEMP/crates")"
+                    macos_packages="$(sed -n 's/^macos-packages=//p' "$RUNNER_TEMP/crates")"
                   else
                     echo "::warning::scripts/quick.sh --ci failed: testing every crate"
                     echo "quick.sh --ci failed: testing every crate" >> "$RUNNER_TEMP/why"
                   fi
+                  if [ "$macos_packages" = '*' ]; then
+                    macos_packages=''
+                    echo "macOS: the build changed (every crate); left to the nightly and the tag" >> "$RUNNER_TEMP/why"
+                  fi
+                  [ -z "$macos_packages" ] || macos=true macos_light=true
                 fi
               fi ;;
             *)
@@ -154,13 +171,15 @@ jobs:
             echo "packages=$packages"
             echo "doc-packages=$doc_packages"
             echo "guards=$guards"
+            echo "macos-packages=$macos_packages"
+            echo "macos-light=$macos_light"
           } | tee -a "$GITHUB_OUTPUT"
           {
             echo "## Plan: $mode, $kind"
             echo
             echo "lint $lint · test $test_os · e2e $e2e · deny $deny · Windows tests $windows_test · Windows build $windows_build · Chrome on macOS $chrome"
             echo
-            echo "crates tested: ${packages:-none} · source guards: ${guards:-none}"
+            echo "crates tested: ${packages:-none} · source guards: ${guards:-none} · macOS: ${macos_packages:-none}"
             if [ -s "$RUNNER_TEMP/why" ]; then echo; sed 's/^/- /' "$RUNNER_TEMP/why"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -226,7 +245,11 @@ jobs:
       - name: Workspace hack
         run: scripts/workspace-hack.py --check
 
-  # Linux on every code change; macOS too in the full tier.
+  # Linux on every code change; macOS in the full tier, and light on a
+  # pull request that changes a crate: the tests of the changed crates and
+  # their direct dependents (`macos-packages`), no script tests, doc tests
+  # or source guards, so that a test red only on macOS shows before the
+  # tag (beta.85 could not publish). Its Rust cache is the nightly's.
   test:
     name: test (${{ matrix.os }})
     needs: changes
@@ -249,9 +272,12 @@ jobs:
         with:
           toolchain: 1.100.0  # pinned: a new stable brings new clippy lints; bump by PR
           targets: wasm32-unknown-unknown
+      # macOS: the light pull request job needs the nightly's cache, and a
+      # test red on macOS (02/12) left none; the build is good all the same.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: ${{ runner.os == 'macOS' }}
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: trunk,cargo-nextest
@@ -300,6 +326,7 @@ jobs:
         run: |
           if [ "$PACKAGES" = '*' ]; then make ui-dist; else make ui-dist-stub; fi
       - run: make test-scripts
+        if: matrix.os != 'macos-15' || needs.changes.outputs.macos-light != 'true'
       # nextest runs the test binaries side by side (cargo test runs them
       # one after another); .config/nextest.toml keeps the watcher tests
       # serial. Doc tests are the part nextest does not run. A pull
@@ -309,8 +336,8 @@ jobs:
       # tests/it.rs); none picked, none run.
       - name: Tests (nextest)
         env:
-          PACKAGES: ${{ needs.changes.outputs.packages }}
-          GUARDS: ${{ needs.changes.outputs.guards }}
+          PACKAGES: ${{ matrix.os == 'macos-15' && needs.changes.outputs.macos-packages || needs.changes.outputs.packages }}
+          GUARDS: ${{ matrix.os != 'macos-15' && needs.changes.outputs.guards || '' }}
         run: |
           if [ "$PACKAGES" = '*' ]; then
             cargo nextest run --workspace --profile ci
@@ -330,6 +357,7 @@ jobs:
           done
           if [ "${#args[@]}" -gt 0 ]; then cargo nextest run --profile ci "${args[@]}" -E "$filter"; fi
       - name: Doc tests
+        if: matrix.os != 'macos-15' || needs.changes.outputs.macos-light != 'true'
         env:
           PACKAGES: ${{ needs.changes.outputs.doc-packages }}
         run: |

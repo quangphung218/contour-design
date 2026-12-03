@@ -1,0 +1,110 @@
+# Features Contour removed, for scripts/stale-names.sh: no guide, README or
+# UI string may still offer them (#500 found "React (JSX)" in README.vi.md
+# after the export was removed).
+#
+#   allow <glob>    a file any name may appear in (git pathspec glob)
+#   <regex>         a removed name: extended regex, case ignored, whole words
+#     <glob>        indented under a name: a file that name may appear in
+#
+# Every allowed file says why after a `#`. A file belongs here only when it
+# records the removal or reads the old data on purpose; a stale mention is
+# reworded instead.
+
+allow CHANGELOG.md                # the history: what each release removed
+allow docs/parity.md              # scores each original feature, removed ones too
+allow docs/decisions.md           # decisions #15, #16, #17 remove these
+allow docs/qa/**                  # QA records of past builds, as they ran
+allow content/**                  # OpenDesign's content, vendored (Vibe, Hermes are design words there)
+allow .claude/**                  # vendored agent skills
+allow NOTICE                      # upstream file names in the modified-files list
+allow THIRD-PARTY-LICENSES        # upstream texts
+allow crates/*/tests/**           # tests that feed old data and check it is ignored or refused
+allow crates/od-ui/e2e/**         # e2e that checks the removed parts stay gone
+allow scripts/tests/stale_names_test.sh  # its test (this list and the script are left out always)
+
+# decision #15 (beta.85)
+gen[-_ ]?ui
+  docs/STATUS.md                  # "Removed features" row
+  docs/features.md                # "Removed" section
+  docs/spec.md                    # the original's `genui.surfaces`, ignored
+  crates/od-content/src/plugins.rs  # test: a plugin declaring a surface still loads
+crystalli[sz]e
+  docs/STATUS.md                  # "Removed features" row
+  docs/features.md                # "Removed" section
+live[-_ ]artifacts?
+  docs/STATUS.md                  # "Removed features" row
+  docs/features.md                # "Removed" section
+  docs/spec.md                    # the original's live artifacts; .live-artifacts stays reserved
+  apps/desktop/src/mcp.rs         # test: the removed MCP server is refused
+  crates/od-cli/src/tools_cmd.rs  # refuses `od tools live-artifacts`
+  crates/od-content/src/*.rs      # retired atom and intent ids, skipped when read
+  crates/od-store/src/paths.rs    # .live-artifacts: old data, reserved, never read
+  crates/od-ui/src/app/manage.rs  # an old live-artifact project still lists
+  crates/od-ui/src/app/studio.rs  # an old live artifact's tab is dropped
+
+# decision #16 (beta.85): Tavily research and eleven agent CLIs
+tavily
+  docs/STATUS.md                  # "Removed features" row
+  docs/features.md                # old keys are skipped and kept
+  crates/od-media/src/*.rs        # an old Tavily key is skipped when read, kept on save
+hermes
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  docs/spec.md                    # the original's MCP install table
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+kilo
+  docs/STATUS.md                  # "Removed features": a config naming kilo is refused
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+  crates/od-server/src/doctor.rs  # test: a retired id on PATH is not an agent
+vibe
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  docs/spec.md                    # the original's MCP install table
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+trae
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  docs/spec.md                    # the original's MCP install table
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+reasonix
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  docs/spec.md                    # the original's MCP install table
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+deepseek[-_ ]?harness
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  docs/spec.md                    # the original's ACP agents
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+mimo
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+  crates/od-contracts/src/byok_presets.rs  # Xiaomi's MiMo model, a BYOK preset (not the CLI)
+  crates/od-ui/locales/pl.txt     # Polish "mimo to" (anyway)
+codebuddy
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+atomcode
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+grok[-_ ]?build                   # the CLI; Grok the xAI model stays a BYOK preset
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+deepseek[-_ ]?tui
+  docs/features.md                # "Agents": not in Contour
+  docs/troubleshooting.md         # a retired agent is named and refused
+  crates/od-contracts/src/runs.rs # retired agent ids, named when refused
+
+# decision #17 (beta.87)
+board view
+  crates/od-ui/src/app/projects.rs  # a browser that saved the board view opens the grid
+FirstArtifactHint
+MissingBrandFontsBanner
+export[-_ ]?jsx|jsx export|react \(jsx\)
+  crates/od-ui/src/app/export_menu.rs  # says why the menu has no JSX item
