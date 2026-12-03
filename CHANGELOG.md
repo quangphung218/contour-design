@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Leaving the Studio while its tab bar was measuring no longer panics the page.
 - A message sent while a new project's Studio is still opening no longer stays on "Starting the agent…" after its turn ends (#496).
 
 ## [0.2.0-beta.86] - 2026-12-03
