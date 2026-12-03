@@ -291,16 +291,32 @@ pub fn purposes_of(s: &SkillSummary) -> Vec<Purpose> {
 }
 
 /// Every word of `query` is in the template's names, description, tags,
-/// category or Industry (any order, as a word start). An empty query
-/// matches everything.
+/// category, Industry or the labels of the purposes it is filed under, in
+/// the UI's language ("báo cáo" finds the report templates, #448), any
+/// order, as a word start. An empty query matches everything.
 #[must_use]
 pub fn matches_query(s: &SkillSummary, query: &str) -> bool {
+    matches_query_with(s, query, &[])
+}
+
+/// [`matches_query`], also over `labels` the page shows for the template
+/// (the type chip of the Templates page).
+#[must_use]
+pub fn matches_query_with(s: &SkillSummary, query: &str, labels: &[&str]) -> bool {
     let wanted = words_of(query);
     if wanted.is_empty() {
         return true;
     }
     let i = &s.info;
     let mut text = filing_words(s).join(" ");
+    for p in purposes_of(s) {
+        text.push(' ');
+        text.push_str(crate::i18n::t(p.label_key()));
+    }
+    for label in labels {
+        text.push(' ');
+        text.push_str(label);
+    }
     for part in [
         card_name(s),
         template_name(s),
@@ -434,6 +450,23 @@ mod tests {
         assert!(matches_query(&s, "seas"));
         assert!(matches_query(&s, "food"));
         assert!(!matches_query(&s, "menu pitch"));
+    }
+
+    #[test]
+    fn a_query_finds_the_purpose_label_in_the_ui_language() {
+        let report = tpl("weekly", "Weekly KPI report", None, &["report"]);
+        let other = tpl("menu", "Seasonal menu launch deck", None, &[]);
+        assert!(purposes_of(&report).contains(&Purpose::Report));
+        crate::i18n::set_locale(crate::i18n::Locale::Vi);
+        let vi = (
+            matches_query(&report, "báo cáo"),
+            matches_query(&report, "bao cao"),
+            matches_query(&other, "báo cáo"),
+            matches_query_with(&other, "trinh chieu", &["Trình chiếu"]),
+        );
+        crate::i18n::set_locale(crate::i18n::Locale::En);
+        assert_eq!(vi, (true, true, false, true));
+        assert!(matches_query(&report, "report"));
     }
 
     #[test]

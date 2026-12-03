@@ -460,6 +460,14 @@ messages! {
     ServiceTier => "Service tier", "Gói dịch vụ";
     TierDefault => "Default", "Mặc định";
     TierFast => "Fast", "Nhanh";
+    EffortOff => "Off", "Tắt";
+    EffortMinimal => "Minimal", "Tối thiểu";
+    EffortLow => "Low", "Thấp";
+    EffortMedium => "Medium", "Trung bình";
+    EffortHigh => "High", "Cao";
+    EffortXhigh => "Extra high", "Rất cao";
+    EffortMax => "Max", "Tối đa";
+    EffortUltra => "Ultra", "Siêu cao";
     Test => "Test", "Kiểm tra";
     TestRunning => "Testing connection…", "Đang kiểm tra kết nối…";
     TestSuccessCli => "{0} replied in {1} ms: '{2}'", "{0} trả lời sau {1} ms: '{2}'";

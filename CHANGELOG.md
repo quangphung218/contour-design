@@ -32,6 +32,11 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Search ignores accents and case: `cai dat` finds Cài đặt in the palette, Projects, project search and Templates (#488).
+- Tables in chat have borders, keep words whole and scroll in their own box; quotes show a bar (#488).
+- At the narrowest desktop window the Studio keeps chat and preview side by side (#488).
+- Long tab names show what tells them apart, files list 2 before 10, Home pickers end with an ellipsis, Settings translates reasoning levels (#488).
+- An idle Home stops typing its example brief, so it no longer keeps the CPU busy (#488).
 - Markdown and sketch autosave no longer overwrites a newer file; the editor offers Reload or Save anyway, or keeps an unsaved copy (#484).
 - A PNG of a page taller than 20,000 px keeps the whole page, scaled to fit; the export toast names any scale or cut (#480).
 - Both PowerPoint exports keep each slide's speaker notes in its notes page (#480).

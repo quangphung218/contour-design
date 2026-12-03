@@ -19,6 +19,7 @@ pub mod projects;
 pub mod runs;
 pub mod speaker_notes;
 pub mod system;
+pub mod text_fold;
 pub mod usage;
 
 pub use agent_w3::*;

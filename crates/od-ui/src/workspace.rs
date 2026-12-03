@@ -216,8 +216,120 @@ pub fn clamp_chat_width(want: f64, total: f64) -> f64 {
     want.min(max).max(CHAT_MIN)
 }
 
+/// A tab's name in four parts, which together are the name: `head` and
+/// `mid` shrink to an ellipsis in a narrow bar, `keep` and `end` stay
+/// whole. `keep` is where the name parts from the other open tabs' names
+/// (`page-9` among `page-1` … `page-14`), `end` its last chars with the
+/// extension, so tabs sharing a long prefix and suffix stay apart (#452).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TabParts {
+    pub head: String,
+    pub keep: String,
+    pub mid: String,
+    pub end: String,
+}
+
+/// Chars of a name always shown at its end (with the extension).
+const TAB_END: usize = 8;
+/// Most chars of the differing part kept whole; the rest may shrink.
+const TAB_KEEP: usize = 12;
+
+/// `name` split for its tab among `others`, the names of the other tabs.
+#[must_use]
+pub fn tab_parts(name: &str, others: &[&str]) -> TabParts {
+    let chars: Vec<char> = name.chars().collect();
+    let n = chars.len();
+    let ext = chars.iter().rposition(|c| *c == '.').map_or(0, |i| n - i);
+    let end_at = n - TAB_END.max(ext).min(n);
+    let is_sep = |c: char| matches!(c, '-' | '_' | '.' | ' ');
+    let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    let mut prefix = 0;
+    let mut suffix = 0;
+    for o in others.iter().filter(|o| **o != name) {
+        let o: Vec<char> = o.chars().collect();
+        let p = chars.iter().zip(&o).take_while(|(a, b)| a == b).count();
+        let s = chars
+            .iter()
+            .rev()
+            .zip(o.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        prefix = prefix.max(p);
+        // The suffix shared with this name never reaches into the
+        // prefix shared with it: "-1-" and "-11-" share both "1"s.
+        suffix = suffix.max(s.min(n - p));
+    }
+    if prefix == 0 && suffix == 0 {
+        return TabParts {
+            head: text(0, end_at),
+            end: text(end_at, n),
+            ..TabParts::default()
+        };
+    }
+    // Whole words: back to the start of the word where the names part,
+    // on to the separator that starts the shared ending.
+    let from = (0..prefix)
+        .rev()
+        .find(|i| is_sep(chars[*i]))
+        .map_or(0, |i| i + 1);
+    let mut to = (n - suffix).max(from);
+    while to < n && !is_sep(chars[to]) {
+        to += 1;
+    }
+    // The differing part may reach into the last chars: then the end
+    // starts after it.
+    let keep_to = to.min(from + TAB_KEEP);
+    let end_from = end_at.max(to);
+    TabParts {
+        head: text(0, from),
+        keep: text(from, keep_to),
+        mid: text(keep_to, end_from),
+        end: text(end_from, n),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tab_keeps_the_part_of_its_name_that_differs() {
+        use super::tab_parts;
+        let names: Vec<String> = (1..=14)
+            .map(|n| format!("trang-con-so-{n}-voi-ten-file-kha-dai.html"))
+            .collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let parts: Vec<_> = refs.iter().map(|n| tab_parts(n, &refs)).collect();
+        for (name, p) in refs.iter().zip(&parts) {
+            assert_eq!(format!("{}{}{}{}", p.head, p.keep, p.mid, p.end), *name);
+            assert_eq!(p.end, "dai.html", "{name}");
+        }
+        let kept: Vec<&str> = parts.iter().map(|p| p.keep.as_str()).collect();
+        let want: Vec<String> = (1..=14).map(|n| n.to_string()).collect();
+        assert_eq!(kept, want);
+        // One tab: the end kept, the rest may shrink.
+        let alone = tab_parts("a-very-long-unique-page-name.html", &[]);
+        assert_eq!((alone.keep.as_str(), alone.end.as_str()), ("", "ame.html"));
+        // A long extension stays whole; a short name is all `end`.
+        assert_eq!(tab_parts("notes.markdown", &[]).end, ".markdown");
+        assert_eq!(tab_parts("a.md", &[]).end, "a.md");
+        // Names apart from the start: the differing word, at most 12 chars.
+        let p = tab_parts("trang-gioi-thieu-cong-ty-abc.html", &["trang-lien-he.html"]);
+        assert_eq!(p.head, "trang-");
+        assert_eq!(p.keep, "gioi-thieu-c");
+        assert_eq!(
+            format!("{}{}{}{}", p.head, p.keep, p.mid, p.end),
+            "trang-gioi-thieu-cong-ty-abc.html"
+        );
+        // Same name in two folders: nothing tells them apart but the path.
+        let same = tab_parts("index.html", &["index.html"]);
+        assert_eq!(
+            format!("{}{}{}{}", same.head, same.keep, same.mid, same.end),
+            "index.html"
+        );
+        // Vietnamese and other non-ASCII names split on chars.
+        let p = tab_parts("báo-cáo-quý-2.html", &["báo-cáo-quý-10.html"]);
+        assert_eq!(p.keep, "2");
+    }
+
     #[test]
     fn a_retry_adds_back_only_the_missing_attachments() {
         let mut list = vec!["a.png".to_owned()];

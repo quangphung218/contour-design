@@ -105,6 +105,27 @@ pub fn reasoning_for(agent: &str) -> &'static [&'static str] {
     }
 }
 
+/// How a reasoning value of [`reasoning_for`] reads in the UI's language;
+/// the value itself is what is stored and sent (#452). A value no build
+/// knows yet (a newer CLI's) shows as it is.
+#[must_use]
+pub fn reasoning_label(value: &str) -> String {
+    use crate::i18n::{T, t};
+    let key = match value {
+        "default" => T::DefaultChoice,
+        "off" => T::EffortOff,
+        "minimal" => T::EffortMinimal,
+        "low" => T::EffortLow,
+        "medium" => T::EffortMedium,
+        "high" => T::EffortHigh,
+        "xhigh" => T::EffortXhigh,
+        "max" => T::EffortMax,
+        "ultra" => T::EffortUltra,
+        other => return other.to_owned(),
+    };
+    t(key).to_owned()
+}
+
 /// The model and effort a run of `agent` uses; `None` is the agent's own
 /// default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -170,6 +191,23 @@ pub fn with_selection(config: &AppConfig, agent: &str, sel: &Selection) -> AppCo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_reasoning_value_reads_in_the_ui_language() {
+        use crate::i18n::{Locale, set_locale};
+        let all: Vec<&str> = ["claude", "codex", "pi"]
+            .iter()
+            .flat_map(|a| super::reasoning_for(a).iter().copied())
+            .collect();
+        set_locale(Locale::Vi);
+        let vi: Vec<String> = all.iter().map(|v| super::reasoning_label(v)).collect();
+        set_locale(Locale::En);
+        for (v, label) in all.iter().zip(&vi) {
+            assert_ne!(label, v, "{v} shows untranslated in Vietnamese");
+        }
+        assert_eq!(super::reasoning_label("medium"), "Medium");
+        assert_eq!(super::reasoning_label("newer-level"), "newer-level");
+    }
+
     use super::*;
 
     fn config(v: Value) -> AppConfig {

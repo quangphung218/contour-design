@@ -5,6 +5,7 @@
 use super::api;
 use super::icons::Glyph;
 use crate::i18n::{T, t};
+use od_contracts::text_fold::fold;
 use od_contracts::{Project, ProjectKind};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -277,14 +278,15 @@ impl Sort {
 }
 
 /// `list` narrowed to `tag` (all with `None`) and to names containing
-/// `query` (case-insensitive), then sorted.
+/// `query` (case and diacritics aside: "ngan hang" finds "Ngân hàng",
+/// #448), then sorted.
 #[must_use]
 pub fn filtered(list: &[Project], tag: Option<Tag>, query: &str, sort: Sort) -> Vec<Project> {
-    let q = query.trim().to_lowercase();
+    let q = fold(query.trim());
     let mut out: Vec<Project> = list
         .iter()
         .filter(|p| tag.is_none_or(|t| Tag::of(p) == t))
-        .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q))
+        .filter(|p| q.is_empty() || fold(&p.name).contains(&q))
         .cloned()
         .collect();
     sort.apply(&mut out);
@@ -386,6 +388,20 @@ mod tests {
             Tag::WebClone
         );
         assert_eq!(Tag::of(&project("a", 1, json!(null))), Tag::Prototype);
+    }
+
+    #[test]
+    fn the_name_filter_sets_accents_and_case_aside() {
+        let list = vec![
+            project("Thiết kế trang chủ ngân hàng", 2, json!({})),
+            project("Tea shop", 1, json!({})),
+        ];
+        for q in ["ngan hang", "NGÂN HÀNG", "Ngân", "thiet ke"] {
+            let hits = filtered(&list, None, q, Sort::Newest);
+            assert_eq!(hits.len(), 1, "{q}");
+            assert_eq!(hits[0].updated_at, 2, "{q}");
+        }
+        assert!(filtered(&list, None, "ngan hanh", Sort::Newest).is_empty());
     }
 
     #[test]

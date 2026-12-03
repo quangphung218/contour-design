@@ -469,6 +469,34 @@ pub fn typewriter(target: &str, step: usize) -> Option<usize> {
     }
 }
 
+/// Examples the Home placeholder types before it rests on the last one,
+/// whole (#447): each step restyles the page, and a Home left open would
+/// type on without end.
+pub const CAROUSEL_ROUNDS: usize = 2;
+
+/// What the placeholder carousel does at frame `step` of `target`, the
+/// example in `round` (counted from 0) of [`CAROUSEL_ROUNDS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarouselStep {
+    /// Show this frame ([`typewriter`]).
+    Type(usize),
+    /// This example is over: the next one, from frame 0.
+    Next,
+    /// The last round's example is typed whole: stop, and show it so.
+    Rest,
+}
+
+#[must_use]
+pub fn carousel_step(target: &str, step: usize, round: usize) -> CarouselStep {
+    if round + 1 >= CAROUSEL_ROUNDS && step >= target.chars().count() {
+        return CarouselStep::Rest;
+    }
+    match typewriter(target, step) {
+        Some(_) => CarouselStep::Type(step),
+        None => CarouselStep::Next,
+    }
+}
+
 /// The skill a chip runs when no template is picked: the chip's own
 /// bundled skill or template, else one declaring `default_for` the chip,
 /// else the most featured skill of that mode, else
@@ -977,6 +1005,33 @@ mod tests {
         assert_eq!(typewriter("abc", 40), Some(3));
         assert_eq!(typewriter("abc", 50), Some(1));
         assert_eq!(typewriter("abc", 52), None);
+    }
+
+    #[test]
+    fn the_carousel_rests_on_a_whole_example_after_its_rounds() {
+        use CarouselStep::{Next, Rest, Type};
+        // The first example types, holds, deletes, then the next starts.
+        assert_eq!(carousel_step("abc", 2, 0), Type(2));
+        assert_eq!(carousel_step("abc", 40, 0), Type(40));
+        assert_eq!(carousel_step("abc", 52, 0), Next);
+        // The last one stops once it is whole, never deleted.
+        let last = CAROUSEL_ROUNDS - 1;
+        assert_eq!(carousel_step("abc", 2, last), Type(2));
+        assert_eq!(carousel_step("abc", 3, last), Rest);
+        assert_eq!(carousel_step("abc", 40, last), Rest);
+        // Played out: a whole example, at most this many frames.
+        let mut frames = 0;
+        let (mut step, mut round) = (0, 0);
+        loop {
+            frames += 1;
+            match carousel_step("abcdef", step, round) {
+                Type(s) => step = s + 1,
+                Next => (step, round) = (0, round + 1),
+                Rest => break,
+            }
+        }
+        assert_eq!(round, CAROUSEL_ROUNDS - 1);
+        assert!(frames < 2 * (2 * 6 + 46) + 8, "{frames} frames");
     }
 
     #[test]

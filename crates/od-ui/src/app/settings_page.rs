@@ -433,7 +433,9 @@ pub fn SettingsPage() -> impl IntoView {
                                         />
                                     </label>
                                 })}
-                                <div class="row wrap">
+                                // Tops in line: the Model field's hint makes it
+                                // taller than the selects beside it (#452).
+                                <div class="row wrap model-row">
                                     <label class="field grow">
                                         <span>{t(T::Model)}</span>
                                         <input
@@ -457,7 +459,7 @@ pub fn SettingsPage() -> impl IntoView {
                                             <select data-testid="reasoning" on:change=live(move |ev| reasoning.set(event_target_value(&ev)))>
                                                 {move || reasoning_for(&agent.get().unwrap_or_default()).iter().map(|r| {
                                                     let r = *r;
-                                                    view! { <option value=r selected=move || reasoning.get() == r || (r == "default" && reasoning.get().is_empty())>{r}</option> }
+                                                    view! { <option value=r selected=move || reasoning.get() == r || (r == "default" && reasoning.get().is_empty())>{crate::models::reasoning_label(r)}</option> }
                                                 }).collect_view()}
                                             </select>
                                         </label>
