@@ -185,6 +185,18 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `../od-server/tests/file_ops.rs::deletes_go_to_the_trash_or_ask_before_going_for_good`;
       e2e `../od-ui/e2e/files.e2e.mjs` (`noTrash`), `../od-ui/e2e/manage.e2e.mjs` (`noTrash`)
 
+18. An agent's shell writes a page with no lock of the store: `versions_guard` holds only the store's own writes.
+    A write over a page made from what was read (edit, restore, a page write, an editor's checked save) goes through
+    `files::write_file_if` / `write_file_exact_if`: once the temp file is ready, the target is read again
+    (`files::holds_now`: no link, no FIFO, bounded) and renamed over only while it holds the bytes read. Else nothing
+    is written: what it holds now is kept in the history (as before the first try), and the decision is made again
+    from it (an edit runs again, a restore's `expect` or a save's tag compares again), up to `store::MOVED_TRIES`
+    times, then `Conflict`. A link or a FIFO there is `BadRequest`. Left open: the agent's write between that read
+    and the `rename` (no I/O between them).
+    - `src/agent_write_tests.rs` (`files::agent_hook`, feature `test-hooks` for the daemon's tests: an agent's write
+      at the moment before the rename); `../od-server/tests/file_ops.rs::a_save_raced_by_an_agents_write_keeps_its_text_beside_the_file`,
+      `../od-server/tests/drafts.rs::a_manual_write_raced_by_an_agent_gives_its_image_back`
+
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell
   for every new op or state (#211).

@@ -815,3 +815,43 @@ async fn office_files_show_their_text() {
         }
     }
 }
+
+/// The agent writes the file (its shell: no lock of the store) once the
+/// save's bytes are ready and before they are moved into place: the tag
+/// is checked again on what it wrote, so the save made as the editor goes
+/// is a 412 that keeps its text beside the file, never one written over
+/// the agent's.
+#[tokio::test]
+async fn a_save_raced_by_an_agents_write_keeps_its_text_beside_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let id = project(&app, &[("a.md", "old"), ("page.html", "<p>old</p>")]).await;
+    let dir = tmp.path().join(format!("data/projects/{id}"));
+    for (name, agent) in [("a.md", "agent"), ("page.html", "<p>agent</p>")] {
+        let (_, tag, _) = open_content(&app, &id, name).await;
+        let path = dir.join(name);
+        let at = path.clone();
+        od_store::files::agent_hook::arm(&path, 1, move || std::fs::write(&at, agent).unwrap());
+        let res = save_content(
+            &app,
+            &id,
+            &format!("{name}?onConflict=copy"),
+            "typed",
+            tag.as_deref(),
+        )
+        .await;
+        assert!(
+            !od_store::files::agent_hook::armed(&path),
+            "{name}: the agent never wrote"
+        );
+        assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED, "{name}");
+        let kept = res.headers().get("x-od-kept-as").unwrap().to_str().unwrap();
+        let kept = percent_decode(kept);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&kept)).unwrap(),
+            "typed",
+            "{name}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), agent, "{name}");
+    }
+}

@@ -51,7 +51,7 @@ nix.workspace = true
 
 [dev-dependencies]
 # Its deletes go to `<data>/test-trash`, never the user's Trash (#449).
-od-store = { workspace = true, features = ["test-trash"] }
+od-store = { workspace = true, features = ["test-trash", "test-hooks"] }
 od-fs.workspace = true
 od-workspace-hack.workspace = true
 od-testkit.workspace = true

@@ -10,6 +10,10 @@ license.workspace = true
 # A test build's deletes go to `<data>/test-trash`, never the user's Trash
 # (`store.rs:default_bin`). Take it only as a dev-dependency.
 test-trash = []
+# `files::agent_hook`: a test writes a file as an agent's shell would, at
+# the moment a store write is about to move its own bytes into place. Take
+# it only as a dev-dependency.
+test-hooks = []
 
 [dependencies]
 od-contracts.workspace = true

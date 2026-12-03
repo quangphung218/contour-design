@@ -152,6 +152,9 @@ async fn source_edits(
         // An element's HTML may hold slides in another order.
         let follow = crate::slide_follow::follow_slides(None);
         let res = s.edit_html_tracked(&id, &req.file, &label, &follow, |html| {
+            // Run again on the page an agent wrote meanwhile: only the last
+            // run decides whether the page may be written.
+            made.set(false);
             let out = apply_edits(html, &req.edits).map_err(patch_err)?;
             // Before the page is written, and the page only once they are
             // marked: an unmarked hold goes back to the draft at the next
@@ -228,8 +231,10 @@ async fn move_slide_route(
             .collect();
         let follow = crate::slide_follow::follow_slides(Some(&places));
         let (file, version, previous) = s.edit_html_tracked(&id, &req.file, &label, &follow, |html| {
-            // Under the history's lock: nothing lands between this compare
-            // and the write.
+            // Under the history's lock, and the page is written only while
+            // it holds these bytes (an agent's write meanwhile runs this
+            // again on its page): nothing lands between this compare and
+            // the write.
             if_match.check(&cas::tag_of(html.as_bytes()))?;
             let count = slide_count(html).map_err(patch_err)?;
             if count != req.count as usize {

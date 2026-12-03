@@ -3,7 +3,7 @@ use crate::data_dir::DataDir;
 use crate::db;
 use crate::error::{Result, StoreError};
 use crate::files::Removal;
-use crate::files::{self, ProjectRoot};
+use crate::files::{self, Over, ProjectRoot};
 use crate::paths::{is_html_name, is_safe_id, validate_project_path};
 use crate::versions::{self, NewVersion};
 use od_contracts::{
@@ -833,12 +833,12 @@ impl Store {
         {
             versions::refuse_linked_history(&root.dir, safe)?;
         }
-        let before = match &safe {
+        let mut before = match &safe {
             Some(safe) if existed => self.away_before(&root, safe),
             _ => None,
         };
         // The pages the comments on its slides may stand on, before it.
-        let around = match (&safe, follow) {
+        let mut around = match (&safe, follow) {
             (Some(safe), Some(_)) if existed && records_version(safe, bytes) => {
                 let before = files::read_file(&root, safe)
                     .ok()
@@ -850,10 +850,48 @@ impl Store {
         // What the page holds is kept in its history before it is written
         // over, as a restore and an edit do (decision #8): a change made
         // outside the app since its last version is not lost to the write.
-        if let Some(safe) = safe.as_deref().filter(|_| existed) {
-            keep_page_before_write(&root, safe)?;
-        }
-        let file = files::write_file(&root, name, bytes, overwrite, artifact_manifest)?;
+        // A page is written over only while it holds what was kept: an
+        // agent's shell writes it with no lock, and what it wrote meanwhile
+        // is kept in turn (or the write refused, as above) before the page
+        // is written.
+        let mut was = match safe.as_deref().filter(|_| overwrite) {
+            Some(safe) if existed => keep_page_before_write(&root, safe)?,
+            // A new page: written only while still none is there.
+            Some(safe) if is_html_name(safe) && !crate::paths::through_link(&root.dir, safe) => {
+                Some(None)
+            }
+            _ => None,
+        };
+        let mut tries = 0;
+        let file = loop {
+            let (Some(safe), Some(held)) = (safe.as_deref(), &was) else {
+                break files::write_file(&root, name, bytes, overwrite, artifact_manifest)?;
+            };
+            match files::write_file_if(&root, name, bytes, artifact_manifest, held.as_deref())? {
+                Over::Written(file) => break file,
+                Over::Moved(now) => {
+                    tries += 1;
+                    if tries >= MOVED_TRIES {
+                        return Err(StoreError::Conflict(
+                            "the page keeps changing; write it again".into(),
+                        ));
+                    }
+                    // As before the first try: the pages around read
+                    // before what the page holds now is kept.
+                    if around.is_some() {
+                        let page = now.clone().and_then(|b| String::from_utf8(b).ok());
+                        around = Some(Around::of(&root, safe, page));
+                    }
+                    if let Some(now) = &now {
+                        versions::ensure_current_version(&root.dir, safe, utf8(now)?, manual())?;
+                    }
+                    if existed {
+                        before = self.away_before(&root, safe);
+                    }
+                    was = Some(now);
+                }
+            }
+        };
         self.forget_draft_row(project_id, &file.name);
         if !existed {
             self.forget_comments_at(&root, project_id, &file.name);
@@ -1122,7 +1160,7 @@ impl Store {
                 .map_err(|_| StoreError::BadRequest("HTML must be UTF-8".to_owned()))?
                 .to_owned();
             return self
-                .edit_html::<StoreError>(project_id, &safe, label, |_| Ok(text))
+                .edit_html::<StoreError>(project_id, &safe, label, |_| Ok(text.clone()))
                 .map(|(file, _)| file);
         }
         let _guard = self.versions_guard();
@@ -1152,9 +1190,11 @@ impl Store {
     /// `check` passes on what the file holds now, read as
     /// [`Self::read_content`] reads it, under the lock every write of the
     /// store takes, so nothing the daemon writes lands between the compare
-    /// and the write. A check that fails writes nothing. An HTML file is
-    /// compared inside its edit: the page the history keeps before an edit
-    /// may be recorded first, as for a slide move.
+    /// and the write; what an agent's shell writes meanwhile is checked
+    /// again, up to [`MOVED_TRIES`] times. A check that fails writes
+    /// nothing. An HTML file is compared inside its edit: the page the
+    /// history keeps before an edit may be recorded first, as for a slide
+    /// move.
     ///
     /// # Errors
     /// As [`Self::replace_file`] and [`Self::read_content`]; whatever
@@ -1165,7 +1205,7 @@ impl Store {
         name: &str,
         bytes: &[u8],
         label: &str,
-        check: impl FnOnce(&[u8]) -> std::result::Result<(), E>,
+        mut check: impl FnMut(&[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<ProjectFile, E> {
         let root = self.root_for(project_id)?;
         let safe = crate::paths::as_on_disk(&root.dir, &validate_project_path(name)?);
@@ -1176,15 +1216,35 @@ impl Store {
             return self
                 .edit_html::<E>(project_id, &safe, label, |now| {
                     check(now.as_bytes())?;
-                    Ok(text)
+                    Ok(text.clone())
                 })
                 .map(|(file, _)| file);
         }
         let _guard = self.versions_guard();
-        let (_, now) = files::read_regular(&root, &safe)?;
-        check(&now)?;
-        let before = self.away_before(&root, &safe);
-        let file = files::write_file_exact(&root, &safe, bytes)?;
+        let (_, mut now) = files::read_regular(&root, &safe)?;
+        let mut tries = 0;
+        // An agent's shell writes the file with no lock: it is written only
+        // while it holds what `check` passed on, else `check` is asked
+        // again about what it holds now (a tag that no longer matches is
+        // the caller's own refusal: an editor keeps an unsaved copy).
+        let (file, before) = loop {
+            check(&now)?;
+            let before = self.away_before(&root, &safe);
+            match files::write_file_exact_if(&root, &safe, bytes, Some(&now))? {
+                Over::Written(file) => break (file, before),
+                Over::Moved(None) => return Err(StoreError::FileNotFound.into()),
+                Over::Moved(Some(moved)) => {
+                    tries += 1;
+                    if tries >= MOVED_TRIES {
+                        return Err(StoreError::Conflict(
+                            "the file keeps changing; save again".into(),
+                        )
+                        .into());
+                    }
+                    now = moved;
+                }
+            }
+        };
         self.forget_draft_row(project_id, &file.name);
         note_write(&root, &file.name, before.as_deref(), bytes);
         Ok(file)
@@ -1614,7 +1674,10 @@ impl Store {
 
     /// [`Self::restore_version`], only while the file still reads as the
     /// version `expect` (when given): an undo never overwrites a change
-    /// made since (an agent's write, another tab's edit).
+    /// made since (an agent's write, another tab's edit). The page is
+    /// written only while it holds what was compared and kept: an agent's
+    /// shell that writes it meanwhile (no lock) is kept and compared in
+    /// turn, up to [`MOVED_TRIES`] times.
     ///
     /// # Errors
     /// [`StoreError::Conflict`] when the file moved on; those of
@@ -1664,34 +1727,57 @@ impl Store {
         // written are those of `b.html` on disk when sent as `B.html`.
         let safe = crate::paths::as_on_disk(&root.dir, &validate_project_path(name)?);
         let (restored, content) = versions::read_version(&root.dir, &safe, version_id)?;
-        if let Some(expect) = expect {
-            let (_, expected) = versions::read_version(&root.dir, &safe, expect)?;
-            let (_, now) = files::read_file(&root, &safe)?;
-            if now != expected.as_bytes() {
-                return Err(StoreError::Conflict(
-                    "the file changed since this edit; reload to see it".into(),
-                ));
-            }
-        }
-        // The history's current page before the one on disk is kept: the
-        // page of the comments made before `page_digest`.
-        let current = follow.and_then(|_| history_current(&root, &safe));
-        // What the file holds now is kept in the history before it is
-        // overwritten (as an edit does): a change made outside the app
-        // since the last version is not lost to the restore. A page that is
-        // not UTF-8 cannot be kept (a version holds text), so it is not
-        // overwritten either.
-        let before = match files::read_file(&root, &safe) {
-            Ok((_, now)) => {
-                versions::ensure_current_version(&root.dir, &safe, utf8(&now)?, manual())?;
-                Some(now)
-            }
+        let expected = match expect {
+            Some(expect) => Some(versions::read_version(&root.dir, &safe, expect)?.1),
+            None => None,
+        };
+        let mut now = match files::read_file(&root, &safe) {
+            Ok((_, now)) => Some(now),
             Err(StoreError::FileNotFound) => None,
             Err(err) => return Err(err),
         };
-        // Exact name: the file may carry characters the sanitizer would
-        // rewrite (`My Page.html`), and restore must hit that same file.
-        let file = files::write_file_exact(&root, &safe, content.as_bytes())?;
+        let mut tries = 0;
+        // An agent's shell writes the page with no lock: the page is
+        // written over only while it holds what was kept and compared.
+        // Else what it holds now is kept and compared in turn.
+        let (file, before, current) = loop {
+            if let Some(expected) = &expected {
+                let Some(now) = &now else {
+                    return Err(StoreError::FileNotFound);
+                };
+                if now != expected.as_bytes() {
+                    return Err(StoreError::Conflict(
+                        "the file changed since this edit; reload to see it".into(),
+                    ));
+                }
+            }
+            // The history's current page before the one on disk is kept:
+            // the page of the comments made before `page_digest`.
+            let current = follow.and_then(|_| history_current(&root, &safe));
+            // What the file holds now is kept in the history before it is
+            // overwritten (as an edit does): a change made outside the app
+            // since the last version is not lost to the restore. A page
+            // that is not UTF-8 cannot be kept (a version holds text), so
+            // it is not overwritten either.
+            if let Some(now) = &now {
+                versions::ensure_current_version(&root.dir, &safe, utf8(now)?, manual())?;
+            }
+            // Exact name: the file may carry characters the sanitizer
+            // would rewrite (`My Page.html`), and restore must hit that
+            // same file.
+            match files::write_file_exact_if(&root, &safe, content.as_bytes(), now.as_deref())? {
+                Over::Written(file) => break (file, now, current),
+                Over::Moved(moved) => {
+                    tries += 1;
+                    if tries >= MOVED_TRIES {
+                        return Err(StoreError::Conflict(
+                            "the page keeps changing; try the restore again".into(),
+                        ));
+                    }
+                    now = moved;
+                }
+            }
+        };
         let manual_prompt = prompt.filter(|p| !p.trim().is_empty());
         let prompt_source = if manual_prompt.is_some() {
             PromptSource::Manual
@@ -1723,6 +1809,11 @@ impl Store {
     }
 }
 
+/// How many times a write over a page an agent's shell keeps changing
+/// meanwhile is made again from what it holds now, before it gives up as
+/// a conflict.
+pub(crate) const MOVED_TRIES: usize = 3;
+
 /// Records the version an operation returns after it wrote `name` (a
 /// restore, an edit). The caller needs that version, so an error here is
 /// not only logged ([`snapshot_written`]): the file goes back to `before`
@@ -1751,17 +1842,20 @@ pub(crate) fn record_or_put_back<T>(
 /// (a version holds text, so it could not be kept), and a history that
 /// cannot record it (a link, a folder that cannot be written). A page that
 /// is a link, or under one, is left to the write, which refuses it.
-fn keep_page_before_write(root: &ProjectRoot, safe: &str) -> Result<()> {
+/// Returns what the write is to find there (`Some(None)`: no file), or
+/// `None` when the write compares nothing (not a page, a link).
+fn keep_page_before_write(root: &ProjectRoot, safe: &str) -> Result<Option<Option<Vec<u8>>>> {
     if !is_html_name(safe) || crate::paths::through_link(&root.dir, safe) {
-        return Ok(());
+        return Ok(None);
     }
     let now = match files::read_file(root, safe) {
         Ok((_, now)) => now,
         // Gone since it was looked at: nothing to keep.
-        Err(StoreError::FileNotFound) => return Ok(()),
+        Err(StoreError::FileNotFound) => return Ok(Some(None)),
         Err(err) => return Err(err),
     };
-    versions::ensure_current_version(&root.dir, safe, utf8(&now)?, manual()).map(drop)
+    versions::ensure_current_version(&root.dir, safe, utf8(&now)?, manual())?;
+    Ok(Some(Some(now)))
 }
 
 /// Whether writing `bytes` at `name` records a version: every HTML save
