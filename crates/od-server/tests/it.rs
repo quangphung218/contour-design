@@ -40,6 +40,7 @@ mod platform_terminals;
 mod plugin_runs;
 mod preview;
 mod preview_tools;
+mod project_delete_runs;
 mod put_reads_if_match;
 mod reference_downloads;
 mod run_create_drop;

@@ -6,6 +6,7 @@ use od_contracts::{
     CreateProjectRequest, CreateProjectResponse, DuplicateProjectRequest, DuplicateProjectResponse,
     OkResponse, ProjectResponse, ProjectsResponse, UpdateProjectRequest,
 };
+use std::time::Duration;
 
 /// Every project but the media library's, which holds uploads and is not
 /// a design the user made.
@@ -87,10 +88,34 @@ pub async fn delete(
     Path(id): Path<String>,
     Query(q): Query<crate::routes::file_ops::DeleteQuery>,
 ) -> ApiResult<ApiJson<OkResponse>> {
+    // A task of its own: stopping the runs can end the client itself (an
+    // agent deleting its own project through `od mcp`, a process of its
+    // group), and axum drops the handler when the client goes. The delete
+    // asked for still happens.
+    crate::spawn::spawn_in_span(delete_stopping_runs(state, id, q.permanent))
+        .await
+        .map_err(|e| ApiErr::internal(e.to_string()))??;
+    Ok(ApiJson(OkResponse { ok: true }))
+}
+
+/// How long a delete waits for the project's runs to end: the engine's
+/// SIGTERM grace, SIGKILL, then a little (as `STOP_ALL_LIMIT`).
+const STOP_RUNS_LIMIT: Duration = Duration::from_secs(8);
+
+async fn delete_stopping_runs(state: AppState, id: String, permanent: bool) -> ApiResult<()> {
+    // An agent still running there would write on into the folder moved to
+    // the Trash (its cwd follows the rename), or into one that is gone.
+    let left = state.runs.stop_project(&id, STOP_RUNS_LIMIT).await;
+    if left > 0 {
+        tracing::warn!(project = %id, left, "runs still going as the project is deleted");
+    }
+    // Its shells too: a command still running there would write on into the
+    // moved folder until the terminal's kill grace ends.
+    state.platform.terminals.close_project(&id).await;
     let pid = id.clone();
     state
         .blocking(move |s| {
-            if q.permanent {
+            if permanent {
                 s.delete_project_permanently(&pid)?;
             } else {
                 s.delete_project(&pid)?;
@@ -102,9 +127,7 @@ pub async fn delete(
             Ok(())
         })
         .await?;
-    // Its shells would keep running in a folder that is gone.
-    state.platform.terminals.close_project(&id).await;
-    Ok(ApiJson(OkResponse { ok: true }))
+    Ok(())
 }
 
 /// Body is optional: an empty body duplicates with the default name.

@@ -1,7 +1,7 @@
 use crate::error::{ApiErr, ApiResult};
 use od_content::ContentStore;
 use od_preview::{EditKeys, PreviewScopes, ProjectEvents};
-use od_runs::Runs;
+use od_runs::{Run, Runs};
 use od_runtime::agent_cache::AgentCache;
 use od_runtime::{EngineConfig, RunEngine, ToolTokens};
 use od_store::{Store, StoreError};
@@ -138,6 +138,52 @@ impl RunContext {
         let in_flight = self.engine.in_flight();
         tracing::warn!(in_flight, "runs still ending at shutdown");
         Stopped::Left { in_flight }
+    }
+
+    /// Stop (`POST /api/runs/{id}/cancel`): a run in the engine is asked to
+    /// stop; one registered but not launched yet is ended by its launch
+    /// step. A finished run is left as it is.
+    pub fn stop(&self, run: &Run) {
+        let mut pending = self.pending_cancels();
+        if !self.engine.cancel(run.id()) && !run.status().is_terminal() {
+            pending.insert(run.id().to_owned());
+        }
+    }
+
+    /// Stops every run of `project` that has not ended, as Stop does, and
+    /// waits until each has ended or `limit` passes. A run started while it
+    /// waits is stopped too: it looks again until none is left. Returns how
+    /// many were still going when the limit passed.
+    ///
+    /// Ended means its agent's process group is gone (the engine ends a run
+    /// after `terminate_group`); its turn may still be being recorded.
+    pub async fn stop_project(&self, project: &str, limit: Duration) -> usize {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let live: Vec<Arc<Run>> = self
+                .registry
+                .list()
+                .into_iter()
+                .filter(|run| {
+                    run.meta().project_id.as_deref() == Some(project) && !run.status().is_terminal()
+                })
+                .collect();
+            if live.is_empty() {
+                return 0;
+            }
+            for run in &live {
+                self.stop(run);
+            }
+            while live.iter().any(|run| !run.status().is_terminal()) {
+                if tokio::time::Instant::now() >= deadline {
+                    return live
+                        .iter()
+                        .filter(|run| !run.status().is_terminal())
+                        .count();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
     }
 
     /// How many runs have not ended: launching, running or stopping, in

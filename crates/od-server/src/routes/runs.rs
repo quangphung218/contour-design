@@ -1252,13 +1252,7 @@ pub async fn cancel(
     Path(id): Path<String>,
 ) -> ApiResult<ApiJson<RunActionResponse>> {
     let run = state.runs.registry.get(&id).ok_or_else(run_not_found)?;
-    {
-        let mut pending = state.runs.pending_cancels();
-        if !state.runs.engine.cancel(&id) && !run.status().is_terminal() {
-            // Registered but not launched yet: the launch step ends it.
-            pending.insert(id);
-        }
-    }
+    state.runs.stop(&run);
     Ok(ApiJson(RunActionResponse {
         ok: true,
         status: run.status(),
