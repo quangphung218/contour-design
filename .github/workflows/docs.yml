@@ -1,6 +1,6 @@
-# Docs links, script tests, workflow lint and commit messages, on every
-# pull request and push to main. ci.yml runs too but, for a change that is
-# only docs or a version bump, skips its build and test jobs
+# Docs links, removed feature names, script tests, workflow lint and commit
+# messages, on every pull request and push to main. ci.yml runs too but, for a
+# change that is only docs or a version bump, skips its build and test jobs
 # (scripts/ci-changes.sh).
 name: Docs
 
@@ -27,6 +27,9 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/check-links.sh
+      # No removed feature named in a guide, a README or the UI
+      # (scripts/stale-names.txt); the pre-push hook runs it too.
+      - run: scripts/stale-names.sh
       - run: make test-scripts
       # install-action no longer ships actionlint (its cargo-binstall fallback
       # finds no such crate), so take the upstream release, checksum pinned.
