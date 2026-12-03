@@ -1,4 +1,4 @@
-//! Projects page (spec 1.1): grid, list and board views with the run
+//! Projects page (spec 1.1): grid and list views with the run
 //! status of each project, type filter, sort, "Recently viewed", search over
 //! projects and conversations, multi-select delete, rename, duplicate,
 //! project instructions, the new-project panel, Claude Design ZIP import
@@ -38,7 +38,6 @@ const MAX_INSTRUCTIONS: usize = 5000;
 enum View {
     Grid,
     List,
-    Board,
 }
 
 impl View {
@@ -46,14 +45,14 @@ impl View {
         match self {
             Self::Grid => "grid",
             Self::List => "list",
-            Self::Board => "board",
         }
     }
 
+    /// A view saved before (the board view was removed in beta.87, any
+    /// other word) opens the grid.
     fn parse(s: &str) -> Self {
         match s {
             "list" => Self::List,
-            "board" => Self::Board,
             _ => Self::Grid,
         }
     }
@@ -129,11 +128,6 @@ impl Page {
                 Err(e) => self.error.set(Some(e.to_string())),
             }
         });
-    }
-
-    fn status(self, id: &str) -> RunState {
-        self.statuses
-            .with(|s| s.get(id).map_or(RunState::NotStarted, |s| s.state))
     }
 
     /// The state the card of `id` shows, if any (`manage::card_badge`).
@@ -344,10 +338,6 @@ pub fn Projects() -> impl IntoView {
     let set_view = move |v: View| {
         view.set(v);
         manage::store(VIEW_KEY, v.id());
-        if v == View::Board {
-            page.selecting.set(false);
-            page.selected.set(BTreeSet::new());
-        }
     };
     let view_button = move |v: View, glyph: Glyph, label: T| {
         view! {
@@ -496,23 +486,20 @@ pub fn Projects() -> impl IntoView {
                 <div class="segmented small icons" role="group" aria-label=t(T::ViewMode)>
                     {view_button(View::Grid, Glyph::Grid, T::ViewGrid)}
                     {view_button(View::List, Glyph::List, T::ViewList)}
-                    {view_button(View::Board, Glyph::Board, T::ViewBoard)}
                 </div>
-                <Show when=move || view.get() != View::Board>
-                    <button
-                        class="btn small"
-                        data-testid="select-mode"
-                        aria-pressed=move || page.selecting.get().to_string()
-                        on:click=move |_| {
-                            page.selecting.update(|s| *s = !*s);
-                            page.selected.set(BTreeSet::new());
-                            confirm_bulk.set(false);
-                            bulk_for_good.set(false);
-                        }
-                    >
-                        {icon(Glyph::MultiSelect)}{t(T::SelectMode)}
-                    </button>
-                </Show>
+                <button
+                    class="btn small"
+                    data-testid="select-mode"
+                    aria-pressed=move || page.selecting.get().to_string()
+                    on:click=move |_| {
+                        page.selecting.update(|s| *s = !*s);
+                        page.selected.set(BTreeSet::new());
+                        confirm_bulk.set(false);
+                        bulk_for_good.set(false);
+                    }
+                >
+                    {icon(Glyph::MultiSelect)}{t(T::SelectMode)}
+                </button>
             </div>
 
             <Show when=move || page.selecting.get()>
@@ -575,7 +562,6 @@ pub fn Projects() -> impl IntoView {
                         </div>
                     }.into_any()
                 }
-                (Some(list), View::Board) => view! { <Board list=list page=page/> }.into_any(),
                 (Some(list), View::List) => view! {
                     <ul class="project-list" data-testid="project-list">
                         {list.into_iter().map(|p| view! { <ProjectRow project=p page=page compact=true/> }).collect_view()}
@@ -1207,80 +1193,6 @@ fn InstructionsDialog(
     }
 }
 
-/// Board view: one column per run state, no drag and drop (as the
-/// original: the column is the project's state).
-#[component]
-fn Board(list: Vec<Project>, page: Page) -> impl IntoView {
-    let columns: Vec<(RunState, Vec<Project>)> = RunState::ALL
-        .into_iter()
-        .map(|state| {
-            let cards = list
-                .iter()
-                .filter(|p| page.status(&p.id) == state)
-                .cloned()
-                .collect();
-            (state, cards)
-        })
-        .collect();
-    view! {
-        <div class="board" data-testid="project-board">
-            {columns.into_iter().map(|(state, cards)| view! {
-                <section class="board-column" data-testid="board-column" data-status=state.as_str()>
-                    <header class="board-head">
-                        <span class=format!("board-bar {}", state.as_str()) aria-hidden="true"></span>
-                        <span class="grow">{state.label()}</span>
-                        <span class="count-badge">{cards.len()}</span>
-                    </header>
-                    {if cards.is_empty() {
-                        view! { <p class="muted small board-empty">{t(T::BoardEmptyColumn)}</p> }.into_any()
-                    } else {
-                        cards.into_iter().map(|p| view! { <BoardCard project=p page=page/> }).collect_view().into_any()
-                    }}
-                </section>
-            }).collect_view()}
-        </div>
-    }
-}
-
-#[component]
-fn BoardCard(project: Project, page: Page) -> impl IntoView {
-    let id = StoredValue::new(project.id.clone());
-    let delete = move |_| {
-        let path = format!("/api/projects/{}", api::seg(&id.get_value()));
-        page.tasks.spawn(async move {
-            // As the grid card's delete: a failure says so (#442); gone
-            // already (404) is what was wanted.
-            // No trash here: it says so (nothing deleted); the grid
-            // card's delete asks whether to delete it for good.
-            if let Err(e) = api::delete::<OkResponse>(&path).await
-                && e.status != 404
-            {
-                page.error.set(Some(api::failure(T::DeleteFailed, &e)));
-            }
-            page.reload();
-        });
-    };
-    let system = project
-        .design_system_id
-        .clone()
-        .unwrap_or_else(|| t(T::Freeform).to_owned());
-    let state = page.status(&project.id).as_str();
-    let tag = Tag::of(&project);
-    view! {
-        <article class=format!("board-card card interactive {state}") data-testid="board-card">
-            <A href=format!("/projects/{}", project.id) attr:class="board-link">
-                <span class="project-name">{project.name.clone()}</span>
-                <span class="project-meta">
-                    <KindLabel glyph=tag.glyph() text=tag.label()/>
-                    <span class="truncate">{system}</span>
-                    <span>{ago(project.updated_at)}</span>
-                </span>
-            </A>
-            <button class="icon-btn small danger" aria-label=t(T::Delete) data-tip=t(T::Delete) on:click=delete>{icon(Glyph::Close)}</button>
-        </article>
-    }
-}
-
 /// Whether the focus is where a card's own action left it: on nothing, or
 /// on a card's menu button (a reload builds the cards again in the same
 /// elements, so the button clicked keeps the focus). A field or a control
@@ -1318,5 +1230,19 @@ mod tests {
         assert_eq!(rename_input("  Quán phở 🍜 "), Some("Quán phở 🍜".into()));
         assert_eq!(rename_input("   "), None);
         assert_eq!(rename_input(""), None);
+    }
+
+    #[test]
+    fn a_saved_board_view_opens_the_grid() {
+        // The board view was removed in beta.87: a browser that saved it
+        // opens Projects on the grid, as for any word it does not know.
+        assert_eq!(View::parse("board"), View::Grid);
+        assert_eq!(View::parse("list"), View::List);
+        assert_eq!(View::parse("grid"), View::Grid);
+        assert_eq!(View::parse(""), View::Grid);
+        assert_eq!(View::parse("kanban"), View::Grid);
+        for v in [View::Grid, View::List] {
+            assert_eq!(View::parse(v.id()), v, "{v:?} reads back");
+        }
     }
 }

@@ -1,5 +1,5 @@
 // UI e2e, track B2-manage: onboarding with the agent test and BYOK; the
-// Projects page (run status badges, type filter, sort, list and board
+// Projects page (run status badges, type filter, sort, grid and list
 // views, search over projects and conversations, multi-select delete,
 // recently viewed, new-project panel, Claude Design ZIP import, project
 // instructions); Settings (agent test, advanced env, API provider with
@@ -233,15 +233,16 @@ try {
   await page.getByTestId('view-list').click();
   await page.getByTestId('project-list').waitFor();
   await page.screenshot({ path: OUT + 'projects-list.png' });
-  await page.getByTestId('view-board').click();
-  await page.locator('[data-testid="board-column"][data-status="awaiting_input"] [data-testid="board-card"]', { hasText: 'Tea shop' }).waitFor();
-  await page.locator('[data-testid="board-column"][data-status="not_started"] [data-testid="board-card"]', { hasText: 'Bakery' }).waitFor();
-  assert.equal(await page.getByTestId('select-mode').count(), 0, 'board has no select mode');
-  await page.screenshot({ path: OUT + 'projects-board.png' });
   await page.reload();
-  await page.getByTestId('project-board').waitFor();
-  assert.equal(await page.getByTestId('view-board').getAttribute('aria-pressed'), 'true', 'view is remembered');
-  await page.getByTestId('view-grid').click();
+  await page.getByTestId('project-list').waitFor();
+  assert.equal(await page.getByTestId('view-list').getAttribute('aria-pressed'), 'true', 'view is remembered');
+  // The board view was removed in beta.87: a browser that saved it opens
+  // the grid, with no board button.
+  await page.evaluate(() => localStorage.setItem('od.projects.view', 'board'));
+  await page.reload();
+  await page.getByTestId('project-grid').waitFor();
+  assert.equal(await page.getByTestId('view-grid').getAttribute('aria-pressed'), 'true', 'a saved board view opens the grid');
+  assert.equal(await page.getByTestId('view-board').count(), 0, 'no board view');
   await page.getByTestId('project-search').fill('matcha');
   await page.locator('[data-testid="search-hit"][data-kind="message"]', { hasText: 'Tea shop' }).waitFor();
   await page.getByTestId('project-search').fill('');
@@ -798,7 +799,6 @@ try {
     };
     await shot('projects-grid', async (p) => { await p.goto(BASE + '/projects'); await p.getByTestId('view-grid').click(); await p.getByTestId('project-card').first().waitFor(); });
     await shot('projects-list', async (p) => { await p.getByTestId('view-list').click(); await p.getByTestId('project-list').waitFor(); });
-    await shot('projects-board', async (p) => { await p.getByTestId('view-board').click(); await p.getByTestId('project-board').waitFor(); });
     await shot('projects-search', async (p) => { await p.getByTestId('view-grid').click(); await p.getByTestId('project-search').fill('tea'); await p.getByTestId('search-hits').waitFor(); });
     await shot('projects-select', async (p) => { await p.getByTestId('project-search').fill(''); await p.getByTestId('select-mode').click(); await p.getByTestId('project-select').first().check(); });
     await shot('new-project-panel', async (p) => { await p.reload(); await p.getByTestId('new-project').click(); await p.getByTestId('new-project-panel').waitFor(); });

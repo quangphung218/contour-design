@@ -1,5 +1,5 @@
 // UI e2e of track B3-chat against the real daemon and the mock `claude`
-// CLI: Home composer (rotating title, placeholder carousel, every output
+// CLI: Home composer (title naming the chip, one placeholder, every output
 // chip, media picker, examples, working directory, "+" menu, @ mentions,
 // staged files) → the first turn carries them → Studio composer (attach by
 // button, paste and drop, @ file, / commands, model picker, design system
@@ -114,13 +114,13 @@ try {
   await page.getByTestId('onboarding-continue').click();
   await page.waitForURL(BASE + '/');
 
-  // 2. The title names the chip shown as picked (Prototype); typed
-  // placeholder carousel.
+  // 2. The title names the chip shown as picked (Prototype); the brief has
+  // one placeholder (no typed carousel since beta.87).
   const title = page.getByTestId('home-title');
   await title.getByText('Let’s create a prototype').waitFor();
   const brief = page.getByTestId('brief');
-  await until(async () => ((await brief.getAttribute('placeholder')) || '').length > 3, 'carousel typing');
-  results.carousel = 'ok';
+  assert.equal(await brief.getAttribute('placeholder'), 'Describe a page, an app screen or a deck…');
+  results.placeholder = 'ok';
 
   // 3. All 12 output chips; picking one pins the title, media chips show
   // their picker, examples follow the chip.

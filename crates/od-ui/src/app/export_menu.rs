@@ -29,17 +29,12 @@ enum Format {
     PptxEditable,
     Mp4,
     Markdown,
-    /// A React component's own source (track C2).
-    Jsx,
-    /// A React component as a page that renders it, runtime inlined.
-    JsxHtml,
 }
 
 impl Format {
     fn testid(self) -> String {
         match self {
             Self::PptxEditable => "export-pptx-editable".to_owned(),
-            Self::JsxHtml => "export-jsx-html".to_owned(),
             f => format!("export-{}", f.ext()),
         }
     }
@@ -56,8 +51,6 @@ impl Format {
             Self::PptxEditable => t(T::ExportPptxEditable),
             Self::Mp4 => t(T::ExportMp4),
             Self::Markdown => t(T::ExportMarkdown),
-            Self::Jsx => t(T::ExportJsx),
-            Self::JsxHtml => t(T::ExportJsxHtml),
         }
     }
 
@@ -76,7 +69,7 @@ impl Format {
 
     fn ext(self) -> &'static str {
         match self {
-            Self::Html | Self::JsxHtml => "html",
+            Self::Html => "html",
             Self::Zip => "zip",
             Self::Pdf => "pdf",
             Self::Png => "png",
@@ -85,7 +78,6 @@ impl Format {
             Self::Pptx | Self::PptxEditable => "pptx",
             Self::Mp4 => "mp4",
             Self::Markdown => "md",
-            Self::Jsx => "jsx",
         }
     }
 
@@ -100,7 +92,7 @@ impl Format {
 
     fn mime(self) -> &'static str {
         match self {
-            Self::Html | Self::JsxHtml => "text/html",
+            Self::Html => "text/html",
             Self::Zip => "application/zip",
             Self::Pdf => "application/pdf",
             Self::Png => "image/png",
@@ -108,7 +100,6 @@ impl Format {
             Self::Webp => "image/webp",
             Self::Mp4 => "video/mp4",
             Self::Markdown => "text/markdown",
-            Self::Jsx => "text/jsx;charset=utf-8",
             Self::Pptx | Self::PptxEditable => {
                 "application/vnd.openxmlformats-officedocument.presentationml.presentation"
             }
@@ -124,7 +115,6 @@ impl Format {
             Self::Pptx | Self::PptxEditable => Glyph::Deck,
             Self::Mp4 => Glyph::Play,
             Self::Markdown => Glyph::Markdown,
-            Self::Jsx | Self::JsxHtml => Glyph::FileCode,
         }
     }
 
@@ -146,7 +136,6 @@ impl Format {
             (Self::Zip, _) => true,
             (_, None) => false,
             (Self::Markdown, Some(p)) => crate::file_tree::is_markdown(p),
-            (Self::Jsx | Self::JsxHtml, Some(p)) => crate::jsx_export::is_component(p),
             (Self::Pptx | Self::PptxEditable, Some(p)) => {
                 super::studio::is_html_path(p) && fit.slides > 0
             }
@@ -200,7 +189,7 @@ impl Group {
 }
 
 /// The export list in menu order, every format once.
-const ROWS: [Row; 9] = [
+const ROWS: [Row; 7] = [
     Row::One(Format::Html),
     Row::One(Format::Zip),
     Row::One(Format::Pdf),
@@ -208,8 +197,6 @@ const ROWS: [Row; 9] = [
     Row::Group(Group::PowerPoint),
     Row::One(Format::Mp4),
     Row::One(Format::Markdown),
-    Row::One(Format::Jsx),
-    Row::One(Format::JsxHtml),
 ];
 
 /// The rows that apply to the open file `path`; a format that does not
@@ -497,7 +484,6 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
             .with_untracked(|p| p.as_ref().map(|p| p.name.clone()))
             .unwrap_or_else(|| "project".to_owned());
         let name = match &file {
-            Some(f) if format == Format::Jsx => crate::jsx_export::download_name(f),
             Some(f) if format.needs_file() => download_name(stem(f), format),
             _ => download_name(&project, format),
         };
@@ -680,15 +666,9 @@ async fn run_export(
         Format::Zip => api::get_bytes(&format!("{base}/archive"))
             .await
             .map(|b| (b, None)),
-        Format::Markdown | Format::Jsx => {
+        Format::Markdown => {
             let path = file.unwrap_or_default();
             api::get_bytes(&format!("{base}/raw/{}", api::file_path(&path)))
-                .await
-                .map(|b| (b, None))
-        }
-        Format::JsxHtml => {
-            let path = file.unwrap_or_default();
-            api::get_bytes(&format!("{base}/react/{}", api::file_path(&path)))
                 .await
                 .map(|b| (b, None))
         }
@@ -892,10 +872,15 @@ mod tests {
         assert!(page.contains(&Row::Group(Group::PowerPoint)));
         assert!(!page.contains(&Row::One(Format::Mp4)));
         assert!(!page.contains(&Row::One(Format::Markdown)));
-        assert!(!page.contains(&Row::One(Format::Jsx)));
         assert_eq!(
             rows_for(Some("notes.md"), None, false),
             [Row::One(Format::Zip), Row::One(Format::Markdown)]
+        );
+        // A React component previews but exports only with its project
+        // (the JSX exports were removed in beta.87).
+        assert_eq!(
+            rows_for(Some("ui/Card.tsx"), None, false),
+            [Row::One(Format::Zip)]
         );
         // Every format is reachable once.
         let mut all: Vec<Format> = super::ROWS
@@ -906,7 +891,7 @@ mod tests {
             })
             .collect();
         all.dedup();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 10);
     }
 
     #[test]

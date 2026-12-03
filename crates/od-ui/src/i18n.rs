@@ -308,7 +308,6 @@ messages! {
     // Home
     HomeTitle => "What do you want to design?", "Hôm nay thiết kế gì?";
     BriefPlaceholder => "Describe a page, an app screen or a deck…", "Mô tả một trang web, một màn hình app hay một deck…";
-    BriefExample => "e.g. {0}", "VD: {0}";
     OutputType => "Output type", "Loại đầu ra";
     ChipPrototype => "Prototype", "Prototype";
     ChipDeck => "Slide deck", "Slide deck";
@@ -359,7 +358,6 @@ messages! {
     ViewMode => "View mode", "Kiểu xem";
     ViewGrid => "Grid view", "Dạng lưới";
     ViewList => "List view", "Dạng danh sách";
-    ViewBoard => "Board view", "Dạng board";
     ProjectCollections => "Collections", "Nhóm project";
     CollectionAll => "All projects", "Tất cả project";
     CollectionRecent => "Recently viewed", "Xem gần đây";
@@ -385,7 +383,6 @@ messages! {
     StatusSucceeded => "Completed", "Hoàn tất";
     StatusFailed => "Failed", "Lỗi";
     StatusCanceled => "Stopped", "Đã dừng";
-    BoardEmptyColumn => "No designs", "Chưa có design";
     Freeform => "freeform", "tự do";
     TagPrototype => "Prototype", "Prototype";
     TagSlide => "Slide", "Slide";
@@ -1745,19 +1742,6 @@ messages! {
     ChipWebGl => "WebGL", "WebGL";
     ChipMore => "More", "Thêm";
     CarouselHint => "Attach a file, link your design system, or describe what you want to make", "Đính file, chọn design system, hoặc mô tả thứ cần làm";
-    ScnOnePageBrief => "Draft a one-page project brief", "Soạn brief dự án một trang";
-    ScnNotesToDeck => "Turn my notes into a presentation", "Biến ghi chú thành bài trình bày";
-    ScnSignupFlow => "Mock up a signup flow", "Dựng luồng đăng ký";
-    ScnImproveBrief => "Improve an existing project brief", "Làm tốt hơn một brief có sẵn";
-    ScnLoadingAnimation => "Create a loading animation", "Làm hiệu ứng loading";
-    ScnTeamUpdateSlides => "Design slides for a team update", "Làm slide cập nhật cho nhóm";
-    ScnOrdersDashboard => "Prototype a dashboard for tracking orders", "Prototype dashboard theo dõi đơn hàng";
-    ScnProductDetail => "Lay out a product detail page", "Dàn trang chi tiết sản phẩm";
-    ScnCaseStudy => "Outline a case study", "Lên dàn ý case study";
-    ScnLandingIntro => "Design a short intro for a landing page", "Làm phần mở đầu cho landing page";
-    ScnPitchDeck => "Make a pitch deck for a new product", "Làm pitch deck cho sản phẩm mới";
-    ScnAppIdea => "Describe an app idea", "Mô tả ý tưởng app";
-    ScnLandingLayout => "Sketch a landing page layout", "Phác bố cục landing page";
     ExamplesTitle => "Try an example", "Thử một ví dụ";
     ExPrototype1 => "Design a high-converting website for an AI CRM with a clear hero, feature story, proof points, and trial CTA", "Thiết kế website cho một CRM dùng AI: hero rõ ràng, câu chuyện tính năng, bằng chứng và nút dùng thử";
     ExPrototype2 => "Create a desktop dashboard for a team knowledge base with search, recent updates, permissions, and collaboration entry points", "Làm dashboard desktop cho kho tri thức của nhóm: tìm kiếm, cập nhật gần đây, phân quyền và lối vào cộng tác";
@@ -1908,9 +1892,6 @@ messages! {
     ShortcutMention => "Mention a file, plugin, skill or MCP server", "Nhắc tới file, plugin, skill hoặc MCP server";
     ShortcutSlash => "Commands (at the start of a line)", "Lệnh (ở đầu dòng)";
     // Track C1-preview: manual edit, comments tab, code colors, hints.
-    FirstArtifactTitle => "Your first design is ready", "Bản thiết kế đầu tiên đã xong";
-    FirstArtifactBody => "Edit and annotate it right in the preview, then export when you are happy.", "Sửa và chú thích ngay trên preview, ưng rồi thì export.";
-    FirstArtifactDismiss => "Got it", "Đã hiểu";
     RetryWaitsForLink => "Waiting for the connection to Contour", "Đang chờ kết nối lại với Contour";
     WebFontsBlocked => "Web fonts don't load in Contour, so the preview, PDF and PNG use a substitute font; the HTML export loads the original. To make them match, ask the agent to use system fonts.", "Font web không tải được trong Contour nên preview, PDF và PNG dùng font thay thế; file HTML export vẫn tải font gốc. Để các bản giống nhau, nhờ agent chuyển sang font hệ thống.";
     WorkspaceRecovering => "Connection to Contour interrupted. Reconnecting automatically…", "Mất kết nối tới Contour. Đang tự kết nối lại…";
@@ -2090,12 +2071,6 @@ messages! {
     ReportCopied => "Diagnostics copied to the clipboard.", "Đã chép thông tin chẩn đoán vào clipboard.";
     ReportCopiedDir => "Diagnostics copied to the clipboard. Logs: {0}", "Đã chép thông tin chẩn đoán vào clipboard. Log: {0}";
     ReportManual => "The clipboard is not available here. Select the text, copy it and paste it where you report the issue. The log folder is open.", "Không dùng được clipboard ở đây. Chọn đoạn chữ, chép và dán vào nơi báo lỗi. Thư mục log đã được mở.";
-    ExportJsx => "Export as JSX", "Export dạng JSX";
-    ExportJsxHtml => "Export React component as HTML", "Xuất component React thành HTML";
-    FontsMissingTitle => "Brand font files missing", "Thiếu file font thương hiệu";
-    FontsMissingBody => "Typography previews use substitute fonts until brand font files are added.", "Phần xem trước kiểu chữ đang dùng font thay thế cho tới khi thêm file font thương hiệu.";
-    FontsMissingAdd => "Add brand font files", "Thêm file font thương hiệu";
-    FontsMissingKeep => "Keep substitutes", "Giữ font thay thế";
     // End of track C2-chat-home.
 
 }

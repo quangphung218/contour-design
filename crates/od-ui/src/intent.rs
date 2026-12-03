@@ -347,45 +347,6 @@ impl MediaOptions {
     }
 }
 
-/// Placeholder carousel: example briefs and the chip each belongs to (the
-/// original's `placeholderScenarios`).
-pub const SCENARIOS: [(T, Chip); 13] = [
-    (T::ScnOnePageBrief, Chip::Document),
-    (T::ScnNotesToDeck, Chip::Deck),
-    (T::ScnSignupFlow, Chip::Prototype),
-    (T::ScnImproveBrief, Chip::Document),
-    (T::ScnLoadingAnimation, Chip::HyperFrames),
-    (T::ScnTeamUpdateSlides, Chip::Deck),
-    (T::ScnOrdersDashboard, Chip::Prototype),
-    (T::ScnProductDetail, Chip::Wireframe),
-    (T::ScnCaseStudy, Chip::Document),
-    (T::ScnLandingIntro, Chip::Prototype),
-    (T::ScnPitchDeck, Chip::Deck),
-    (T::ScnAppIdea, Chip::MobileApp),
-    (T::ScnLandingLayout, Chip::Wireframe),
-];
-
-/// Scenarios the carousel cycles for `chip`: its own, else its example
-/// prompts, else all of them.
-#[must_use]
-pub fn scenarios_for(chip: Option<Chip>) -> Vec<T> {
-    let Some(chip) = chip else {
-        return SCENARIOS.iter().map(|(k, _)| *k).collect();
-    };
-    let own: Vec<T> = SCENARIOS
-        .iter()
-        .filter(|(_, c)| *c == chip)
-        .map(|(k, _)| *k)
-        .collect();
-    if !own.is_empty() {
-        return own;
-    }
-    if !chip.examples().is_empty() {
-        return chip.examples().to_vec();
-    }
-    SCENARIOS.iter().map(|(k, _)| *k).collect()
-}
-
 impl Chip {
     /// Example prompts under the composer (the original's
     /// `HOME_PROMPT_EXAMPLES`).
@@ -451,49 +412,6 @@ impl Chip {
             Self::HyperFrames => T::ChipHyperFrames,
             Self::WebGl => T::ChipWebGl,
         }
-    }
-}
-
-/// The next character count of a typewriter placeholder: types `target` in,
-/// holds, then deletes it. `step` is the frame number since the start;
-/// returns `None` once the cycle is over (next scenario).
-#[must_use]
-pub fn typewriter(target: &str, step: usize) -> Option<usize> {
-    const HOLD: usize = 45;
-    let n = target.chars().count();
-    match step {
-        s if s <= n => Some(s),
-        s if s <= n + HOLD => Some(n),
-        s if s <= 2 * n + HOLD => Some(2 * n + HOLD - s),
-        _ => None,
-    }
-}
-
-/// Examples the Home placeholder types before it rests on the last one,
-/// whole (#447): each step restyles the page, and a Home left open would
-/// type on without end.
-pub const CAROUSEL_ROUNDS: usize = 2;
-
-/// What the placeholder carousel does at frame `step` of `target`, the
-/// example in `round` (counted from 0) of [`CAROUSEL_ROUNDS`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CarouselStep {
-    /// Show this frame ([`typewriter`]).
-    Type(usize),
-    /// This example is over: the next one, from frame 0.
-    Next,
-    /// The last round's example is typed whole: stop, and show it so.
-    Rest,
-}
-
-#[must_use]
-pub fn carousel_step(target: &str, step: usize, round: usize) -> CarouselStep {
-    if round + 1 >= CAROUSEL_ROUNDS && step >= target.chars().count() {
-        return CarouselStep::Rest;
-    }
-    match typewriter(target, step) {
-        Some(_) => CarouselStep::Type(step),
-        None => CarouselStep::Next,
     }
 }
 
@@ -992,46 +910,8 @@ mod tests {
     }
 
     #[test]
-    fn carousel_follows_the_chip() {
-        assert_eq!(scenarios_for(None).len(), SCENARIOS.len());
-        assert_eq!(
-            scenarios_for(Some(Chip::Deck)),
-            [T::ScnNotesToDeck, T::ScnTeamUpdateSlides, T::ScnPitchDeck]
-        );
-        assert_eq!(scenarios_for(Some(Chip::Audio)), Chip::Audio.examples());
+    fn every_chip_has_examples() {
         assert!(Chip::ALL.iter().all(|c| !c.examples().is_empty()));
-        assert_eq!(typewriter("abc", 0), Some(0));
-        assert_eq!(typewriter("abc", 3), Some(3));
-        assert_eq!(typewriter("abc", 40), Some(3));
-        assert_eq!(typewriter("abc", 50), Some(1));
-        assert_eq!(typewriter("abc", 52), None);
-    }
-
-    #[test]
-    fn the_carousel_rests_on_a_whole_example_after_its_rounds() {
-        use CarouselStep::{Next, Rest, Type};
-        // The first example types, holds, deletes, then the next starts.
-        assert_eq!(carousel_step("abc", 2, 0), Type(2));
-        assert_eq!(carousel_step("abc", 40, 0), Type(40));
-        assert_eq!(carousel_step("abc", 52, 0), Next);
-        // The last one stops once it is whole, never deleted.
-        let last = CAROUSEL_ROUNDS - 1;
-        assert_eq!(carousel_step("abc", 2, last), Type(2));
-        assert_eq!(carousel_step("abc", 3, last), Rest);
-        assert_eq!(carousel_step("abc", 40, last), Rest);
-        // Played out: a whole example, at most this many frames.
-        let mut frames = 0;
-        let (mut step, mut round) = (0, 0);
-        loop {
-            frames += 1;
-            match carousel_step("abcdef", step, round) {
-                Type(s) => step = s + 1,
-                Next => (step, round) = (0, round + 1),
-                Rest => break,
-            }
-        }
-        assert_eq!(round, CAROUSEL_ROUNDS - 1);
-        assert!(frames < 2 * (2 * 6 + 46) + 8, "{frames} frames");
     }
 
     #[test]

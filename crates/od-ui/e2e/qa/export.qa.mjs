@@ -158,7 +158,7 @@ test('EXP-12', 'The Export menu folds images and PowerPoint under one name each 
   assert.equal(await menu.locator('[data-testid^="export-"]:disabled').count(), 0, 'greyed formats without a reason');
   // A plain page has no slides and no composition root: PowerPoint and MP4
   // would end in a 422 (QA-031).
-  for (const id of ['export-md', 'export-jsx', 'export-jsx-html', 'export-powerpoint', 'export-mp4']) assert.equal(await page.getByTestId(id).count(), 0, `${id} for a page`);
+  for (const id of ['export-md', 'export-powerpoint', 'export-mp4']) assert.equal(await page.getByTestId(id).count(), 0, `${id} for a page`);
   assert.doesNotMatch(await menu.innerText(), /HyperFrames/);
   const image = page.getByTestId('export-image');
   await image.click();

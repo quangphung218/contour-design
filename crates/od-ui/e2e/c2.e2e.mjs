@@ -3,9 +3,9 @@
 // Home "Recommended for you" and entry tabs → "Import from library" in
 // "+" and "@" (Home and Studio) → memory toast → media generation row
 // (one done, one failed, Retry) → Design Jury Interrupt and Replay →
-// Export as JSX → Settings ▸ Memory (hooks, import, MEMORY.md, switch) →
-// quick settings menu (theme, language, Help: Documentation, Report
-// Issue) and the desktop Help menu events → brand font banner.
+// React component preview → Settings ▸ Memory (hooks, import, MEMORY.md,
+// switch) → quick settings menu (theme, language, Help: Documentation,
+// Report Issue) and the desktop Help menu events.
 // Screenshots (light and dark) go to $OD_SHOTS or test-results/. Every
 // request leaving loopback is blocked and fails the test.
 //
@@ -160,7 +160,6 @@ try {
   const cfg = await api('/api/app-config');
   assert.equal(cfg.onboardingCompleted, true);
   assert.match(cfg.designSystemId || '', /acme-coffee/, 'the extracted system is the default');
-  const dsId = cfg.designSystemId;
   assert.ok(brandStep);
   results.onboardingBrand = 'ok';
 
@@ -321,40 +320,22 @@ try {
   await page.getByTestId('jury-toggle').click();
   results.jury = 'ok';
 
-  // 8. Export as JSX: a React component downloads as its own source.
+  // 8. A React component previews in the Studio (compiled on the page, no
+  // CDN); the JSX exports were removed in beta.87, so its Export menu has
+  // only the project ZIP.
   const jsx = "import './card.css';\nimport { useState } from 'react';\nexport default function PricingCard() {\n  const [plan] = useState<string>('Pro');\n  return <div className=\"card\">{plan}</div>;\n}\n";
   const put = await fetch(`${BASE}/api/projects/${projectId}/files`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'PricingCard.tsx', content: jsx }) });
   assert.equal(put.status, 200);
   await page.reload();
   await page.locator('[data-testid="file-row"][data-path="PricingCard.tsx"]').click();
-  await page.getByTestId('export').click();
-  assert.equal(await page.getByTestId('export-jsx').isDisabled(), false);
-  const [download] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-jsx').click()]);
-  assert.equal(download.suggestedFilename(), 'PricingCard.tsx', 'TypeScript keeps .tsx');
-  assert.equal(readFileSync(await download.path(), 'utf8'), jsx);
-  // The preview renders the component (compiled on the page, no CDN).
   await page.frameLocator('[data-testid="preview"]').locator('.card', { hasText: 'Pro' }).waitFor();
   await shot('jsx-preview');
-  // Export React component as HTML: one self-contained page that renders it.
   await page.getByTestId('export').click();
-  const [htmlDownload] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-jsx-html').click()]);
-  assert.equal(htmlDownload.suggestedFilename(), 'PricingCard.html');
-  const exported = readFileSync(await htmlDownload.path(), 'utf8');
-  assert.ok(!exported.includes('<script src') && !exported.includes('unpkg'), 'nothing fetched');
-  for (const notice of ['Copyright (c) Facebook, Inc. and its affiliates.', '---- sucrase ----', '---- ts-interface-checker ----', 'Apache License']) {
-    assert.ok(exported.includes(notice), `the export carries the notice: ${notice}`);
-  }
-  const standalone = await context.newPage();
-  await standalone.setContent(exported);
-  await standalone.locator('#root .card', { hasText: 'Pro' }).waitFor();
-  await standalone.close();
-  await page.locator('[data-testid="file-row"][data-path="index.html"]').click();
-  await page.getByTestId('export').click();
-  await page.getByTestId('export-html').waitFor();
-  assert.equal(await page.getByTestId('export-jsx').count(), 0, 'pages are not components');
-  assert.equal(await page.getByTestId('export-jsx-html').count(), 0);
+  await page.getByTestId('export-zip').waitFor();
+  const formats = await page.getByTestId('export-menu').locator('[data-testid^="export-"]').evaluateAll((els) => els.map((e) => e.dataset.testid));
+  assert.deepEqual(formats, ['export-zip'], 'a component exports only with its project');
   await page.keyboard.press('Escape');
-  results.exportJsx = 'ok';
+  results.jsxPreview = 'ok';
 
   // 9. Settings ▸ Memory: hooks, import, MEMORY.md, master switch.
   await page.goto(BASE + '/settings#settings-memory');
@@ -764,18 +745,6 @@ try {
   await page.reload();
   await page.getByTestId('home-title').getByText('Let’s create', { exact: false }).waitFor();
   results.settingsButton = 'ok';
-
-  // 11. Brand font banner on the extracted (editable) system.
-  await page.goto(BASE + `/design-systems?id=${encodeURIComponent(dsId)}`);
-  const banner = page.getByTestId('missing-fonts');
-  await banner.waitFor();
-  await shot('font-banner', async () => banner.scrollIntoViewIfNeeded());
-  await page.getByTestId('missing-fonts-keep').click();
-  await banner.waitFor({ state: 'detached' });
-  await page.reload();
-  await page.getByTestId('kit-assets').waitFor();
-  assert.equal(await banner.count(), 0, 'Keep substitutes is remembered');
-  results.fontBanner = 'ok';
 
   // 12. A returning user (projects made, no tab picked in this browser)
   // lands on their designs, in view at 1440×900, not on Templates with

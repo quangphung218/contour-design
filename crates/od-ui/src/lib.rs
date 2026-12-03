@@ -2,7 +2,6 @@
 //! served by the daemon. Pure state lives in the top-level modules and is
 //! tested natively; the browser-only parts live under [`app`].
 
-pub mod brand_fonts;
 pub mod brand_step;
 pub mod byok;
 pub mod chat;
@@ -15,7 +14,6 @@ pub mod handoff;
 pub mod highlight;
 pub mod i18n;
 pub mod intent;
-pub mod jsx_export;
 pub mod jury_replay;
 pub mod manual_model;
 pub mod markdown;

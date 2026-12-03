@@ -1,6 +1,6 @@
 //! Whether the window is on screen (`document.hidden`), with one
 //! `visibilitychange` listener for the whole app (#389). Repeated work
-//! (polls, clocks, the Home typewriter) runs through [`every`]: its pace
+//! (polls, clocks) runs through [`every`]: its pace
 //! says how often while shown and while hidden (`None` stops it), and a
 //! window shown again runs it at once, so what it shows is fresh. Screens
 //! never add a listener of their own.

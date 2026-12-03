@@ -574,22 +574,6 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .hit-title { display: block; font-weight: var(--weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hit-snippet { display: block; font-size: var(--text-xs); color: var(--color-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(172px, 1fr); gap: var(--space-3); overflow-x: auto; padding-bottom: var(--space-2); }
-.board-column { display: flex; flex-direction: column; gap: var(--space-2); min-height: 160px; padding: var(--space-2); border-radius: var(--radius-lg); background: var(--color-surface-sunken); }
-.board-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1-5); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
-.board-bar { width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--color-text-tertiary); }
-.board-bar.running { background: var(--color-accent); }
-.board-bar.awaiting_input, .board-bar.incomplete { background: var(--color-warning); }
-.board-bar.succeeded { background: var(--color-success); }
-.board-bar.failed { background: var(--color-danger); }
-.board-empty { padding: var(--space-2) var(--space-1-5); margin: 0; }
-.board-card { display: flex; align-items: flex-start; gap: var(--space-1); padding: var(--space-2-5) var(--space-2-5) var(--space-2-5) var(--space-3); border-left: 3px solid var(--color-border-strong); }
-.board-card.running { border-left-color: var(--color-accent); }
-.board-card.awaiting_input, .board-card.incomplete { border-left-color: var(--color-warning); }
-.board-card.succeeded { border-left-color: var(--color-success); }
-.board-card.failed { border-left-color: var(--color-danger); }
-.board-link { display: flex; flex-direction: column; gap: var(--space-1-5); flex: 1; min-width: 0; color: inherit; }
-.board-link:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); border-radius: var(--radius-sm); }
 .dialog.wide-dialog { width: min(680px, 100%); }
 .panel-tabs { flex-wrap: wrap; }
 .dialog-body fieldset.field { border: 0; padding: 0; margin: 0; min-width: 0; }
@@ -1362,8 +1346,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
   /* …and above a tool panel that turned into a sheet under the page. */
   .preview:has(.preview-body > .tool-panel) > .side-fab { right: var(--space-4); bottom: calc(45% + var(--space-4)); }
 }
-/* The first-artifact hint, drawing tools and slide notes keep the corner free. */
-.preview .first-artifact-hint { bottom: calc(var(--space-4) + 56px); }
+/* Drawing tools and slide notes keep the corner free. */
 .preview .draw-tools { max-width: calc(100% - 2 * (48px + var(--space-5))); }
 .preview .notes-panel, .preview .deck-bar { padding-right: calc(48px + 2 * var(--space-4)); }
 .preview.presenting .deck-bar { padding-right: var(--space-2); }
@@ -1758,13 +1741,6 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .code-src .tok-emphasis { color: var(--color-code-keyword); }
 .code-src .tok-code { color: var(--color-code-string); }
 .code-src .tok-link { color: var(--color-code-tag); text-decoration: underline; text-underline-offset: 2px; }
-.first-artifact-hint { position: absolute; bottom: var(--space-4); right: var(--space-4); z-index: var(--z-raised); display: flex; align-items: flex-start; gap: var(--space-2-5); max-width: 320px; padding: var(--space-3) var(--space-3) var(--space-3) var(--space-3-5); border: 1px solid color-mix(in srgb, var(--color-accent) 26%, var(--color-border)); border-radius: var(--radius-lg); background: var(--color-surface-raised); box-shadow: var(--shadow-md); animation: hint-rise 2.4s var(--ease-out) both; }
-.first-artifact-hint-ico { display: inline-flex; margin-top: 1px; color: var(--color-accent-text); }
-.first-artifact-hint-body { display: flex; flex-direction: column; gap: var(--space-0-5); font-size: var(--text-sm); color: var(--color-text-secondary); }
-.first-artifact-hint-body strong { font-weight: var(--weight-semibold); color: var(--color-text); }
-/* Rises from the bottom edge, then nudges up twice. */
-@keyframes hint-rise { 0% { transform: translateY(28px); } 19%, 32% { transform: translateY(0); } 44% { transform: translateY(-4px); } 56%, 64% { transform: translateY(0); } 76% { transform: translateY(-4px); } 88%, 100% { transform: translateY(0); } }
-@media (prefers-reduced-motion: reduce) { .first-artifact-hint { animation: none; } }
 /* UI-009: one banner in the Studio's flow, a row above both panes: seen
    whichever pane shows, and it covers no control. */
 .studio.link-down { grid-template-rows: auto minmax(0, 1fr); }
