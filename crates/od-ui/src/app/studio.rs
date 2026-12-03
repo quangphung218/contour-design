@@ -259,6 +259,16 @@ pub struct ViewedVersion {
     pub content: String,
 }
 
+/// Whether opening `cid` keeps the chat's turns: a message the user sent
+/// while no conversation was shown yet (the Studio still reading the
+/// list) or in `cid` itself, its run going (`sending`), is that
+/// conversation's. Its turn is the one the run streams into; cleared, the
+/// history read next showed the stored copy, whose stream the send's own
+/// then closed: stuck on "Starting the agent…" (CI, 02/12).
+fn keeps_sent_turn(shown: Option<&str>, cid: &str, sending: bool) -> bool {
+    sending && shown.is_none_or(|s| s == cid)
+}
+
 /// `viewing` if it is a version of `active`: one viewed before another
 /// file was picked is not that file's (QA-089).
 fn version_of<'a>(
@@ -1454,12 +1464,16 @@ impl StudioCtx {
     /// Shows `cid`: its messages, its comments, and its live run if any.
     pub async fn open_conversation(self, cid: String) {
         self.leave_held_queue(&cid);
+        let shown = self.conversation_id.get_untracked();
         self.conversation_id.set(Some(cid.clone()));
         let mode = self
             .conversations
             .with_untracked(|list| list.iter().find(|c| c.id == cid).map(|c| c.session_mode));
         self.session_mode.set(mode.unwrap_or_default());
-        self.items.set(Vec::new());
+        let sending = self.live_run.get_untracked().is_some();
+        if !keeps_sent_turn(shown.as_deref(), &cid, sending) {
+            self.items.set(Vec::new());
+        }
         self.comments.set(Vec::new());
         self.comment_feed.update(Feed::reset);
         self.load_comments().await;
@@ -1487,8 +1501,9 @@ impl StudioCtx {
                 }
             })
             .collect();
-        // A message sent while this loaded is in `items` already, its turn
-        // attached to the run: merge, do not replace (QA-002).
+        // A message sent while this loaded (or before, see
+        // `keeps_sent_turn`) is in `items` already, its turn attached to
+        // the run: merge, do not replace (QA-002), nor attach again.
         let local = self.items.get_untracked();
         let resume = resume.filter(|(_, _, id)| !local.iter().any(|l| &l.id == id));
         self.items
@@ -3141,6 +3156,18 @@ fn CodeView(ctx: StudioCtx, version: Option<String>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_sent_before_its_conversation_opened_stays() {
+        // Sent while the list loaded (no conversation shown yet), its answer
+        // not back or back already (then it named the conversation).
+        assert!(keeps_sent_turn(None, "c1", true));
+        assert!(keeps_sent_turn(Some("c1"), "c1", true));
+        // Another conversation, or no run going: the chat starts over.
+        assert!(!keeps_sent_turn(Some("c2"), "c1", true));
+        assert!(!keeps_sent_turn(None, "c1", false));
+        assert!(!keeps_sent_turn(Some("c1"), "c1", false));
+    }
 
     #[test]
     fn a_version_shows_only_over_its_own_file() {

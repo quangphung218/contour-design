@@ -1240,14 +1240,51 @@ try {
   // only the user's own Send ends picking (step 9).
   const qRes = await fetch(`${BASE}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Queue comments' }) });
   const qProject = (await qRes.json()).project;
+  // The first message goes before the Studio has read the project's
+  // conversations (a slow runner, CI 02/12): the history then read holds
+  // that turn, still going, and the turn the chat shows must stay the one
+  // that streams. The routes fix that order: the list waits for the send,
+  // the send's answer for the history, and `slow` keeps the run going.
+  const qConvs = `**/api/projects/${qProject.id}/conversations`;
+  const qRuns = '**/api/runs';
+  // The order is the test: a wait that runs out fails the step (the
+  // `orderBroken` check below), it never lets the other order pass.
+  let historyRead;
+  let orderBroken = null;
+  const qHistory = new Promise((r) => { historyRead = r; });
+  const onHistory = (req) => {
+    const url = new URL(req.url());
+    if (url.pathname.startsWith(`/api/projects/${qProject.id}/conversations/`) && url.pathname.endsWith('/messages')) historyRead();
+  };
+  page.on('requestfinished', onHistory);
+  await page.route(qConvs, async (route) => {
+    if (route.request().method() === 'GET') {
+      await until(async () => runBodies.some((b) => b.projectId === qProject.id), 'first send before the history')
+        .catch((e) => { orderBroken = e.message; });
+    }
+    await route.continue();
+  });
+  await page.route(qRuns, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const res = await route.fetch();
+    const read = await Promise.race([qHistory.then(() => true), sleep(15_000).then(() => false)]);
+    if (!read) orderBroken = 'the history was not read before the send answered';
+    await route.fulfill({ response: res });
+  });
   await page.goto(`${BASE}/projects/${qProject.id}`);
   const qComposer = page.getByTestId('composer');
   const qAssistant = page.getByTestId('assistant-msg');
   const qFrame = page.frameLocator('[data-testid="preview"]');
-  await qComposer.fill('first page');
+  await qComposer.fill('first page slow');
   await qComposer.press('Enter');
   await qFrame.locator('#title').waitFor();
-  await until(async () => (await qAssistant.first().getAttribute('data-state')) === 'succeeded', 'queue project turn 1');
+  // `slow` streams for 10 s.
+  await until(async () => (await qAssistant.first().getAttribute('data-state')) === 'succeeded', 'queue project turn 1', 30_000);
+  assert.equal(orderBroken, null, 'sent before the history, answered after it');
+  assert.equal(await qAssistant.count(), 1, 'one turn shown for the first message');
+  await page.unroute(qConvs);
+  await page.unroute(qRuns);
+  page.off('requestfinished', onHistory);
   await qComposer.fill('slow queue run');
   await qComposer.press('Enter');
   await page.getByTestId('stop').waitFor();
