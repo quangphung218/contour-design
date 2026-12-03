@@ -54,9 +54,18 @@ Also:
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
 in the Angular style. CI checks every commit of a pull request with
 commitlint ([commitlint.config.mjs](commitlint.config.mjs)); run
-`make commitlint` to check your branch against `main` locally. `make hooks`
-turns on a pre-push hook that runs commitlint, the CHANGELOG checks and,
-after a `Cargo.lock` change, `scripts/licenses.py check`.
+`make commitlint` to check your branch against `main` locally.
+
+`make hooks` turns on a pre-push hook (`.githooks/pre-push`) for the CI
+reds that take seconds to catch. It checks the commit you push, in a
+checkout of its own (files not committed do not count), and prints the
+command that fixes each failure. On every push: commitlint, the CHANGELOG
+checks, `cargo fmt --all --check`, removed feature names
+(`scripts/stale-names.sh`) and `cargo deny check` (needs cargo-deny). When
+the branch changes them: doc links (`*.md`, `docs/`), licences and the
+workspace hack (`Cargo.toml`, `Cargo.lock`), and the script tests that name
+a changed script or workflow. About 10 seconds, up to a minute after a
+dependency change. Skip it once with `git push --no-verify`.
 
 ```
 type(scope): subject

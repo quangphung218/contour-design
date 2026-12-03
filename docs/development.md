@@ -246,7 +246,7 @@ in the launch `env` of `cargo` to see every local variable.
 | `make quick` | after each change while you work | fmt, then clippy and tests of the crates you changed and the workspace crates that depend on them directly; aim: under 4 minutes |
 | `make check` | before you ask for review, and before every push | every crate: fmt, clippy, all tests, script tests, licences |
 | `make e2e` | you changed the UI (`crates/od-ui`), the daemon's HTTP API, the preview bridge or content the UI shows | Playwright, about 13 minutes |
-| `make ci` | before review on macOS, where pull request CI does not run | everything CI runs, in its order |
+| `make ci` | before review on macOS, where pull request CI runs only a light test job | everything CI runs, in its order |
 
 `make quick` compares with `origin/main` (run `git fetch` first; set
 `QUICK_BASE=<ref>` for another base) and also counts uncommitted and
@@ -377,7 +377,8 @@ summary says what it picked and why.
 
 | Change | Jobs |
 |---|---|
-| code (anything below does not match) | fmt + clippy, test (ubuntu-24.04), e2e, cargo-deny; plus the two below when they apply |
+| code (anything below does not match) | fmt + clippy, test (ubuntu-24.04), e2e, cargo-deny; plus the three below when they apply |
+| … on a pull request, that changes a crate (not the build) | + test (macos-15), light |
 | … that reaches Windows | + test (windows-2025) |
 | … that reaches Chrome on macOS | + Chrome on macOS (LaunchServices) |
 | version bump only | none: `changed paths` itself checks the diff is only what `make version` writes |
@@ -415,6 +416,15 @@ server's static routes are tested on a bundle of their own,
 stand-in (`make ui-dist-stub`, marked `dist/.stub`, which `make ui-dist`
 builds over) instead of the debug UI build; `main` builds the real one.
 The UI itself is built by the e2e job and checked by clippy for wasm.
+
+A pull request that changes a crate also gets a light `test (macos-15)`,
+so that a test red only on macOS shows before the tag (v0.2.0-beta.85
+could not publish): nextest for the changed crates and their direct
+dependents only (`macos-packages` in `quick.sh --ci`, as `make quick`
+picks), without the script tests, doc tests or source guards. A change
+to the build (every crate, about 50 minutes on macOS) leaves macOS to the
+nightly and the tag. It starts from the nightly's Rust cache, which the
+macOS job saves even when a test fails.
 
 A version bump is version-only when the diff holds nothing but: the
 `[workspace.package]` version in `Cargo.toml`, the same old → new version

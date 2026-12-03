@@ -21,6 +21,9 @@
 #            guards=P:T[:M]…    tests of other crates that scan every
 #                               crate's sources (package:test binary, and
 #                               the file's module in a binary of several)
+#            macos-packages=A…  the changed crates and their direct
+#                               dependents only (as make quick), "*" for
+#                               all: the light macOS job
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -73,6 +76,11 @@ for p in meta["packages"]:
         if dep.get("path"):
             dependents.setdefault(dep["name"], set()).add(p["name"])
 picked = set(changed)
+# The changed crates and their direct dependents (make quick, and the light
+# macOS test job).
+direct = set(changed)
+for n in changed:
+    direct.update(dependents.get(n, ()))
 if ci:
     # Every crate that depends on a changed one, however far.
     todo = list(changed)
@@ -82,10 +90,10 @@ if ci:
                 picked.add(n); todo.append(n)
 else:
     # make quick: the direct dependents only.
-    for n in changed:
-        picked.update(dependents.get(n, ()))
+    picked = direct
 # A reader alone: its dependents do not read the file.
 picked |= readers_hit
+direct |= readers_hit
 if not ci:
     print("*" if everything else "\n".join(sorted(picked)))
     sys.exit()
@@ -97,11 +105,13 @@ guards = [
 ]
 libs = {p["name"] for p in meta["packages"] if any("lib" in t["kind"] for t in p["targets"])}
 if everything:
-    print("packages=*"); print("doc-packages=*"); print("guards="); sys.exit()
+    print("packages=*"); print("doc-packages=*"); print("guards="); print("macos-packages=*")
+    sys.exit()
 scans = any(f.endswith(".rs") and f.startswith(("crates/", "apps/")) for f in files)
 print("packages=" + " ".join(sorted(picked)))
 print("doc-packages=" + " ".join(sorted(picked & libs)))
 print("guards=" + " ".join(f"{p}:{t}" for p, t in guards if scans and p not in picked))
+print("macos-packages=" + " ".join(sorted(direct)))
 ' "$root" "$@"
 }
 
