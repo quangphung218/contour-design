@@ -96,9 +96,8 @@ Paths below are relative to this folder.
     - `src/app/notify.rs::many_sounds_keep_at_most_one_context_alive`, `::the_sound_that_ends_last_closes_the_context`,
       `::a_hidden_window_polls_slower_unless_a_run_is_on`; e2e `e2e/idle.e2e.mjs` (hidden with a run going: every 3 s)
     - e2e `e2e/idle.e2e.mjs`; `e2e/bridge.e2e.mjs` (`deckIdle`, Chromium and WebKit)
-    Home's placeholder types only while the window is focused and the palette closed, for
-    `intent::CAROUSEL_ROUNDS` examples, then rests on a whole one; no ticker exists while it rests (#447).
-    - `src/intent.rs::the_carousel_rests_on_a_whole_example_after_its_rounds`; e2e `e2e/ui-details.e2e.mjs` (6)
+    Home's placeholder is one sentence with no timer behind it (the typed carousel, #447, went in beta.87, decision #17).
+    - e2e `e2e/ui-details.e2e.mjs` (6)
     A loop in a task waits with `visible::pause` (a job poll: `visible::job_pace`), never a raw timer.
     - `src/app/visible.rs::a_pause_ends_on_its_beat_and_waits_for_the_window_while_hidden`
     - `tests/timer_loops.rs` (source scan: a `TimeoutFuture`/`sleep` in a `loop`/`while`/`for`, or a fn that waits on

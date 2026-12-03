@@ -2490,7 +2490,7 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
         // A React component renders through its own page.
         Some(if is_html_path(&path) {
             format!("{raw}?bridge=1&v={rev}")
-        } else if crate::jsx_export::is_component(&path) {
+        } else if crate::file_tree::is_component(&path) {
             format!(
                 "/api/projects/{}/react/{}?v={rev}",
                 api::seg(&ctx.project_id.get_value()),
@@ -2776,7 +2776,6 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             <div class="preview-body">
                 <ThumbRail ctx=ctx src=src/>
                 <div class="preview-stage" node_ref=stage>
-                    <super::first_hint::FirstArtifactHint ctx=ctx/>
                     {move || match special.get() {
                         Some(Special::Markdown(path)) => view! { <MarkdownView ctx=ctx path=path/> }.into_any(),
                         Some(Special::Sketch(path)) => view! { <SketchView ctx=ctx path=path/> }.into_any(),

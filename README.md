@@ -68,7 +68,7 @@ The full walk-through, with what you see at each step, is in [Getting started](d
     </td>
     <td width="50%" valign="top">
       <h3>Keep every version, export anywhere</h3>
-      Each page keeps its history, so you can restore any saved version. Export to 10 file types: HTML, ZIP, PDF, PNG, JPEG, WebP, PowerPoint, MP4, Markdown and React (JSX).
+      Each page keeps its history, so you can restore any saved version. Export to 9 file types: HTML, ZIP, PDF, PNG, JPEG, WebP, PowerPoint, MP4 and Markdown.
     </td>
   </tr>
 </table>

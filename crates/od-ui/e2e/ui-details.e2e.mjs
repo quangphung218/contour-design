@@ -10,8 +10,8 @@
 //    Reasoning select line up and the efforts read in Vietnamese (#452).
 // 5. Search sets accents and case aside: ⌘K, Projects, /api/search and
 //    Templates (#448).
-// 6. Home's placeholder rests: on a blurred window, behind the palette, and
-//    on a whole example after its rounds; focused again, it types (#447).
+// 6. Home's placeholder is one sentence that never changes: no timer
+//    restyles the page (#447; the typed carousel was removed in beta.87).
 // Port: OD_E2E_PORT + 24 (or OD_E2E_DETAILS_PORT). Run through ./run.sh.
 
 import { chromium } from 'playwright';
@@ -271,42 +271,23 @@ try {
   assert.equal(await count('bao cao'), accented, '"bao cao" finds the same');
   await page.getByTestId('tpl-search').fill('');
 
-  log('6. Home: the placeholder rests');
+  log('6. Home: one placeholder, never typed');
   await page.goto(BASE + '/');
   const brief = page.getByTestId('brief');
   await brief.waitFor();
   const placeholder = () => brief.getAttribute('placeholder');
-  // Typing while focused and shown.
-  let before = await placeholder();
-  await until(async () => (await placeholder()) !== before, 'the placeholder types');
-  // A blurred window: no typing, and a whole example shown.
+  const still = await placeholder();
+  assert.equal(still, 'Mô tả một trang web, một màn hình app hay một deck…');
+  // Longer than a typed example used to take to change (42 ms a step).
+  await sleep(1500);
+  assert.equal(await placeholder(), still, 'the placeholder changed on its own');
+  await page.getByTestId('chip-more').click();
+  await page.locator('[data-testid="chip-option"][data-chip="wireframe"]').click();
+  assert.equal(await placeholder(), still, 'the placeholder follows the chip');
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
-  before = await placeholder();
-  await sleep(600);
-  assert.equal(await placeholder(), before, 'typing goes on with the window blurred');
-  const whole = before;
-  // Focused again: typing again.
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await until(async () => (await placeholder()) !== whole, 'the placeholder types once focused');
-  // The palette open: no typing.
-  await page.keyboard.press('ControlOrMeta+k');
-  await page.getByTestId('palette-input').waitFor();
-  before = await placeholder();
-  await sleep(600);
-  assert.equal(await placeholder(), before, 'typing goes on behind the palette');
-  await page.keyboard.press('Escape');
-  // Left alone: it rests on a whole example within its rounds (about 15 s
-  // for two examples), then stays.
-  await until(async () => {
-    // Longer than the hold on a whole example (45 steps of 42 ms).
-    const a = await placeholder();
-    await sleep(2500);
-    return (await placeholder()) === a;
-  }, 'the placeholder rests', 40_000);
-  const rest = await placeholder();
-  await sleep(3000);
-  assert.equal(await placeholder(), rest, 'it stays at rest');
-  assert.ok(rest.length > 20, `a whole example: ${rest}`);
+  await sleep(500);
+  assert.equal(await placeholder(), still, 'focus brought typing back');
 
   assert.deepEqual(pageErrors, [], 'no page errors');
   log('ok');

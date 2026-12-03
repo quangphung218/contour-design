@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The Projects board view, the first-design hint, the brand font banner, Home's typed placeholder and the JSX exports; `.jsx` previews stay (#499).
+
 ### Fixed
 
 - Deleting a project now stops its running agents first, so none keeps writing into the folder moved to the Trash (#497).

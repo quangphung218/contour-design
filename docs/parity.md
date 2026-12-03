@@ -10,7 +10,7 @@ The README's comparison, with the source for each claim (OpenDesign as of commit
 | Account and cloud | None. Nothing to sign in to. | Optional OpenDesign Cloud with sign-in and its own model service ([README](https://github.com/nexu-io/open-design/blob/e03d5c23f308c39f4de7c057568df66c29a84385/README.md)). |
 | Network | Only the services you configure: your agent or model provider, and any MCP server or media provider you add, plus GitHub Releases when you click Check for Updates, and a video link you give for a Motion reference (downloaded with yt-dlp; Contour fetches yt-dlp from its GitHub release when none is installed, checked against its checksums). Nothing is sent or downloaded in the background. Contour never downloads a browser, and updates itself only when you click Update now (a signed build from that release). | Also its cloud, sharing and deploy services when you use them. |
 | Built with | Rust: axum daemon, Leptos/WASM UI, Tauri 2 shell. | TypeScript: Node daemon, Next.js UI, Electron shell. |
-| Features | **205 of 205** scored features of OpenDesign. The 20 that need an account, a cloud service or an online service of OpenDesign's own (connectors, marketplace, team sharing, cloud deploy, auto-update…) are left out on purpose, Home drops the "Recommended for you" strip, the message center is left out (run results show where they happen), and GenUI surfaces, Crystallize and Live artifacts were removed in beta.85 (decision #15), as were eleven agent CLIs, ten media providers and Tavily research tested only against recordings or mocks (decision #16). | All of them, including the cloud features. |
+| Features | **205 of 205** scored features of OpenDesign. The 20 that need an account, a cloud service or an online service of OpenDesign's own (connectors, marketplace, team sharing, cloud deploy, auto-update…) are left out on purpose, Home drops the "Recommended for you" strip, the message center is left out (run results show where they happen), and GenUI surfaces, Crystallize and Live artifacts were removed in beta.85 (decision #15), as were eleven agent CLIs, ten media providers and Tavily research tested only against recordings or mocks (decision #16). The Projects board view, the first-design hint, the brand font banner, the typed Home placeholder and the JSX exports were removed in beta.87 (decision #17). | All of them, including the cloud features. |
 
 The rest of this page scores each feature row by row.
 
@@ -49,7 +49,7 @@ The rest of this page scores each feature row by row.
 Quick read:
 - **Up from 90.9% to 100%** (205/205 scored rows at 100). 16/16 groups at 100%. At `f4c455b` it was 99.8%; `final-polish` finished #119.
 - Like-for-like: dropping the 7 newly N/A rows from the wave B version puts wave B at 93.7% (19,400/207). The real gain from wave C code is **+6.1 points**; the rest comes from settling N/A.
-- **No row is below 100 any more.** #119 Export JSX has the full "Export React component as HTML", and preview renders the component as the original app does.
+- **No row is below 100 any more.** #119 Export JSX has the full "Export React component as HTML", and preview renders the component as the original app does. (Its exports were removed in beta.87, decision #17; the preview stays.)
 - Row #177 (BYOK presets) is now 26/26: Azure OpenAI was added, so its 100 is no longer generous scoring.
 - 5/6 "new rows" outside the catalogue are now at 100; xAI OAuth is N/A.
 
@@ -63,8 +63,8 @@ Quick read:
 
 | Group | Feature (original app) | Wave B | Now | Rust version at `f4c455b` |
 |---|---|---|---|---|
-| Studio-preview | One-time hint on the first artifact (`FirstArtifactHint.tsx`) | 0 | 100 | `crates/od-ui/src/app/first_hint.rs:61-71`; e2e preview step 1; `shots/c1/first-artifact-hint-light.png` |
-| Design systems | Missing brand font files banner (`MissingBrandFontsBanner.tsx`) | 0 | 100 | `crates/od-ui/src/app/font_banner.rs:33-42` (Upload, Keep), `crates/od-ui/src/brand_fonts.rs`; e2e c2 step 11; `shots/c2-font-banner-light.png` |
+| Studio-preview | One-time hint on the first artifact (`FirstArtifactHint.tsx`) | 0 | removed | **Removed in beta.87** (decision #17): a card telling a first-time user what the preview tools are, shown once; the tools name themselves. A stored "seen" flag stays in the browser, unread. |
+| Design systems | Missing brand font files banner (`MissingBrandFontsBanner.tsx`) | 0 | removed | **Removed in beta.87** (decision #17): it warned on every editable system without font files, most of which use web or system fonts; the Kit tab's upload takes font files as before. |
 | Studio-chat | Toast when memory is saved (`MemoryToast.tsx`) | 0 | 100 | `crates/od-ui/src/app/memory_settings.rs:391`, `crates/od-ui/src/memory_toast.rs`; e2e c2 step 5; `shots/c2-memory-toast-light.png` |
 | Agent runtimes | DeepSeek Harness setup dialog (`DeepSeekHarnessSetupDialog.tsx`) | 50 | removed | **Removed in beta.85** (decision #16) with DeepSeek Harness: tested only against a mock `dsh`. |
 | Settings | xAI OAuth sign-in (`XaiOAuthControl.tsx`) | 0 | N/A | xAI OAuth: N/A (settled decision); the key-based xAI preset is still there |
@@ -83,8 +83,8 @@ Quick read:
 | Jury Interrupt/Replay | c2 7 | PASS | `shots/c2-jury-*` |
 | Media progress row | c2 6 | PASS: 2 images, 1 error with Retry | `shots/c2-media-row-*` |
 | Help menu / Quick menu | c2 10 | PASS (web build); native Tauri menu by code reading only | `shots/c2-quick-menu-*`, `shots/c2-docs-*` |
-| Export JSX | c2 8 | PASS (downloaded `.tsx` file matches the source) | — |
-| Export JSX: preview + HTML (`final-polish`) | c2 8 | See the Verification section of the `final-polish` builder report | `shots/c2-jsx-preview-*` |
+| Export JSX | — | Removed in beta.87 (decision #17); c2 step 8 now checks the `.tsx` preview and an Export menu without JSX | — |
+| React component preview (`final-polish`) | c2 8 | PASS: the `.tsx` renders in the preview (the HTML export was removed in beta.87) | `shots/c2-jsx-preview-*` |
 | BYOK Azure OpenAI (`final-polish`) | manage 1 | See the Verification section of the `final-polish` builder report | — |
 | New runtimes | c3 1–4 | PASS: kept agents detected, retired ones not listed; a config naming `kilo` shows the notice and is not rewritten; one Qoder turn yields thinking + text | `shots/c3/shots/agent-retired-*` |
 | Media provider | c3 5–6 | PASS: the four kept providers have a card; a retired key stays in the file; research answers 404 | `shots/c3/shots/media-page-providers-*` |
@@ -104,7 +104,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 3 | Home | Action chips (Create design system, Create plugin, From Figma, From folder, From template) | 50 | 50 | 100 | Create design system, Create plugin (`crates/od-ui/src/app/home.rs:436`), From folder (`home.rs:850`), template; From Figma **N/A** (Figma settled as N/A), so the row is scored on the rest |
 | 4 | Home | Pick a design system at creation | 100 | 100 | 100 | `crates/od-ui/src/app/home.rs:353` |
 | 5 | Home | Pick a template + "Start from a template" gallery | 100 | 100 | 100 | `crates/od-ui/src/app/home.rs:382,975`; e2e studio step 2b |
-| 6 | Home | Rotating headline, placeholder carousel, prompt examples | 0 | 100 | 100 | `crates/od-ui/src/app/home.rs:308` rotating headline, `intent.rs:307` placeholder script, prompt examples `home.rs:681`; e2e chat step 2 |
+| 6 | Home | Rotating headline, placeholder carousel, prompt examples | 0 | 100 | 100 | Prompt examples under the composer (`crates/od-ui/src/intent.rs` `Chip::examples`, `home.rs` `Examples`); e2e chat step 3. The headline names the chip shown as picked (PO 28/11: a rotating kind said "slide decks" beside Prototype). The typed placeholder carousel was **removed in beta.87** (decision #17): one placeholder, no timer on Home; e2e chat step 2, ui-details step 6. Scored on the examples. |
 | 7 | Home | "+" menu to add context (attach file, plugin, connector, MCP) | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:1005` PlusMenu (attach file, plugin, skill, MCP, folder); connector N/A; e2e chat steps 4–6 |
 | 8 | Home | Context search with @ (file, plugin, skill, MCP) | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:717` @ palette, `crates/od-ui/src/mention.rs`; e2e chat step 5 |
 | 9 | Home | Media picker at the composer footer (Ratio, Duration, Resolution, Notes) | 0 | 100 | 100 | `crates/od-ui/src/app/home.rs:609` MediaBar (model, ratio, resolution, duration, notes `home.rs:647`); e2e chat step 3 |
@@ -123,7 +123,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 22 | Projects | Rename, duplicate, delete with confirmation | 100 | 100 | 100 | `crates/od-ui/src/app/project_actions.rs:130-145` project menu (rename, duplicate), delete with confirmation |
 | 23 | Projects | Run status badge (Running, Needs input, Completed…) | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:638` StatusBadge (Running, Needs input, Completed…); e2e manage step 2 |
 | 24 | Projects | Project type tags | 50 | 100 | 100 | `crates/od-ui/src/app/manage.rs:114` 5 tags (Web clone, Slide, Media, Prototype, Other; Live artifact removed in beta.85, decision #15), `projects.rs:851` |
-| 25 | Projects | Board (kanban) by status | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:988-1024` board by status; `(audit run) shots/manage/shots/projects-board-light.png` |
+| 25 | Projects | Board (kanban) by status | 0 | 100 | removed | **Removed in beta.87** (decision #17): a third view of the same cards with no drag and drop; each card's run status badge shows it in the grid and list. A browser that saved the board view opens the grid (`projects.rs` `View::parse`, e2e manage). |
 | 26 | Projects | Multi-select to delete | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:464-495` multi-select, delete with confirmation; e2e manage |
 | 27 | Projects | Filter, sort, list view | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:433` type filter, `:444` sort, `:529` list view; `(audit run) shots/manage/shots/projects-list-light.png` |
 | 28 | Projects | Search projects and conversations (Cmd/Ctrl+K) | 0 | 100 | 100 | Cmd/Ctrl+K `crates/od-ui/src/app/mod.rs:266` → `palette.rs:1` (project, page, file); also searches conversations/messages `projects.rs:424,576` |
@@ -217,7 +217,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 116 | Export | Standalone HTML | 100 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs` Html |
 | 117 | Export | Export Markdown (file) | 0 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs` Markdown; e2e files step 12 |
 | 118 | Export | Image export with format choice | 50 | 100 | 100 | PNG, JPEG, WebP `crates/od-ui/src/app/export_menu.rs:21-23` |
-| 119 | Export | Export JSX / preview as HTML | 0 | 0 | 100 | Export as JSX `crates/od-ui/src/app/export_menu.rs:29`, `crates/od-ui/src/jsx_export.rs:7-17`; "Export React component as HTML" `export_menu.rs:31,53` (testid `export-jsx-html`) downloads the page from `GET /api/projects/:id/react/*path` (`crates/od-server/src/routes/raw.rs:177`, `lib.rs:53`); preview renders `.jsx/.tsx` as a component `crates/od-ui/src/app/studio.rs:1251`. The page is built in `crates/od-preview/src/react_component.rs:32` (`react` imports read the global, exports become declarations, `prepare` at line 135), React 18.3.1 + Sucrase 3.35.0 inlined from `crates/od-preview/vendor/react-runtime/` (LICENSE included), no CDN. Tests: `react_component` 3 unit, `crates/od-server/tests/c1_preview.rs:259`; e2e c2 step 8 (preview `.card` renders, downloaded HTML file runs on its own when opened standalone, `nothing fetched`) |
+| 119 | Export | Export JSX / preview as HTML | 0 | 0 | removed | **Removed in beta.87** (decision #17): the two Export menu items (a component's source and a page rendering it); the source is already a file in the project folder and the ZIP. The preview still renders `.jsx/.tsx` through `GET /api/projects/:id/react/*path` (`crates/od-preview/src/react_component.rs`, React 18.3.1 + Sucrase inlined, no CDN; `crates/od-server/tests/c1_preview.rs`; e2e c2 step 8). |
 | 120 | Export | Save as template | 0 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs:329`, `export_extra.rs:74-100` |
 | 121 | Export | HyperFrames MP4 | 50 | 100 | 100 | MP4 in the Export menu `crates/od-ui/src/app/export_menu.rs:26` + Media page `media_page.rs:922` |
 | 122 | Export | Open in new tab, copy path, download file | 0 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs:317-325` |

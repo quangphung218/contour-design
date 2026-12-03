@@ -16,12 +16,11 @@ use super::{Shell, api};
 use crate::i18n::{T, locale, t, tf};
 use crate::intent::{
     ASPECTS, AUDIO_KINDS, Chip, HomeIntent, MediaOptions, RESOLUTIONS, chip_for_template,
-    scenarios_for, templates_for, typewriter,
+    templates_for,
 };
 use crate::mention::Candidate;
 use crate::settings::AppConfig;
 use crate::template_find::{self, Purpose, matches_query, purposes_of};
-use leptos::ev;
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 use od_contracts::{CreateProjectResponse, DesignSystemSummary, Platform, SkillSummary};
@@ -59,7 +58,7 @@ pub fn Home() -> impl IntoView {
     // What was typed and picked here last, until it is sent.
     let brief = RwSignal::new(stored(PROMPT_KEY).unwrap_or_default());
     let chip = RwSignal::new(Chip::Prototype);
-    // The placeholder shows every kind's scenarios until a chip is picked.
+    // A chip picked from "More" shows in the row beside the first three.
     let chip_picked = RwSignal::new(false);
     let media = RwSignal::new(MediaOptions::defaults(Chip::Prototype));
     // `?ds=` from the Design systems page, else the one picked last, else
@@ -108,7 +107,6 @@ pub fn Home() -> impl IntoView {
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let brief_ref = NodeRef::<leptos::html::Textarea>::new();
-    let focused = RwSignal::new(false);
     let uploads = RwSignal::new(Vec::<Upload>::new());
     let uploaded = RwSignal::new(Vec::<String>::new());
     let context = RwSignal::new(Vec::<Candidate>::new());
@@ -171,142 +169,23 @@ pub fn Home() -> impl IntoView {
         templates.get().map(|t| templates_for(chip.get(), &t))
     });
 
-    // Placeholder carousel: types a scenario of the chosen chip while the
-    // brief is empty and unfocused (frozen under reduced motion).
-    let scenario = RwSignal::new(0usize);
-    let typed = RwSignal::new(None::<usize>);
-    let reduced = web_sys::window()
-        .and_then(|w| {
-            w.match_media("(prefers-reduced-motion: reduce)")
-                .ok()
-                .flatten()
-        })
-        .is_some_and(|m| m.matches());
-    let carousel_on = move || brief.with(|b| b.is_empty()) && !focused.get() && !busy.get();
-    let scenario_text = move || {
-        let list = scenarios_for(chip_picked.get().then(|| chip.get()));
-        list.get(scenario.get() % list.len().max(1))
-            .map(|k| t(*k).to_owned())
-            .unwrap_or_default()
-    };
-    // Each step restyles the page, so the typing runs only while someone
-    // can be reading it (#447): the window shown (#389) and focused, the
-    // palette closed, and for CAROUSEL_ROUNDS examples; then it rests on a
-    // whole example. The window shown or focused again, it types again.
-    // With no typing there is no timer at all.
-    let rounds = RwSignal::new(0usize);
-    let win_focused = RwSignal::new(
-        web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.has_focus().ok())
-            .unwrap_or(true),
-    );
-    let on_focus = window_event_listener(ev::focus, move |_| {
-        win_focused.set(true);
-        rounds.set(0);
-    });
-    let on_blur = window_event_listener(ev::blur, move |_| win_focused.set(false));
-    let on_shown = super::visible::watch(move |shown| {
-        if shown {
-            rounds.set(0);
-        }
-    });
-    on_cleanup(move || {
-        on_focus.remove();
-        on_blur.remove();
-        on_shown.stop();
-    });
-    let typing_on = Memo::new(move |_| {
-        !reduced
-            && carousel_on()
-            && win_focused.get()
-            && !shell.palette.get()
-            && rounds.get() < crate::intent::CAROUSEL_ROUNDS
-    });
-    let ticker = StoredValue::new(None::<super::visible::Ticker>);
-    let step = move || {
-        use crate::intent::CarouselStep;
-        let text = scenario_text();
-        let next = typed.get_untracked().map_or(0, |s| s + 1);
-        match crate::intent::carousel_step(&text, next, rounds.get_untracked()) {
-            CarouselStep::Type(s) => typed.set(Some(s)),
-            CarouselStep::Next => {
-                typed.set(Some(0));
-                scenario.update(|n| *n += 1);
-                rounds.update(|n| *n += 1);
-            }
-            CarouselStep::Rest => {
-                typed.set(Some(text.chars().count()));
-                rounds.set(crate::intent::CAROUSEL_ROUNDS);
-            }
-        }
-    };
-    Effect::new(move |_| {
-        let on = typing_on.get();
-        if let Some(t) = ticker.get_value() {
-            t.stop();
-            ticker.set_value(None);
-        }
-        if on {
-            ticker.set_value(Some(super::visible::every_shown(
-                std::time::Duration::from_millis(42),
-                step,
-            )));
-        } else if !reduced {
-            // Stopped mid-example (blur, palette): show it whole, the text
-            // an empty Send starts (`submit`).
-            let n = untrack(scenario_text).chars().count();
-            typed.set(Some(n));
-        }
-    });
-    on_cleanup(move || {
-        if let Some(t) = ticker.get_value() {
-            t.stop();
-        }
-    });
-    let placeholder = Signal::derive(move || {
-        if !carousel_on() {
-            return t(T::BriefPlaceholder).to_owned();
-        }
-        let text = scenario_text();
-        let n = typed.get().and_then(|s| typewriter(&text, s)).unwrap_or(0);
-        // "e.g.": an example brief, not an instruction to the user.
-        let shown: String = if reduced || n == 0 {
-            text
-        } else {
-            text.chars().take(n).collect()
-        };
-        tf(T::BriefExample, &[&shown])
-    });
+    // One placeholder, the same whatever the chip: the typed carousel of
+    // example briefs was removed in beta.87 (decision #17); the examples
+    // stay under the composer.
+    let placeholder = t(T::BriefPlaceholder).to_owned();
 
     let set_chip = move |c: Chip| {
         chip.set(c);
         chip_picked.set(true);
         template.set(None);
         media.set(MediaOptions::defaults(c));
-        scenario.set(0);
-        typed.set(None);
-        rounds.set(0);
     };
 
     let submit = move || {
         if busy.get_untracked() {
             return;
         }
-        // An empty brief starts the scenario the placeholder shows.
-        let mut text = brief.get_untracked();
-        if text.trim().is_empty() {
-            if !carousel_on() {
-                return;
-            }
-            text = scenario_text();
-            if let Some((_, c)) = crate::intent::SCENARIOS.iter().find(|(k, _)| t(*k) == text)
-                && !chip_picked.get_untracked()
-            {
-                chip.set(*c);
-                media.set(MediaOptions::defaults(*c));
-            }
-        }
+        let text = brief.get_untracked();
         if text.trim().is_empty() {
             return;
         }
@@ -482,7 +361,6 @@ pub fn Home() -> impl IntoView {
                         })
                         on_notice=Callback::new(move |m: String| error.set(Some(m)))
                         node_ref=brief_ref
-                        on_focus=Callback::new(move |f: bool| focused.set(f))
                         on_library=import_library
                     />
                     <FilePicker trigger=pick_files on_files=stage_files/>
@@ -613,7 +491,7 @@ pub fn Home() -> impl IntoView {
                         <button
                             class="btn primary send-btn"
                             data-testid="create"
-                            disabled=move || busy.get() || (brief.with(|b| b.trim().is_empty()) && !carousel_on())
+                            disabled=move || busy.get() || brief.with(|b| b.trim().is_empty())
                             on:click=move |_| submit()
                         >
                             {move || if busy.get() {

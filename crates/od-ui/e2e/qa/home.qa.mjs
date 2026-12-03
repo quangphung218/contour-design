@@ -42,6 +42,11 @@ test('HOME-02', 'An empty or blank brief does not create a project', async ({ d,
   await page.getByTestId('brief').fill('    ');
   await page.getByTestId('brief').press('Enter');
   assert.equal(await page.getByTestId('create').isDisabled(), true, 'Create is enabled on a blank brief');
+  // Empty and left: the placeholder is no example to send (the carousel
+  // that typed one was removed in beta.87).
+  await page.getByTestId('brief').fill('');
+  await page.getByTestId('home-title').click();
+  assert.equal(await page.getByTestId('create').isDisabled(), true, 'Create is enabled on an empty brief left alone');
   await page.waitForTimeout(500); // nothing to wait for: give a wrong navigation the chance to happen
   assert.equal(new URL(page.url()).pathname, '/');
   assert.equal((await created(d, before)).length, 0);

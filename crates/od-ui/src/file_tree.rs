@@ -307,6 +307,14 @@ pub fn is_markdown(path: &str) -> bool {
     lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
+/// Whether `path` is a React component source: the Studio previews it
+/// through the daemon's page that renders it (`/react/`).
+#[must_use]
+pub fn is_component(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".jsx") || lower.ends_with(".tsx")
+}
+
 /// `dir/stem.ext`, or `dir/stem-2.ext`… when taken in `existing`: by
 /// [`od_contracts::name_key`], as the daemon takes it on every disk
 /// (`Ébauche.md` is `ébauche.md`, NFC is NFD).
@@ -345,6 +353,12 @@ pub fn stem_of_title(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn components_are_found_by_extension() {
+        assert!(is_component("src/Card.TSX") && is_component("a.jsx"));
+        assert!(!is_component("index.html") && !is_component("app.js"));
+    }
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

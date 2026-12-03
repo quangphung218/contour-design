@@ -1,6 +1,6 @@
 // UI e2e, a window nobody looks at (#389): hidden, the app stops its polls
-// (Automations, the run watcher while no run is on), the Home typewriter,
-// and after a while turns the Studio's live design into its still page;
+// (Automations, the run watcher while no run is on) and after a while
+// turns the Studio's live design into its still page;
 // shown again, each reads at once and the design is live again. Sounds
 // share one AudioContext, closed after the last note. The window's
 // visibility is played by the page (`document.hidden` and
@@ -182,25 +182,7 @@ try {
   fakeRuns = null;
   log('polls', JSON.stringify(results));
 
-  // 2. Home: the brief's typewriter stops while hidden.
-  await page.goto(`${BASE}/`);
-  const brief = page.getByTestId('brief');
-  await brief.waitFor();
-  const placeholder = () => brief.getAttribute('placeholder');
-  let before = await placeholder();
-  await page.clock.fastForward(500);
-  await until(async () => (await placeholder()) !== before, 'the typewriter types while shown');
-  await hide(true);
-  await sleep(100);
-  before = await placeholder();
-  await page.clock.fastForward(2_000);
-  await sleep(200);
-  results.typedWhileHidden = (await placeholder()) !== before;
-  await hide(false);
-  await page.clock.fastForward(500);
-  await until(async () => (await placeholder()) !== before, 'the typewriter types again once shown');
-
-  // 3. Sounds: five tests in a row, one context, closed after.
+  // 2. Sounds: five tests in a row, one context, closed after.
   await page.goto(`${BASE}/settings`);
   const test = page.getByTestId('notify-test');
   await test.waitFor();
@@ -217,7 +199,7 @@ try {
   await page.clock.resume();
   log('sounds', JSON.stringify(results.audioAfterFive), JSON.stringify(results.audioAfterNext));
 
-  // 4. Studio: hidden 30 s, the design shows still; shown, live again.
+  // 3. Studio: hidden 30 s, the design shows still; shown, live again.
   await page.goto(`${BASE}/projects/${project.id}`);
   const frame = page.getByTestId('preview');
   const src = () => frame.getAttribute('src');
@@ -233,7 +215,7 @@ try {
   await until(async () => { const s = (await src()) || ''; return /bridge=1/.test(s) && !/still=1/.test(s); }, 'the live design once shown').catch(() => {});
   results.liveAgain = await src();
 
-  // 5. Text being typed in the design when the window hides is saved, though
+  // 4. Text being typed in the design when the window hides is saved, though
   // no focusout comes (screen locked) and the frame turns still.
   const hideAll = async (h) => {
     for (const f of page.frames()) await f.evaluate((h) => window.__hide && window.__hide(h), h).catch(() => {});
@@ -257,7 +239,6 @@ try {
   assert.deepEqual(results.shownAgain, { routines: 1, runs: 1 }, 'shown again: one read each');
   // 20 s at 3 s a poll: 6; at the idle 30 s: 0.
   assert.ok(results.hiddenWithRun >= 5, `hidden with a run going: ${results.hiddenWithRun} reads of /api/runs in 20 s, not every 3 s`);
-  assert.equal(results.typedWhileHidden, false, 'the typewriter typed while hidden');
   assert.equal(results.audioAfterFive.made, 1, 'five sounds made more than one AudioContext');
   assert.deepEqual(results.audioAfterNext, { made: 2, closed: 1 }, 'the next sound opens one new context');
   assert.equal(results.stillAfter20s, false, 'a short time hidden keeps the live design');

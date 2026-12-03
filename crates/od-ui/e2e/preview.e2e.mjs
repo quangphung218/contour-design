@@ -1,5 +1,5 @@
 // UI e2e, track C1-preview (port OD_E2E_PORT + 6, or OD_E2E_PREVIEW_PORT):
-// the one-time first-artifact hint, syntax colors in the code view, manual
+// the first turn writing a page, syntax colors in the code view, manual
 // edit (layers, content, style, attributes, HTML, image upload, delete,
 // undo/redo and the guard that refuses an undo over a newer change), the
 // Comments tab (list, images on a comment, anchor moved and lost, resolve,
@@ -152,7 +152,6 @@ try {
   };
   const assistant = page.getByTestId('assistant-msg');
   const frame = page.frameLocator('iframe[data-testid="preview"]');
-  const hint = page.getByTestId('first-artifact-hint');
 
   // 0. QA-101: a page just opened shows the Lint button with its own
   // check's result, with no turn and no Reload preview; so does the page
@@ -212,28 +211,15 @@ try {
     results.webFonts = 'notice on the page that links them, not on others, the code view or a rewrite without them';
   }
 
-  // 1. First artifact hint: a new project's first run writes a page; the
-  // hint shows once the run ends, and stays gone after it is closed.
+  // 1. A new project's first run writes a page (the later steps build on
+  // this turn).
   await page.goto(`${BASE}/projects/${pid}`);
   await page.getByTestId('composer').waitFor();
-  assert.equal(await hint.count(), 0, 'no hint before any artifact');
   await page.getByTestId('composer').fill('a tea page');
   await page.getByTestId('composer').press('Enter');
   await frame.locator('#title', { hasText: 'Mock page v1' }).waitFor();
   await until(async () => (await assistant.first().getAttribute('data-state')) === 'succeeded', 'turn 1 end');
-  await hint.waitFor();
-  await hint.getByText('Your first design is ready').waitFor();
-  // It sits at the bottom of the preview, off the page's header and hero.
-  const [cardBox, previewBox] = [await hint.boundingBox(), await page.locator('iframe[data-testid="preview"]').boundingBox()];
-  assert.ok(cardBox.y > previewBox.y + previewBox.height / 2, 'hint in the lower half of the preview');
-  await shot('first-artifact-hint');
-  await page.getByTestId('first-artifact-hint-dismiss').click();
-  await until(async () => (await hint.count()) === 0, 'hint closed');
-  await page.reload();
-  await frame.locator('#title').waitFor();
-  await sleep(1200);
-  assert.equal(await hint.count(), 0, 'the hint shows once ever');
-  results.firstArtifactHint = 'shown after the first run, gone for good once closed';
+  results.firstTurn = 'the first run writes a page';
 
   // 2. Code view colors HTML (with its style and script), CSS, JS and Markdown.
   await write('page.html', PAGE);

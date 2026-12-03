@@ -23,17 +23,6 @@ pub enum RunState {
 }
 
 impl RunState {
-    /// Board column order.
-    pub const ALL: [Self; 7] = [
-        Self::NotStarted,
-        Self::Running,
-        Self::AwaitingInput,
-        Self::Incomplete,
-        Self::Succeeded,
-        Self::Failed,
-        Self::Canceled,
-    ];
-
     #[must_use]
     pub fn parse(s: &str) -> Self {
         match s {
