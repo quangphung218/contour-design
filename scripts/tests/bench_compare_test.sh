@@ -57,6 +57,9 @@ echo '{"metrics":{}}' > "$work/empty.json"
 echo '{"metrics":{"a":1}}' > "$work/results.json"
 "$compare" "$work/results.json" "$work/empty.json" > "$work/out" 2>&1; rc=$?
 [ "$rc" = 2 ] || fail "a baseline without metrics: exit 2 (rc $rc)"
+grep -q '^| a | 1 |$' "$work/out" || fail "a baseline without metrics: the run's numbers are listed all the same"
+"$compare" "$work/results.json" "$work/none.json" > "$work/out" 2>&1; rc=$?
+[ "$rc" = 2 ] && grep -q '^| a | 1 |$' "$work/out" || fail "no baseline file: exit 2, the run's numbers listed (rc $rc)"
 
 # --baseline: a baseline.json from a run, which then compares clean.
 echo '{"metrics":{"a":10,"b":2000}}' > "$work/results.json"
@@ -66,6 +69,12 @@ echo '{"metrics":{"a":10,"b":2000}}' > "$work/results.json"
 "$compare" "$work/results.json" "$work/new.json" > "$work/out" 2>&1 || fail "a run compares clean with the baseline made from it"
 "$compare" --baseline "$work/empty.json" > "$work/out" 2>&1; rc=$?
 [ "$rc" = 2 ] || fail "--baseline from a run without metrics: exit 2 (rc $rc)"
+
+# The baseline in the repository is one compare.sh reads.
+jq -e '.metrics | length > 0 and all(.[]; type == "number" and . > 0)' "$bench/baseline.json" > "$work/out" 2>&1 ||
+  fail "scripts/bench/baseline.json holds positive metrics"
+jq -e '.source | test("^https://github.com/.+/actions/runs/[0-9]+")' "$bench/baseline.json" > "$work/out" 2>&1 ||
+  fail "scripts/bench/baseline.json names the CI run it comes from"
 
 # bench.mjs: a results.json left in the folder by an earlier run is gone
 # when this run measures nothing (an `od` that exits at once), and the run

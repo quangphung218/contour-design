@@ -31,14 +31,19 @@ fi
 
 results="${1:?usage: compare.sh RESULTS BASELINE}"
 baseline="${2:?usage: compare.sh RESULTS BASELINE}"
-for f in "$results" "$baseline"; do
-  if ! jq -e . "$f" > /dev/null 2>&1; then
-    echo "compare.sh: cannot read $f as JSON" >&2
-    exit 2
-  fi
-done
-if ! jq -e '.metrics | type == "object" and length > 0' "$baseline" > /dev/null; then
-  echo "compare.sh: $baseline has no metrics" >&2
+if ! jq -e . "$results" > /dev/null 2>&1; then
+  echo "compare.sh: cannot read $results as JSON" >&2
+  exit 2
+fi
+# No baseline to judge by: the run's numbers alone (a first run, from which
+# a baseline is made), and red.
+if ! jq -e '.metrics | type == "object" and length > 0' "$baseline" > /dev/null 2>&1; then
+  echo "| metric | now ms |"
+  echo "|---|---:|"
+  jq -r '(.metrics // {}) | to_entries[] | "| \(.key) | \(.value) |"' "$results"
+  echo
+  echo "No baseline in $baseline: nothing judged."
+  echo "compare.sh: no metrics in $baseline (missing or unreadable)" >&2
   exit 2
 fi
 
