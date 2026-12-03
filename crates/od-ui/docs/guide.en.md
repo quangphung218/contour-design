@@ -18,7 +18,7 @@ Contour turns a description into a design: pages, prototypes, slide decks, docum
 
 - Chat on the left, preview in the middle, files on the right.
 - The preview toolbar has Comment, Inspect, Edit text, Draw, Tweaks, Palette and Lint. Comments you add are attached to the next message.
-- **Export** saves HTML, ZIP, PDF, images, PowerPoint, MP4, Markdown, or the source of a React component (`.jsx`/`.tsx`).
+- **Export** saves HTML, ZIP, PDF, images, PowerPoint, MP4 or Markdown.
 - **Design Jury** scores a design over several rounds before it ships. Press **Interrupt** (or Esc) to stop it; the best round so far ships. **Replay** plays a finished jury back.
 - When the agent generates images, audio or video, a row in the chat shows each one as it is made.
 

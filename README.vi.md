@@ -68,7 +68,7 @@ Hướng dẫn đầy đủ, ghi rõ mỗi bước sẽ thấy gì, ở [Getting
     </td>
     <td width="50%" valign="top">
       <h3>Giữ mọi phiên bản, export đủ kiểu</h3>
-      Mỗi trang giữ lịch sử riêng, khôi phục được bất kỳ bản đã lưu. Export ra 10 loại file: HTML, ZIP, PDF, PNG, JPEG, WebP, PowerPoint, MP4, Markdown và React (JSX).
+      Mỗi trang giữ lịch sử riêng, khôi phục được bất kỳ bản đã lưu. Export ra 9 loại file: HTML, ZIP, PDF, PNG, JPEG, WebP, PowerPoint, MP4 và Markdown.
     </td>
   </tr>
 </table>
