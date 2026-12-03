@@ -83,6 +83,12 @@ fn every_pair_of_the_bmp_shares_a_key_as_folding_says() {
 /// they share a key, for every pair of [`spellings`] of U+0000–U+FFFF.
 /// macOS only, on a volume that ignores case (the default): NTFS folds
 /// by its own table (`ß` is not `SS`), Linux not at all.
+///
+/// One file on disk under two keys is never allowed: Contour would take
+/// them for two files and write one over the other. The other way, one
+/// key for two files on disk, only refuses a second name; it comes from
+/// case pairs newer than the volume's table (Unicode 16–17 in Rust 1.100,
+/// e.g. `ɷ`/`꟝`, not folded by macOS 15's APFS), so a few are allowed.
 #[cfg(target_os = "macos")]
 #[test]
 fn every_pair_of_the_bmp_is_one_file_on_apfs_exactly_when_one_key() {
@@ -93,7 +99,7 @@ fn every_pair_of_the_bmp_is_one_file_on_apfs_exactly_when_one_key() {
         return;
     }
     std::fs::remove_file(dir.path().join("x")).unwrap();
-    let (mut pairs, mut wrong) = (0, Vec::new());
+    let (mut pairs, mut wrong, mut newer) = (0, Vec::new(), Vec::new());
     for c in od_testkit::bmp().filter(|c| !matches!(c, '/' | '\0')) {
         let others = spellings(c);
         if others.is_empty() {
@@ -107,11 +113,11 @@ fn every_pair_of_the_bmp_is_one_file_on_apfs_exactly_when_one_key() {
         for b in others {
             pairs += 1;
             let one_file = dir.path().join(&b).exists();
-            if (name_key(&a) == name_key(&b)) != one_file {
-                wrong.push(format!(
-                    "U+{:04X} {a:?} {b:?} disk={one_file}",
-                    u32::from(c)
-                ));
+            let one_key = name_key(&a) == name_key(&b);
+            if one_file && !one_key {
+                wrong.push(format!("U+{:04X} {a:?} {b:?} disk=true", u32::from(c)));
+            } else if one_key && !one_file {
+                newer.push(format!("U+{:04X} {a:?} {b:?}", u32::from(c)));
             }
         }
         std::fs::remove_file(&path).unwrap();
@@ -119,9 +125,21 @@ fn every_pair_of_the_bmp_is_one_file_on_apfs_exactly_when_one_key() {
     assert!(pairs > 10_000, "{pairs} pairs");
     assert!(
         wrong.is_empty(),
-        "{} of {pairs} pairs:\n{}",
+        "one file on disk under two keys, {} of {pairs} pairs:\n{}",
         wrong.len(),
         wrong.join("\n")
+    );
+    if !newer.is_empty() {
+        eprintln!(
+            "one key, two files on this volume (newer case pairs):\n{}",
+            newer.join("\n")
+        );
+    }
+    assert!(
+        newer.len() <= 16,
+        "one key for two files on disk, {} of {pairs} pairs:\n{}",
+        newer.len(),
+        newer.join("\n")
     );
 }
 
