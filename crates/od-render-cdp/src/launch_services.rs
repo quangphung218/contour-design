@@ -348,6 +348,14 @@ mod tests {
         assert!(switches(p, true).contains(&"--no-sandbox".to_owned()));
         let once = |a: &str| on.iter().filter(|s| *s == a).count() == 1;
         assert!(once("--no-first-run") && once("--disable-sync"), "{on:?}");
+        // Screenshots wait for every compositor stage (MP4 frames, #505).
+        for s in [
+            "--run-all-compositor-stages-before-draw",
+            "--disable-checker-imaging",
+            "--disable-threaded-animation",
+        ] {
+            assert!(once(s), "{s}: {on:?}");
+        }
     }
 
     #[test]

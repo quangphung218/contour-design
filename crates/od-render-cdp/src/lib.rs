@@ -119,6 +119,14 @@ const RENDER_SWITCHES: &[(&str, Option<&str>)] = &[
     ("disable-component-update", None),
     ("disable-domain-reliability", None),
     ("metrics-recording-only", None),
+    // A screenshot shows the page as it is: Chrome may otherwise draw a
+    // frame before every tile is rastered or every image decoded, and run
+    // transform and opacity animations off the page's own thread. On a
+    // loaded machine (CI) an MP4 frame then kept tiles of an earlier one
+    // (#505: 40–43 dB from the frame one tab captured).
+    ("run-all-compositor-stages-before-draw", None),
+    ("disable-checker-imaging", None),
+    ("disable-threaded-animation", None),
 ];
 
 /// Why a launch failed: only a timeout is worth one more try.

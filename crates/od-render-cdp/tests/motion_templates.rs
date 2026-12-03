@@ -194,20 +194,57 @@ async fn parallel_matches_sequential(
         "{} stands still",
         source.display()
     );
-    let apart: Vec<String> = (0..one.len())
-        .filter_map(|i| {
-            let db = psnr(&one[i], &many[i]);
-            (db < SAME_FRAME_DB).then(|| format!("{i}: {db:.1} dB"))
-        })
+    let apart: Vec<usize> = (0..one.len())
+        .filter(|&i| psnr(&one[i], &many[i]) < SAME_FRAME_DB)
         .collect();
+    // For each of the first few: how far, where, and whether it is a frame
+    // one tab took at another time (a stale capture) rather than a new image.
+    let say = |i: usize| {
+        let near = |j: Option<usize>| {
+            j.and_then(|j| one.get(j))
+                .map_or_else(|| "-".to_owned(), |f| format!("{:.1}", psnr(f, &many[i])))
+        };
+        format!(
+            "{i}: {:.1} dB in {:?} (vs one tab's {}: {}, {}: {})",
+            psnr(&one[i], &many[i]),
+            diff_box(&one[i], &many[i]),
+            i.saturating_sub(1),
+            near(i.checked_sub(1)),
+            i + 1,
+            near(Some(i + 1)),
+        )
+    };
     assert!(
         apart.is_empty(),
-        "{}: {} of {} frames captured in {tabs} tabs differ from one tab's: {}",
+        "{}: {} of {} frames captured in {tabs} tabs differ from one tab's (frames {:?}): {}",
         source.display(),
         apart.len(),
         one.len(),
-        apart[..apart.len().min(10)].join(", ")
+        apart,
+        apart
+            .iter()
+            .take(4)
+            .map(|&i| say(i))
+            .collect::<Vec<_>>()
+            .join("; ")
     );
+}
+
+/// The box `(left, top, right, bottom)` holding every pixel that differs
+/// between two PNGs of one size; `None` when none does.
+fn diff_box(a: &[u8], b: &[u8]) -> Option<(u32, u32, u32, u32)> {
+    let (a, b) = (decode_rgb(a).unwrap(), decode_rgb(b).unwrap());
+    let mut found: Option<(u32, u32, u32, u32)> = None;
+    for (k, (p, q)) in a.pixels.chunks(3).zip(b.pixels.chunks(3)).enumerate() {
+        if p != q {
+            let k = u32::try_from(k).unwrap();
+            let (x, y) = (k % a.width, k / a.width);
+            found = Some(found.map_or((x, y, x, y), |(l, t, r, bt)| {
+                (l.min(x), t.min(y), r.max(x), bt.max(y))
+            }));
+        }
+    }
+    found
 }
 
 /// Frames captured in several tabs are the frames one tab captures, though
