@@ -71,7 +71,7 @@ gets a project that starts working.
 | ID | Scenario | Precondition | Steps | Expected | P | Status |
 |---|---|---|---|---|---|---|
 | HOME-01 | Brief + Enter creates a Prototype project and starts the first turn | Onboarded | Type brief, Enter | Studio opens; the brief is the first user message; preview shows the page | P0 | exist (studio) + auto |
-| HOME-02 | Empty or whitespace-only brief does not create a project | Onboarded | Press Enter on empty / "   " | No project is created, no navigation | P1 | auto |
+| HOME-02 | Empty or whitespace-only brief does not create a project | Onboarded | Press Enter on empty / "   "; empty the brief and click away | No project is created, no navigation; Create stays off | P1 | auto |
 | HOME-03 | Vietnamese and emoji brief keeps every character | Onboarded | Brief "Trang đặt bàn quán phở 🍜 – giờ mở cửa" | The user message and project name show the exact text | P1 | auto |
 | HOME-04 | Very long brief (5,000 chars) works | Onboarded | Paste a long brief, Enter | Project created, message stored whole; layout does not overflow horizontally | P2 | auto |
 | HOME-05 | Pressing Enter twice quickly creates one project only | Onboarded | Enter, Enter | Exactly one new project | P1 | auto |
@@ -132,7 +132,7 @@ time when needed.
 | STU-15 | Tablet on a phone-width window can still be zoomed in | Window 390×844, Tablet | More, then + | + is on at the fit; the page gets bigger; the pane scrolls | P2 | auto (QA-024) |
 | STU-16 | A + that is off says why | Window 1360×860, Tablet | + until off, hover | Tooltip gives the reason, not just "Zoom in" | P2 | auto (QA-025) |
 | STU-17 | The Studio names the project | A project | Open it at 1440 and 1024 | The chat head shows the project name (the page heading) above the conversation, at least 100 px wide | P2 | auto |
-| STU-18 | The first-design hint goes away by itself | New browser, empty project | First turn, then a second turn without closing the hint | The hint is gone after the second turn and after a reload | P3 | auto |
+| STU-18 | ~~The first-design hint goes away by itself~~ | | | Dropped with the first-design hint (decision #17, 2026-12-03) | | removed |
 | STU-19 | Manual edit picks the text clicked inside a marked section | Page whose `<article>` has `data-od-id` (as the real Claude writes) | Manual edit, click a paragraph in it | The paragraph is picked, its text in Content (as in a plain section) | P0 | auto (QA-027) |
 | STU-20 | History: a late answer for the file just left is dropped | a.html with 3 versions, b.html with 1 | History on a.html; its list held back; pick b.html; let a.html's answer in | b.html's panel lists only "B only" | P1 | auto |
 | STU-21 | History: a version viewed on the file just left is dropped | a.html with 2 versions, b.html with 1 | View an a.html version, held back; pick b.html; let it in | b.html's live page, no "Viewing vN", no Restore of a.html's version | P1 | auto (QA-089) |
@@ -150,13 +150,13 @@ Goal: the user takes the design out of Contour.
 | EXP-03 | Export PDF without a usable Chrome says Chrome is the problem | `OD_CHROME_PATH` pointing nowhere | Export ▸ PDF | Error names Chrome (`OD_CHROME_PATH`) | P1 | auto |
 | EXP-04 | Export PDF with Chrome gives a PDF | Chrome installed | Export ▸ PDF | A `%PDF` file | P1 | auto (skipped without Chrome) |
 | EXP-05 | Export PPTX of a deck | Deck, Chrome | Export ▸ PPTX | A valid zip with one slide per section | P1 | auto (skipped without Chrome) |
-| EXP-06 | Export React component as HTML | `.jsx` file | Export ▸ React | Standalone HTML that renders without network | P1 | exist (c2) |
+| EXP-06 | ~~Export React component as HTML~~ | | | Dropped with the JSX exports (decision #17, 2026-12-03); a `.jsx`/`.tsx` file still previews (c2) | | removed |
 | EXP-07 | Export on an empty project | No files | Open Export | Disabled or a message; not a broken download | P1 | auto |
 | EXP-08 | Project name with Vietnamese and `/` gives a safe file name | Name "Bản/thảo: v1" | Export ZIP | Download name has no `/` or `:` and keeps letters | P2 | auto |
 | EXP-09 | Esc closes the Export menu | Export menu open | Esc | Menu closes (original closes it) | P2 | auto (QA-004) |
 | EXP-10 | Esc that closes the Export menu leaves comment mode on | Comment mode on, Export open | Esc | Menu closes; comment mode stays on | P1 | auto (QA-013) |
 | EXP-11 | Esc that closes the Export menu does not stop a running Design Jury | Jury on and running, Export open | Esc | Menu closes; jury still running | P1 | auto (QA-013) |
-| EXP-12 | The Export menu lists what applies, grouped | A page open | Open Export, unfold Image and PowerPoint | No greyed formats; no Markdown or JSX for a page; "MP4 video"; Image ▸ PNG, JPEG, WebP; PowerPoint ▸ Slides as images, Editable text | P2 | auto |
+| EXP-12 | The Export menu lists what applies, grouped | A page open | Open Export, unfold Image and PowerPoint | No greyed formats; no Markdown for a page; "MP4 video"; Image ▸ PNG, JPEG, WebP; PowerPoint ▸ Slides as images, Editable text | P2 | auto |
 | EXP-13 | Every format offered for a plain page works | A page, not a deck, Chrome | Export ▸ PowerPoint (both), MP4 | Each offered item gives a file; one that does not apply is not offered | P1 | auto (QA-031) |
 | EXP-14 | Back in the Studio during an MP4 export, the export still shows | A Motion film, Chrome | Export ▸ MP4, Projects, Back | The running export is shown; a second press does not render again | P1 | auto (QA-075) |
 | EXP-15 | An MP4 export, then the Studio left for good | A Motion film, Chrome | Export ▸ MP4, Projects, stay there | One `.mp4` download arrives on Projects; the user is not pulled back | P1 | auto (QA-075) |

@@ -49,9 +49,9 @@ and sound when the window is hidden, on its project card (**Failed** stays
 until the next run) and, for automations, on the routine's last run and
 history.
 
-**Projects** (left rail) lists every project as a grid, list or kanban board
-by run status. Rename, duplicate, delete (also several at once), filter and
-sort; **Cmd/Ctrl+K** searches projects and conversations. Search ignores
+**Projects** (left rail) lists every project as a grid or a list, each
+card with its run status. Rename, duplicate, delete (also several at once),
+filter and sort; **Cmd/Ctrl+K** searches projects and conversations. Search ignores
 accents and case: `cai dat` finds *Cài đặt*.
 
 - **Delete** moves a project and its folder to the system Trash (Recycle Bin
@@ -166,8 +166,7 @@ Files go to the current folder by default; `--out -` writes to stdout.
 | `pptx-editable` | PowerPoint with native text boxes and shapes, speaker notes kept | Chrome |
 | `mp4` | video from a HyperFrames composition, with its local `<audio>` tracks mixed in (Export ▸ MP4, `od export --format mp4` and `od media generate` alike) | Chrome, `ffmpeg`; 4.4 or newer for a film with 2 or more audio tracks |
 
-The UI also exports Markdown, a React component as standalone HTML (React
-and Sucrase are bundled, no CDN), and saves a project as a template.
+The UI also exports Markdown and saves a project as a template.
 
 Downloading the same MP4 again, with nothing in the film changed, hands over
 the earlier render at once. Those films stay in `<data folder>/mp4-cache`,
