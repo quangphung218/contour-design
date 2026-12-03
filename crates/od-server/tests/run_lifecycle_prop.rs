@@ -339,7 +339,7 @@ async fn step(
             prop_assert_eq!(res.status().as_u16(), 200);
             prop_assert!(
                 d.state.runs.pending_cancels().contains(&run),
-                "the Stop came after the launch: {:?} {:?}",
+                "no Stop waits for the launch step (status {:?}, agents {:?})",
                 d.state.runs.registry.get(&run).unwrap().status(),
                 agents_of(&d.mocks, &run)
             );
