@@ -69,6 +69,13 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
 14. The motion runtime inlined in the bundled video skills (`/* Motion runtime written for Contour`, five copies kept
     equal by od-content) moves a film as GSAP 3 does when the frame bridge seeks it: values read from GSAP 3.12.5.
     - `tests/motion_runtime.rs::the_inlined_motion_runtime_moves_films_as_gsap_does` (real Chrome)
+15. MP4 frames are captured in up to four tabs of one browser at once (`frame_tabs`: one per 30 frames and two cores),
+    each a consecutive run of the film (`segments`), each in a window of its own (`Session::open_tab`) with the same
+    viewport, request gate and settle; files keep their place in the film. Each frame matches the one-tab capture within
+    45 dB; one tab failing fails the film, and every tab goes with the browser.
+    - `src/lib.rs::frames_get_a_tab_per_30_frames_and_two_cores_up_to_four`, `segments_cover_every_frame_once_in_order`
+    - `tests/motion_templates.rs::frames_captured_in_tabs_match_frames_captured_in_one`, `a_tab_failing_midway_fails_the_film` (real Chrome)
+    - `tests/tmp_clean.rs::renders_leave_tmpdir_empty` (frames in four tabs, one failing)
 
 ## Traps
 - Headless Chrome as our child woke GoogleUpdater, and macOS asked for App Management on every update.
@@ -111,6 +118,12 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
   staggered target reads its start values when its own part starts; times are rounded (5.44 + 4 × 0.04 is 5.6, not
   later); a px start going to `%` is converted first (`4px` → 0.34 %, not 4 %); a tween done on a target is not
   drawn again, so another tween still running on it ends it. Check a runtime change against GSAP frame by frame.
+- A second tab in the first window is a background tab: Chrome runs no animation frames there, so `settle` waits
+  until `STEP_TIMEOUT`. Open each extra tab in its own window (`newWindow`; probed).
+- Frames of one film are not the same bytes in a tab that starts mid-film: Chrome redraws only what changed since the
+  last frame, so a line's edge comes out a pixel apart (`motion-kpi-counters` sparklines, 9 pixels, 71 dB). Compare
+  frames by PSNR, not bytes. Films with tweens outside the root timeline (`8-bit-orbit-video-template` plays some
+  in real time) differ even between two one-tab captures.
 
 ## Check
 - Most launch tests run only on macOS. CI runs them in the `chrome-macos` job of `../../.github/workflows/ci.yml`,

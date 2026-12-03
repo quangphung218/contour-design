@@ -15,7 +15,7 @@
 
 mod common;
 
-use od_export::{DeckMode, RenderTarget, Renderer};
+use od_export::{DeckMode, FrameOptions, RenderTarget, Renderer};
 use od_render_cdp::find_chrome;
 use std::time::Duration;
 
@@ -187,6 +187,26 @@ async fn inner_renders() {
     if inner == "next" {
         return; // the next render after the process below quit
     }
+    // MP4 frames in four tabs, and in four tabs one of which fails midway:
+    // every tab goes with its browser.
+    let film = dir.path().join("film.html");
+    std::fs::write(&film, FILM).unwrap();
+    let mut film = RenderTarget::new(film);
+    (film.width, film.height) = (320, 180);
+    let frames = |duration_ms| FrameOptions {
+        fps: 30,
+        duration_ms,
+        require_timeline: true,
+    };
+    let four = renderer.clone().with_frame_tabs(4);
+    let done = four
+        .render_frames(&film, frames(3000), &dir.path().join("frames"))
+        .await;
+    assert_eq!(done.map(|f| f.count).ok(), Some(90));
+    let failed = four
+        .render_frames(&film, frames(4000), &dir.path().join("failed"))
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
     // Fails after Chrome started: the page file is gone.
     let missing = RenderTarget::new(dir.path().join("missing.html"));
     assert!(renderer.print_pdf(&missing, DeckMode::Auto).await.is_err());
@@ -199,3 +219,18 @@ async fn inner_renders() {
     drop(dropped);
     drop(dir);
 }
+
+/// A film whose timeline throws when sought to 3.5 s or later.
+const FILM: &str = r#"<!DOCTYPE html><html><body>
+<div data-composition-id="main" data-width="320" data-height="180" data-duration="4">
+<div id="bar" style="height:20px;background:#c00"></div></div>
+<script>
+window.__timelines = { main: {
+  duration: () => 4,
+  pause() {},
+  seek(t) {
+    if (t >= 3.5) throw new Error("the film broke at " + t);
+    document.getElementById("bar").style.width = (t * 80) + "px";
+  },
+} };
+</script></body></html>"#;

@@ -26,6 +26,7 @@ use chromiumoxide::cdp::browser_protocol::network::ErrorReason;
 use chromiumoxide::cdp::browser_protocol::page::{
     CaptureScreenshotFormat, CaptureScreenshotParams, PrintToPdfParams, Viewport,
 };
+use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::error::CdpError;
 use chromiumoxide::{Browser, BrowserConfig, Page};
@@ -136,6 +137,13 @@ pub const FRAME_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most frames one capture writes (one hour at 30 fps).
 pub const MAX_FRAMES: u64 = 108_000;
+/// Most tabs one MP4 capture uses: each is a renderer process holding a
+/// full-size page (four at 1080p: Chrome's peak RSS 1.25 GB instead of
+/// 0.89 GB with one, Dec 2026).
+const MAX_FRAME_TABS: usize = 4;
+/// A tab of its own only pays off for this many frames (opening and
+/// settling one takes about as long as capturing them).
+const FRAMES_PER_TAB: u32 = 30;
 /// Deck PDF page width (spec 4.2: 13.333 × 7.5 in).
 const DECK_PAGE_WIDTH_IN: f64 = 13.333;
 const CSS_PX_PER_IN: f64 = 96.0;
@@ -242,6 +250,8 @@ pub struct CdpRenderer {
     step_timeout: Option<Duration>,
     /// Replaces [`LAUNCH_TIMEOUT`] for a child launch ([`Self::with_launch_timeout`]).
     launch_timeout: Option<Duration>,
+    /// Replaces [`frame_tabs`] for MP4 frames ([`Self::with_frame_tabs`]).
+    frame_tabs: Option<usize>,
 }
 
 impl CdpRenderer {
@@ -253,6 +263,7 @@ impl CdpRenderer {
             no_sandbox: no_sandbox_from_env(),
             step_timeout: step_timeout_from_env(),
             launch_timeout: None,
+            frame_tabs: None,
         }
     }
 
@@ -264,6 +275,7 @@ impl CdpRenderer {
             no_sandbox: no_sandbox_from_env(),
             step_timeout: step_timeout_from_env(),
             launch_timeout: None,
+            frame_tabs: None,
         }
     }
 
@@ -290,6 +302,15 @@ impl CdpRenderer {
     #[must_use]
     pub fn with_launch_timeout(mut self, limit: Duration) -> Self {
         self.launch_timeout = Some(limit);
+        self
+    }
+
+    /// Captures MP4 frames in `tabs` tabs (at least one, at most one per
+    /// frame) instead of the number [`frame_tabs`] picks. For tests: one
+    /// tab is the sequential capture the parallel one must match.
+    #[must_use]
+    pub fn with_frame_tabs(mut self, tabs: usize) -> Self {
+        self.frame_tabs = Some(tabs);
         self
     }
 
@@ -423,6 +444,21 @@ struct Session {
     detached: bool,
     /// Dropped last: after the browser, so its processes are gone first.
     profile: Profile,
+}
+
+/// One more tab of a [`Session`]'s browser on the same page
+/// ([`Session::open_tab`]): MP4 frames are captured in several at once.
+/// It goes with the browser on [`Session::close`]; dropping it stops its
+/// request gate.
+struct Tab {
+    page: Page,
+    gate: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.gate.abort();
+    }
 }
 
 /// How a start through LaunchServices went ([`Session::launch_detached`]).
@@ -813,7 +849,11 @@ impl Session {
             .await
             .map_err(quit)?;
         let url = file_url(&target.html_path)?;
-        session.gate = Some(session.only_allow(url.clone()).await.map_err(quit)?);
+        session.gate = Some(
+            Self::only_allow(&session.page, url.clone())
+                .await
+                .map_err(quit)?,
+        );
         session
             .page
             .goto(url)
@@ -1006,21 +1046,19 @@ impl Session {
     /// Pauses every request and lets only `allowed` (the page itself)
     /// continue, so a bundle cannot pull in local files (`<iframe
     /// src="file:///…">`) or reach the network by IP literal.
-    async fn only_allow(&self, allowed: String) -> RenderResult<tokio::task::JoinHandle<()>> {
-        let mut paused = self
-            .page
+    async fn only_allow(page: &Page, allowed: String) -> RenderResult<tokio::task::JoinHandle<()>> {
+        let mut paused = page
             .event_listener::<EventRequestPaused>()
             .await
             .map_err(failed("intercepting requests"))?;
-        self.page
-            .execute(
-                EnableParams::builder()
-                    .pattern(RequestPattern::builder().url_pattern("*").build())
-                    .build(),
-            )
-            .await
-            .map_err(failed("intercepting requests"))?;
-        let page = self.page.clone();
+        page.execute(
+            EnableParams::builder()
+                .pattern(RequestPattern::builder().url_pattern("*").build())
+                .build(),
+        )
+        .await
+        .map_err(failed("intercepting requests"))?;
+        let page = page.clone();
         Ok(tokio::spawn(tracing::Instrument::in_current_span(
             async move {
                 while let Some(ev) = paused.next().await {
@@ -1054,6 +1092,36 @@ impl Session {
         Ok(())
     }
 
+    /// Opens one more tab on the session's page `url`, as [`Self::open`]
+    /// opened the first: same viewport, same request gate, each call one
+    /// [`Self::step`].
+    async fn open_tab(&self, url: &str) -> RenderResult<Tab> {
+        // A tab of its own window: in a window's background tab Chrome
+        // runs no animation frames, so the page never settles.
+        let params = CreateTargetParams::builder()
+            .url("about:blank")
+            .new_window(true)
+            .background(false)
+            .build()
+            .map_err(RenderError::Failed)?;
+        let page = self
+            .step("opening a tab", self.browser.new_page(params))
+            .await?;
+        let resizing = page.execute(SetDeviceMetricsOverrideParams::new(
+            i64::from(self.width),
+            i64::from(self.height),
+            1.0,
+            false,
+        ));
+        self.step("setting the viewport", resizing).await?;
+        let tab = Tab {
+            gate: Self::only_allow(&page, url.to_owned()).await?,
+            page,
+        };
+        self.step("loading the page", tab.page.goto(url)).await?;
+        Ok(tab)
+    }
+
     /// Runs one CDP call, `what` naming it in errors, within
     /// [`Self::step_timeout`]; fails at once when the browser is gone.
     async fn step<T>(
@@ -1084,23 +1152,39 @@ impl Session {
 
     /// Runs `js` in the page, awaiting its promise, as one [`Self::step`].
     async fn eval(&self, what: &str, js: &str) -> RenderResult<Value> {
+        self.eval_in(&self.page, what, js).await
+    }
+
+    /// [`Self::eval`] in `page`, this browser's page or one of its tabs.
+    async fn eval_in(&self, page: &Page, what: &str, js: &str) -> RenderResult<Value> {
         let params = EvaluateParams::builder()
             .expression(js)
             .await_promise(true)
             .return_by_value(true)
             .build()
             .map_err(RenderError::Failed)?;
-        let result = self
-            .step(what, self.page.evaluate_expression(params))
-            .await?;
+        let result = self.step(what, page.evaluate_expression(params)).await?;
         Ok(result.value().cloned().unwrap_or(Value::Null))
     }
 
     /// Waits for fonts, images and two frames, finishing or leaving
     /// `animations`; reports slides and size.
     async fn settle(&self, animations: script::Animations) -> RenderResult<PageInfo> {
+        self.settle_in(&self.page, animations).await
+    }
+
+    /// [`Self::settle`] in `page`.
+    async fn settle_in(
+        &self,
+        page: &Page,
+        animations: script::Animations,
+    ) -> RenderResult<PageInfo> {
         let v = self
-            .eval("waiting for the page to load", &script::settle(animations))
+            .eval_in(
+                page,
+                "waiting for the page to load",
+                &script::settle(animations),
+            )
             .await?;
         let num = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
         let clamp = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
@@ -1118,18 +1202,39 @@ impl Session {
         format: ImageFormat,
         beyond: bool,
     ) -> RenderResult<Vec<u8>> {
-        let mut params = CaptureScreenshotParams::builder()
+        let params = CaptureScreenshotParams::builder()
             .clip(clip)
             .from_surface(true)
             .capture_beyond_viewport(beyond);
+        self.shoot(&self.page, params, format).await
+    }
+
+    /// One MP4 frame of `page`, the viewport as a PNG compressed for speed:
+    /// as lossless as any, larger, and quick to make (an 8 s 1080p film
+    /// captured in 6.3 s instead of 8.0 s in four tabs, measured on the
+    /// PR that added it). The frames only live until ffmpeg reads them.
+    async fn frame_shot(&self, page: &Page) -> RenderResult<Vec<u8>> {
+        let params = CaptureScreenshotParams::builder()
+            .clip(self.viewport_clip(0, self.height))
+            .from_surface(true)
+            .capture_beyond_viewport(false)
+            .optimize_for_speed(true);
+        self.shoot(page, params, ImageFormat::Png).await
+    }
+
+    /// Takes the screenshot `params` describe of `page`, as `format`.
+    async fn shoot(
+        &self,
+        page: &Page,
+        mut params: chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotParamsBuilder,
+        format: ImageFormat,
+    ) -> RenderResult<Vec<u8>> {
         params = match format {
             ImageFormat::Png => params.format(CaptureScreenshotFormat::Png),
             ImageFormat::Jpeg => params.format(CaptureScreenshotFormat::Jpeg).quality(92),
             ImageFormat::Webp => params.format(CaptureScreenshotFormat::Webp).quality(92),
         };
-        let shot = self
-            .step("capturing", self.page.execute(params.build()))
-            .await?;
+        let shot = self.step("capturing", page.execute(params.build())).await?;
         let data: &str = shot.result.data.as_ref();
         use base64::Engine;
         base64::engine::general_purpose::STANDARD
@@ -1509,19 +1614,7 @@ impl CdpRenderer {
             .map_err(|e| RenderError::Failed(format!("{}: {e}", out_dir.display())))?;
         let s = self.open(target).await?;
         let result = tokio::time::timeout(FRAME_CAPTURE_TIMEOUT, async {
-            s.settle(script::Animations::Play).await?;
-            let meta = s
-                .eval(
-                    "waiting for the film's timeline",
-                    &script::frame_ready(options.require_timeline),
-                )
-                .await?;
-            if options.require_timeline && meta.get("rootTimeline") != Some(&Value::Bool(true)) {
-                let id = meta.get("rootId").and_then(Value::as_str).unwrap_or("main");
-                return Err(RenderError::Failed(format!(
-                    "window.__timelines.{id} was never registered: a script failed, was blocked or never ran, so the film would not move. Check the page's scripts (local files only; nothing is downloaded)"
-                )));
-            }
+            let meta = film_ready(&s, &s.page, &options).await?;
             let duration_ms = if options.duration_ms > 0 {
                 options.duration_ms
             } else {
@@ -1543,20 +1636,44 @@ impl CdpRenderer {
                 )));
             }
             let count = u32::try_from(count).unwrap_or(u32::MAX);
-            for i in 0..count {
-                s.eval(
-                    &format!("showing frame {}", i + 1),
-                    &script::seek_frame(f64::from(i) / f64::from(options.fps)),
-                )
-                .await?;
-                let png = s
-                    .screenshot(s.viewport_clip(0, s.height), ImageFormat::Png, false)
-                    .await?;
-                let path = out_dir.join(frame_file_name(i));
-                tokio::fs::write(&path, png)
-                    .await
-                    .map_err(|e| RenderError::Failed(format!("{}: {e}", path.display())))?;
-            }
+            let tabs = self.frame_tabs.map_or_else(
+                || frame_tabs(count, std::thread::available_parallelism().map_or(1, usize::from)),
+                |n| n.clamp(1, usize::try_from(count.max(1)).unwrap_or(usize::MAX)),
+            );
+            // The other tabs open and settle together; each checks the
+            // film's timeline as the first did. Dropped (a failure, the
+            // timeout), they stop their gates; the browser closes them.
+            let url = file_url(&target.html_path)?;
+            let more = futures_util::future::try_join_all((1..tabs).map(|_| async {
+                let tab = s.open_tab(&url).await?;
+                film_ready(&s, &tab.page, &options).await?;
+                Ok::<_, RenderError>(tab)
+            }))
+            .await?;
+            let (s, fps) = (&s, options.fps);
+            let pages = std::iter::once(&s.page).chain(more.iter().map(|t| &t.page));
+            // Each tab captures its own run of frames, named by their place
+            // in the film; the first failure ends the capture.
+            futures_util::future::try_join_all(pages.zip(segments(count, tabs)).map(
+                |(page, run)| async move {
+                    for i in run {
+                        s.eval_in(
+                            page,
+                            &format!("showing frame {}", i + 1),
+                            &script::seek_frame(f64::from(i) / f64::from(fps)),
+                        )
+                        .await?;
+                        let png = s.frame_shot(page).await?;
+                        let path = out_dir.join(frame_file_name(i));
+                        tokio::fs::write(&path, png)
+                            .await
+                            .map_err(|e| RenderError::Failed(format!("{}: {e}", path.display())))?;
+                    }
+                    Ok::<_, RenderError>(())
+                },
+            ))
+            .await?;
+            drop(more);
             Ok(FrameSet {
                 count,
                 fps: options.fps,
@@ -1665,9 +1782,102 @@ impl Renderer for CdpRenderer {
     }
 }
 
+/// Settles `page` of `s` for MP4 frames (animations playing) and waits for
+/// the film's timeline: its `{duration, rootId, …}` ([`script::frame_ready`]).
+/// A required root timeline that never registers fails.
+async fn film_ready(s: &Session, page: &Page, options: &FrameOptions) -> RenderResult<Value> {
+    s.settle_in(page, script::Animations::Play).await?;
+    let meta = s
+        .eval_in(
+            page,
+            "waiting for the film's timeline",
+            &script::frame_ready(options.require_timeline),
+        )
+        .await?;
+    if options.require_timeline && meta.get("rootTimeline") != Some(&Value::Bool(true)) {
+        let id = meta.get("rootId").and_then(Value::as_str).unwrap_or("main");
+        return Err(RenderError::Failed(format!(
+            "window.__timelines.{id} was never registered: a script failed, was blocked or never ran, so the film would not move. Check the page's scripts (local files only; nothing is downloaded)"
+        )));
+    }
+    Ok(meta)
+}
+
+/// How many tabs capture `count` frames on a machine with `cores` cores:
+/// one per [`FRAMES_PER_TAB`] frames, one per two cores (Chrome's GPU and
+/// browser processes share the rest), at most [`MAX_FRAME_TABS`], at least one.
+fn frame_tabs(count: u32, cores: usize) -> usize {
+    let by_frames = usize::try_from(count / FRAMES_PER_TAB).unwrap_or(usize::MAX);
+    (cores / 2).min(MAX_FRAME_TABS).min(by_frames).max(1)
+}
+
+/// `[0, count)` cut into `tabs` consecutive runs, the first ones a frame
+/// longer when it does not divide evenly; never more runs than frames
+/// (one empty run for no frames).
+fn segments(count: u32, tabs: usize) -> Vec<std::ops::Range<u32>> {
+    let tabs = u32::try_from(tabs)
+        .unwrap_or(u32::MAX)
+        .clamp(1, count.max(1));
+    let (each, extra) = (count / tabs, count % tabs);
+    let mut start = 0;
+    (0..tabs)
+        .map(|k| {
+            let end = start + each + u32::from(k < extra);
+            let run = start..end;
+            start = end;
+            run
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_get_a_tab_per_30_frames_and_two_cores_up_to_four() {
+        // 8 s at 30 fps on 8 cores: four tabs.
+        assert_eq!(frame_tabs(240, 8), 4);
+        assert_eq!(frame_tabs(240, 16), MAX_FRAME_TABS);
+        // A 4-vCPU runner: two.
+        assert_eq!(frame_tabs(240, 4), 2);
+        assert_eq!(frame_tabs(240, 3), 1);
+        assert_eq!(frame_tabs(240, 1), 1);
+        // Short films: a tab only for each 30 frames.
+        assert_eq!(frame_tabs(89, 8), 2);
+        assert_eq!(frame_tabs(90, 8), 3);
+        assert_eq!(frame_tabs(59, 8), 1);
+        assert_eq!(frame_tabs(29, 8), 1);
+        assert_eq!(frame_tabs(0, 8), 1);
+        assert_eq!(frame_tabs(u32::MAX, usize::MAX), MAX_FRAME_TABS);
+    }
+
+    #[test]
+    fn segments_cover_every_frame_once_in_order() {
+        for count in [0, 1, 2, 3, 29, 30, 239, 240, 241, 1000] {
+            for tabs in [0, 1, 2, 3, 4, 7, 300] {
+                let runs = segments(count, tabs);
+                assert!(!runs.is_empty(), "{count} frames, {tabs} tabs");
+                assert!(
+                    runs.len() <= tabs.max(1),
+                    "{count} frames, {tabs} tabs: {runs:?}"
+                );
+                assert!(
+                    runs.len() <= usize::try_from(count.max(1)).unwrap(),
+                    "{count} frames, {tabs} tabs: {runs:?}"
+                );
+                let all: Vec<u32> = runs.iter().flat_map(Clone::clone).collect();
+                assert_eq!(all, (0..count).collect::<Vec<_>>(), "{runs:?}");
+                // As even as can be: lengths differ by at most one.
+                let lens: Vec<_> = runs.iter().map(ExactSizeIterator::len).collect();
+                let (min, max) = (lens.iter().min().unwrap(), lens.iter().max().unwrap());
+                assert!(max - min <= 1, "{count} frames, {tabs} tabs: {runs:?}");
+            }
+        }
+        assert_eq!(segments(240, 4), vec![0..60, 60..120, 120..180, 180..240]);
+        assert_eq!(segments(10, 4), vec![0..3, 3..6, 6..8, 8..10]);
+        assert_eq!(segments(0, 4), vec![0..0]);
+    }
 
     #[test]
     fn a_child_that_says_nothing_keeps_why_launch_services_failed() {
