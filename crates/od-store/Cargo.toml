@@ -9,10 +9,13 @@ license.workspace = true
 [features]
 # A test build's deletes go to `<data>/test-trash`, never the user's Trash
 # (`store.rs:default_bin`). Take it only as a dev-dependency.
-test-trash = []
+# It brings `test-hooks` along: every crate then asks od-store for one
+# feature set, and the workspace hack need not name od-store (it would
+# make every crate a dependent of od-store for CI's crate pick).
+test-trash = ["test-hooks"]
 # `files::agent_hook`: a test writes a file as an agent's shell would, at
 # the moment a store write is about to move its own bytes into place. Take
-# it only as a dev-dependency.
+# it only as a dev-dependency (through `test-trash`).
 test-hooks = []
 
 [dependencies]
