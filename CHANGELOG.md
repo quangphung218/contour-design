@@ -19,6 +19,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- An export whose page never loads no longer makes another export running at the same time fail a minute later (#508).
 - An agent's edit to a page made during a Restore, Manual edit or Save is kept in History or refused, never silently overwritten (#502).
 - Deleting a project now stops its running agents first, so none keeps writing into the folder moved to the Trash (#497).
 - Leaving the Studio while its tab bar was measuring no longer panics the page.
