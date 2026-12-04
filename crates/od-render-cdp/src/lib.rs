@@ -67,6 +67,17 @@ pub const NO_SANDBOX_ENV: &str = "OD_CHROME_NO_SANDBOX";
 /// seconds; past this the browser is taken as unable to render here.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// Longest wait for a browser kept running to make an operation's browser
+/// context, the first call an operation makes of it. It takes milliseconds;
+/// past this the browser is taken as hung, let go of, and the page opened on
+/// a new one ([`CdpRenderer::open_for`]).
+const CONTEXT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest wait for a browser kept running to open the page (context, tab,
+/// viewport, gate, load: well under a second); past it, as after any
+/// failure there, the page is opened on a new browser, within what is left
+/// of [`OPEN_TIMEOUT`]. Chromiumoxide's own wait for one command.
+const REUSED_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Browser launches tried when DevTools does not answer within the launch
 /// timeout ([`LAUNCH_TIMEOUT`] each).
 const LAUNCH_ATTEMPTS: u32 = 2;
@@ -398,10 +409,13 @@ impl CdpRenderer {
     /// [`Self::open`], for MP4 frames when `frames` ([`DRAW_SWITCHES`]).
     /// Waiting for another operation's browser to start does not count
     /// against [`OPEN_TIMEOUT`]; starting one and opening the page do. A
-    /// browser kept running that fails before the page opens because it
-    /// quit since is let go of, and the open tried once more on a new one.
+    /// browser kept running that fails to open the page (it quit, hangs or
+    /// gives an error: every failure there is the browser's) is let go of,
+    /// and the open tried once more on a new one, within what is left.
     async fn open_for(&self, target: &RenderTarget, frames: bool) -> RenderResult<Session> {
         let exe = self.executable()?;
+        // Before any browser: a page that is not there is no browser's failure.
+        let url = file_url(&target.html_path)?;
         let launch_timeout = self.launch_timeout.unwrap_or(LAUNCH_TIMEOUT);
         let step_timeout = self.step_timeout.unwrap_or(STEP_TIMEOUT);
         let idle = self.idle_timeout.unwrap_or(warm::IDLE_TIMEOUT);
@@ -416,25 +430,41 @@ impl CdpRenderer {
                 &format!("did not show the page within {} s", OPEN_TIMEOUT.as_secs()),
             )
         };
+        // Set by the first browser leased: every start and open after it
+        // fits in one OPEN_TIMEOUT.
+        let mut deadline: Option<std::time::Instant> = None;
+        let left = |deadline: Option<std::time::Instant>| {
+            deadline.map_or(OPEN_TIMEOUT, |d| {
+                d.saturating_duration_since(std::time::Instant::now())
+            })
+        };
         let mut retried = false;
         loop {
+            let budget = left(deadline);
             let (lease, launch_took) = self
                 .pool
                 .lease(&key, idle, || async {
                     let launching = Session::launch(&exe, self.no_sandbox, frames, launch_timeout);
-                    tokio::time::timeout(OPEN_TIMEOUT, launching)
+                    tokio::time::timeout(budget, launching)
                         .await
                         .unwrap_or_else(|_| Err(too_slow()))
                 })
                 .await?;
             let fresh = launch_took.is_some();
+            let now = std::time::Instant::now();
+            let deadline =
+                *deadline.get_or_insert(now - launch_took.unwrap_or_default() + OPEN_TIMEOUT);
+            let mut limit = deadline.saturating_duration_since(now);
+            if !fresh {
+                limit = limit.min(REUSED_OPEN_TIMEOUT);
+            }
             let gone = Arc::clone(&lease.warm().gone);
-            let opening = Session::open(lease, &exe, fresh, target, step_timeout);
-            let limit = OPEN_TIMEOUT.saturating_sub(launch_took.unwrap_or_default());
+            let retire = lease.retirer();
+            let opening = Session::open(lease, &exe, fresh, &url, target, step_timeout);
             match tokio::time::timeout(limit, opening).await {
                 Ok(Ok(session)) => return Ok(session),
-                Ok(Err((_, lease))) if !fresh && !retried && !lease.usable() => {
-                    lease.discard();
+                Ok(Err(_)) | Err(_) if !fresh && !retried => {
+                    retire.discard();
                     retried = true;
                 }
                 Ok(Err((e, _))) => return Err(e),
@@ -959,6 +989,7 @@ impl Session {
         mut lease: warm::Lease,
         exe: &Path,
         fresh: bool,
+        url: &str,
         target: &RenderTarget,
         step_timeout: Duration,
     ) -> Result<Self, (RenderError, warm::Lease)> {
@@ -971,10 +1002,17 @@ impl Session {
                 e
             }
         };
-        let context = match lease.context().await {
-            Ok(id) => id,
-            Err(e) => {
+        let context = match tokio::time::timeout(CONTEXT_TIMEOUT, lease.context()).await {
+            Ok(Ok(id)) => id,
+            Ok(Err(e)) => {
                 let e = quit(&lease, failed("opening a page")(e));
+                return Err((e, lease));
+            }
+            Err(_) => {
+                let e = RenderError::Failed(format!(
+                    "the browser gave no answer within {} s while opening a page; try again",
+                    CONTEXT_TIMEOUT.as_secs()
+                ));
                 return Err((e, lease));
             }
         };
@@ -999,8 +1037,7 @@ impl Session {
         };
         let opened = async {
             session.resize(session.width, session.height).await?;
-            let url = file_url(&target.html_path)?;
-            session.gate = Some(Self::only_allow(&session.page, url.clone()).await?);
+            session.gate = Some(Self::only_allow(&session.page, url.to_owned()).await?);
             session
                 .page
                 .goto(url)

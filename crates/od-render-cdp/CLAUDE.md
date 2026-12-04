@@ -86,13 +86,17 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
     workers apart) and disposes of it when done or dropped; a context that cannot be disposed takes the browser with
     it. The browser quits after `IDLE_TIMEOUT` (60 s) without an operation, on `close_browsers` (`AppState::shutdown`:
     SIGTERM, Ctrl-C, app quit) and when the renderer drops. A browser whose connection is lost, or whose handler
-    stopped with its runtime, is let go of: the next operation starts another, and one that found it dead only
-    while opening the page starts another once. Waiting for another operation's start is outside `OPEN_TIMEOUT`.
+    stopped with its runtime, is let go of: the next operation starts another. A kept browser that fails or gives
+    no answer while opening the page (alive but stopped, too) is let go of as well, and the open is tried once
+    more on a new one, all within `OPEN_TIMEOUT`; the context wait is `CONTEXT_TIMEOUT` (10 s) and the whole open
+    on a kept browser `REUSED_OPEN_TIMEOUT` (30 s). Waiting for another operation's start is outside `OPEN_TIMEOUT`.
     A daemon killed outright leaves its browser to the next start's sweep (`od-warm` mark with its pid).
     - `tests/warm.rs`: `two_exports_start_one_browser`, `an_idle_browser_quits`, `an_export_leaves_no_tab`,
       `an_export_sees_nothing_of_the_one_before`, `a_browser_killed_between_exports_is_started_again`,
       `closing_the_renderers_browsers_leaves_none`, `exports_racing_the_idle_timer_all_succeed`,
-      `waiting_for_a_start_that_fails_says_nothing_of_the_sandbox`
+      `waiting_for_a_start_that_fails_says_nothing_of_the_sandbox`,
+      `a_hung_browser_is_let_go_of_and_the_export_opens_on_a_new_one`,
+      `a_context_that_cannot_be_disposed_takes_the_browser_with_it`
     - `src/lib.rs::the_sweep_ends_a_kept_browser_whose_process_is_gone`
     - `../od-server/tests/shutdown_chrome.rs::sigterm_ends_the_browser_kept_between_exports`
 

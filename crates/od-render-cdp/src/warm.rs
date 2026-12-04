@@ -329,20 +329,12 @@ impl Lease {
         Ok(id)
     }
 
-    /// Whether the browser can still take calls.
-    pub(crate) fn usable(&self) -> bool {
-        self.warm.usable()
-    }
-
-    /// Lets the browser go for the next export to start another (it quit
-    /// under this one, or kept a context it should not).
-    pub(crate) fn discard(&self) {
-        let Some(warm) = self.slot.retire(&self.warm) else {
-            return;
-        };
-        // Without a runtime it goes once nothing holds it.
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(close(warm));
+    /// A handle that lets this lease's browser go, kept by the caller while
+    /// the lease is handed on ([`Retirer::discard`]).
+    pub(crate) fn retirer(&self) -> Retirer {
+        Retirer {
+            warm: Arc::clone(&self.warm),
+            slot: Arc::clone(&self.slot),
         }
     }
 
@@ -352,6 +344,27 @@ impl Lease {
     pub(crate) async fn close(mut self) {
         if let Some(id) = self.context.take() {
             dispose(&self.warm, &self.slot, id).await;
+        }
+    }
+}
+
+/// Lets a lease's browser go ([`Lease::retirer`]).
+pub(crate) struct Retirer {
+    warm: Arc<Warm>,
+    slot: Arc<Slot>,
+}
+
+impl Retirer {
+    /// Lets the browser go for the next operation to start another (it
+    /// quit or hangs under this one), closing it in the background.
+    pub(crate) fn discard(self) {
+        let Some(warm) = self.slot.retire(&self.warm) else {
+            return;
+        };
+        drop(self);
+        // Without a runtime it goes once nothing holds it.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(close(warm));
         }
     }
 }
