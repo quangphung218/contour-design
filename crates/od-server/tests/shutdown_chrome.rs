@@ -14,14 +14,16 @@ use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-/// Whether process `pid` runs (an exited child not yet reaped does not).
+/// Whether process `pid` is there. Not through `ps`: it is setuid root on
+/// macOS and cannot run inside `sandbox-exec` (the pre-merge check). The
+/// browser is our child, and closing it `wait`s for it, so it does not
+/// linger unreaped.
 fn runs(pid: &str) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", pid])
-        .output()
-        .unwrap();
-    let stat = String::from_utf8_lossy(&out.stdout);
-    !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
+    let pid = nix::unistd::Pid::from_raw(pid.parse().unwrap());
+    !matches!(
+        nix::sys::signal::kill(pid, None),
+        Err(nix::errno::Errno::ESRCH)
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

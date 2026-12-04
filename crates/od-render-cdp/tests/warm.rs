@@ -60,21 +60,26 @@ fn starts(dir: &Path) -> Vec<i32> {
         .collect()
 }
 
-/// Whether a process `pid` runs (an exited child not yet reaped does not).
+/// Whether a process `pid` is there. Not through `ps`: it is setuid root on
+/// macOS and cannot run inside `sandbox-exec` (the pre-merge check). The
+/// browsers counted are our children, and closing one `wait`s for it, so
+/// none lingers unreaped.
 fn runs(pid: u32) -> bool {
-    if cfg!(windows) {
+    #[cfg(unix)]
+    {
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
+        !matches!(
+            nix::sys::signal::kill(pid, None),
+            Err(nix::errno::Errno::ESRCH)
+        )
+    }
+    #[cfg(windows)]
+    {
         let out = std::process::Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
             .unwrap();
         String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
-    } else {
-        let out = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid.to_string()])
-            .output()
-            .unwrap();
-        let stat = String::from_utf8_lossy(&out.stdout);
-        !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
     }
 }
 
