@@ -80,6 +80,7 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
     - `src/lib.rs::frames_get_a_tab_per_30_frames_and_two_cores_up_to_four`, `segments_cover_every_frame_once_in_order`
     - `tests/motion_templates.rs::frames_captured_in_tabs_match_frames_captured_in_one`, `a_tab_failing_midway_fails_the_film` (real Chrome)
     - `tests/tmp_clean.rs::renders_leave_tmpdir_empty` (frames in four tabs, one failing)
+    - `tests/no_escape.rs::mp4_tabs_cannot_frame_local_files_or_reach_ip_literals` (request gate in every tab; real Chrome)
 16. One browser per renderer and launch (`warm::Key`: executable, sandbox, MP4 frames) is kept running between
     operations (`src/warm.rs:Pool`); clones share it, od-server has one (`Platform::renderer`). Each operation opens
     its tabs in a browser context of its own (`Lease::context`, `blank_tab`: storage, cookies, cache and service
@@ -165,6 +166,9 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
 - Letting go of a browser another export still uses must not send `Browser.close`: that export then waits
   `STEP_TIMEOUT` (60 s, #270) and fails. A page whose script never ends leaves the browser answering
   `Browser.getVersion`; only a browser that does not is hung (review of #506).
+- `host-resolver-rules` (`MAP * ~NOTFOUND`) stops IP literals too in Chrome 158 (probed), so a request to
+  `127.0.0.1` alone cannot show that the request gate works; `localhost` is excluded from the rule, and only
+  the gate stops it (`tests/no_escape.rs`).
 - A `file:` page gets no cookie and cannot register a service worker in Chrome; local storage and IndexedDB it keeps,
   and they are what a browser context of its own holds apart (`tests/warm.rs`).
 
