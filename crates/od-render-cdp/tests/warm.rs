@@ -1,0 +1,325 @@
+//! One browser kept running between exports: started once for exports in
+//! a row, each export in a browser context of its own that goes with it,
+//! closed once idle or on `close_browsers`, started again after it was
+//! killed.
+//!
+//! Most tests start Chrome through a wrapper that writes its pid (`exec`
+//! keeps it) to count starts. Needs Chrome like `chrome.rs`;
+//! `OD_SKIP_CHROME_TESTS=1` skips it.
+
+#![allow(clippy::unwrap_used)] // test helpers fail loudly by design
+
+mod common;
+
+use od_export::{DeckMode, RenderTarget, Renderer};
+use od_render_cdp::{CdpRenderer, find_chrome};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const DECK: &str = "<!doctype html><html><head><style>\
+body{margin:0} .slide{width:1280px;height:720px;background:#fff}\
+</style></head><body>\
+<section class=\"slide\"><h1>One</h1></section>\
+<section class=\"slide\"><h1>Two</h1></section>\
+</body></html>";
+
+fn chrome() -> Option<PathBuf> {
+    if std::env::var("OD_SKIP_CHROME_TESTS").as_deref() == Ok("1") {
+        eprintln!("OD_SKIP_CHROME_TESTS=1: skipping real-browser tests");
+        return None;
+    }
+    Some(find_chrome().expect("Chrome/Edge/Chromium is required for these tests"))
+}
+
+/// A browser at `dir/chrome-with-pid` that appends its pid to
+/// `dir/starts` and runs Chrome under it.
+#[cfg(unix)]
+fn counting(dir: &Path, exe: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = dir.join("chrome-with-pid");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho $$ >> '{}'\nexec '{}' \"$@\"\n",
+            dir.join("starts").display(),
+            exe.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wrapper
+}
+
+/// The pids `counting`'s browsers wrote, one per start.
+#[cfg(unix)]
+fn starts(dir: &Path) -> Vec<i32> {
+    std::fs::read_to_string(dir.join("starts"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
+}
+
+/// Whether a process `pid` runs (an exited child not yet reaped does not).
+fn runs(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    } else {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        !stat.trim().is_empty() && !stat.trim_start().starts_with('Z')
+    }
+}
+
+/// Waits up to `limit` for `pid` to stop running; whether it did.
+async fn ends_within(pid: u32, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    while runs(pid) {
+        if Instant::now() > until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    true
+}
+
+fn deck(dir: &Path) -> RenderTarget {
+    common::write(dir, "deck.html", DECK)
+}
+
+/// A PDF, then the slides' layouts (the PPTX export) of the same deck: one
+/// browser start.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_exports_start_one_browser() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = common::renderer(&counting(dir.path(), &exe));
+    let target = deck(dir.path());
+
+    let pdf = renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let layouts = renderer.extract_layouts(&target).await.unwrap();
+    assert_eq!(layouts.len(), 2);
+    assert_eq!(
+        starts(dir.path()).len(),
+        1,
+        "every export started a browser"
+    );
+}
+
+/// No export for the idle time: the browser quits.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_browser_quits() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer =
+        common::renderer(&counting(dir.path(), &exe)).with_idle_timeout(Duration::from_millis(300));
+    renderer
+        .print_pdf(&deck(dir.path()), DeckMode::Auto)
+        .await
+        .unwrap();
+    let [pid] = starts(dir.path())[..] else {
+        panic!("{:?}", starts(dir.path()))
+    };
+    let pid = u32::try_from(pid).unwrap();
+    // Idle (0.3 s) and closing (it quits within a second or two).
+    assert!(
+        ends_within(pid, Duration::from_secs(15)).await,
+        "the browser still runs 15 s after its last export"
+    );
+    assert!(renderer.browser_pids().is_empty());
+}
+
+/// An export leaves no tab and no browser context in the browser kept
+/// running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_export_leaves_no_tab() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = common::renderer(&exe);
+    let target = deck(dir.path());
+    renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
+    renderer
+        .render_slides(&target, DeckMode::Auto)
+        .await
+        .unwrap();
+
+    let (pages, contexts) = renderer.open_tabs().await;
+    assert!(
+        !pages.iter().any(|url| url.starts_with("file:")),
+        "tabs left: {pages:?}"
+    );
+    assert_eq!(contexts, 0, "browser contexts left; pages {pages:?}");
+    renderer.close_browsers().await;
+}
+
+/// The page writes all it can keep (local storage, IndexedDB, a cookie,
+/// Cache Storage, a service worker); the next export of the same page
+/// finds none of it. A `file:` page gets no cookie and no service worker
+/// (Chrome), and the renderer loads nothing else; they are tried anyway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_export_sees_nothing_of_the_one_before() {
+    const WRITE: &str = r"(async () => {
+        localStorage.setItem('od-left', 'yes');
+        const db = await new Promise((ok, no) => {
+            const r = indexedDB.open('od-left', 1);
+            r.onupgradeneeded = () => r.result.createObjectStore('s');
+            r.onsuccess = () => ok(r.result);
+            r.onerror = () => no(r.error);
+        });
+        await new Promise((ok) => {
+            const t = db.transaction('s', 'readwrite');
+            t.objectStore('s').put('yes', 'k');
+            t.oncomplete = ok;
+        });
+        db.close();
+        document.cookie = 'od_left=yes; max-age=3600';
+        try { await (await caches.open('od-left')).put('/x', new Response('yes')); } catch (e) {}
+        try { await navigator.serviceWorker.register('sw.js'); } catch (e) {}
+        return {
+            local: localStorage.getItem('od-left'),
+            idb: (await indexedDB.databases()).map((d) => d.name),
+        };
+    })()";
+    const READ: &str = r"(async () => {
+        let cached = [];
+        try { cached = await caches.keys(); } catch (e) {}
+        let workers = [];
+        try { workers = await navigator.serviceWorker.getRegistrations(); } catch (e) {}
+        return {
+            local: localStorage.getItem('od-left'),
+            idb: (await indexedDB.databases()).map((d) => d.name),
+            cookie: document.cookie,
+            cached,
+            workers: workers.length,
+        };
+    })()";
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = common::renderer(&exe);
+    let target = common::write(dir.path(), "page.html", "<!doctype html><h1>Kept?</h1>");
+
+    let wrote = renderer.evaluate(&target, WRITE).await.unwrap();
+    // Within one export it is all there: the test reads what a page keeps.
+    assert_eq!(wrote["local"], "yes", "{wrote}");
+    assert_eq!(wrote["idb"], serde_json::json!(["od-left"]), "{wrote}");
+
+    let read = renderer.evaluate(&target, READ).await.unwrap();
+    assert_eq!(
+        read,
+        serde_json::json!({"local": null, "idb": [], "cookie": "", "cached": [], "workers": 0}),
+        "the second export saw the first one's storage"
+    );
+    renderer.close_browsers().await;
+}
+
+/// The browser killed between two exports: the second starts a new one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_browser_killed_between_exports_is_started_again() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = common::renderer(&counting(dir.path(), &exe));
+    let target = deck(dir.path());
+    renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
+    let [pid] = starts(dir.path())[..] else {
+        panic!("{:?}", starts(dir.path()))
+    };
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+
+    let pdf = renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let started = starts(dir.path());
+    assert_eq!(started.len(), 2, "{started:?}");
+    renderer.close_browsers().await;
+}
+
+/// `close_browsers` (the daemon shutting down) ends the browser kept
+/// running at once, whatever the idle time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_the_renderers_browsers_leaves_none() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = common::renderer(&exe);
+    renderer
+        .print_pdf(&deck(dir.path()), DeckMode::Auto)
+        .await
+        .unwrap();
+    let pids = renderer.browser_pids();
+    // A child of ours: on macOS an `.app` starts through LaunchServices
+    // instead, and has no pid here.
+    if pids.is_empty() && cfg!(target_os = "macos") {
+        renderer.close_browsers().await;
+        return eprintln!("the browser is not our child: nothing to count");
+    }
+    let [pid] = pids[..] else { panic!("{pids:?}") };
+    renderer.close_browsers().await;
+    assert!(
+        ends_within(pid, Duration::from_secs(5)).await,
+        "the browser still runs after close_browsers"
+    );
+    assert!(renderer.browser_pids().is_empty());
+}
+
+/// Exports one after the other, two at a time, with the idle timer running
+/// out between them: none fails, whichever wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exports_racing_the_idle_timer_all_succeed() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = common::renderer(&exe).with_idle_timeout(Duration::from_millis(1));
+    let target = common::write(dir.path(), "page.html", "<!doctype html><h1>Race</h1>");
+    let stream = |renderer: CdpRenderer, target: RenderTarget| async move {
+        for _ in 0..6 {
+            renderer
+                .capture_page(&target, od_export::CaptureOptions::default())
+                .await
+                .unwrap();
+        }
+    };
+    tokio::join!(
+        stream(renderer.clone(), target.clone()),
+        stream(renderer.clone(), target.clone())
+    );
+    renderer.close_browsers().await;
+}
+
+/// A browser that never starts: the export waiting for it to start gets
+/// its own failure, not a word about another sandbox for having waited.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_for_a_start_that_fails_says_nothing_of_the_sandbox() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let never = dir.path().join("never-starts");
+    std::fs::write(&never, "#!/bin/sh\nexec sleep 600\n").unwrap();
+    std::fs::set_permissions(&never, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let renderer = CdpRenderer::with_executable(&never).with_launch_timeout(Duration::from_secs(1));
+    let target = deck(dir.path());
+    let started = Instant::now();
+    let (a, b) = tokio::join!(
+        renderer.print_pdf(&target, DeckMode::Auto),
+        renderer.print_pdf(&target, DeckMode::Auto)
+    );
+    for result in [a, b] {
+        let Err(od_export::RenderError::Unavailable(msg)) = result else {
+            panic!("{result:?}")
+        };
+        assert!(!msg.contains("did not show the page"), "{msg}");
+        assert!(msg.contains("cannot start"), "{msg}");
+    }
+    eprintln!("both failed in {:?}", started.elapsed());
+}

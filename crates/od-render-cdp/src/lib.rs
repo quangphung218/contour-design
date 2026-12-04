@@ -2,9 +2,12 @@
 //!
 //! Drives the Chrome, Edge or Chromium already installed (decision 2: never
 //! download a browser). Lookup order: `OD_CHROME_PATH`, then the standard
-//! install locations for the OS, then `PATH`. Each operation launches a
-//! fresh headless browser with a throwaway profile and DNS for everything
-//! but localhost disabled, loads a file from disk, and closes it again.
+//! install locations for the OS, then `PATH`. Each operation opens a tab in
+//! a browser context of its own (storage apart from every other export's)
+//! of a headless browser kept running between operations (`warm`, closed
+//! after a minute without one), with a throwaway profile and DNS for
+//! everything but localhost disabled, loads a file from disk, and closes
+//! the context again.
 //! The page may load nothing but that file (`data:`/`blob:` aside): every
 //! other request, `file://` or network, is failed through CDP `Fetch`.
 //!
@@ -17,7 +20,9 @@ pub mod hyperframes_cli;
 #[cfg(target_os = "macos")]
 mod launch_services;
 mod script;
+mod warm;
 
+use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::fetch::{
     ContinueRequestParams, EnableParams, EventRequestPaused, FailRequestParams, RequestPattern,
@@ -264,8 +269,10 @@ fn find_on_path() -> Option<PathBuf> {
     })
 }
 
-/// Chrome-backed renderer. Cheap to construct; the browser is found and
-/// launched per operation.
+/// Chrome-backed renderer. Cheap to construct; the browser is found per
+/// operation and started by the first, then kept running for the next
+/// ones until a minute passes without any ([`Self::close_browsers`] ends it
+/// sooner). Clones share the browser.
 #[derive(Debug, Clone, Default)]
 pub struct CdpRenderer {
     /// Fixed executable; `None` runs [`find_chrome`] on each call.
@@ -278,6 +285,10 @@ pub struct CdpRenderer {
     launch_timeout: Option<Duration>,
     /// Replaces [`frame_tabs`] for MP4 frames ([`Self::with_frame_tabs`]).
     frame_tabs: Option<usize>,
+    /// Replaces [`warm::IDLE_TIMEOUT`] ([`Self::with_idle_timeout`]).
+    idle_timeout: Option<Duration>,
+    /// The browsers kept running, shared by clones.
+    pool: Arc<warm::Pool>,
 }
 
 impl CdpRenderer {
@@ -290,6 +301,8 @@ impl CdpRenderer {
             step_timeout: step_timeout_from_env(),
             launch_timeout: None,
             frame_tabs: None,
+            idle_timeout: None,
+            pool: Arc::default(),
         }
     }
 
@@ -302,6 +315,8 @@ impl CdpRenderer {
             step_timeout: step_timeout_from_env(),
             launch_timeout: None,
             frame_tabs: None,
+            idle_timeout: None,
+            pool: Arc::default(),
         }
     }
 
@@ -340,6 +355,35 @@ impl CdpRenderer {
         self
     }
 
+    /// Lets a browser no operation uses run `limit` instead of a minute
+    /// before it quits. For tests.
+    #[must_use]
+    pub fn with_idle_timeout(mut self, limit: Duration) -> Self {
+        self.idle_timeout = Some(limit);
+        self
+    }
+
+    /// Ends the browsers this renderer (and its clones) keeps running, each
+    /// asked to quit and killed after 10 s: the daemon shuts down. An
+    /// operation after it starts a new one.
+    pub async fn close_browsers(&self) {
+        self.pool.close_all().await;
+    }
+
+    /// The pids of the browsers kept running that are our children. For tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn browser_pids(&self) -> Vec<u32> {
+        self.pool.pids()
+    }
+
+    /// The URLs of every page target of the browsers kept running, and how
+    /// many browser contexts of their own they hold. For tests.
+    #[doc(hidden)]
+    pub async fn open_tabs(&self) -> (Vec<String>, usize) {
+        self.pool.open_tabs().await
+    }
+
     fn executable(&self) -> RenderResult<PathBuf> {
         match &self.executable {
             Some(p) => Ok(p.clone()),
@@ -352,19 +396,61 @@ impl CdpRenderer {
     }
 
     /// [`Self::open`], for MP4 frames when `frames` ([`DRAW_SWITCHES`]).
+    /// Waiting for another operation's browser to start does not count
+    /// against [`OPEN_TIMEOUT`]; starting one and opening the page do. A
+    /// browser kept running that fails before the page opens because it
+    /// quit since is let go of, and the open tried once more on a new one.
     async fn open_for(&self, target: &RenderTarget, frames: bool) -> RenderResult<Session> {
         let exe = self.executable()?;
         let launch_timeout = self.launch_timeout.unwrap_or(LAUNCH_TIMEOUT);
-        let opening = Session::open(&exe, target, self.no_sandbox, frames, launch_timeout);
-        match tokio::time::timeout(OPEN_TIMEOUT, opening).await {
-            Ok(session) => session.map(|mut s| {
-                s.step_timeout = self.step_timeout.unwrap_or(STEP_TIMEOUT);
-                s
-            }),
-            Err(_) => Err(not_shown(
+        let step_timeout = self.step_timeout.unwrap_or(STEP_TIMEOUT);
+        let idle = self.idle_timeout.unwrap_or(warm::IDLE_TIMEOUT);
+        let key = warm::Key {
+            exe: exe.clone(),
+            no_sandbox: self.no_sandbox,
+            frames,
+        };
+        let too_slow = || {
+            not_shown(
                 &exe,
                 &format!("did not show the page within {} s", OPEN_TIMEOUT.as_secs()),
-            )),
+            )
+        };
+        let mut retried = false;
+        loop {
+            let (lease, launch_took) = self
+                .pool
+                .lease(&key, idle, || async {
+                    let launching = Session::launch(&exe, self.no_sandbox, frames, launch_timeout);
+                    tokio::time::timeout(OPEN_TIMEOUT, launching)
+                        .await
+                        .unwrap_or_else(|_| Err(too_slow()))
+                })
+                .await?;
+            let fresh = launch_took.is_some();
+            let gone = Arc::clone(&lease.warm().gone);
+            let opening = Session::open(lease, &exe, fresh, target, step_timeout);
+            let limit = OPEN_TIMEOUT.saturating_sub(launch_took.unwrap_or_default());
+            match tokio::time::timeout(limit, opening).await {
+                Ok(Ok(session)) => return Ok(session),
+                Ok(Err((_, lease))) if !fresh && !retried && !lease.usable() => {
+                    lease.discard();
+                    retried = true;
+                }
+                Ok(Err((e, _))) => return Err(e),
+                Err(_) if fresh => return Err(too_slow()),
+                Err(_) if gone.load(Ordering::Acquire) => {
+                    return Err(RenderError::Failed(
+                        "the browser quit while opening the page; try again".to_owned(),
+                    ));
+                }
+                Err(_) => {
+                    return Err(RenderError::Failed(format!(
+                        "the browser did not open the page within {} s; try again",
+                        OPEN_TIMEOUT.as_secs()
+                    )));
+                }
+            }
         }
     }
 }
@@ -456,13 +542,9 @@ fn failed(context: &str) -> impl Fn(chromiumoxide::error::CdpError) -> RenderErr
     move |e| RenderError::Failed(format!("{context}: {e}"))
 }
 
-/// One headless browser with one page, closed on [`Session::close`].
+/// One page of a browser kept running ([`warm`]), in a browser context of
+/// the operation's own, closed with every tab of it on [`Session::close`].
 struct Session {
-    browser: Browser,
-    handler: tokio::task::JoinHandle<()>,
-    /// Set when the connection to the browser is lost (it quit or was
-    /// killed), before the calls waiting fail ([`unless_gone`]).
-    gone: Arc<AtomicBool>,
     /// Bound of each [`Session::step`].
     step_timeout: Duration,
     page: Page,
@@ -470,17 +552,15 @@ struct Session {
     gate: Option<tokio::task::JoinHandle<()>>,
     width: u32,
     height: u32,
-    /// Started through LaunchServices: not our child, so closing waits for
-    /// its processes by profile rather than by `wait`.
-    detached: bool,
-    /// Dropped last: after the browser, so its processes are gone first.
-    profile: Profile,
+    /// The browser and the context the tabs are in; dropped last, after the
+    /// gate, it disposes of the context.
+    lease: warm::Lease,
 }
 
 /// One more tab of a [`Session`]'s browser on the same page
 /// ([`Session::open_tab`]): MP4 frames are captured in several at once.
-/// It goes with the browser on [`Session::close`]; dropping it stops its
-/// request gate.
+/// It goes with the session's browser context on [`Session::close`];
+/// dropping it stops its request gate.
 struct Tab {
     page: Page,
     gate: tokio::task::JoinHandle<()>,
@@ -524,6 +604,12 @@ const STALE_PROFILE: Duration = Duration::from_secs(60 * 60);
 /// start it well after `open` is gone. [`sweep_stale_profiles`] ends it.
 #[cfg(unix)]
 const OPENING: &str = "od-opening";
+/// Marks the profile of a browser kept running between renders
+/// ([`warm`]); it holds the pid of the process that keeps it. Once that
+/// process is gone (killed outright, so it could not end its browser),
+/// [`sweep_stale_profiles`] ends what runs on the profile and removes it.
+#[cfg(unix)]
+const WARM: &str = "od-warm";
 /// The mark #235 left on a profile given up on, without a pid: read as an
 /// [`OPENING`] mark whose process is gone.
 #[cfg(unix)]
@@ -577,6 +663,15 @@ impl Profile {
         let tmp = self.path().join("tmp");
         std::fs::create_dir_all(&tmp)?;
         Ok(Some(tmp))
+    }
+
+    /// Marks the profile [`WARM`] with our pid: its browser is kept running
+    /// by this process. Not marked, it is only swept once nothing runs on it.
+    fn mark_warm(&self) {
+        #[cfg(unix)]
+        if let Err(e) = std::fs::write(self.path().join(WARM), std::process::id().to_string()) {
+            tracing::warn!(error = %e, "cannot mark the browser profile; if this process is killed, its browser keeps running");
+        }
     }
 
     /// Marks the profile [`OPENING`], before `open` runs: from here on it
@@ -702,6 +797,25 @@ impl OpeningMark {
     }
 }
 
+/// Whether the process that keeps the browser on the profile `dir` running
+/// ([`WARM`]) still runs; `None` for a profile without the mark. A mark
+/// without a pid counts as its process gone.
+#[cfg(unix)]
+fn warm_keeper_runs(dir: &Path) -> Option<bool> {
+    let mark = dir.join(WARM);
+    let pid = match std::fs::read_to_string(&mark) {
+        Ok(pid) => pid.trim().parse::<i32>().ok(),
+        Err(_) if mark.exists() => None,
+        Err(_) => return None,
+    };
+    Some(pid.filter(|pid| *pid > 0).is_some_and(|pid| {
+        !matches!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
+            Err(nix::errno::Errno::ESRCH)
+        )
+    }))
+}
+
 /// Pids of the processes started with `--user-data-dir=<dir>` (Chrome and
 /// every helper it spawns); none when `ps` cannot run.
 #[cfg(unix)]
@@ -770,6 +884,13 @@ fn sweep_stale_profiles(tmp: &Path) {
         if !is_profile {
             continue;
         }
+        if let Some(runs) = warm_keeper_runs(&dir) {
+            if !runs {
+                end_profile_users(&dir);
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            continue;
+        }
         if let Some(mark) = OpeningMark::of(&dir) {
             if mark.given_up() {
                 end_profile_users(&dir);
@@ -831,68 +952,74 @@ fn spent_a_launch(took: Duration) -> bool {
 }
 
 impl Session {
+    /// Opens `target` in a tab of a context of its own of the browser
+    /// `lease` holds, `fresh` when it was started for this. A failure comes
+    /// with the lease, for the caller to judge the browser.
     async fn open(
+        mut lease: warm::Lease,
         exe: &Path,
+        fresh: bool,
         target: &RenderTarget,
-        no_sandbox: bool,
-        frames: bool,
-        launch_timeout: Duration,
-    ) -> RenderResult<Self> {
-        let Launched {
-            browser,
-            mut handler,
-            profile,
-            detached,
-        } = Self::launch(exe, no_sandbox, frames, launch_timeout).await?;
-        let gone = Arc::new(AtomicBool::new(false));
-        let lost = Arc::clone(&gone);
-        // In the export's span: a lost connection logs the request's id.
-        let handler = tokio::spawn(tracing::Instrument::in_current_span(async move {
-            drive(&mut handler, &lost).await;
-        }));
-        // Chrome that cannot start its sandbox quits here (#231).
-        let quit = Arc::clone(&gone);
-        let quit = |e: RenderError| {
-            if quit.load(Ordering::Acquire) {
+        step_timeout: Duration,
+    ) -> Result<Self, (RenderError, warm::Lease)> {
+        // Chrome that cannot start its sandbox quits here (#231); one kept
+        // running that quit since is the caller's to start again.
+        let quit = |lease: &warm::Lease, e: RenderError| {
+            if fresh && lease.warm().gone.load(Ordering::Acquire) {
                 not_shown(exe, "quit before it showed the page")
             } else {
                 e
             }
         };
-        let page = browser
-            .new_page("about:blank")
-            .await
-            .map_err(failed("opening a page"))
-            .map_err(quit)?;
+        let context = match lease.context().await {
+            Ok(id) => id,
+            Err(e) => {
+                let e = quit(&lease, failed("opening a page")(e));
+                return Err((e, lease));
+            }
+        };
+        let params = match blank_tab(context) {
+            Ok(params) => params,
+            Err(e) => return Err((e, lease)),
+        };
+        let page = match lease.warm().browser.new_page(params).await {
+            Ok(page) => page,
+            Err(e) => {
+                let e = quit(&lease, failed("opening a page")(e));
+                return Err((e, lease));
+            }
+        };
         let mut session = Self {
             page,
-            browser,
-            handler,
-            gone,
-            step_timeout: STEP_TIMEOUT,
+            step_timeout,
             gate: None,
             width: target.width.max(1),
             height: target.height.max(1),
-            detached,
-            profile,
+            lease,
         };
-        session
-            .resize(session.width, session.height)
-            .await
-            .map_err(quit)?;
-        let url = file_url(&target.html_path)?;
-        session.gate = Some(
-            Self::only_allow(&session.page, url.clone())
+        let opened = async {
+            session.resize(session.width, session.height).await?;
+            let url = file_url(&target.html_path)?;
+            session.gate = Some(Self::only_allow(&session.page, url.clone()).await?);
+            session
+                .page
+                .goto(url)
                 .await
-                .map_err(quit)?,
-        );
-        session
-            .page
-            .goto(url)
-            .await
-            .map_err(failed("loading the page"))
-            .map_err(quit)?;
-        Ok(session)
+                .map_err(failed("loading the page"))?;
+            Ok(())
+        }
+        .await;
+        match opened {
+            Ok(()) => Ok(session),
+            Err(e) => {
+                let e = quit(&session.lease, e);
+                if let Some(gate) = session.gate.take() {
+                    gate.abort();
+                }
+                let Self { lease, .. } = session;
+                Err((e, lease))
+            }
+        }
     }
 
     /// Starts the browser at `exe` on a fresh profile and connects to it:
@@ -1134,16 +1261,9 @@ impl Session {
     /// opened the first: same viewport, same request gate, each call one
     /// [`Self::step`].
     async fn open_tab(&self, url: &str) -> RenderResult<Tab> {
-        // A tab of its own window: in a window's background tab Chrome
-        // runs no animation frames, so the page never settles.
-        let params = CreateTargetParams::builder()
-            .url("about:blank")
-            .new_window(true)
-            .background(false)
-            .build()
-            .map_err(RenderError::Failed)?;
+        let params = blank_tab(self.page_context()?)?;
         let page = self
-            .step("opening a tab", self.browser.new_page(params))
+            .step("opening a tab", self.lease.warm().browser.new_page(params))
             .await?;
         let resizing = page.execute(SetDeviceMetricsOverrideParams::new(
             i64::from(self.width),
@@ -1160,6 +1280,13 @@ impl Session {
         Ok(tab)
     }
 
+    /// The browser context of the session's tabs.
+    fn page_context(&self) -> RenderResult<BrowserContextId> {
+        self.lease.context_id().ok_or_else(|| {
+            RenderError::Failed("opening a tab: the session has no context".to_owned())
+        })
+    }
+
     /// Runs one CDP call, `what` naming it in errors, within
     /// [`Self::step_timeout`]; fails at once when the browser is gone.
     async fn step<T>(
@@ -1169,7 +1296,7 @@ impl Session {
     ) -> RenderResult<T> {
         let started = std::time::Instant::now();
         let limit = self.step_timeout;
-        let result = unless_gone(&self.gone, what, async {
+        let result = unless_gone(&self.lease.warm().gone, what, async {
             match tokio::time::timeout(limit, call).await {
                 Ok(answer) => answered(what, answer),
                 Err(_) => Err(RenderError::Failed(format!(
@@ -1302,27 +1429,28 @@ impl Session {
         Ok(())
     }
 
-    /// Asks the browser to quit and waits for it, at most [`CLOSE_TIMEOUT`]:
-    /// waiting without a bound once held an export until the CLI gave up
-    /// after 600 s. A browser still running then is killed when `self`
-    /// drops (chromiumoxide spawns its child with `kill_on_drop`; the
-    /// profile ends every process started with it).
+    /// Closes the session's tabs with their browser context, at most
+    /// [`CLOSE_TIMEOUT`] ([`warm::Lease::close`]); the browser keeps running
+    /// for the next operation.
     async fn close(mut self) {
         if let Some(gate) = self.gate.take() {
             gate.abort();
         }
-        let quit = async {
-            let _ = self.browser.close().await;
-            let _ = self.browser.wait().await;
-            if self.detached {
-                wait_profile_unused(self.profile.path()).await;
-            }
-        };
-        if tokio::time::timeout(CLOSE_TIMEOUT, quit).await.is_err() {
-            tracing::warn!("the browser did not exit after closing; killing it");
-        }
-        self.handler.abort();
+        self.lease.close().await;
     }
+}
+
+/// A blank tab in `context`, in a window of its own: in a window's
+/// background tab Chrome runs no animation frames, so the page never
+/// settles (probed on #505).
+fn blank_tab(context: BrowserContextId) -> RenderResult<CreateTargetParams> {
+    CreateTargetParams::builder()
+        .url("about:blank")
+        .browser_context_id(context)
+        .new_window(true)
+        .background(false)
+        .build()
+        .map_err(RenderError::Failed)
 }
 
 /// Drives chromiumoxide's handler `events` until the connection to the
@@ -2293,6 +2421,44 @@ mod tests {
             );
             assert!(dir.exists(), "{} was removed", dir.display());
         }
+    }
+
+    /// A browser kept running between renders by a process killed outright
+    /// (no shutdown ended it) is ended by the next sweep, its profile
+    /// removed; one whose process still runs is left alone, in use.
+    #[cfg(unix)]
+    #[test]
+    fn the_sweep_ends_a_kept_browser_whose_process_is_gone() {
+        if profile_users_checked(Path::new("/nowhere")).is_none() {
+            return eprintln!("skipping: `ps` cannot run here");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = |name: &str, keeper: u32| {
+            let dir = tmp.path().join(format!("{PROFILE_PREFIX}{name}"));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join(WARM), keeper.to_string()).unwrap();
+            dir
+        };
+        let killed = kept("keeper-killed", exited_pid());
+        let ours = kept("keeper-runs", std::process::id());
+        let mut stands = [Stand::on(&killed), Stand::on(&ours)];
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while [&killed, &ours].iter().any(|d| profile_users(d).is_empty())
+            && std::time::Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        sweep_stale_profiles(tmp.path());
+
+        let [killed_s, ours_s] = &mut stands;
+        assert!(killed_s.killed(), "the browser of a killed process ran on");
+        assert!(!killed.exists(), "its profile was kept");
+        assert!(
+            ours_s.0.try_wait().unwrap().is_none(),
+            "a kept browser in use was killed"
+        );
+        assert!(ours.exists(), "a kept browser's profile in use was removed");
     }
 
     /// A stand-in `open` that hangs and queues a start on the profile it is

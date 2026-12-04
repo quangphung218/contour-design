@@ -87,5 +87,11 @@ path = "tests/stuck_exit.rs"
 name = "tmp_clean"
 path = "tests/tmp_clean.rs"
 
+# Alone in its binary: it counts Chrome starts and times an idle browser
+# quitting. `cargo test` runs the files of one binary at once.
+[[test]]
+name = "warm"
+path = "tests/warm.rs"
+
 [lints]
 workspace = true

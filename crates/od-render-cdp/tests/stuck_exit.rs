@@ -1,6 +1,8 @@
 //! A browser that does not exit after `Browser.close` must not hang the
-//! export: the pre-merge check once saw `od export --format pdf` wait the CLI's
-//! full 600 s while the daemon sat in `Session::close` waiting for Chrome.
+//! export, nor keep running: the pre-merge check once saw `od export
+//! --format pdf` wait the CLI's full 600 s while the daemon sat in
+//! `Session::close` waiting for Chrome. The browser is now kept running
+//! between exports and closed once idle; that close is bounded the same way.
 //!
 //! The "browser" here is a wrapper that starts the real Chrome in the
 //! background, then ignores SIGTERM and never exits on its own.
@@ -37,7 +39,7 @@ async fn a_browser_that_never_exits_does_not_hang_the_export() {
     let page = dir.path().join("page.html");
     std::fs::write(&page, "<!doctype html><h1>Stuck</h1>").unwrap();
 
-    let renderer = common::renderer(&wrapper);
+    let renderer = common::renderer(&wrapper).with_idle_timeout(Duration::from_millis(200));
     let started = Instant::now();
     let pdf = tokio::time::timeout(
         Duration::from_secs(90),
@@ -48,11 +50,21 @@ async fn a_browser_that_never_exits_does_not_hang_the_export() {
     .unwrap();
     assert!(pdf.starts_with(b"%PDF"));
     eprintln!("finished in {:?}", started.elapsed());
-    // Killed, not left running: no process runs the wrapper any more.
-    let left = std::process::Command::new("pgrep")
-        .args(["-f", &wrapper.display().to_string()])
-        .output()
-        .unwrap();
+    // Once idle, asked to quit, then killed after the 10 s close limit: no
+    // process runs the wrapper any more.
+    let pgrep = || {
+        std::process::Command::new("pgrep")
+            .args(["-f", &wrapper.display().to_string()])
+            .output()
+            .unwrap()
+    };
+    let idle = Instant::now();
+    let mut left = pgrep();
+    while !left.stdout.is_empty() && idle.elapsed() < Duration::from_secs(25) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        left = pgrep();
+    }
+    eprintln!("ended {:?} after the export", idle.elapsed());
     assert!(
         left.stdout.is_empty(),
         "the stuck browser is still running: {}",
