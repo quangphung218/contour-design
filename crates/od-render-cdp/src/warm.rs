@@ -5,7 +5,8 @@
 //! its tabs in it; the context goes when the export ends ([`Lease::close`],
 //! or dropped). A browser no export uses for [`IDLE_TIMEOUT`] quits; one
 //! whose connection is lost (killed, crashed) is let go of and the next
-//! export starts another.
+//! export starts another. A browser let go of is closed by its last holder
+//! ([`Warm`]'s `Drop`), never under another export still on it.
 //!
 //! The pool belongs to a [`crate::CdpRenderer`] and its clones, not to the
 //! process: the browser's handler task runs on the runtime that started it,
@@ -72,15 +73,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A running browser and its connection.
+/// A running browser and its connection. The last holder to let go of it
+/// closes it ([`Drop`]), so letting a browser go while another export still
+/// uses it ends nothing under that export.
 pub(crate) struct Warm {
-    pub(crate) browser: Browser,
-    handler: tokio::task::JoinHandle<()>,
     /// Set when the connection to the browser is lost (it quit or was
     /// killed), before the calls waiting fail ([`crate::unless_gone`]).
     pub(crate) gone: Arc<AtomicBool>,
     /// The browser's pid when it is our child.
     pid: Option<u32>,
+    /// Taken only by whoever holds the browser alone ([`close`], [`Drop`]).
+    running: Option<Running>,
+}
+
+/// What closing a browser takes.
+struct Running {
+    browser: Browser,
+    handler: tokio::task::JoinHandle<()>,
     /// Started through LaunchServices: not our child, so closing waits for
     /// its processes by profile rather than by `wait`.
     detached: bool,
@@ -108,23 +117,50 @@ impl Warm {
         let pid = browser.get_mut_child().and_then(|c| c.inner.id());
         profile.mark_warm();
         Self {
-            browser,
-            handler,
             gone,
             pid,
-            detached,
-            profile,
+            running: Some(Running {
+                browser,
+                handler,
+                detached,
+                profile,
+            }),
+        }
+    }
+
+    pub(crate) fn browser(&self) -> &Browser {
+        match &self.running {
+            Some(running) => &running.browser,
+            // Taken only from a browser held alone, so no one else sees it.
+            None => unreachable!("a browser held by another was taken out"),
         }
     }
 
     /// Connected, and its handler still runs (it stops with the runtime
     /// that started it).
     pub(crate) fn usable(&self) -> bool {
-        !self.gone.load(Ordering::Acquire) && !self.handler.is_finished()
+        !self.gone.load(Ordering::Acquire)
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|r| !r.handler.is_finished())
     }
 }
 
+/// The last holder lets go: the browser is closed in the background
+/// ([`quit`]), or at once without a runtime (killed as it drops).
 impl Drop for Warm {
+    fn drop(&mut self) {
+        let Some(running) = self.running.take() else {
+            return;
+        };
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(quit(running));
+        }
+    }
+}
+
+impl Drop for Running {
     fn drop(&mut self) {
         self.handler.abort();
     }
@@ -134,29 +170,37 @@ impl Drop for Warm {
 /// waiting without a bound once held an export until the CLI gave up after
 /// 600 s. A browser still running then is killed as it drops
 /// (chromiumoxide spawns its child with `kill_on_drop`; the profile ends
-/// every process started with it). One an export still holds (a context
-/// being disposed) is only asked to quit; it goes with that export.
+/// every process started with it).
+async fn quit(mut running: Running) {
+    let quitting = async {
+        let _ = running.browser.close().await;
+        let _ = running.browser.wait().await;
+        if running.detached {
+            wait_profile_unused(running.profile.path()).await;
+        }
+    };
+    if tokio::time::timeout(CLOSE_TIMEOUT, quitting).await.is_err() {
+        tracing::warn!("the browser did not exit after closing; killing it");
+    }
+    // Ending the profile waits on `ps` (up to 3 s).
+    let _ = tokio::task::spawn_blocking(move || drop(running)).await;
+}
+
+/// Closes a browser taken out of its slot ([`quit`]), the daemon shutting
+/// down or the browser idle. One an export still holds is asked to quit
+/// at once (shutdown), and its last holder closes it.
 async fn close(warm: Arc<Warm>) {
     match Arc::try_unwrap(warm) {
         Ok(mut warm) => {
-            let quit = async {
-                let _ = warm.browser.close().await;
-                let _ = warm.browser.wait().await;
-                if warm.detached {
-                    wait_profile_unused(warm.profile.path()).await;
-                }
-            };
-            if tokio::time::timeout(CLOSE_TIMEOUT, quit).await.is_err() {
-                tracing::warn!("the browser did not exit after closing; killing it");
+            if let Some(running) = warm.running.take() {
+                quit(running).await;
             }
-            // Ending the profile waits on `ps` (up to 3 s).
-            let _ = tokio::task::spawn_blocking(move || drop(warm)).await;
         }
         Err(shared) => {
-            let quit = shared
-                .browser
+            let quitting = shared
+                .browser()
                 .execute(chromiumoxide::cdp::browser_protocol::browser::CloseParams::default());
-            let _ = tokio::time::timeout(CLOSE_TIMEOUT, quit).await;
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, quitting).await;
         }
     }
 }
@@ -217,10 +261,8 @@ impl Pool {
                 _ => st.warm.take(),
             }
         };
-        if let Some(stale) = stale {
-            // Killed or crashed: nothing to ask; its profile ends what is left.
-            let _ = tokio::task::spawn_blocking(move || drop(stale)).await;
-        }
+        // Killed or crashed: its last holder ends what is left.
+        drop(stale);
         let started = std::time::Instant::now();
         let warm = Arc::new(Warm::start(start().await?));
         let took = started.elapsed();
@@ -265,7 +307,7 @@ impl Pool {
             .collect();
         let (mut pages, mut contexts) = (Vec::new(), 0);
         for warm in warm {
-            let targets = warm.browser.execute(GetTargetsParams::default());
+            let targets = warm.browser().execute(GetTargetsParams::default());
             if let Ok(Ok(t)) = tokio::time::timeout(CLOSE_TIMEOUT, targets).await {
                 pages.extend(
                     t.result
@@ -275,7 +317,7 @@ impl Pool {
                         .map(|t| t.url),
                 );
             }
-            let ids = warm.browser.execute(GetBrowserContextsParams::default());
+            let ids = warm.browser().execute(GetBrowserContextsParams::default());
             if let Ok(Ok(c)) = tokio::time::timeout(CLOSE_TIMEOUT, ids).await {
                 contexts += c.result.browser_context_ids.len();
             }
@@ -322,7 +364,7 @@ impl Lease {
         }
         let id = self
             .warm
-            .browser
+            .browser()
             .create_browser_context(CreateBrowserContextParams::default())
             .await?;
         self.context = Some(id.clone());
@@ -355,17 +397,27 @@ pub(crate) struct Retirer {
 }
 
 impl Retirer {
-    /// Lets the browser go for the next operation to start another (it
-    /// quit or hangs under this one), closing it in the background.
-    pub(crate) fn discard(self) {
-        let Some(warm) = self.slot.retire(&self.warm) else {
-            return;
-        };
-        drop(self);
-        // Without a runtime it goes once nothing holds it.
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(close(warm));
+    /// Whether the browser itself answers a call of its own (not a page's)
+    /// within `within`: a page that holds up its own tab leaves it
+    /// answering; a browser stopped or quit does not.
+    pub(crate) async fn answers(&self, within: Duration) -> bool {
+        if self.warm.gone.load(Ordering::Acquire) {
+            return false;
         }
+        let asking = self.warm.browser().version();
+        matches!(tokio::time::timeout(within, asking).await, Ok(Ok(_)))
+    }
+
+    /// Whether the connection to the browser is lost.
+    pub(crate) fn gone(&self) -> bool {
+        self.warm.gone.load(Ordering::Acquire)
+    }
+
+    /// Lets the browser go for the next operation to start another (it
+    /// quit or hangs under this one). Its last holder closes it: one
+    /// another export still uses goes when that export is done.
+    pub(crate) fn discard(self) {
+        drop(self.slot.retire(&self.warm));
     }
 }
 
@@ -373,14 +425,13 @@ async fn dispose(warm: &Arc<Warm>, slot: &Slot, id: BrowserContextId) {
     if !warm.usable() {
         return;
     }
-    let disposing = warm.browser.dispose_browser_context(id);
+    let disposing = warm.browser().dispose_browser_context(id);
     match tokio::time::timeout(CLOSE_TIMEOUT, disposing).await {
         Ok(Ok(())) => {}
         failed => {
             tracing::warn!(?failed, "cannot close the export's tabs; the browser goes");
-            if let Some(warm) = slot.retire(warm) {
-                close(warm).await;
-            }
+            // Its last holder closes it; the export does not wait on that.
+            drop(slot.retire(warm));
         }
     }
 }

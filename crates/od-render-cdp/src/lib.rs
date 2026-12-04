@@ -73,10 +73,15 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
 /// a new one ([`CdpRenderer::open_for`]).
 const CONTEXT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a browser kept running to open the page (context, tab,
-/// viewport, gate, load: well under a second); past it, as after any
-/// failure there, the page is opened on a new browser, within what is left
-/// of [`OPEN_TIMEOUT`]. Chromiumoxide's own wait for one command.
+/// viewport, gate, load: well under a second); past it, when the browser
+/// no longer answers ([`ANSWER_TIMEOUT`]), the page is opened on a new
+/// browser, within what is left of [`OPEN_TIMEOUT`]. Chromiumoxide's own
+/// wait for one command.
 const REUSED_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest wait for a browser kept running to answer a call of its own
+/// (`Browser.getVersion`, milliseconds) once opening a page on it failed or
+/// took too long: one that does not is hung, not held up by the page.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Browser launches tried when DevTools does not answer within the launch
 /// timeout ([`LAUNCH_TIMEOUT`] each).
@@ -408,10 +413,15 @@ impl CdpRenderer {
 
     /// [`Self::open`], for MP4 frames when `frames` ([`DRAW_SWITCHES`]).
     /// Waiting for another operation's browser to start does not count
-    /// against [`OPEN_TIMEOUT`]; starting one and opening the page do. A
-    /// browser kept running that fails to open the page (it quit, hangs or
-    /// gives an error: every failure there is the browser's) is let go of,
-    /// and the open tried once more on a new one, within what is left.
+    /// against [`OPEN_TIMEOUT`] the first time; starting one and opening the
+    /// page do, and so does every wait of the retry. A browser kept running
+    /// that fails to open the page is let go of, and the open tried once
+    /// more on a new one, within what is left, only when the failure is the
+    /// browser's: it quit, gave no context within [`CONTEXT_TIMEOUT`], failed
+    /// to make the context or the tab, or no longer answers a call of its
+    /// own within [`ANSWER_TIMEOUT`] after a page step failed or
+    /// [`REUSED_OPEN_TIMEOUT`] ran out. Otherwise the page failed, and the
+    /// browser stays for the other exports on it.
     async fn open_for(&self, target: &RenderTarget, frames: bool) -> RenderResult<Session> {
         let exe = self.executable()?;
         // Before any browser: a page that is not there is no browser's failure.
@@ -454,34 +464,60 @@ impl CdpRenderer {
             let now = std::time::Instant::now();
             let deadline =
                 *deadline.get_or_insert(now - launch_took.unwrap_or_default() + OPEN_TIMEOUT);
-            let mut limit = deadline.saturating_duration_since(now);
-            if !fresh {
-                limit = limit.min(REUSED_OPEN_TIMEOUT);
-            }
-            let gone = Arc::clone(&lease.warm().gone);
+            let limit = open_limit(deadline.saturating_duration_since(now), fresh);
             let retire = lease.retirer();
             let opening = Session::open(lease, &exe, fresh, &url, target, step_timeout);
-            match tokio::time::timeout(limit, opening).await {
+            // Only a browser that says it failed or stops answering is let go
+            // of: another export may be using it, and a page holding up its
+            // own tab (a script that never ends) is that page's failure.
+            let (error, browser_failed) = match tokio::time::timeout(limit, opening).await {
                 Ok(Ok(session)) => return Ok(session),
-                Ok(Err(_)) | Err(_) if !fresh && !retried => {
-                    retire.discard();
-                    retried = true;
-                }
-                Ok(Err((e, _))) => return Err(e),
+                Ok(Err((e, _, _))) if fresh => return Err(e),
                 Err(_) if fresh => return Err(too_slow()),
-                Err(_) if gone.load(Ordering::Acquire) => {
-                    return Err(RenderError::Failed(
-                        "the browser quit while opening the page; try again".to_owned(),
-                    ));
+                Ok(Err((e, lease, blame))) => {
+                    drop(lease);
+                    let failed = blame == Blame::Browser || !retire.answers(ANSWER_TIMEOUT).await;
+                    (e, failed)
                 }
                 Err(_) => {
-                    return Err(RenderError::Failed(format!(
-                        "the browser did not open the page within {} s; try again",
-                        OPEN_TIMEOUT.as_secs()
-                    )));
+                    let answers = retire.answers(ANSWER_TIMEOUT).await;
+                    let e = if answers {
+                        RenderError::Failed(format!(
+                            "the page did not finish loading within {} s; try again, and if it fails again, a script on the page may be holding it up",
+                            limit.as_secs_f64().ceil()
+                        ))
+                    } else if retire.gone() {
+                        RenderError::Failed(
+                            "the browser quit while opening the page; try again".to_owned(),
+                        )
+                    } else {
+                        RenderError::Failed(format!(
+                            "the browser did not open the page within {} s; try again",
+                            OPEN_TIMEOUT.as_secs()
+                        ))
+                    };
+                    (e, !answers)
                 }
+            };
+            if !browser_failed || retried {
+                return Err(error);
             }
+            retire.discard();
+            retried = true;
         }
+    }
+}
+
+/// How long opening the page may take, `left` of [`OPEN_TIMEOUT`]: on a
+/// browser kept running at most [`REUSED_OPEN_TIMEOUT`], so one that hangs
+/// leaves time to open on a new one. Chromiumoxide stops a hung load at its
+/// own 30 s, but not a tab (`new_page`: 120 s) or the viewport
+/// ([`STEP_TIMEOUT`]).
+fn open_limit(left: Duration, fresh: bool) -> Duration {
+    if fresh {
+        left
+    } else {
+        left.min(REUSED_OPEN_TIMEOUT)
     }
 }
 
@@ -981,10 +1017,21 @@ fn spent_a_launch(took: Duration) -> bool {
     took + LAUNCH_TIMEOUT * LAUNCH_ATTEMPTS + PAGE_MARGIN > OPEN_TIMEOUT
 }
 
+/// Where opening a page failed ([`Session::open`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blame {
+    /// The browser's own calls: the context or the tab.
+    Browser,
+    /// A step on the page's tab (viewport, gate, load): the page's, unless
+    /// the browser no longer answers ([`warm::Retirer::answers`]).
+    Page,
+}
+
 impl Session {
     /// Opens `target` in a tab of a context of its own of the browser
     /// `lease` holds, `fresh` when it was started for this. A failure comes
-    /// with the lease, for the caller to judge the browser.
+    /// with the lease and where it happened, for the caller to judge the
+    /// browser.
     async fn open(
         mut lease: warm::Lease,
         exe: &Path,
@@ -992,7 +1039,7 @@ impl Session {
         url: &str,
         target: &RenderTarget,
         step_timeout: Duration,
-    ) -> Result<Self, (RenderError, warm::Lease)> {
+    ) -> Result<Self, (RenderError, warm::Lease, Blame)> {
         // Chrome that cannot start its sandbox quits here (#231); one kept
         // running that quit since is the caller's to start again.
         let quit = |lease: &warm::Lease, e: RenderError| {
@@ -1006,25 +1053,25 @@ impl Session {
             Ok(Ok(id)) => id,
             Ok(Err(e)) => {
                 let e = quit(&lease, failed("opening a page")(e));
-                return Err((e, lease));
+                return Err((e, lease, Blame::Browser));
             }
             Err(_) => {
                 let e = RenderError::Failed(format!(
                     "the browser gave no answer within {} s while opening a page; try again",
                     CONTEXT_TIMEOUT.as_secs()
                 ));
-                return Err((e, lease));
+                return Err((e, lease, Blame::Browser));
             }
         };
         let params = match blank_tab(context) {
             Ok(params) => params,
-            Err(e) => return Err((e, lease)),
+            Err(e) => return Err((e, lease, Blame::Page)),
         };
-        let page = match lease.warm().browser.new_page(params).await {
+        let page = match lease.warm().browser().new_page(params).await {
             Ok(page) => page,
             Err(e) => {
                 let e = quit(&lease, failed("opening a page")(e));
-                return Err((e, lease));
+                return Err((e, lease, Blame::Browser));
             }
         };
         let mut session = Self {
@@ -1054,7 +1101,7 @@ impl Session {
                     gate.abort();
                 }
                 let Self { lease, .. } = session;
-                Err((e, lease))
+                Err((e, lease, Blame::Page))
             }
         }
     }
@@ -1300,7 +1347,10 @@ impl Session {
     async fn open_tab(&self, url: &str) -> RenderResult<Tab> {
         let params = blank_tab(self.page_context()?)?;
         let page = self
-            .step("opening a tab", self.lease.warm().browser.new_page(params))
+            .step(
+                "opening a tab",
+                self.lease.warm().browser().new_page(params),
+            )
             .await?;
         let resizing = page.execute(SetDeviceMetricsOverrideParams::new(
             i64::from(self.width),
@@ -2047,6 +2097,17 @@ mod tests {
         for s in ["disable-checker-imaging", "disable-threaded-animation"] {
             assert!(render_switches(false).any(|(k, _)| *k == s), "{s}");
         }
+    }
+
+    /// A kept browser that hangs in a step chromiumoxide does not stop at
+    /// 30 s (a tab, the viewport) is given up on in time to open on a new
+    /// one; a browser started for the open gets all that is left.
+    #[test]
+    fn a_kept_browser_gets_at_most_30_s_to_open_the_page() {
+        let s = Duration::from_secs;
+        assert_eq!(open_limit(s(90), false), s(30));
+        assert_eq!(open_limit(s(12), false), s(12));
+        assert_eq!(open_limit(s(90), true), s(90));
     }
 
     #[test]

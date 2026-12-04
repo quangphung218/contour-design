@@ -86,17 +86,24 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
     workers apart) and disposes of it when done or dropped; a context that cannot be disposed takes the browser with
     it. The browser quits after `IDLE_TIMEOUT` (60 s) without an operation, on `close_browsers` (`AppState::shutdown`:
     SIGTERM, Ctrl-C, app quit) and when the renderer drops. A browser whose connection is lost, or whose handler
-    stopped with its runtime, is let go of: the next operation starts another. A kept browser that fails or gives
-    no answer while opening the page (alive but stopped, too) is let go of as well, and the open is tried once
-    more on a new one, all within `OPEN_TIMEOUT`; the context wait is `CONTEXT_TIMEOUT` (10 s) and the whole open
-    on a kept browser `REUSED_OPEN_TIMEOUT` (30 s). Waiting for another operation's start is outside `OPEN_TIMEOUT`.
+    stopped with its runtime, is let go of: the next operation starts another. A kept browser that fails while
+    opening the page is let go of as well, and the open is tried once more on a new one, all within `OPEN_TIMEOUT`,
+    only when the failure is the browser's: it quit, gave no context within `CONTEXT_TIMEOUT` (10 s), failed to make
+    the context or the tab, or no longer answers a call of its own (`ANSWER_TIMEOUT`, 5 s) after a page step failed
+    or the open ran past `REUSED_OPEN_TIMEOUT` (30 s, `open_limit`). A page that fails (a script that never ends)
+    fails its own export only, and the browser stays. A browser let go of while other operations hold it is not
+    asked to quit: the last holder closes it (`Drop for Warm`); `close_browsers` asks at once. Waiting for another
+    operation's start is outside `OPEN_TIMEOUT` the first time; on the retry it counts against what is left.
     A daemon killed outright leaves its browser to the next start's sweep (`od-warm` mark with its pid).
     - `tests/warm.rs`: `two_exports_start_one_browser`, `an_idle_browser_quits`, `an_export_leaves_no_tab`,
       `an_export_sees_nothing_of_the_one_before`, `a_browser_killed_between_exports_is_started_again`,
       `closing_the_renderers_browsers_leaves_none`, `exports_racing_the_idle_timer_all_succeed`,
       `waiting_for_a_start_that_fails_says_nothing_of_the_sandbox`,
       `a_hung_browser_is_let_go_of_and_the_export_opens_on_a_new_one`,
-      `a_context_that_cannot_be_disposed_takes_the_browser_with_it`
+      `a_context_that_cannot_be_disposed_takes_the_browser_with_it`, `a_failing_page_leaves_the_other_export_running`,
+      `a_browser_that_hangs_while_the_page_loads_is_let_go_of`,
+      `a_browser_let_go_of_under_another_export_quits_when_it_is_done`
+    - `src/lib.rs::a_kept_browser_gets_at_most_30_s_to_open_the_page`
     - `src/lib.rs::the_sweep_ends_a_kept_browser_whose_process_is_gone`
     - `../od-server/tests/shutdown_chrome.rs::sigterm_ends_the_browser_kept_between_exports`
 
@@ -155,6 +162,9 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
   it, and a browser shared across runtimes (one per `#[tokio::test]`) waited forever once that runtime ended. Shutdown
   is the renderer's too: a process-wide "kill every kept browser" would end another test's browser mid-export
   (review of the plan for the warm browser).
+- Letting go of a browser another export still uses must not send `Browser.close`: that export then waits
+  `STEP_TIMEOUT` (60 s, #270) and fails. A page whose script never ends leaves the browser answering
+  `Browser.getVersion`; only a browser that does not is hung (review of #506).
 - A `file:` page gets no cookie and cannot register a service worker in Chrome; local storage and IndexedDB it keeps,
   and they are what a browser context of its own holds apart (`tests/warm.rs`).
 
