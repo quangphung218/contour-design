@@ -47,8 +47,13 @@ impl Default for Deps {
     }
 }
 
-pub fn routes() -> Router<AppState> {
-    routes_with(Deps::default())
+/// Routes with the Chrome renderer the other export routes share
+/// ([`crate::Platform::renderer`]).
+pub fn routes(state: &AppState) -> Router<AppState> {
+    routes_with(Deps {
+        renderer: Arc::new(state.platform.renderer.clone()),
+        ..Deps::default()
+    })
 }
 
 pub fn routes_with(deps: Deps) -> Router<AppState> {

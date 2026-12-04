@@ -83,6 +83,11 @@ path = "tests/shutdown.rs"
 name = "shutdown_sigterm"
 path = "tests/shutdown_sigterm.rs"
 
+# Alone in its binary: it signals itself (SIGTERM) and starts Chrome.
+[[test]]
+name = "shutdown_chrome"
+path = "tests/shutdown_chrome.rs"
+
 # Alone in its binary: it signals its own process (SIGTERM) during a copy.
 [[test]]
 name = "shutdown_copy"

@@ -57,7 +57,11 @@ impl Default for Deps {
 }
 
 pub fn routes(state: &AppState) -> Router<AppState> {
-    routes_with(state, Deps::default())
+    let deps = Deps {
+        renderer: Arc::new(state.platform.renderer.clone()),
+        ..Deps::default()
+    };
+    routes_with(state, deps)
 }
 
 /// Builds the routes; the media queue restores persisted tasks here.

@@ -33,9 +33,10 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::sync::Arc;
 
-/// Routes with the Chrome renderer.
-pub fn routes() -> Router<AppState> {
-    routes_with(Arc::new(od_render_cdp::CdpRenderer::new()))
+/// Routes with the Chrome renderer the other export routes share
+/// ([`crate::Platform::renderer`]).
+pub fn routes(state: &AppState) -> Router<AppState> {
+    routes_with(Arc::new(state.platform.renderer.clone()))
 }
 
 /// Routes with any renderer (tests use a fake).
