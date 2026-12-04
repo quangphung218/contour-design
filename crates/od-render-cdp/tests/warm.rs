@@ -315,38 +315,36 @@ window.requestAnimationFrame = function () { return 0; };\
 /// The browser hangs during an export, so its context cannot be disposed
 /// when the export fails: the browser goes with it. Running again later, it
 /// is not handed to the next export, which could find that export's tab
-/// and storage there.
+/// and storage there. Another export still on it is not ended under it:
+/// the browser quits once that one is done.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_context_that_cannot_be_disposed_takes_the_browser_with_it() {
     let Some(exe) = chrome() else { return };
     let dir = tempfile::tempdir().unwrap();
     let _kill = KillStarts(dir.path().to_path_buf());
-    let renderer =
-        common::renderer(&counting(dir.path(), &exe)).with_step_timeout(Duration::from_secs(3));
+    let renderer = common::renderer(&counting(dir.path(), &exe));
     let target = deck(dir.path());
     renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
     let [pid] = starts(dir.path())[..] else {
         panic!("{:?}", starts(dir.path()))
     };
 
-    let frozen = common::write(dir.path(), "frozen.html", NO_FRAMES);
-    let export = tokio::spawn({
+    let late = common::write(dir.path(), "late.html", LATE_FRAME);
+    let other = tokio::spawn({
         let renderer = renderer.clone();
+        async move { renderer.print_pdf(&late, DeckMode::Auto).await }
+    });
+    tab_opens(&renderer, "late.html").await;
+    let frozen = common::write(dir.path(), "frozen.html", NO_FRAMES);
+    // Only this export gives up early: a short step for the others failed
+    // printing on a loaded machine. Clones share the browser.
+    let export = tokio::spawn({
+        let renderer = renderer.clone().with_step_timeout(Duration::from_secs(3));
         async move { renderer.print_pdf(&frozen, DeckMode::Auto).await }
     });
     // Once its page is open (settling waits forever), the browser hangs.
-    let until = Instant::now() + Duration::from_secs(20);
-    while !renderer
-        .open_tabs()
-        .await
-        .0
-        .iter()
-        .any(|url| url.ends_with("frozen.html"))
-    {
-        assert!(Instant::now() < until, "the frozen page never opened");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    tab_opens(&renderer, "frozen.html").await;
     signal(pid, nix::sys::signal::Signal::SIGSTOP);
     let failed = tokio::time::timeout(Duration::from_secs(60), export)
         .await
@@ -363,6 +361,189 @@ async fn a_context_that_cannot_be_disposed_takes_the_browser_with_it() {
         2,
         "the browser that kept a context was handed on: {started:?}"
     );
+    let pdf = other.await.unwrap();
+    assert!(pdf.unwrap().starts_with(b"%PDF"));
+    assert!(
+        ends_within(u32::try_from(pid).unwrap(), Duration::from_secs(20)).await,
+        "the browser let go of still runs after its last export"
+    );
+    renderer.close_browsers().await;
+}
+
+/// Waits, at most 20 s, until a tab of the browsers kept running shows the
+/// page `name`.
+#[cfg(unix)]
+async fn tab_opens(renderer: &CdpRenderer, name: &str) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !renderer
+        .open_tabs()
+        .await
+        .0
+        .iter()
+        .any(|url| url.ends_with(name))
+    {
+        assert!(Instant::now() < until, "{name} never opened");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A page whose first animation frame comes 35 s late: settling it takes
+/// that long, then the export succeeds.
+#[cfg(unix)]
+const LATE_FRAME: &str = "<!doctype html><html><head><script>\
+var raf = window.requestAnimationFrame.bind(window); var held = false;\
+window.requestAnimationFrame = function (cb) {\
+if (held) { return raf(cb); } held = true;\
+return setTimeout(function () { raf(cb); }, 35000); };\
+</script></head><body><h1>Late</h1></body></html>";
+
+/// A page whose script never ends: it never loads.
+#[cfg(unix)]
+const NEVER_LOADS: &str = "<!doctype html><html><head><script>while (true) {}</script>\
+</head><body><h1>Never</h1></body></html>";
+
+/// A page that loads after its script has run for 4 s.
+#[cfg(unix)]
+const SLOW_LOAD: &str = "<!doctype html><html><head><script>\
+var until = Date.now() + 4000; while (Date.now() < until) {}\
+</script></head><body><h1>Slow</h1></body></html>";
+
+/// One export's page never loads while another export runs on the same
+/// browser: the failing one says so, and the browser, which still answers,
+/// stays for the other, which succeeds.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_page_leaves_the_other_export_running() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let _kill = KillStarts(dir.path().to_path_buf());
+    let renderer = common::renderer(&counting(dir.path(), &exe));
+    renderer
+        .print_pdf(&deck(dir.path()), DeckMode::Auto)
+        .await
+        .unwrap();
+
+    let late = common::write(dir.path(), "late.html", LATE_FRAME);
+    let started = Instant::now();
+    let other = tokio::spawn({
+        let renderer = renderer.clone();
+        async move {
+            let pdf = renderer.print_pdf(&late, DeckMode::Auto).await;
+            (pdf, started.elapsed())
+        }
+    });
+    tab_opens(&renderer, "late.html").await;
+    let never = common::write(dir.path(), "never.html", NEVER_LOADS);
+    let failed = renderer.print_pdf(&never, DeckMode::Auto).await;
+    eprintln!("the failing page: {failed:?} after {:?}", started.elapsed());
+    let (pdf, took) = other.await.unwrap();
+    eprintln!(
+        "the other export: {:?} after {took:?}",
+        pdf.as_ref().map(Vec::len)
+    );
+    assert!(pdf.unwrap().starts_with(b"%PDF"));
+    let Err(e) = failed else {
+        panic!("a page that never loads printed")
+    };
+    assert!(e.to_string().contains("a script on the page"), "{e}");
+    let started = starts(dir.path());
+    assert_eq!(
+        started.len(),
+        1,
+        "the failing page took the browser: {started:?}"
+    );
+    renderer.close_browsers().await;
+}
+
+/// The browser kept running hangs after the export's context and tab are
+/// made, while the page loads: the export lets it go once the open on a
+/// kept browser runs out (30 s) and it no longer answers, and opens the page
+/// on a new one. Waiting the whole open limit instead (90 s) leaves no
+/// time for that.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_browser_that_hangs_while_the_page_loads_is_let_go_of() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let _kill = KillStarts(dir.path().to_path_buf());
+    let renderer = common::renderer(&counting(dir.path(), &exe));
+    renderer
+        .print_pdf(&deck(dir.path()), DeckMode::Auto)
+        .await
+        .unwrap();
+    let [pid] = starts(dir.path())[..] else {
+        panic!("{:?}", starts(dir.path()))
+    };
+
+    let slow = common::write(dir.path(), "slow.html", SLOW_LOAD);
+    let started = Instant::now();
+    let export = tokio::spawn({
+        let renderer = renderer.clone();
+        async move { renderer.print_pdf(&slow, DeckMode::Auto).await }
+    });
+    tab_opens(&renderer, "slow.html").await;
+    signal(pid, nix::sys::signal::Signal::SIGSTOP);
+
+    let pdf = export.await.unwrap();
+    eprintln!("opened on a new browser in {:?}", started.elapsed());
+    assert!(pdf.unwrap().starts_with(b"%PDF"));
+    // 30 s, the 5 s question, a start and the 4 s load: about 40 s. The
+    // bound leaves a loaded runner room and stays below the 90 s limit.
+    assert!(
+        started.elapsed() < Duration::from_secs(75),
+        "{:?}",
+        started.elapsed()
+    );
+    let started = starts(dir.path());
+    assert_eq!(started.len(), 2, "{started:?}");
+    renderer.close_browsers().await;
+}
+
+/// The browser hangs under one export while another runs on it; the hang
+/// passes. The first lets it go and opens on a new browser; the other,
+/// still holding the old one, is not ended under it, and the old browser
+/// quits once that export is done.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_browser_let_go_of_under_another_export_quits_when_it_is_done() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let _kill = KillStarts(dir.path().to_path_buf());
+    let renderer = common::renderer(&counting(dir.path(), &exe));
+    let target = deck(dir.path());
+    renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
+    let [pid] = starts(dir.path())[..] else {
+        panic!("{:?}", starts(dir.path()))
+    };
+
+    let late = common::write(dir.path(), "late.html", LATE_FRAME);
+    let other = tokio::spawn({
+        let renderer = renderer.clone();
+        async move { renderer.print_pdf(&late, DeckMode::Auto).await }
+    });
+    tab_opens(&renderer, "late.html").await;
+    signal(pid, nix::sys::signal::Signal::SIGSTOP);
+    let first = tokio::spawn({
+        let renderer = renderer.clone();
+        async move { renderer.print_pdf(&target, DeckMode::Auto).await }
+    });
+    // The context wait (10 s) lets it go and a new browser starts.
+    let until = Instant::now() + Duration::from_secs(60);
+    while starts(dir.path()).len() < 2 {
+        assert!(Instant::now() < until, "no new browser started");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    signal(pid, nix::sys::signal::Signal::SIGCONT);
+
+    assert!(first.await.unwrap().unwrap().starts_with(b"%PDF"));
+    let pdf = other.await.unwrap();
+    assert!(pdf.unwrap().starts_with(b"%PDF"));
+    assert!(
+        ends_within(u32::try_from(pid).unwrap(), Duration::from_secs(20)).await,
+        "the browser let go of still runs after its last export"
+    );
+    let started = starts(dir.path());
+    assert_eq!(started.len(), 2, "{started:?}");
     renderer.close_browsers().await;
 }
 
