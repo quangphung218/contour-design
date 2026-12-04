@@ -20,7 +20,7 @@
 //! the whole start has one deadline; the caller starts the browser as its
 //! child when this way fails.
 
-use super::{LaunchError, RENDER_SWITCHES, profile_users_checked};
+use super::{LaunchError, profile_users_checked, render_switches};
 use chromiumoxide::handler::HandlerConfig;
 use chromiumoxide::{Browser, Handler};
 use od_export::RenderError;
@@ -86,12 +86,12 @@ pub(crate) fn app_bundle(exe: &Path) -> Option<PathBuf> {
 }
 
 /// Chrome's arguments, as `Browser::launch` builds them for our config.
-fn switches(profile: &Path, no_sandbox: bool) -> Vec<String> {
+fn switches(profile: &Path, no_sandbox: bool, frames: bool) -> Vec<String> {
     let mut out: Vec<String> = CHROMIUMOXIDE_DEFAULTS
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    out.extend(RENDER_SWITCHES.iter().map(|(k, v)| match v {
+    out.extend(render_switches(frames).map(|(k, v)| match v {
         Some(v) => format!("--{k}={v}"),
         None => format!("--{k}"),
     }));
@@ -185,6 +185,7 @@ pub(crate) async fn launch(
     profile: &Path,
     tmp: Option<&Path>,
     no_sandbox: bool,
+    frames: bool,
     timeout: Duration,
     request_timeout: Duration,
 ) -> Result<Option<(Browser, Handler)>, LaunchError> {
@@ -217,7 +218,7 @@ pub(crate) async fn launch(
         .arg("--env")
         .arg(format!("TMPDIR={}", tmp.display()))
         .arg("--args")
-        .args(switches(profile, no_sandbox))
+        .args(switches(profile, no_sandbox, frames))
         .kill_on_drop(true)
         .output();
     let opened = tokio::time::timeout_at(deadline.into(), opening)
@@ -339,15 +340,30 @@ mod tests {
     #[test]
     fn switches_carry_ours_and_the_sandbox_opt_out() {
         let p = Path::new("/tmp/od-chrome-x");
-        let on = switches(p, false);
+        let on = switches(p, false, true);
         assert!(on.contains(&"--user-data-dir=/tmp/od-chrome-x".to_owned()));
         assert!(
             on.contains(&"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost".to_owned())
         );
         assert!(!on.iter().any(|a| a.contains("no-sandbox")));
-        assert!(switches(p, true).contains(&"--no-sandbox".to_owned()));
+        assert!(switches(p, true, false).contains(&"--no-sandbox".to_owned()));
         let once = |a: &str| on.iter().filter(|s| *s == a).count() == 1;
         assert!(once("--no-first-run") && once("--disable-sync"), "{on:?}");
+        // MP4 frames wait for every compositor stage (#505); other exports do not.
+        let still = switches(p, false, false);
+        assert!(
+            !still
+                .iter()
+                .any(|a| a.contains("run-all-compositor-stages")),
+            "{still:?}"
+        );
+        for s in [
+            "--run-all-compositor-stages-before-draw",
+            "--disable-checker-imaging",
+            "--disable-threaded-animation",
+        ] {
+            assert!(once(s), "{s}: {on:?}");
+        }
     }
 
     #[test]
@@ -402,6 +418,7 @@ mod tests {
             exe,
             &profile,
             None,
+            false,
             false,
             Duration::from_secs(1),
             Duration::from_secs(5),

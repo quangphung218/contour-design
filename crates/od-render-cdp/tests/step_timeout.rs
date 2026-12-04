@@ -147,11 +147,18 @@ async fn a_browser_killed_during_an_export_fails_it_at_once() {
         .unwrap();
     let took = killed.elapsed();
     // Settling, as a rule; still opening the page on a slow machine; still
-    // starting under a loaded `make check` (4 s was not enough there).
+    // starting under a loaded `make check` (4 s was not enough there). Killed
+    // while starting, chromiumoxide says so in one of two ways: it saw the
+    // process exit, or the stderr it reads the websocket URL from ended first.
     let msg = match result {
         Err(RenderError::Failed(msg)) if msg.contains("the browser quit while") => msg,
         Err(RenderError::Unavailable(msg)) if msg.contains("quit before it showed the page") => msg,
         Err(RenderError::Unavailable(msg)) if msg.contains("before websocket URL") => msg,
+        Err(RenderError::Unavailable(msg))
+            if msg.contains("while resolving websocket URL") && msg.contains("end of stream") =>
+        {
+            msg
+        }
         other => panic!("{other:?}"),
     };
     eprintln!("failed {took:?} after the kill: {msg}");

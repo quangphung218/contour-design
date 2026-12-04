@@ -150,14 +150,19 @@ html,body{margin:0;background:#000}
 <script>document.title = 'no timeline here';</script>
 </body></html>"#;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_composition_without_timelines_does_not_wait_15_s() {
-    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
-        return;
-    };
+/// [`CSS_ONLY`] without its script: nothing to wait for at all.
+const NO_SCRIPT: &str = r#"<!doctype html><html><head><style>
+html,body{margin:0;background:#000}
+#stage{width:320px;height:180px;background:rgb(30,200,30)}
+</style></head><body>
+<div id="stage" data-composition-id="main" data-width="320" data-height="180" data-fps="10" data-duration="0.5"></div>
+</body></html>"#;
+
+/// How long rendering `page`'s five frames takes, start to end.
+async fn five_frames(renderer: &od_render_cdp::CdpRenderer, page: &str) -> std::time::Duration {
     let dir = tempfile::tempdir().unwrap();
     let html = dir.path().join("index.html");
-    std::fs::write(&html, CSS_ONLY).unwrap();
+    std::fs::write(&html, page).unwrap();
     let mut target = RenderTarget::new(html);
     target.width = 320;
     target.height = 180;
@@ -175,10 +180,24 @@ async fn a_composition_without_timelines_does_not_wait_15_s() {
         .await
         .unwrap();
     assert_eq!(frames.count, 5);
-    let took = started.elapsed();
-    // Under the 15 s timeline wait with room for a slow Chrome start (a
-    // Windows runner took 8.9 s).
-    assert!(took < std::time::Duration::from_secs(12), "took {took:?}");
+    started.elapsed()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_composition_without_timelines_does_not_wait_15_s() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    // Against the same film without a script, which waits for nothing: the
+    // Chrome start and the frames cost both the same, however loaded the
+    // machine (a whole render took 13.1 s under `make check`, 8.9 s on a
+    // Windows runner). The 15 s timeline wait would show as 15 s more.
+    let plain = five_frames(&renderer, NO_SCRIPT).await;
+    let took = five_frames(&renderer, CSS_ONLY).await;
+    assert!(
+        took.saturating_sub(plain) < std::time::Duration::from_secs(10),
+        "took {took:?}, {plain:?} without a script"
+    );
 }
 
 /// Declares its duration but registers the timeline 2 s late, as a slow
