@@ -120,14 +120,32 @@ const RENDER_SWITCHES: &[(&str, Option<&str>)] = &[
     ("disable-domain-reliability", None),
     ("metrics-recording-only", None),
     // A screenshot shows the page as it is: Chrome may otherwise draw a
-    // frame before every tile is rastered or every image decoded, and run
-    // transform and opacity animations off the page's own thread. On a
-    // loaded machine (CI) an MP4 frame then kept tiles of an earlier one
-    // (#505: 40–43 dB from the frame one tab captured).
-    ("run-all-compositor-stages-before-draw", None),
+    // frame before every image is decoded, and run transform and opacity
+    // animations off the page's own thread. See also [`DRAW_SWITCHES`].
     ("disable-checker-imaging", None),
     ("disable-threaded-animation", None),
 ];
+
+/// Added to [`RENDER_SWITCHES`] for MP4 frames ([`render_switches`]): no frame is drawn before every tile is
+/// rastered. Without it, on a loaded machine (CI) MP4 frames kept tiles of
+/// an earlier frame (#505: 40–43 dB from the frame one tab captured). Not
+/// on Windows: there Chrome then answered no screenshot within 30 s (CI of
+/// #505, every capture test).
+#[cfg(not(windows))]
+const DRAW_SWITCHES: &[(&str, Option<&str>)] = &[("run-all-compositor-stages-before-draw", None)];
+#[cfg(windows)]
+const DRAW_SWITCHES: &[(&str, Option<&str>)] = &[];
+
+/// The switches a browser starts with: [`RENDER_SWITCHES`], and for MP4
+/// frames (`frames`) [`DRAW_SWITCHES`] too. Only frames get those: on a
+/// machine loaded far past its cores (load 98 on 8) they held a page's
+/// settle past [`STEP_TIMEOUT`], which still exports need not risk.
+fn render_switches(
+    frames: bool,
+) -> impl Iterator<Item = &'static (&'static str, Option<&'static str>)> {
+    let draw: &[_] = if frames { DRAW_SWITCHES } else { &[] };
+    RENDER_SWITCHES.iter().chain(draw)
+}
 
 /// Why a launch failed: only a timeout is worth one more try.
 enum LaunchError {
@@ -330,9 +348,14 @@ impl CdpRenderer {
     }
 
     async fn open(&self, target: &RenderTarget) -> RenderResult<Session> {
+        self.open_for(target, false).await
+    }
+
+    /// [`Self::open`], for MP4 frames when `frames` ([`DRAW_SWITCHES`]).
+    async fn open_for(&self, target: &RenderTarget, frames: bool) -> RenderResult<Session> {
         let exe = self.executable()?;
         let launch_timeout = self.launch_timeout.unwrap_or(LAUNCH_TIMEOUT);
-        let opening = Session::open(&exe, target, self.no_sandbox, launch_timeout);
+        let opening = Session::open(&exe, target, self.no_sandbox, frames, launch_timeout);
         match tokio::time::timeout(OPEN_TIMEOUT, opening).await {
             Ok(session) => session.map(|mut s| {
                 s.step_timeout = self.step_timeout.unwrap_or(STEP_TIMEOUT);
@@ -812,6 +835,7 @@ impl Session {
         exe: &Path,
         target: &RenderTarget,
         no_sandbox: bool,
+        frames: bool,
         launch_timeout: Duration,
     ) -> RenderResult<Self> {
         let Launched {
@@ -819,7 +843,7 @@ impl Session {
             mut handler,
             profile,
             detached,
-        } = Self::launch(exe, no_sandbox, launch_timeout).await?;
+        } = Self::launch(exe, no_sandbox, frames, launch_timeout).await?;
         let gone = Arc::new(AtomicBool::new(false));
         let lost = Arc::clone(&gone);
         // In the export's span: a lost connection logs the request's id.
@@ -879,6 +903,7 @@ impl Session {
     async fn launch(
         exe: &Path,
         no_sandbox: bool,
+        frames: bool,
         launch_timeout: Duration,
     ) -> RenderResult<Launched> {
         // A cold first start (Windows scanning a fresh profile) can miss the
@@ -892,7 +917,9 @@ impl Session {
         {
             let open = Path::new(launch_services::OPEN);
             let started = std::time::Instant::now();
-            match Self::launch_detached(open, LAUNCH_SERVICES_TIMEOUT, exe, no_sandbox).await {
+            match Self::launch_detached(open, LAUNCH_SERVICES_TIMEOUT, exe, no_sandbox, frames)
+                .await
+            {
                 Detached::Started(launched) => return Ok(*launched),
                 // It took a launch's time: the child launch left gets all of its own.
                 Detached::Failed(why) => {
@@ -905,7 +932,7 @@ impl Session {
             }
         }
         loop {
-            match Self::launch_child(exe, no_sandbox, launch_timeout).await {
+            match Self::launch_child(exe, no_sandbox, frames, launch_timeout).await {
                 Err(LaunchError::Timeout(_)) if attempt < LAUNCH_ATTEMPTS => attempt += 1,
                 Err(LaunchError::Timeout(e) | LaunchError::Other(e)) => {
                     return Err(with_detached_reason(e, detached_error));
@@ -925,6 +952,7 @@ impl Session {
         timeout: Duration,
         exe: &Path,
         no_sandbox: bool,
+        frames: bool,
     ) -> Detached {
         let Some(app) = launch_services::app_bundle(exe) else {
             return Detached::Skipped;
@@ -955,6 +983,7 @@ impl Session {
             profile.path(),
             tmp.as_deref(),
             no_sandbox,
+            frames,
             timeout,
             REQUEST_TIMEOUT,
         )
@@ -1002,6 +1031,7 @@ impl Session {
     async fn launch_child(
         exe: &Path,
         no_sandbox: bool,
+        frames: bool,
         launch_timeout: Duration,
     ) -> Result<Launched, LaunchError> {
         let profile = Profile::new()
@@ -1018,7 +1048,7 @@ impl Session {
         if let Some(tmp) = tmp {
             config = config.env("TMPDIR", tmp.to_string_lossy());
         }
-        for (key, value) in RENDER_SWITCHES {
+        for (key, value) in render_switches(frames) {
             config = match value {
                 Some(value) => config.arg((*key, *value)),
                 None => config.arg(*key),
@@ -1620,7 +1650,7 @@ impl CdpRenderer {
         tokio::fs::create_dir_all(out_dir)
             .await
             .map_err(|e| RenderError::Failed(format!("{}: {e}", out_dir.display())))?;
-        let s = self.open(target).await?;
+        let s = self.open_for(target, true).await?;
         let result = tokio::time::timeout(FRAME_CAPTURE_TIMEOUT, async {
             let meta = film_ready(&s, &s.page, &options).await?;
             let duration_ms = if options.duration_ms > 0 {
@@ -1843,6 +1873,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chrome_draws_only_rastered_mp4_frames_except_on_windows() {
+        let waits = |frames| {
+            render_switches(frames).any(|(k, _)| *k == "run-all-compositor-stages-before-draw")
+        };
+        assert_eq!(waits(true), !cfg!(windows));
+        assert!(!waits(false), "still exports keep Chrome's own drawing");
+        for s in ["disable-checker-imaging", "disable-threaded-animation"] {
+            assert!(render_switches(false).any(|(k, _)| *k == s), "{s}");
+        }
+    }
+
+    #[test]
     fn frames_get_a_tab_per_30_frames_and_two_cores_up_to_four() {
         // 8 s at 30 fps on 8 cores: four tabs.
         assert_eq!(frame_tabs(240, 8), 4);
@@ -2045,7 +2087,7 @@ mod tests {
         let started = std::time::Instant::now();
         let open = Path::new(launch_services::OPEN);
         assert!(matches!(
-            Session::launch_detached(open, LAUNCH_SERVICES_TIMEOUT, &exe, false).await,
+            Session::launch_detached(open, LAUNCH_SERVICES_TIMEOUT, &exe, false, false).await,
             Detached::Skipped
         ));
         assert!(
@@ -2090,6 +2132,7 @@ mod tests {
             LAUNCH_SERVICES_TIMEOUT,
             &exe,
             no_sandbox_from_env(),
+            false,
         )
         .await
         else {
@@ -2337,7 +2380,8 @@ exec sleep 60
             let (open, profile_file, late) = late_open(dir.path());
 
             let started = std::time::Instant::now();
-            match Session::launch_detached(&open, Duration::from_secs(1), &exe, false).await {
+            match Session::launch_detached(&open, Duration::from_secs(1), &exe, false, false).await
+            {
                 Detached::Failed(_) => {}
                 Detached::Skipped => return eprintln!("skipping: `ps` cannot run here"),
                 Detached::Started(_) => panic!("a hung `open` connected"),
@@ -2383,6 +2427,7 @@ exec sleep 60
             &open,
             Duration::from_secs(20),
             &exe,
+            false,
             false,
         ));
         // Cancelled once `open` runs, as a user would while it waits.

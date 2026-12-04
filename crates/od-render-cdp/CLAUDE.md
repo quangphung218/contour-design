@@ -124,6 +124,10 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
   last frame, so a line's edge comes out a pixel apart (`motion-kpi-counters` sparklines, 9 pixels, 71 dB). Compare
   frames by PSNR, not bytes. Films with tweens outside the root timeline (`8-bit-orbit-video-template` plays some
   in real time) differ even between two one-tab captures.
+- On a loaded machine Chrome drew MP4 frames before every tile was rastered: some kept tiles of an earlier frame
+  (CI of #505, 40–43 dB). `RENDER_SWITCHES` and, for MP4 frames only, `DRAW_SWITCHES` hold the fix
+  (`render_switches`). `run-all-compositor-stages-before-draw` made every screenshot on the Windows runner go
+  unanswered for 30 s (Windows goes without it), and at load 98 on 8 cores held a still export's settle past 60 s.
 
 ## Check
 - Most launch tests run only on macOS. CI runs them in the `chrome-macos` job of `../../.github/workflows/ci.yml`,
