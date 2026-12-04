@@ -8,6 +8,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta.87] - 2026-12-04
+
 ### Highlights
 
 - **MP4 export is three times faster.** An 8 s 1080p film takes 8 s instead of 26 s (#505).
@@ -1721,7 +1723,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.86...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.87...HEAD
+[0.2.0-beta.87]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.86...v0.2.0-beta.87
 [0.2.0-beta.86]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.83...v0.2.0-beta.86
 [0.2.0-beta.83]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.82...v0.2.0-beta.83
 [0.2.0-beta.82]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.81...v0.2.0-beta.82
