@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Changed
 
+- Exports reuse one Chrome kept running a minute: a 10-slide PDF takes 0.27 s instead of 1.1 s, PPTX 1.2 s, not 2.3 s (#PR).
 - MP4 export captures frames in up to four browser tabs at once: an 8 s 1080p film now takes 8 s instead of 26 s (#505).
 
 ### Removed
