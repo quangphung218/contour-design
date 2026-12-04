@@ -280,14 +280,15 @@ impl AppState {
     /// Ends what the daemon started that would outlive it: running agents
     /// (stopped as by Stop, their turns recorded as canceled with
     /// `app_quit`: Contour was quit, QA-114) and the
-    /// terminal tabs' shells and their jobs. Call once the server stopped
-    /// serving. The runs' [`Stopped`]: the terminal tabs write nothing in
-    /// the data folder.
+    /// terminal tabs' shells and their jobs, and the browser kept running
+    /// between exports. Call once the server stopped serving. The runs'
+    /// [`Stopped`]: the terminal tabs write nothing in the data folder.
     pub async fn shutdown(&self) -> Stopped {
         self.store.stop_long_work();
-        let (stopped, (), ()) = tokio::join!(
+        let (stopped, (), (), ()) = tokio::join!(
             self.runs.stop_all(),
             self.platform.terminals.close_all(),
+            self.platform.renderer.close_browsers(),
             long_work_ended(&self.store, LONG_WORK_LIMIT)
         );
         stopped

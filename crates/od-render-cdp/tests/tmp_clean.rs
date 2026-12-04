@@ -210,10 +210,13 @@ async fn inner_renders() {
     // Fails after Chrome started: the page file is gone.
     let missing = RenderTarget::new(dir.path().join("missing.html"));
     assert!(renderer.print_pdf(&missing, DeckMode::Auto).await.is_err());
-    // Given up on midway (a request timed out, the client went away).
+    // Given up on midway (a request timed out, the client went away), on
+    // a renderer of its own: its browser is still starting then, not the
+    // one kept running above.
+    let fresh = common::renderer(&find_chrome().expect("Chrome is required"));
     let dropped = tokio::time::timeout(
         Duration::from_millis(400),
-        renderer.print_pdf(&target, DeckMode::Auto),
+        fresh.print_pdf(&target, DeckMode::Auto),
     )
     .await;
     drop(dropped);

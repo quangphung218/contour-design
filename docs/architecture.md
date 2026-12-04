@@ -128,13 +128,16 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 ### 6. Export
 
 - UI: `crates/od-ui/src/app/export_menu.rs:run_export` → `POST /api/projects/{id}/export/{kind}`.
-- Server: `crates/od-server/src/routes/export/mod.rs:routes` builds `CdpRenderer::new`;
+- Server: `crates/od-server/src/routes/export/mod.rs:routes` takes the daemon's one `CdpRenderer`
+  (`crates/od-server/src/routes/platform/mod.rs:Platform::renderer`, shared with the media and PPTX routes);
   handlers `export_html`, `archive`, `export_pdf`, `export_image`, `export_pptx`;
   MP4 in `crates/od-server/src/routes/media/mp4.rs:export_mp4`; a film already rendered into the project
   from the same source (`crates/od-server/src/routes/media/renders.rs:reusable`) is handed over, not captured again.
 - No browser: `od-export` (standalone HTML, ZIP, PDF/PPTX from PNGs).
 - Browser: `crates/od-export/src/renderer.rs:Renderer` → `crates/od-render-cdp/src/lib.rs:CdpRenderer`
-  → `Session::open` → `Session::launch` (`find_chrome`).
+  → `open_for` → `crates/od-render-cdp/src/warm.rs:Pool::lease` (the browser kept running, or
+  `Session::launch` (`find_chrome`)) → `Session::open` (a browser context and tab of the export's own).
+  The browser quits after 60 s without an export, and on `AppState::shutdown`.
 
 ## State: where it lives, who writes it
 
@@ -152,7 +155,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 | App URL | `<data>/daemon-app.url` | desktop only, `apps/desktop/src/data_lock.rs:record_app_url` |
 | MP4 render records | `<data>/media-renders/<project>.json` (film path → render key, sha256, source) | `crates/od-server/src/routes/media/renders.rs:note` (Motion render, MP4 export with `output`); `forget` on project delete |
 | Downloaded MP4s | `<data>/mp4-cache/<sha256(render key, app version)>.mp4`, at most 1 GiB, film used longest ago removed first; a deleted project's films stay until then | `crates/od-server/src/routes/media/renders.rs:keep_film` (MP4 export download), read by `cached_film` |
-| Chrome profiles | temp dir, one per render | `crates/od-render-cdp/src/lib.rs:Profile::new`; cleaned by `sweep_stale_profiles` |
+| Chrome profiles | temp dir, one per browser start (kept running between renders, marked `od-warm` with the daemon's pid) | `crates/od-render-cdp/src/lib.rs:Profile::new`; cleaned by `sweep_stale_profiles` |
 
 `localStorage` in od-ui holds UI state only (layout, tabs, unsent text). The daemon never reads it.
 
@@ -174,8 +177,9 @@ Nothing leaves the machine: the user copies or attaches what these give.
   outside its start-up list), and `runs.rs` instruments its `TaskTracker` tasks;
   `crates/od-runtime/src/engine.rs:RunEngine::launch` adds `run{run_id, agent, project}`,
   and `finish` logs a failed run's category, exit code and reason (one line, 300 characters) there;
-  `crates/od-render-cdp/src/lib.rs` instruments the CDP handler and request
-  interception tasks. Error answers log their code and message in the span
+  `crates/od-render-cdp/src/lib.rs` instruments the request interception
+  tasks (the CDP handler outlives the export that started its browser, so it
+  runs outside any request's span: `src/warm.rs:Warm::start`). Error answers log their code and message in the span
   (`crates/od-server/src/error.rs:log_answer`).
   - `crates/od-server/tests/request_id.rs::every_line_of_a_failed_export_carries_its_request_id`
   - `crates/od-server/tests/request_id.rs::a_runs_lines_carry_its_run_id_and_the_request_that_started_it`

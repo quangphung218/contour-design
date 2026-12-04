@@ -14,7 +14,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 - Project locations: `src/routes/manage/locations.rs:put`.
 - Runs: `src/routes/runs.rs:create` → `prepare_and_launch`; SSE `src/routes/runs.rs:events`.
 - Files: `src/routes/files.rs:upload`, `release_drafts`; file ops in `src/routes/file_ops.rs`.
-- Export: `src/routes/export/mod.rs:routes` (renderer is `od_render_cdp::CdpRenderer`).
+- Export: `src/routes/export/mod.rs:routes` (renderer is the daemon's one `od_render_cdp::CdpRenderer`,
+  `src/routes/platform/mod.rs:Platform::renderer`, shared with media and PPTX; `AppState::shutdown` ends its browser).
 
 ## Invariants
 1. Every read-modify-write of `app-config.json` holds `CONFIG_LOCK` (`src/routes/ui.rs`).

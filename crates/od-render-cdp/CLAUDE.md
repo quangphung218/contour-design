@@ -6,12 +6,14 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
 ## Owns
 - Finding Chrome (`src/lib.rs:find_chrome`, env `OD_CHROME_PATH`) and starting it.
 - The throwaway profile: mark, abandon, sweep (`src/lib.rs:Profile`).
+- The browser kept running between operations, one browser context per operation (`src/warm.rs`).
 - Page settle, animations, captures (`src/script.rs`), ffmpeg helpers.
 
 ## Entry points
 - `src/lib.rs:CdpRenderer` (`impl Renderer`), built by od-server in `routes/export`, `routes/media`, `routes/w3`.
-- Every browser starts in one place: `src/lib.rs:Session::open` → `Session::launch`
+- Every browser starts in one place: `src/lib.rs:CdpRenderer::open_for` → `src/warm.rs:Pool::lease` → `Session::launch`
   → macOS `Session::launch_detached` (via `src/launch_services.rs:launch`), else or on failure `Session::launch_child`.
+  The page opens in `Session::open`, in a browser context of the operation's own.
 
 ## Invariants
 1. On macOS an `.app` bundle's binary starts through `/usr/bin/open -n -g -a` (LaunchServices),
@@ -35,7 +37,8 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
    - `src/lib.rs::a_render_cancelled_while_launch_services_opens_ends_the_late_browser` (macOS)
 7. Every new profile sweeps stale ones (`src/lib.rs:sweep_stale_profiles`).
    - `src/lib.rs::the_sweep_ends_what_runs_on_a_profile_given_up_on`, `tests/tmp_clean.rs::renders_leave_tmpdir_empty`
-8. Close of a detached browser waits until nothing uses the profile, capped at 10 s (`wait_profile_unused`).
+8. Close of a browser (idle, or `close_browsers`) is capped at 10 s (`CLOSE_TIMEOUT`), then it is killed; a detached
+   one waits until nothing uses the profile (`wait_profile_unused`). An export never waits on it.
    - `tests/stuck_exit.rs::a_browser_that_never_exits_does_not_hang_the_export`
 9. The failure reason survives the retry: an empty child error keeps LaunchServices' reason (`with_detached_reason`).
    - `src/lib.rs::a_child_that_says_nothing_keeps_why_launch_services_failed`
@@ -46,7 +49,8 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
     - `src/launch_services.rs::unquarantine_clears_a_bundle_all_the_way_down`
 12. Every CDP call after the page opens is bounded by `STEP_TIMEOUT` (60 s, `Session::step`); a lost
     connection ends the handler task, which fails every call waiting at once (`unless_gone`). Failure goes
-    through `Session::close` like any other.
+    through `Session::close` like any other. The handler runs outside any export's span (it outlives the export
+    that started the browser).
     - `tests/step_timeout.rs::a_page_that_never_settles_fails_every_export_in_time`
     - `tests/step_timeout.rs::a_browser_killed_during_an_export_fails_it_at_once` (unix)
     - `src/lib.rs::a_command_past_chromiumoxides_wait_says_so_in_words`; QA e2e `e2e/qa/export.qa.mjs:"EXP-16"`
@@ -76,6 +80,25 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
     - `src/lib.rs::frames_get_a_tab_per_30_frames_and_two_cores_up_to_four`, `segments_cover_every_frame_once_in_order`
     - `tests/motion_templates.rs::frames_captured_in_tabs_match_frames_captured_in_one`, `a_tab_failing_midway_fails_the_film` (real Chrome)
     - `tests/tmp_clean.rs::renders_leave_tmpdir_empty` (frames in four tabs, one failing)
+16. One browser per renderer and launch (`warm::Key`: executable, sandbox, MP4 frames) is kept running between
+    operations (`src/warm.rs:Pool`); clones share it, od-server has one (`Platform::renderer`). Each operation opens
+    its tabs in a browser context of its own (`Lease::context`, `blank_tab`: storage, cookies, cache and service
+    workers apart) and disposes of it when done or dropped; a context that cannot be disposed takes the browser with
+    it. The browser quits after `IDLE_TIMEOUT` (60 s) without an operation, on `close_browsers` (`AppState::shutdown`:
+    SIGTERM, Ctrl-C, app quit) and when the renderer drops. A browser whose connection is lost, or whose handler
+    stopped with its runtime, is let go of: the next operation starts another. A kept browser that fails or gives
+    no answer while opening the page (alive but stopped, too) is let go of as well, and the open is tried once
+    more on a new one, all within `OPEN_TIMEOUT`; the context wait is `CONTEXT_TIMEOUT` (10 s) and the whole open
+    on a kept browser `REUSED_OPEN_TIMEOUT` (30 s). Waiting for another operation's start is outside `OPEN_TIMEOUT`.
+    A daemon killed outright leaves its browser to the next start's sweep (`od-warm` mark with its pid).
+    - `tests/warm.rs`: `two_exports_start_one_browser`, `an_idle_browser_quits`, `an_export_leaves_no_tab`,
+      `an_export_sees_nothing_of_the_one_before`, `a_browser_killed_between_exports_is_started_again`,
+      `closing_the_renderers_browsers_leaves_none`, `exports_racing_the_idle_timer_all_succeed`,
+      `waiting_for_a_start_that_fails_says_nothing_of_the_sandbox`,
+      `a_hung_browser_is_let_go_of_and_the_export_opens_on_a_new_one`,
+      `a_context_that_cannot_be_disposed_takes_the_browser_with_it`
+    - `src/lib.rs::the_sweep_ends_a_kept_browser_whose_process_is_gone`
+    - `../od-server/tests/shutdown_chrome.rs::sigterm_ends_the_browser_kept_between_exports`
 
 ## Traps
 - Headless Chrome as our child woke GoogleUpdater, and macOS asked for App Management on every update.
@@ -128,6 +151,12 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
   (CI of #505, 40–43 dB). `RENDER_SWITCHES` and, for MP4 frames only, `DRAW_SWITCHES` hold the fix
   (`render_switches`). `run-all-compositor-stages-before-draw` made every screenshot on the Windows runner go
   unanswered for 30 s (Windows goes without it), and at load 98 on 8 cores held a still export's settle past 60 s.
+- The browser kept running is the renderer's, not the process's: its handler task runs on the runtime that started
+  it, and a browser shared across runtimes (one per `#[tokio::test]`) waited forever once that runtime ended. Shutdown
+  is the renderer's too: a process-wide "kill every kept browser" would end another test's browser mid-export
+  (review of the plan for the warm browser).
+- A `file:` page gets no cookie and cannot register a service worker in Chrome; local storage and IndexedDB it keeps,
+  and they are what a browser context of its own holds apart (`tests/warm.rs`).
 
 ## Check
 - Most launch tests run only on macOS. CI runs them in the `chrome-macos` job of `../../.github/workflows/ci.yml`,

@@ -22,10 +22,15 @@ use axum::{Extension, Router};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-/// Shared state of the platform routes.
+/// Shared state of the platform routes, and the Chrome renderer every
+/// export route shares.
 #[derive(Clone)]
 pub struct Platform {
     pub terminals: Arc<od_term::Terminals>,
+    /// One renderer for the export, media and PPTX routes, so they share
+    /// the browser it keeps running between exports; [`AppState::shutdown`]
+    /// ends that browser.
+    pub renderer: od_render_cdp::CdpRenderer,
 }
 
 impl Platform {
@@ -40,6 +45,7 @@ impl Platform {
                 shell,
                 ..od_term::TermConfig::default()
             })),
+            renderer: od_render_cdp::CdpRenderer::new(),
         }
     }
 }
