@@ -45,8 +45,15 @@ const HOST: &str = r#"<!doctype html><html><head><style>body{margin:0}</style></
 <script>
   window.__msgs = [];
   const frame = document.getElementById('f');
+  // Test hook: the next message of a type named here is recorded that many
+  // ms late, as when a CDP call runs ahead of a message still queued.
+  window.__late = {};
   window.addEventListener('message', (e) => {
-    if (e.source === frame.contentWindow) window.__msgs.push(e.data);
+    if (e.source !== frame.contentWindow) return;
+    const late = e.data && window.__late[e.data.type];
+    if (!late) return window.__msgs.push(e.data);
+    delete window.__late[e.data.type];
+    setTimeout(() => window.__msgs.push(e.data), late);
   });
   window.__load = (html) => { window.__msgs = []; frame.srcdoc = html; return true; };
   // As bytes from a URL, like the daemon serves it (BOM, quirks mode).
@@ -57,26 +64,42 @@ const HOST: &str = r#"<!doctype html><html><head><style>body{margin:0}</style></
     return true;
   };
   window.__send = (msg) => { frame.contentWindow.postMessage(msg, '*'); return true; };
+  // The messages from index `since` on, as `type` or `type=active`.
+  window.__seen = (since) => window.__msgs.slice(since).map((m) =>
+    m && m.active !== undefined ? m.type + '=' + m.active : m && m.type);
   // First message of `type` at index >= since that passes `pred`.
   // Every poll of `__after` counts: a stalled step shows whether the
-  // page's timers still run.
+  // page's timers still run. A timeout says what came instead and the
+  // longest gap between two polls (the page itself held up, or the frame
+  // sent nothing).
   window.__ticks = 0;
   window.__after = (type, since, pred, ms) => new Promise((resolve, reject) => {
     const t0 = Date.now();
+    let last = t0;
+    let gap = 0;
     (function tick() {
       window.__ticks++;
+      const now = Date.now();
+      gap = Math.max(gap, now - last);
+      last = now;
       for (let i = since; i < window.__msgs.length; i++) {
         const m = window.__msgs[i];
         if (m && m.type === type && (!pred || pred(m))) return resolve(m);
       }
-      if (Date.now() - t0 > ms) return reject(new Error('timeout waiting for ' + type));
+      if (now - t0 > ms) {
+        return reject(new Error('timeout waiting for ' + type + ' in ' + ms + ' ms; seen: ' +
+          JSON.stringify(window.__seen(since).slice(-20)) + '; longest gap between polls ' +
+          gap + ' ms'));
+      }
       setTimeout(tick, 10);
     })();
   });
+  // The deck's state after `msg`, with what came since (`seen`).
   window.__nav = async (msg) => {
     const since = window.__msgs.length;
     window.__send(Object.assign({ type: 'od:slide', protocolVersion: 1 }, msg));
-    return (await window.__after('od:slide-state', since, null, 8000)).active;
+    const active = (await window.__after('od:slide-state', since, null, 8000)).active;
+    return { active, seen: window.__seen(since) };
   };
 </script></body></html>"#;
 
@@ -257,11 +280,25 @@ impl Harness {
         self.eval("window.__msgs.length").await.as_u64().unwrap()
     }
 
+    /// Sends `od:slide` with `msg` and returns the first state after it.
+    /// What came since goes to stderr, shown when the test fails.
     async fn nav(&self, msg: Value) -> i64 {
-        self.eval(&format!("window.__nav({msg})"))
-            .await
+        let got = self.eval(&format!("window.__nav({msg})")).await;
+        eprintln!("nav {msg}: seen {}", got["seen"]);
+        got["active"]
             .as_i64()
-            .unwrap_or_else(|| panic!("no state after {msg}"))
+            .unwrap_or_else(|| panic!("no state after {msg}: {got}"))
+    }
+
+    /// Waits for `od:deck-ready` and the slide state the bridge posts right
+    /// after it. The two are separate messages: one waits for both before
+    /// [`Self::nav`], or that state (slide 0), arriving after `nav` took
+    /// its start, is taken for the answer (ubuntu CI, runs 46916123557 and
+    /// 46623858224: `go 2` gave 0).
+    async fn deck_ready(&self, ms: u64) -> Value {
+        let ready = self.wait("od:deck-ready", "null", ms).await;
+        self.wait("od:slide-state", "null", ms).await;
+        ready
     }
 
     /// Presses a real key inside the frame and waits for the deck to report
@@ -524,6 +561,7 @@ async fn bridge_pass() {
     };
     deck_navigation(&h).await;
     keyless_deck_and_foreign_messages(&h).await;
+    a_late_first_state_is_no_answer(&h).await;
     late_decks_are_announced(&h).await;
     carousels_are_not_decks(&h).await;
     selection_snapshot_and_size(&h).await;
@@ -539,7 +577,7 @@ async fn bridge_pass() {
 
 async fn deck_navigation(h: &Harness) {
     h.load(&template("simple-deck/example.html")).await;
-    let ready = h.wait("od:deck-ready", "null", 10_000).await;
+    let ready = h.deck_ready(10_000).await;
     assert_eq!(ready["count"], 6, "{ready}");
     assert_eq!(ready["protocolVersion"], 1);
     let first = h.wait("od:slide-state", "null", 5_000).await;
@@ -588,9 +626,19 @@ async fn keyless_deck_and_foreign_messages(h: &Harness) {
       <script>window.postMessage({ type: 'od:slide', action: 'last' }, '*');</script>
     </body></html>";
     h.load(html).await;
-    let ready = h.wait("od:deck-ready", "null", 5_000).await;
+    let ready = h.deck_ready(5_000).await;
     assert_eq!(ready["count"], 4);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Had the page's own `od:slide` moved the deck, its state would come
+    // within 2.2 s: the bridge presses a key, waits 700 ms for the deck
+    // (`STEP_TIMEOUT_MS`), scrolls itself and waits at most 1.5 s for the
+    // slide to hold (`waitStable`).
+    let moved = h
+        .eval(
+            "window.__after('od:slide-state', 0, (m) => m.active !== 0, 3000)\
+             .then((m) => m.active, () => null)",
+        )
+        .await;
+    assert_eq!(moved, Value::Null, "self-posted od:slide navigated");
     let since = h.msg_count().await;
     h.eval("window.__send({ type: 'od:slide-state-request' })")
         .await;
@@ -624,7 +672,7 @@ async fn keyless_deck_and_foreign_messages(h: &Harness) {
       <section class='slide'>three</section><section class='slide'>four</section>
     </body></html>";
     h.load_keyed(body_box, Some("body-box")).await;
-    let ready = h.wait("od:deck-ready", "null", 5_000).await;
+    let ready = h.deck_ready(5_000).await;
     assert_eq!(ready["count"], 4);
     assert_eq!(h.nav(json!({ "action": "go", "index": 2 })).await, 2);
     assert_eq!(h.nav(json!({ "action": "next" })).await, 3);
@@ -636,6 +684,24 @@ async fn keyless_deck_and_foreign_messages(h: &Harness) {
     );
     h.eval("document.body.style.height = ''; window.scrollTo(0, 0); true")
         .await;
+}
+
+/// The slide state the bridge posts right after `od:deck-ready` can reach
+/// the host after the next command went out: here it is held back 300 ms,
+/// and the deck (keys ignored, so the bridge scrolls after 700 ms) still
+/// answers `go 2` with slide 2, not with that first state.
+async fn a_late_first_state_is_no_answer(h: &Harness) {
+    let html = r"<!doctype html><html><head><style>
+      body{margin:0} .slide{height:100vh;box-sizing:border-box}
+    </style></head><body>
+      <section class='slide'>one</section><section class='slide'>two</section>
+      <section class='slide'>three</section><section class='slide'>four</section>
+    </body></html>";
+    h.eval("window.__late['od:slide-state'] = 300; true").await;
+    h.load_keyed(html, Some("late-first-state")).await;
+    let ready = h.deck_ready(5_000).await;
+    assert_eq!(ready["count"], 4);
+    assert_eq!(h.nav(json!({ "action": "go", "index": 2 })).await, 2);
 }
 
 /// A deck whose slides render after `load` is still announced.
@@ -1012,11 +1078,12 @@ async fn bridge_runs_before_any_author_markup(h: &Harness) {
                 .await;
             let inspected = h
                 .eval(&format!(
-                    "window.__after('od:inspect-result', {since}, null, 5000).catch(() => null)"
+                    "window.__after('od:inspect-result', {since}, null, 5000)\
+                     .catch((e) => ({{ why: String(e && e.message) }}))"
                 ))
                 .await;
             if inspected["key"] != KEY {
-                wrong.push("the bridge lost its key".to_owned());
+                wrong.push(format!("the bridge lost its key ({})", inspected["why"]));
             }
         }
         if !wrong.is_empty() {
@@ -1054,11 +1121,14 @@ async fn reload_loops_are_stopped(h: &Harness) {
         let blocked = h.wait("od:redirect-loop-blocked", "null", 15_000).await;
         assert!(blocked["hops"].as_u64().unwrap() > 15, "{blocked}");
         // The host stays responsive and the frame has stopped reloading.
+        // No time limit on the answer: the sandboxed frame has a renderer
+        // of its own, so a frame still reloading would not slow the host
+        // (a frame busy for 3 s left `1 + 1` at under 1 ms), while a busy
+        // runner did (macos-15, run 47235522411: over 1 s). The count is
+        // what sees a frame that kept reloading.
         let settled = h.msg_count().await;
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        let t0 = Instant::now();
         assert_eq!(h.eval("1 + 1").await, json!(2));
-        assert!(t0.elapsed() < Duration::from_secs(1));
         assert_eq!(h.msg_count().await, settled, "frame kept reloading: {page}");
         eprintln!("loop stopped after {:?}: {page:.60}", started.elapsed());
     }
@@ -1204,14 +1274,18 @@ async fn bundled_decks_stay_decks() {
         eprintln!("deck {i}: {}", path.display());
         // A fresh key per load, like the app: quick loads are not a loop.
         h.load_keyed(html, Some(&format!("deck{i}"))).await;
-        let ready = h
-            .eval("window.__after('od:deck-ready', 0, null, 8000).then(() => true, () => false)")
+        // Null once announced, else why not (what came, the longest gap).
+        let why = h
+            .eval(
+                "window.__after('od:deck-ready', 0, null, 8000)\
+                 .then(() => null, (e) => String(e && e.message))",
+            )
             .await;
-        if ready == json!(true) {
+        if why.is_null() {
             in_a_row = 0;
         } else {
             in_a_row += 1;
-            missed.push(path.display().to_string());
+            missed.push(format!("{}: {why}", path.display()));
         }
     }
     h.close().await;
