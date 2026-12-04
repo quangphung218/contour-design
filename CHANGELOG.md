@@ -8,6 +8,13 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Highlights
+
+- **MP4 export is three times faster.** An 8 s 1080p film takes 8 s instead of 26 s (#505).
+- **Exports start at once.** One Chrome stays warm for a minute: a 10-slide PDF takes 0.27 s, not 1.1 s (#506).
+- **An agent's edit is never lost.** Edits made during Restore, Manual edit or Save are kept in History (#502).
+- **Deleting a project stops its agents first.** Nothing keeps writing into the folder moved to the Trash (#497).
+
 ### Changed
 
 - Exports reuse one Chrome kept running a minute: a 10-slide PDF takes 0.27 s instead of 1.1 s, PPTX 1.2 s, not 2.3 s (#506).
@@ -22,7 +29,7 @@ All notable changes to Contour are recorded here. The format follows
 - An export whose page never loads no longer makes another export running at the same time fail a minute later (#508).
 - An agent's edit to a page made during a Restore, Manual edit or Save is kept in History or refused, never silently overwritten (#502).
 - Deleting a project now stops its running agents first, so none keeps writing into the folder moved to the Trash (#497).
-- Leaving the Studio while its tab bar was measuring no longer panics the page.
+- Leaving the Studio while its tab bar was measuring no longer panics the page (#498).
 - A message sent while a new project's Studio is still opening no longer stays on "Starting the agent…" after its turn ends (#496).
 
 ## [0.2.0-beta.86] - 2026-12-03
