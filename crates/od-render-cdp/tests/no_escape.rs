@@ -105,6 +105,12 @@ async fn page_cannot_frame_local_files_or_reach_ip_literals() {
 /// tabs: no frame shows red, the listener gets nothing. Without the gate in
 /// `open_tab`, frames 30–59 (the second tab's) show red and `localhost` is
 /// reached.
+///
+/// The listener is asked by `fetch`, not `<img>`: with a blocked `<img>`
+/// beside the blocked frame, a tab drew no more animation frames now and
+/// then under `run-all-compositor-stages-before-draw` (MP4's
+/// `DRAW_SWITCHES`), and the film failed after 60 s (review of #511: 5 of
+/// 15 runs; none with `fetch`, none without the switch).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mp4_tabs_cannot_frame_local_files_or_reach_ip_literals() {
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
@@ -121,10 +127,9 @@ async fn mp4_tabs_cannot_frame_local_files_or_reach_ip_literals() {
         format!(
             r#"<!doctype html><body style="margin:0;background:rgb(0,0,255)">
 <div data-composition-id="main" data-width="320" data-height="180" data-duration="2">
-<iframe src="{local_url}" style="position:fixed;inset:0;border:0;width:100vw;height:100vh"></iframe>
-<img src="http://127.0.0.1:{port}/ping.png">
-<img src="http://localhost:{port}/ping.png"></div>
+<iframe src="{local_url}" style="position:fixed;inset:0;border:0;width:100vw;height:100vh"></iframe></div>
 <script>
+for (const host of ["127.0.0.1", "localhost"]) fetch(`http://${{host}}:{port}/ping`).catch(() => {{}});
 window.__timelines = {{ main: {{ duration: () => 2, pause() {{}}, seek(t) {{}} }} }};
 </script></body>"#
         ),
