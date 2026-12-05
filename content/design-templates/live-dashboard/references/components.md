@@ -201,7 +201,7 @@ at a time; subsequent calls reset the timer.
 <div class="callout">
   <div class="emj">💡</div>
   <div>
-    <div><strong>This page is a Live Artifact.</strong> Numbers below are pulled from
+    <div><strong>This page shows live data.</strong> Numbers below are pulled from
     your <strong>Acme Studio</strong> Notion workspace via the Composio connector.</div>
     <small>Refreshes on demand or when the page opens. Last 7 days only.</small>
   </div>

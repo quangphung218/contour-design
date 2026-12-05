@@ -9,6 +9,7 @@ All notable changes to Contour are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- The Live dashboard template no longer calls itself a Live Artifact, a feature Contour removed; the name guard now checks templates too.
 
 - History labels the agent's page AI, not Manual, marks the page on disk as current, and Helix numbers its four slides right (#515).
 

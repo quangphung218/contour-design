@@ -14,7 +14,6 @@ allow CHANGELOG.md                # the history: what each release removed
 allow docs/parity.md              # scores each original feature, removed ones too
 allow docs/decisions.md           # decisions #15, #16, #17 remove these
 allow docs/qa/**                  # QA records of past builds, as they ran
-allow content/**                  # OpenDesign's content, vendored (Vibe, Hermes are design words there)
 allow .claude/**                  # vendored agent skills
 allow NOTICE                      # upstream file names in the modified-files list
 allow THIRD-PARTY-LICENSES        # upstream texts
@@ -24,11 +23,13 @@ allow scripts/tests/stale_names_test.sh  # its test (this list and the script ar
 
 # decision #15 (beta.85)
 gen[-_ ]?ui
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/STATUS.md                  # "Removed features" row
   docs/features.md                # "Removed" section
   docs/spec.md                    # the original's `genui.surfaces`, ignored
   crates/od-content/src/plugins.rs  # test: a plugin declaring a surface still loads
 crystalli[sz]e
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/STATUS.md                  # "Removed features" row
   docs/features.md                # "Removed" section
 live[-_ ]artifacts?
@@ -41,70 +42,89 @@ live[-_ ]artifacts?
   crates/od-store/src/paths.rs    # .live-artifacts: old data, reserved, never read
   crates/od-ui/src/app/manage.rs  # an old live-artifact project still lists
   crates/od-ui/src/app/studio.rs  # an old live artifact's tab is dropped
+  content/design-templates/social-media-dashboard/example.html  # sample posts about another product
+  content/plugins/_official/scenarios/od-new-generation/examples/saas-landing.html  # sample landing copy
+  content/skills/swiss-user-research-video-template/SKILL.md  # "live artifact": a page in general
 
 # decision #16 (beta.85): Tavily research and eleven agent CLIs
 tavily
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/STATUS.md                  # "Removed features" row
   docs/features.md                # old keys are skipped and kept
   crates/od-media/src/*.rs        # an old Tavily key is skipped when read, kept on save
 hermes
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   docs/spec.md                    # the original's MCP install table
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 kilo
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/STATUS.md                  # "Removed features": a config naming kilo is refused
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
   crates/od-server/src/doctor.rs  # test: a retired id on PATH is not an agent
 vibe
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   docs/spec.md                    # the original's MCP install table
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 trae
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   docs/spec.md                    # the original's MCP install table
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 reasonix
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   docs/spec.md                    # the original's MCP install table
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 deepseek[-_ ]?harness
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   docs/spec.md                    # the original's ACP agents
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 mimo
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
   crates/od-contracts/src/byok_presets.rs  # Xiaomi's MiMo model, a BYOK preset (not the CLI)
   crates/od-ui/locales/pl.txt     # Polish "mimo to" (anyway)
 codebuddy
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 atomcode
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 grok[-_ ]?build                   # the CLI; Grok the xAI model stays a BYOK preset
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 deepseek[-_ ]?tui
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   docs/features.md                # "Agents": not in Contour
   docs/troubleshooting.md         # a retired agent is named and refused
   crates/od-contracts/src/runs.rs # retired agent ids, named when refused
 
 # decision #17 (beta.87)
 board view
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   crates/od-ui/src/app/projects.rs  # a browser that saved the board view opens the grid
 FirstArtifactHint
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
 MissingBrandFontsBanner
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
 export[-_ ]?jsx|jsx export|react \(jsx\)
+  content/**                      # vendored OpenDesign content: a design word there, not the feature
   crates/od-ui/src/app/export_menu.rs  # says why the menu has no JSX item

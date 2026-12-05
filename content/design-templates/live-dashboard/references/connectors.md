@@ -1,6 +1,6 @@
 # Connectors
 
-`live-dashboard` is a **Live Artifact**. The values it shows are not
+`live-dashboard` is a **live dashboard**. The values it shows are not
 hard-coded — they are polled from a connector at runtime. The OD daemon
 (0.4.0+) ships a Composio connector catalog and a `connectors.json`
 contract that artifacts emit alongside `index.html`.
