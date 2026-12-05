@@ -64,6 +64,15 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    history cannot record, is refused before the disk changes.
    - `src/history_tests.rs::a_write_keeps_what_the_page_held`, `::a_write_over_a_page_that_is_not_utf8_leaves_it`,
      `::a_write_whose_page_cannot_be_kept_leaves_it`
+   A page kept that the store did not write (before a write, a restore, an edit, a comment, the retry of invariant 18,
+   or as History opens) is kept as its writer was (`Store::kept`, QA-127): changed (its `mtime`; during the store's
+   operation: now) since a run of the project still going started, an AI version; else manual. The store learns the
+   runs from `Store::set_live_runs`, which `od_server::router` sets from its registry. Its own writes stay manual.
+   History marks current the version holding the page on disk (`versions::mark_page_current`, QA-128): the history's
+   current when it holds it, else the newest that does, else none (an agent writing during its turn); a current from
+   before digests is compared by its snapshot.
+   - `src/kept_tests.rs` (every keeping site × {no runs told, none, elsewhere, started before, after}; current × runs);
+     `../od-server/tests/history_live.rs` (a mock agent writing during its turn)
    - `src/history_tests.rs::a_record_that_cannot_update_does_not_fail_what_is_done`
    - `src/history_tests.rs::a_history_that_cannot_update_does_not_fail_what_is_done`
 6. Exception: restore and edit need the new version. If it cannot be recorded, put the file back,

@@ -84,6 +84,24 @@ pub struct Store {
     /// Where a delete the user asked for goes (#449): the system's trash,
     /// or what `OD_TRASH_DIR` names ([`default_bin`]).
     bin: Arc<dyn Bin>,
+    /// When the earliest run still going in a project started
+    /// ([`Self::set_live_runs`]): a page kept before a write is the agent's
+    /// when it changed since ([`Self::kept`], QA-127).
+    live_runs: std::sync::RwLock<Option<LiveRuns>>,
+}
+
+/// What [`Store::set_live_runs`] was given: the start (ms since the epoch)
+/// of the earliest run of a project that has not ended, `None` when none.
+#[derive(Clone)]
+struct LiveRuns(Arc<StartedFn>);
+
+/// The question [`LiveRuns`] holds: a project's id → its earliest run's start.
+type StartedFn = dyn Fn(&str) -> Option<i64> + Send + Sync;
+
+impl std::fmt::Debug for LiveRuns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LiveRuns")
+    }
 }
 
 /// The trash of a store just opened: `OD_TRASH_DIR` when set; in a test
@@ -118,6 +136,7 @@ impl Store {
             versions_lock: Mutex::new(()),
             stopping: AtomicBool::new(false),
             long_work: AtomicUsize::new(0),
+            live_runs: std::sync::RwLock::new(None),
         };
         // Images a page write took but never put in its page (the daemon
         // stopped first) are drafts again, before the sweep looks.
@@ -147,6 +166,45 @@ impl Store {
     pub fn with_bin(mut self, bin: Arc<dyn Bin>) -> Self {
         self.bin = bin;
         self
+    }
+
+    /// Tells the store how to learn when the earliest run still going in a
+    /// project started (`None`: no run going there). The daemon's router
+    /// sets it from its run registry; set again, the last one holds. With
+    /// none, every page kept is [`manual`].
+    pub fn set_live_runs(&self, started: impl Fn(&str) -> Option<i64> + Send + Sync + 'static) {
+        *self
+            .live_runs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(LiveRuns(Arc::new(started)));
+    }
+
+    /// The version a page found on disk is kept as before the store writes
+    /// over it, or as History opens (QA-127). The store did not write it
+    /// (its own writes are recorded as they land), so it came from outside:
+    /// changed (`mtime_ms`) since a run of the project still going started,
+    /// it is that run's agent's, an AI version; else (an import, an editor
+    /// outside the app with no run going) a manual one, as in the original
+    /// app. An editor outside used during a turn reads as the agent: the
+    /// disk does not say who wrote.
+    pub(crate) fn kept(&self, project_id: &str, mtime_ms: f64) -> NewVersion {
+        let live = self
+            .live_runs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        #[allow(clippy::cast_precision_loss)] // ms since 1970 fit an f64 exactly
+        let agents = live
+            .and_then(|f| (f.0)(project_id))
+            .is_some_and(|started| mtime_ms >= started as f64);
+        if agents {
+            NewVersion {
+                source: Some(VersionSource::Ai),
+                ..NewVersion::default()
+            }
+        } else {
+            manual()
+        }
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -855,7 +913,7 @@ impl Store {
         // is kept in turn (or the write refused, as above) before the page
         // is written.
         let mut was = match safe.as_deref().filter(|_| overwrite) {
-            Some(safe) if existed => keep_page_before_write(&root, safe)?,
+            Some(safe) if existed => self.keep_page_before_write(&root, project_id, safe)?,
             // A new page: written only while still none is there.
             Some(safe) if is_html_name(safe) && !crate::paths::through_link(&root.dir, safe) => {
                 Some(None)
@@ -882,8 +940,10 @@ impl Store {
                         let page = now.clone().and_then(|b| String::from_utf8(b).ok());
                         around = Some(Around::of(&root, safe, page));
                     }
+                    // Changed during this write: from outside, just now.
                     if let Some(now) = &now {
-                        versions::ensure_current_version(&root.dir, safe, utf8(now)?, manual())?;
+                        let kept = self.kept(project_id, now_f64());
+                        versions::ensure_current_version(&root.dir, safe, utf8(now)?, kept)?;
                     }
                     if existed {
                         before = self.away_before(&root, safe);
@@ -1555,11 +1615,18 @@ impl Store {
         };
         let mut list = versions::list_versions(&root.dir, &safe)?;
         if list.is_empty()
-            && let Some((_, bytes)) = &working
+            && let Some((file, bytes)) = &working
         {
             let text = utf8(bytes)?;
-            versions::ensure_current_version(&root.dir, &safe, text, manual())?;
+            let kept = self.kept(project_id, file.mtime);
+            versions::ensure_current_version(&root.dir, &safe, text, kept)?;
             list = versions::list_versions(&root.dir, &safe)?;
+        }
+        // "Current" is the page on disk, not the last version recorded: an
+        // agent writing it during a turn records its version at the end
+        // (QA-128).
+        if let Some((_, bytes)) = &working {
+            versions::mark_page_current(&root.dir, &safe, &mut list, bytes);
         }
         let file = match working {
             Some((file, _)) => file,
@@ -1731,9 +1798,9 @@ impl Store {
             Some(expect) => Some(versions::read_version(&root.dir, &safe, expect)?.1),
             None => None,
         };
-        let mut now = match files::read_file(&root, &safe) {
-            Ok((_, now)) => Some(now),
-            Err(StoreError::FileNotFound) => None,
+        let (mut now, mut changed_at) = match files::read_file(&root, &safe) {
+            Ok((file, now)) => (Some(now), file.mtime),
+            Err(StoreError::FileNotFound) => (None, 0.0),
             Err(err) => return Err(err),
         };
         let mut tries = 0;
@@ -1760,7 +1827,8 @@ impl Store {
             // that is not UTF-8 cannot be kept (a version holds text), so
             // it is not overwritten either.
             if let Some(now) = &now {
-                versions::ensure_current_version(&root.dir, &safe, utf8(now)?, manual())?;
+                let kept = self.kept(project_id, changed_at);
+                versions::ensure_current_version(&root.dir, &safe, utf8(now)?, kept)?;
             }
             // Exact name: the file may carry characters the sanitizer
             // would rewrite (`My Page.html`), and restore must hit that
@@ -1774,7 +1842,9 @@ impl Store {
                             "the page keeps changing; try the restore again".into(),
                         ));
                     }
+                    // Changed during this restore: from outside, just now.
                     now = moved;
+                    changed_at = now_f64();
                 }
             }
         };
@@ -1836,26 +1906,42 @@ pub(crate) fn record_or_put_back<T>(
     })
 }
 
-/// Keeps the page at `safe` (spelled as on disk) in its history before a
-/// write over it ([`versions::ensure_current_version`]). Refused before
-/// the disk changes, so the page stays as it is: a page that is not UTF-8
-/// (a version holds text, so it could not be kept), and a history that
-/// cannot record it (a link, a folder that cannot be written). A page that
-/// is a link, or under one, is left to the write, which refuses it.
-/// Returns what the write is to find there (`Some(None)`: no file), or
-/// `None` when the write compares nothing (not a page, a link).
-fn keep_page_before_write(root: &ProjectRoot, safe: &str) -> Result<Option<Option<Vec<u8>>>> {
-    if !is_html_name(safe) || crate::paths::through_link(&root.dir, safe) {
-        return Ok(None);
+impl Store {
+    /// Keeps the page at `safe` (spelled as on disk) in its history before a
+    /// write over it ([`versions::ensure_current_version`]), as
+    /// [`Self::kept`] says. Refused before the disk changes, so the page
+    /// stays as it is: a page that is not UTF-8 (a version holds text, so
+    /// it could not be kept), and a history that cannot record it (a link,
+    /// a folder that cannot be written). A page that is a link, or under
+    /// one, is left to the write, which refuses it. Returns what the write
+    /// is to find there (`Some(None)`: no file), or `None` when the write
+    /// compares nothing (not a page, a link).
+    fn keep_page_before_write(
+        &self,
+        root: &ProjectRoot,
+        project_id: &str,
+        safe: &str,
+    ) -> Result<Option<Option<Vec<u8>>>> {
+        if !is_html_name(safe) || crate::paths::through_link(&root.dir, safe) {
+            return Ok(None);
+        }
+        let (file, now) = match files::read_file(root, safe) {
+            Ok(found) => found,
+            // Gone since it was looked at: nothing to keep.
+            Err(StoreError::FileNotFound) => return Ok(Some(None)),
+            Err(err) => return Err(err),
+        };
+        let kept = self.kept(project_id, file.mtime);
+        versions::ensure_current_version(&root.dir, safe, utf8(&now)?, kept)?;
+        Ok(Some(Some(now)))
     }
-    let now = match files::read_file(root, safe) {
-        Ok((_, now)) => now,
-        // Gone since it was looked at: nothing to keep.
-        Err(StoreError::FileNotFound) => return Ok(Some(None)),
-        Err(err) => return Err(err),
-    };
-    versions::ensure_current_version(&root.dir, safe, utf8(&now)?, manual())?;
-    Ok(Some(Some(now)))
+}
+
+/// Now, as a file's `mtime` reads: the time of a page found changed during
+/// a write of the store's (an agent's shell writes with no lock).
+#[allow(clippy::cast_precision_loss)] // ms since 1970 fit an f64 exactly
+pub(crate) fn now_f64() -> f64 {
+    crate::now_ms() as f64
 }
 
 /// Whether writing `bytes` at `name` records a version: every HTML save

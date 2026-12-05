@@ -6,7 +6,7 @@ use crate::comment_pages::{Around, SlideFollow};
 use crate::error::{Result, StoreError};
 use crate::files::{self, Over};
 use crate::paths::{as_on_disk, validate_project_path};
-use crate::store::{MOVED_TRIES, Store, manual, record_or_put_back, utf8};
+use crate::store::{MOVED_TRIES, Store, record_or_put_back, utf8};
 use crate::versions::{self, NewVersion};
 use od_contracts::{FileVersion, ProjectFile, PromptSource, VersionSource};
 
@@ -79,7 +79,8 @@ impl Store {
         let _guard = self.versions_guard();
         // The page on disk and its history: `b.html` when sent as `B.html`.
         let safe = as_on_disk(&root.dir, &validate_project_path(name)?);
-        let (_, mut bytes) = files::read_file(&root, &safe)?;
+        let (file, mut bytes) = files::read_file(&root, &safe)?;
+        let mut changed_at = file.mtime;
         let mut tries = 0;
         // An agent's shell writes the page with no lock: the page is
         // written only while it holds what the edit was made from. Else
@@ -90,7 +91,8 @@ impl Store {
             // Before the page on disk is kept: the page of the comments
             // made before `page_digest`.
             let around = follow.map(|_| Around::of(&root, &safe, Some(before.to_owned())));
-            let previous = versions::ensure_current_version(&root.dir, &safe, before, manual())?;
+            let kept = self.kept(project_id, changed_at);
+            let previous = versions::ensure_current_version(&root.dir, &safe, before, kept)?;
             let after = edit(before)?;
             match files::write_file_exact_if(&root, &safe, after.as_bytes(), Some(&bytes))? {
                 Over::Written(file) => {
@@ -118,7 +120,9 @@ impl Store {
                         )
                         .into());
                     }
+                    // Changed during this edit: from outside, just now.
                     bytes = now;
+                    changed_at = crate::store::now_f64();
                 }
             }
         };
