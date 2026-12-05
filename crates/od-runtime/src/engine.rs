@@ -511,6 +511,26 @@ impl RunEngine {
         active.len()
     }
 
+    /// Ends every run in flight at once, for a host that goes without
+    /// waiting for [`Self::cancel_all`] (a test's daemon dropped mid-run,
+    /// its runtime about to stop): each is marked stopped as by
+    /// [`Self::cancel_all`], so no retry or later attempt spawns its agent
+    /// again, then its live process group gets SIGKILL (Windows: its job is
+    /// closed). The children are not waited for here: their tasks reap
+    /// them, or the process exiting does. Nothing in the daemon calls it:
+    /// a runtime that stops ends nothing (od-runtime invariant 10). Returns
+    /// how many groups were killed.
+    pub fn kill_all_now(&self) -> usize {
+        self.cancel_all();
+        let active: Vec<Arc<Active>> = self.active().values().cloned().collect();
+        active
+            .iter()
+            .map(|run| run.pgid.load(Ordering::SeqCst))
+            .filter(|&pgid| pgid > 0)
+            .inspect(|&pgid| process::kill_group_now(pgid))
+            .count()
+    }
+
     /// Notes a file the app put in `project` (an upload), so a turn open
     /// now does not list it as the agent's (UI-012). See
     /// [`turn_files::Windows::note_placed`].

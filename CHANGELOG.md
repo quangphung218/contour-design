@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- History labels the agent's page AI, not Manual, marks the page on disk as current, and Helix numbers its four slides right (#515).
+
 ## [0.2.0-beta.87] - 2026-12-04
 
 ### Highlights

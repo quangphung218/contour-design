@@ -37,9 +37,29 @@ const MAX_BODY_BYTES: usize = MAX_BODY_MB as usize * 1024 * 1024;
 /// [`MAX_BODY_BYTES`] in MB, as a refused upload says it.
 pub(crate) const MAX_BODY_MB: u64 = 200;
 
+/// Lets the store tell an agent's page from one written outside the app
+/// while a run goes (QA-127): the start of the earliest run of a project
+/// that has not ended, from the registry (held weakly: the store outlives
+/// no daemon).
+fn tell_store_of_runs(state: &AppState) {
+    let registry = Arc::downgrade(&state.runs.registry);
+    state.store.set_live_runs(move |project| {
+        registry
+            .upgrade()?
+            .list()
+            .iter()
+            .filter(|run| {
+                run.meta().project_id.as_deref() == Some(project) && !run.status().is_terminal()
+            })
+            .map(|run| run.meta().created_at)
+            .min()
+    });
+}
+
 /// Builds the API router over `state`.
 pub fn router(state: AppState) -> Router {
     use routes::{content, conversations, files, projects, raw, runs, system};
+    tell_store_of_runs(&state);
     let api = Router::new()
         .route("/api/health", get(system::health))
         .route("/api/version", get(system::version))

@@ -124,3 +124,87 @@ fn every_bundled_deck_template_passes_lint_without_p0() {
         );
     }
 }
+
+/// The `N / M` texts of each slide of `html` whose N is the slide's own
+/// place (1-based): the deck's page numbers, as `M`s, one a slide that
+/// reads one. A text ending in such a pair counts (`HOLM · 02 / 03`).
+fn page_numbers(html: &str) -> (usize, Vec<usize>) {
+    let label = regex::Regex::new(r"(?:^|[^\d/])(\d{1,3})\s*/\s*(\d{1,3})\s*$").unwrap();
+    let spans = od_preview::slide_order::slide_spans(html).unwrap();
+    let mut totals = Vec::new();
+    for (place, &(start, end)) in spans.iter().enumerate() {
+        for part in html[start..end].split('<') {
+            let text = part.split_once('>').map_or("", |(_, t)| t).trim();
+            if let Some(c) = label.captures(text)
+                && c[1].parse::<usize>().ok() == Some(place + 1)
+            {
+                totals.push(c[2].parse().unwrap());
+                break;
+            }
+        }
+    }
+    (spans.len(), totals)
+}
+
+/// A bundled deck that numbers its slides (`01 / 04`, two slides or more
+/// reading their own place) counts all of them: Helix read `/ 05` on its
+/// four slides (QA-129), and the PDF and PPTX carried it. A deck that
+/// shows page numbers of a longer document (Atlas: pages 4 to 6 of 24) has
+/// no slide reading its own place and is not checked.
+#[test]
+fn a_deck_that_numbers_its_slides_counts_them_all() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/design-templates");
+    let slide = regex::Regex::new(r#"(?i)<section\s+class\s*=\s*["'][^"']*\bslide\b"#).unwrap();
+    let mut decks = Vec::new();
+    deck_files(&root, &slide, &mut decks);
+    decks.sort();
+    let mut numbered = 0;
+    let mut wrong = Vec::new();
+    for path in &decks {
+        let html = std::fs::read_to_string(path).unwrap();
+        let (count, totals) = page_numbers(&html);
+        if totals.len() < 2 {
+            continue;
+        }
+        numbered += 1;
+        if totals.iter().any(|&t| t != count) {
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            wrong.push(format!("{rel}: {count} slides, numbered / {totals:?}"));
+        }
+    }
+    assert!(
+        numbered >= 20,
+        "{numbered} numbered decks: the scan lost its input"
+    );
+    assert!(
+        wrong.is_empty(),
+        "decks numbered past their slide count:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The check above is only as good as what it reads.
+#[test]
+fn page_numbers_are_read_by_the_slides_own_place() {
+    let deck = |labels: &[&str]| {
+        let slides: String = labels
+            .iter()
+            .map(|l| format!("<section class=\"slide\"><h1>x</h1><span>{l}</span></section>"))
+            .collect();
+        format!("<!doctype html><html><body>{slides}</body></html>")
+    };
+    assert_eq!(
+        page_numbers(&deck(&["01 / 05", "02 / 05"])),
+        (2, vec![5, 5])
+    );
+    assert_eq!(
+        page_numbers(&deck(&["HOLM · 1/2", "HOLM · 2/2"])),
+        (2, vec![2, 2])
+    );
+    // Pages of a longer document, a stat: not the slide's place.
+    assert_eq!(page_numbers(&deck(&["04 / 24", "341 / 365"])), (2, vec![]));
+}

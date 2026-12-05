@@ -116,7 +116,7 @@ pub async fn probe_output(
 }
 
 /// SIGKILLs a group at once (Windows: closes its job).
-fn kill_group_now(pgid: i32) {
+pub(crate) fn kill_group_now(pgid: i32) {
     #[cfg(unix)]
     imp::signal_group(pgid, imp::KILL);
     #[cfg(not(unix))]

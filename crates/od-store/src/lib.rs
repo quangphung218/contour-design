@@ -15,6 +15,8 @@ pub mod error;
 pub mod files;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod kept_tests;
 pub mod manage;
 pub mod memory;
 pub mod memory_index;

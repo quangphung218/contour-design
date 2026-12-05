@@ -312,14 +312,24 @@ impl Store {
         follow: &SlideFollow<'_>,
     ) -> (SlideAnchor, Option<String>) {
         let _guard = self.versions_guard();
-        let Some(disk) = files::read_file(root, name)
+        let Some((disk, changed_at)) = files::read_file(root, name)
             .ok()
-            .and_then(|(_, b)| String::from_utf8(b).ok())
+            .and_then(|(f, b)| String::from_utf8(b).ok().map(|t| (t, f.mtime)))
         else {
             return (anchor, None);
         };
         self.pin_to_current(root, project_id, name);
-        crate::store::snapshot_written(root, name, disk.as_bytes());
+        // Not written by the store: kept as its writer was (QA-127).
+        if crate::paths::is_html_name(name)
+            && let Err(err) = versions::ensure_current_version(
+                &root.dir,
+                name,
+                &disk,
+                self.kept(project_id, changed_at),
+            )
+        {
+            tracing::warn!(file = name, error = %err, "the page commented cannot be kept in its history");
+        }
         let on_disk = content_digest(&disk);
         let shown = page_tag
             .map(str::to_ascii_lowercase)

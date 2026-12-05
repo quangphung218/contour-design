@@ -61,6 +61,13 @@ pub struct Harness {
     pub runs: Runs,
 }
 
+/// A test that ends or fails with a run going leaves no agent behind.
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.engine.kill_all_now();
+    }
+}
+
 impl Harness {
     pub fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();

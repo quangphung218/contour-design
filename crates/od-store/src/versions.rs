@@ -337,6 +337,46 @@ pub fn list_versions(project_dir: &Path, file_name: &str) -> Result<Vec<FileVers
     Ok(manifest.entries.iter().map(|e| e.public(current)).collect())
 }
 
+/// Marks as current, in `list` (the open history of `file_name`, as
+/// [`list_versions`] gives it), the version holding `page`, the bytes on
+/// disk: the history's current version when it holds them, else the newest
+/// that does; none when no version does (the page changed since its last
+/// version, as an agent writes it during a turn). A current version from
+/// before digests ([`Entry::content_digest`] `None`) is compared by its
+/// snapshot, read as [`read_snapshot`] does (no link, no FIFO, bounded).
+pub fn mark_page_current(
+    project_dir: &Path,
+    file_name: &str,
+    list: &mut [FileVersion],
+    page: &[u8],
+) {
+    let digest = hex::encode(Sha256::digest(page));
+    let holds = |v: &FileVersion| match &v.content_digest {
+        Some(d) => *d == digest,
+        None => open_for_read(project_dir, file_name)
+            .ok()
+            .and_then(|(dir, manifest)| {
+                let manifest = manifest?;
+                let entry = manifest.entries.iter().find(|e| e.id == v.id)?;
+                read_snapshot(&dir, entry)
+            })
+            .is_some_and(|text| text.as_bytes() == page),
+    };
+    let chosen = list
+        .iter()
+        .find(|v| v.current)
+        .filter(|v| holds(v))
+        .or_else(|| {
+            list.iter()
+                .filter(|v| v.content_digest.as_deref() == Some(digest.as_str()))
+                .max_by_key(|v| v.version)
+        })
+        .map(|v| v.id.clone());
+    for v in list.iter_mut() {
+        v.current = chosen.as_deref() == Some(v.id.as_str());
+    }
+}
+
 /// Returns the version and its snapshot text.
 ///
 /// # Errors

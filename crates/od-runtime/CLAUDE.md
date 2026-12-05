@@ -22,6 +22,12 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 1. The agent runs in its own process group (Windows: new process group + a Job Object per child);
    cancel and shutdown end the whole group (`src/process.rs:terminate_group`, grace `KILL_GRACE`).
    - `tests/engine.rs::processes_left_in_the_group_die_with_the_run`
+   A test harness that goes with runs going (a failed assertion skips its Stop) calls `RunEngine::kill_all_now` in its
+   `Drop` (marks each run stopped, then SIGKILLs its group; nothing in the daemon calls it): `../od-server/tests/common`
+   `Daemon`, `tests/common/engine.rs` `Harness`. A mock's loop that waits on a file checks its parent
+   (`PARENT_ALIVE`), so a test killed outright leaves none polling (04/12: 41 for 9 hours).
+   - `../od-server/tests/history_live.rs::a_daemon_dropped_mid_run_leaves_no_agent_running`,
+     `../od-server/tests/mock_loops.rs` (source scan of every mock loop; one ends once its parent is killed)
 2. A group left by a crashed daemon is killed only if its leader still runs the recorded binary
    (`src/process.rs:reap_orphan`).
    - `tests/engine.rs::daemon_restart_mid_run_ends_it_failed_and_reaps_the_orphan`
