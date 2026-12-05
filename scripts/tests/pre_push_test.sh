@@ -74,6 +74,13 @@ push
 check "Cargo.lock adds licenses and the workspace hack" 'grep -qx "calls: $always; licenses.py check; workspace-hack.py --check" "$work/out"'
 git -C "$repo" reset -q --hard origin/main
 
+mkdir -p "$repo/content/x"
+echo text > "$repo/content/x/SKILL.md"
+commit content
+push
+check "a content/ change adds licenses and the bundled tests" 'grep -q "licenses.py check; cargo test -q -p od-content --test bundled" "$work/out" && grep -qx "rc=0" "$work/out"'
+git -C "$repo" reset -q --hard origin/main
+
 mkdir -p "$repo/crates/a"
 echo '[package]' > "$repo/crates/a/Cargo.toml"
 commit manifest

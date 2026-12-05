@@ -4,7 +4,8 @@
 # CHANGELOG lines and placement, rustfmt, removed feature names
 # (scripts/stale-names.sh), cargo-deny (a yanked crate turns it red with no
 # change of ours), and when the branch touches them: doc links, licenses and
-# the workspace hack after a dependency change, the tests of changed scripts.
+# the workspace hack after a dependency change, the tests of changed scripts,
+# the bundled-content tests after a content/ change.
 # Each failure prints the command that fixes it; every check runs.
 # It checks the commit being pushed (HEAD), in a checkout of its own, not
 # the files on disk: a fix not yet committed does not hide a red, and a
@@ -57,8 +58,15 @@ fi
 if touches '\.md$|^docs/'; then
   run "fix the link it names" scripts/check-links.sh
 fi
-if touches '^Cargo\.lock$'; then
+if touches '^Cargo\.lock$|^content/'; then
   run "make licenses (OPEN_DESIGN=<open-design checkout>)" scripts/licenses.py check
+fi
+# Bundled content: the golden loader outputs and the template checks (#516
+# reworded a template; CI found the stale fixture). The main checkout's
+# target/ keeps the build warm: this checkout is new each push.
+if touches '^content/'; then
+  run "fix the content, or crates/od-content/tests/fixtures (its README)" \
+    env CARGO_TARGET_DIR="$top/target" cargo test -q -p od-content --test bundled
 fi
 if touches '(^|/)Cargo\.(toml|lock)$'; then
   run "scripts/workspace-hack.py" scripts/workspace-hack.py --check
