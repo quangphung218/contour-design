@@ -7,7 +7,7 @@
 use crate::common;
 
 use axum::http::{StatusCode, header};
-use common::{PROBES, write_mock};
+use common::{PARENT_ALIVE, PROBES, write_mock};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ fn gated_claude(gate: &std::path::Path) -> String {
         r#"{PROBES}
 IFS= read -r line
 printf '%s\n' "$line" >> "{gate}.prompts"
-while [ ! -f "{gate}" ]; do sleep 0.05; done
+while [ ! -f "{gate}" ]; do {PARENT_ALIVE}; sleep 0.05; done
 printf '{{"type":"system","subtype":"init","session_id":"s-%s","model":"mock"}}\n' "$$"
 printf '{{"type":"assistant","message":{{"id":"m-%s","content":[{{"type":"text","text":"routine done"}}]}}}}\n' "$$"
 printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}}\n'

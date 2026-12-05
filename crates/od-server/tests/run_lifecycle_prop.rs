@@ -29,7 +29,7 @@ use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, header};
-use common::{Daemon, PROBES, write_mock};
+use common::{Daemon, PARENT_ALIVE, PROBES, write_mock};
 use od_contracts::RunStatus;
 use proptest::prelude::*;
 use serde_json::json;
@@ -57,6 +57,7 @@ m="{mocks}"
 printf '{{"type":"system","subtype":"init","session_id":"s","model":"mock"}}\n'
 n=0
 while :; do
+  {PARENT_ALIVE}
   c="$m/cmd-$OD_RUN_ID"
   if [ -f "$c" ]; then
     cmd=$(cat "$c"); rm -f "$c"

@@ -296,6 +296,13 @@ for a in "$@"; do
 done
 "#;
 
+/// A mock's wait loop ends when the test that started it is gone: a test
+/// killed (nextest's `terminate-after`, Ctrl-C) drops nothing, and its
+/// agent, in a process group of its own, would poll a folder nobody
+/// writes any more for good. Put it in every loop that waits on a file
+/// (`tests/mock_loops.rs` checks).
+pub const PARENT_ALIVE: &str = r#"kill -0 "$PPID" 2>/dev/null || exit 1"#;
+
 /// Probe answers so detection and the help probe stay quick.
 pub const PROBES: &str = r#"
 case "$1" in --version) echo "mock 1.0"; exit 0;; esac
@@ -308,6 +315,16 @@ pub struct SseEvent {
     pub id: u64,
     pub event: String,
     pub data: Value,
+}
+
+/// A test that ends or fails with a run still going (a failed assertion
+/// skips its Stop) leaves no agent behind: each live group is killed at
+/// once, before the temp folder goes. The daemon's own shutdown is not
+/// awaited here (no `await` in `Drop`); `stop_serving` is for the tests of it.
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.state.runs.engine.kill_all_now();
+    }
 }
 
 impl Daemon {

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 const OD: &str = env!("CARGO_BIN_EXE_od");
 
-/// A daemon this test started; killed when dropped.
+/// A daemon this test started; stopped when dropped.
 pub struct Daemon {
     pub child: Child,
     pub url: String,
@@ -22,12 +22,34 @@ pub struct Daemon {
     pub tmp: tempfile::TempDir,
 }
 
+/// SIGTERM first, as Ctrl-C stops `od daemon`: the daemon stops its runs'
+/// agents (each in a process group of its own) before it exits. A SIGKILL
+/// left them running after the test and its temp folder were gone. Killed
+/// after [`STOP_WAIT`] if it has not exited by then.
 impl Drop for Daemon {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let asked = Command::new("kill")
+                .args(["-TERM", &self.child.id().to_string()])
+                .status()
+                .is_ok_and(|s| s.success());
+            let until = Instant::now() + STOP_WAIT;
+            while asked && Instant::now() < until {
+                if !matches!(self.child.try_wait(), Ok(None)) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
+
+/// How long a dropped [`Daemon`] has to stop its runs and exit: its runs
+/// get SIGTERM, then SIGKILL after the engine's grace (`KILL_GRACE`, 3 s).
+const STOP_WAIT: Duration = Duration::from_secs(10);
 
 /// Starts `od args…` in a new temp folder (`OD_DATA_DIR=<tmp>/data`,
 /// `OD_RESOURCE_ROOT=<tmp>/resources`, `RUST_LOG=warn`, no output), with

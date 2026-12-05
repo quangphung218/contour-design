@@ -1741,7 +1741,7 @@ fn claude_held(dir: &std::path::Path) -> String {
 IFS= read -r line
 printf '{{"type":"system","subtype":"init","session_id":"%s","model":"mock"}}\n' "$sid"
 printf '{{"type":"assistant","message":{{"id":"m-%s","content":[{{"type":"text","text":"hello"}}]}}}}\n' "$$"
-while [ ! -f "{dir}/go" ]; do sleep 0.05; done
+while [ ! -f "{dir}/go" ]; do {PARENT_ALIVE}; sleep 0.05; done
 printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1}}}}\n'
 cat >/dev/null
 "#
