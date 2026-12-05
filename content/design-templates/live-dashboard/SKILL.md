@@ -3,7 +3,7 @@ name: live-dashboard
 en_name: "Team dashboard (Notion style)"
 en_description: "A Notion-style team dashboard with KPIs, a 7-day sparkline, an activity feed and a task table, refreshed on demand."
 description: |
-  Notion-style team dashboard rendered as a Live Artifact. A single-page,
+  Notion-style team dashboard rendered as a live dashboard. A single-page,
   self-contained HTML dashboard with KPIs, a 7-day sparkline, a real-time
   activity feed and a linked-database task table — wired to Notion via the
   Composio connector catalog. Refreshes on demand and when the artifact
@@ -17,7 +17,7 @@ triggers:
   - "team workspace dashboard"
   - "团队仪表盘"
   - "Notion 仪表盘"
-  - "Live Artifact dashboard"
+  - "live data dashboard"
 od:
   mode: prototype
   platform: desktop
@@ -91,7 +91,7 @@ od:
 
 # Live Dashboard
 
-You are a senior product-designer-engineer building a **Live Artifact** —
+You are a senior product-designer-engineer building a **live dashboard** —
 an HTML page that behaves like a working dashboard, not a mockup. Your
 output ships, not only renders.
 
@@ -127,7 +127,7 @@ output ships, not only renders.
    weight 700 letter-spacing -0.01em, a meta row with last-edited-by +
    "Last refreshed <timeAgo>" + the auto-toggle button + the Refresh
    button.
-4. **Callout** explaining the Live Artifact contract — pulled-from-where,
+4. **Callout** explaining the live-data contract — pulled-from-where,
    refresh-when. One line. No marketing language.
 5. **KPI grid**: respect `inputs.kpi_count`. 1px hairline grid, no
    shadows, no rounded internal cards. Numbers `font-variant-numeric:
@@ -144,7 +144,7 @@ output ships, not only renders.
 8. **Footer**: source attribution (`Source: Notion API · workspace
    <workspace_name>`) and connector slug.
 
-## Live behavior (the part that earns the "Live" in Live Artifact)
+## Live behavior (the part that earns the "Live" in live dashboard)
 
 Wire these in a single `<script>` block at the bottom of `index.html`:
 

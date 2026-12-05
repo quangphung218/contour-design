@@ -14,7 +14,7 @@ All three share the same shell from `assets/template.html`:
 Vertical stack inside the page column, in this order:
 
 1. **Page header** (emoji + title + meta row)
-2. **Live-Artifact callout**
+2. **Live-data callout**
 3. **KPI grid** — 1 row × N (where N = `inputs.kpi_count`),
    1px hairline grid
 4. **Two-column block** — `1.1fr 1fr`:

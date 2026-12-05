@@ -3370,7 +3370,7 @@
   "displayName": {
    "en": "Team dashboard (Notion style)"
   },
-  "description": "Notion-style team dashboard rendered as a Live Artifact. A single-page,\nself-contained HTML dashboard with KPIs, a 7-day sparkline, a real-time\nactivity feed and a linked-database task table — wired to Notion via the\nComposio connector catalog. Refreshes on demand and when the artifact\nis opened. Falls back to seeded mock data when no connector is bound,\nso it works offline / in screenshots / in the picker preview.",
+  "description": "Notion-style team dashboard rendered as a live dashboard. A single-page,\nself-contained HTML dashboard with KPIs, a 7-day sparkline, a real-time\nactivity feed and a linked-database task table — wired to Notion via the\nComposio connector catalog. Refreshes on demand and when the artifact\nis opened. Falls back to seeded mock data when no connector is bound,\nso it works offline / in screenshots / in the picker preview.",
   "descriptionI18n": {
    "en": "A Notion-style team dashboard with KPIs, a 7-day sparkline, an activity feed and a task table, refreshed on demand."
   },
@@ -3382,7 +3382,7 @@
    "team workspace dashboard",
    "团队仪表盘",
    "Notion 仪表盘",
-   "Live Artifact dashboard"
+   "live data dashboard"
   ],
   "mode": "prototype",
   "surface": "web",
