@@ -70,3 +70,16 @@ window, so a page cannot drive itself through the protocol.
 - **Web Storage shim**: opaque-origin sandboxes throw on `localStorage`/`sessionStorage`; the bridge swaps in an in-memory store.
 
 The script must never contain the closing script tag sequence, since it is inlined (a unit test checks this).
+
+## Compare script
+
+`od-compare.js` goes right after the bridge into a version's frame in the
+Versions compare view (`GET …/versions/<vid>?compare=1`, `od_preview::inject_compare`;
+a page over 2 MB gets neither and shows as it is). The host forwards one
+frame's scroll to the other.
+
+| type | way | fields | when |
+|---|---|---|---|
+| `od:scroll` | frame → host | `x`, `y`: how far the page scrolled, as fractions of what can scroll | The user scrolled (once a frame); never for a scroll `od:scroll-to` made, so two frames never drive each other round |
+| `od:scroll-to` | host → frame | `x`, `y`, as above | The other frame scrolled |
+| `od:compare-key` | frame → host | `key`: `[` or `]` | Pressed in the frame (not in a text field): the host steps to the slide that changed before or after |

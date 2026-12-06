@@ -200,6 +200,11 @@ pub struct VersionResponse {
 pub struct VersionContentResponse {
     pub version: FileVersion,
     pub content: String,
+    /// `?compare=1`: `content` carries the preview bridge and the compare
+    /// script (linked scrolling, slides). False for a page too large for
+    /// them, which then shows as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridged: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,4 +222,64 @@ pub struct RestoreVersionRequest {
 pub struct RestoreVersionResponse {
     pub file: ProjectFile,
     pub version: FileVersion,
+}
+
+/// What a row of a version diff shows (`GET …/versions/diff`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiffRowKind {
+    /// A line both versions hold.
+    Same,
+    /// A line only A holds.
+    Removed,
+    /// A line only B holds.
+    Added,
+    /// `count` lines both hold, folded.
+    Folded,
+}
+
+/// One row of a version diff. Line numbers count from 1; a folded row
+/// carries the first line of the run on each side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffRow {
+    pub kind: DiffRowKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b_line: Option<u32>,
+    /// The line, without its line break; empty for a folded row.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// Lines folded (a folded row only).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub count: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// `GET …/files/<file>/versions/diff?a=<vid>&b=<vid>`: the line diff of
+/// version A to version B.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionDiffResponse {
+    pub a: FileVersion,
+    pub b: FileVersion,
+    pub rows: Vec<DiffRow>,
+    pub added: u32,
+    pub removed: u32,
+    /// The slide places (from 0) whose source differs between A and B, or
+    /// that only one of them has; `None` unless both are decks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_slides: Option<Vec<u32>>,
+    /// The diff gave up on the fewest changes to stay in its time budget:
+    /// still a true diff, maybe with more lines marked than changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
+    /// Rows past the most sent were left out; `added` and `removed` still
+    /// count every line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }

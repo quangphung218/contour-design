@@ -1408,3 +1408,220 @@ async fn files_serves_a_page_under_the_raw_csp() {
     assert_eq!(r.status, StatusCode::OK);
     assert!(!r.headers.contains_key(header::CONTENT_SECURITY_POLICY));
 }
+
+/// The two versions' ids of `a.html` after writing `first` then `second`.
+async fn two_versions(h: &Harness, id: &str, first: &str, second: &str) -> (String, String) {
+    assert_eq!(h.write(id, "a.html", first).await.status, StatusCode::OK);
+    assert_eq!(h.write(id, "a.html", second).await.status, StatusCode::OK);
+    let listed: FileVersionsResponse = h
+        .get(&format!("/api/projects/{id}/files/a.html/versions"))
+        .await
+        .typed();
+    assert_eq!(listed.versions.len(), 2);
+    (listed.versions[0].id.clone(), listed.versions[1].id.clone())
+}
+
+/// #526: the diff of two versions, by lines, unchanged runs folded; it
+/// only reads.
+#[tokio::test]
+async fn a_version_diff_shows_the_lines_changed_and_folds_the_rest() {
+    let h = harness();
+    let id = h.create_project("Diff").await;
+    let first: String = (1..=20).map(|i| format!("<p>{i}</p>\n")).collect();
+    let second = first.replace("<p>10</p>\n", "<p>ten</p>\n<p>ten and a half</p>\n");
+    let (a, b) = two_versions(&h, &id, &first, &second).await;
+    let dir = h.data.join("projects").join(&id);
+    let before = std::fs::read(dir.join("a.html")).unwrap();
+    let r = h
+        .get(&format!(
+            "/api/projects/{id}/files/a.html/versions/diff?a={a}&b={b}"
+        ))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.json());
+    assert_eq!(
+        r.headers.get(header::CACHE_CONTROL).unwrap(),
+        "no-store",
+        "a diff is never cached"
+    );
+    let d: od_contracts::VersionDiffResponse = r.typed();
+    assert_eq!((d.a.id.as_str(), d.b.id.as_str()), (a.as_str(), b.as_str()));
+    assert_eq!((d.added, d.removed), (2, 1));
+    use od_contracts::DiffRowKind::{Added, Folded, Removed, Same};
+    let kinds: Vec<_> = d.rows.iter().map(|r| r.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Folded, Same, Same, Same, Removed, Added, Added, Same, Same, Same, Folded
+        ]
+    );
+    assert_eq!(d.rows[4].text, "<p>10</p>");
+    assert_eq!((d.rows[4].a_line, d.rows[5].b_line), (Some(10), Some(10)));
+    assert_eq!(d.rows[10].count, 7);
+    assert_eq!(d.changed_slides, None, "not a deck");
+    assert!(!d.approximate);
+    // Nothing written: the page and its history are as they were.
+    assert_eq!(std::fs::read(dir.join("a.html")).unwrap(), before);
+    let listed: FileVersionsResponse = h
+        .get(&format!("/api/projects/{id}/files/a.html/versions"))
+        .await
+        .typed();
+    assert_eq!(listed.versions.len(), 2);
+}
+
+#[tokio::test]
+async fn a_version_diff_needs_two_known_versions() {
+    let h = harness();
+    let id = h.create_project("Diff ids").await;
+    let (a, _) = two_versions(&h, &id, "<p>1</p>", "<p>2</p>").await;
+    let base = format!("/api/projects/{id}/files/a.html/versions/diff");
+    assert_eq!(h.get(&base).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        h.get(&format!("{base}?a={a}")).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        h.get(&format!("{base}?a={a}&b=nope")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        h.get(&format!(
+            "/api/projects/{id}/files/b.html/versions/diff?a={a}&b={a}"
+        ))
+        .await
+        .status,
+        StatusCode::NOT_FOUND,
+        "a version of another page is not this page's"
+    );
+    let post = h
+        .send(
+            Request::post(format!("{base}?a={a}&b={a}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(post.status, StatusCode::NOT_FOUND, "a diff is a GET");
+}
+
+#[tokio::test]
+async fn a_decks_diff_names_the_slides_changed() {
+    let h = harness();
+    let id = h.create_project("Deck diff").await;
+    let deck = |two: &str| {
+        format!(
+            "<!doctype html>\n<section class=\"slide\">one</section>\n<section class=\"slide\">{two}</section>\n<section class=\"slide\">three</section>\n"
+        )
+    };
+    let (a, b) = two_versions(&h, &id, &deck("two"), &deck("TWO")).await;
+    let d: od_contracts::VersionDiffResponse = h
+        .get(&format!(
+            "/api/projects/{id}/files/a.html/versions/diff?a={a}&b={b}"
+        ))
+        .await
+        .typed();
+    assert_eq!(d.changed_slides, Some(vec![1]));
+    // The same version twice: nothing changed, one fold at most.
+    let d: od_contracts::VersionDiffResponse = h
+        .get(&format!(
+            "/api/projects/{id}/files/a.html/versions/diff?a={a}&b={a}"
+        ))
+        .await
+        .typed();
+    assert_eq!((d.added, d.removed), (0, 0));
+    assert_eq!(d.changed_slides, Some(vec![]));
+}
+
+/// #526: a 2 MB page diffs in 300 ms at most over HTTP, a few lines
+/// changed or every line (Myers gives up at its deadline and still
+/// answers a true diff).
+#[tokio::test]
+async fn a_two_megabyte_page_diffs_within_300_ms() {
+    let h = harness();
+    let line =
+        |i: usize, tag: &str| format!("<div class=\"row\" data-i=\"{i}\">{tag} {i:08}</div>\n");
+    let n = 2 * 1024 * 1024 / line(0, "row").len();
+    let first: String = (0..n).map(|i| line(i, "row")).collect();
+    assert!(first.len() >= 2 * 1024 * 1024 - 64);
+    let few: String = (0..n)
+        .map(|i| line(i, if i % 5000 == 7 { "changed" } else { "row" }))
+        .collect();
+    let every: String = (0..n).map(|i| line(i, "col")).collect();
+    // A deck of 2 MB: its slides are split too, beside the diff.
+    let deck = |page: &str| {
+        let mut out = String::new();
+        for (i, l) in page.lines().enumerate() {
+            if i % 600 == 0 {
+                out.push_str(if i == 0 { "" } else { "</section>\n" });
+                out.push_str("<section class=\"slide\">\n");
+            }
+            out.push_str(l);
+            out.push('\n');
+        }
+        out + "</section>\n"
+    };
+    let deck_few = deck(&few);
+    let (first_deck, slides) = (deck(&first), deck_few.matches("class=\"slide\"").count());
+    assert!(slides > 20, "{slides} slides");
+    for (name, first, second, deck) in [
+        ("a few lines", &first, few, false),
+        ("every line", &first, every, false),
+        ("a deck", &first_deck, deck_few, true),
+    ] {
+        let id = h.create_project(name).await;
+        let (a, b) = two_versions(&h, &id, first, &second).await;
+        let url = format!("/api/projects/{id}/files/a.html/versions/diff?a={a}&b={b}");
+        // One router for both calls: the harness builds one a request,
+        // which alone takes about 120 ms in a test build.
+        let app = router(h.state.clone());
+        let get = || Request::get(url.as_str()).body(Body::empty()).unwrap();
+        assert_eq!(
+            app.clone().oneshot(get()).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let started = std::time::Instant::now();
+        let res = app.clone().oneshot(get()).await.unwrap();
+        let status = res.status();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let took = started.elapsed();
+        assert_eq!(status, StatusCode::OK);
+        let d: od_contracts::VersionDiffResponse = serde_json::from_slice(&body).unwrap();
+        assert!(d.added > 0 && d.removed > 0, "{name}");
+        assert_eq!(d.changed_slides.is_some(), deck, "{name}");
+        assert!(
+            d.rows.len() <= od_server::version_diff::MAX_ROWS + 1,
+            "{name}"
+        );
+        eprintln!("{name}: {} rows in {took:?}", d.rows.len());
+        assert!(
+            took <= std::time::Duration::from_millis(300),
+            "{name}: {took:?}"
+        );
+    }
+}
+
+/// #526: the compare view's frame gets the bridge and the compare script;
+/// a page too large for them comes as it is.
+#[tokio::test]
+async fn a_version_for_the_compare_view_carries_the_bridge() {
+    let h = harness();
+    let id = h.create_project("Compare frame").await;
+    let big = format!("<p>{}</p>", "x".repeat(od_preview::MAX_INJECT_BYTES));
+    let (small, large) = two_versions(&h, &id, "<!doctype html><p>hi</p>", &big).await;
+    let url = |v: &str, q: &str| format!("/api/projects/{id}/files/a.html/versions/{v}{q}");
+    let plain: od_contracts::VersionContentResponse = h.get(&url(&small, "")).await.typed();
+    assert_eq!(plain.content, "<!doctype html><p>hi</p>");
+    assert!(!plain.bridged);
+    let framed: od_contracts::VersionContentResponse =
+        h.get(&url(&small, "?compare=1")).await.typed();
+    assert!(framed.bridged);
+    assert!(
+        framed
+            .content
+            .starts_with("<!doctype html><script data-od-bridge>")
+    );
+    assert!(framed.content.contains("<script data-od-compare>"));
+    assert!(framed.content.ends_with("<p>hi</p>"));
+    let too_big: od_contracts::VersionContentResponse =
+        h.get(&url(&large, "?compare=1")).await.typed();
+    assert!(!too_big.bridged);
+    assert_eq!(too_big.content, big);
+}

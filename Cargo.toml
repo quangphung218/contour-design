@@ -70,6 +70,8 @@ rmcp = { version = "3", default-features = false, features = ["server", "transpo
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 semver = "1"
+# Version compare (`GET …/versions/diff`, #526): Myers with a deadline.
+similar = { version = "3", default-features = false, features = ["std", "text"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
@@ -104,3 +106,11 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The version diff's budget (300 ms for a 2 MB page, #526) holds in test builds too.
+[profile.dev.package.similar]
+opt-level = 3
+
+# And so does a deck's slide split (`od_preview::slide_order`) that runs beside it.
+[profile.dev.package.lol_html]
+opt-level = 3

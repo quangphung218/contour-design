@@ -7,6 +7,10 @@ use std::cell::Cell;
 /// The bridge, inlined into previews (`bridges/od-bridge.js`).
 pub const BRIDGE_JS: &str = include_str!("../../../bridges/od-bridge.js");
 
+/// The compare script (`bridges/od-compare.js`): a version's frame in the
+/// Versions compare view reports its scroll and takes the other's (#526).
+pub const COMPARE_JS: &str = include_str!("../../../bridges/od-compare.js");
+
 /// HTML above this size is served untouched (streamed, Range-capable).
 pub const MAX_INJECT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -148,6 +152,28 @@ pub fn inject_bridge_keyed(
     Ok(out)
 }
 
+/// [`inject_bridge`] with the compare script right after the bridge, for
+/// a version shown in the Versions compare view (#526). No edit key: the
+/// frame edits nothing.
+///
+/// # Errors
+/// As [`inject_bridge`].
+pub fn inject_compare(html: &[u8]) -> Result<Vec<u8>, InjectError> {
+    if html.len() > MAX_INJECT_BYTES {
+        return Err(InjectError::TooLarge(html.len()));
+    }
+    let mut payload = payload(None, None);
+    payload.push_str("<script data-od-compare>");
+    payload.push_str(COMPARE_JS);
+    payload.push_str("</script>");
+    let at = prolog_end(html);
+    let mut out = Vec::with_capacity(html.len() + payload.len());
+    out.extend_from_slice(&html[..at]);
+    out.extend_from_slice(payload.as_bytes());
+    out.extend_from_slice(&html[at..]);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +189,30 @@ mod tests {
     #[test]
     fn bridge_has_no_script_terminator() {
         assert!(!BRIDGE_JS.to_ascii_lowercase().contains("</script"));
+        assert!(!COMPARE_JS.to_ascii_lowercase().contains("</script"));
+    }
+
+    #[test]
+    fn the_compare_script_follows_the_bridge_ahead_of_the_author() {
+        let html =
+            "<!doctype html><html><head><script>window.a=1</script></head><body></body></html>";
+        let out = String::from_utf8(inject_compare(html.as_bytes()).unwrap()).unwrap();
+        assert!(
+            out.starts_with("<!doctype html><script data-od-bridge>"),
+            "{out}"
+        );
+        let bridge = bridge_at(&out);
+        let compare = out
+            .find("<script data-od-compare>")
+            .expect("compare present");
+        let author = out.find("<script>window.a").unwrap();
+        assert!(bridge < compare && compare < author);
+        assert!(!out.contains("data-od-key"), "no edit key");
+        let big = vec![b' '; MAX_INJECT_BYTES + 1];
+        assert!(matches!(
+            inject_compare(&big),
+            Err(InjectError::TooLarge(_))
+        ));
     }
 
     #[test]
