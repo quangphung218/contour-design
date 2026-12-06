@@ -11,6 +11,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Changed
 
 - Large ZIP imports and new files are written faster: a 4,900-file import takes about 1.1 s instead of 3 s on a Mac (#531).
+- PPTX and image exports of a deck capture slides in up to four tabs: a 40-slide deck takes about 2 s instead of 4 s (#532).
 
 ### Fixed
 
