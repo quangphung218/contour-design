@@ -70,6 +70,14 @@ fn is_mac_junk(name: &str) -> bool {
             .is_some_and(|last| last == ".DS_Store" || last.starts_with("._"))
 }
 
+/// A file in one of Contour's own folders (`.open-design/project.json`,
+/// a page's `.file-versions/`): opening a folder writes them there, so a
+/// Finder ZIP of it holds them (#514). Never part of a design, and a path
+/// the store refuses: left out, before it counts toward any limit.
+fn is_contours_own(name: &str) -> bool {
+    name.split('/').any(od_store::paths::is_reserved_segment)
+}
+
 /// The entries without the one folder they all sit in (`proj/index.html`
 /// becomes `index.html`), when they share one.
 fn without_common_folder(entries: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
@@ -149,7 +157,7 @@ pub fn read_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, ApiErr> {
             .name()
             .map_err(|e| unreadable("unreadable entry name", e))?
             .replace('\\', "/");
-        if is_mac_junk(&name) {
+        if is_mac_junk(&name) || is_contours_own(&name) {
             continue;
         }
         if entry.encrypted() {
@@ -268,8 +276,9 @@ pub fn check(file_name: &str, bytes: &[u8]) -> Result<Checked, ApiErr> {
 /// again on failure.
 ///
 /// # Errors
-/// A store error creating the project or writing a file.
-pub fn import(store: &Store, checked: Checked) -> Result<ImportZipResponse, StoreError> {
+/// A store error creating the project or writing a file; a name the disk
+/// refuses as too long carries that entry's name (#514).
+pub fn import(store: &Store, checked: Checked) -> Result<ImportZipResponse, ApiErr> {
     let Checked {
         file_name,
         entries,
@@ -297,30 +306,43 @@ pub fn import(store: &Store, checked: Checked) -> Result<ImportZipResponse, Stor
         }),
         ..CreateProjectRequest::default()
     };
+    // The entry being written, to name in a refusal of its name.
+    let mut writing: Option<&str> = None;
     // Written off the list, no sync per file, and listed once whole
     // (`Store::create_project_staged`, #439).
-    let (project, conversation_id, (entry, files)) =
-        store.create_project_staged(req, |root, req| {
-            let mut files = Vec::with_capacity(entries.len());
-            let mut names = od_store::files::StagedNames::default();
-            for (path, (_, data)) in paths.iter().zip(&entries) {
-                store.keep_going()?;
-                let file = od_store::files::create_file_exact_staged(root, &mut names, path, data)?;
-                files.push(file.name);
-            }
-            // The entry as written: `a/index.html` lands in `A/` when
-            // `A/logo.png` came first, on every disk.
-            let entry = paths
-                .iter()
-                .position(|p| *p == entry)
-                .and_then(|i| files.get(i))
-                .cloned()
-                .unwrap_or(entry);
-            if let Some(m) = req.metadata.as_mut() {
-                m.entry_file = Some(entry.clone());
-            }
-            Ok((entry, files))
-        })?;
+    let staged = store.create_project_staged(req, |root, req| {
+        let mut files = Vec::with_capacity(entries.len());
+        let mut names = od_store::files::StagedNames::default();
+        for (path, (raw, data)) in paths.iter().zip(&entries) {
+            store.keep_going()?;
+            writing = Some(raw);
+            let file = od_store::files::create_file_exact_staged(root, &mut names, path, data)?;
+            files.push(file.name);
+        }
+        writing = None;
+        // The entry as written: `a/index.html` lands in `A/` when
+        // `A/logo.png` came first, on every disk.
+        let entry = paths
+            .iter()
+            .position(|p| *p == entry)
+            .and_then(|i| files.get(i))
+            .cloned()
+            .unwrap_or(entry);
+        if let Some(m) = req.metadata.as_mut() {
+            m.entry_file = Some(entry.clone());
+        }
+        Ok((entry, files))
+    });
+    let (project, conversation_id, (entry, files)) = staged.map_err(|e| {
+        let named = matches!(e, StoreError::NameTooLong)
+            .then_some(writing)
+            .flatten();
+        let err = ApiErr::from(e);
+        match named {
+            Some(name) => err.with("name", name),
+            None => err,
+        }
+    })?;
     if let Err(e) = store.update_conversation(
         &project.id,
         &conversation_id,
@@ -333,7 +355,7 @@ pub fn import(store: &Store, checked: Checked) -> Result<ImportZipResponse, Stor
         if let Err(cleanup) = store.delete_project_permanently(&project.id) {
             tracing::warn!(error = %cleanup, "removing a failed ZIP import");
         }
-        return Err(e);
+        return Err(e.into());
     }
     Ok(ImportZipResponse {
         project,
@@ -377,7 +399,7 @@ pub async fn import_route(
     let checked = crate::spawn::spawn_blocking_in_span(move || check(&name, &bytes))
         .await
         .map_err(|e| ApiErr::internal(format!("worker failed: {e}")))??;
-    let res = state.blocking(move |s| import(s, checked)).await?;
+    let res = state.blocking(move |s| Ok(import(s, checked))).await??;
     tracing::info!(project = %res.project.id, files = res.files.len(), "imported a Claude Design zip");
     Ok(ApiJson(res))
 }
@@ -481,6 +503,84 @@ mod tests {
         ]);
         let entries = without_common_folder(read_entries(&bytes).unwrap());
         assert_eq!(names(&entries), ["index.html", "img/logo.png"]);
+    }
+
+    /// #514: a Finder ZIP of a folder opened in Contour holds its
+    /// `.open-design/` and page histories; they are left out, in any case,
+    /// resource forks of them too, and the design imports.
+    #[test]
+    fn a_finder_zip_of_a_folder_opened_in_contour_imports_the_design() {
+        let bytes = zip_of(&[
+            ("site/index.html", b"<p>hi</p>"),
+            ("site/.open-design/project.json", b"{}"),
+            ("site/style.css", b"p{}"),
+            ("site/.file-versions/ab12/manifest.json", b"{}"),
+            ("site/.file-versions/ab12/1.html", b"<p>old</p>"),
+            ("site/.OPEN-DESIGN/x.json", b"{}"),
+            ("__MACOSX/site/.open-design/._project.json", b"fork"),
+        ]);
+        let checked = check("site.zip", &bytes).unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(checked.paths, ["index.html", "style.css"]);
+        assert_eq!(checked.entry, "index.html");
+    }
+
+    /// A page's old version is never the page a project opens on, and a
+    /// ZIP of nothing but Contour's own folder has no page.
+    #[test]
+    fn contours_own_files_are_never_the_entry() {
+        let bytes = zip_of(&[
+            ("site/.file-versions/ab12/1.html", b"<p>old</p>"),
+            ("site/css/a.css", b"p{}"),
+        ]);
+        assert_eq!(
+            check("site.zip", &bytes).err().unwrap().code,
+            ErrorCode::NoHtmlEntry
+        );
+        let bytes = zip_of(&[(".open-design/index.html", b"<p>x</p>")]);
+        assert_eq!(
+            check("od.zip", &bytes).err().unwrap().code,
+            ErrorCode::NoHtmlEntry
+        );
+    }
+
+    /// Contour's own files are left out before the limits count: a design
+    /// of `MAX_FILES` files with its history beside it still imports.
+    #[test]
+    fn contours_own_files_count_toward_no_limit() {
+        let names: Vec<String> = (0..MAX_FILES)
+            .map(|i| format!("f{i}.css"))
+            .chain((0..3).map(|i| format!(".file-versions/h{i}/1.html")))
+            .collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        let read = read_entries(&zip_of(&entries)).unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(read.len(), MAX_FILES);
+    }
+
+    /// Only the exact names are Contour's: `open-design/` or a
+    /// `.open-designs` of the user's stays.
+    #[test]
+    fn only_contours_own_folders_are_left_out() {
+        for own in [
+            ".open-design/project.json",
+            "a/.open-design/x",
+            "a/.Open-Design/x",
+            "a/.file-versions/h/1.html",
+        ] {
+            assert!(is_contours_own(own), "{own}");
+        }
+        for segment in od_store::paths::RESERVED_SEGMENTS {
+            let own = format!("site/{}/x", segment.to_uppercase());
+            assert!(is_contours_own(&own), "{own}");
+        }
+        for kept in [
+            "open-design/x",
+            "a/.open-designs/x",
+            "a/x.open-design",
+            ".open-design.html",
+            "a/file-versions/x",
+        ] {
+            assert!(!is_contours_own(kept), "{kept}");
+        }
     }
 
     /// `../escape.html` alone is no folder to drop: it stays, and is refused.

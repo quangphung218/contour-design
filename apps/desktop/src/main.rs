@@ -1225,7 +1225,7 @@ fn import_zip_file(store: &Store, path: &Path) -> Result<String, String> {
     let checked = import_zip::check(&name, &bytes).map_err(err)?;
     import_zip::import(store, checked)
         .map(|r| r.project.id)
-        .map_err(|e| err(e.into()))
+        .map_err(err)
 }
 
 /// Opens the Studio of `project`, just imported from a menu: through the
