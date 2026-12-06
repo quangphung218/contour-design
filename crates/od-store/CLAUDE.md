@@ -224,6 +224,21 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `#[ignore]` `status_poll_over_a_heavy_data_folder`: ≤ 30 ms a poll, a save ≤ 20 ms p90 while polls run)
     - `src/leftover.rs::tests` (property: the fields read say what the `Value` says, any shape)
 
+20. Each agent turn that changes a project file keeps a checkpoint (#525): `Store::begin_checkpoint` (before the launch)
+    and `end_checkpoint` (when the run ends, before its message settles) take a snapshot of the project's files into
+    `.checkpoints/` (blobs by sha256, a stat taken as unchanged only if older than the baseline by 2 s; 5 s, 20,000
+    files and 512 MiB at most, else the turn has none: never a failed run). `undo_turn`/`redo_turn` put back only a file
+    that holds what the other side left (byte compare); a file changed since, written by the app during the turn
+    (`note_app_write` in every `files.rs` write), or named alike in another case is skipped and listed. They are
+    refused while a run of the project goes (`running`) and for turns that overlapped. A page put back records a
+    Restore version (invariant 6); a file removed goes to the trash (invariant 17); every write follows no link
+    (`write_file_exact_if`, `create_file_exact`, `delete_file_held`), and a `.checkpoints` that is a link refuses all.
+    A blob is hashed again when read. The folder is never listed, copied, exported or written through the file API.
+    - `src/checkpoint_tests.rs` (one test per rule), `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
+      `::the_checkpoint_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
+      `tests/boundary_prop.rs::a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo`,
+      `tests/duplicate.rs::a_duplicate_copies_no_checkpoint`; `../od-server/tests/checkpoints.rs`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
+
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell
   for every new op or state (#211).
