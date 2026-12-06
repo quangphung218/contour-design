@@ -23,7 +23,7 @@ use od_contracts::{
     ChatRequest, CreateProjectRequest, CreateProjectResponse, CreateRunResponse,
     DuplicateProjectRequest, DuplicateProjectResponse, FileResponse, FilesResponse, ProjectKind,
     ProjectMetadata, ProjectResponse, ProjectsResponse, RunActionResponse, RunStatus, RunsResponse,
-    WriteFileRequest,
+    TurnCheckpoint, WriteFileRequest,
 };
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -176,6 +176,14 @@ enum ProjectCommand {
         id: String,
         #[arg(long)]
         name: Option<String>,
+    },
+    /// Undo every file one agent turn changed (its run id), or redo it.
+    /// A file changed since the turn is left and listed.
+    UndoTurn {
+        run_id: String,
+        /// Put the turn again after an undo.
+        #[arg(long)]
+        redo: bool,
     },
 }
 
@@ -540,8 +548,42 @@ fn project(client: &Client, cmd: ProjectCommand, json: bool) -> anyhow::Result<(
             }
             print_project_line(&res.project);
         }
+        ProjectCommand::UndoTurn { run_id, redo } => {
+            let action = if redo { "redo" } else { "undo" };
+            let res: TurnCheckpoint =
+                client.send_empty("POST", &["api", "runs", &run_id, action])?;
+            if json {
+                return print_json(&res);
+            }
+            print_turn_undone(&res, redo);
+        }
     }
     Ok(())
+}
+
+/// What `od project undo-turn` did: each file taken back (or put again),
+/// then each one left, with why.
+fn print_turn_undone(res: &TurnCheckpoint, redo: bool) {
+    let skipped: std::collections::HashSet<&str> =
+        res.skipped.iter().map(|s| s.path.as_str()).collect();
+    let done = if redo { "redone" } else { "undone" };
+    for change in &res.changes {
+        if !skipped.contains(change.path.as_str()) {
+            let kind = match change.kind {
+                od_contracts::ChangeKind::Added => "added",
+                od_contracts::ChangeKind::Modified => "modified",
+                od_contracts::ChangeKind::Deleted => "deleted",
+            };
+            println!("{done}   {kind:<8} {}", change.path);
+        }
+    }
+    for s in &res.skipped {
+        let why = serde_json::to_value(s.reason)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        println!("skipped  {:<8} {} ({why})", "", s.path);
+    }
 }
 
 /// `["api","projects",id,"files", ...path segments]`.
