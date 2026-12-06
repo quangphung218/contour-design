@@ -1701,6 +1701,7 @@ MemoryIndexHint = Solo los datos enlazados aquí llegan al prompt. Borra una lí
 MemoryIndexUnreadable = No se puede leer MEMORY.md (un enlace, un FIFO o demasiado grande), así que ninguna memoria llega al chat. Guardar índice lo vuelve a escribir.
 AppConfigUnreadable = No se puede leer app-config.json en la carpeta de datos (un enlace, un FIFO, demasiado grande o no válido), así que los ajustes muestran sus valores predeterminados y no se guarda nada encima. Corrige o elimina ese archivo.
 MediaConfigUnreadable = No se puede leer media-config.json en la carpeta de datos (un enlace, un FIFO, demasiado grande o no válido), así que los proveedores de medios no tienen clave y no se guarda nada encima. Corrige o elimina ese archivo.
+AgentEnvUnreadable = No se puede leer agent-cli-env.json en la carpeta de datos (un enlace, un FIFO, demasiado grande o no válido), así que los agentes se ejecutan sin estos valores y no se guarda nada encima. Corrige o elimina ese archivo.
 ConfigFileWhere = {0} abre esa carpeta.
 MemoryConfigUnreadable = No se puede leer config.json (un enlace, un FIFO, demasiado grande o no válido), así que la memoria está desactivada. Cambiar un interruptor lo vuelve a escribir.
 MemoryIndexSave = Guardar índice

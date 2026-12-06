@@ -484,6 +484,32 @@ try {
   await page.getByTestId('advanced-env-save').click();
   await until(async () => (await api('/api/agent-cli-env')).body.env?.claude?.ANTHROPIC_BASE_URL === 'http://127.0.0.1:9/proxy', 'cli env');
   await page.screenshot({ path: OUT + 'settings-models.png' });
+  // #513: an agent-cli-env.json that cannot be read is said with the panel
+  // folded, a Save is refused in the user's words, what is typed stays and
+  // the file's bytes too.
+  {
+    const envFile = join(data, 'agent-cli-env.json');
+    const good = readFileSync(envFile, 'utf8');
+    const broken = good.replace(/\}\s*$/, ',}');
+    writeFileSync(envFile, broken);
+    await page.reload();
+    const notice = page.getByTestId('agent-env-unreadable');
+    await notice.waitFor();
+    assert.equal(await page.getByTestId('advanced-env').getAttribute('open'), null, 'said with the panel folded');
+    const message = (await notice.textContent()).trim();
+    assert.match(message, /agent-cli-env\.json/);
+    await page.getByTestId('advanced-env').locator('summary').click();
+    await page.getByTestId('env-ANTHROPIC_BASE_URL').fill('http://127.0.0.1:9/other');
+    await page.getByTestId('advanced-env-save').click();
+    await page.locator('.advanced-env .error-text').waitFor();
+    assert.equal((await page.locator('.advanced-env .error-text').textContent()).trim(), message, 'the refusal in the UI words, no daemon English');
+    assert.equal(await page.getByTestId('env-ANTHROPIC_BASE_URL').inputValue(), 'http://127.0.0.1:9/other', 'what is typed stays');
+    assert.equal(readFileSync(envFile, 'utf8'), broken, 'never written over');
+    writeFileSync(envFile, good);
+    await page.reload();
+    await page.getByTestId('advanced-env').waitFor();
+    assert.equal(await page.getByTestId('agent-env-unreadable').count(), 0, 'gone once the file reads');
+  }
   await page.getByTestId('mode-api').click();
   await page.getByTestId('byok-preset').selectOption('deepseek');
   assert.equal(await page.getByTestId('byok-base-url').inputValue(), 'https://api.deepseek.com');

@@ -28,10 +28,14 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    The same holds for `media-config.json` (`od_media::config::ConfigFile::read_stored`, `read_for_write`: `PUT /api/media/config`
    answers 409, `GET` says `configUnreadable`) and the MCP token file (`od_mcp_client::TokenStore`: every write is a 409; a server
    moved or removed is refused before `mcp-config.json` is saved, since its token would go to the new URL; a sign-in is refused
-   before any request; a token is sent only to the URL it was given for). Every answer of the app config says
+   before any request; a token is sent only to the URL it was given for), and `agent-cli-env.json` (`src/routes/manage/settings.rs:read_stored`,
+   `save_env`: `PUT /api/agent-cli-env` answers 409 naming the file, `GET` says `configUnreadable` and Settings says it above the
+   folded Advanced panel; a run reads it as empty, #513). Every answer of the app config says
    `mediaConfigUnreadable` (never stored) so the UI shows one notice on every page (#437, #476).
    - `tests/ui.rs::an_unreadable_media_config_is_never_written_over_and_said_everywhere`,
      `../od-media/src/config.rs::an_unreadable_config_is_never_written_over`, `../od-media/tests/key_prop.rs::a_config_that_does_not_parse_is_never_written_over`
+   - `src/routes/manage/settings.rs::an_unreadable_agent_env_is_never_written_over`, `::a_link_or_fifo_at_the_agent_env_is_never_followed_or_waited_on`,
+     `tests/manage.rs::an_unreadable_agent_env_is_never_written_over`; e2e `../od-ui/e2e/manage.e2e.mjs` (#513)
    - `tests/platform_mcp.rs::an_unreadable_token_file_is_never_written_over`,
      `../od-mcp-client/src/tokens.rs::an_unreadable_token_file_is_never_written_over`, `../od-mcp-client/src/oauth.rs::a_token_goes_only_to_the_url_it_was_given_for`
 2. `PUT /api/app-config` is an RFC 7396 merge patch: objects merge, `null` removes at any depth,

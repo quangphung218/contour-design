@@ -618,6 +618,8 @@ fn AdvancedEnv(agent: RwSignal<Option<String>>) -> impl IntoView {
     let data = RwSignal::new(Value::Null);
     let edits = RwSignal::new(Map::<String, Value>::new());
     let state = RwSignal::new(None::<Result<(), String>>);
+    // A Save refused as the file cannot be read (409, #513).
+    let refused = RwSignal::new(false);
     let tasks = Tasks::here();
     tasks.spawn(async move {
         if let Ok(v) = api::get::<Value>("/api/agent-cli-env").await {
@@ -645,16 +647,32 @@ fn AdvancedEnv(agent: RwSignal<Option<String>>) -> impl IntoView {
         tasks.spawn(async move {
             match api::put::<_, Value>("/api/agent-cli-env", &body).await {
                 Ok(v) => {
+                    refused.set(false);
                     data.set(v);
                     edits.set(Map::new());
                     state.set(Some(Ok(())));
+                }
+                // The file is there but cannot be read: nothing was saved,
+                // what is typed stays (#513).
+                // Not `data`: the fields are built from it, and a rebuild
+                // drops what is typed.
+                Err(e) if e.status == 409 => {
+                    refused.set(true);
+                    state.set(Some(Err(t(T::AgentEnvUnreadable).to_owned())));
                 }
                 Err(e) => state.set(Some(Err(api::failure(T::MdSaveFailed, &e)))),
             }
         });
     };
+    let unreadable =
+        move || refused.get() || data.with(|d| d["configUnreadable"].as_bool() == Some(true));
     view! {
         <Show when=move || !keys().is_empty()>
+            // Outside the folded panel: a run goes without these values
+            // while the file cannot be read.
+            <Show when=unreadable>
+                <p class="error-text small" role="alert" data-testid="agent-env-unreadable">{t(T::AgentEnvUnreadable)}</p>
+            </Show>
             <details class="advanced-env" data-testid="advanced-env">
                 // The chevron of "Other agents" above it, not the native
                 // triangle (UI-018).
