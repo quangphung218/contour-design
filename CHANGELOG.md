@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Added
 
+- Undo this turn: put back every file an agent's turn added, changed or deleted, then Redo; files edited since are kept and listed (#537).
 - Find in project: Cmd/Ctrl+Shift+F searches every file, ignoring case and accents, opens the matching line or shows the element in the preview (#534).
 - Lint checks the rendered page's accessibility: contrast, missing names and alt text, heading order, small targets, per slide in decks (#535).
 - Versions can be compared before a restore: side by side with linked scrolling and slides, overlaid, or as a source diff (#533).
