@@ -46,10 +46,8 @@ impl Case {
         }));
         let dir = unwrap(store.project_root(&project)).dir;
         unwrap(fs::create_dir_all(&dir));
-        let conversation = unwrap(
-            store.create_conversation(&project.id, CreateConversationRequest::default()),
-        )
-        .id;
+        let conversation =
+            unwrap(store.create_conversation(&project.id, CreateConversationRequest::default())).id;
         Self {
             data: tmp.path().join("data"),
             store,
@@ -136,14 +134,21 @@ impl Case {
     }
 
     fn skipped(&self, cp: &TurnCheckpoint) -> Vec<(String, SkipReason)> {
-        let mut out: Vec<_> = cp.skipped.iter().map(|s| (s.path.clone(), s.reason)).collect();
+        let mut out: Vec<_> = cp
+            .skipped
+            .iter()
+            .map(|s| (s.path.clone(), s.reason))
+            .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 }
 
 fn kinds(cp: &TurnCheckpoint) -> Vec<(String, ChangeKind)> {
-    cp.changes.iter().map(|c| (c.path.clone(), c.kind)).collect()
+    cp.changes
+        .iter()
+        .map(|c| (c.path.clone(), c.kind))
+        .collect()
 }
 
 /// Criterion 1: one checkpoint lists the four changes; Undo puts all four
@@ -170,7 +175,10 @@ fn a_turn_is_undone_byte_for_byte() {
     assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{}"[..]));
     assert_eq!(c.read("old.html").as_deref(), Some(&b"<p>old</p>"[..]));
     assert_eq!(c.read("img/hero.png"), None);
-    assert!(c.trashed().iter().any(|b| b == HERO), "hero.png is in the trash");
+    assert!(
+        c.trashed().iter().any(|b| b == HERO),
+        "hero.png is in the trash"
+    );
 }
 
 /// Criterion 2: Redo puts the turn again, byte for byte.
@@ -183,7 +191,10 @@ fn redo_puts_the_turn_back() {
     assert_eq!(redone.state, CheckpointState::Done);
     assert!(redone.skipped.is_empty(), "{:?}", redone.skipped);
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>after</p>"[..]));
-    assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{color:red}"[..]));
+    assert_eq!(
+        c.read("styles.css").as_deref(),
+        Some(&b"body{color:red}"[..])
+    );
     assert_eq!(c.read("img/hero.png").as_deref(), Some(HERO));
     assert_eq!(c.read("old.html"), None);
     // And undone again.
@@ -215,7 +226,10 @@ fn a_file_changed_since_is_skipped_and_the_rest_undone() {
             ("styles.css".to_owned(), SkipReason::ChangedSince),
         ]
     );
-    assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{color:blue}"[..]));
+    assert_eq!(
+        c.read("styles.css").as_deref(),
+        Some(&b"body{color:blue}"[..])
+    );
     assert_eq!(c.read("img/hero.png").as_deref(), Some(&b"mine"[..]));
     assert_eq!(c.read("old.html").as_deref(), Some(&b"<p>new old</p>"[..]));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
@@ -224,7 +238,10 @@ fn a_file_changed_since_is_skipped_and_the_rest_undone() {
     let redone = unwrap(c.store.redo_turn(&run, None));
     assert!(redone.skipped.is_empty());
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>after</p>"[..]));
-    assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{color:blue}"[..]));
+    assert_eq!(
+        c.read("styles.css").as_deref(),
+        Some(&b"body{color:blue}"[..])
+    );
 }
 
 /// A file the turn changed and that is gone since is not made again.
@@ -342,7 +359,12 @@ fn what_the_app_writes_during_the_turn_is_not_undone() {
     );
     let undone = unwrap(c.store.undo_turn(&run, None));
     assert_eq!(undone.undone, vec!["agent.css".to_owned()]);
-    assert!(undone.skipped.iter().all(|s| s.reason == SkipReason::WrittenByApp));
+    assert!(
+        undone
+            .skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::WrittenByApp)
+    );
     assert_eq!(c.read("notes.md").as_deref(), Some(&b"# saved"[..]));
     assert_eq!(c.read("draft.png").as_deref(), Some(&b"img"[..]));
     assert_eq!(c.read("gone.css"), None);
@@ -476,7 +498,10 @@ fn a_record_naming_no_project_path_acts_on_nothing() {
     let path = c.dir.join(&rel);
     let mut record: Record = unwrap(serde_json::from_slice(&unwrap(fs::read(&path))));
     let blob = record.changes[0].before.clone();
-    for (i, bad) in ["../outside.css", ".file-versions/x.html", "/etc/x"].iter().enumerate() {
+    for (i, bad) in ["../outside.css", ".file-versions/x.html", "/etc/x"]
+        .iter()
+        .enumerate()
+    {
         record.changes[i].path = (*bad).to_owned();
         record.changes[i].before = blob.clone();
     }
@@ -512,7 +537,10 @@ fn a_blob_changed_on_disk_is_never_restored() {
         c.skipped(&undone),
         vec![("styles.css".to_owned(), SkipReason::MissingBlob)]
     );
-    assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{color:red}"[..]));
+    assert_eq!(
+        c.read("styles.css").as_deref(),
+        Some(&b"body{color:red}"[..])
+    );
 }
 
 /// Unreadable is not missing: a blob that is a FIFO is a missing blob,

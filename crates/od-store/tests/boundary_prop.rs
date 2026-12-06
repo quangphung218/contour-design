@@ -203,7 +203,11 @@ fn a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo() {
     };
     let mut runner = proptest::test_runner::TestRunner::new(config);
     let result = runner.run(
-        &(entries(), any::<bool>(), prop::collection::vec((0..64_usize, any::<bool>()), 1..6)),
+        &(
+            entries(),
+            any::<bool>(),
+            prop::collection::vec((0..64_usize, any::<bool>()), 1..6),
+        ),
         |(mut entries, linked, changes)| {
             if linked {
                 entries.insert(".checkpoints".to_owned(), Node::Link(Link::OutsideDir));
@@ -218,7 +222,10 @@ fn a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo() {
                     })
                     .unwrap();
                 let conversation = store
-                    .create_conversation(&project.id, od_contracts::CreateConversationRequest::default())
+                    .create_conversation(
+                        &project.id,
+                        od_contracts::CreateConversationRequest::default(),
+                    )
                     .unwrap()
                     .id;
                 store
@@ -249,10 +256,13 @@ fn a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo() {
             };
             {
                 let (store, id) = (store.clone(), id.clone());
-                step("begin", Box::new(move || {
-                    store.begin_checkpoint(&id, "run1");
-                    String::new()
-                }));
+                step(
+                    "begin",
+                    Box::new(move || {
+                        store.begin_checkpoint(&id, "run1");
+                        String::new()
+                    }),
+                );
             }
             // The agent: regular files at the top only (a link on the way
             // would be the agent's own write outside).
@@ -274,15 +284,23 @@ fn a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo() {
             }
             for (what, call) in [("end", 0), ("undo", 1), ("redo", 2)] {
                 let (store, id) = (store.clone(), id.clone());
-                let answer = step(what, Box::new(move || match call {
-                    0 => {
-                        store.end_checkpoint(&id, "run1");
-                        String::new()
-                    }
-                    1 => format!("{:?}", store.undo_turn("run1", None)),
-                    _ => format!("{:?}", store.redo_turn("run1", None)),
-                }));
-                prop_assert_eq!(&p.outside_now(), &outside, "{}: changed outside the project", what);
+                let answer = step(
+                    what,
+                    Box::new(move || match call {
+                        0 => {
+                            store.end_checkpoint(&id, "run1");
+                            String::new()
+                        }
+                        1 => format!("{:?}", store.undo_turn("run1", None)),
+                        _ => format!("{:?}", store.redo_turn("run1", None)),
+                    }),
+                );
+                prop_assert_eq!(
+                    &p.outside_now(),
+                    &outside,
+                    "{}: changed outside the project",
+                    what
+                );
                 prop_assert!(!leaks(&answer), "{}: read outside: {}", what, answer);
                 if linked && call == 1 {
                     prop_assert!(answer.contains("TurnNotUndoable(\"linked\")"), "{}", answer);

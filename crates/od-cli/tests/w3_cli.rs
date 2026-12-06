@@ -497,5 +497,9 @@ async fn undo_turn_from_the_cli() {
     // Twice the same way: refused, said why, exit not 0.
     let out = od(&d, &["project", "undo-turn", "run-cli", "--redo"]).await;
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("cannot be undone"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("cannot be undone"),
+        "{}",
+        stderr(&out)
+    );
 }

@@ -481,8 +481,8 @@ fn load(project: &Path, digest: &str) -> Option<Vec<u8>> {
         return None;
     }
     let rel = format!("{OBJECTS}/{digest}");
-    let read = od_fs::nofollow::read_file_under(project, Path::new(&rel), MAX_CHECKPOINT_BYTES)
-        .ok()??;
+    let read =
+        od_fs::nofollow::read_file_under(project, Path::new(&rel), MAX_CHECKPOINT_BYTES).ok()??;
     (hex::encode(Sha256::digest(&read.bytes)) == digest).then_some(read.bytes)
 }
 
@@ -517,9 +517,7 @@ fn take(
             None => match objects.keep(&project.join(&path), deadline) {
                 Ok(d) => d,
                 // Gone since the walk (an agent's shell): not a file now.
-                Err(NoCheckpoint::Error)
-                    if fs::symlink_metadata(project.join(&path)).is_err() =>
-                {
+                Err(NoCheckpoint::Error) if fs::symlink_metadata(project.join(&path)).is_err() => {
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -573,14 +571,11 @@ fn read_record(project: &Path, run_id: &str) -> Result<Record> {
         Ok(Some(Kind::File)) => {}
         _ => return Err(StoreError::TurnNotUndoable("linked")),
     }
-    let read = od_fs::nofollow::read_file_under(
-        project,
-        Path::new(&record_rel(run_id)),
-        MAX_RECORD_BYTES,
-    )
-    .ok()
-    .flatten()
-    .ok_or(StoreError::TurnNotUndoable("linked"))?;
+    let read =
+        od_fs::nofollow::read_file_under(project, Path::new(&record_rel(run_id)), MAX_RECORD_BYTES)
+            .ok()
+            .flatten()
+            .ok_or(StoreError::TurnNotUndoable("linked"))?;
     serde_json::from_slice(&read.bytes).map_err(|_| StoreError::TurnNotUndoable("linked"))
 }
 
@@ -632,9 +627,7 @@ fn sweep(project: &Path) {
         })
         .collect();
     records.sort_by_key(|(_, r)| std::cmp::Reverse(r.ended_at.unwrap_or(r.started_at)));
-    let size_of = |d: &str| {
-        fs::symlink_metadata(objects.dir.path().join(d)).map_or(0, |m| m.len())
-    };
+    let size_of = |d: &str| fs::symlink_metadata(objects.dir.path().join(d)).map_or(0, |m| m.len());
     let mut kept: Vec<(String, Record)> = Vec::new();
     let mut held: HashSet<String> = HashSet::new();
     let mut bytes = 0u64;
@@ -752,14 +745,22 @@ impl Store {
             });
         }
         let lock = project_lock(&project);
-        let _held = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let deadline = Instant::now() + self.checkpoint_budget;
         let taken_at_ns = now_ns();
         let start = Objects::open(&project)
             .map_err(|_| NoCheckpoint::Error)
             .and_then(|objects| {
                 let cache = read_baseline(&project);
-                take(&project, &objects, &cache.files, cache.taken_at_ns, deadline)
+                take(
+                    &project,
+                    &objects,
+                    &cache.files,
+                    cache.taken_at_ns,
+                    deadline,
+                )
             });
         let mut record = Record {
             run_id: run_id.to_owned(),
@@ -781,7 +782,11 @@ impl Store {
                 record.start = Some(base);
             }
             Err(why) => {
-                tracing::info!(run = run_id, reason = why.as_str(), "no checkpoint for this turn");
+                tracing::info!(
+                    run = run_id,
+                    reason = why.as_str(),
+                    "no checkpoint for this turn"
+                );
                 record.state = CheckpointState::None;
                 record.reason = Some(why.as_str().to_owned());
             }
@@ -815,7 +820,9 @@ impl Store {
         let project = root.dir.clone();
         let (app, overlapped) = forget_open(&project, run_id).unwrap_or_default();
         let lock = project_lock(&project);
-        let _held = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Ok(mut record) = read_record(&project, run_id) else {
             return;
         };
@@ -896,7 +903,11 @@ impl Store {
     /// [`StoreError::CheckpointNotFound`], `TurnNotUndoable` (a run going,
     /// overlapped, already undone, none taken, a linked folder), project
     /// and I/O errors before any file changed.
-    pub fn undo_turn(&self, run_id: &str, follow: Option<&SlideFollow<'_>>) -> Result<TurnCheckpoint> {
+    pub fn undo_turn(
+        &self,
+        run_id: &str,
+        follow: Option<&SlideFollow<'_>>,
+    ) -> Result<TurnCheckpoint> {
         self.apply_turn(run_id, Way::Undo, follow)
     }
 
@@ -905,7 +916,11 @@ impl Store {
     ///
     /// # Errors
     /// As [`Self::undo_turn`].
-    pub fn redo_turn(&self, run_id: &str, follow: Option<&SlideFollow<'_>>) -> Result<TurnCheckpoint> {
+    pub fn redo_turn(
+        &self,
+        run_id: &str,
+        follow: Option<&SlideFollow<'_>>,
+    ) -> Result<TurnCheckpoint> {
         self.apply_turn(run_id, Way::Redo, follow)
     }
 
@@ -922,14 +937,15 @@ impl Store {
         let root = self.root_for(&project_id)?;
         let project = root.dir.clone();
         // A turn going would take this write for its own.
-        if self.run_going(&project_id)
-            || open_turns().get(&project).is_some_and(|t| !t.is_empty())
+        if self.run_going(&project_id) || open_turns().get(&project).is_some_and(|t| !t.is_empty())
         {
             return Err(StoreError::TurnNotUndoable("running"));
         }
         let _guard = self.versions_guard();
         let lock = project_lock(&project);
-        let _held = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut record = read_record(&project, run_id)?;
         match (record.state, way) {
             (CheckpointState::Running, _) => return Err(StoreError::TurnNotUndoable("running")),
@@ -1036,17 +1052,19 @@ impl Store {
         let page = is_html_name(&name);
         match (now, to_bytes) {
             // The turn's file goes to the trash, as a delete the user asks.
-            (Some(_), None) => match self.delete_file_held(root, project_id, &name, Removal::Trash(self.bin())) {
-                Ok(()) => Ok(()),
-                // Not found is also a folder on the way made a link since
-                // the read: done only when nothing is there now.
-                Err(StoreError::FileNotFound) => match now_of(project, &name) {
-                    Ok(None) => Ok(()),
-                    _ => Err(SkipReason::Failed),
-                },
-                Err(StoreError::TrashUnavailable) => Err(SkipReason::Trash),
-                Err(_) => Err(SkipReason::Failed),
-            },
+            (Some(_), None) => {
+                match self.delete_file_held(root, project_id, &name, Removal::Trash(self.bin())) {
+                    Ok(()) => Ok(()),
+                    // Not found is also a folder on the way made a link since
+                    // the read: done only when nothing is there now.
+                    Err(StoreError::FileNotFound) => match now_of(project, &name) {
+                        Ok(None) => Ok(()),
+                        _ => Err(SkipReason::Failed),
+                    },
+                    Err(StoreError::TrashUnavailable) => Err(SkipReason::Trash),
+                    Err(_) => Err(SkipReason::Failed),
+                }
+            }
             // Written over only while it still holds `now` (read again
             // right before the rename: an agent's shell has no lock).
             (Some(now), Some(bytes)) => {
@@ -1071,7 +1089,15 @@ impl Store {
                     Err(_) => return Err(SkipReason::Failed),
                 }
                 if page {
-                    self.restored_page(root, project_id, &name, Some(now), &bytes, current, follow)?;
+                    self.restored_page(
+                        root,
+                        project_id,
+                        &name,
+                        Some(now),
+                        &bytes,
+                        current,
+                        follow,
+                    )?;
                 }
                 Ok(())
             }
