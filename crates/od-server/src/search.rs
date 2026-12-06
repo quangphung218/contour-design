@@ -73,6 +73,9 @@ impl Matcher {
             let re = RegexBuilder::new(&pattern)
                 .case_insensitive(!q.case)
                 .multi_line(true)
+                // `^` and `$` at a `\r\n` too: the whole file a filter
+                // reads sees the lines `file_hits` reads with their `\r` off.
+                .crlf(true)
                 .size_limit(REGEX_SIZE_LIMIT)
                 .build()?;
             return Ok(Self::Regex(re));
@@ -400,6 +403,28 @@ mod tests {
             ["hàng", "hang", "hang"]
         );
         assert_eq!(found(&query("^ngân", false, false, true), line), ["Ngân"]);
+    }
+
+    /// A file of `\r\n` lines is found as one of `\n` lines: `$` and `^`
+    /// hold at each line's end and start, in the filter on the whole text
+    /// and on the line.
+    #[test]
+    fn a_regex_anchored_at_line_ends_finds_crlf_lines() {
+        for nl in ["\n", "\r\n"] {
+            let text = format!("foo{nl}bar foo{nl}");
+            for (pattern, want) in [
+                ("foo$", vec![(1, 1), (2, 5)]),
+                ("^foo", vec![(1, 1)]),
+                ("^bar foo$", vec![(2, 1)]),
+            ] {
+                let m = Matcher::new(&query(pattern, false, false, true)).unwrap();
+                let got: Vec<(usize, usize)> = file_hits("a.txt", &text, &m, 10)
+                    .iter()
+                    .map(|h| (h.line, h.col))
+                    .collect();
+                assert_eq!(got, want, "{pattern:?} with {nl:?}");
+            }
+        }
     }
 
     #[test]
