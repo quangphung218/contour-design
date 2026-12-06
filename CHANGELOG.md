@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Find in project: Cmd/Ctrl+Shift+F searches every file, ignoring case and accents, opens the matching line or shows the element in the preview (#534).
+
 ### Changed
 
 - Large ZIP imports and new files are written faster: a 4,900-file import takes about 1.1 s instead of 3 s on a Mac (#531).
