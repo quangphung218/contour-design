@@ -249,6 +249,18 @@ fn every_state_reads_as_before() {
     store
         .upsert_message(&c2, "m-asks", MessageRole::Assistant, ask, None)
         .unwrap();
+    // Made in the same millisecond as the turn, it would tie on
+    // `created_at` and lose on `position` (0 < 1): newer by hand.
+    store
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE messages SET created_at = \
+                 (SELECT MAX(created_at) FROM messages) + 1000 WHERE id = 'm-asks'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
 
     let now = by_project(store.stored_run_statuses().unwrap());
     assert_eq!(now, by_project(before(&store)));
