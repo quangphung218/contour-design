@@ -880,6 +880,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .turn-result > .run-status.failed, .turn-result > .run-status.stopped { flex: 1 1 auto; }
 .turn-result:has(> .run-status.quiet:only-child) { display: contents; }
 .result-file { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.undo-turn-files, [data-testid="undo-turn-skipped"] { margin: 0; padding-left: var(--space-4); max-height: 240px; overflow: auto; }
 /* Working, with the process line showing the same: read out, not shown. */
 .run-status.quiet { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .run-status.done .ico { color: var(--color-success); }

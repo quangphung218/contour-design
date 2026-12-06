@@ -1,6 +1,7 @@
-//! The 20 MCP tools of spec 2.5 (the original's 22 minus the two cloud
-//! login tools). Definitions are plain JSON Schema; every call is one or a
-//! few HTTP requests to the daemon, so listing works with the daemon down.
+//! The 21 MCP tools of spec 2.5 (the original's 22 minus the two cloud
+//! login tools, plus `undo_turn`, #525). Definitions are plain JSON
+//! Schema; every call is one or a few HTTP requests to the daemon, so
+//! listing works with the daemon down.
 
 use crate::brief::BriefStore;
 use crate::client::{Daemon, DaemonError, agent_text, end_artifact_paths};
@@ -308,6 +309,16 @@ pub static TOOL_DEFS: LazyLock<Vec<Value>> = LazyLock::new(|| {
             write("Cancel Contour run"),
         ),
         tool(
+            "undo_turn",
+            "Undo every file one finished agent turn changed (added, modified, deleted; binary files too), or redo it with redo:true. A file changed since the turn is left as it is and listed in skipped. Refused while a run of the project is going.",
+            json!({
+                "runId": { "type": "string", "description": "Run id of the turn (start_run returns it)." },
+                "redo": { "type": "boolean", "description": "Put the turn again after an undo. Defaults to false." },
+            }),
+            &["runId"],
+            destructive("Undo a Contour agent turn"),
+        ),
+        tool(
             "list_agents",
             "List the agent CLIs Contour can run for start_run.agent. Only installed agents by default; includeUnavailable:true adds the rest. Up to 10 sample models each.",
             json!({ "includeUnavailable": { "type": "boolean", "description": "Include agents that are not installed. Defaults to false." } }),
@@ -574,6 +585,7 @@ pub async fn call(
         "start_run" => start_run(daemon, &args).await,
         "get_run" => get_run(daemon, &args).await,
         "cancel_run" => cancel_run(daemon, &args).await,
+        "undo_turn" => undo_turn(daemon, &args).await,
         "list_agents" => list_agents(daemon, &args).await,
         other => Err(invalid(format!("unknown tool: {other}"))),
     };
@@ -1276,6 +1288,20 @@ fn pick_preview(declared: Option<String>, names: &[String], written: &[String]) 
         .or_else(|| names.iter().find(|n| *n == "index.html").cloned())
 }
 
+async fn undo_turn(daemon: &Daemon, args: &Map<String, Value>) -> ToolResult {
+    let run_id = req_str(args, "runId")?;
+    let action = if args.get("redo") == Some(&Value::Bool(true)) {
+        "redo"
+    } else {
+        "undo"
+    };
+    Ok(ToolOutput::json(
+        daemon
+            .post(&["api", "runs", run_id, action], &json!({}))
+            .await?,
+    ))
+}
+
 async fn cancel_run(daemon: &Daemon, args: &Map<String, Value>) -> ToolResult {
     let run_id = req_str(args, "runId")?;
     Ok(ToolOutput::json(
@@ -1322,13 +1348,13 @@ mod tests {
     }
 
     #[test]
-    fn twenty_tools_with_unique_names() {
+    fn twenty_one_tools_with_unique_names() {
         let names: BTreeSet<&str> = TOOL_DEFS
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 20);
-        assert_eq!(TOOL_DEFS.len(), 20);
+        assert_eq!(names.len(), 21);
+        assert_eq!(TOOL_DEFS.len(), 21);
         assert!(!names.iter().any(|n| n.contains("login")));
     }
 

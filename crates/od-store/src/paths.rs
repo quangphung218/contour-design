@@ -13,7 +13,13 @@ use std::path::{Component, Path, PathBuf};
 /// Internal folders the file API refuses to touch. `.live-artifacts` holds
 /// what live artifacts wrote before they were removed (decision #15): it
 /// stays reserved so that data is never listed, shipped or written over.
-pub const RESERVED_SEGMENTS: [&str; 3] = [".file-versions", ".live-artifacts", ".open-design"];
+/// `.checkpoints` holds what each agent turn changed (#525).
+pub const RESERVED_SEGMENTS: [&str; 4] = [
+    ".file-versions",
+    ".live-artifacts",
+    ".open-design",
+    ".checkpoints",
+];
 
 /// Case-insensitive: macOS and Windows file systems usually are, so
 /// `.OPEN-DESIGN` names the same folder as `.open-design`.
@@ -25,7 +31,7 @@ pub fn is_reserved_segment(segment: &str) -> bool {
 }
 
 /// Generated, installed or cache trees skipped by listings.
-const IGNORED_DIR_NAMES: [&str; 29] = [
+const IGNORED_DIR_NAMES: [&str; 30] = [
     ".git",
     "node_modules",
     "vendor",
@@ -55,6 +61,7 @@ const IGNORED_DIR_NAMES: [&str; 29] = [
     ".ruff_cache",
     ".file-versions",
     ".live-artifacts",
+    ".checkpoints",
 ];
 
 #[must_use]

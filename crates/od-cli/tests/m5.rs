@@ -136,7 +136,7 @@ async fn mcp_file_tools_and_active_project_over_stdio() {
     let client = mcp(&url).await;
 
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 21);
     for name in [
         "list_projects",
         "write_file",
@@ -484,7 +484,7 @@ async fn mcp_lists_tools_with_the_daemon_down() {
     // listen makes macOS wait for the connect timeout instead.
     let url = "http://127.0.0.1:0".to_owned();
     let client = mcp(&url).await;
-    assert_eq!(client.list_all_tools().await.unwrap().len(), 20);
+    assert_eq!(client.list_all_tools().await.unwrap().len(), 21);
     let (err, text, _) = call(&client, "list_projects", json!({})).await;
     assert!(err && text.contains("cannot reach"), "{text}");
     let resources = client.list_all_resources().await.unwrap();

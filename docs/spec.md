@@ -334,11 +334,11 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 
 - **Transport**: stdio only. The server is stateless; every tool is one HTTP call to the daemon. Tools can still be listed while the daemon is down. Exits on its own after 30 minutes idle [S `apps/daemon/src/mcp.ts`, `mcp-bootstrap.ts`].
 - **Finding the daemon**: `--daemon-url` → `OD_DAEMON_URL` → sidecar state → default `http://127.0.0.1:7456`.
-- **Tools** (22; 20 once the 2 login tools are dropped) [S `mcp.ts:365–860`]:
+- **Tools** (22; 20 once the 2 login tools are dropped, 21 with `undo_turn`, #525) [S `mcp.ts:365–860`]:
   - read: `list_projects`, `get_project`, `get_active_context`, `get_artifact`, `get_file` (by line, default 2,000), `search_files` (literal, case-insensitive, default 200 results), `list_files`;
   - write: `create_artifact` (refuses if the file exists), `write_file`, `delete_file`, `delete_project` (requires id and `confirm: true`), `create_project`;
   - catalogue: `list_skills`, `list_plugins`, `list_agents`;
-  - run: `start_run`, `get_run`, `cancel_run`;
+  - run: `start_run`, `get_run`, `cancel_run`, `undo_turn` (undo or redo every file a turn changed, #525);
   - brief: `collect_brief` and `confirm_brief`, open the brief form via MCP Apps.
 - **Resources**: `od://focus/active`, `od://skills/<id>/SKILL.md`, `od://design-systems/<id>/DESIGN.md`.
 - **Active Project** [S `routes/active-context.ts`, `constants.ts`]:
@@ -736,7 +736,7 @@ Each milestone has done-criteria checkable with `cargo test` or e2e tests. Mock 
   - A page with a `location.reload()` loop does not hang the host (redirect guard).
 
 **M5: Export, CLI and MCP** (about 2 weeks)
-- Scope: ZIP, standalone HTML, transcript, `od-render-cdp` (raster and vector PDF, PNG, image PPTX), `od export`, `od mcp` (20 tools, resources, active project), `od mcp install` (claude, codex, cursor first).
+- Scope: ZIP, standalone HTML, transcript, `od-render-cdp` (raster and vector PDF, PNG, image PPTX), `od export`, `od mcp` (21 tools, resources, active project), `od mcp install` (claude, codex, cursor first).
 - Done when:
   - Standalone HTML opens with **networking off**, with no requests to any relative path (test re-reads it: no local relative URLs remain). Exceeding the limits returns 413.
   - 5-slide deck → 5-page PDF and 5-slide PPTX (re-read with a parser, count pages and slides). PNG is exactly 1920×1080.

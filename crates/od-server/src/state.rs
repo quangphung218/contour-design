@@ -301,10 +301,14 @@ impl AppState {
         F: FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
     {
         let store = Arc::clone(&self.store);
+        // A run's agent asked for it: what it writes is its turn's (#525).
+        let agent = crate::guard::agent_run();
         // In the request's span: a store error logged there keeps its id.
-        crate::spawn::spawn_blocking_in_span(move || f(&store))
-            .await
-            .map_err(|e| ApiErr::internal(format!("worker failed: {e}")))?
-            .map_err(ApiErr::from)
+        crate::spawn::spawn_blocking_in_span(move || {
+            od_store::checkpoints::as_agent(agent.as_deref(), || f(&store))
+        })
+        .await
+        .map_err(|e| ApiErr::internal(format!("worker failed: {e}")))?
+        .map_err(ApiErr::from)
     }
 }

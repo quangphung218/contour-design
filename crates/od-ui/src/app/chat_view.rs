@@ -1021,6 +1021,7 @@ fn AssistantView(
             <div class="turn-result">
                 <RunLine turn=turn clock=clock quiet=Signal::derive(move || layout.with(|l| !l.process.is_empty()))/>
                 <super::chat_ops::ResultFile turn=turn/>
+                <super::undo_turn::UndoTurn turn=turn/>
             </div>
             <super::chat_ops::TurnFiles turn=turn/>
             <TurnSkills turn=turn/>

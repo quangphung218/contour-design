@@ -44,12 +44,29 @@ pub struct StreamEvent {
 impl Client {
     pub fn new(base: &str) -> anyhow::Result<Self> {
         let base = Url::parse(base).with_context(|| format!("invalid daemon url {base:?}"))?;
+        // In an agent's shell: its run's tool token, so what it writes
+        // through the daemon is its turn's (#525). The daemon refuses
+        // nothing for a token gone; it only takes the write as the app's.
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(mut token) = std::env::var("OD_TOOL_TOKEN")
+            .ok()
+            .filter(|t| t.starts_with("odt_"))
+            .and_then(|t| reqwest::header::HeaderValue::from_str(&format!("Bearer {t}")).ok())
+        {
+            token.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, token);
+        }
         let http = Http::builder()
             .timeout(Duration::from_secs(120))
             // Never route loopback calls through a system proxy.
             .no_proxy()
+            .default_headers(headers.clone())
             .build()?;
-        let streaming = Http::builder().no_proxy().timeout(None).build()?;
+        let streaming = Http::builder()
+            .no_proxy()
+            .timeout(None)
+            .default_headers(headers)
+            .build()?;
         Ok(Self {
             base,
             http,

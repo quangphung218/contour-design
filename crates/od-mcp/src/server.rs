@@ -249,7 +249,13 @@ impl ServerHandler for OdMcp {
 /// # Errors
 /// Transport errors during the handshake.
 pub async fn serve_stdio(daemon_url: &str, lock: Option<PathBuf>) -> anyhow::Result<()> {
-    let mut daemon = Daemon::new(daemon_url)?;
+    // Under an agent: its run's tool token, so what it writes through the
+    // daemon is its turn's (#525).
+    let token = std::env::var("OD_TOOL_TOKEN").ok();
+    let mut daemon = Daemon::with_bearer(
+        daemon_url,
+        token.as_deref().filter(|t| t.starts_with("odt_")),
+    )?;
     if let Some(lock) = lock {
         daemon = daemon.following(lock);
     }

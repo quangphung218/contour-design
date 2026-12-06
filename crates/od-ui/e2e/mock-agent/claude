@@ -251,6 +251,18 @@ case "$req" in *twopages*)
   end_turn
 ;; esac
 
+# `turnfiles`: one turn changes files of every kind, for "Undo this turn"
+# (#525): rewrites index.html, adds styles.css and a binary logo.png,
+# deletes notes.md.
+case "$req" in *turnfiles*)
+  printf '<!doctype html><html><body><h1 id="title">Mock page v%s</h1><p>turnfiles</p></body></html>\n' "$turn" > index.html
+  printf 'body { color: teal; }\n' > styles.css
+  printf '\211PNG\r\n\032\n\000\001\002\377' > logo.png
+  rm -f notes.md
+  say "Changed four files."
+  end_turn
+;; esac
+
 # `inflight`: the page's Write streams its arguments first, as Claude does
 # with partial messages: the path, a 2 s pause, then 6 KB of content in
 # 1.1 KB fragments. The chat names the file before the call is whole.

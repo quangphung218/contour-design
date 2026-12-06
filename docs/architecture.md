@@ -25,7 +25,7 @@ Anchors are path:function (or Type::method); tests are path::test_name.
 Guards between them:
 - One daemon per data dir: `daemon.lock` (`crates/od-server/src/lock.rs:DaemonLock::acquire`, `DaemonLock::record_url`).
 - The desktop app also writes `daemon-app.url` (`apps/desktop/src/data_lock.rs:record_app_url`) so a new launch can wait for its own quitting copy.
-- Origin and token checks: `crates/od-server/src/guard.rs:origin_guard`, `token_guard` (`OD_API_TOKEN` is required for a non-loopback bind).
+- Origin and token checks: `crates/od-server/src/guard.rs:origin_guard`, `token_guard` (`OD_API_TOKEN` is required for a non-loopback bind). `agent_writes` marks a request sent with a run's own `OD_TOOL_TOKEN` (`od`, `od mcp` send it): its store writes are that turn's for Undo (#525), never refused.
 - Desktop IPC is granted only to the daemon origin: `apps/desktop/src/main.rs:ui_capability`, `allowed_navigation`.
 - Child processes (agents, PTYs, MCP servers) are killed as a tree: process group on Unix, Job Object on Windows (`od-job`).
 
@@ -148,6 +148,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 | Database | `<data>/app.sqlite` | `od-store` only (`crates/od-store/src/db.rs:migrate`) |
 | Project files | `<data>/projects/<id>/` or the imported folder | the agent (direct), `Store::write_file`, `Store::upload_files`, manual edit |
 | File history | `<project>/.file-versions/<hash>/manifest.json` + snapshots | `crates/od-store/src/versions.rs:create_version`, via `Store` |
+| Turn checkpoints | `<project>/.checkpoints/` (`baseline.json`, `turns/<run>.json`, `objects/<sha256>`) | `crates/od-store/src/checkpoints.rs:begin_checkpoint`, `end_checkpoint`, `undo_turn` |
 | Drafts ledger | tables `draft_uploads`, `draft_sessions_released` | `crates/od-store/src/drafts.rs:record_draft_upload`, `release_draft_session`, `sweep_draft_uploads` |
 | Unsent drafts in the UI | memory (`StudioCtx.comment_drafts`); chat composer text in `localStorage` | `crates/od-ui/src/app/preview_comments.rs`, `crates/od-ui/src/app/composer.rs:draft_key` |
 | Run files | `<data>/runs/<id>/events.jsonl`, `state.json` | `od-runs` (`Run::emit`, `write_state`); read back by `Runs::load` (an `end` in the log wins over a `running` state: `LoadReport::ended_on_disk`, its turn recorded by `od-server` `open_runs`) |

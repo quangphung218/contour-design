@@ -1,0 +1,231 @@
+//! "Undo this turn" and Redo under a finished turn (#525).
+//!
+//! The daemon keeps a checkpoint of each agent turn that changed a file
+//! (`od_store::checkpoints`): `GET /api/runs/{id}/checkpoint` says what the
+//! turn changed, `POST …/undo` and `…/redo` apply it. A file changed since
+//! is left as it is and listed with why; the dialog shows that list once
+//! the answer comes.
+
+use super::api;
+use super::icons::{Glyph, icon};
+use super::lib_ui::Modal;
+use super::studio::StudioCtx;
+use super::tasks::Tasks;
+use super::visible;
+use crate::chat::AssistantTurn;
+use crate::i18n::{T, t};
+use leptos::prelude::*;
+use od_contracts::{ChangeKind, CheckpointState, SkipReason, TurnCheckpoint};
+
+/// Times a checkpoint still `running` is asked again, `CLOSE_WAIT` apart.
+const CLOSE_TRIES: usize = 10;
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Which way a click goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Undo,
+    Redo,
+}
+
+/// The way the turn can go now: Undo while it stands as it ended (or an
+/// undo was cut short), Redo once undone; none for a turn with nothing to
+/// take back, or one that ran beside another.
+fn way_of(c: &TurnCheckpoint) -> Option<Way> {
+    if c.overlapped || c.changes.is_empty() {
+        return None;
+    }
+    match c.state {
+        CheckpointState::Done | CheckpointState::Undoing => Some(Way::Undo),
+        CheckpointState::Undone | CheckpointState::Redoing => Some(Way::Redo),
+        CheckpointState::Running | CheckpointState::None => None,
+    }
+}
+
+fn kind_text(kind: ChangeKind) -> &'static str {
+    t(match kind {
+        ChangeKind::Added => T::TurnAdded,
+        ChangeKind::Modified => T::TurnModified,
+        ChangeKind::Deleted => T::TurnDeleted,
+    })
+}
+
+fn reason_text(reason: SkipReason) -> &'static str {
+    t(match reason {
+        SkipReason::ChangedSince => T::SkipChangedSince,
+        SkipReason::WrittenByApp => T::SkipWrittenByApp,
+        _ => T::SkipFailed,
+    })
+}
+
+/// The Undo (or Redo) button of a finished turn, and its dialog.
+#[component]
+pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
+    let ctx = expect_context::<StudioCtx>();
+    let tasks = Tasks::here();
+    let checkpoint = RwSignal::new(None::<TurnCheckpoint>);
+    // The way the dialog is open for, kept while it is: the answer turns
+    // the button to Redo, and the dialog must not be built again under it.
+    let open = RwSignal::new(None::<Way>);
+    let close_button = NodeRef::<leptos::html::Button>::new();
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    // The answer of the last undo or redo, shown in the dialog.
+    let done = RwSignal::new(None::<(Way, TurnCheckpoint)>);
+    // The run of a turn that ended; asked once it has.
+    let ended =
+        Memo::new(move |_| turn.with(|tn| tn.run_id.clone().filter(|_| !tn.state.is_live())));
+    Effect::new(move |_| {
+        let Some(run) = ended.get() else { return };
+        let path = format!("/api/runs/{}/checkpoint", api::seg(&run));
+        tasks.spawn(async move {
+            // The daemon closes the checkpoint right after the turn's
+            // `end` reached the chat: a record still `running` is asked
+            // again, a few times.
+            for _ in 0..CLOSE_TRIES {
+                match api::get::<Option<TurnCheckpoint>>(&path).await {
+                    Ok(Some(c)) if c.state == CheckpointState::Running => {
+                        visible::pause(|shown| shown.then_some(CLOSE_WAIT)).await;
+                    }
+                    Ok(c) => return checkpoint.set(c),
+                    Err(_) => return,
+                }
+            }
+        });
+    });
+    let way = Memo::new(move |_| checkpoint.with(|c| c.as_ref().and_then(way_of)));
+    let apply = move |w: Way| {
+        let Some(run) = ended.get_untracked() else {
+            return;
+        };
+        busy.set(true);
+        error.set(None);
+        let path = format!(
+            "/api/runs/{}/{}",
+            api::seg(&run),
+            if w == Way::Undo { "undo" } else { "redo" }
+        );
+        let work = async move { api::post::<_, TurnCheckpoint>(&path, &()).await };
+        tasks.spawn_then(work, move |res| {
+            busy.set(false);
+            match res {
+                Ok(c) => {
+                    checkpoint.set(Some(c.clone()));
+                    done.set(Some((w, c)));
+                    ctx.refresh_files();
+                    // Confirm went with the answer: focus stays in the
+                    // dialog, on Close.
+                    if let Some(b) = close_button.get_untracked() {
+                        let _ = b.focus();
+                    }
+                }
+                Err(e) => error.set(Some(ctx.failed_to(T::UndoTurnFailed, &e))),
+            }
+        });
+    };
+    let close = move || {
+        open.set(None);
+        done.set(None);
+        error.set(None);
+    };
+    view! {
+        // One button whose words follow the way: the dialog gives focus
+        // back to it when it closes, after an undo too.
+        <Show when=move || way.with(Option::is_some)>
+            <span class="result-file">
+                <button class="btn ghost small" data-testid=move || if way.get() == Some(Way::Redo) { "redo-turn" } else { "undo-turn" }
+                    disabled=move || ctx.live_run.with(Option::is_some)
+                    on:click=move |_| open.set(way.get_untracked())>
+                    {move || icon(if way.get() == Some(Way::Redo) { Glyph::Redo } else { Glyph::Restore })}
+                    {move || t(if way.get() == Some(Way::Redo) { T::RedoTurn } else { T::UndoTurn })}
+                </button>
+            </span>
+        </Show>
+        {move || open.get().map(|w| {
+                let title = t(if w == Way::Undo { T::UndoTurn } else { T::RedoTurn }).to_owned();
+                let body = t(if w == Way::Undo { T::UndoTurnBody } else { T::RedoTurnBody }).to_owned();
+                view! {
+                    <Modal title=title subtitle=body glyph=if w == Way::Undo { Glyph::Restore } else { Glyph::Redo }
+                        testid="undo-turn-dialog" initial_focus="[data-testid=undo-turn-cancel]"
+                        on_close=Callback::new(move |()| close())>
+                        <div class="dialog-body">
+                            <ul class="undo-turn-files" data-testid="undo-turn-files">
+                                {move || checkpoint.with(|c| c.iter().flat_map(|c| c.changes.iter()).map(|ch| view! {
+                                    <li data-path=ch.path.clone()>
+                                        <span class="muted">{kind_text(ch.kind)}</span>" "<code>{ch.path.clone()}</code>
+                                    </li>
+                                }).collect_view())}
+                            </ul>
+                            {move || done.with(|d| d.as_ref().map(|(w, c)| {
+                                let head = t(if *w == Way::Undo { T::TurnUndone } else { T::TurnRedone });
+                                let skipped = c.skipped.clone();
+                                view! {
+                                    <p role="status" data-testid="undo-turn-done">{head}</p>
+                                    {(!skipped.is_empty()).then(|| view! {
+                                        <p>{t(T::TurnFilesLeft)}</p>
+                                        <ul data-testid="undo-turn-skipped">
+                                            {skipped.into_iter().map(|s| view! {
+                                                <li data-path=s.path.clone()><code>{s.path.clone()}</code>" "<span class="muted">{reason_text(s.reason)}</span></li>
+                                            }).collect_view()}
+                                        </ul>
+                                    })}
+                                }
+                            }))}
+                            {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
+                        </div>
+                        <div class="dialog-foot">
+                            <button class="btn ghost" data-testid="undo-turn-cancel" node_ref=close_button on:click=move |_| close()>
+                                {move || t(if done.with(Option::is_some) { T::Close } else { T::Cancel })}
+                            </button>
+                            <Show when=move || done.with(Option::is_none)>
+                                <button class="btn primary" data-testid="undo-turn-confirm"
+                                    disabled=move || busy.get() || ctx.live_run.with(Option::is_some)
+                                    on:click=move |_| apply(w)>
+                                    {move || busy.get().then(|| view! { <span class="spinner on-accent"></span> })}
+                                    {t(if w == Way::Undo { T::Undo } else { T::Redo })}
+                                </button>
+                            </Show>
+                        </div>
+                    </Modal>
+                }
+        })}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use od_contracts::CheckpointChange;
+
+    fn cp(state: CheckpointState, changes: usize, overlapped: bool) -> TurnCheckpoint {
+        TurnCheckpoint {
+            run_id: "r".into(),
+            project_id: "p".into(),
+            state,
+            reason: None,
+            overlapped,
+            changes: (0..changes)
+                .map(|i| CheckpointChange {
+                    path: format!("f{i}"),
+                    kind: ChangeKind::Modified,
+                    app_written: false,
+                })
+                .collect(),
+            undone: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_turn_offers_undo_or_redo_only_when_it_can_go_that_way() {
+        use CheckpointState as S;
+        assert!(way_of(&cp(S::Done, 1, false)) == Some(Way::Undo));
+        assert!(way_of(&cp(S::Undoing, 1, false)) == Some(Way::Undo));
+        assert!(way_of(&cp(S::Undone, 1, false)) == Some(Way::Redo));
+        assert!(way_of(&cp(S::Redoing, 1, false)) == Some(Way::Redo));
+        assert!(way_of(&cp(S::Running, 1, false)).is_none());
+        assert!(way_of(&cp(S::None, 1, false)).is_none());
+        assert!(way_of(&cp(S::Done, 0, false)).is_none());
+        assert!(way_of(&cp(S::Done, 1, true)).is_none());
+    }
+}

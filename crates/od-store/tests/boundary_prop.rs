@@ -188,3 +188,126 @@ fn no_file_call_reaches_out_of_the_project_or_waits_on_a_fifo() {
     );
     result.unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// A turn's checkpoint over the same trees (#525): an agent's turn adds,
+/// changes and deletes files at the top of the project, then the turn is
+/// undone and redone. Taking the turn reads no FIFO and no link, and its
+/// undo and redo never change the folder outside; with `.checkpoints` a
+/// link out of the project, nothing is written through it and the undo is
+/// refused.
+#[test]
+fn a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo() {
+    let config = proptest::test_runner::Config {
+        max_shrink_iters: 64,
+        ..od_testkit::config_cases(48)
+    };
+    let mut runner = proptest::test_runner::TestRunner::new(config);
+    let result = runner.run(
+        &(
+            entries(),
+            any::<bool>(),
+            prop::collection::vec((0..64_usize, any::<bool>()), 1..6),
+        ),
+        |(mut entries, linked, changes)| {
+            if linked {
+                entries.insert(".checkpoints".to_owned(), Node::Link(Link::OutsideDir));
+            }
+            let mut made = None;
+            let p = Planted::with_root(entries, |base| {
+                let store = Store::open(DataDir::new(base.join("data"))).unwrap();
+                let (project, _) = store
+                    .create_project(CreateProjectRequest {
+                        name: "p".into(),
+                        ..CreateProjectRequest::default()
+                    })
+                    .unwrap();
+                let conversation = store
+                    .create_conversation(
+                        &project.id,
+                        od_contracts::CreateConversationRequest::default(),
+                    )
+                    .unwrap()
+                    .id;
+                store
+                    .begin_turn(&od_store::NewTurn {
+                        conversation_id: &conversation,
+                        user_message_id: "u1",
+                        assistant_message_id: "a1",
+                        content: "go",
+                        prepared_message: None,
+                        attachments: &[],
+                        agent_id: "claude",
+                        run_id: "run1",
+                        skills: &[],
+                    })
+                    .unwrap();
+                let dir = store.project_root(&project).unwrap().dir;
+                made = Some((Arc::new(store), project.id));
+                dir
+            });
+            let (store, id) = made.unwrap();
+            let outside = p.outside_now();
+            let step = |what: &str, f: Box<dyn FnOnce() -> String + Send>| {
+                let Some(answer) = within(3, f) else {
+                    p.release_fifos();
+                    panic!("{what}: still running after 3 s (waits on a FIFO)");
+                };
+                answer
+            };
+            {
+                let (store, id) = (store.clone(), id.clone());
+                step(
+                    "begin",
+                    Box::new(move || {
+                        store.begin_checkpoint(&id, "run1");
+                        String::new()
+                    }),
+                );
+            }
+            // The agent: regular files at the top only (a link on the way
+            // would be the agent's own write outside).
+            let top: Vec<std::path::PathBuf> = std::fs::read_dir(&p.root)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| e.path())
+                .collect();
+            for (i, (at, delete)) in changes.iter().enumerate() {
+                match top.get(at % top.len().max(1)) {
+                    Some(file) if *delete => {
+                        let _ = std::fs::remove_file(file);
+                    }
+                    Some(file) => std::fs::write(file, b"agent").unwrap(),
+                    None => {}
+                }
+                std::fs::write(p.root.join(format!("agent-{i}.css")), b"new").unwrap();
+            }
+            for (what, call) in [("end", 0), ("undo", 1), ("redo", 2)] {
+                let (store, id) = (store.clone(), id.clone());
+                let answer = step(
+                    what,
+                    Box::new(move || match call {
+                        0 => {
+                            store.end_checkpoint(&id, "run1");
+                            String::new()
+                        }
+                        1 => format!("{:?}", store.undo_turn("run1", None)),
+                        _ => format!("{:?}", store.redo_turn("run1", None)),
+                    }),
+                );
+                prop_assert_eq!(
+                    &p.outside_now(),
+                    &outside,
+                    "{}: changed outside the project",
+                    what
+                );
+                prop_assert!(!leaks(&answer), "{}: read outside: {}", what, answer);
+                if linked && call == 1 {
+                    prop_assert!(answer.contains("TurnNotUndoable(\"linked\")"), "{}", answer);
+                }
+            }
+            Ok(())
+        },
+    );
+    result.unwrap_or_else(|e| panic!("{e}"));
+}

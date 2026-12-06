@@ -440,3 +440,121 @@ async fn lint_command() {
     let out = od(&d, &["lint", "no-such-project"]).await;
     assert!(!out.status.success());
 }
+
+/// `od project undo-turn <run-id>` (#525): the turn's files back as they
+/// were, each one listed; `--redo` puts it again; a file changed since is
+/// listed as skipped, never written over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_turn_from_the_cli() {
+    let d = daemon().await;
+    let store = &d.state.store;
+    let (project, conversation) = store
+        .create_project(od_contracts::CreateProjectRequest {
+            name: "Turn".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let dir = store.project_root(&project).unwrap().dir;
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("styles.css"), "body{}").unwrap();
+    std::fs::write(dir.join("notes.md"), "# a").unwrap();
+    store
+        .begin_turn(&od_store::NewTurn {
+            conversation_id: &conversation,
+            user_message_id: "u1",
+            assistant_message_id: "a1",
+            content: "restyle",
+            prepared_message: None,
+            attachments: &[],
+            agent_id: "claude",
+            run_id: "run-cli",
+            skills: &[],
+        })
+        .unwrap();
+    store.begin_checkpoint(&project.id, "run-cli");
+    std::fs::write(dir.join("styles.css"), "body{color:red}").unwrap();
+    std::fs::write(dir.join("notes.md"), "# b").unwrap();
+    std::fs::write(dir.join("hero.png"), b"png").unwrap();
+    store.end_checkpoint(&project.id, "run-cli");
+    std::fs::write(dir.join("notes.md"), "# mine").unwrap();
+
+    let out = od(&d, &["project", "undo-turn", "run-cli"]).await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("undone   modified styles.css"), "{text}");
+    assert!(text.contains("undone   added    hero.png"), "{text}");
+    assert!(text.contains("notes.md (changed_since)"), "{text}");
+    assert_eq!(std::fs::read(dir.join("styles.css")).unwrap(), b"body{}");
+    assert_eq!(std::fs::read(dir.join("notes.md")).unwrap(), b"# mine");
+    assert!(!dir.join("hero.png").exists());
+
+    let out = od(&d, &["--json", "project", "undo-turn", "run-cli", "--redo"]).await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    let res: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(res["state"], "done", "{res}");
+    assert_eq!(std::fs::read(dir.join("hero.png")).unwrap(), b"png");
+
+    // Twice the same way: refused, said why, exit not 0.
+    let out = od(&d, &["project", "undo-turn", "run-cli", "--redo"]).await;
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("cannot be undone"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+/// `od files write` in an agent's shell sends its run's `OD_TOOL_TOKEN`: the
+/// file is the turn's, undone with it; the same command with no token is
+/// the app's, kept (#525).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn od_in_an_agents_shell_writes_for_its_turn() {
+    let d = daemon().await;
+    let store = &d.state.store;
+    let (project, conversation) = store
+        .create_project(od_contracts::CreateProjectRequest {
+            name: "Token".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let dir = store.project_root(&project).unwrap().dir;
+    std::fs::create_dir_all(&dir).unwrap();
+    store
+        .begin_turn(&od_store::NewTurn {
+            conversation_id: &conversation,
+            user_message_id: "u1",
+            assistant_message_id: "a1",
+            content: "write",
+            prepared_message: None,
+            attachments: &[],
+            agent_id: "claude",
+            run_id: "run-token",
+            skills: &[],
+        })
+        .unwrap();
+    store.begin_checkpoint(&project.id, "run-token");
+    let token =
+        d.state
+            .runs
+            .tokens
+            .issue("run-token", Some(&project.id), std::time::Duration::ZERO);
+    for (name, token) in [("agent.css", Some(token.as_str())), ("app.css", None)] {
+        let mut cmd = std::process::Command::new(OD);
+        cmd.arg("--daemon-url")
+            .arg(&d.url)
+            .args(["files", "write", &project.id, name, "--content", "a{}"])
+            .env_remove("OD_TOOL_TOKEN");
+        if let Some(token) = token {
+            cmd.env("OD_TOOL_TOKEN", token);
+        }
+        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{name}: {}", stderr(&out));
+    }
+    store.end_checkpoint(&project.id, "run-token");
+    let out = od(&d, &["project", "undo-turn", "run-token"]).await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!dir.join("agent.css").exists(), "{}", stdout(&out));
+    assert!(dir.join("app.css").is_file(), "{}", stdout(&out));
+}

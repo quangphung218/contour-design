@@ -1,0 +1,575 @@
+//! "Undo this turn" (#525) through the real daemon and a mock `claude`
+//! that changes the project as a turn of an agent would: `index.html` and
+//! `styles.css` modified, `img/hero.png` added, `old.html` deleted.
+
+#![cfg(unix)] // the mock agent is a `sh` script
+
+use crate::common;
+
+use common::{Daemon, PARENT_ALIVE, PROBES, daemon, write_mock};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const HERO: &[u8] = b"\x89PNG\r\n\x1a\nhero";
+
+/// The turn of the issue; with `hold`, it waits for `<mocks>/go` before it
+/// ends (so the app can write meanwhile).
+fn turn_claude(mocks: &Path, hold: bool) -> String {
+    let wait = if hold {
+        format!(
+            r#"while [ ! -f "{m}/go" ]; do {PARENT_ALIVE}; sleep 0.05; done"#,
+            m = mocks.display()
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"{PROBES}
+IFS= read -r line
+printf '<p>after</p>' > index.html
+printf 'body{{color:red}}' > styles.css
+mkdir -p img
+printf '\211PNG\r\n\032\nhero' > img/hero.png
+rm -f old.html
+: > "{m}/wrote"
+printf '{{"type":"system","subtype":"init","session_id":"s","model":"mock"}}\n'
+{wait}
+printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1}}}}\n'
+cat >/dev/null
+"#,
+        m = mocks.display()
+    )
+}
+
+fn project_dir(d: &Daemon, id: &str) -> PathBuf {
+    let project = d.state.store.get_project(id).unwrap();
+    d.state.store.project_root(&project).unwrap().dir
+}
+
+fn seed(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("index.html"), "<p>before</p>").unwrap();
+    std::fs::write(dir.join("styles.css"), "body{}").unwrap();
+    std::fs::write(dir.join("old.html"), "<p>old</p>").unwrap();
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Runs the turn in `project` to its end; returns its run id.
+async fn run_turn(d: &Daemon, project: &str, conversation: &str) -> String {
+    let run = d
+        .start(json!({"agentId": "claude", "projectId": project,
+                      "conversationId": conversation, "message": "restyle"}))
+        .await;
+    d.events(&run.run_id, None).await;
+    d.settled_messages(project, conversation).await;
+    run.run_id
+}
+
+async fn post(d: &Daemon, path: &str) -> (u16, Value) {
+    let res = d.post(path, &json!({})).await;
+    let status = res.status().as_u16();
+    (status, res.json().await.unwrap_or(Value::Null))
+}
+
+fn trashed(d: &Daemon) -> Vec<Vec<u8>> {
+    fn all(dir: &Path, out: &mut Vec<Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                all(&path, out);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                out.push(bytes);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    all(&d.data.join(od_store::TEST_TRASH), &mut out);
+    out
+}
+
+/// Criteria 1, 2 and 4 over HTTP: the turn's checkpoint lists its four
+/// changes; Undo puts them back byte for byte (`hero.png` in the trash,
+/// `old.html` back) and leaves a `restore` version on each page; Redo puts
+/// the turn again.
+#[tokio::test]
+async fn a_turn_is_undone_and_redone_over_http() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let run = run_turn(&d, &project, &conversation).await;
+
+    let cp = d.get_json(&format!("/api/runs/{run}/checkpoint")).await;
+    assert_eq!(cp["state"], "done", "{cp}");
+    let changes: Vec<(String, String)> = cp["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["path"].as_str().unwrap().to_owned(),
+                c["kind"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("img/hero.png", "added"),
+            ("index.html", "modified"),
+            ("old.html", "deleted"),
+            ("styles.css", "modified"),
+        ]
+        .map(|(p, k)| (p.to_owned(), k.to_owned()))
+    );
+
+    let (status, undone) = post(&d, &format!("/api/runs/{run}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(undone["state"], "undone");
+    assert_eq!(undone["skipped"], json!([]));
+    assert_eq!(
+        std::fs::read(dir.join("index.html")).unwrap(),
+        b"<p>before</p>"
+    );
+    assert_eq!(std::fs::read(dir.join("styles.css")).unwrap(), b"body{}");
+    assert_eq!(std::fs::read(dir.join("old.html")).unwrap(), b"<p>old</p>");
+    assert!(!dir.join("img/hero.png").exists());
+    assert!(
+        trashed(&d).iter().any(|b| b == HERO),
+        "hero.png in the trash"
+    );
+    for page in ["index.html", "old.html"] {
+        let body = d
+            .get_json(&format!("/api/projects/{project}/files/{page}/versions"))
+            .await;
+        let sources: Vec<&str> = body["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["source"].as_str())
+            .collect();
+        assert!(sources.contains(&"restore"), "{page}: {body}");
+    }
+
+    let (status, redone) = post(&d, &format!("/api/runs/{run}/redo")).await;
+    assert_eq!(status, 200, "{redone}");
+    assert_eq!(redone["state"], "done");
+    assert_eq!(
+        std::fs::read(dir.join("index.html")).unwrap(),
+        b"<p>after</p>"
+    );
+    assert_eq!(std::fs::read(dir.join("img/hero.png")).unwrap(), HERO);
+    assert!(!dir.join("old.html").exists());
+    let (status, again) = post(&d, &format!("/api/runs/{run}/redo")).await;
+    assert_eq!(status, 409, "{again}");
+    assert_eq!(again["error"]["code"], "TURN_NOT_UNDOABLE");
+    assert_eq!(again["error"]["params"]["reason"], "state");
+}
+
+/// Criterion 3 over HTTP: a file edited after the turn is listed, the rest
+/// undone.
+#[tokio::test]
+async fn a_file_edited_after_the_turn_is_skipped() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let run = run_turn(&d, &project, &conversation).await;
+    std::fs::write(dir.join("styles.css"), "body{color:blue}").unwrap();
+    let (status, undone) = post(&d, &format!("/api/runs/{run}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(
+        undone["skipped"],
+        json!([{"path": "styles.css", "reason": "changed_since"}])
+    );
+    assert_eq!(
+        std::fs::read(dir.join("styles.css")).unwrap(),
+        b"body{color:blue}"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("index.html")).unwrap(),
+        b"<p>before</p>"
+    );
+}
+
+/// An upload while the turn goes is the user's: never undone (sent to the
+/// trash), listed as written by the app; and an undo while a run of the
+/// project goes is refused with nothing changed.
+#[tokio::test]
+async fn an_upload_during_the_turn_is_not_undone() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, true));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let first = run_turn_held(&d, &project, &conversation, |_| async {}).await;
+    std::fs::remove_file(d.mocks.join("go")).unwrap();
+    std::fs::remove_file(d.mocks.join("wrote")).unwrap();
+    // The second turn: an upload lands while it goes, and an undo of the
+    // first is refused meanwhile.
+    let second = run_turn_held(&d, &project, &conversation, |d| {
+        let (d, project, first) = (d, project.clone(), first.clone());
+        async move {
+            let (status, body) = post(d, &format!("/api/runs/{first}/undo")).await;
+            assert_eq!(status, 409, "{body}");
+            assert_eq!(body["error"]["params"]["reason"], "running");
+            upload(d, &project, "photo.png").await;
+        }
+    })
+    .await;
+    let cp = d.get_json(&format!("/api/runs/{second}/checkpoint")).await;
+    let photo = cp["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"] == "photo.png")
+        .cloned()
+        .unwrap_or_else(|| panic!("no photo.png in {cp}"));
+    assert_eq!(photo["appWritten"], true, "{cp}");
+    let (status, undone) = post(&d, &format!("/api/runs/{second}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(
+        undone["skipped"],
+        json!([{"path": "photo.png", "reason": "written_by_app"}])
+    );
+    assert_eq!(std::fs::read(dir.join("photo.png")).unwrap(), b"PNGDATA");
+}
+
+async fn upload(d: &Daemon, project: &str, name: &str) {
+    const BOUNDARY: &str = "XBOUNDARY";
+    let body = format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--{BOUNDARY}--\r\n"
+    );
+    let res = d
+        .http
+        .post(format!("{}/api/projects/{project}/upload", d.base))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+}
+
+/// A turn of the holding mock: `meanwhile` runs once the agent wrote, then
+/// the turn ends.
+async fn run_turn_held<'a, F, Fut>(
+    d: &'a Daemon,
+    project: &str,
+    conversation: &str,
+    meanwhile: F,
+) -> String
+where
+    F: FnOnce(&'a Daemon) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let run = d
+        .start(json!({"agentId": "claude", "projectId": project,
+                      "conversationId": conversation, "message": "restyle"}))
+        .await;
+    let wrote = d.mocks.join("wrote");
+    until("the agent wrote", || wrote.exists()).await;
+    meanwhile(d).await;
+    std::fs::write(d.mocks.join("go"), "").unwrap();
+    d.events(&run.run_id, None).await;
+    d.settled_messages(project, conversation).await;
+    run.run_id
+}
+
+/// Criterion 5: the checkpoint folder is in no ZIP and no standalone page,
+/// and Duplicate leaves it behind.
+#[tokio::test]
+async fn checkpoints_are_not_copied_or_exported() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    run_turn(&d, &project, &conversation).await;
+    assert!(dir.join(".checkpoints/objects").is_dir());
+    // A page that points into it: its bytes are never inlined.
+    std::fs::write(
+        dir.join("index.html"),
+        r#"<link rel="stylesheet" href=".checkpoints/baseline.json"><p>x</p>"#,
+    )
+    .unwrap();
+    let bytes = d
+        .http
+        .get(format!("{}/api/projects/{project}/archive", d.base))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let names: Vec<String> = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..]))
+        .unwrap()
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .collect();
+    assert!(!names.is_empty());
+    assert!(
+        names.iter().all(|n| !n.contains(".checkpoints")),
+        "{names:?}"
+    );
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/export/html"),
+            &json!({"fileName": "index.html"}),
+        )
+        .await;
+    let page = res.text().await.unwrap();
+    assert!(!page.contains("takenAtNs"), "the baseline was inlined");
+    let res = d
+        .post(&format!("/api/projects/{project}/duplicate"), &json!({}))
+        .await;
+    let copy: Value = res.json().await.unwrap();
+    let copy_dir = project_dir(&d, copy["project"]["id"].as_str().unwrap());
+    assert!(copy_dir.join("styles.css").is_file());
+    assert!(!copy_dir.join(".checkpoints").exists());
+}
+
+/// Criterion 7: a project opened from a folder (not managed).
+#[tokio::test]
+async fn a_folder_project_is_undone_too() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let folder = d.tmp.path().join("site");
+    seed(&folder);
+    let (made, conversation) = d
+        .state
+        .store
+        .create_project(od_contracts::CreateProjectRequest {
+            name: "Site".to_owned(),
+            metadata: Some(od_contracts::ProjectMetadata {
+                base_dir: Some(folder.to_string_lossy().into_owned()),
+                imported_from: Some("folder".to_owned()),
+                ..od_contracts::ProjectMetadata::default()
+            }),
+            ..od_contracts::CreateProjectRequest::default()
+        })
+        .unwrap();
+    let project = made.id;
+    assert_eq!(project_dir(&d, &project), folder);
+    let run = run_turn(&d, &project, &conversation).await;
+    let (status, undone) = post(&d, &format!("/api/runs/{run}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(undone["skipped"], json!([]));
+    assert_eq!(
+        std::fs::read(folder.join("old.html")).unwrap(),
+        b"<p>old</p>"
+    );
+    assert!(!folder.join("img/hero.png").exists());
+}
+
+/// A run with no checkpoint is a 404; a GET writes nothing.
+#[tokio::test]
+async fn an_unknown_run_has_no_checkpoint() {
+    let d = daemon().await;
+    let res = d
+        .http
+        .get(format!("{}/api/runs/nope/checkpoint", d.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(
+        res.json::<serde_json::Value>().await.unwrap(),
+        serde_json::Value::Null
+    );
+    let (status, _) = post(&d, "/api/runs/nope/undo").await;
+    assert_eq!(status, 404);
+}
+
+/// A fake OpenAI Images endpoint: every prompt gets the same small PNG.
+async fn fake_images() -> String {
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use base64::Engine;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/v1/images/generations",
+        post(|| async {
+            let png = od_export::image::solid_png(2, 2, [9, 9, 9]).unwrap();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+            axum::Json(json!({ "data": [{ "b64_json": b64 }] })).into_response()
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+/// The image an agent makes with the media tool in its turn (its run's
+/// token: the tool route, or a media task as `od media` sends it) is that
+/// turn's: listed as the agent's, and Undo sends it to the trash (#525).
+#[tokio::test]
+async fn an_image_the_agent_generates_in_its_turn_is_undone() {
+    let d = daemon().await;
+    let base = fake_images().await;
+    let res = d
+        .http
+        .put(format!("{}/api/media/config", d.base))
+        .json(&json!({"providers": {"openai": {"apiKey": "sk-test-1", "baseUrl": format!("{base}/v1")}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body =
+        r#"{"surface":"image","model":"gpt-image-1","prompt":"a red square","output":"OUT"}"#;
+    let mock = format!(
+        r#"{PROBES}
+IFS= read -r line
+curl -s -X POST "$OD_DAEMON_URL/api/tools/media/generate" -H "authorization: Bearer $OD_TOOL_TOKEN" -H 'content-type: application/json' -d '{tool}' >/dev/null
+curl -s -X POST "$OD_DAEMON_URL/api/projects/$OD_PROJECT_ID/media/tasks" -H "authorization: Bearer $OD_TOOL_TOKEN" -H 'content-type: application/json' -d '{task}' >/dev/null
+n=0; while [ ! -f img/task.png ] && [ $n -lt 400 ]; do {PARENT_ALIVE}; sleep 0.05; n=$((n+1)); done
+printf '{{"type":"system","subtype":"init","session_id":"s","model":"mock"}}\n'
+printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1}}}}\n'
+cat >/dev/null
+"#,
+        tool = body.replace("OUT", "img/gen.png"),
+        task = body.replace("OUT", "img/task.png"),
+    );
+    write_mock(&d.mocks, "claude", &mock);
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = run_turn(&d, &project, &conversation).await;
+    let png = std::fs::read(dir.join("img/gen.png")).expect("the tool wrote its image");
+    assert!(
+        dir.join("img/task.png").is_file(),
+        "the task wrote its image"
+    );
+
+    let cp = d.get_json(&format!("/api/runs/{run}/checkpoint")).await;
+    let changes: Vec<(String, bool)> = cp["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["path"].as_str().unwrap().to_owned(),
+                c["appWritten"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        vec![
+            ("img/gen.png".to_owned(), false),
+            ("img/task.png".to_owned(), false)
+        ],
+        "{cp}"
+    );
+    let (status, undone) = post(&d, &format!("/api/runs/{run}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert!(!dir.join("img/gen.png").exists());
+    assert!(!dir.join("img/task.png").exists());
+    assert!(trashed(&d).contains(&png));
+}
+
+/// The file routes take a write as the turn's only with its own run's
+/// token: the agent's write and delete (MCP `write_file`, `delete_file`,
+/// `od files write`) are undone; one with no token, another run's,
+/// another project's or a token revoked is the app's, and none is refused.
+#[tokio::test]
+async fn the_file_routes_take_a_write_as_the_turns_only_with_its_token() {
+    let d = daemon().await;
+    let mock = format!(
+        r#"{PROBES}
+IFS= read -r line
+curl -s -f -X POST "$OD_DAEMON_URL/api/projects/$OD_PROJECT_ID/files" -H "authorization: Bearer $OD_TOOL_TOKEN" -H 'content-type: application/json' -d '{{"name":"agent.css","content":"a{{}}"}}' >/dev/null || exit 3
+curl -s -f -X DELETE "$OD_DAEMON_URL/api/projects/$OD_PROJECT_ID/files/old.html" -H "authorization: Bearer $OD_TOOL_TOKEN" >/dev/null || exit 4
+: > "{m}/wrote"
+printf '{{"type":"system","subtype":"init","session_id":"s","model":"mock"}}\n'
+while [ ! -f "{m}/go" ]; do {PARENT_ALIVE}; sleep 0.05; done
+printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1}}}}\n'
+cat >/dev/null
+"#,
+        m = d.mocks.display()
+    );
+    write_mock(&d.mocks, "claude", &mock);
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let started = d
+        .start(json!({"agentId": "claude", "projectId": project,
+                      "conversationId": conversation, "message": "go"}))
+        .await;
+    let mocks = d.mocks.clone();
+    until("the agent wrote", || mocks.join("wrote").exists()).await;
+    let tokens = &d.state.runs.tokens;
+    let same = tokens.issue("another-run", Some(&project), Duration::ZERO);
+    let other = tokens.issue("other-run", Some("another-project"), Duration::ZERO);
+    let gone = tokens.issue("gone-run", Some(&project), Duration::ZERO);
+    tokens.revoke_run("gone-run");
+    for (name, token) in [
+        ("none.css", None),
+        ("same.css", Some(&same)),
+        ("other.css", Some(&other)),
+        ("gone.css", Some(&gone)),
+    ] {
+        let mut req = d
+            .http
+            .post(format!("{}/api/projects/{project}/files", d.base))
+            .json(&json!({"name": name, "content": "x{}"}));
+        if let Some(token) = token {
+            req = req.bearer_auth(token);
+        }
+        let res = req.send().await.unwrap();
+        assert_eq!(res.status(), 200, "{name}");
+    }
+    std::fs::write(d.mocks.join("go"), "").unwrap();
+    d.events(&started.run_id, None).await;
+    d.settled_messages(&project, &conversation).await;
+    let run = started.run_id;
+
+    let cp = d.get_json(&format!("/api/runs/{run}/checkpoint")).await;
+    let changes: Vec<(String, bool)> = cp["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["path"].as_str().unwrap().to_owned(),
+                c["appWritten"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        vec![
+            ("agent.css".to_owned(), false),
+            ("gone.css".to_owned(), true),
+            ("none.css".to_owned(), true),
+            ("old.html".to_owned(), false),
+            ("other.css".to_owned(), true),
+            ("same.css".to_owned(), true),
+        ],
+        "{cp}"
+    );
+    let (status, undone) = post(&d, &format!("/api/runs/{run}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert!(!dir.join("agent.css").exists());
+    assert_eq!(
+        std::fs::read(dir.join("old.html")).unwrap(),
+        b"<p>old</p>",
+        "the file the agent deleted through the daemon is back"
+    );
+    for kept in ["none.css", "same.css", "other.css", "gone.css"] {
+        assert!(dir.join(kept).is_file(), "{kept}");
+    }
+}

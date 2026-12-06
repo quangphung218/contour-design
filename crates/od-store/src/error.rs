@@ -38,6 +38,13 @@ pub enum StoreError {
     TrashUnavailable,
     #[error("versions are only available for HTML files")]
     NotHtml,
+    /// No checkpoint of that run (#525).
+    #[error("no checkpoint of that turn")]
+    CheckpointNotFound,
+    /// "Undo this turn" cannot run now (#525): `running`, `overlapped`,
+    /// `state`, `none` or `linked`; nothing changed.
+    #[error("this turn cannot be undone now ({0})")]
+    TurnNotUndoable(&'static str),
     #[error("{0}")]
     BadRequest(String),
     /// The file moved on since the client read it.

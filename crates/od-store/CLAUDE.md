@@ -224,6 +224,30 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `#[ignore]` `status_poll_over_a_heavy_data_folder`: ≤ 30 ms a poll, a save ≤ 20 ms p90 while polls run)
     - `src/leftover.rs::tests` (property: the fields read say what the `Value` says, any shape)
 
+20. Each agent turn that changes a project file keeps a checkpoint (#525): `Store::begin_checkpoint` (before the launch)
+    and `end_checkpoint` (when the run ends, before its message settles) take a snapshot of the project's files into
+    `.checkpoints/` (blobs by sha256, a stat taken as unchanged only if older than the baseline by 2 s; 5 s, 20,000
+    files and 512 MiB at most, else the turn has none: never a failed run; a start out of time keeps what it read as the
+    baseline, so a large project gets one in a few turns; blobs are not synced one by one, flushed once per take, and a
+    cached blob is trusted only at the file's size). Its reads open each folder from the project (`Dir::parent_of`,
+    `Dir::open_read`: no link on the way or at the name, no FIFO waited on). A project delete (`delete_project_as`, any
+    kind) holds `checkpoints::project_lock`, so it waits for a start or end taken now. A write the agent of a run asks
+    through the daemon with its own tool token (`checkpoints::as_agent`, set by od-server's `guard::agent_writes`) is
+    that turn's, not the app's. `.checkpoints/.gitignore` holds `*`; a record left `running` by a daemon that died is
+    `none` (`interrupted`) at the next start-up (`settle_interrupted_checkpoint`). `undo_turn`/`redo_turn` put back only a file
+    that holds what the other side left (byte compare); a file changed since, written by the app during the turn
+    (`note_app_write` in every `files.rs` write), or named alike in another case is skipped and listed. They are
+    refused while a run of the project goes (`running`) and for turns that overlapped. A page put back records a
+    Restore version (invariant 6); a file removed goes to the trash (invariant 17); every write follows no link
+    (`write_file_exact_if`, `create_file_exact`, `delete_file_held`), and a `.checkpoints` that is a link refuses all.
+    A blob is hashed again when read. The folder is never listed, copied, exported or written through the file API.
+    - `src/checkpoint_tests.rs` (one test per rule), `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
+      `::the_checkpoint_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
+      `tests/boundary_prop.rs::a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo`,
+      `tests/duplicate.rs::a_duplicate_copies_no_checkpoint`; `../od-server/tests/checkpoints.rs` (with the token cells of
+      `the_file_routes_take_a_write_as_the_turns_only_with_its_token`), `../od-server/tests/runs.rs::a_checkpoint_left_running_by_a_crash_is_settled_at_start_up`,
+      `../od-cli/tests/w3_cli.rs::od_in_an_agents_shell_writes_for_its_turn`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
+
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell
   for every new op or state (#211).

@@ -1,0 +1,100 @@
+//! A turn's checkpoint (#525): what one agent turn changed in its project,
+//! and whether "Undo this turn" (or Redo) can take it back.
+
+use serde::{Deserialize, Serialize};
+
+/// Where a turn's checkpoint stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointState {
+    /// The turn is still going: nothing to undo yet.
+    Running,
+    /// The turn ended; its changes are on disk (Undo).
+    Done,
+    /// An undo was cut short (the app stopped): Undo again finishes it.
+    Undoing,
+    /// Undone (Redo).
+    Undone,
+    /// A redo was cut short: Redo again finishes it.
+    Redoing,
+    /// No checkpoint was taken for this turn ([`TurnCheckpoint::reason`]).
+    None,
+}
+
+/// What a turn did to one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// Why an undo or redo left a file as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// The file changed since the turn (a later turn, an edit): never
+    /// written over.
+    ChangedSince,
+    /// The app wrote it during the turn (an upload, a Save, a restore):
+    /// not the agent's to take back.
+    WrittenByApp,
+    /// Its saved bytes are gone or no longer what was saved.
+    MissingBlob,
+    /// The record names no path of the project.
+    BadPath,
+    /// What is there is no file that can be read (a link, a FIFO).
+    Unreadable,
+    /// Another file now has its name (in another case).
+    NameTaken,
+    /// A page whose version could not be recorded: put back as it was.
+    History,
+    /// The trash could not take it.
+    Trash,
+    /// The disk refused the write.
+    Failed,
+}
+
+/// One file a turn changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointChange {
+    pub path: String,
+    pub kind: ChangeKind,
+    /// The app wrote it during the turn: an undo leaves it.
+    #[serde(default)]
+    pub app_written: bool,
+}
+
+/// A file an undo or redo left as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedFile {
+    pub path: String,
+    pub reason: SkipReason,
+}
+
+/// `GET /api/runs/{id}/checkpoint`, and the answer of its undo and redo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCheckpoint {
+    pub run_id: String,
+    pub project_id: String,
+    pub state: CheckpointState,
+    /// Why there is none (`slow`, `too_large`, `too_many`, `error`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Another run of the project went at the same time: its changes
+    /// cannot be told apart, so this turn cannot be undone.
+    #[serde(default)]
+    pub overlapped: bool,
+    #[serde(default)]
+    pub changes: Vec<CheckpointChange>,
+    /// The files the last undo took back (what a redo puts again).
+    #[serde(default)]
+    pub undone: Vec<String>,
+    /// The files the last undo or redo left as they were.
+    #[serde(default)]
+    pub skipped: Vec<SkippedFile>,
+}

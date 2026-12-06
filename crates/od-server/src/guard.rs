@@ -98,6 +98,38 @@ pub async fn token_guard(State(state): State<AppState>, req: Request, next: Next
     .into_response()
 }
 
+tokio::task_local! {
+    /// The run whose agent sent the request being served, by its own tool
+    /// token (`OD_TOOL_TOKEN`).
+    static AGENT_RUN: Option<String>;
+}
+
+/// Marks the request a run's agent sent with its own tool token, valid for
+/// the path (its project's routes, `/api/tools/*`): the store writes it
+/// does are that turn's, not the app's (#525, [`agent_run`]). Never
+/// refuses: a token gone (the run ended, another project's, none) only
+/// leaves the request the app's, as before.
+pub async fn agent_writes(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let run = bearer(req.headers())
+        .filter(|t| t.starts_with("odt_"))
+        .and_then(|t| state.runs.tokens.authorize(t, req.uri().path()))
+        .map(|grant| grant.run_id);
+    AGENT_RUN.scope(run, next.run(req)).await
+}
+
+/// The run [`agent_writes`] found for the request served now (`None`
+/// outside one, or for the app's).
+#[must_use]
+pub fn agent_run() -> Option<String> {
+    AGENT_RUN.try_with(Clone::clone).ok().flatten()
+}
+
+/// Runs `work` as a request of `run`'s agent: a media task its agent
+/// submitted, done after the request was answered.
+pub async fn as_agent_run<F: std::future::Future>(run: Option<String>, work: F) -> F::Output {
+    AGENT_RUN.scope(run, work).await
+}
+
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)?

@@ -120,6 +120,7 @@ specs=(
   "OD_E2E_DETAILS_PORT ui-details.e2e.mjs"   # + 24; tables, narrow Studio, tabs, search, placeholder
   "OD_E2E_FIND_PORT find.e2e.mjs"            # + 26; find in project (#529)
   "OD_E2E_COMPARE_PORT compare.e2e.mjs"     # + 25; version compare (Chromium and WebKit)
+  "OD_E2E_UNDO_PORT undo-turn.e2e.mjs"       # + 27; Undo this turn (#525)
 )
 # For scripts/tests/e2e_cleanup_test.sh: other scenarios, one spec a line.
 if [ -n "${OD_E2E_SCENARIOS:-}" ]; then

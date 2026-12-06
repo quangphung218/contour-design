@@ -7,6 +7,7 @@
 pub mod agent_w3;
 pub mod byok_presets;
 pub mod c2;
+pub mod checkpoints;
 pub mod comments;
 pub mod content;
 pub mod error;
@@ -25,6 +26,7 @@ pub mod usage;
 
 pub use agent_w3::*;
 pub use c2::*;
+pub use checkpoints::*;
 pub use comments::*;
 pub use content::*;
 pub use error::*;
