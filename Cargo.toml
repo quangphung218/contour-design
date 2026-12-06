@@ -114,3 +114,6 @@ opt-level = 3
 # And so does a deck's slide split (`od_preview::slide_order`) that runs beside it.
 [profile.dev.package.lol_html]
 opt-level = 3
+
+[profile.dev.package.od-preview]
+opt-level = 3
