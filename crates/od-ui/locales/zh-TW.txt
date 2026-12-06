@@ -1695,6 +1695,7 @@ MemoryIndexHint = 只有此處連結的事實會進入提示詞。刪除一行�
 MemoryIndexUnreadable = 無法讀取 MEMORY.md（連結、FIFO 或過大），因此沒有記憶進入對話。按「儲存索引」會重新寫入。
 AppConfigUnreadable = 無法讀取資料資料夾中的 app-config.json（連結、FIFO、過大或無效），因此設定顯示為預設值，也不會覆寫儲存該檔案。請修正或刪除該檔案。
 MediaConfigUnreadable = 無法讀取資料資料夾中的 media-config.json(連結、FIFO、過大或無效),因此媒體提供者沒有金鑰,也不會有任何內容覆寫儲存到它上面。請修正或刪除該檔案。
+AgentEnvUnreadable = 無法讀取資料資料夾中的 agent-cli-env.json(連結、FIFO、過大或無效),因此代理程式會在沒有這些值的情況下執行,也不會有任何內容覆寫儲存到它上面。請修正或刪除該檔案。
 ConfigFileWhere = {0} 可開啟該資料夾。
 MemoryConfigUnreadable = 無法讀取 config.json（連結、FIFO、過大或無效），因此記憶已關閉。切換任一開關會重新寫入。
 MemoryIndexSave = 儲存索引

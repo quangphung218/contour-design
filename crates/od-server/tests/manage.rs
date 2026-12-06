@@ -645,6 +645,48 @@ async fn a_new_agent_base_url_drops_the_saved_key() {
 
 /// A config dir, Codex home or Codex binary can route the key elsewhere too:
 /// changing one drops the saved key like a new base URL does.
+/// #513: an `agent-cli-env.json` that cannot be read is never written over:
+/// the `GET` says so (the panel's keys still listed), a `PUT` is a 409 that
+/// names the file, and its bytes stay.
+#[tokio::test]
+async fn an_unreadable_agent_env_is_never_written_over() {
+    let d = common::daemon().await;
+    let res = put(
+        &d,
+        "/api/agent-cli-env",
+        &json!({"env": {"claude": {"ANTHROPIC_API_KEY": "sk-ant-test-AAAA1111"},
+                        "codex": {"OPENAI_API_KEY": "sk-test-BBBB2222"}}}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let path = d.data.join("agent-cli-env.json");
+    let mut broken = std::fs::read_to_string(&path).unwrap();
+    let last = broken.rfind('}').unwrap();
+    broken.insert(last, ',');
+    std::fs::write(&path, &broken).unwrap();
+
+    let env = d.get_json("/api/agent-cli-env").await;
+    assert_eq!(env["configUnreadable"], true, "{env}");
+    assert_eq!(env["env"], json!({}), "{env}");
+    assert!(env["keys"]["claude"].is_array(), "{env}");
+
+    let res = put(
+        &d,
+        "/api/agent-cli-env",
+        &json!({"env": {"claude": {"ANTHROPIC_BASE_URL": "https://example.invalid"}}}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let body: Value = res.json().await.unwrap();
+    assert!(body.to_string().contains("agent-cli-env.json"), "{body}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+
+    // Fixed by hand, it reads again and saves.
+    std::fs::remove_file(&path).unwrap();
+    let env = d.get_json("/api/agent-cli-env").await;
+    assert_eq!(env.get("configUnreadable"), None, "{env}");
+}
+
 #[tokio::test]
 async fn a_new_config_dir_home_or_binary_drops_the_saved_key() {
     let d = common::daemon().await;

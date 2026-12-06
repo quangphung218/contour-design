@@ -1695,6 +1695,7 @@ MemoryIndexHint = Nur hier verlinkte Fakten erreichen den Prompt. Lösche eine Z
 MemoryIndexUnreadable = MEMORY.md ist nicht lesbar (ein Link, ein FIFO oder zu groß), daher erreicht keine Erinnerung den Chat. Index speichern schreibt sie neu.
 AppConfigUnreadable = app-config.json im Datenordner ist nicht lesbar (ein Link, ein FIFO, zu groß oder ungültig), daher zeigen die Einstellungen ihre Standardwerte und nichts wird darüber gespeichert. Korrigiere oder entferne diese Datei.
 MediaConfigUnreadable = media-config.json im Datenordner ist nicht lesbar (ein Link, ein FIFO, zu groß oder ungültig), daher haben Medienanbieter keinen Schlüssel und nichts wird darüber gespeichert. Korrigiere oder entferne diese Datei.
+AgentEnvUnreadable = agent-cli-env.json im Datenordner ist nicht lesbar (ein Link, ein FIFO, zu groß oder ungültig), daher laufen Agenten ohne diese Werte und nichts wird darüber gespeichert. Korrigiere oder entferne diese Datei.
 ConfigFileWhere = {0} öffnet diesen Ordner.
 MemoryConfigUnreadable = config.json ist nicht lesbar (ein Link, ein FIFO, zu groß oder ungültig), daher ist die Erinnerung aus. Ein Schalter schreibt sie neu.
 MemoryIndexSave = Index speichern
