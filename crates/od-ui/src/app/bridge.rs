@@ -58,6 +58,17 @@ fn same(a: &JsValue, b: &JsValue) -> bool {
     js_sys::Object::is(a, b)
 }
 
+/// Decodes a window `message` event from one of `frames`: its place in
+/// the list and the message (the compare view's frames, #526).
+pub fn decode_from(ev: &MessageEvent, frames: &[HtmlIFrameElement]) -> Option<(usize, BridgeMsg)> {
+    let source: JsValue = ev.source()?.into();
+    let i = frames
+        .iter()
+        .position(|f| f.content_window().is_some_and(|w| same(&source, &w)))?;
+    let msg = BridgeMsg::decode(&String::from(js_sys::JSON::stringify(&ev.data()).ok()?))?;
+    Some((i, msg))
+}
+
 /// Decodes a window `message` event from one of our preview frames.
 pub fn decode(ev: &MessageEvent) -> Option<(Source, BridgeMsg)> {
     let source: JsValue = ev.source()?.into();

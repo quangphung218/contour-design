@@ -7,7 +7,7 @@
 // stays), and the focus goes back where it was, the composer's text kept.
 // axe finds nothing critical or serious with the panel open.
 //
-// Port: OD_E2E_PORT + 25 (or OD_E2E_FIND_PORT). Run through ./run.sh.
+// Port: OD_E2E_PORT + 26 (or OD_E2E_FIND_PORT). Run through ./run.sh.
 
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
-const PORT = Number(process.env.OD_E2E_FIND_PORT || Number(process.env.OD_E2E_PORT || 17461) + 25);
+const PORT = Number(process.env.OD_E2E_FIND_PORT || Number(process.env.OD_E2E_PORT || 17461) + 26);
 const BASE = `http://127.0.0.1:${PORT}`;
 const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 assert.ok(BIN, 'OD_E2E_BIN must point at the built `od` binary');

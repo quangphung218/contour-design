@@ -16,6 +16,7 @@ pub mod skill_export;
 pub mod slide_follow;
 pub mod spawn;
 pub mod state;
+pub mod version_diff;
 
 use anyhow::Context;
 use axum::Router;

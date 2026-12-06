@@ -10,6 +10,7 @@ mod chat_ops;
 mod chat_view;
 mod commands;
 mod comments_panel;
+mod compare;
 mod composer;
 mod deck;
 mod desktop;

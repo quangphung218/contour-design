@@ -1,6 +1,7 @@
 use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::slide_follow::follow_slides;
 use crate::state::AppState;
+use crate::version_diff;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::header;
@@ -9,18 +10,20 @@ use base64::Engine;
 use od_contracts::{
     ContentEncoding, CreateVersionRequest, FileResponse, FilesResponse, OkResponse,
     RenameFileRequest, RestoreVersionRequest, RestoreVersionResponse, UploadResponse,
-    VersionContentResponse, VersionResponse, WriteFileRequest,
+    VersionContentResponse, VersionDiffResponse, VersionResponse, WriteFileRequest,
 };
 use od_store::paths::{sanitize_path, upload_name};
 
 const NO_STORE: [(header::HeaderName, &str); 1] = [(header::CACHE_CONTROL, "no-store")];
 
 /// What a `files/<rest>` URL addresses. Matches the original route order:
-/// `<file>/versions`, then `<file>/versions/<vid>[/restore]`, then a file.
+/// `<file>/versions`, then `<file>/versions/diff` (#526), then
+/// `<file>/versions/<vid>[/restore]`, then a file.
 #[derive(Debug, PartialEq, Eq)]
 enum Target<'a> {
     File(&'a str),
     Versions(&'a str),
+    Diff(&'a str),
     Version(&'a str, &'a str),
     Restore(&'a str, &'a str),
 }
@@ -28,6 +31,13 @@ enum Target<'a> {
 fn parse_target(rest: &str) -> Target<'_> {
     if let Some(file) = rest.strip_suffix("/versions").filter(|f| !f.is_empty()) {
         return Target::Versions(file);
+    }
+    // Before `<vid>`: `diff` passes as a version id.
+    if let Some(file) = rest
+        .strip_suffix("/versions/diff")
+        .filter(|f| !f.is_empty())
+    {
+        return Target::Diff(file);
     }
     if let Some((file, tail)) = rest
         .rsplit_once("/versions/")
@@ -122,12 +132,47 @@ pub async fn search(
     Ok((NO_STORE, ApiJson(body)).into_response())
 }
 
+/// The query of `GET files/<path>`: `a` and `b` of a version diff;
+/// `compare=1` on a version for the compare view's frame.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct VersionQuery {
+    a: Option<String>,
+    b: Option<String>,
+    compare: Option<String>,
+}
+
 /// `GET files/<path>`: the file bytes, or version history routes.
 pub async fn get(
     State(state): State<AppState>,
     Path((id, rest)): Path<(String, String)>,
+    Query(q): Query<VersionQuery>,
 ) -> ApiResult<Response> {
     match parse_target(&rest) {
+        Target::Diff(file) => {
+            let (Some(a), Some(b)) = (q.a, q.b) else {
+                return Err(ApiErr::bad_request("a and b version ids required"));
+            };
+            let file = file.to_owned();
+            let body = state
+                .blocking(move |s| {
+                    let (a, before) = s.read_version(&id, &file, &a)?;
+                    let (b, after) = s.read_version(&id, &file, &b)?;
+                    let (d, changed_slides) =
+                        version_diff::compare(&before, &after, version_diff::DIFF_BUDGET);
+                    Ok(VersionDiffResponse {
+                        a,
+                        b,
+                        rows: d.rows,
+                        added: d.added,
+                        removed: d.removed,
+                        changed_slides,
+                        approximate: d.approximate,
+                        truncated: d.truncated,
+                    })
+                })
+                .await?;
+            Ok((NO_STORE, ApiJson(body)).into_response())
+        }
         Target::Versions(file) => {
             let file = file.to_owned();
             let body = state.blocking(move |s| s.list_versions(&id, &file)).await?;
@@ -138,9 +183,22 @@ pub async fn get(
             let (version, content) = state
                 .blocking(move |s| s.read_version(&id, &file, &vid))
                 .await?;
+            // The compare view's frame: the bridge (slides) and the compare
+            // script (linked scrolling); a page too large for them as it is.
+            let (content, bridged) = match q.compare.as_deref() {
+                Some("1") => match od_preview::inject_compare(content.as_bytes()) {
+                    Ok(page) => (String::from_utf8(page).unwrap_or(content), true),
+                    Err(_) => (content, false),
+                },
+                _ => (content, false),
+            };
             Ok((
                 NO_STORE,
-                ApiJson(VersionContentResponse { version, content }),
+                ApiJson(VersionContentResponse {
+                    version,
+                    content,
+                    bridged,
+                }),
             )
                 .into_response())
         }
@@ -451,5 +509,11 @@ mod tests {
             parse_target("versions/a.png"),
             Target::File("versions/a.png")
         );
+        assert_eq!(parse_target("i.html/versions/diff"), Target::Diff("i.html"));
+        assert_eq!(
+            parse_target("i.html/versions/diff/restore"),
+            Target::Restore("i.html", "diff")
+        );
+        assert_eq!(parse_target("versions/diff"), Target::File("versions/diff"));
     }
 }
