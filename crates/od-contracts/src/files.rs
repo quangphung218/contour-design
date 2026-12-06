@@ -218,3 +218,39 @@ pub struct RestoreVersionResponse {
     pub file: ProjectFile,
     pub version: FileVersion,
 }
+
+/// The most hits one project search answers by default
+/// (`GET /api/projects/{id}/search`); `limit` takes up to
+/// [`MAX_SEARCH_LIMIT`].
+pub const DEFAULT_SEARCH_HITS: usize = 500;
+/// The most `limit` a project search takes.
+pub const MAX_SEARCH_LIMIT: usize = 1000;
+
+/// One place a project search found its text (#529). `line` and `col` count
+/// from 1, `col` and `len` in chars of the line; `preview` is the line cut
+/// around the match, which starts at char `preview_start` of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub path: String,
+    pub line: usize,
+    pub col: usize,
+    pub len: usize,
+    pub preview: String,
+    pub preview_start: usize,
+    /// For a page: the element holding the match, as the preview bridge
+    /// names one (`od:mark`); none when the source cannot say it surely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+}
+
+/// `GET /api/projects/{id}/search`: the hits in path order, then line;
+/// `truncated` when more were there than `limit`; `files` the text files
+/// searched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub hits: Vec<SearchHit>,
+    pub truncated: bool,
+    pub files: usize,
+}

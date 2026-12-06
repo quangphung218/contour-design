@@ -51,6 +51,7 @@ mod run_request;
 mod runs;
 mod runtimes_c3;
 mod runtimes_m6;
+mod search;
 mod shutdown_streams;
 mod slide_follow_prop;
 mod slide_follow_sites;

@@ -86,6 +86,9 @@ pub enum ErrorCode {
     /// An upload of a kind not taken there (a design system takes images
     /// and fonts); `params.name`.
     FileTypeRefused,
+    /// A project search's regular expression does not parse. No `params`:
+    /// the regex library's own words stay in `message`.
+    InvalidSearchPattern,
 }
 
 /// Error payload: `{ "error": { "code": "...", "message": "...",

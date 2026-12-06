@@ -60,6 +60,68 @@ pub async fn list(State(state): State<AppState>, Path(id): Path<String>) -> ApiR
     Ok((NO_STORE, ApiJson(FilesResponse { files })).into_response())
 }
 
+/// `GET /api/projects/{id}/search` query: `q`, flags `case`, `word`,
+/// `regex` (`1`/`true`), a path `glob`, `limit` (1–1000, default 500).
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct SearchParams {
+    #[serde(default)]
+    q: String,
+    case: Option<String>,
+    word: Option<String>,
+    regex: Option<String>,
+    glob: Option<String>,
+    limit: Option<usize>,
+}
+
+fn flag(v: Option<&str>) -> bool {
+    matches!(v, Some("1" | "true" | "on" | "yes"))
+}
+
+/// Sets its flag when dropped: a request the client gave up (its future
+/// dropped) stops the walk at the next file.
+#[derive(Debug)]
+pub(crate) struct CancelOnDrop(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// `GET /api/projects/{id}/search` (#529): the text of the project's files,
+/// folded as `/api/search` folds (`crate::search`). Only reads; runs on the
+/// blocking pool, outside every lock but the one finding the project.
+pub async fn search(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<SearchParams>,
+) -> ApiResult<Response> {
+    let q = crate::search::Query {
+        text: params.q,
+        case: flag(params.case.as_deref()),
+        word: flag(params.word.as_deref()),
+        regex: flag(params.regex.as_deref()),
+        glob: params.glob.filter(|g| !g.trim().is_empty()),
+        limit: params
+            .limit
+            .unwrap_or(od_contracts::files::DEFAULT_SEARCH_HITS)
+            .min(od_contracts::files::MAX_SEARCH_LIMIT),
+    };
+    let matcher = crate::search::Matcher::new(&q).map_err(|e| {
+        ApiErr::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            od_contracts::ErrorCode::InvalidSearchPattern,
+            format!("invalid regular expression: {e}"),
+        )
+    })?;
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _stop = CancelOnDrop(std::sync::Arc::clone(&cancel));
+    let body = state
+        .blocking(move |s| crate::search::search(s, &id, &q, &matcher, &cancel))
+        .await?;
+    Ok((NO_STORE, ApiJson(body)).into_response())
+}
+
 /// `GET files/<path>`: the file bytes, or version history routes.
 pub async fn get(
     State(state): State<AppState>,
@@ -348,6 +410,27 @@ fn multipart_err(e: axum::extract::multipart::MultipartError) -> ApiErr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A search whose request is dropped stops: the guard the handler holds
+    /// across its wait sets the walk's flag as it goes, whether the
+    /// request ended or was given up.
+    #[tokio::test]
+    async fn a_search_given_up_sets_its_stop_flag() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = std::sync::Arc::clone(&flag);
+        let waiting = async move {
+            let _stop = CancelOnDrop(held);
+            std::future::pending::<()>().await;
+        };
+        // Polled once, then dropped as axum drops a request's future.
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(1), waiting).await;
+        assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(flag_is_on());
+    }
+
+    fn flag_is_on() -> bool {
+        flag(Some("1")) && flag(Some("true")) && !flag(Some("0")) && !flag(None)
+    }
 
     #[test]
     fn target_parsing_follows_original_route_order() {
