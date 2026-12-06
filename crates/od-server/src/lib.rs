@@ -133,7 +133,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::handoff::routes())
         .merge(routes::agent_w3::routes())
         .merge(routes::chat_ops::routes())
-        .merge(routes::preview_tools::routes())
+        .merge(routes::preview_tools::routes(&state))
         .merge(routes::w3::routes(&state))
         .merge(routes::library::routes())
         .merge(routes::manage::routes())

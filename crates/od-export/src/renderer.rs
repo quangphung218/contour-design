@@ -274,6 +274,19 @@ pub trait Renderer: Send + Sync {
         let _ = target;
         Box::pin(async { Err(RenderError::Unsupported("editable PPTX")) })
     }
+
+    /// The value of the page script `js` (an expression, awaited if it is a
+    /// promise) on the settled page: once for a page, once per slide of a
+    /// deck with that slide shown alone, in order. For the accessibility
+    /// check (#527). Renderers without it say so.
+    fn evaluate_slides<'a>(
+        &'a self,
+        target: &'a RenderTarget,
+        js: &'a str,
+    ) -> BoxFuture<'a, RenderResult<Vec<serde_json::Value>>> {
+        let _ = (target, js);
+        Box::pin(async { Err(RenderError::Unsupported("accessibility check")) })
+    }
 }
 
 #[cfg(test)]

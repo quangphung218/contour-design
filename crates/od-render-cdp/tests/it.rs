@@ -8,6 +8,7 @@
 
 mod common;
 
+mod a11y;
 mod animations;
 mod bridge_selectors;
 mod chrome;

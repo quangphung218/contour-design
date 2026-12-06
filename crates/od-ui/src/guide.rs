@@ -635,10 +635,11 @@ mod tests {
                     id: (*id).to_owned(),
                     message: String::new(),
                     fix: String::new(),
-                    snippet: None,
+                    ..od_contracts::LintFinding::default()
                 })
                 .collect(),
             agent_message: "<artifact-lint>…</artifact-lint>".to_owned(),
+            a11y_error: None,
         }
     }
 

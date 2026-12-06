@@ -225,3 +225,54 @@ for (const host of ["127.0.0.1", "localhost"]) fetch(`http://${{host}}:{port}/pi
         "a tab reached 127.0.0.1:{port}"
     );
 }
+
+/// The accessibility check (`Renderer::evaluate_slides`, #527) opens the
+/// page on its own path: it holds the same request gate. A deck whose
+/// slides ask the listener by `fetch` and frame a local file: nothing
+/// reaches the listener, and the frame shows no local file to the script.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_accessibility_check_cannot_frame_local_files_or_reach_ip_literals() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let outside = tempfile::tempdir().unwrap();
+    let local_url = red_local_file(outside.path());
+    let (port, hits) = counting_listener();
+
+    let dir = tempfile::tempdir().unwrap();
+    let page = dir.path().join("deck.html");
+    std::fs::write(
+        &page,
+        format!(
+            r#"<!doctype html><html lang="en"><head><style>
+.slide{{display:none;width:1280px;height:720px}}.slide.active{{display:block}}
+</style></head><body>
+<section class="slide active"><iframe src="{local_url}" title="local"></iframe></section>
+<section class="slide"><img alt="" src="http://localhost:{port}/ping.png"></section>
+<script>
+for (const h of ['127.0.0.1', 'localhost'])
+  fetch('http://' + h + ':{port}/ping').catch(() => {{}});
+</script></body></html>"#
+        ),
+    )
+    .unwrap();
+    // Whether the frame shows the red file, as the script sees it.
+    let js = "(() => { const f = document.querySelector('iframe'); \
+let red = false; try { red = !!(f && f.contentDocument && \
+getComputedStyle(f.contentDocument.body).backgroundColor === 'rgb(255, 0, 0)'); } \
+catch (e) {} return { red }; })()";
+    let pages = renderer
+        .evaluate_slides(&RenderTarget::new(page), js)
+        .await
+        .unwrap();
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert!(pages.iter().all(|p| p["red"] == false), "{pages:?}");
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "the page reached 127.0.0.1:{port}"
+    );
+    renderer.close_browsers().await;
+}

@@ -222,6 +222,23 @@ impl TweakDef {
     }
 }
 
+/// The accessibility check of the page as the frame renders it
+/// (`od:a11y-result`), for the `od:a11y-check` with `request_id`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct A11yResult {
+    /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub request_id: String,
+    #[serde(default)]
+    pub findings: Vec<od_contracts::LintFinding>,
+    /// Why the check did not run in the frame.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 /// Bridge → host.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type")]
@@ -282,6 +299,10 @@ pub enum BridgeMsg {
         key: Option<String>,
         href: String,
     },
+    /// The accessibility check's answer (`od:a11y-check`, #527): only the
+    /// bridge has the frame's `key`.
+    #[serde(rename = "od:a11y-result")]
+    A11yResult(A11yResult),
     /// Web fonts the preview CSP blocked, so far (QA-110).
     #[serde(rename = "od:fonts-blocked")]
     FontsBlocked {
@@ -346,6 +367,13 @@ impl Slide {
 #[must_use]
 pub fn mark(selector: Option<&str>, scroll: bool) -> Value {
     json!({ "type": "od:mark", "selector": selector, "scroll": scroll })
+}
+
+/// Host → bridge: run the accessibility check on the page as it renders
+/// now; the answer (`od:a11y-result`) carries `request_id`.
+#[must_use]
+pub fn a11y_check(request_id: &str) -> Value {
+    json!({ "type": "od:a11y-check", "requestId": request_id })
 }
 
 /// Host → bridge: send the layer tree (`od:layers`).

@@ -385,6 +385,27 @@ try {
     await page.context().close();
   }
 
+  // The Lint panel with the accessibility check's findings listed (#527):
+  // the panel itself passes axe, in English and Vietnamese.
+  for (const locale of ['en', 'vi']) {
+    await setLocale(locale);
+    page = await newPage(1440, 900, 'light');
+    await check(`axe lint-panel-${locale}`, async () => {
+      await openStudio(page);
+      await until(async () => (await page.locator('html').getAttribute('lang')) === locale, `${locale} UI`);
+      await page.getByTestId('tool-more').click();
+      await page.getByTestId('lint-badge').click();
+      await page.getByTestId('a11y-section').waitFor();
+      await until(async () => (await page.getByTestId('a11y-checking').count()) === 0, 'accessibility check done');
+      await shot(page, `lint-panel-${locale}`);
+      const found = await axe(page, { also: ['heading-order'] });
+      report.axe[`lint-panel-${locale}`] = found;
+      assert.deepEqual(found, [], `${found.length} critical/serious or heading-order`);
+    });
+    await page.context().close();
+  }
+  await setLocale('en');
+
   // German puts the file before the verb (`{0} öffnen`), as ja, ko, tr and
   // hu do: a name built from "Open {0}" splits the shown "file badge" words
   // apart (label-content-name-mismatch, WCAG 2.5.3), which English hides.

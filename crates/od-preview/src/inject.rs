@@ -4,8 +4,22 @@
 use lol_html::{HtmlRewriter, Settings, element};
 use std::cell::Cell;
 
-/// The bridge, inlined into previews (`bridges/od-bridge.js`).
-pub const BRIDGE_JS: &str = include_str!("../../../bridges/od-bridge.js");
+/// The accessibility check (`bridges/od-a11y.js`, #527): one function
+/// expression, run by the bridge on `od:a11y-check` and by the daemon in
+/// Chrome for `od lint` (`Renderer::evaluate_slides`).
+pub const A11Y_JS: &str = include_str!("../../../bridges/od-a11y.js");
+
+/// The bridge, inlined into previews (`bridges/od-bridge.js`), with the
+/// accessibility check in front of it as a block-scoped const: the bridge
+/// reads it, an author script cannot reach or replace it. The e2e
+/// `crates/od-ui/e2e/bridge.e2e.mjs` builds the same text.
+pub const BRIDGE_JS: &str = concat!(
+    "{\nconst odA11yCheck = ",
+    include_str!("../../../bridges/od-a11y.js"),
+    ";\n",
+    include_str!("../../../bridges/od-bridge.js"),
+    "}\n"
+);
 
 /// The compare script (`bridges/od-compare.js`): a version's frame in the
 /// Versions compare view reports its scroll and takes the other's (#526).
@@ -190,6 +204,25 @@ mod tests {
     fn bridge_has_no_script_terminator() {
         assert!(!BRIDGE_JS.to_ascii_lowercase().contains("</script"));
         assert!(!COMPARE_JS.to_ascii_lowercase().contains("</script"));
+        assert!(!A11Y_JS.to_ascii_lowercase().contains("</script"));
+    }
+
+    /// `crates/od-ui/e2e/bridge.e2e.mjs` builds the bridge it tests by this
+    /// recipe: the check as a block-scoped const in front of the bridge.
+    #[test]
+    fn the_bridge_carries_the_accessibility_check_in_a_block() {
+        let bridge = include_str!("../../../bridges/od-bridge.js");
+        assert_eq!(
+            BRIDGE_JS,
+            format!("{{\nconst odA11yCheck = {A11Y_JS};\n{bridge}}}\n")
+        );
+        assert!(
+            A11Y_JS.trim_end().ends_with("})"),
+            "one function expression"
+        );
+        // Its words reach the host as the page decodes them: a page in
+        // another charset (or none, served without one) garbled `×` (e2e).
+        assert!(A11Y_JS.is_ascii(), "write non-ASCII as \\u escapes");
     }
 
     #[test]

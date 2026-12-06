@@ -19,6 +19,38 @@ pub async fn serve(
     resource_root: PathBuf,
     engine: od_runtime::EngineConfig,
 ) -> (String, AppState) {
+    serve_on(
+        data,
+        roots,
+        resource_root,
+        engine,
+        od_server::Platform::from_env(),
+    )
+    .await
+}
+
+/// [`serve`] whose renderer finds no Chrome: `od lint` gets the source lint
+/// and says the accessibility check did not run, with no browser started.
+pub async fn serve_without_chrome(
+    data: &Path,
+    roots: ContentRoots,
+    resource_root: PathBuf,
+    engine: od_runtime::EngineConfig,
+) -> (String, AppState) {
+    let platform = od_server::Platform {
+        renderer: od_render_cdp::CdpRenderer::with_executable(data.join("no-chrome")),
+        ..od_server::Platform::from_env()
+    };
+    serve_on(data, roots, resource_root, engine, platform).await
+}
+
+async fn serve_on(
+    data: &Path,
+    roots: ContentRoots,
+    resource_root: PathBuf,
+    engine: od_runtime::EngineConfig,
+    platform: od_server::Platform,
+) -> (String, AppState) {
     let store = Store::open(DataDir::new(data)).unwrap();
     let runs = od_server::open_runs(&store, &od_server::DaemonLock::acquire(data).unwrap())
         .await
@@ -39,7 +71,7 @@ pub async fn serve(
         }),
         runs: Arc::new(RunContext::new(runs, engine)),
         preview: od_server::Preview::default(),
-        platform: od_server::Platform::from_env(),
+        platform,
     };
     let app = od_server::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

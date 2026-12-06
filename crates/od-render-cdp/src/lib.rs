@@ -2042,9 +2042,51 @@ impl CdpRenderer {
         s.close().await;
         result
     }
+
+    /// [`Renderer::evaluate_slides`]: the page settled as for a still
+    /// export; a deck fitted to its slides as [`Self::slides`] does, then
+    /// each slide shown alone ([`script::show_slide`]) before `js` runs.
+    async fn evaluate_each_slide(
+        &self,
+        target: &RenderTarget,
+        js: &str,
+    ) -> RenderResult<Vec<Value>> {
+        let mut s = self.open(target).await?;
+        let result = async {
+            let info = s.settle(script::Animations::Finish).await?;
+            if !is_deck(DeckMode::Auto, &info)? {
+                return Ok(vec![s.eval("running page script", js).await?]);
+            }
+            s.fit_to_slides(&info).await?;
+            let mut out = Vec::with_capacity(info.slides);
+            for i in 0..info.slides {
+                s.eval(
+                    &format!("showing slide {}", i + 1),
+                    &script::show_slide(i, s.width, s.height),
+                )
+                .await?;
+                out.push(
+                    s.eval(&format!("running page script on slide {}", i + 1), js)
+                        .await?,
+                );
+            }
+            Ok(out)
+        }
+        .await;
+        s.close().await;
+        result
+    }
 }
 
 impl Renderer for CdpRenderer {
+    fn evaluate_slides<'a>(
+        &'a self,
+        target: &'a RenderTarget,
+        js: &'a str,
+    ) -> BoxFuture<'a, RenderResult<Vec<Value>>> {
+        Box::pin(self.evaluate_each_slide(target, js))
+    }
+
     fn render_slides<'a>(
         &'a self,
         target: &'a RenderTarget,

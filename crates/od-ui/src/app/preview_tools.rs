@@ -13,13 +13,13 @@ use super::studio::{StudioCtx, is_html_path};
 use super::tasks::{Tasks, live};
 use crate::i18n::{T, t, tf};
 use crate::preview_bridge::{
-    self as pb, BridgeMsg, Inspected, Override, Snapshot, TweakDef, TweakKind,
+    self as pb, A11yResult, BridgeMsg, Inspected, Override, Slide, Snapshot, TweakDef, TweakKind,
 };
 use crate::sketch_model::{History, Pen, Stroke};
 use leptos::prelude::*;
 use od_contracts::{
     ContentEncoding, DeliverableResponse, DeliverableValidation, FileKind, FileResponse,
-    LintResponse, LintSeverity, SourceEdit, SourceEditRequest, SourceEditResponse,
+    LintFinding, LintResponse, LintSeverity, SourceEdit, SourceEditRequest, SourceEditResponse,
     WriteFileRequest,
 };
 use std::cell::RefCell;
@@ -95,6 +95,11 @@ pub struct Tools {
     pub lint: RwSignal<Option<Result<LintResponse, String>>>,
     /// Number of the latest lint request; older answers are dropped.
     lint_seq: StoredValue<u32>,
+    /// The accessibility check of the page the frame shows (#527), run by
+    /// the bridge while the Lint panel is open.
+    pub a11y: RwSignal<A11y>,
+    /// Number of the latest check; it is the answer's `requestId`.
+    a11y_seq: StoredValue<u32>,
     /// Outcome of the last tool action (saved, failed…).
     pub status: RwSignal<Option<String>>,
     /// The file `status` is about, when it is about one: shown only on
@@ -120,6 +125,52 @@ pub struct Tools {
     /// Text edits the source did not take, kept to try again (QA-087).
     pub failed_text: RwSignal<Vec<FailedText>>,
     pub manual: super::manual_edit::Manual,
+}
+
+/// Where the accessibility check of the shown page is (#527).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum A11y {
+    /// Not asked for this page (the Lint panel was not open).
+    #[default]
+    Idle,
+    /// Check number `n` was sent to the frame.
+    Checking(u32),
+    Done(Vec<LintFinding>),
+    /// It did not run: the frame said why, or did not answer in time.
+    Failed(String),
+}
+
+/// How long the frame has to answer a check. A frame without the bridge
+/// (a page over the injection limit, a still frame, a reload loop stopped)
+/// never does.
+const A11Y_PATIENCE_MS: u32 = 10_000;
+
+/// The state `res` brings: only the answer to the check asked last, from
+/// this load's bridge (its `key`); anything else changes nothing.
+fn a11y_landed(state: &A11y, res: &A11yResult, key: Option<&str>) -> Option<A11y> {
+    let A11y::Checking(asked) = state else {
+        return None;
+    };
+    if !keyed(res.key.as_deref(), key) || res.request_id != asked.to_string() {
+        return None;
+    }
+    Some(match &res.error {
+        Some(why) => A11y::Failed(why.clone()),
+        None => A11y::Done(
+            res.findings
+                .iter()
+                .filter(|f| f.is_a11y())
+                .cloned()
+                .collect(),
+        ),
+    })
+}
+
+/// Check `asked` unanswered after [`A11Y_PATIENCE_MS`]: failed, unless
+/// another check or an answer came since.
+fn a11y_timed_out(state: &A11y, asked: u32) -> Option<A11y> {
+    matches!(state, A11y::Checking(n) if *n == asked)
+        .then(|| A11y::Failed(t(T::A11yNoAnswer).to_owned()))
 }
 
 /// A text edit that could not be written: the frame still shows what was
@@ -237,6 +288,8 @@ impl Tools {
             palette: RwSignal::new(None),
             lint: RwSignal::new(None),
             lint_seq: StoredValue::new(0),
+            a11y: RwSignal::new(A11y::default()),
+            a11y_seq: StoredValue::new(0),
             status: RwSignal::new(None),
             status_for: RwSignal::new(None),
             attachments: RwSignal::new(Vec::new()),
@@ -274,6 +327,9 @@ impl Tools {
         self.tweaks.set(Vec::new());
         self.tweak_values.set(BTreeMap::new());
         self.lint.set(None);
+        // So is its accessibility check.
+        self.a11y_seq.update_value(|n| *n = n.wrapping_add(1));
+        self.a11y.set(A11y::default());
         self.manual.forget(last, now);
     }
 
@@ -632,6 +688,32 @@ impl StudioCtx {
     pub fn toggle_tool(self, tool: Tool) {
         let on = self.tools.tool.get_untracked() == Some(tool);
         self.set_tool((!on).then_some(tool));
+        if !on && tool == Tool::Lint {
+            self.check_a11y();
+        }
+    }
+
+    /// Asks the frame's bridge for the accessibility check of the page as
+    /// it renders now (#527); an answer to an older check is dropped. Only
+    /// while the Lint panel is open: a reload, the frame's key and a slide
+    /// change ask again.
+    pub fn check_a11y(self) {
+        let tools = self.tools;
+        if tools.tool.get_untracked() != Some(Tool::Lint) {
+            return;
+        }
+        tools.a11y_seq.update_value(|n| *n = n.wrapping_add(1));
+        let asked = tools.a11y_seq.get_value();
+        tools.a11y.set(A11y::Checking(asked));
+        bridge::post_main(&pb::a11y_check(&asked.to_string()));
+        self.tasks.spawn_then(
+            gloo_timers::future::TimeoutFuture::new(A11Y_PATIENCE_MS),
+            move |()| {
+                if let Some(next) = tools.a11y.with_untracked(|s| a11y_timed_out(s, asked)) {
+                    tools.a11y.set(next);
+                }
+            },
+        );
     }
 
     /// A new document in the frame: put modes, overrides, palette and
@@ -667,6 +749,7 @@ impl StudioCtx {
                 bridge::post_main(&pb::inspect(&i.selector));
             }
             manual();
+            self.check_a11y();
             return;
         }
         // Take this load's edit key, then re-read the inspected element
@@ -717,6 +800,8 @@ impl StudioCtx {
                 bridge::post_main(&pb::inspect(&i.selector));
             }
             manual();
+            // Its answer counts only with the key.
+            self.check_a11y();
         });
     }
 
@@ -735,6 +820,15 @@ impl StudioCtx {
                     if tools.tool.get_untracked() == Some(Tool::Manual) {
                         self.manual_inspected(i);
                     }
+                }
+            }
+            BridgeMsg::A11yResult(res) => {
+                let key = tools.edit_key.get_value();
+                if let Some(next) = tools
+                    .a11y
+                    .with_untracked(|s| a11y_landed(s, res, key.as_deref()))
+                {
+                    tools.a11y.set(next);
                 }
             }
             BridgeMsg::InspectOverrides { css, .. } => tools.extracted.set(Some(css.clone())),
@@ -1547,7 +1641,10 @@ fn TweaksPanel(ctx: StudioCtx) -> impl IntoView {
 #[component]
 fn LintPanel(ctx: StudioCtx) -> impl IntoView {
     let tools = ctx.tools;
-    let body = move || match tools.lint.get() {
+    // An element outlined from a finding goes with the panel.
+    on_cleanup(|| bridge::post_main(&pb::mark(None, false)));
+    let body = move || {
+        match tools.lint.get() {
         None => view! { <p class="empty small">{t(T::Loading)}</p> }.into_any(),
         Some(Err(e)) => view! {
             <div role="alert">
@@ -1570,41 +1667,142 @@ fn LintPanel(ctx: StudioCtx) -> impl IntoView {
             </div>
         }
         .into_any(),
-        Some(Ok(r)) => {
-            let message = r.agent_message.clone();
-            view! {
-                <ul class="lint-list">
-                    {r.findings
-                        .into_iter()
-                        .map(|f| view! {
-                            <li class="lint-finding" data-testid="lint-finding" data-rule=f.id.clone()>
-                                <div class="version-head">
-                                    <span class=format!("sev sev-{:?}", f.severity).to_lowercase()>{format!("{:?}", f.severity)}</span>
-                                    <strong class="mono small">{f.id.clone()}</strong>
-                                </div>
-                                <p class="small">{f.message.clone()}</p>
-                                <p class="small muted">{tf(T::LintFix, &[&f.fix])}</p>
-                                {f.snippet.clone().map(|s| view! { <code class="snippet">{s}</code> })}
-                            </li>
-                        })
-                        .collect_view()}
-                </ul>
+        Some(Ok(r)) => view! {
+            <ul class="lint-list">
+                {r.findings
+                    .into_iter()
+                    .map(|f| view! {
+                        <li class="lint-finding" data-testid="lint-finding" data-rule=f.id.clone()>
+                            <div class="version-head">
+                                <span class=format!("sev sev-{:?}", f.severity).to_lowercase()>{format!("{:?}", f.severity)}</span>
+                                <strong class="mono small">{f.id.clone()}</strong>
+                            </div>
+                            <p class="small">{f.message.clone()}</p>
+                            <p class="small muted">{tf(T::LintFix, &[&f.fix])}</p>
+                            {f.snippet.clone().map(|s| view! { <code class="snippet">{s}</code> })}
+                        </li>
+                    })
+                    .collect_view()}
+            </ul>
+        }
+        .into_any(),
+    }
+    };
+    // What "Ask the agent to fix" sends: the lint's block, then the
+    // accessibility check's. `None` while neither has a finding.
+    let message = move || {
+        let lint = tools.lint.with(|l| match l {
+            Some(Ok(r)) if !r.findings.is_empty() => r.agent_message.clone(),
+            _ => String::new(),
+        });
+        let a11y = tools.a11y.with(|a| match a {
+            A11y::Done(found) => od_contracts::render_a11y_for_agent(found, None),
+            _ => String::new(),
+        });
+        let joined = od_contracts::join_agent_blocks(&lint, &a11y);
+        (!joined.is_empty()).then_some(joined)
+    };
+    view! {
+        {panel_head(ctx, tf(T::LintTitle, &[&ctx.active().unwrap_or_default()]))}
+        <div class="tool-body" data-testid="lint-panel">
+            {body}
+            <A11ySection ctx=ctx/>
+            {move || message().map(|text| view! {
                 <div class="row">
                     <button
                         class="btn small primary"
                         data-testid="lint-send"
-                        on:click=move |_| ctx.send_prepared(message.clone(), None, ctx.shell)
+                        on:click=move |_| ctx.send_prepared(text.clone(), None, ctx.shell)
                     >
                         {t(T::LintSend)}
                     </button>
                 </div>
-            }
-            .into_any()
+            })}
+        </div>
+    }
+}
+
+/// The name of an accessibility rule as the panel shows it.
+fn a11y_rule_name(id: &str) -> &'static str {
+    t(match id {
+        "color-contrast" => T::A11yRuleContrast,
+        "image-alt" => T::A11yRuleImageAlt,
+        "button-name" => T::A11yRuleButtonName,
+        "link-name" => T::A11yRuleLinkName,
+        "label" => T::A11yRuleLabel,
+        "html-has-lang" => T::A11yRuleLang,
+        "heading-order" => T::A11yRuleHeading,
+        _ => T::A11yRuleTarget,
+    })
+}
+
+/// The Lint panel's accessibility part (#527): the check of the page the
+/// preview shows, run by its bridge. A finding outlines its element (on
+/// its slide) when clicked.
+#[component]
+fn A11ySection(ctx: StudioCtx) -> impl IntoView {
+    let tools = ctx.tools;
+    let body = move || {
+        match tools.a11y.get() {
+        A11y::Idle | A11y::Checking(_) => {
+            view! { <p class="empty small" data-testid="a11y-checking">{t(T::A11yChecking)}</p> }.into_any()
         }
+        A11y::Failed(why) => view! {
+            <div role="alert" data-testid="a11y-failed">
+                <p class="error-text small">{tf(T::A11yFailed, &[&why])}</p>
+                <button class="btn small" data-testid="a11y-retry" on:click=move |_| ctx.check_a11y()>
+                    {icon(Glyph::Restore)}{t(T::NextRetry)}
+                </button>
+            </div>
+        }
+        .into_any(),
+        A11y::Done(found) if found.is_empty() => view! {
+            <div class="empty-state compact" data-testid="a11y-clean">
+                <span class="empty-icon ok">{icon(Glyph::LintOk)}</span>
+                <p>{t(T::A11yNone)}</p>
+            </div>
+        }
+        .into_any(),
+        A11y::Done(found) => view! {
+            <ul class="lint-list">
+                {found
+                    .into_iter()
+                    .map(|f| {
+                        let selector = f.selector.clone();
+                        let slide = f.slide;
+                        let show = move |_| {
+                            if let Some(n) = slide.and_then(|n| n.checked_sub(1)) {
+                                ctx.slide(Slide::Go(n));
+                            }
+                            bridge::post_main(&pb::mark(selector.as_deref(), true));
+                        };
+                        view! {
+                            <li class="lint-finding" data-testid="a11y-finding" data-rule=f.id.clone()>
+                                <button type="button" class="a11y-show" data-testid="a11y-show" on:click=show>
+                                    <span class="version-head">
+                                        <span class=format!("sev sev-{:?}", f.severity).to_lowercase()>{format!("{:?}", f.severity)}</span>
+                                        <strong class="small">{a11y_rule_name(&f.id)}</strong>
+                                        {f.slide.map(|n| view! { <span class="small muted">{tf(T::A11ySlide, &[&n.to_string()])}</span> })}
+                                    </span>
+                                    {f.measure.clone().map(|m| view! { <span class="small mono">{m}</span> })}
+                                    {f.snippet.clone().map(|s| view! { <code class="snippet">{s}</code> })}
+                                </button>
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+            </ul>
+        }
+        .into_any(),
+    }
     };
     view! {
-        {panel_head(ctx, tf(T::LintTitle, &[&ctx.active().unwrap_or_default()]))}
-        <div class="tool-body" data-testid="lint-panel">{body}</div>
+        <section class="a11y-section" data-testid="a11y-section" aria-labelledby="a11y-title">
+            // Not a heading: the Studio has none above the panel to follow.
+            <p class="small"><strong id="a11y-title">{t(T::A11yTitle)}</strong></p>
+            <p class="small muted">{t(T::A11yScope)}</p>
+            {body}
+        </section>
     }
 }
 
@@ -2108,6 +2306,62 @@ fn forget_unless_renamed(
 mod tests {
     use super::*;
     use od_contracts::ErrorCode;
+
+    #[test]
+    fn a_check_lands_only_as_the_answer_to_the_last_one_from_this_loads_bridge() {
+        use super::{A11y, a11y_landed, a11y_timed_out};
+        let found = |id: &str| od_contracts::LintFinding {
+            id: id.to_owned(),
+            ..od_contracts::LintFinding::default()
+        };
+        let answer = |key: Option<&str>, request: &str| crate::preview_bridge::A11yResult {
+            key: key.map(str::to_owned),
+            request_id: request.to_owned(),
+            // A finding of no accessibility rule (a page script's) is left out.
+            findings: vec![found("image-alt"), found("forged")],
+            error: None,
+        };
+        let asked = A11y::Checking(3);
+        // The answer to check 3, keyed: done, with its rules' findings.
+        assert_eq!(
+            a11y_landed(&asked, &answer(Some("k"), "3"), Some("k")),
+            Some(A11y::Done(vec![found("image-alt")]))
+        );
+        // Another load's key, none, or the frame has no key yet: dropped.
+        assert_eq!(
+            a11y_landed(&asked, &answer(Some("old"), "3"), Some("k")),
+            None
+        );
+        assert_eq!(a11y_landed(&asked, &answer(None, "3"), Some("k")), None);
+        assert_eq!(a11y_landed(&asked, &answer(None, "3"), None), None);
+        // An older check's answer, or one with nothing asked: dropped.
+        assert_eq!(
+            a11y_landed(&asked, &answer(Some("k"), "2"), Some("k")),
+            None
+        );
+        for state in [A11y::Idle, A11y::Done(Vec::new()), A11y::Failed("x".into())] {
+            assert_eq!(
+                a11y_landed(&state, &answer(Some("k"), "3"), Some("k")),
+                None
+            );
+        }
+        // The frame says why it could not run.
+        let failed = crate::preview_bridge::A11yResult {
+            error: Some("the check is not part of this bridge".into()),
+            ..answer(Some("k"), "3")
+        };
+        assert_eq!(
+            a11y_landed(&asked, &failed, Some("k")),
+            Some(A11y::Failed("the check is not part of this bridge".into()))
+        );
+        // No answer in time fails check 3 only while it is the one asked.
+        assert_eq!(
+            a11y_timed_out(&asked, 3),
+            Some(A11y::Failed("the preview did not answer".into()))
+        );
+        assert_eq!(a11y_timed_out(&A11y::Checking(4), 3), None);
+        assert_eq!(a11y_timed_out(&A11y::Done(Vec::new()), 3), None);
+    }
 
     #[test]
     fn a_lint_that_could_not_run_says_why_in_plain_words() {

@@ -1716,9 +1716,14 @@ impl StudioCtx {
                         return;
                     }
                 }
+                let was = self.deck.get_untracked().map(|d| d.active);
                 self.deck.set(Some(DeckState { active, count }));
                 if let Some(path) = path {
                     self.last_slide.set_value(Some((path, active)));
+                }
+                // The Lint panel's accessibility check is of the slide shown.
+                if was != Some(active) {
+                    self.check_a11y();
                 }
             }
             (Source::Main, BridgeMsg::ExportFit(fit)) => self.export_fit.set(Some(fit)),
