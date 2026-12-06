@@ -1872,3 +1872,17 @@ ErrOfficeUnreadable = A fájl sérült, vagy nem Word-, PowerPoint- vagy Excel-f
 ErrFileTypeRefused = {0}: csak képek (PNG, JPG, SVG…) és betűtípusok.
 McpSignOutFailed = Nem sikerült kijelentkezni: {0}
 PendingAttachFailed = Nem sikerült a fájlokat és @-említéseket az első üzenethez csatolni: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = Tokenek exportálása
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tailwind v4 téma
+TokenFormatTailwindV3 = Tailwind v3 preset
+TokenFormatFigma = Figma-változók
+TokensCopied = {0} másolva
+TokensCopyFailed = Nem sikerült másolni a tokeneket: {0}
+ErrNoTokens = Ennek a design systemnek nincsenek exportálható tokenjei.
+ErrTokensUnreadable = A fájlban nincs olyan design token, amelyet a Contour be tud olvasni (DTCG vagy Figma-változók JSON).
+ErrTokensUnreadableNamed = {0}: ennek a tokennek a neve vagy értéke nem használható CSS-ben.
+ErrTooManyTokens = A fájlban több mint {0} token van.
+ErrTokensMissingColours = A tokenek nem adnak meg háttér-, előtér- és elsődleges színt.
+TokensJsonHint = DTCG tokens.json vagy Figma-változók JSON fájlt is beilleszthetsz.

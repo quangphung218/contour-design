@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Added
 
+- Design system tokens export as DTCG, Tailwind v4/v3 or Figma variables, and DTCG or Figma variables import back (#536).
 - Lint checks the rendered page's accessibility: contrast, missing names and alt text, heading order, small targets, per slide in decks (#535).
 - Versions can be compared before a restore: side by side with linked scrolling and slides, overlaid, or as a source diff (#533).
 

@@ -577,6 +577,7 @@ fn DsDetail(
     });
 
     let say = move |r: Result<String, String>| notice.set(Some(r));
+    let id_tokens = id.clone();
     let post = {
         let load = load.clone();
         move |path: String, body: Value, ok: &'static str, refresh_list: bool| {
@@ -1084,6 +1085,13 @@ fn DsDetail(
                     })
                     .collect_view()}
                 </div>
+                // Outside the kit's view: a kit read again while a revision
+                // runs rebuilds that view, and would close the menu.
+                <Show when=move || tab.get() == KitTab::Tokens>
+                    <span class="spacer"></span>
+                    <TokenExport id=id_tokens.clone() tasks=detail say=Callback::new(say)
+                        has_tokens=Signal::derive(move || kit.with(|k| matches!(k, Some(Ok(k)) if !k.tokens.is_empty())))/>
+                </Show>
             </div>
             <input type="file" class="visually-hidden" aria-label=t(T::UploadFiles) multiple accept="image/*,.svg,.woff,.woff2,.ttf,.otf" node_ref=upload_ref data-testid="ds-asset-input" on:change=live(on_upload)/>
             {move || match kit.get() {
@@ -1321,6 +1329,180 @@ fn KitOverview(
             })}
         </div>
     }
+}
+
+/// A format the Tokens tab exports: `?format=` key, label, file, type.
+const TOKEN_FORMATS: [(&str, T, &str, &str); 4] = [
+    (
+        "dtcg",
+        T::TokenFormatDtcg,
+        "tokens.json",
+        "application/json",
+    ),
+    (
+        "tailwind-v4",
+        T::TokenFormatTailwindV4,
+        "tailwind.theme.css",
+        "text/css",
+    ),
+    (
+        "tailwind-v3",
+        T::TokenFormatTailwindV3,
+        "tailwind.preset.js",
+        "text/javascript",
+    ),
+    (
+        "figma-variables",
+        T::TokenFormatFigma,
+        "figma-variables.json",
+        "application/json",
+    ),
+];
+
+/// "Export ▾" of the Tokens tab: each format copied or downloaded (#528).
+/// Copy makes the clipboard item inside the click, with a promise of the
+/// text (WebKit takes no clipboard write after an `await`); Download goes
+/// through the app's Save dialog, the browser's download outside the app.
+#[component]
+fn TokenExport(
+    id: String,
+    tasks: Tasks,
+    #[prop(into)] say: Callback<Result<String, String>>,
+    has_tokens: Signal<bool>,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let id = StoredValue::new(id);
+    let url = move |key: &str| format!("{}?format={key}", ds_url(&id.get_value(), "tokens"));
+    let copy = move |key: &'static str, label: T| {
+        open.set(false);
+        let path = url(key);
+        // The fetch's own failure, worded, to show over the clipboard's.
+        let failed = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+        let failed_in = failed.clone();
+        let blob = tasks.promise(async move {
+            let bytes = api::get_bytes(&path).await.map_err(|e| {
+                let text = api::failure(T::TokensCopyFailed, &e);
+                *failed_in.borrow_mut() = Some(text.clone());
+                wasm_bindgen::JsValue::from_str(&text)
+            })?;
+            text_blob(&bytes).map(Into::into)
+        });
+        let write = clipboard_write(&blob);
+        tasks.spawn(async move {
+            let res = match write {
+                Ok(p) => wasm_bindgen_futures::JsFuture::from(p).await.map(|_| ()),
+                Err(e) => Err(e),
+            };
+            match res {
+                Ok(()) => say.run(Ok(tf(T::TokensCopied, &[t(label)]))),
+                Err(e) => say.run(Err(failed.borrow().clone().unwrap_or_else(|| {
+                    tf(
+                        T::TokensCopyFailed,
+                        &[&e.as_string().unwrap_or_else(|| format!("{e:?}"))],
+                    )
+                }))),
+            }
+        });
+    };
+    let save = move |key: &'static str, name: &'static str, mime: &'static str| {
+        open.set(false);
+        let path = url(key);
+        // The download goes on if the detail is left meanwhile.
+        tasks.spawn_then(
+            async move {
+                let bytes = api::get_bytes(&path)
+                    .await
+                    .map_err(|e| api::failure(T::DownloadFailed, &e))?;
+                match super::desktop::save_file(&bytes, name).await {
+                    Err(e) if e == super::desktop::UNSUPPORTED => download(&bytes, name, mime)
+                        .map(|()| Some(name.to_owned()))
+                        .ok_or_else(|| tf(T::DownloadFailed, &[name])),
+                    Err(e) => Err(tf(T::DownloadFailed, &[&e])),
+                    Ok(saved) => Ok(saved),
+                }
+            },
+            move |res: Result<Option<String>, String>| match res {
+                Ok(Some(saved)) => say.run(Ok(tf(T::Exported, &[&saved]))),
+                // The Save dialog was closed.
+                Ok(None) => {}
+                Err(e) => say.run(Err(e)),
+            },
+        );
+    };
+    view! {
+        <div class="menu-wrap">
+            <button class="btn small" class:active=move || open.get() data-testid="ds-tokens-export"
+                aria-haspopup="menu" aria-expanded=move || open.get().to_string()
+                disabled=move || !has_tokens.get()
+                on:click=move |ev| {
+                    // WebKit does not focus a clicked button: the menu gives
+                    // the focus back to the element that had it.
+                    if let Some(b) = ev
+                        .current_target()
+                        .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(t).ok())
+                    {
+                        let _ = b.focus();
+                    }
+                    open.update(|o| *o = !*o);
+                }>
+                {icon(Glyph::Export)}{t(T::Export)}{icon(Glyph::ChevronDown)}
+            </button>
+            <Show when=move || open.get()>
+                <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
+                <div class="menu" role="menu" aria-label=t(T::ExportTokensMenu) data-testid="ds-tokens-menu"
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                    <div role="group" aria-label=t(T::Copy)>
+                        <div class="menu-sep" aria-hidden="true">{icon(Glyph::Clipboard)}{t(T::Copy)}</div>
+                        {TOKEN_FORMATS.into_iter().map(|(key, label, _, _)| view! {
+                            <button type="button" class="menu-item menu-sub" role="menuitem"
+                                data-testid=format!("ds-tokens-copy-{key}") on:click=move |_| copy(key, label)>
+                                {t(label)}
+                            </button>
+                        }).collect_view()}
+                    </div>
+                    <div role="group" aria-label=t(T::Download)>
+                        <div class="menu-sep" aria-hidden="true">{icon(Glyph::Download)}{t(T::Download)}</div>
+                        {TOKEN_FORMATS.into_iter().map(|(key, label, name, mime)| view! {
+                            <button type="button" class="menu-item menu-sub" role="menuitem"
+                                data-testid=format!("ds-tokens-download-{key}") on:click=move |_| save(key, name, mime)>
+                                {t(label)}
+                            </button>
+                        }).collect_view()}
+                    </div>
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+/// `bytes` as a `text/plain` blob.
+fn text_blob(bytes: &[u8]) -> Result<web_sys::Blob, wasm_bindgen::JsValue> {
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("text/plain");
+    web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
+}
+
+/// Writes one `text/plain` clipboard item whose text `blob` promises; made
+/// inside the click.
+fn clipboard_write(blob: &js_sys::Promise) -> Result<js_sys::Promise, wasm_bindgen::JsValue> {
+    use wasm_bindgen::JsCast;
+    let window = web_sys::window().ok_or("no window")?;
+    let ctor: js_sys::Function =
+        js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("ClipboardItem"))?
+            .dyn_into()
+            .map_err(|_| wasm_bindgen::JsValue::from_str("no ClipboardItem"))?;
+    let record = js_sys::Object::new();
+    js_sys::Reflect::set(
+        &record,
+        &wasm_bindgen::JsValue::from_str("text/plain"),
+        blob,
+    )?;
+    let item = js_sys::Reflect::construct(&ctor, &js_sys::Array::of1(&record))?;
+    Ok(window
+        .navigator()
+        .clipboard()
+        .write(&js_sys::Array::of1(&item)))
 }
 
 #[component]
