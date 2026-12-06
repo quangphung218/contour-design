@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- The Projects page no longer stalls chat saves every 5 s: its status check reads two indexes instead of every message and run event (#530).
 - A damaged agent-cli-env.json is no longer overwritten by the next Settings save, which deleted every stored agent API key (#521).
 
 ## [0.2.0-beta.88] - 2026-12-06
