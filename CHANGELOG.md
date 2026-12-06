@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Versions can be compared before a restore: side by side with linked scrolling and slides, overlaid, or as a source diff (#533).
+
 ### Changed
 
 - Large ZIP imports and new files are written faster: a 4,900-file import takes about 1.1 s instead of 3 s on a Mac (#531).
