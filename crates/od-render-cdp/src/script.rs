@@ -179,6 +179,10 @@ pub fn show_slide(i: usize, w: u32, h: u32) -> String {
   // A deck script that follows the classes moved above may have set its
   // strip's inline transform meanwhile (kami-deck): hold the ancestors again.
   hold();
+  // That script runs after the first round found nothing to end, and the
+  // transitions it starts (a dot widening) would be taken midway, a little
+  // further in each tab: end them too.
+  await odFinishAnimations();
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   return true;
 }})()"#,

@@ -22,6 +22,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Deck exports no longer catch a slide midway through a transition its own script starts when the slide shows (#538).
 - The Projects page no longer stalls chat saves every 5 s: its status check reads two indexes instead of every message and run event (#530).
 - A Finder ZIP of a folder opened in Contour imports; reserved or too-long names are refused in your language (#520).
 - A damaged agent-cli-env.json is no longer overwritten by the next Settings save, which deleted every stored agent API key (#521).
