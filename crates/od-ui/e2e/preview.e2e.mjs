@@ -173,6 +173,36 @@ try {
     results.lintOnOpen = 'shown on opening and on switching, no turn';
   }
 
+  // 0c. #535 review: in a deck whose slides all render (a strip), the
+  // accessibility check lists slide 2's finding; pressing it takes the deck
+  // there and the list stays, the focus on that finding (a check again
+  // replaced the list and left the focus on BODY). An arrow to another
+  // slide checks again.
+  {
+    const ap = (await (await fetch(`${BASE}/api/projects`, json({ name: 'A11y strip' }))).json()).project.id;
+    await fetch(`${BASE}/api/projects/${ap}/files`, json({ name: 'index.html', overwrite: true, content: `<!doctype html><html lang="en"><head><title>Strip</title>
+<style>html,body{margin:0;overflow:hidden}#deck{display:flex;width:300vw;height:100vh}.slide{width:100vw;height:100vh;flex:none;background:#222;color:#fff}</style></head>
+<body><div id="deck"><section class="slide"><h1 id="s1">One</h1></section><section class="slide"><h1>Two</h1><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"></section><section class="slide"><h1>Three</h1></section></div></body></html>` }));
+    await page.goto(`${BASE}/projects/${ap}`);
+    await frame.locator('#s1').waitFor();
+    const counter = page.getByTestId('deck-counter');
+    await until(async () => (await counter.textContent()) === '1 / 3', 'the strip deck on slide 1');
+    await pickTool(page, 'lint-badge');
+    const finding = page.locator('[data-testid="a11y-finding"][data-rule="image-alt"]');
+    await finding.waitFor();
+    await finding.evaluate((e) => { e.__listed = true; });
+    await finding.getByTestId('a11y-show').focus();
+    await page.keyboard.press('Enter');
+    await until(async () => (await counter.textContent()) === '2 / 3', 'the finding takes the deck to slide 2');
+    const kept = () => finding.evaluate((e) => e.__listed === true && document.activeElement === e.querySelector('[data-testid="a11y-show"]')).catch(() => false);
+    await stays(kept, 'the list and the focused finding stay on slide 2');
+    await page.getByTestId('deck-next').click();
+    await until(async () => (await counter.textContent()) === '3 / 3', 'the deck on slide 3');
+    await until(async () => (await finding.evaluate((e) => e.__listed !== true).catch(() => false)), 'another slide checks again');
+    await pickTool(page, 'lint-badge');
+    results.a11yStripFocus = 'a finding on another slide keeps the list and its focus; an arrow checks again';
+  }
+
   // 0b. QA-110: a page that links web fonts says, above the preview, that
   // the preview, PDF and PNG use a substitute font; a page without them,
   // the code view and a rewrite that drops the fonts say nothing.

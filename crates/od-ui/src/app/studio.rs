@@ -1721,8 +1721,9 @@ impl StudioCtx {
                 if let Some(path) = path {
                     self.last_slide.set_value(Some((path, active)));
                 }
-                // The Lint panel's accessibility check is of the slide shown.
-                if was != Some(active) {
+                // The Lint panel's accessibility check is of the slide shown,
+                // but not again on the slide a finding clicked went to.
+                if self.a11y_after_slide(was, active) {
                     self.check_a11y();
                 }
             }
