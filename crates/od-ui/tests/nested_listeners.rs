@@ -35,6 +35,13 @@ type Kept = (
 
 const KEPT: &[Kept] = &[
     (
+        "app/compare.rs",
+        "CompareView",
+        "keydown",
+        2,
+        "the view and overlay radio groups' arrows move the focus inside the `Modal`; nothing closes",
+    ),
+    (
         "app/chat_ops.rs",
         "FolderDialogView",
         "keydown",
