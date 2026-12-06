@@ -9,8 +9,9 @@ use crate::error::{Result, StoreError};
 use crate::paths::is_safe_id;
 use crate::store::Store;
 use od_contracts::text_fold;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS project_views (
@@ -173,29 +174,44 @@ pub struct StoredRunStatus {
 }
 
 /// Whether a run's events end with work left (the original's
-/// `endedWithUnfinishedWork`).
+/// `endedWithUnfinishedWork`): an open todo in its last plan, or a stop at
+/// the token limit.
 #[must_use]
 pub fn unfinished(events: &[serde_json::Value]) -> bool {
-    let stopped_short = events.iter().any(|e| {
-        e["type"] == "usage" && matches!(e["stopReason"].as_str(), Some("max_tokens" | "length"))
-    });
-    let last_plan = events.iter().rev().find(|e| {
-        e["type"] == "tool_use" && matches!(e["name"].as_str(), Some("TodoWrite" | "update_plan"))
-    });
-    let open_todo = last_plan.is_some_and(|e| {
-        let items = e["input"]["todos"]
-            .as_array()
-            .or_else(|| e["input"]["plan"].as_array());
-        items.is_some_and(|list| {
-            list.iter()
-                .any(|t| t["status"].as_str().is_some_and(|s| s != "completed"))
-        })
-    });
-    stopped_short || open_todo
+    crate::leftover::Leftover::of_values(events).any()
 }
+
+/// Each conversation's latest run, by end, start, then creation time, then
+/// id: `idx_messages_runs` holds every column read (#522).
+const LATEST_RUN: &str = "SELECT run_status, run_id, COALESCE(ended_at, started_at, created_at), \
+     id, run_incomplete FROM messages WHERE conversation_id = ?1 AND run_status IS NOT NULL \
+     ORDER BY COALESCE(ended_at, started_at, created_at) DESC, id DESC LIMIT 1";
+
+/// Each conversation's newest message: `idx_messages_newest` holds every
+/// column read (#522).
+const NEWEST_MESSAGE: &str = "SELECT created_at, position, role, rowid FROM messages \
+     WHERE conversation_id = ?1 ORDER BY created_at DESC, position DESC LIMIT 1";
 
 fn asks_question(content: &str) -> bool {
     content.contains("<question-form") || content.contains("<ask-question")
+}
+
+/// Whether the turn `message_id`, which ended before
+/// `messages.run_incomplete`, left work: its stored events, inline and
+/// batched, read for that alone.
+fn stored_leftover(conn: &Connection, message_id: &str) -> Result<bool> {
+    #[cfg(test)]
+    tests::EVENTS_READ.with(|n| n.set(n.get() + 1));
+    let mut events_of = conn.prepare_cached(
+        "SELECT events_json FROM messages WHERE id = ?1 \
+         UNION ALL SELECT events_json FROM message_event_batches WHERE message_id = ?1",
+    )?;
+    let chunks = events_of
+        .query_map([message_id], |r| r.get::<_, Option<String>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(crate::leftover::stored_events_unfinished(
+        chunks.iter().flatten().map(String::as_str),
+    ))
 }
 
 impl Store {
@@ -278,84 +294,102 @@ impl Store {
         })
     }
 
-    /// Every project's latest run (by end, start, then creation time) from
-    /// the persisted messages; projects without a run are absent.
+    /// Every project's latest run (by end, start, then creation time, then
+    /// message id) from the persisted messages; projects without a run are
+    /// absent. Read a conversation at a time from two indexes, not the
+    /// messages (#522): whether a run left work is its `run_incomplete`; a
+    /// turn that ended before that column is read from its events once
+    /// (`Store::leftover_read`).
     ///
     /// # Errors
     /// SQLite errors.
     pub fn stored_run_statuses(&self) -> Result<Vec<StoredRunStatus>> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT c.project_id, m.run_status, m.run_id, \
-                 COALESCE(m.ended_at, m.started_at, m.created_at) AS t, m.id \
-                 FROM messages m JOIN conversations c ON c.id = m.conversation_id \
-                 WHERE m.run_status IS NOT NULL ORDER BY t, m.id",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    StoredRunStatus {
-                        project_id: r.get(0)?,
-                        status: r.get(1)?,
-                        run_id: r.get(2)?,
-                        at: r.get(3)?,
-                        awaiting_input: false,
-                        incomplete: false,
-                    },
-                    r.get::<_, String>(4)?,
-                ))
-            })?;
-            // Ascending order: the last row per project wins.
-            let mut latest: std::collections::BTreeMap<String, (StoredRunStatus, String)> =
-                std::collections::BTreeMap::new();
-            for row in rows {
-                let row = row?;
-                latest.insert(row.0.project_id.clone(), row);
-            }
-            // Events of each project's latest succeeded run: inline and batched.
-            let mut events_of = conn.prepare(
-                "SELECT events_json FROM messages WHERE id = ?1 \
-                 UNION ALL SELECT events_json FROM message_event_batches WHERE message_id = ?1",
-            )?;
-            for (status, message_id) in latest.values_mut() {
-                if status.status != "succeeded" {
-                    continue;
-                }
-                let mut events: Vec<serde_json::Value> = Vec::new();
-                let chunks = events_of
-                    .query_map([message_id.as_str()], |r| r.get::<_, Option<String>>(0))?;
-                for chunk in chunks {
-                    if let Some(raw) = chunk?
-                        && let Ok(serde_json::Value::Array(list)) = serde_json::from_str(&raw)
-                    {
-                        events.extend(list);
+            let mut conversations = conn.prepare("SELECT id, project_id FROM conversations")?;
+            let conversations = conversations
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut latest_run = conn.prepare_cached(LATEST_RUN)?;
+            let mut newest_message = conn.prepare_cached(NEWEST_MESSAGE)?;
+            // Per project: the latest run (status, its message id, its
+            // `run_incomplete`) and the newest message (created, position,
+            // role, rowid). The greatest key wins, as the last row of one
+            // query sorted over the whole table did.
+            let mut latest: BTreeMap<String, (StoredRunStatus, String, Option<bool>)> =
+                BTreeMap::new();
+            let mut newest: BTreeMap<String, (i64, i64, String, i64)> = BTreeMap::new();
+            for (conversation, project) in conversations {
+                let run = latest_run
+                    .query_row([&conversation], |r| {
+                        Ok((
+                            StoredRunStatus {
+                                project_id: project.clone(),
+                                status: r.get(0)?,
+                                run_id: r.get(1)?,
+                                at: r.get(2)?,
+                                awaiting_input: false,
+                                incomplete: false,
+                            },
+                            r.get::<_, String>(3)?,
+                            r.get::<_, Option<bool>>(4)?,
+                        ))
+                    })
+                    .optional()?;
+                if let Some(run) = run {
+                    match latest.get(&project) {
+                        Some(kept) if (kept.0.at, &kept.1) >= (run.0.at, &run.1) => {}
+                        _ => {
+                            latest.insert(project.clone(), run);
+                        }
                     }
                 }
-                status.incomplete = unfinished(&events);
+                let message = newest_message
+                    .query_row([&conversation], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                    .optional()?;
+                if let Some(message) = message {
+                    match newest.get(&project) {
+                        Some(kept) if (kept.0, kept.1) >= (message.0, message.1) => {}
+                        _ => {
+                            newest.insert(project, message);
+                        }
+                    }
+                }
             }
-            // Only each project's newest message is read, not every content.
-            let mut stmt = conn.prepare(
-                "SELECT project_id, role, content FROM ( \
-                   SELECT c.project_id, m.role, m.content, ROW_NUMBER() OVER ( \
-                     PARTITION BY c.project_id ORDER BY m.created_at DESC, m.position DESC \
-                   ) AS rn FROM messages m JOIN conversations c ON c.id = m.conversation_id \
-                 ) WHERE rn = 1",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)? == "assistant" && asks_question(&r.get::<_, String>(2)?),
-                ))
-            })?;
-            let newest =
-                rows.collect::<rusqlite::Result<std::collections::BTreeMap<String, bool>>>()?;
-            Ok(latest
-                .into_values()
-                .map(|(mut s, _)| {
-                    s.awaiting_input =
-                        s.status == "succeeded" && newest.get(&s.project_id) == Some(&true);
-                    s
-                })
-                .collect())
+            let mut read = self
+                .leftover_read
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut kept = std::collections::HashMap::new();
+            let mut content_of =
+                conn.prepare_cached("SELECT content FROM messages WHERE rowid = ?1")?;
+            let mut statuses = Vec::with_capacity(latest.len());
+            for (project, (mut status, message_id, incomplete)) in latest {
+                if status.status == "succeeded" {
+                    status.incomplete = match incomplete {
+                        Some(left) => left,
+                        None => {
+                            let left = match read.get(&message_id) {
+                                Some(&left) => left,
+                                None => stored_leftover(conn, &message_id)?,
+                            };
+                            kept.insert(message_id, left);
+                            left
+                        }
+                    };
+                    status.awaiting_input = match newest.get(&project) {
+                        Some((_, _, role, rowid)) if role == "assistant" => {
+                            let content: String = content_of.query_row([rowid], |r| r.get(0))?;
+                            asks_question(&content)
+                        }
+                        _ => false,
+                    };
+                }
+                statuses.push(status);
+            }
+            *read = kept;
+            Ok(statuses)
         })
     }
 
@@ -474,6 +508,103 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// How many times this thread read a turn's stored events.
+        pub(super) static EVENTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Both status queries read one index range a conversation: no scan
+    /// of the messages, no sort, no row read (#522).
+    #[test]
+    fn the_status_queries_read_an_index_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(crate::DataDir::new(tmp.path())).unwrap();
+        for (sql, index) in [
+            (LATEST_RUN, "idx_messages_runs"),
+            (NEWEST_MESSAGE, "idx_messages_newest"),
+        ] {
+            let plan: Vec<String> = store
+                .with_conn(|conn| {
+                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    Ok(stmt
+                        .query_map(["c"], |r| r.get::<_, String>(3))?
+                        .collect::<rusqlite::Result<_>>()?)
+                })
+                .unwrap();
+            assert_eq!(
+                plan,
+                [format!(
+                    "SEARCH messages USING COVERING INDEX {index} (conversation_id=?)"
+                )],
+                "{sql}"
+            );
+        }
+    }
+
+    /// A turn that ended before `run_incomplete` has its events read once:
+    /// the next poll answers the same from memory, and no poll writes.
+    #[test]
+    fn a_turn_from_before_the_column_is_read_once_and_nothing_written() {
+        use od_contracts::RunStatus;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(crate::DataDir::new(tmp.path())).unwrap();
+        let (project, conversation) = store
+            .create_project(od_contracts::CreateProjectRequest {
+                name: "p".to_owned(),
+                ..od_contracts::CreateProjectRequest::default()
+            })
+            .unwrap();
+        store
+            .begin_turn(&crate::NewTurn {
+                prepared_message: None,
+                conversation_id: &conversation.clone(),
+                user_message_id: "u",
+                assistant_message_id: "a",
+                content: "hi",
+                attachments: &[],
+                agent_id: "claude",
+                run_id: "r",
+                skills: &[],
+            })
+            .unwrap();
+        let plan = serde_json::json!({"type": "tool_use", "name": "TodoWrite",
+            "input": {"todos": [{"status": "pending"}]}});
+        store.append_event_batch("a", "r", 0, &[plan], 1).unwrap();
+        store
+            .finish_assistant_message("a", "ok", RunStatus::Succeeded, 1)
+            .unwrap();
+        let changes = |s: &Store| s.with_conn(|c| Ok(c.total_changes())).unwrap();
+        store
+            .with_conn(|c| {
+                c.execute(
+                    "UPDATE messages SET run_incomplete = NULL WHERE id = 'a'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let before = changes(&store);
+        let read = || EVENTS_READ.with(std::cell::Cell::get);
+        let start = read();
+        for _ in 0..3 {
+            let statuses = store.stored_run_statuses().unwrap();
+            assert_eq!(statuses.len(), 1);
+            assert_eq!(statuses[0].project_id, project.id);
+            assert!(statuses[0].incomplete);
+        }
+        assert_eq!(read() - start, 1, "events read once");
+        assert_eq!(changes(&store), before, "a poll writes nothing");
+        // A turn ended since has its column: its events are not read.
+        store
+            .with_conn(|c| {
+                c.execute("UPDATE messages SET run_incomplete = 0 WHERE id = 'a'", [])?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!store.stored_run_statuses().unwrap()[0].incomplete);
+        assert_eq!(read() - start, 1);
+    }
 
     #[test]
     fn unfinished_work_is_open_todos_or_a_token_stop() {

@@ -128,6 +128,19 @@ ALTER TABLE preview_comments ADD COLUMN page_digest TEXT;
 CREATE INDEX IF NOT EXISTS idx_messages_running ON messages(run_status)
   WHERE run_status = 'running';
 ",
+    // The Projects poll (#522): whether a turn left work, recorded when it
+    // ends (NULL: ended before, read from its events once), and each
+    // conversation's latest run and newest message, read from an index
+    // alone (`Store::stored_run_statuses`), never the rows: a row holds its
+    // events before these columns.
+    r"
+ALTER TABLE messages ADD COLUMN run_incomplete INTEGER;
+CREATE INDEX IF NOT EXISTS idx_messages_runs ON messages(conversation_id,
+  COALESCE(ended_at, started_at, created_at) DESC, id DESC, run_status, run_id, run_incomplete)
+  WHERE run_status IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_newest ON messages(conversation_id,
+  created_at DESC, position DESC, role);
+",
 ];
 
 /// Tables that must exist after migration. Used by tests.

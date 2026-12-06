@@ -88,6 +88,11 @@ pub struct Store {
     /// ([`Self::set_live_runs`]): a page kept before a write is the agent's
     /// when it changed since ([`Self::kept`], QA-127).
     live_runs: std::sync::RwLock<Option<LiveRuns>>,
+    /// Whether a turn from before `messages.run_incomplete` left work, as
+    /// its events said the last time the Projects poll read them (#522):
+    /// message id → left work. A finished turn's events never change, so
+    /// each is read once; only the turns the last poll showed are kept.
+    pub(crate) leftover_read: Mutex<std::collections::HashMap<String, bool>>,
 }
 
 /// What [`Store::set_live_runs`] was given: the start (ms since the epoch)
@@ -137,6 +142,7 @@ impl Store {
             stopping: AtomicBool::new(false),
             long_work: AtomicUsize::new(0),
             live_runs: std::sync::RwLock::new(None),
+            leftover_read: Mutex::new(std::collections::HashMap::new()),
         };
         // Images a page write took but never put in its page (the daemon
         // stopped first) are drafts again, before the sweep looks.
