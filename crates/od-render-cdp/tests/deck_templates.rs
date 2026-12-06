@@ -152,6 +152,28 @@ go(0);
 /// (#524): a tab that followed another onto its slide would draw that
 /// slide's title colour on its own. Eight slides, so the default run
 /// captures it in two tabs as well.
+/// Eight 1280×720 slides whose bar a script sizes once on load from
+/// `innerWidth`: a tab loaded at the slides' size instead of the target's
+/// drew a narrower bar on slides 5–8 than the first tab on 1–4 (#532).
+const VIEWPORT_ON_LOAD: &str = r#"<!doctype html><html><head><style>
+html,body{margin:0;background:#222}
+.slide{width:1280px;height:720px;position:relative;overflow:hidden}
+.bar{position:absolute;left:0;top:0;height:160px;background:#e0b040}
+</style></head><body>
+<section class="slide" style="background:#1b3a5c"><div class="bar"></div></section>
+<section class="slide" style="background:#f4efe6"><div class="bar"></div></section>
+<section class="slide" style="background:#7a2e2e"><div class="bar"></div></section>
+<section class="slide" style="background:#2e5e3a"><div class="bar"></div></section>
+<section class="slide" style="background:#4a3a6e"><div class="bar"></div></section>
+<section class="slide" style="background:#6e5a2a"><div class="bar"></div></section>
+<section class="slide" style="background:#2a5e6e"><div class="bar"></div></section>
+<section class="slide" style="background:#5e2a4a"><div class="bar"></div></section>
+<script>
+const w = innerWidth / 3;
+document.querySelectorAll('.bar').forEach((b) => { b.style.width = w + 'px'; });
+</script>
+</body></html>"#;
+
 const SYNCED_WINDOWS: &str = r#"<!doctype html><html><head><style>
 html,body{margin:0;overflow:hidden;background:#222}
 .slide{display:none;width:100vw;height:100vh;position:relative;overflow:hidden}
@@ -403,6 +425,7 @@ deck_tests! {
     prints_stacking_chain, tabs_stacking_chain => "stacking-chain",
     prints_will_change_strip, tabs_will_change_strip => "will-change-strip",
     prints_synced_windows, tabs_synced_windows => "synced-windows",
+    prints_viewport_on_load, tabs_viewport_on_load => "viewport-on-load",
 }
 
 /// The default run prints every deck of [`SAMPLE`] and [`written`], each
@@ -764,6 +787,20 @@ fn written() -> Vec<Deck> {
         (
             "synced-windows",
             SYNCED_WINDOWS,
+            vec![
+                [27, 58, 92],
+                [244, 239, 230],
+                [122, 46, 46],
+                [46, 94, 58],
+                [74, 58, 110],
+                [110, 90, 42],
+                [42, 94, 110],
+                [94, 42, 74],
+            ],
+        ),
+        (
+            "viewport-on-load",
+            VIEWPORT_ON_LOAD,
             vec![
                 [27, 58, 92],
                 [244, 239, 230],

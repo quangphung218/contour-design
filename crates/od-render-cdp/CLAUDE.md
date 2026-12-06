@@ -78,8 +78,10 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
     two cores, so a deck of up to 7 slides stays in one tab; `with_frame_tabs` sets both, held to 1..=count), each a
     consecutive run (`segments`), each in a window and a browser context of its own (`Session::open_tab`,
     `Lease::another_context`: a deck that syncs its windows by `BroadcastChannel` or `storage` moved the other tabs) with
-    the same viewport, request gate and settle; results keep their place. An extra deck tab that shows another slide
-    count than the first (it loads at the slide size, the first is resized to it) fails the export. Each frame or slide
+    the same viewport, request gate and settle; results keep their place. An extra deck tab loads at the target's size
+    and is then fitted to the slides, as the first (a deck that reads `innerWidth` on load lays out alike, #532); one
+    that still shows another slide count than the first fails the export. Endless animations pause at time 0 in
+    every tab. Each frame or slide
     matches the one-tab capture within 45 dB, each layout equals it; one tab failing fails the export, and every tab
     and context goes with the lease.
     - `src/lib.rs::frames_get_a_tab_per_30_frames_and_two_cores_up_to_four`, `slides_get_a_tab_per_4_slides_and_two_cores_up_to_four`,

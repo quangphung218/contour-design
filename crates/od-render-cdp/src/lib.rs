@@ -1365,11 +1365,11 @@ impl Session {
     }
 
     /// Opens one more tab on the session's page `url`, as [`Self::open`]
-    /// opened the first: same viewport, same request gate, each call one
-    /// [`Self::step`]; in a browser context of its own
+    /// opened the first: loaded at `(width, height)`, same request gate,
+    /// each call one [`Self::step`]; in a browser context of its own
     /// ([`warm::Lease::another_context`]), so the page hears nothing of its
     /// other tabs.
-    async fn open_tab(&self, url: &str) -> RenderResult<Tab> {
+    async fn open_tab(&self, url: &str, (width, height): (u32, u32)) -> RenderResult<Tab> {
         let context = self
             .step("opening a tab", self.lease.another_context())
             .await?;
@@ -1380,19 +1380,25 @@ impl Session {
                 self.lease.warm().browser().new_page(params),
             )
             .await?;
-        let resizing = page.execute(SetDeviceMetricsOverrideParams::new(
-            i64::from(self.width),
-            i64::from(self.height),
-            1.0,
-            false,
-        ));
-        self.step("setting the viewport", resizing).await?;
+        self.size_tab(&page, width, height).await?;
         let tab = Tab {
             gate: Self::only_allow(&page, url.to_owned()).await?,
             page,
         };
         self.step("loading the page", tab.page.goto(url)).await?;
         Ok(tab)
+    }
+
+    /// Sets `page`'s viewport to `width` × `height`.
+    async fn size_tab(&self, page: &Page, width: u32, height: u32) -> RenderResult<()> {
+        let resizing = page.execute(SetDeviceMetricsOverrideParams::new(
+            i64::from(width),
+            i64::from(height),
+            1.0,
+            false,
+        ));
+        self.step("setting the viewport", resizing).await?;
+        Ok(())
     }
 
     /// Runs one CDP call, `what` naming it in errors, within
@@ -1907,7 +1913,7 @@ impl CdpRenderer {
             // timeout), they stop their gates; the browser closes them.
             let url = file_url(&target.html_path)?;
             let more = futures_util::future::try_join_all((1..tabs).map(|_| async {
-                let tab = s.open_tab(&url).await?;
+                let tab = s.open_tab(&url, (s.width, s.height)).await?;
                 film_ready(&s, &tab.page, &options).await?;
                 Ok::<_, RenderError>(tab)
             }))
@@ -1970,7 +1976,7 @@ impl CdpRenderer {
 
     /// `each` of a deck's `slides`, in slide order, captured in up to
     /// [`slide_tabs`] tabs of `s` at once: `s`'s own, settled and fitted to
-    /// the slides, and more opened on `target` at that size
+    /// the slides, and more loaded on `target` at its size and fitted alike
     /// ([`Session::open_tab`]: same request gate, a window of its own), each
     /// settled as the first and showing as many slides. Each tab takes a
     /// consecutive run of the slides ([`segments`]); the first failure fails
@@ -1986,11 +1992,16 @@ impl CdpRenderer {
             .map_err(|_| RenderError::Failed(format!("{slides} slides are too many")))?;
         let tabs = self.tabs_for(count, slide_tabs);
         let url = file_url(&target.html_path)?;
+        let loaded_at = (target.width.max(1), target.height.max(1));
         let more = futures_util::future::try_join_all((1..tabs).map(|_| async {
-            let tab = s.open_tab(&url).await?;
+            // Loaded at the target's size and then fitted to the slides, as
+            // the first tab was: a deck that measures the viewport on load
+            // lays out the same in every tab.
+            let tab = s.open_tab(&url, loaded_at).await?;
             let info = s.settle_in(&tab.page, script::Animations::Finish).await?;
-            // Loaded at the slides' size rather than resized to it: a deck
-            // that counts its slides by the viewport would differ.
+            if (s.width, s.height) != loaded_at {
+                s.size_tab(&tab.page, s.width, s.height).await?;
+            }
             if info.slides != slides {
                 return Err(RenderError::Failed(format!(
                     "the deck showed {} slides in another tab, {slides} in the first",
