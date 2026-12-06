@@ -80,6 +80,31 @@ html,body{{margin:0;height:100%;overflow:hidden;background:#000}}
     )
 }
 
+/// A deck whose script answers a slide becoming active by turning that
+/// slide's marker on, which a 10 s transition colours in: the script runs
+/// only after the class change, past the first round of finishing, so the
+/// marker was taken near white (dots of `animated-strip`, 44.7 dB in tabs).
+fn marker_deck_html() -> String {
+    format!(
+        r#"<!doctype html><html><head><style>
+html,body{{margin:0;height:100%;overflow:hidden;background:#000}}
+.slide{{display:none;position:relative;width:1920px;height:1080px;background:#fff}}
+.slide.active{{display:block}}
+.mark{{position:absolute;left:100px;top:400px;width:800px;height:200px;background:#fff;transition:background-color 10s linear}}
+.mark.on{{background:{l}}}
+</style></head><body>
+<section class="slide active"><div class="mark"></div></section>
+<section class="slide"><div class="mark"></div></section>
+<script>
+const slides = Array.from(document.querySelectorAll('.slide'));
+const mark = () => slides.forEach((s) => s.querySelector('.mark').classList.toggle('on', s.classList.contains('active')));
+new MutationObserver(mark).observe(document.body, {{ subtree: true, attributes: true, attributeFilter: ['class'] }});
+mark();
+</script></body></html>"#,
+        l = hex(LEDE),
+    )
+}
+
 /// A film without a timeline script: the CSS animation (fill `none`, so a
 /// finished one leaves `document.getAnimations()`) is the motion.
 fn film_html() -> String {
@@ -184,6 +209,18 @@ async fn exports_wait_for_entrance_animations() {
     for (i, png) in slides.images.iter().enumerate() {
         let title = pixel(png, 500, 200);
         assert!(close(title, TITLE), "slide {i} title pixel {title:?}");
+    }
+    // A transition the deck's own script starts once a slide is shown ends
+    // before the slide is taken.
+    let marked = write(dir.path(), "marked.html", &marker_deck_html());
+    let shots = renderer
+        .render_slides(&marked, DeckMode::Auto)
+        .await
+        .unwrap();
+    assert_eq!(shots.images.len(), 2);
+    for (i, png) in shots.images.iter().enumerate() {
+        let mark = pixel(png, 500, 500);
+        assert!(close(mark, LEDE), "slide {i} marker pixel {mark:?}");
     }
     let pdf = renderer.print_pdf(&deck, DeckMode::Auto).await.unwrap();
     let text = pdf_text(&pdf);
