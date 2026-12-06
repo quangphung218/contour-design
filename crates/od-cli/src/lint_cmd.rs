@@ -1,6 +1,8 @@
-//! `od lint`: the anti-slop lint (`GET /api/projects/:id/lint/<path>`) of
-//! one project file, or of every HTML file in the project. Exits 1 when a
-//! finding reaches `--fail-on` (spec 2.6).
+//! `od lint`: the anti-slop lint and the accessibility check of the page as
+//! Chrome renders it (`POST /api/projects/:id/lint/<path>`, #527) of one
+//! project file, or of every HTML file in the project. Exits 1 when a
+//! finding reaches `--fail-on` (spec 2.6). Without Chrome the check is said
+//! not to have run; the source lint still counts.
 
 use crate::client::Client;
 use crate::exit::Exit;
@@ -83,7 +85,7 @@ pub fn run(client: &Client, args: LintArgs, json: bool) -> anyhow::Result<()> {
     for file in files {
         let mut segs = vec!["api", "projects", args.project.as_str(), "lint"];
         segs.extend(file.split('/').filter(|s| !s.is_empty()));
-        let res: LintResponse = client.get_json(&segs)?;
+        let res: LintResponse = client.send_empty("POST", &segs)?;
         results.push((file, res));
     }
     let failed = results
@@ -95,7 +97,7 @@ pub fn run(client: &Client, args: LintArgs, json: bool) -> anyhow::Result<()> {
     if json {
         let files: Vec<_> = results
             .iter()
-            .map(|(file, r)| json!({"file": file, "findings": r.findings, "agentMessage": r.agent_message}))
+            .map(|(file, r)| json!({"file": file, "findings": r.findings, "agentMessage": r.agent_message, "a11yError": r.a11y_error}))
             .collect();
         let envelope = json!({
             "ok": !failed,
@@ -107,11 +109,18 @@ pub fn run(client: &Client, args: LintArgs, json: bool) -> anyhow::Result<()> {
     } else {
         for (file, r) in &results {
             for f in &r.findings {
-                println!("{file}: [{:?}] {} — {}", f.severity, f.id, f.message);
+                let slide = f.slide.map(|s| format!(" (slide {s})")).unwrap_or_default();
+                println!("{file}: [{:?}] {}{slide} — {}", f.severity, f.id, f.message);
+                if let Some(selector) = &f.selector {
+                    println!("      at {selector}");
+                }
                 if let Some(snippet) = &f.snippet {
                     println!("      {snippet}");
                 }
                 println!("      fix: {}", f.fix);
+            }
+            if let Some(e) = &r.a11y_error {
+                println!("{file}: accessibility check did not run: {e}");
             }
             if args.agent_message && !r.agent_message.is_empty() {
                 println!("\n{}\n", r.agent_message);

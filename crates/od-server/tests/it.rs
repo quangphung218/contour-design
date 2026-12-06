@@ -26,6 +26,7 @@ mod history_live;
 mod http;
 mod library;
 mod linked_entries;
+mod lint_a11y;
 mod lock_kept;
 mod manage;
 mod media;

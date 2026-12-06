@@ -4,6 +4,7 @@
 // (WKWebView, the macOS app) runs timers inside a native window.open,
 // which the app e2e in Chromium does not see. No daemon, about 10 s.
 // The press table itself runs first, in node (bridges/press.test.mjs).
+// The accessibility check (`od:a11y-check`, #527) runs here too, on both.
 // Usage: node bridge.e2e.mjs [bridge.js]   (OD_BRIDGE_ENGINES=chromium,webkit, OD_BRIDGE_CASES=NL,NB)
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,10 +13,13 @@ import { chromium, webkit } from 'playwright';
 import { runPressTests } from '../../../bridges/press.test.mjs';
 
 const bridgePath = process.argv[2] || fileURLToPath(new URL('../../../bridges/od-bridge.js', import.meta.url));
+const a11yPath = fileURLToPath(new URL('../../../bridges/od-a11y.js', import.meta.url));
 // OD_BRIDGE_CASES=NL,NB runs those cases only.
 const picked = (process.env.OD_BRIDGE_CASES || '').split(',').map((c) => c.trim()).filter(Boolean);
 const engines = (process.env.OD_BRIDGE_ENGINES || 'chromium,webkit').split(',').map((e) => e.trim()).filter(Boolean);
-const bridge = readFileSync(bridgePath, 'utf8');
+// As od-preview `BRIDGE_JS` builds it (its test keeps the recipe): the
+// accessibility check as a block-scoped const in front of the bridge.
+const bridge = `{\nconst odA11yCheck = ${readFileSync(a11yPath, 'utf8')};\n${readFileSync(bridgePath, 'utf8')}}\n`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // A native dialog of the app (NSAlert, WebView2's) can take focus from
@@ -645,6 +649,61 @@ async function runDeckIdle(name) {
   }
 }
 
+// The accessibility check through the bridge (#527), as the app's panel
+// runs it without Chrome: a page with one fault per rule and a deck whose
+// findings name their slide. The frame is sandboxed and keyed as in the app;
+// a page script that defines its own `odA11yCheck` changes nothing.
+const a11yPage = `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
+<style>body{margin:0;font:16px sans-serif;background:#fff;color:#111}
+:root{--faint:oklch(0.8 0.01 90)}</style></head>
+<body><p id="grey" style="color:#999">Grey text</p><p style="color:#595959">Dark grey</p>
+<p style="color:var(--faint)">Faint token</p>
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40">
+<button style="width:40px;height:40px"><svg width="16" height="16" aria-hidden="true"></svg></button>
+<input type="text" style="width:200px;height:30px">
+<h1>Title</h1><h3>Skipped</h3>
+<button aria-label="Close" style="width:16px;height:16px;padding:0;border:0"></button>
+<script>window.odA11yCheck = () => ({ findings: [{ id: 'forged' }] });</script></body></html>`;
+const a11yDeck = `<!doctype html><html lang="en"><head><script data-od-key="K">${bridge}</script>
+<style>html,body{margin:0;overflow:hidden}#deck{display:flex;width:300vw;height:100vh}.slide{width:100vw;height:100vh;flex:none;background:#222;color:#fff}</style></head>
+<body><div id="deck"><section class="slide"><h1>One</h1></section><section class="slide"><h1>Two</h1><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"></section><section class="slide"><h1>Three</h1></section></div></body></html>`;
+
+async function runA11y(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 800, height: 450 } });
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.hostname !== 'a11y.test') return route.abort();
+      if (url.pathname === '/page.html') return route.fulfill({ contentType: 'text/html', body: a11yPage });
+      if (url.pathname === '/deck.html') return route.fulfill({ contentType: 'text/html', body: a11yDeck });
+      return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="border:0;width:800px;height:450px" src="http://a11y.test${url.searchParams.get('p')}"></iframe>
+<script>window.msgs = []; addEventListener('message', (e) => { if (e.data && e.data.type) window.msgs.push(e.data); });
+window.check = (id) => document.getElementById('f').contentWindow.postMessage({ type: 'od:a11y-check', requestId: id }, '*');</script></body>` });
+    });
+    const page = await context.newPage();
+    const got = {};
+    for (const p of ['/page.html', '/deck.html']) {
+      await page.goto(`http://a11y.test/host.html?p=${p}`);
+      await page.waitForFunction(() => window.msgs.some((m) => m.type === 'od:ready'), null, { timeout: 10000 });
+      if (p === '/deck.html') await page.waitForFunction(() => window.msgs.some((m) => m.type === 'od:deck-ready'), null, { timeout: 10000 });
+      await page.evaluate(() => window.check('r1'));
+      const res = await page.waitForFunction(() => window.msgs.find((m) => m.type === 'od:a11y-result'), null, { timeout: 10000 }).then((h) => h.jsonValue());
+      got[p] = {
+        key: res.key,
+        requestId: res.requestId,
+        error: res.error,
+        found: res.findings.map((f) => [f.id, f.slide, f.measure || null, !!f.selector]),
+        // The bridge's own source is the page's first script: no snippet shows it.
+        codeInSnippet: res.findings.some((f) => /odA11yCheck|use strict/.test(f.snippet || '')),
+      };
+    }
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
 const results = {};
 try {
   // The press table alone, in node, before the browsers.
@@ -656,6 +715,7 @@ try {
     results[name] = await runEngine(name);
     results[name].fonts = await runFonts(name);
     results[name].deckIdle = await runDeckIdle(name);
+    results[name].a11y = await runA11y(name);
   }
   for (const name of engines) {
     const wrong = cases.filter(([id, want, , only]) => (!only || only.includes(name)) && JSON.stringify(results[name][id]) !== JSON.stringify(want));
@@ -673,6 +733,26 @@ try {
     assert.deepEqual(idle.moved, [1], `${name} the deck strip moved by its style`);
     assert.deepEqual(idle.whileHidden, { states: [], rects: 0 }, `${name} the bridge read the deck while hidden`);
     assert.deepEqual(idle.shownAgain, [2], `${name} shown again, the move is reported once`);
+    const a11y = results[name].a11y;
+    assert.deepEqual(a11y['/page.html'], {
+      key: 'K',
+      requestId: 'r1',
+      error: null,
+      codeInSnippet: false,
+      found: [
+        ['html-has-lang', null, null, true],
+        ['image-alt', null, null, true],
+        ['button-name', null, null, true],
+        ['label', null, null, true],
+        ['heading-order', null, 'h1 → h3', true],
+        ['target-size', null, '16×16 px, needs 24×24', true],
+        ['color-contrast', null, '2.85:1, needs 4.5:1', true],
+        ['color-contrast', null, a11y['/page.html'].found[7] && a11y['/page.html'].found[7][2], true],
+      ],
+    }, `${name} accessibility check of a page`);
+    assert.match(a11y['/page.html'].found[7][2], /^1\.\d\d:1, needs 4\.5:1$/, `${name} oklch token contrast`);
+    assert.equal(a11y['/deck.html'].codeInSnippet, false, `${name} deck snippets`);
+    assert.deepEqual(a11y['/deck.html'].found, [['image-alt', 2, null, true]], `${name} a deck's finding names its slide`);
   }
   console.log(`[e2e:bridge] PASS ${JSON.stringify(results)}`);
 } catch (e) {

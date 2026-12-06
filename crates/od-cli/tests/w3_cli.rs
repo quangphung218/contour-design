@@ -44,7 +44,8 @@ async fn daemon() -> Daemon {
     .unwrap();
     let roots = ContentRoots::bundled(&content).with_user_root(&data);
     let engine = od_runtime::EngineConfig::from_env();
-    let (url, state) = serve::serve(&data, roots, content, engine).await;
+    // No Chrome: `od lint` must not start one (its check is said not to run).
+    let (url, state) = serve::serve_without_chrome(&data, roots, content, engine).await;
     Daemon {
         url,
         state,
@@ -376,7 +377,7 @@ async fn lint_command() {
     let out = od(&d, &["lint", pid, "clean.html"]).await;
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(
-        stdout(&out).starts_with("clean — 0 findings in 1 file"),
+        stdout(&out).contains("\nclean — 0 findings in 1 file"),
         "{}",
         stdout(&out)
     );
@@ -394,6 +395,13 @@ async fn lint_command() {
         "agent block printed: {text}"
     );
     assert_eq!(stderr(&out), "", "the findings are the message");
+    // The accessibility check of the rendered page needs Chrome: said, in
+    // the findings' lines and in the agent's block.
+    assert!(
+        text.contains("slop.html: accessibility check did not run: "),
+        "{text}"
+    );
+    assert!(text.contains("<a11y-check>"), "{text}");
 
     // A P2 finding passes the default threshold, fails at --fail-on p2.
     let out = od(&d, &["lint", pid, "pages/p2.html"]).await;
@@ -416,6 +424,7 @@ async fn lint_command() {
         .collect();
     assert_eq!(files, ["clean.html", "pages/p2.html", "slop.html"]);
     assert_eq!(v["counts"]["p0"], 1);
+    assert!(v["files"][0]["a11yError"].is_string(), "{v}");
     assert!(v["counts"]["p2"].as_u64().unwrap() >= 1);
     let out = od(&d, &["lint", pid]).await;
     assert_eq!(out.status.code(), Some(1));

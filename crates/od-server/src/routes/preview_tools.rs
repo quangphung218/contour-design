@@ -2,6 +2,9 @@
 //!
 //! - `POST /api/artifacts/lint`: anti-slop lint of posted HTML.
 //! - `GET /api/projects/:id/lint/<path>`: the same for a project file.
+//! - `POST /api/projects/:id/lint/<path>`: that lint and the accessibility
+//!   check of the page as Chrome renders it (#527), what `od lint` asks. A
+//!   `POST`, since it starts Chrome (invariant 22).
 //! - `POST /api/projects/:id/source-edits`: style, text, attribute, element
 //!   HTML and removal edits made in the
 //!   preview, written back to the file as a manual version.
@@ -13,17 +16,20 @@
 use crate::cas::{self, IfMatch};
 use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::state::AppState;
-use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use axum::{Extension, Router};
 use od_contracts::speaker_notes::move_json_note;
 use od_contracts::{
-    DeliverableResponse, DeliverableValidation, ErrorCode, FileKind, LintRequest, LintResponse,
-    MoveSlideRequest, MoveSlideResponse, Project, ProjectFile, ProjectKind, RunStatus,
-    SlidesResponse, SourceEditRequest, SourceEditResponse,
+    A11yPage, DeliverableResponse, DeliverableValidation, ErrorCode, FileKind, LintFinding,
+    LintRequest, LintResponse, MoveSlideRequest, MoveSlideResponse, Project, ProjectFile,
+    ProjectKind, RunStatus, SlidesResponse, SourceEditRequest, SourceEditResponse, a11y_findings,
+    join_agent_blocks, render_a11y_for_agent,
 };
+use od_export::Renderer;
+use od_preview::A11Y_JS;
 use od_preview::lint::{lint_artifact, render_for_agent};
 use od_preview::slide_order::{move_slide, moved_place, slide_count};
 use od_preview::source_patch::{PatchError, apply_edits};
@@ -37,15 +43,44 @@ const DEFAULT_EDIT_LABEL: &str = "Edited in preview";
 /// Edits accepted in one request.
 const MAX_EDITS: usize = 200;
 
-pub fn routes() -> Router<AppState> {
+/// The whole accessibility check of one page, Chrome's start and every
+/// slide included: past it the lint answers without it (`a11yError`), so
+/// `od lint` gets the source lint well within its own 120 s.
+pub const A11Y_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Routes with the Chrome renderer the export routes share
+/// ([`crate::Platform::renderer`]).
+pub fn routes(state: &AppState) -> Router<AppState> {
+    routes_with(Arc::new(state.platform.renderer.clone()))
+}
+
+/// Routes with any renderer (tests use a fake).
+pub fn routes_with(renderer: Arc<dyn Renderer>) -> Router<AppState> {
+    routes_with_limit(renderer, A11Y_LIMIT)
+}
+
+/// [`routes_with`] giving the accessibility check `limit` instead of
+/// [`A11Y_LIMIT`] (a test of the limit).
+pub fn routes_with_limit(
+    renderer: Arc<dyn Renderer>,
+    limit: std::time::Duration,
+) -> Router<AppState> {
     Router::new()
         .route("/api/artifacts/lint", post(lint_posted))
-        .route("/api/projects/{id}/lint/{*path}", get(lint_file))
+        .route(
+            "/api/projects/{id}/lint/{*path}",
+            get(lint_file).post(lint_file_rendered),
+        )
         .route("/api/projects/{id}/source-edits", post(source_edits))
         .route("/api/projects/{id}/slides/move", post(move_slide_route))
         .route("/api/projects/{id}/slides/{*path}", get(slides))
         .route("/api/runs/{id}/deliverable", get(deliverable))
+        .layer(Extension(renderer))
+        .layer(Extension(A11yLimit(limit)))
 }
+
+#[derive(Clone, Copy)]
+struct A11yLimit(std::time::Duration);
 
 fn lint_response(html: &str) -> LintResponse {
     let findings = lint_artifact(html);
@@ -53,6 +88,7 @@ fn lint_response(html: &str) -> LintResponse {
     LintResponse {
         findings,
         agent_message,
+        a11y_error: None,
     }
 }
 
@@ -82,7 +118,72 @@ async fn lint_file(
     State(state): State<AppState>,
     Path((id, path)): Path<(String, String)>,
 ) -> ApiResult<ApiJson<LintResponse>> {
-    let res = blocking(&state, move |s| {
+    lint_stored(&state, id, path).await.map(ApiJson)
+}
+
+/// [`lint_file`] and the accessibility check of the page as Chrome renders
+/// it, its findings after the lint's and its block after the lint's in the
+/// agent's message. A check that cannot run (no Chrome, past
+/// [`A11Y_LIMIT`]) leaves the lint as it is and says why.
+async fn lint_file_rendered(
+    State(state): State<AppState>,
+    Extension(renderer): Extension<Arc<dyn Renderer>>,
+    Extension(A11yLimit(limit)): Extension<A11yLimit>,
+    Path((id, path)): Path<(String, String)>,
+) -> ApiResult<ApiJson<LintResponse>> {
+    let mut res = lint_stored(&state, id.clone(), path.clone()).await?;
+    let checked = tokio::time::timeout(limit, check_rendered(&state, &*renderer, id, path))
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "the page did not finish rendering within {:.1} s",
+                limit.as_secs_f32()
+            ))
+        });
+    let a11y = match checked {
+        Ok(findings) => findings,
+        Err(e) => {
+            tracing::warn!(error = %e, "accessibility check did not run");
+            res.a11y_error = Some(e);
+            Vec::new()
+        }
+    };
+    let block = render_a11y_for_agent(&a11y, res.a11y_error.as_deref());
+    res.agent_message = join_agent_blocks(&res.agent_message, &block);
+    res.findings.extend(a11y);
+    Ok(ApiJson(res))
+}
+
+/// The accessibility findings of project file `path`, bundled as the
+/// export renders it (its own files inlined, no network), slide by slide.
+async fn check_rendered(
+    state: &AppState,
+    renderer: &dyn Renderer,
+    id: String,
+    path: String,
+) -> Result<Vec<LintFinding>, String> {
+    use crate::routes::export::{ExportRequest, resolve_entry, scratch};
+    let entry = resolve_entry(state, id, &ExportRequest::for_file(path))
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    let page = scratch(state, &entry, &ExportRequest::default())
+        .await
+        .map_err(|e| e.message().to_owned())?;
+    let js = format!("({A11Y_JS})({{}})");
+    let values = renderer
+        .evaluate_slides(&page.target, &js)
+        .await
+        .map_err(|e| e.to_string())?;
+    let pages = values
+        .into_iter()
+        .map(serde_json::from_value::<A11yPage>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("the check answered something else: {e}"))?;
+    Ok(a11y_findings(pages))
+}
+
+async fn lint_stored(state: &AppState, id: String, path: String) -> ApiResult<LintResponse> {
+    blocking(state, move |s| {
         let (file, bytes) = s.read_file(&id, &path)?;
         if file.kind != FileKind::Html {
             return Err(ApiErr::new(
@@ -93,8 +194,7 @@ async fn lint_file(
         }
         Ok(lint_response(&String::from_utf8_lossy(&bytes)))
     })
-    .await?;
-    Ok(ApiJson(res))
+    .await
 }
 
 pub(crate) fn patch_err(err: PatchError) -> ApiErr {
