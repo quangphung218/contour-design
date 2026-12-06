@@ -1903,3 +1903,17 @@ ErrFileTypeRefused = {0}: الصور (PNG وJPG وSVG…) والخطوط فقط.
 ErrInvalidSearchPattern = تعبير نمطي غير صالح. تحقّق من الأقواس ورموز الهروب.
 McpSignOutFailed = تعذّر تسجيل الخروج: {0}
 PendingAttachFailed = تعذّر إرفاق الملفات وإشارات @ بالرسالة الأولى: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = تصدير الرموز
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = سمة Tailwind v4
+TokenFormatTailwindV3 = إعداد Tailwind v3 المسبق
+TokenFormatFigma = متغيرات Figma
+TokensCopied = تم نسخ {0}
+TokensCopyFailed = تعذر نسخ الرموز: {0}
+ErrNoTokens = لا يحتوي نظام التصميم هذا على رموز للتصدير.
+ErrTokensUnreadable = لا يحتوي الملف على رموز تصميم يمكن لـ Contour قراءتها (JSON بتنسيق DTCG أو متغيرات Figma).
+ErrTokensUnreadableNamed = {0}: لا يمكن استخدام اسم هذا الرمز أو قيمته في CSS.
+ErrTooManyTokens = يحتوي الملف على أكثر من {0} رمز.
+ErrTokensMissingColours = لا تحدد الرموز ألوان الخلفية والنص واللون الأساسي.
+TokensJsonHint = يمكنك أيضًا لصق ملف tokens.json بتنسيق DTCG أو ملف JSON لمتغيرات Figma.

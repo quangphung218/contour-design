@@ -1903,3 +1903,17 @@ ErrFileTypeRefused = {0}: nur Bilder (PNG, JPG, SVG…) und Schriften.
 ErrInvalidSearchPattern = Kein gültiger regulärer Ausdruck. Prüfe Klammern und Escapes.
 McpSignOutFailed = Abmelden fehlgeschlagen: {0}
 PendingAttachFailed = Dateien und @-Erwähnungen konnten nicht an die erste Nachricht angehängt werden: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = Tokens exportieren
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tailwind-v4-Theme
+TokenFormatTailwindV3 = Tailwind-v3-Preset
+TokenFormatFigma = Figma-Variablen
+TokensCopied = {0} kopiert
+TokensCopyFailed = Tokens konnten nicht kopiert werden: {0}
+ErrNoTokens = Dieses Designsystem hat keine Tokens zum Exportieren.
+ErrTokensUnreadable = Die Datei enthält keine Design Tokens, die Contour lesen kann (DTCG- oder Figma-Variablen-JSON).
+ErrTokensUnreadableNamed = {0}: Name oder Wert dieses Tokens ist in CSS nicht verwendbar.
+ErrTooManyTokens = Die Datei hat mehr als {0} Tokens.
+ErrTokensMissingColours = Die Tokens legen keine Hintergrund-, Vordergrund- und Primärfarbe fest.
+TokensJsonHint = Du kannst auch eine DTCG-tokens.json oder eine Figma-Variablen-JSON einfügen.

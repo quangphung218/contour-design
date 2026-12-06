@@ -17,6 +17,7 @@ mod chat_ops;
 mod checkpoints;
 mod cors_sites;
 mod daemon_lock;
+mod design_tokens;
 mod drafts;
 mod export;
 mod file_ops;

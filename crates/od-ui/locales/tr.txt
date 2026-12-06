@@ -1908,3 +1908,17 @@ ErrFileTypeRefused = {0}: yalnızca görseller (PNG, JPG, SVG…) ve yazı tiple
 ErrInvalidSearchPattern = Geçerli bir düzenli ifade değil. Parantezleri ve kaçış karakterlerini kontrol edin.
 McpSignOutFailed = Oturum kapatılamadı: {0}
 PendingAttachFailed = Dosyalar ve @ bahsetmeler ilk mesaja eklenemedi: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = Token’ları dışa aktar
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tailwind v4 teması
+TokenFormatTailwindV3 = Tailwind v3 ön ayarı
+TokenFormatFigma = Figma değişkenleri
+TokensCopied = {0} kopyalandı
+TokensCopyFailed = Token’lar kopyalanamadı: {0}
+ErrNoTokens = Bu tasarım sisteminde dışa aktarılacak token yok.
+ErrTokensUnreadable = Dosyada Contour’un okuyabileceği tasarım token’ı yok (DTCG ya da Figma değişkenleri JSON’u).
+ErrTokensUnreadableNamed = {0}: bu token’ın adı ya da değeri CSS’te kullanılamaz.
+ErrTooManyTokens = Dosyada {0} taneden fazla token var.
+ErrTokensMissingColours = Token’lar arka plan, metin ve ana renk tanımlamıyor.
+TokensJsonHint = DTCG tokens.json ya da Figma değişkenleri JSON’u da yapıştırabilirsiniz.

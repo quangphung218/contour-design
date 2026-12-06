@@ -1909,3 +1909,17 @@ ErrFileTypeRefused = {0}: 画像（PNG、JPG、SVG…）とフォントのみで
 ErrInvalidSearchPattern = 正規表現が正しくありません。括弧とエスケープを確認してください。
 McpSignOutFailed = サインアウトできませんでした: {0}
 PendingAttachFailed = 最初のメッセージにファイルと @ メンションを添付できませんでした: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = トークンを書き出す
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tailwind v4 テーマ
+TokenFormatTailwindV3 = Tailwind v3 プリセット
+TokenFormatFigma = Figma 変数
+TokensCopied = {0} をコピーしました
+TokensCopyFailed = トークンをコピーできませんでした: {0}
+ErrNoTokens = このデザインシステムには書き出せるトークンがありません。
+ErrTokensUnreadable = Contour が読めるデザイントークンがファイルにありません（DTCG または Figma 変数の JSON）。
+ErrTokensUnreadableNamed = {0}: このトークンの名前または値は CSS で使えません。
+ErrTooManyTokens = ファイルのトークンが {0} 個を超えています。
+ErrTokensMissingColours = トークンに背景色、文字色、メインカラーがありません。
+TokensJsonHint = DTCG の tokens.json や Figma 変数の JSON も貼り付けられます。

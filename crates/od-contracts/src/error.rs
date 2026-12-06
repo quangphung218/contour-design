@@ -91,6 +91,17 @@ pub enum ErrorCode {
     /// run went at the same time), `state` (already undone, not undone),
     /// `none` (no checkpoint taken), `linked` (its folder is a link) (#525).
     TurnNotUndoable,
+    /// A design system with no tokens to export (no `tokens.css`, or one
+    /// without a custom property).
+    NoTokens,
+    /// An imported token file (DTCG, Figma variables) that cannot be read:
+    /// not that format, or a token whose name or value CSS cannot take;
+    /// `params.name` when one token is at fault.
+    TokensUnreadable,
+    /// An imported token file with more tokens than allowed; `params.max`.
+    TooManyTokens,
+    /// Imported tokens without background, foreground and primary colours.
+    TokensMissingColours,
     /// A project search's regular expression does not parse. No `params`:
     /// the regex library's own words stay in `message`.
     InvalidSearchPattern,

@@ -1903,3 +1903,17 @@ ErrFileTypeRefused = {0}：僅支援圖片（PNG、JPG、SVG…）和字型。
 ErrInvalidSearchPattern = 規則運算式無效。請檢查括號與跳脫字元。
 McpSignOutFailed = 無法登出：{0}
 PendingAttachFailed = 無法將檔案和 @ 提及附加到第一則訊息：{0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = 匯出權杖
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tailwind v4 主題
+TokenFormatTailwindV3 = Tailwind v3 預設
+TokenFormatFigma = Figma 變數
+TokensCopied = 已複製 {0}
+TokensCopyFailed = 無法複製權杖：{0}
+ErrNoTokens = 此設計系統沒有可匯出的權杖。
+ErrTokensUnreadable = 檔案中沒有 Contour 能讀取的設計權杖（DTCG 或 Figma 變數 JSON）。
+ErrTokensUnreadableNamed = {0}：此權杖的名稱或值不能用於 CSS。
+ErrTooManyTokens = 檔案中的權杖超過 {0} 個。
+ErrTokensMissingColours = 權杖沒有定義背景色、文字色和主色。
+TokensJsonHint = 也可以貼上 DTCG tokens.json 或 Figma 變數 JSON。

@@ -614,3 +614,69 @@ fn skill_install_copies_a_folder_into_the_user_skills() {
     let out = od(&d, &["skill", "install", "/no/such/folder"]);
     assert!(!out.status.success());
 }
+
+/// `od design-system tokens` prints a design system's tokens in the format
+/// asked, or saves them with `--out` (#528).
+#[test]
+fn design_system_tokens_prints_each_format() {
+    let d = start(false);
+    let res = reqwest::blocking::Client::new()
+        .post(format!("{}/api/design-systems/import", d.url))
+        .json(&serde_json::json!({
+            "name": "Tea",
+            "css": ":root { --bg: #fffdf5; --fg: #1f2a1f; --accent: #3a7d44; --space-2: 8px; }"
+        }))
+        .send()
+        .unwrap();
+    assert!(res.status().is_success(), "{}", res.text().unwrap());
+    let out = od(&d, &["design-system", "tokens", "user:tea"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dtcg: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(dtcg["color"]["accent"]["$value"], "#3a7d44");
+    let out = od(
+        &d,
+        &[
+            "design-system",
+            "tokens",
+            "user:tea",
+            "--format",
+            "tailwind-v4",
+        ],
+    );
+    let css = String::from_utf8_lossy(&out.stdout);
+    assert!(css.contains("  --color-primary: #3a7d44;"), "{css}");
+    let file = d.tmp.path().join("preset.js");
+    let out = od(
+        &d,
+        &[
+            "design-system",
+            "tokens",
+            "user:tea",
+            "--format",
+            "tailwind-v3",
+            "--out",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("module.exports")
+    );
+    let out = od(
+        &d,
+        &["design-system", "tokens", "user:tea", "--format", "sass"],
+    );
+    assert!(!out.status.success());
+    let out = od(&d, &["design-system", "tokens", "no-such"]);
+    assert!(!out.status.success());
+}

@@ -1909,3 +1909,17 @@ ErrFileTypeRefused = {0}: 이미지(PNG, JPG, SVG…)와 글꼴만 가능합니�
 ErrInvalidSearchPattern = 올바른 정규식이 아닙니다. 괄호와 이스케이프를 확인하세요.
 McpSignOutFailed = 로그아웃할 수 없습니다: {0}
 PendingAttachFailed = 첫 메시지에 파일과 @ 멘션을 첨부할 수 없습니다: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = 토큰 내보내기
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tailwind v4 테마
+TokenFormatTailwindV3 = Tailwind v3 프리셋
+TokenFormatFigma = Figma 변수
+TokensCopied = {0} 복사됨
+TokensCopyFailed = 토큰을 복사하지 못했습니다: {0}
+ErrNoTokens = 이 디자인 시스템에는 내보낼 토큰이 없습니다.
+ErrTokensUnreadable = Contour가 읽을 수 있는 디자인 토큰이 파일에 없습니다(DTCG 또는 Figma 변수 JSON).
+ErrTokensUnreadableNamed = {0}: 이 토큰의 이름이나 값은 CSS에서 쓸 수 없습니다.
+ErrTooManyTokens = 파일에 토큰이 {0}개를 넘습니다.
+ErrTokensMissingColours = 토큰에 배경색, 글자색, 기본 색이 없습니다.
+TokensJsonHint = DTCG tokens.json이나 Figma 변수 JSON을 붙여 넣을 수도 있습니다.

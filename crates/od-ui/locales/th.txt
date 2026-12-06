@@ -1903,3 +1903,17 @@ ErrFileTypeRefused = {0}: รับเฉพาะรูปภาพ (PNG, JPG, 
 ErrInvalidSearchPattern = นิพจน์ปรกติไม่ถูกต้อง ตรวจวงเล็บและอักขระหลีก
 McpSignOutFailed = ออกจากระบบไม่ได้: {0}
 PendingAttachFailed = แนบไฟล์และการกล่าวถึง @ กับข้อความแรกไม่ได้: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = ส่งออกโทเค็น
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = ธีม Tailwind v4
+TokenFormatTailwindV3 = พรีเซ็ต Tailwind v3
+TokenFormatFigma = ตัวแปร Figma
+TokensCopied = คัดลอก {0} แล้ว
+TokensCopyFailed = คัดลอกโทเค็นไม่ได้: {0}
+ErrNoTokens = ระบบดีไซน์นี้ไม่มีโทเค็นให้ส่งออก
+ErrTokensUnreadable = ไฟล์ไม่มีดีไซน์โทเค็นที่ Contour อ่านได้ (JSON แบบ DTCG หรือตัวแปร Figma)
+ErrTokensUnreadableNamed = {0}: ใช้ชื่อหรือค่าของโทเค็นนี้ใน CSS ไม่ได้
+ErrTooManyTokens = ไฟล์มีโทเค็นเกิน {0} รายการ
+ErrTokensMissingColours = โทเค็นไม่ได้กำหนดสีพื้นหลัง สีตัวอักษร และสีหลัก
+TokensJsonHint = วางไฟล์ tokens.json แบบ DTCG หรือ JSON ตัวแปร Figma ได้ด้วย
