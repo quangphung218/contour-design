@@ -868,8 +868,11 @@ fn a_project_too_large_for_one_start_gets_its_checkpoint_in_a_few_turns() {
             std::thread::sleep(Duration::from_millis(50));
         });
     }
+    // Each turn must add to the baseline; how many it reads depends on the
+    // machine (about 8 here, 2–3 on a loaded CI Mac), so the turns are many.
     let mut got = None;
-    for turn in 0..10 {
+    let mut read = read_baseline(&c.dir).files.len();
+    for turn in 0..40 {
         let at = Instant::now();
         let run = c.begin();
         let took = at.elapsed();
@@ -883,11 +886,17 @@ fn a_project_too_large_for_one_start_gets_its_checkpoint_in_a_few_turns() {
             got = Some(turn);
             break;
         }
+        let now = read_baseline(&c.dir).files.len();
+        assert!(
+            now > read,
+            "turn {turn}: the baseline stayed at {read} files"
+        );
+        read = now;
     }
     for name in &names {
         read_hook::disarm(&c.dir.join(name));
     }
-    let got = got.unwrap_or_else(|| panic!("no checkpoint in 10 turns"));
+    let got = got.unwrap_or_else(|| panic!("no checkpoint in 40 turns"));
     assert!(
         got >= 1,
         "one start read all 30: the test no longer needs turns"
