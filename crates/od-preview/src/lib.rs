@@ -17,8 +17,8 @@ pub mod still;
 pub use edit_key::{EDIT_KEY_TTL, EditKeys, is_edit_key_id};
 pub use events::{ChangeKind, ProjectEvent, ProjectEvents, Subscription, WatchOptions};
 pub use inject::{
-    BRIDGE_JS, COMPARE_JS, InjectError, MAX_INJECT_BYTES, inject_bridge, inject_bridge_keyed,
-    inject_compare,
+    A11Y_JS, BRIDGE_JS, COMPARE_JS, InjectError, MAX_INJECT_BYTES, inject_bridge,
+    inject_bridge_keyed, inject_compare,
 };
 pub use scope::{PreviewScope, PreviewScopes, SCOPE_TTL, is_scope_token};
 
