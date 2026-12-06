@@ -91,6 +91,9 @@ pub enum ErrorCode {
     /// run went at the same time), `state` (already undone, not undone),
     /// `none` (no checkpoint taken), `linked` (its folder is a link) (#525).
     TurnNotUndoable,
+    /// A project search's regular expression does not parse. No `params`:
+    /// the regex library's own words stay in `message`.
+    InvalidSearchPattern,
 }
 
 /// Error payload: `{ "error": { "code": "...", "message": "...",

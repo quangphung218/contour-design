@@ -33,7 +33,7 @@ Settings ▸ Memory holds facts every project should respect. Turn memory off wi
 ## Keyboard
 
 - `Cmd/Ctrl+K` command palette, `?` all shortcuts, `Cmd/Ctrl+,` Settings.
-- In the Studio: `Cmd/Ctrl+B` files, `Cmd/Ctrl+T` new tab, `Cmd/Ctrl+P` find a file.
+- In the Studio: `Cmd/Ctrl+B` files, `Cmd/Ctrl+T` new tab, `Cmd/Ctrl+P` find a file, `Cmd/Ctrl+Shift+F` find text in every file.
 
 ## When something goes wrong
 

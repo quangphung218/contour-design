@@ -33,7 +33,7 @@ Settings ▸ Bộ nhớ giữ những điều mọi project cần tuân theo. T�
 ## Bàn phím
 
 - `Cmd/Ctrl+K` bảng lệnh, `?` mọi phím tắt, `Cmd/Ctrl+,` Settings.
-- Trong Studio: `Cmd/Ctrl+B` cột file, `Cmd/Ctrl+T` tab mới, `Cmd/Ctrl+P` tìm file.
+- Trong Studio: `Cmd/Ctrl+B` cột file, `Cmd/Ctrl+T` tab mới, `Cmd/Ctrl+P` tìm file, `Cmd/Ctrl+Shift+F` tìm chữ trong mọi file.
 
 ## Khi có lỗi
 

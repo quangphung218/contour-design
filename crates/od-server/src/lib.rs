@@ -11,6 +11,7 @@ pub mod lock;
 pub mod logs;
 pub mod request_id;
 pub mod routes;
+pub mod search;
 pub mod skill_export;
 pub mod slide_follow;
 pub mod spawn;
@@ -82,6 +83,7 @@ pub fn router(state: AppState) -> Router {
             "/api/projects/{id}/files/{*path}",
             get(files::get).post(files::post).delete(files::delete),
         )
+        .route("/api/projects/{id}/search", get(files::search))
         .route("/api/projects/{id}/upload", post(files::upload))
         .route(
             "/api/projects/{id}/drafts/{session}/release",

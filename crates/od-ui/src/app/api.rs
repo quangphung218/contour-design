@@ -215,6 +215,7 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
             _ => Msg::ErrTurnNotUndoable,
         })
         .to_owned(),
+        ErrorCode::InvalidSearchPattern => t(Msg::ErrInvalidSearchPattern).to_owned(),
         _ => return None,
     })
 }
@@ -929,6 +930,13 @@ mod tests {
                 &[("name", "a.exe")],
                 "a.exe: only images (PNG, JPG, SVG…) and fonts.",
                 "a.exe: chỉ nhận ảnh (PNG, JPG, SVG…) và font.",
+            ),
+            (
+                C::InvalidSearchPattern,
+                "regex parse error: unclosed group",
+                &[],
+                "Not a valid regular expression. Check the brackets and escapes.",
+                "Biểu thức chính quy không hợp lệ. Hãy kiểm tra dấu ngoặc và ký tự thoát.",
             ),
         ];
         for (code, message, params, en, vi) in cases {

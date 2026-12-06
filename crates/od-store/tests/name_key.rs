@@ -165,11 +165,17 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "a project's display name the agent asked for, not a file",
     ),
     (
-        "crates/od-mcp/src/tools.rs",
-        "a.eq_ignore_ascii_case(b) => go(",
+        "crates/od-contracts/src/glob.rs",
+        "c.eq_ignore_ascii_case(&s[si])",
         Rule::FoldedCompare,
         "`glob_match` searches the listed files: finds names, never \
          decides whether one is taken",
+    ),
+    (
+        "crates/od-preview/src/text_at.rs",
+        "end.name().eq_ignore_ascii_case(&tag)",
+        Rule::FoldedCompare,
+        "an HTML tag name, not a file",
     ),
     (
         "crates/od-preview/src/source_patch.rs",

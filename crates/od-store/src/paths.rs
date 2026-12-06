@@ -361,7 +361,7 @@ pub fn to_project_path(root: &Path, full: &Path) -> String {
         .join("/")
 }
 
-fn extension_lower(name: &str) -> String {
+pub(crate) fn extension_lower(name: &str) -> String {
     Path::new(name)
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
