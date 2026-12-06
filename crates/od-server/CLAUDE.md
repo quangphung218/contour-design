@@ -222,7 +222,8 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     `.putting-<tag>` through its descriptor, renamed in; a write that fails removes it, an app stopped leaves only that
     hidden folder (no journal: `recover` removes it). A design system's `metadata.json` (Set status), revisions, an accept
     and its undo, assets and `.sent-names.json` are written through `Guard::write`, `make_dir` and `remove_file` under the
-    lock of `<data>/design-systems` (no file written in place, none read cut).
+    lock of `<data>/design-systems` (no file written in place, none read cut). A `metadata.json` there that cannot be read (not a JSON object, too large, a FIFO) is a 409
+    `FileUnreadable` with nothing written; a link there is replaced, never followed.
     - `../od-content/tests/planted_links.rs`, `../od-fs/src/nofollow.rs::a_new_dir_writes_through_no_link_planted_in_it`,
       `::a_new_dir_is_new`, `../od-content/src/user_content.rs::leftovers_are_read_by_id_with_a_random_tag_or_a_pid`,
       `../od-fs/src/user_store_tests.rs::put_new_takes_the_first_free_name_and_never_one_there`,
@@ -231,6 +232,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `::make_tree_writes_at_its_name_and_only_its_unfinished_copy_goes`,
       `tests/library.rs::copies_under_one_name_at_once_land_in_folders_of_their_own`,
       `src/routes/library/design_systems.rs::metadata_is_never_found_cut`, `::a_status_over_metadata_changed_since_is_refused`,
+      `::a_status_never_writes_over_metadata_it_cannot_read`,
       `::an_install_cut_short_with_a_random_tag_is_put_back`,
       `../od-content/src/design_system_gen.rs::a_link_at_the_free_name_is_never_written_through`,
       `::installs_of_one_name_at_once_take_a_folder_each`,

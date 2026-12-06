@@ -223,6 +223,7 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::TooManyTokens => tf(Msg::ErrTooManyTokens, &[p("max")?]),
         ErrorCode::TokensMissingColours => t(Msg::ErrTokensMissingColours).to_owned(),
         ErrorCode::InvalidSearchPattern => t(Msg::ErrInvalidSearchPattern).to_owned(),
+        ErrorCode::FileUnreadable => tf(Msg::ErrFileUnreadable, &[p("name")?]),
         _ => return None,
     })
 }
@@ -979,6 +980,13 @@ mod tests {
                 &[],
                 "Not a valid regular expression. Check the brackets and escapes.",
                 "Biểu thức chính quy không hợp lệ. Hãy kiểm tra dấu ngoặc và ký tự thoát.",
+            ),
+            (
+                C::FileUnreadable,
+                "metadata.json cannot be read; fix or remove it",
+                &[("name", "metadata.json")],
+                "metadata.json cannot be read, so it was left as it is. Fix the file or remove it.",
+                "Không đọc được metadata.json nên Contour giữ nguyên file. Hãy sửa hoặc xoá file đó.",
             ),
         ];
         for (code, message, params, en, vi) in cases {

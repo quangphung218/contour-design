@@ -105,6 +105,10 @@ pub enum ErrorCode {
     /// A project search's regular expression does not parse. No `params`:
     /// the regex library's own words stay in `message`.
     InvalidSearchPattern,
+    /// A file a change would be written into is there but cannot be read
+    /// (not the JSON expected, too large, not a regular file), so nothing
+    /// was written over it; `params.name`.
+    FileUnreadable,
 }
 
 /// Error payload: `{ "error": { "code": "...", "message": "...",
