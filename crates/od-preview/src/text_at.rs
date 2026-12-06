@@ -353,6 +353,18 @@ mod tests {
         assert_eq!(at(open_p, "lorem"), None);
     }
 
+    /// An element after `</body>`: the DOM moves it to the end of the
+    /// body, where its place among the body's children is not the source's.
+    #[test]
+    fn an_element_outside_the_sources_body_names_nothing() {
+        let page = "<html><head></head><body><p>alpha</p></body><p>lorem</p></html>";
+        assert_eq!(at(page, "lorem"), None);
+        assert_eq!(
+            at(page, "alpha").as_deref(),
+            Some("html > body:nth-of-type(1) > p:nth-of-type(1)")
+        );
+    }
+
     #[test]
     fn a_byte_past_the_page_is_no_element() {
         assert_eq!(selector_at("<p>x</p>", 99), None);

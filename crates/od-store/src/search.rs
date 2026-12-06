@@ -164,7 +164,8 @@ fn list_dir(root: &Path, entries: std::fs::ReadDir, rel_dir: &str, out: &mut Vec
         .filter_map(std::result::Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            // `DirEntry::file_type` does not follow a link.
+            // `DirEntry::file_type` does not follow a link: a link, a FIFO
+            // or a socket has no length here, and is never listed.
             let file_type = entry.file_type().ok()?;
             let len = file_type
                 .is_file()
@@ -192,8 +193,7 @@ fn list_dir(root: &Path, entries: std::fs::ReadDir, rel_dir: &str, out: &mut Vec
             }
             continue;
         }
-        if file_type.is_file()
-            && !name.ends_with(".artifact.json")
+        if !name.ends_with(".artifact.json")
             && is_searchable_name(&name)
             && len.is_some_and(|l| l <= MAX_SEARCH_FILE_BYTES)
         {
