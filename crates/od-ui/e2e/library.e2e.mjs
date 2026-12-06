@@ -419,6 +419,20 @@ try {
   await page.locator('[data-testid="ds-revision"][data-status="pending"]').waitFor();
   results.fromCss = 'ok';
 
+  // From a pasted token file (#536): the JSON goes as DTCG, not as CSS,
+  // and the new system has its tokens.
+  const dtcgText = await (await fetch(`${BASE}/api/design-systems/airbnb/tokens?format=dtcg`)).text();
+  assert.equal(JSON.parse(dtcgText).color.accent.$value, '#ff385c');
+  await page.getByTestId('ds-page-create').click();
+  await page.getByTestId('dsc-source-css').click();
+  await page.getByTestId('dsc-name').fill('Air tokens');
+  await page.getByTestId('dsc-paste').fill(dtcgText);
+  await page.getByTestId('dsc-create').click();
+  await until(async () => (await detail.getAttribute('data-id').catch(() => null)) === 'user:air-tokens', 'the pasted token file imported');
+  const imported = await (await fetch(`${BASE}/api/design-systems/user:air-tokens/tokens?format=dtcg`)).json();
+  assert.equal(imported.color.accent.$value, '#ff385c', 'the pasted DTCG tokens kept');
+  results.fromTokenFile = 'ok';
+
   // ----------------------------------------------------------- plugins
   // A screenshot at desktop width and at 375 px (phone), for review.
   const shots = async (name) => {
