@@ -1863,3 +1863,17 @@ ErrOfficeUnreadable = El archivo está dañado o no es de Word, PowerPoint o Exc
 ErrFileTypeRefused = {0}: solo imágenes (PNG, JPG, SVG…) y fuentes.
 McpSignOutFailed = No se pudo cerrar sesión: {0}
 PendingAttachFailed = No se pudieron adjuntar los archivos y las menciones @ al primer mensaje: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = Exportar tokens
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tema de Tailwind v4
+TokenFormatTailwindV3 = Preset de Tailwind v3
+TokenFormatFigma = Variables de Figma
+TokensCopied = {0} copiado
+TokensCopyFailed = No se pudieron copiar los tokens: {0}
+ErrNoTokens = Este sistema de diseño no tiene tokens que exportar.
+ErrTokensUnreadable = El archivo no contiene design tokens que Contour pueda leer (JSON de DTCG o de variables de Figma).
+ErrTokensUnreadableNamed = {0}: el nombre o el valor de este token no se puede usar en CSS.
+ErrTooManyTokens = El archivo tiene más de {0} tokens.
+ErrTokensMissingColours = Los tokens no definen los colores de fondo, de texto y principal.
+TokensJsonHint = También puedes pegar un tokens.json de DTCG o un JSON de variables de Figma.

@@ -1862,3 +1862,17 @@ ErrOfficeUnreadable = 文件已损坏，或不是 Word、PowerPoint、Excel 文�
 ErrFileTypeRefused = {0}：仅支持图片（PNG、JPG、SVG…）和字体。
 McpSignOutFailed = 无法退出登录：{0}
 PendingAttachFailed = 无法将文件和 @ 提及附加到第一条消息：{0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = 导出令牌
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tailwind v4 主题
+TokenFormatTailwindV3 = Tailwind v3 预设
+TokenFormatFigma = Figma 变量
+TokensCopied = 已复制 {0}
+TokensCopyFailed = 无法复制令牌：{0}
+ErrNoTokens = 此设计系统没有可导出的令牌。
+ErrTokensUnreadable = 文件中没有 Contour 能读取的设计令牌（DTCG 或 Figma 变量 JSON）。
+ErrTokensUnreadableNamed = {0}：此令牌的名称或值不能用于 CSS。
+ErrTooManyTokens = 文件中的令牌超过 {0} 个。
+ErrTokensMissingColours = 令牌没有定义背景色、文字色和主色。
+TokensJsonHint = 也可以粘贴 DTCG tokens.json 或 Figma 变量 JSON。

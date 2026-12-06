@@ -1863,3 +1863,17 @@ ErrOfficeUnreadable = فایل آسیب دیده یا فایل Word، PowerPoint
 ErrFileTypeRefused = {0}: فقط تصویر (PNG، JPG، SVG…) و فونت.
 McpSignOutFailed = خروج انجام نشد: {0}
 PendingAttachFailed = پیوست فایل‌ها و اشاره‌های @ به پیام اول انجام نشد: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = خروجی توکن‌ها
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = تم Tailwind v4
+TokenFormatTailwindV3 = پیش‌تنظیم Tailwind v3
+TokenFormatFigma = متغیرهای Figma
+TokensCopied = {0} کپی شد
+TokensCopyFailed = کپی توکن‌ها ممکن نشد: {0}
+ErrNoTokens = این سیستم طراحی توکنی برای خروجی ندارد.
+ErrTokensUnreadable = فایل هیچ توکن طراحی‌ای ندارد که Contour بتواند بخواند (JSON از نوع DTCG یا متغیرهای Figma).
+ErrTokensUnreadableNamed = {0}: نام یا مقدار این توکن در CSS قابل استفاده نیست.
+ErrTooManyTokens = فایل بیش از {0} توکن دارد.
+ErrTokensMissingColours = توکن‌ها رنگ پس‌زمینه، رنگ متن و رنگ اصلی را تعریف نمی‌کنند.
+TokensJsonHint = می‌توانید یک فایل tokens.json از نوع DTCG یا JSON متغیرهای Figma را هم جای‌گذاری کنید.

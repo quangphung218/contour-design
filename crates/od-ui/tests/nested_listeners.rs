@@ -87,8 +87,9 @@ const KEPT: &[Kept] = &[
         "app/ds_page.rs",
         "DsDetail",
         "keydown",
-        3,
-        "the kit tabs' and the More menu's arrows move the focus; the large preview \
+        4,
+        "the kit tabs', the More menu's and the Tokens tab's Export menu's arrows move the focus \
+         (the menus' Escape is stopped in the capture phase by `MenuScrim`); the large preview \
          `Modal` stops Escape before it closes, so the key never reaches the detail it went from",
     ),
     (

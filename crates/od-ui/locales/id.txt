@@ -1857,3 +1857,17 @@ ErrOfficeUnreadable = File rusak, atau bukan file Word, PowerPoint, atau Excel.
 ErrFileTypeRefused = {0}: hanya gambar (PNG, JPG, SVG…) dan font.
 McpSignOutFailed = Tidak dapat keluar: {0}
 PendingAttachFailed = Tidak dapat melampirkan file dan sebutan @ ke pesan pertama: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = Ekspor token
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tema Tailwind v4
+TokenFormatTailwindV3 = Preset Tailwind v3
+TokenFormatFigma = Variabel Figma
+TokensCopied = {0} disalin
+TokensCopyFailed = Tidak dapat menyalin token: {0}
+ErrNoTokens = Design system ini tidak memiliki token untuk diekspor.
+ErrTokensUnreadable = File tidak berisi design token yang dapat dibaca Contour (JSON DTCG atau variabel Figma).
+ErrTokensUnreadableNamed = {0}: nama atau nilai token ini tidak dapat dipakai di CSS.
+ErrTooManyTokens = File berisi lebih dari {0} token.
+ErrTokensMissingColours = Token tidak menentukan warna latar, warna teks, dan warna utama.
+TokensJsonHint = Anda juga dapat menempelkan tokens.json DTCG atau JSON variabel Figma.

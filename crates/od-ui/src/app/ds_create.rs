@@ -228,7 +228,7 @@ pub fn CreateFlow(
         match source.get_untracked() {
             Source::Paste | Source::Css => {
                 let key = if source.get_untracked() == Source::Css {
-                    "css"
+                    pasted.with_untracked(|p| paste_key(p))
                 } else {
                     "designMd"
                 };
@@ -366,6 +366,7 @@ pub fn CreateFlow(
                     Source::Css => view! {
                         {field(T::SourceCss, "dsc-paste", pasted, T::PasteCssPlaceholder, Some("10"))}
                         <p class="muted small">{t(T::CssHint)}</p>
+                        <p class="muted small">{t(T::TokensJsonHint)}</p>
                     }.into_any(),
                     Source::Copy => view! {
                         <label class="field">
@@ -462,6 +463,27 @@ fn BrandPicker(on_pick: Callback<Brand>, on_close: Callback<()>) -> impl IntoVie
     }
 }
 
+/// The import field a paste in the CSS source goes as: a JSON object is a
+/// token file (Figma variables when it names their collections or modes,
+/// else DTCG), anything else CSS variables (#528).
+fn paste_key(text: &str) -> &'static str {
+    let text = text.trim_start();
+    if !text.starts_with('{') {
+        "css"
+    } else if [
+        "\"variableCollections\"",
+        "\"variableModeValues\"",
+        "\"valuesByMode\"",
+    ]
+    .iter()
+    .any(|k| text.contains(k))
+    {
+        "figmaVariables"
+    } else {
+        "dtcg"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,5 +502,23 @@ mod tests {
         assert_eq!(step_index("design"), 1);
         assert_eq!(step_index("tokens"), 2);
         assert_eq!(step_index("checking"), 3);
+    }
+
+    #[test]
+    fn a_pasted_token_file_goes_as_its_format() {
+        assert_eq!(paste_key(":root { --bg: #fff; }"), "css");
+        assert_eq!(paste_key("@theme { --color-primary: red; }"), "css");
+        assert_eq!(
+            paste_key("  { \"color\": { \"bg\": { \"$value\": \"#fff\" } } }"),
+            "dtcg"
+        );
+        assert_eq!(
+            paste_key("{ \"variableCollections\": [] }"),
+            "figmaVariables"
+        );
+        assert_eq!(
+            paste_key("{ \"meta\": { \"variables\": { \"1\": { \"valuesByMode\": {} } } } }"),
+            "figmaVariables"
+        );
     }
 }
