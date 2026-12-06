@@ -188,8 +188,40 @@ async fn mcp_file_tools_and_active_project_over_stdio() {
     .await;
     assert_eq!(
         found["matches"],
-        json!([{ "file": "site/index.html", "line": 2, "snippet": "<p>two</p>" }])
+        json!([{ "file": "site/index.html", "line": 2, "col": 4, "snippet": "<p>two</p>" }])
     );
+    // The daemon's search: accents fold, a regex is one, a bad one says so.
+    let (err, text, _) = call(
+        &client,
+        "write_file",
+        json!({ "project": id, "path": "site/vi.md", "content": "Ngân hàng" }),
+    )
+    .await;
+    assert!(!err, "{text}");
+    let found = ok(
+        &client,
+        "search_files",
+        json!({ "project": id, "query": "ngan hang" }),
+    )
+    .await;
+    assert_eq!(
+        found["matches"],
+        json!([{ "file": "site/vi.md", "line": 1, "col": 1, "snippet": "Ngân hàng" }])
+    );
+    let found = ok(
+        &client,
+        "search_files",
+        json!({ "project": id, "query": "t(wo|hree)", "regex": true }),
+    )
+    .await;
+    assert_eq!(found["matches"].as_array().unwrap().len(), 2, "{found}");
+    let (err, text, _) = call(
+        &client,
+        "search_files",
+        json!({ "project": id, "query": "(x", "regex": true }),
+    )
+    .await;
+    assert!(err && text.contains("regular expression"), "{text}");
 
     // No active project: a clear error naming the 5-minute expiry.
     let (err, text, _) = call(

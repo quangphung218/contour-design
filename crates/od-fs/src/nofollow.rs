@@ -61,7 +61,11 @@ pub(crate) fn read_opened(file: File, limit: u64) -> Result<Option<ReadFile>, Tr
     };
     #[cfg(not(unix))]
     let mode = 0;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(meta.len().min(limit))
+            .unwrap_or(0)
+            .saturating_add(1),
+    );
     // One byte past the limit tells a file too large, however its size
     // changed since `metadata`.
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
@@ -172,6 +176,97 @@ pub fn read_file_under(root: &Path, rel: &Path, limit: u64) -> Result<Option<Rea
             }
         }
         read_file(&at.join(file), limit)
+    }
+}
+
+/// A folder under a root, opened once as [`read_file_under`] opens the
+/// folders on its way (`root` followed, no link below it), to read many of
+/// its files without opening those folders again for each (a project
+/// search reads thousands).
+#[derive(Debug)]
+pub struct DirUnder {
+    #[cfg(unix)]
+    fd: std::os::fd::OwnedFd,
+    #[cfg(not(unix))]
+    path: PathBuf,
+}
+
+impl DirUnder {
+    /// `Ok(None)` when a folder on the way is a link, missing, or not a
+    /// folder, or when `rel` is not a plain relative path (empty: `root`).
+    ///
+    /// # Errors
+    /// [`TreeError::Io`] when one cannot be opened (permission).
+    pub fn open(root: &Path, rel: &Path) -> Result<Option<Self>, TreeError> {
+        let names: Option<Vec<&OsStr>> = rel
+            .components()
+            .map(|c| match c {
+                std::path::Component::Normal(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        let Some(names) = names else {
+            return Ok(None);
+        };
+        #[cfg(unix)]
+        {
+            use nix::errno::Errno;
+            use nix::fcntl::{OFlag, open, openat};
+            use nix::sys::stat::Mode;
+            let dir_flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+            let gone = |e: Errno| matches!(e, Errno::ELOOP | Errno::ENOENT | Errno::ENOTDIR);
+            let mut fd = match open(root, dir_flags, Mode::empty()) {
+                Ok(fd) => fd,
+                Err(e) if gone(e) => return Ok(None),
+                Err(e) => return Err(std::io::Error::from(e).into()),
+            };
+            for dir in names {
+                fd = match openat(&fd, dir, dir_flags | OFlag::O_NOFOLLOW, Mode::empty()) {
+                    Ok(next) => next,
+                    Err(e) if gone(e) => return Ok(None),
+                    Err(e) => return Err(std::io::Error::from(e).into()),
+                };
+            }
+            Ok(Some(Self { fd }))
+        }
+        #[cfg(not(unix))]
+        {
+            let mut at = root.to_path_buf();
+            for dir in names {
+                at.push(dir);
+                if std::fs::symlink_metadata(&at).map_or(true, |m| !m.is_dir()) {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(Self { path: at }))
+        }
+    }
+
+    /// Reads the regular file `name` in this folder as [`read_file`] does
+    /// (no link, no FIFO waited on, at most `limit` bytes); `Ok(None)` as
+    /// it.
+    ///
+    /// # Errors
+    /// As [`read_file`].
+    pub fn read_file(&self, name: &OsStr, limit: u64) -> Result<Option<ReadFile>, TreeError> {
+        if Path::new(name).components().count() != 1 {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        {
+            use nix::fcntl::{OFlag, openat};
+            use nix::sys::stat::Mode;
+            let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+            match openat(&self.fd, name, flags, Mode::empty()) {
+                Ok(opened) => read_opened(File::from(opened), limit),
+                Err(e) if skipped(&std::io::Error::from(e)) => Ok(None),
+                Err(e) => Err(std::io::Error::from(e).into()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            read_file(&self.path.join(name), limit)
+        }
     }
 }
 
@@ -1089,6 +1184,51 @@ mod tests {
         let tree = read_tree(&root, keep_all, u64::MAX).unwrap();
         assert!(tree.files.iter().all(|(p, _)| p != Path::new("fifo")));
         assert_eq!(read_file(&root.join("fifo"), 10).unwrap(), None);
+    }
+
+    /// A folder opened once reads its files as `read_file_under` would: no
+    /// link on the way below the root or at the file, no FIFO waited on,
+    /// nothing past the limit, nothing but a plain name.
+    #[cfg(unix)]
+    #[test]
+    fn a_dir_under_reads_as_read_file_under() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("x.txt"), "outside").unwrap();
+        std::fs::write(root.join("a/b/x.txt"), "inside").unwrap();
+        std::fs::write(root.join("a/b/big.txt"), "0123456789").unwrap();
+        std::os::unix::fs::symlink(outside.join("x.txt"), root.join("a/b/l.txt")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("a/out")).unwrap();
+        nix::unistd::mkfifo(
+            &root.join("a/b/fifo"),
+            nix::sys::stat::Mode::from_bits_truncate(0o644),
+        )
+        .unwrap();
+        let dir = DirUnder::open(&root, Path::new("a/b")).unwrap().unwrap();
+        let read = |name: &str| dir.read_file(OsStr::new(name), 8);
+        assert_eq!(read("x.txt").unwrap().unwrap().bytes, b"inside");
+        assert!(read("l.txt").unwrap().is_none(), "a link at the file");
+        assert!(read("fifo").unwrap().is_none(), "a FIFO");
+        assert!(read("gone").unwrap().is_none());
+        assert!(matches!(read("big.txt"), Err(TreeError::TooLarge)));
+        assert!(read("../b/x.txt").unwrap().is_none(), "a path, not a name");
+        assert!(
+            DirUnder::open(&root, Path::new("a/out")).unwrap().is_none(),
+            "a link below the root"
+        );
+        assert!(DirUnder::open(&root, Path::new("../p")).unwrap().is_none());
+        // The root itself is followed (the user's own link).
+        std::os::unix::fs::symlink(&root, tmp.path().join("root-link")).unwrap();
+        let top = DirUnder::open(&tmp.path().join("root-link"), Path::new(""))
+            .unwrap()
+            .unwrap();
+        assert!(
+            top.read_file(OsStr::new("a"), 5).unwrap().is_none(),
+            "a folder is no file"
+        );
     }
 
     /// A file holding more than its size says (a `/proc` file says 0) is

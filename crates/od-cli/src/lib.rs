@@ -204,6 +204,27 @@ enum FilesCommand {
     },
     /// Delete a file.
     Delete { project: String, path: String },
+    /// Find text in every file of a project (case and accents folded, as
+    /// the app's search): one `path:line:col: text` line per match.
+    Search {
+        project: String,
+        query: String,
+        /// Match case and accents exactly.
+        #[arg(long)]
+        case: bool,
+        /// Whole words only.
+        #[arg(long)]
+        word: bool,
+        /// The query is a regular expression (never accent-folded).
+        #[arg(long)]
+        regex: bool,
+        /// Only paths matching this glob (`*.css`, `pages/*.html`).
+        #[arg(long)]
+        glob: Option<String>,
+        /// At most this many matches (default 500, at most 1000).
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
 /// The client subcommands the desktop app answers as `<app> <command> …`.
@@ -608,6 +629,43 @@ fn files(client: &Client, cmd: FilesCommand, json: bool) -> anyhow::Result<()> {
                 return print_json(&res);
             }
             println!("wrote {} ({} bytes)", res.file.name, res.file.size);
+        }
+        FilesCommand::Search {
+            project,
+            query,
+            case,
+            word,
+            regex,
+            glob,
+            limit,
+        } => {
+            let limit = limit.map(|n| n.to_string());
+            let mut params: Vec<(&str, &str)> = vec![("q", query.as_str())];
+            for (key, on) in [("case", case), ("word", word), ("regex", regex)] {
+                if on {
+                    params.push((key, "1"));
+                }
+            }
+            if let Some(g) = glob.as_deref() {
+                params.push(("glob", g));
+            }
+            if let Some(n) = limit.as_deref() {
+                params.push(("limit", n));
+            }
+            let res: od_contracts::files::SearchResponse =
+                client.get_json_query(&["api", "projects", &project, "search"], &params)?;
+            if json {
+                return print_json(&res);
+            }
+            for hit in &res.hits {
+                println!("{}:{}:{}: {}", hit.path, hit.line, hit.col, hit.preview);
+            }
+            if res.truncated {
+                eprintln!(
+                    "showing the first {} matches; narrow the search (--glob) or raise --limit",
+                    res.hits.len()
+                );
+            }
         }
         FilesCommand::Delete { project, path } => {
             let res: serde_json::Value =

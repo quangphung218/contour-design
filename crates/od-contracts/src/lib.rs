@@ -12,6 +12,7 @@ pub mod content;
 pub mod error;
 pub mod file_ops;
 pub mod files;
+pub mod glob;
 pub mod next_step;
 pub mod page_fit;
 pub mod preview_tools;
