@@ -472,19 +472,78 @@ fn a_start_out_of_time_leaves_the_turn_without_one() {
 /// bytes.
 #[test]
 fn a_file_stamped_alike_right_after_the_baseline_is_read_again() {
+    // A disk with coarse times (FAT, HFS+, ext3) can write a file again
+    // within one tick and keep every field of its stat; APFS and ext4
+    // move `ctime`, so the rule is held on the stamps themselves.
+    let at = 10_000_000_000;
+    let stamp = |mtime_ns| Stamp {
+        size: 4,
+        mtime_ns,
+        ctime_ns: mtime_ns,
+        ino: 7,
+    };
+    let old = stamp(at - RACY_NS - 1);
+    assert!(stamp_trusted(&old, &old, at), "older than the cache by 2 s");
+    let fresh = stamp(at - RACY_NS + 1);
+    assert!(!stamp_trusted(&fresh, &fresh, at), "within 2 s: read again");
+    assert!(
+        !stamp_trusted(&stamp(at), &stamp(at), at),
+        "taken at the cache's time"
+    );
+    assert!(
+        !stamp_trusted(&old, &Stamp { size: 5, ..old }, at),
+        "another size"
+    );
+    // And the walk takes the file again when its stamp changed.
     let mut c = Case::new();
     c.put("a.css", b"aaaa");
     c.turn(|c| c.put("b.css", b"b{}"));
-    // The user writes `a.css` again, same size, and puts its time back.
-    let mtime = unwrap(fs::metadata(c.dir.join("a.css"))).modified().ok();
     c.put("a.css", b"zzzz");
-    if let Some(t) = mtime {
-        let f = unwrap(fs::File::options().write(true).open(c.dir.join("a.css")));
-        unwrap(f.set_modified(t));
-    }
     let run = c.turn(|c| c.put("a.css", b"agent"));
     unwrap(c.store.undo_turn(&run, None));
     assert_eq!(c.read("a.css").as_deref(), Some(&b"zzzz"[..]));
+}
+
+/// A removal the store refused as not found is done only when nothing is
+/// there now: a folder on the way made a link answers not found too.
+#[test]
+fn a_removal_refused_as_not_found_is_done_only_when_nothing_is_there() {
+    assert_eq!(
+        removal_refused(&StoreError::FileNotFound, || Ok(None)),
+        Ok(())
+    );
+    assert_eq!(
+        removal_refused(&StoreError::FileNotFound, || Ok(Some(b"x".to_vec()))),
+        Err(SkipReason::Failed)
+    );
+    assert_eq!(
+        removal_refused(&StoreError::FileNotFound, || Err(SkipReason::Unreadable)),
+        Err(SkipReason::Failed)
+    );
+    assert_eq!(
+        removal_refused(&StoreError::TrashUnavailable, || Ok(None)),
+        Err(SkipReason::Trash)
+    );
+}
+
+/// A file the turn added, whose folder went since (renamed, maybe to come
+/// back), is not where the turn left it: listed, never taken for undone.
+#[test]
+fn a_file_whose_folder_went_since_is_listed_not_taken_for_undone() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    unwrap(fs::rename(c.dir.join("img"), c.dir.join("pics")));
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert!(
+        undone
+            .skipped
+            .iter()
+            .any(|s| s.path == "img/hero.png" && s.reason == SkipReason::ChangedSince),
+        "{:?}",
+        undone.skipped
+    );
+    assert!(!undone.undone.iter().any(|p| p == "img/hero.png"));
+    assert_eq!(c.read("pics/hero.png"), Some(HERO.to_vec()));
 }
 
 /// The record is the agent's to edit too: a path out of the project or
@@ -498,9 +557,14 @@ fn a_record_naming_no_project_path_acts_on_nothing() {
     let path = c.dir.join(&rel);
     let mut record: Record = unwrap(serde_json::from_slice(&unwrap(fs::read(&path))));
     let blob = record.changes[0].before.clone();
-    for (i, bad) in ["../outside.css", ".file-versions/x.html", "/etc/x"]
-        .iter()
-        .enumerate()
+    for (i, bad) in [
+        "../outside.css",
+        ".file-versions/x.html",
+        "/etc/x",
+        ".hidden/x.css",
+    ]
+    .iter()
+    .enumerate()
     {
         record.changes[i].path = (*bad).to_owned();
         record.changes[i].before = blob.clone();
@@ -512,11 +576,12 @@ fn a_record_naming_no_project_path_acts_on_nothing() {
         .iter()
         .filter(|s| s.reason == SkipReason::BadPath)
         .count();
-    assert_eq!(bad, 3, "{:?}", undone.skipped);
+    assert_eq!(bad, 4, "{:?}", undone.skipped);
     if let Some(outside) = outside {
         assert!(!outside.exists());
     }
     assert!(!c.dir.join(".file-versions/x.html").exists());
+    assert!(!c.dir.join(".hidden/x.css").exists());
 }
 
 /// Saved bytes changed on disk are never restored: the file is listed.

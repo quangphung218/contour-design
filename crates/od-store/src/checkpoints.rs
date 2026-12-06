@@ -507,11 +507,9 @@ fn take(
         if Instant::now() > deadline {
             return Err(NoCheckpoint::Slow);
         }
-        let known = cache.get(path.as_str()).filter(|e| {
-            e.stamp == stamp
-                && stamp.mtime_ns < cache_at_ns.saturating_sub(RACY_NS)
-                && objects.has(&e.digest)
-        });
+        let known = cache
+            .get(path.as_str())
+            .filter(|e| stamp_trusted(&e.stamp, &stamp, cache_at_ns) && objects.has(&e.digest));
         let digest = match known {
             Some(e) => e.digest.clone(),
             None => match objects.keep(&project.join(&path), deadline) {
@@ -679,6 +677,31 @@ fn digests_of(record: &Record) -> HashSet<String> {
 
 /// What one file holds now: `Ok(None)` when nothing is there; a link, a
 /// FIFO, a folder or a file too large to compare is `Unreadable`.
+/// Whether a file stamped `now` still holds what it held when the cache
+/// took it stamped `cached`: the same stamp, and its time older than the
+/// cache by [`RACY_NS`] (a disk with coarse times can write it again
+/// within one tick and keep every field).
+fn stamp_trusted(cached: &Stamp, now: &Stamp, cache_at_ns: i64) -> bool {
+    cached == now && now.mtime_ns < cache_at_ns.saturating_sub(RACY_NS)
+}
+
+/// What a removal the store refused means for the file: not found is also
+/// a folder on the way made a link since the read, so it is done only when
+/// nothing is there now (`there_now` reads again).
+fn removal_refused(
+    e: &StoreError,
+    there_now: impl FnOnce() -> std::result::Result<Option<Vec<u8>>, SkipReason>,
+) -> std::result::Result<(), SkipReason> {
+    match e {
+        StoreError::FileNotFound => match there_now() {
+            Ok(None) => Ok(()),
+            _ => Err(SkipReason::Failed),
+        },
+        StoreError::TrashUnavailable => Err(SkipReason::Trash),
+        _ => Err(SkipReason::Failed),
+    }
+}
+
 fn now_of(project: &Path, name: &str) -> std::result::Result<Option<Vec<u8>>, SkipReason> {
     now_in(project, name).map(|(now, _)| now)
 }
@@ -1055,14 +1078,7 @@ impl Store {
             (Some(_), None) => {
                 match self.delete_file_held(root, project_id, &name, Removal::Trash(self.bin())) {
                     Ok(()) => Ok(()),
-                    // Not found is also a folder on the way made a link since
-                    // the read: done only when nothing is there now.
-                    Err(StoreError::FileNotFound) => match now_of(project, &name) {
-                        Ok(None) => Ok(()),
-                        _ => Err(SkipReason::Failed),
-                    },
-                    Err(StoreError::TrashUnavailable) => Err(SkipReason::Trash),
-                    Err(_) => Err(SkipReason::Failed),
+                    Err(e) => removal_refused(&e, || now_of(project, &name)),
                 }
             }
             // Written over only while it still holds `now` (read again
