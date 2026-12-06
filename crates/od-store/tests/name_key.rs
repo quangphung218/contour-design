@@ -166,7 +166,7 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
     ),
     (
         "crates/od-contracts/src/glob.rs",
-        "a.eq_ignore_ascii_case(b) => go(",
+        "c.eq_ignore_ascii_case(&s[si])",
         Rule::FoldedCompare,
         "`glob_match` searches the listed files: finds names, never \
          decides whether one is taken",
