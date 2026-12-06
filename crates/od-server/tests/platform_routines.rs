@@ -296,7 +296,16 @@ async fn a_failed_routine_run_shows_on_its_project_and_routine() {
             assert_ne!(ran_in, reused, "{mode}: ran in a project of its own");
         }
 
-        let statuses = d.get_json("/api/project-status").await;
+        // The routine's history records the run as it ends; its message
+        // settles a moment later, after the turn's checkpoint (#525).
+        let mut statuses = Value::Null;
+        for _ in 0..200 {
+            statuses = d.get_json("/api/project-status").await;
+            if statuses["statuses"][&ran_in]["value"] == "failed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         assert_eq!(
             statuses["statuses"][&ran_in]["value"], "failed",
             "{mode}: the card shows the failure: {statuses}"
