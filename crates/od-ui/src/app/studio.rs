@@ -3152,7 +3152,7 @@ fn CodeView(ctx: StudioCtx, version: Option<String>) -> impl IntoView {
         let drawn = text.with(|t| matches!(t, Some(Some(Ok(_)))));
         // The text drawn may still be the file shown before: done only
         // once the line is there.
-        if wanted && drawn && ctx.find.scrolled.get_value() != jump {
+        if wanted && drawn {
             request_animation_frame(move || {
                 let line = document()
                     .query_selector(".code-view .code-line.hit")
