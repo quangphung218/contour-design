@@ -132,6 +132,11 @@ impl From<StoreError> for ApiErr {
             StoreError::NoReadPermission => (S::FORBIDDEN, ErrorCode::NoReadPermission),
             StoreError::StorageFull => (S::INSUFFICIENT_STORAGE, ErrorCode::StorageFull),
             StoreError::TrashUnavailable => (S::CONFLICT, ErrorCode::TrashUnavailable),
+            StoreError::CheckpointNotFound => (S::NOT_FOUND, ErrorCode::NotFound),
+            StoreError::TurnNotUndoable(reason) => {
+                return Self::new(S::CONFLICT, ErrorCode::TurnNotUndoable, err.to_string())
+                    .with("reason", reason);
+            }
             _ => {
                 tracing::error!(error = %err, "store error");
                 (S::INTERNAL_SERVER_ERROR, ErrorCode::InternalError)

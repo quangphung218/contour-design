@@ -93,6 +93,9 @@ pub struct Store {
     /// message id → left work. A finished turn's events never change, so
     /// each is read once; only the turns the last poll showed are kept.
     pub(crate) leftover_read: Mutex<std::collections::HashMap<String, bool>>,
+    /// The most a turn's checkpoint may hold its run back at the start
+    /// ([`crate::checkpoints::BUDGET`]; tests set it, #525).
+    pub(crate) checkpoint_budget: std::time::Duration,
 }
 
 /// What [`Store::set_live_runs`] was given: the start (ms since the epoch)
@@ -143,6 +146,7 @@ impl Store {
             long_work: AtomicUsize::new(0),
             live_runs: std::sync::RwLock::new(None),
             leftover_read: Mutex::new(std::collections::HashMap::new()),
+            checkpoint_budget: crate::checkpoints::BUDGET,
         };
         // Images a page write took but never put in its page (the daemon
         // stopped first) are drafts again, before the sweep looks.
@@ -172,6 +176,30 @@ impl Store {
     pub fn with_bin(mut self, bin: Arc<dyn Bin>) -> Self {
         self.bin = bin;
         self
+    }
+
+    /// Gives a turn's checkpoint at most `budget` before its run starts
+    /// (tests: none, to see a turn go on without one).
+    #[must_use]
+    pub fn with_checkpoint_budget(mut self, budget: std::time::Duration) -> Self {
+        self.checkpoint_budget = budget;
+        self
+    }
+
+    /// Whether a run of `project_id` is going now, as the daemon told
+    /// ([`Self::set_live_runs`]; none told: no).
+    pub(crate) fn run_going(&self, project_id: &str) -> bool {
+        let live = self
+            .live_runs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        live.and_then(|f| (f.0)(project_id)).is_some()
+    }
+
+    /// Where a delete the user asked for goes.
+    pub(crate) fn bin(&self) -> &dyn Bin {
+        &*self.bin
     }
 
     /// Tells the store how to learn when the earliest run still going in a
@@ -1088,7 +1116,7 @@ impl Store {
     }
 
     /// [`Self::delete_file`] for a caller holding [`Self::versions_guard`].
-    fn delete_file_held(
+    pub(crate) fn delete_file_held(
         &self,
         root: &ProjectRoot,
         project_id: &str,

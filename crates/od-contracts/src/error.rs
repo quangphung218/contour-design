@@ -86,6 +86,11 @@ pub enum ErrorCode {
     /// An upload of a kind not taken there (a design system takes images
     /// and fonts); `params.name`.
     FileTypeRefused,
+    /// "Undo this turn" (or Redo) cannot run now; `params.reason`:
+    /// `running` (a run of the project is going), `overlapped` (another
+    /// run went at the same time), `state` (already undone, not undone),
+    /// `none` (no checkpoint taken), `linked` (its folder is a link) (#525).
+    TurnNotUndoable,
 }
 
 /// Error payload: `{ "error": { "code": "...", "message": "...",

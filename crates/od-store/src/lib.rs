@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod agent_write_tests;
 pub mod chat;
+pub mod checkpoints;
 pub mod comment_pages;
 pub mod comments;
 pub mod data_dir;

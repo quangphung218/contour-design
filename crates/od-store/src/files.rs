@@ -428,6 +428,8 @@ fn write_atomic_over(
     durability: Durability,
     was: Option<Option<&[u8]>>,
 ) -> Result<Over<()>> {
+    // A turn open now never undoes what the app writes (#525).
+    crate::checkpoints::note_app_write(base, rel, false);
     let (dirs, name) = at::split(Path::new(rel)).map_err(|_| StoreError::InvalidPath)?;
     let dir = Dir::open_made(base, &dirs.iter().collect::<PathBuf>())?;
     if place == Place::CreateStaged {
@@ -842,6 +844,7 @@ pub fn delete_file(root: &ProjectRoot, name: &str, how: Removal<'_>) -> Result<S
     // `B.html` sent for `b.html` deletes `b.html` on every disk, and the
     // name returned is that one, whose history closes.
     let rel = as_on_disk(&root.dir, &validate_project_path(name)?);
+    crate::checkpoints::note_app_write(&root.dir, &rel, false);
     let full = root.resolve(&rel)?;
     // A link, or a file in a linked folder, is not listed: deleting it
     // would delete the file it points to.
@@ -891,6 +894,8 @@ pub fn rename_file(
     // `b.html`, the name on disk.
     let old_name = as_on_disk(&root.dir, &validate_project_path(from)?);
     let new_name = renamed_as(root, &old_name, &sanitize_path(to)?);
+    crate::checkpoints::note_app_write(&root.dir, &old_name, false);
+    crate::checkpoints::note_app_write(&root.dir, &new_name, false);
     let source = root.resolve(&old_name)?;
     let source_meta = fs::metadata(&source).map_err(StoreError::from_file_io)?;
     if !source_meta.is_file() {
@@ -1018,6 +1023,8 @@ fn refuse_link(root: &ProjectRoot, rel: &str) -> Result<()> {
 /// rename moved it (`sidecar_moved`): one found at `now` otherwise is another
 /// file's, left by a file gone outside the app.
 pub fn put_back(root: &ProjectRoot, now: &str, was: &str, sidecar_moved: bool) {
+    crate::checkpoints::note_app_write(&root.dir, now, false);
+    crate::checkpoints::note_app_write(&root.dir, was, false);
     let back = |from: &str, to: &str| at::rename(&root.dir, Path::new(from), Path::new(to));
     if back(now, was).is_err() || !sidecar_moved {
         return;
@@ -1177,6 +1184,7 @@ pub fn delete_folder(
     if rel.split('/').any(|s| s.starts_with('.')) {
         return Err(StoreError::ReservedPath);
     }
+    crate::checkpoints::note_app_write(&root.dir, &rel, true);
     let full = root.resolve(&rel)?;
     let meta = fs::symlink_metadata(&full).map_err(StoreError::from_file_io)?;
     // A link (or a folder in a linked one) is not a listed folder: the
@@ -1218,6 +1226,8 @@ pub fn move_folder(
     {
         return Err(StoreError::ReservedPath);
     }
+    crate::checkpoints::note_app_write(&root.dir, &from, true);
+    crate::checkpoints::note_app_write(&root.dir, &to, true);
     let source = root.resolve(&from)?;
     let meta = fs::symlink_metadata(root.dir.join(&from)).map_err(StoreError::from_file_io)?;
     // A folder in a linked folder is not listed: the folder that would
