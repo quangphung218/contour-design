@@ -1,10 +1,11 @@
 //! File version history (spec 1.2): list the versions of the previewed HTML
 //! file by source (AI, manual, restore), view one, restore it.
 
+use super::compare::{Comparing, compare_pair, toggle_pick};
 use super::file_state::ReadState;
 use super::icons::{Glyph, icon};
 use super::studio::{StudioCtx, ViewedVersion, is_html_path};
-use super::tasks::Tasks;
+use super::tasks::{Tasks, live};
 use super::{ago, api};
 use crate::i18n::{T, t, tf};
 use leptos::prelude::*;
@@ -39,8 +40,31 @@ fn version_note(v: &FileVersion, list: &[FileVersion]) -> Option<String> {
     }
 }
 
-fn versions_url(ctx: StudioCtx, path: &str) -> String {
+pub(super) fn versions_url(ctx: StudioCtx, path: &str) -> String {
     format!("{}/files/{}/versions", ctx.base(), api::file_path(path))
+}
+
+/// Restores version `id` of `path` (the file the version is of, never
+/// another file picked since): the list, the bar over a version on view
+/// and the compare view all go through here, so they write and answer
+/// alike. The Studio's task: a restore asked for shows even if the panel
+/// or the compare view closes.
+pub(super) fn restore_version(ctx: StudioCtx, path: String, id: String) {
+    ctx.tasks.spawn(async move {
+        let url = format!("{}/{}/restore", versions_url(ctx, &path), api::seg(&id));
+        match api::post::<_, RestoreVersionResponse>(&url, &RestoreVersionRequest::default()).await
+        {
+            Ok(r) => {
+                // "Saved to … as v…" names the version the restore wrote.
+                ctx.tools.saved(&r.file.path, r.version.version);
+                ctx.back_to_live();
+                ctx.reload_preview();
+                // A restore of another slide order moved the comments.
+                ctx.reload_comments();
+            }
+            Err(e) => ctx.notice.set(Some(ctx.failed_to(T::RestoreFailed, &e))),
+        }
+    });
 }
 
 #[component]
@@ -72,13 +96,16 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
             }
         });
     };
-    // Refresh when the file or its content changes; another file's list is
-    // not kept.
+    // The versions picked to compare, by id, in the order picked.
+    let picked = RwSignal::new(Vec::<String>::new());
+    // Refresh when the file or its content changes; another file's list
+    // (and what was picked in it) is not kept.
     Effect::new(move |shown: Option<Option<String>>| {
         let active = ctx.active();
         ctx.preview_rev.track();
         if shown.is_some_and(|s| s != active) {
             versions.set(ReadState::default());
+            picked.set(Vec::new());
         }
         reload();
         active
@@ -118,24 +145,18 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
         });
     };
     // `path`: the file the version is of, never another file picked since.
-    let restore = move |path: String, id: String| {
-        // The Studio's: a restore asked for shows even if the panel closes.
-        ctx.tasks.spawn(async move {
-            let url = format!("{}/{}/restore", versions_url(ctx, &path), api::seg(&id));
-            match api::post::<_, RestoreVersionResponse>(&url, &RestoreVersionRequest::default())
-                .await
-            {
-                Ok(r) => {
-                    // "Saved to … as v…" names the version the restore wrote.
-                    ctx.tools.saved(&r.file.path, r.version.version);
-                    ctx.back_to_live();
-                    ctx.reload_preview();
-                    // A restore of another slide order moved the comments.
-                    ctx.reload_comments();
-                }
-                Err(e) => ctx.notice.set(Some(ctx.failed_to(T::RestoreFailed, &e))),
-            }
-        });
+    let restore = move |path: String, id: String| restore_version(ctx, path, id);
+
+    let pair = Memo::new(move |_| {
+        versions.with(|v| {
+            v.value()
+                .and_then(|list| picked.with(|p| compare_pair(p, list)))
+        })
+    });
+    let compare = move |_| {
+        if let (Some((a, b)), Some(path)) = (pair.get_untracked(), ctx.active_untracked()) {
+            ctx.comparing.set(Some(Comparing { path, a, b }));
+        }
     };
 
     let panel = NodeRef::<leptos::html::Aside>::new();
@@ -163,6 +184,17 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
                     </div>
                 }
             })}
+            <div class="compare-pick">
+                <button
+                    class="btn small"
+                    data-testid="compare-open"
+                    disabled=move || pair.with(Option::is_none)
+                    on:click=compare
+                >
+                    {icon(Glyph::Split)}
+                    {move || if picked.with(Vec::len) == 1 { t(T::CompareWithCurrent) } else { t(T::Compare) }}
+                </button>
+            </div>
             <ul class="version-list">
                 {move || match versions.with(|v| (v.value().cloned(), v.error().map(str::to_owned))) {
                     (None, None) => view! { <li class="empty small">{t(T::Loading)}</li> }.into_any(),
@@ -190,6 +222,11 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
                             let current = v.current;
                             let id = v.id.clone();
                             let shown = v.clone();
+                            let pick_id = v.id.clone();
+                            let is_picked = {
+                                let id = v.id.clone();
+                                move || picked.with(|p| p.contains(&id))
+                            };
                             view! {
                                 <li class="version" data-testid="version" data-version=v.version.to_string()>
                                     <div class="version-head">
@@ -202,6 +239,16 @@ pub fn VersionsPanel(ctx: StudioCtx) -> impl IntoView {
                                     {note.map(|n| view! { <p class="version-note" data-testid="version-note">{n}</p> })}
                                     {v.prompt.clone().map(|p| view! { <p class="version-prompt">{p}</p> })}
                                     <div class="row">
+                                        <label class="version-pick small">
+                                            <input
+                                                type="checkbox"
+                                                data-testid="version-compare"
+                                                prop:checked=is_picked
+                                                on:change=live(move |_| picked.update(|p| toggle_pick(p, &pick_id)))
+                                            />
+                                            {t(T::Compare)}
+                                        </label>
+                                        <span class="spacer"></span>
                                         <button class="btn small ghost" data-testid="version-view" on:click=move |_| view_version(shown.clone())>
                                             {icon(Glyph::Eye)}
                                             {t(T::View)}

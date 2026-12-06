@@ -58,7 +58,7 @@ Priority levels:
 | Tweaks panel | The artifact declares its own parameter panel; the host shows it | `design-templates/tweaks/`, `srcdoc.ts` (`od:tweaks-*`) [S] | P2 |
 | Palette swap | Quickly swap the preview palette among 5 presets | `srcdoc.ts` (palette bridge) [S] | P2 |
 | Annotation drawing | Draw over the preview and send a screenshot to the agent | `components/PreviewDrawOverlay.tsx` [S] | P2 |
-| File version history | Version list by source (AI, manual, restore); view, restore | `apps/daemon/src/project-file-versions.ts`, `FileViewer.tsx` [S] | P1 |
+| File version history | Version list by source (AI, manual, restore); view, restore; compare two (side by side, overlay, source diff; #526) | `apps/daemon/src/project-file-versions.ts`, `FileViewer.tsx` [S] | P1 |
 | Artifact lint | Regex lint for "AI slop" patterns (purple gradients, emoji as icons, made-up stats…), results returned to the agent | `apps/daemon/src/lint-artifact.ts` [S] | P2 |
 | Post-run deliverable check | Checks whether the run actually created or touched an output file of the right type | `apps/daemon/src/run-deliverable-validation.ts` [S] | P1 |
 
@@ -185,7 +185,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   | Project | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/:id`, `POST .../duplicate` |
   | File | `GET/POST .../files`, `GET .../files/<path>`, `POST .../files/rename`, `DELETE .../files/<path>`, `POST .../upload` |
   | Preview | `GET .../raw/<path>` (Range, ETag; `?still=1`: HTML without scripts, for covers), `GET .../preview-url`, `GET .../preview/<scope>/<path>` |
-  | Version | `GET/POST .../files/<path>/versions`, `POST .../versions/:vid/restore` |
+  | Version | `GET/POST .../files/<path>/versions`, `POST .../versions/:vid/restore`, `GET .../versions/diff?a=&b=` (line diff, #526), `GET .../versions/:vid?compare=1` (with the bridge and `bridges/od-compare.js`) |
   | Conversation | `GET/POST .../conversations`, `GET .../conversations/:cid/messages`, `PUT .../messages/:mid` |
   | Run | `POST /api/runs` → 202 `{runId…, skills}` (idempotent on `clientRequestId`; Contour: `skills` as kept on the turn); `POST /api/chat` (creates a run and streams in the response); `GET /api/runs/:id/events` (SSE); `POST /api/runs/:id/cancel`; `POST /api/runs/:id/steer` |
   | Project events | `GET /api/projects/:id/events` (SSE: `ready`, `file-changed {path, kind: add/change/unlink}`, `reload-all`, `conversation-created`) |

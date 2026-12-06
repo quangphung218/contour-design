@@ -1201,6 +1201,43 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .version-note { margin: 0; font-size: var(--text-xs); color: var(--color-text); overflow-wrap: anywhere; }
 .version-prompt { margin: 0; font-size: var(--text-xs); color: var(--color-text-secondary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .version .row { gap: var(--space-1); }
+.version-pick { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-text-secondary); cursor: pointer; }
+.compare-pick { display: flex; padding: var(--space-2) var(--space-2) 0; }
+.compare-pick .btn { flex: 1; justify-content: center; }
+/* Version compare (#526): a dialog nearly the window's size. */
+.dialog.compare { width: min(1400px, 100%); height: calc(100vh - 2 * var(--space-8)); display: flex; flex-direction: column; overflow: hidden; }
+.compare-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-5) 0; }
+.compare-amount { display: inline-flex; align-items: center; gap: var(--space-1-5); color: var(--color-text-secondary); }
+.compare-slides { gap: var(--space-1); align-items: center; }
+.compare-slides kbd { margin-left: var(--space-1); }
+.compare-note { margin: var(--space-1) var(--space-5) 0; }
+.compare-stage { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); padding: var(--space-3) var(--space-5) var(--space-5); }
+.compare-side { display: flex; flex-direction: column; min-height: 0; min-width: 0; gap: var(--space-1-5); }
+.compare-side-head { display: flex; align-items: center; gap: var(--space-1-5); font-size: var(--text-sm); }
+.compare-box { position: relative; flex: 1; min-height: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; background: #fff; }
+.compare-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+.compare-wait { padding: var(--space-3); }
+/* Overlay: both sides in one cell, B over A; A's head on the left half,
+   B's on the right. Outside B's frame (clipped by the split) the pointer
+   reaches A. */
+.compare-stage.overlaid { grid-template-columns: 1fr; }
+.compare-stage.overlaid .compare-side { grid-area: 1 / 1; }
+.compare-stage.overlaid .compare-side:first-child .compare-side-head { width: calc(50% - var(--space-2)); }
+.compare-stage.overlaid .compare-side:last-child { z-index: 1; pointer-events: none; }
+.compare-stage.overlaid .compare-side:last-child .compare-side-head { margin-left: calc(50% + var(--space-2)); pointer-events: auto; }
+.compare-stage.overlaid .compare-side:last-child .compare-box { background: transparent; border-color: transparent; }
+.compare-stage.overlaid .compare-side:last-child .compare-frame { pointer-events: auto; }
+.compare-source { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-5) var(--space-5); }
+.compare-source > p { margin: 0; }
+.diff-scroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.diff { width: 100%; border-collapse: collapse; font-size: var(--text-xs); line-height: 1.5; }
+.diff td { padding: 0 var(--space-2); vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff td.diff-n { width: 1%; white-space: nowrap; text-align: right; color: var(--color-text-tertiary); user-select: none; }
+.diff td.diff-sign { width: 1%; padding: 0; text-align: center; }
+.diff code { font: inherit; background: none; padding: 0; }
+.diff-add { background: var(--color-success-soft); }
+.diff-del { background: var(--color-danger-soft); }
+.diff-fold td { background: var(--color-surface); color: var(--color-text-secondary); font-style: italic; }
 .viewing { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-2) var(--space-2) 0; padding: var(--space-2-5) var(--space-3); border-radius: var(--radius-md); background: var(--color-accent-soft); color: var(--color-accent-text); }
 .viewing strong { display: inline-flex; align-items: center; gap: var(--space-1-5); }
 .tool-panel { width: 316px; }

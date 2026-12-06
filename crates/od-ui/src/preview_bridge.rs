@@ -288,6 +288,13 @@ pub enum BridgeMsg {
         #[serde(default)]
         urls: Vec<String>,
     },
+    /// The compare view's frame scrolled (`bridges/od-compare.js`): how
+    /// far, as fractions of what can scroll (#526).
+    #[serde(rename = "od:scroll")]
+    Scroll { x: f64, y: f64 },
+    /// `[` or `]` pressed in a compare view's frame (#526).
+    #[serde(rename = "od:compare-key")]
+    CompareKey { key: String },
     #[serde(other)]
     Other,
 }

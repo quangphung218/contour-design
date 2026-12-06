@@ -925,6 +925,27 @@ messages! {
     BackToLive => "Back to live preview", "Về preview hiện tại";
     ViewingVersion => "Viewing v{0}", "Đang xem v{0}";
     RestoreFailed => "Restore failed: {0}", "Không khôi phục được: {0}";
+    Compare => "Compare", "So sánh";
+    CompareWithCurrent => "Compare with current", "So với bản hiện tại";
+    CompareVersions => "Compare v{0} and v{1}", "So sánh v{0} và v{1}";
+    CompareAs => "Compare as", "Kiểu so sánh";
+    SideBySide => "Side by side", "Cạnh nhau";
+    Overlay => "Overlay", "Chồng lên";
+    SourceDiff => "Source", "Mã nguồn";
+    OverlayMode => "Overlay mode", "Kiểu chồng";
+    CompareSplit => "Split", "Chia đôi";
+    CompareFade => "Opacity", "Độ trong";
+    SplitAt => "Split at", "Vị trí chia";
+    OpacityOfB => "Opacity of B", "Độ đậm của B";
+    PrevChange => "Previous change", "Thay đổi trước";
+    NextChange => "Next change", "Thay đổi sau";
+    CompareUnlinked => "Linked scrolling is off: the page is too large", "Không cuộn cùng nhau: trang quá lớn";
+    UnchangedLines => "{0} unchanged lines", "{0} dòng không đổi";
+    NoChanges => "No changes", "Không có thay đổi";
+    LinesAddedRemoved => "{0} lines added, {1} removed", "thêm {0} dòng, bớt {1} dòng";
+    ChangedSlides => "Slides changed: {0}", "Slide đã đổi: {0}";
+    DiffTruncated => "Showing the first {0} rows", "Chỉ hiện {0} hàng đầu";
+    DiffApproximate => "A large change: a few lines may show as changed that are not", "Thay đổi lớn: vài dòng không đổi có thể hiện là đã đổi";
 
     // Studio: export and handoff
     Export => "Export", "Xuất";

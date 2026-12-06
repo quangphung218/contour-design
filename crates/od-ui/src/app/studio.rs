@@ -429,6 +429,8 @@ pub struct StudioCtx {
     /// Under 480 px: the one pane shown. Opening a file shows the preview.
     pub pane: RwSignal<NarrowPane>,
     pub history_open: RwSignal<bool>,
+    /// Two versions of the page shown, compared (#526).
+    pub comparing: RwSignal<Option<super::compare::Comparing>>,
     /// The Export menu is open (its button, or the Export chip in the chat).
     pub export_open: RwSignal<bool>,
     /// Under 480 px: the preview's edit and zoom tools show, on a row of
@@ -1784,7 +1786,7 @@ impl StudioCtx {
             self.tabs.update(|t| t.cycle(!ev.shift_key()));
             return;
         }
-        if self.switcher_open.get_untracked() || is_editing(ev) {
+        if self.switcher_open.get_untracked() || is_editing(ev) || in_modal(ev) {
             return;
         }
         if key == "Escape" {
@@ -2007,6 +2009,16 @@ fn is_delete_key(ev: &web_sys::KeyboardEvent) -> bool {
     matches!(ev.key().as_str(), "Delete" | "Backspace")
 }
 
+/// Whether the key comes from inside a modal dialog: its keys are its
+/// own (an arrow on the compare view's tabs moves no slide behind it).
+fn in_modal(ev: &web_sys::KeyboardEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .and_then(|el| el.closest("[aria-modal=\"true\"]").ok().flatten())
+        .is_some()
+}
+
 /// Whether `target` is a text field (input, textarea, editable, terminal).
 pub(super) fn is_editing_target(target: Option<web_sys::EventTarget>) -> bool {
     use wasm_bindgen::JsCast;
@@ -2104,6 +2116,7 @@ pub fn Studio() -> impl IntoView {
         switcher_open: RwSignal::new(false),
         pane: RwSignal::new(NarrowPane::Chat),
         history_open: RwSignal::new(false),
+        comparing: RwSignal::new(None),
         export_open: RwSignal::new(false),
         preview_tools_open: RwSignal::new(false),
         viewing: RwSignal::new(None),
@@ -2271,6 +2284,7 @@ pub fn Studio() -> impl IntoView {
             <Show when=move || ctx.switcher_open.get()>
                 <QuickSwitcher ctx=ctx/>
             </Show>
+            {move || ctx.comparing.get().map(|c| view! { <super::compare::CompareView ctx=ctx c=c/> })}
             <NoticeToast ctx=ctx/>
             <FilesToast/>
             <super::project_actions::BrandReady ctx=ctx/>
