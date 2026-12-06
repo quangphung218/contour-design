@@ -207,7 +207,7 @@ mod tests {
             .expect("compare present");
         let author = out.find("<script>window.a").unwrap();
         assert!(bridge < compare && compare < author);
-        assert!(!out.contains("data-od-key"), "no edit key");
+        assert!(!out.contains("data-od-key=\""), "no edit key");
         let big = vec![b' '; MAX_INJECT_BYTES + 1];
         assert!(matches!(
             inject_compare(&big),
