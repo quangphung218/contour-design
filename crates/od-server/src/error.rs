@@ -111,12 +111,13 @@ impl From<StoreError> for ApiErr {
         use StatusCode as S;
         let (status, code) = match &err {
             StoreError::InvalidPath => (S::BAD_REQUEST, ErrorCode::InvalidFileName),
-            StoreError::ReservedPath
-            | StoreError::InvalidId
-            | StoreError::NotHtml
-            | StoreError::NameTooLong
-            | StoreError::BadRequest(_) => (S::BAD_REQUEST, ErrorCode::BadRequest),
-            StoreError::HiddenSegment => (S::FORBIDDEN, ErrorCode::Forbidden),
+            // Worded by the UI in the user's language (#514).
+            StoreError::ReservedPath => (S::BAD_REQUEST, ErrorCode::ReservedFileName),
+            StoreError::HiddenSegment => (S::FORBIDDEN, ErrorCode::ReservedFileName),
+            StoreError::NameTooLong => (S::BAD_REQUEST, ErrorCode::FileNameTooLong),
+            StoreError::InvalidId | StoreError::NotHtml | StoreError::BadRequest(_) => {
+                (S::BAD_REQUEST, ErrorCode::BadRequest)
+            }
             StoreError::PathEscape => (S::FORBIDDEN, ErrorCode::PathEscape),
             StoreError::ProjectNotFound => (S::NOT_FOUND, ErrorCode::ProjectNotFound),
             StoreError::ConversationNotFound => (S::NOT_FOUND, ErrorCode::ConversationNotFound),
@@ -200,6 +201,31 @@ mod tests {
         assert_eq!(e.status, StatusCode::BAD_REQUEST);
         assert_eq!(e.code, ErrorCode::InvalidFileName);
         assert_eq!(e.message, "invalid file name");
+    }
+
+    /// #514: a hidden or reserved path and a name the disk refuses have
+    /// codes of their own, so the UI says them in the user's language.
+    #[test]
+    fn reserved_paths_and_names_too_long_have_their_own_codes() {
+        let reserved = ApiErr::from(StoreError::ReservedPath);
+        assert_eq!(
+            (reserved.status, reserved.code),
+            (StatusCode::BAD_REQUEST, ErrorCode::ReservedFileName)
+        );
+        let hidden = ApiErr::from(StoreError::HiddenSegment);
+        assert_eq!(
+            (hidden.status, hidden.code),
+            (StatusCode::FORBIDDEN, ErrorCode::ReservedFileName)
+        );
+        for long in [
+            ApiErr::from(StoreError::NameTooLong),
+            ApiErr::io(std::io::Error::from(std::io::ErrorKind::InvalidFilename)),
+        ] {
+            assert_eq!(
+                (long.status, long.code),
+                (StatusCode::BAD_REQUEST, ErrorCode::FileNameTooLong)
+            );
+        }
     }
 
     /// QA-085: a refused read has its own code and says "read".

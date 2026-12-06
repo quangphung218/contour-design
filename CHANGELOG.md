@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- A Finder ZIP of a folder opened in Contour imports; reserved or too-long names are refused in your language (#520).
 - A damaged agent-cli-env.json is no longer overwritten by the next Settings save, which deleted every stored agent API key (#521).
 
 ## [0.2.0-beta.88] - 2026-12-06

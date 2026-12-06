@@ -255,6 +255,116 @@ async fn claude_design_zip_becomes_a_project() {
     assert_eq!(before, after, "failed imports leave no project");
 }
 
+/// The ZIP of folder `dir` as Finder ▸ Compress makes it: `ditto` on
+/// macOS; elsewhere every file under `dir/`, hidden ones too.
+fn finder_zip(dir: &std::path::Path) -> Vec<u8> {
+    if cfg!(target_os = "macos") {
+        let out = dir.with_extension("zip");
+        let ok = std::process::Command::new("ditto")
+            .args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
+            .arg(dir)
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        return std::fs::read(out).unwrap();
+    }
+    let top = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let mut files = Vec::new();
+    let mut todo = vec![dir.to_owned()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                let rel = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                files.push((format!("{top}/{rel}"), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    zip_of(&files)
+}
+
+/// #514: a folder opened in Contour holds `.open-design/project.json`;
+/// its Finder ZIP imports as the design alone.
+#[tokio::test]
+async fn a_finder_zip_of_a_folder_opened_in_contour_imports() {
+    let d = common::daemon().await;
+    // Not under the daemon's own temp dir: its `.tmpXXXX` name is hidden.
+    let holder = tempfile::Builder::new().prefix("od-zip").tempdir().unwrap();
+    let site = holder.path().join("site");
+    std::fs::create_dir(&site).unwrap();
+    std::fs::write(site.join("index.html"), "<link href=style.css><p>hi</p>").unwrap();
+    std::fs::write(site.join("style.css"), "p{}").unwrap();
+    let res = d
+        .post(
+            "/api/import/folder",
+            &json!({ "baseDir": site.canonicalize().unwrap() }),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(site.join(".open-design/project.json").is_file());
+
+    let res = import_zip(&d, "site.zip", finder_zip(&site)).await;
+    let status = res.status();
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut written: Vec<&str> = body["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    written.sort_unstable();
+    assert_eq!(written, ["index.html", "style.css"], "{body}");
+    assert_eq!(body["entryFile"], "index.html");
+    let id = body["project"]["id"].as_str().unwrap().to_owned();
+    let files = d.get_json(&format!("/api/projects/{id}/files")).await;
+    let names: Vec<&str> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["name"].as_str())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        names.iter().all(|n| !n.contains("open-design")),
+        "{names:?}"
+    );
+}
+
+/// #514: a name the disk refuses says which entry, with a code the UI
+/// words; no half-made project stays.
+#[tokio::test]
+async fn a_zip_entry_named_too_long_is_named_in_the_refusal() {
+    let d = common::daemon().await;
+    let long = format!("{}.css", "a".repeat(300));
+    let bytes = zip_of(&[("index.html", b"<p>hi</p>"), (long.as_str(), b"p{}")]);
+    let before = d.get_json("/api/projects").await["projects"]
+        .as_array()
+        .unwrap()
+        .len();
+    let res = import_zip(&d, "long.zip", bytes).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "FILE_NAME_TOO_LONG", "{body}");
+    assert_eq!(body["error"]["params"], json!({ "name": long }), "{body}");
+    let after = d.get_json("/api/projects").await["projects"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(before, after);
+}
+
 /// A ZIP whose folder is spelled two ways (`A/logo.png`, `a/index.html`)
 /// is written into the first folder on every disk, so the entry page is
 /// `A/index.html`: the name on disk, not the one in the archive.
