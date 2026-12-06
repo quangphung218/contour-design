@@ -6,8 +6,9 @@
 //! Values stay CSS text: a DTCG `$value` is the CSS value with `var(--x)`
 //! written `{group.x}`, the string form Style Dictionary and Tokens Studio
 //! read, so a round trip gives back the same CSS. Light and dark: a block
-//! whose selector or at-rule names `dark` (`.dark`, `[data-theme="dark"]`,
-//! `@media (prefers-color-scheme: dark)`) binds the dark mode.
+//! whose selector or at-rule names `dark` as a condition that holds
+//! (`.dark`, `[data-theme="dark"]`, `@media (prefers-color-scheme: dark)`;
+//! not `:root:not(.dark)`) binds the dark mode.
 
 use super::{COMMENT_RE, Token, group_of, is_color};
 use regex::{Captures, Regex};
@@ -132,10 +133,59 @@ fn resolve<'a>(value: &str, look: &dyn Fn(&str) -> Option<&'a str>, depth: u8) -
         .into_owned()
 }
 
+/// Whether a block's selector or at-rule prelude binds the dark mode:
+/// `dark` named as a condition that holds (`.dark`, `[data-theme="dark"]`,
+/// `@media (prefers-color-scheme: dark)`), never inside `:not(…)`, a
+/// media `not (…)` or a media query that starts with `not`.
+fn selector_is_dark(prelude: &str) -> bool {
+    let p = prelude.trim().to_ascii_lowercase();
+    match p.strip_prefix("@media") {
+        Some(queries) => queries.split(',').any(|q| {
+            let q = q.trim_start();
+            !(q.starts_with("not ") || q.starts_with("not(")) && names_dark(q)
+        }),
+        None => names_dark(&p),
+    }
+}
+
+/// Whether `text` says `dark` outside each `:not(…)` and `not (…)` group
+/// (nested brackets counted).
+fn names_dark(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let word_start = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'-');
+        let open = (word_start && b[i..].starts_with(b"not"))
+            .then(|| i + 3 + text[i + 3..].len() - text[i + 3..].trim_start().len())
+            .filter(|&j| b.get(j) == Some(&b'('));
+        let Some(j) = open else {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        };
+        let mut depth = 0usize;
+        i = j;
+        while i < b.len() {
+            match b[i] {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    out.windows(4).any(|w| w == b"dark")
+}
+
 /// The custom properties of `css` by mode, comments stripped. Every
-/// declaration in a block whose selector or at-rule mentions `dark` is
-/// dark; the rest light, the first binding of a name winning (a later
-/// `:root[lang]` or `@media` override does not replace it).
+/// declaration in a block whose selector or at-rule binds dark
+/// ([`selector_is_dark`]) is dark; the rest light, the first binding of a
+/// name winning (a later `:root[lang]` or `@media` override does not
+/// replace it).
 #[must_use]
 pub fn parse_modes(css: &str) -> Modes {
     let clean = COMMENT_RE.replace_all(css, "");
@@ -145,8 +195,7 @@ pub fn parse_modes(css: &str) -> Modes {
     for ch in clean.chars() {
         match ch {
             '{' => {
-                let dark = open.last().copied().unwrap_or(false)
-                    || seg.to_ascii_lowercase().contains("dark");
+                let dark = open.last().copied().unwrap_or(false) || selector_is_dark(&seg);
                 open.push(dark);
                 seg.clear();
             }
@@ -1287,6 +1336,48 @@ mod tests {
         assert_eq!(m.dark.len(), 3);
         // The reduced-motion block is not dark: its token is light.
         assert_eq!(m.value("--motion-fast", false), Some("0ms"));
+    }
+
+    /// `dark` binds the dark mode only as a condition that holds: inside
+    /// `:not(…)` or a negated media query it is the light mode's selector.
+    #[test]
+    fn a_selector_that_rules_dark_out_is_light() {
+        let m = parse_modes(
+            ":root:not(.dark) { --bg: #fff; --fg: #000; --accent: #f00; } .dark { --bg: #000; }",
+        );
+        assert_eq!(m.value("--bg", false), Some("#fff"));
+        assert_eq!(m.value("--bg", true), Some("#000"));
+        assert_eq!(m.value("--accent", false), Some("#f00"));
+        assert_eq!(m.dark.len(), 1);
+        for light in [
+            "html:not([data-theme=\"dark\"])",
+            ":root:where(:not(.dark))",
+            ":root:not(.theme-a, .dark)",
+            "@media not (prefers-color-scheme: dark)",
+            "@media not all and (prefers-color-scheme: dark)",
+            "@media (not (prefers-color-scheme: dark))",
+            "@media (prefers-color-scheme: light)",
+        ] {
+            assert!(!selector_is_dark(light), "{light}");
+            let m = parse_modes(&format!("{light} {{ --bg: #fff; }}"));
+            assert_eq!(m.value("--bg", false), Some("#fff"), "{light}");
+            assert!(m.dark.is_empty(), "{light}");
+        }
+        for dark in [
+            ".dark",
+            "[data-theme=\"dark\"]",
+            "[data-theme=dark] :root",
+            ".theme-dark",
+            // A class named so is taken as the dark mode's, as before.
+            ".btn-dark",
+            "@media (prefers-color-scheme: dark)",
+            "@media (prefers-color-scheme:dark) and (not (prefers-contrast: more))",
+            "@media print, (prefers-color-scheme: dark)",
+            ":root:not(.light).dark",
+            "html:not(.x) .dark",
+        ] {
+            assert!(selector_is_dark(dark), "{dark}");
+        }
     }
 
     #[test]
