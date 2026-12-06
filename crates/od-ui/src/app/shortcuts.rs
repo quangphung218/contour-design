@@ -46,6 +46,7 @@ const GROUPS: [(T, &[(&str, T)]); 5] = [
             ("{m}⇧N", T::NewConversation),
             ("{m}T", T::NewTab),
             ("{m}B", T::ToggleFilesPanel),
+            ("{m}⇧F", T::FindInProject),
             ("{m}W", T::CloseTab),
             ("{m}1…9", T::ShortcutPickTab),
             ("Ctrl+Tab / Ctrl+PageDown", T::ShortcutCycleTabs),

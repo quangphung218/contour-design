@@ -118,6 +118,7 @@ specs=(
   "OD_E2E_BUNDLE_PORT bundle.e2e.mjs"        # + 22; what a first load downloads
   "OD_E2E_FRAMES_PORT frames.e2e.mjs"        # + 23; thumbnails and covers near the view
   "OD_E2E_DETAILS_PORT ui-details.e2e.mjs"   # + 24; tables, narrow Studio, tabs, search, placeholder
+  "OD_E2E_FIND_PORT find.e2e.mjs"            # + 25; find in project (#529)
 )
 # For scripts/tests/e2e_cleanup_test.sh: other scenarios, one spec a line.
 if [ -n "${OD_E2E_SCENARIOS:-}" ]; then

@@ -1,7 +1,8 @@
 //! Studio: chat on the left, the live preview in the middle (the main
 //! area), the file tree on the right, collapsible.
 //! Keyboard: Cmd/Ctrl+P quick switcher, +T tab launcher, +W close tab, +1–9 pick a
-//! tab, Ctrl+Tab cycle, Cmd/Ctrl+B files panel, Cmd/Ctrl+= / - / 0 zoom;
+//! tab, Ctrl+Tab cycle, Cmd/Ctrl+B files panel, Cmd/Ctrl+Shift+F find in project,
+//! Cmd/Ctrl+= / - / 0 zoom;
 //! arrows/Home/End drive a deck, Esc leaves present and comment modes
 //! (spec 1.2). Cmd/Ctrl+K (palette) and ? (shortcuts) are app-wide.
 
@@ -426,6 +427,8 @@ pub struct StudioCtx {
     pub show_notes: RwSignal<bool>,
     pub presenting: RwSignal<bool>,
     pub switcher_open: RwSignal<bool>,
+    /// Find in project (Cmd/Ctrl+Shift+F): its panel and query.
+    pub find: super::find_panel::Find,
     /// Under 480 px: the one pane shown. Opening a file shows the preview.
     pub pane: RwSignal<NarrowPane>,
     pub history_open: RwSignal<bool>,
@@ -1739,6 +1742,10 @@ impl StudioCtx {
         let modifier = ev.ctrl_key() || ev.meta_key();
         if modifier && !ev.alt_key() {
             let handled = match key.to_ascii_lowercase().as_str() {
+                "f" if ev.shift_key() => {
+                    self.find.show();
+                    true
+                }
                 "p" => {
                     self.switcher_open.set(true);
                     true
@@ -2102,6 +2109,7 @@ pub fn Studio() -> impl IntoView {
         show_notes: RwSignal::new(false),
         presenting: RwSignal::new(false),
         switcher_open: RwSignal::new(false),
+        find: super::find_panel::Find::new(),
         pane: RwSignal::new(NarrowPane::Chat),
         history_open: RwSignal::new(false),
         export_open: RwSignal::new(false),
@@ -2260,10 +2268,19 @@ pub fn Studio() -> impl IntoView {
                     </section>
                 </section>
             }>
-                <section class="workspace" class:files-closed=move || !ctx.files_open.get()>
+                <section
+                    class="workspace"
+                    class:files-closed=move || !ctx.files_open.get() && !ctx.find.open.get()
+                    class:finding=move || ctx.find.open.get()
+                >
                     <PreviewPane ctx=ctx/>
-                    <Show when=move || ctx.files_open.get()>
-                        <FilesPanel ctx=ctx/>
+                    // Find takes the files panel's place while it is open.
+                    <Show when=move || ctx.find.open.get() fallback=move || view! {
+                        <Show when=move || ctx.files_open.get()>
+                            <FilesPanel ctx=ctx/>
+                        </Show>
+                    }>
+                        <super::find_panel::FindPanel ctx=ctx/>
                     </Show>
                     <SideChatPanel ctx=ctx/>
                 </section>
@@ -3123,6 +3140,22 @@ fn CodeView(ctx: StudioCtx, version: Option<String>) -> impl IntoView {
             Some(api::get_text(&raw).await.map_err(|e| e.to_string()))
         }
     });
+    // A Find result opened here: its line scrolled into view once drawn.
+    Effect::new(move |_| {
+        let wanted = ctx.find.line.with(Option::is_some);
+        let drawn = text.with(|t| matches!(t, Some(Some(Ok(_)))));
+        if wanted && drawn {
+            request_animation_frame(|| {
+                let line = document()
+                    .query_selector(".code-view .code-line.hit")
+                    .ok()
+                    .flatten();
+                if let Some(line) = line {
+                    line.scroll_into_view();
+                }
+            });
+        }
+    });
     view! {
         <div class="code-view" data-testid="code-view">
             {move || match text.get() {
@@ -3133,15 +3166,25 @@ fn CodeView(ctx: StudioCtx, version: Option<String>) -> impl IntoView {
                     let lang = Lang::for_path(&ctx.active_untracked().unwrap_or_default());
                     let colored = highlight(&src, lang);
                     let total = colored.len();
+                    let path = ctx.active_untracked().unwrap_or_default();
                     let lines = colored
                         .into_iter()
                         .take(CODE_LINES)
-                        .map(|line| {
+                        .enumerate()
+                        .map(|(i, line)| {
                             let parts = line
                                 .into_iter()
                                 .map(|(tok, part)| view! { <span class=tok.class()>{part.to_owned()}</span> })
                                 .collect_view();
-                            view! { <span class="code-line">{parts}"\n"</span> }
+                            let n = i + 1;
+                            let path = path.clone();
+                            // The line a Find result opened.
+                            let hit = move || {
+                                ctx.find
+                                    .line
+                                    .with(|l| l.as_ref().is_some_and(|(p, at)| *p == path && *at == n))
+                            };
+                            view! { <span class="code-line" class:hit=hit data-line=n>{parts}"\n"</span> }
                         })
                         .collect_view();
                     view! {

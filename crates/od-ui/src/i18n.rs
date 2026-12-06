@@ -264,6 +264,7 @@ messages! {
     ErrNoHtmlEntry => "The ZIP has no HTML page to open.", "File ZIP không có trang HTML nào để mở.";
     ErrOfficeUnreadable => "The file is damaged, or not a Word, PowerPoint or Excel file.", "File bị hỏng hoặc không phải file Word, PowerPoint, Excel.";
     ErrFileTypeRefused => "{0}: only images (PNG, JPG, SVG…) and fonts.", "{0}: chỉ nhận ảnh (PNG, JPG, SVG…) và font.";
+    ErrInvalidSearchPattern => "Not a valid regular expression. Check the brackets and escapes.", "Biểu thức chính quy không hợp lệ. Hãy kiểm tra dấu ngoặc và ký tự thoát.";
     ErrNotMotion => "This project is not a motion video, so it has no film to render. Make one with Motion on Home.", "Project này không phải video chuyển động nên không có gì để render. Hãy tạo project bằng Motion ở Trang chủ.";
     // What was not done, then why ({0}); an internal failure ends the
     // sentence with "Try again." instead (`api::failure`, QA-081).
@@ -806,6 +807,18 @@ messages! {
     SwitcherEmpty => "No matching files", "Không có file khớp";
     SwitcherResults => "Matching files", "File khớp";
     RecentBadge => "recent", "gần đây";
+    FindInProject => "Find in project", "Tìm trong project";
+    FindPlaceholder => "Find text in every file…", "Tìm chữ trong mọi file…";
+    FindOptions => "Search options", "Tuỳ chọn tìm";
+    FindMatchCase => "Match case and accents", "Phân biệt hoa thường và dấu";
+    FindWholeWord => "Whole word", "Nguyên từ";
+    FindRegex => "Regular expression (accents not folded)", "Biểu thức chính quy (không bỏ dấu)";
+    FindResults => "Search results", "Kết quả tìm";
+    FindNone => "No matches", "Không tìm thấy";
+    FindSummary => "Matches: {0} · Files: {1}", "Kết quả: {0} · File: {1}";
+    FindTruncated => "Only the first {0} matches are shown. Narrow the search.", "Chỉ hiện {0} kết quả đầu. Hãy thu hẹp từ khoá.";
+    FindShowInPreview => "Show in preview", "Xem trong preview";
+    FindSearching => "Searching…", "Đang tìm…";
 
     // Studio: preview
     Preview => "Preview", "Preview";

@@ -31,6 +31,7 @@ enum Action {
     Shortcuts,
     QuickOpen,
     ToggleFiles,
+    FindInProject,
     ToggleCode,
     Comment,
     Terminal,
@@ -147,6 +148,10 @@ fn commands(
                     Action::ToggleFiles,
                 ),
                 &format!("{m}B"),
+            ),
+            with_keys(
+                command(s, t(T::FindInProject), Glyph::Search, Action::FindInProject),
+                &format!("{m}⇧F"),
             ),
             command(s, t(T::TogglePreviewCode), Glyph::Code, Action::ToggleCode),
             command(s, t(T::CommentMode), Glyph::Comment, Action::Comment),
@@ -291,6 +296,11 @@ pub fn CommandPalette() -> impl IntoView {
             Action::ToggleFiles => {
                 if let Some(ctx) = studio {
                     ctx.toggle_files();
+                }
+            }
+            Action::FindInProject => {
+                if let Some(ctx) = studio {
+                    ctx.find.show();
                 }
             }
             Action::ToggleCode => {
