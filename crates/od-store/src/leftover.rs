@@ -391,6 +391,13 @@ mod tests {
             "todos not a list: the plan"
         );
         assert_eq!(
+            left(
+                r#"[{"type":"tool_use","name":"TodoWrite","input":{"todos":[],"plan":[{"status":"pending"}]}}]"#
+            ),
+            Some(false),
+            "an empty todo list is the plan"
+        );
+        assert_eq!(
             left(r#"[["usage",null,"max_tokens"]]"#),
             Some(false),
             "a list is no event"
