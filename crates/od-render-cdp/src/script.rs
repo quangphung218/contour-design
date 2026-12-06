@@ -29,7 +29,8 @@ pub enum Animations {
 }
 
 /// `async function` that ends every finite animation and transition
-/// (CSS, Web Animations) and pauses the infinite ones where they are, then
+/// (CSS, Web Animations) and pauses the infinite ones at their start (the
+/// same frame in every tab and every export, #532), then
 /// waits two frames; again while that started new ones (a transition set
 /// off by an `animationend` or by a script on load), up to 5 rounds.
 /// `document.getAnimations()` leaves out shadow trees and frames, so the
@@ -67,6 +68,7 @@ fn finish_animations_fn() -> &'static str {
             if (a.playState !== 'finished') { a.finish(); ended++; }
           } else if (a.playState !== 'paused') {
             a.pause();
+            a.currentTime = 0;
           }
         } catch (_) {}
       }

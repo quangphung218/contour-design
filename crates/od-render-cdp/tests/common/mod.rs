@@ -71,3 +71,25 @@ pub fn pixel(png: &[u8], x: usize, y: usize) -> [u8; 3] {
     let i = (y * rgb.width as usize + x) * 3;
     [rgb.pixels[i], rgb.pixels[i + 1], rgb.pixels[i + 2]]
 }
+
+/// How close two PNGs of one size are: PSNR over their RGB bytes, in dB
+/// (infinite when equal).
+pub fn psnr(a: &[u8], b: &[u8]) -> f64 {
+    if a == b {
+        return f64::INFINITY;
+    }
+    let (a, b) = (decode_rgb(a).unwrap(), decode_rgb(b).unwrap());
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let sum: u64 = a
+        .pixels
+        .iter()
+        .zip(&b.pixels)
+        .map(|(x, y)| u64::from(x.abs_diff(*y)).pow(2))
+        .sum();
+    if sum == 0 {
+        return f64::INFINITY;
+    }
+    #[allow(clippy::cast_precision_loss)] // far below 2^52
+    let mse = sum as f64 / a.pixels.len() as f64;
+    10.0 * (255.0_f64.powi(2) / mse).log10()
+}

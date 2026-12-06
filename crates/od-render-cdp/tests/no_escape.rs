@@ -11,7 +11,7 @@ use crate::common;
 
 use od_export::image::decode_rgb;
 use od_export::renderer::frame_file_name;
-use od_export::{CaptureOptions, FrameOptions, RenderTarget, Renderer};
+use od_export::{CaptureOptions, DeckMode, FrameOptions, RenderTarget, Renderer};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -163,6 +163,60 @@ window.__timelines = {{ main: {{ duration: () => 2, pause() {{}}, seek(t) {{}} }
             "{tabs} tabs: the local file was rendered in frames {red:?}"
         );
     }
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "a tab reached 127.0.0.1:{port}"
+    );
+}
+
+/// A deck's slides and layouts come from extra tabs too (#524), each with
+/// the first tab's request gate. Eight slides, each framing a local red
+/// file, and a script asking the listener, captured in four tabs: no slide
+/// shows red, the listener gets nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deck_tabs_cannot_frame_local_files_or_reach_ip_literals() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let outside = tempfile::tempdir().unwrap();
+    let local_url = red_local_file(outside.path());
+    let (port, hits) = counting_listener();
+
+    let dir = tempfile::tempdir().unwrap();
+    let slides: String = (1..=8)
+        .map(|n| {
+            format!(r#"<section class="slide"><iframe src="{local_url}?{n}"></iframe></section>"#)
+        })
+        .collect();
+    let page = dir.path().join("index.html");
+    std::fs::write(
+        &page,
+        format!(
+            r#"<!doctype html><head><style>
+body{{margin:0}} .slide{{width:640px;height:360px;background:rgb(0,0,255)}}
+iframe{{border:0;width:100%;height:100%}}
+</style></head><body>{slides}
+<script>
+for (const host of ["127.0.0.1", "localhost"]) fetch(`http://${{host}}:{port}/ping`).catch(() => {{}});
+</script></body>"#
+        ),
+    )
+    .unwrap();
+    let target = RenderTarget::new(page);
+    let four = renderer.clone().with_frame_tabs(4);
+    let slides = four.render_slides(&target, DeckMode::Deck).await.unwrap();
+    assert_eq!(slides.images.len(), 8);
+    let red: Vec<usize> = (0..slides.images.len())
+        .filter(|&i| is_red(center(&slides.images[i])))
+        .collect();
+    assert!(
+        red.is_empty(),
+        "the local file was rendered in slides {red:?}"
+    );
+    assert_eq!(four.extract_layouts(&target).await.unwrap().len(), 8);
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
