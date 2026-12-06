@@ -257,12 +257,13 @@ function dropFilms(dir) {
   }
 }
 async function partExport() {
-  const { deck10, motion } = ids();
-  for (const kind of ['pdf', 'pptx']) {
+  const { deck10, deck40, motion } = ids();
+  // PDF prints once; PPTX captures each slide, in up to four tabs (#524).
+  for (const [kind, name, deck] of [['pdf', 'deck10', deck10], ['pptx', 'deck10', deck10], ['pptx', 'deck40', deck40]]) {
     const t = []; let size = 0;
-    for (let i = 0; i < N; i++) { const [ms, n] = await timeExport(deck10.id, kind, { fileName: 'index.html', deck: true }); t.push(ms); size = n; }
-    save(`export_${kind}_deck10`, { ...stat(t), bytes: size });
-    metric(`export_${kind}_deck10`, med(t));
+    for (let i = 0; i < N; i++) { const [ms, n] = await timeExport(deck.id, kind, { fileName: 'index.html', deck: true }); t.push(ms); size = n; }
+    save(`export_${kind}_${name}`, { ...stat(t), bytes: size });
+    metric(`export_${kind}_${name}`, med(t));
   }
   // MP4, 8 s at 1080p30: first with nothing kept (captured and encoded),
   // then again from the same source (handed over from the cache).

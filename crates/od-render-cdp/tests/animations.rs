@@ -163,6 +163,19 @@ async fn exports_wait_for_entrance_animations() {
         serde_json::json!([["spin", "paused"]]),
         "animations after settling"
     );
+    // The spinner holds at its start, not wherever the clock was: a deck
+    // captured in several tabs then shows each slide as one tab does (#532).
+    let times = renderer
+        .evaluate(
+            &page,
+            "document.getAnimations().filter((a) => a.animationName === 'spin').map((a) => a.currentTime)",
+        )
+        .await
+        .unwrap();
+    let at_start = times
+        .as_array()
+        .is_some_and(|t| t.len() == 1 && t[0].as_f64() == Some(0.0));
+    assert!(at_start, "spinner time after settling: {times}");
 
     // --- A deck: each slide's title is in place when that slide is taken.
     let deck = write(dir.path(), "deck.html", &deck_html());

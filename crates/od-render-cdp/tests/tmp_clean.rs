@@ -207,6 +207,15 @@ async fn inner_renders() {
         .render_frames(&film, frames(4000), &dir.path().join("failed"))
         .await;
     assert!(failed.is_err(), "{failed:?}");
+    // A deck's slides in four tabs, each in a context of its own, and in
+    // four tabs one of which fails on its first slide.
+    let deck = dir.path().join("deck.html");
+    std::fs::write(&deck, DECK_FAILS_ON_SLIDE_8).unwrap();
+    let deck = RenderTarget::new(deck);
+    let failed = four.render_slides(&deck, DeckMode::Auto).await;
+    assert!(failed.is_err(), "{failed:?}");
+    let failed = four.extract_layouts(&deck).await;
+    assert!(failed.is_err(), "{failed:?}");
     // Fails after Chrome started: the page file is gone.
     let missing = RenderTarget::new(dir.path().join("missing.html"));
     assert!(renderer.print_pdf(&missing, DeckMode::Auto).await.is_err());
@@ -236,4 +245,18 @@ window.__timelines = { main: {
     document.getElementById("bar").style.width = (t * 80) + "px";
   },
 } };
+</script></body></html>"#;
+
+/// Nine slides; showing slide 8, the first of the last of four tabs, throws.
+const DECK_FAILS_ON_SLIDE_8: &str = r#"<!doctype html><html><head><style>
+body{margin:0} .slide{width:960px;height:540px;background:#fff}
+</style></head><body>
+<section class="slide">1</section><section class="slide">2</section><section class="slide">3</section>
+<section class="slide">4</section><section class="slide">5</section><section class="slide">6</section>
+<section class="slide">7</section><section class="slide" id="broken">8</section><section class="slide">9</section>
+<script>
+document.getElementById('broken').setAttribute = function (name, value) {
+  if (name === 'data-od-capture-active') throw new Error('slide 8 broke');
+  return Element.prototype.setAttribute.call(this, name, value);
+};
 </script></body></html>"#;
