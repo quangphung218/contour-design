@@ -55,6 +55,12 @@ pub enum ErrorCode {
     /// The file or folder name is not allowed (empty, `..`, a reserved or
     /// absolute path).
     InvalidFileName,
+    /// The path is in a hidden folder or one of Contour's own
+    /// (`.open-design`, `.file-versions`): not a file of the design (#514).
+    ReservedFileName,
+    /// The disk refuses the name: too long, or not allowed there;
+    /// `params.name` when known (#514).
+    FileNameTooLong,
     /// Not a ZIP archive, or one that cannot be read. No `params`: the
     /// zip library's own words stay in `message`.
     NotAnArchive,

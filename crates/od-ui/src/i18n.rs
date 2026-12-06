@@ -250,6 +250,9 @@ messages! {
     // never from the daemon's English (#441).
     ErrInvalidFileName => "The file name is not allowed.", "Tên file không hợp lệ.";
     ErrInvalidFileNameNamed => "{0}: the file name is not allowed.", "{0}: tên file không hợp lệ.";
+    ErrReservedFileName => "Hidden folders and Contour’s own folders (.open-design) cannot be used here.", "Không dùng được thư mục ẩn hay thư mục riêng của Contour (.open-design) ở đây.";
+    ErrFileNameTooLong => "The file name is too long, or not allowed on this disk. Use a shorter name.", "Tên file quá dài hoặc ổ đĩa này không cho phép. Hãy đặt tên ngắn hơn.";
+    ErrFileNameTooLongNamed => "{0}: the file name is too long, or not allowed on this disk. Use a shorter name.", "{0}: tên file quá dài hoặc ổ đĩa này không cho phép. Hãy đặt tên ngắn hơn.";
     ErrNotAnArchive => "The file is not a ZIP archive, or it is damaged.", "File không phải ZIP hoặc đã hỏng.";
     ErrArchiveEncrypted => "The ZIP is password-protected.", "File ZIP có đặt mật khẩu.";
     ErrArchiveEntryRefused => "{0} in the ZIP cannot be imported.", "Không nhập được {0} trong file ZIP.";
