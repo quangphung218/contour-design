@@ -772,3 +772,378 @@ fn the_checkpoint_folder_is_never_listed_or_written_through_the_file_api() {
             .is_err()
     );
 }
+
+/// Sets `name`'s modified time an hour back: a stamp the next start
+/// trusts (older than its baseline by more than [`RACY_NS`]).
+fn age(c: &Case, name: &str) {
+    let file = unwrap(fs::File::options().write(true).open(c.dir.join(name)));
+    let past = std::time::SystemTime::now() - Duration::from_secs(3600);
+    unwrap(file.set_modified(past));
+}
+
+fn blobs(c: &Case) -> Vec<Vec<u8>> {
+    unwrap(fs::read_dir(c.dir.join(OBJECTS)))
+        .flatten()
+        .filter_map(|e| fs::read(e.path()).ok())
+        .collect()
+}
+
+/// A project deleted while a turn's checkpoint is taken (its start, or its
+/// end once the run stopped) waits for it under the project's lock: the
+/// delete answers once, and no `projects/<id>` is left or made again; to
+/// the trash, for good or a folder opened (whose folder stays).
+#[test]
+fn a_project_deleted_while_its_checkpoint_is_taken_waits_for_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for how in ["for good", "trash", "opened"] {
+        for during_end in [false, true] {
+            let folder = unwrap(tempfile::tempdir());
+            let mut c = if how == "opened" {
+                Case::with(Some(folder.path()))
+            } else {
+                Case::new()
+            };
+            c.put("a.css", b"a{}");
+            let run = during_end.then(|| {
+                let run = c.begin();
+                c.put("b.css", b"b{}");
+                run
+            });
+            let read = c.dir.join(if during_end { "b.css" } else { "a.css" });
+            let (tx, rx) = std::sync::mpsc::channel();
+            let done = std::sync::Arc::new(AtomicBool::new(false));
+            let held = std::sync::Arc::clone(&done);
+            read_hook::arm(&read, move || {
+                let _ = tx.send(());
+                std::thread::sleep(Duration::from_millis(300));
+                held.store(true, Ordering::SeqCst);
+            });
+            std::thread::scope(|s| {
+                let taking = s.spawn(|| match &run {
+                    Some(run) => c.store.end_checkpoint(&c.project, run),
+                    None => c.store.begin_checkpoint(&c.project, "run-x"),
+                });
+                unwrap(rx.recv_timeout(Duration::from_secs(20)));
+                let deleted = match how {
+                    "for good" => c.store.delete_project_permanently(&c.project),
+                    _ => c.store.delete_project(&c.project),
+                };
+                assert!(
+                    done.load(Ordering::SeqCst),
+                    "{how}, end {during_end}: the delete went while the checkpoint read"
+                );
+                unwrap(deleted);
+                unwrap(taking.join().map_err(|_| "the checkpoint panicked"));
+            });
+            read_hook::disarm(&read);
+            // A start or an end that comes after finds no project.
+            c.store.begin_checkpoint(&c.project, "run-late");
+            c.store.end_checkpoint(&c.project, "run-late");
+            if how == "opened" {
+                assert!(c.dir.join("a.css").is_file(), "the user's folder stays");
+            } else {
+                assert!(!c.dir.exists(), "{how}, end {during_end}: {:?}", c.dir);
+            }
+            if how == "trash" {
+                assert!(c.trashed().contains(&b"a{}".to_vec()), "{how}");
+            }
+        }
+    }
+}
+
+/// A project whose start does not fit in the budget gets a checkpoint in
+/// a few turns: what each start read stays the baseline, the next reads
+/// the rest; no start holds its run past the budget (#525 🔴 2).
+#[test]
+fn a_project_too_large_for_one_start_gets_its_checkpoint_in_a_few_turns() {
+    let budget = Duration::from_millis(400);
+    let mut c = Case::new();
+    c.store = c.store.with_checkpoint_budget(budget);
+    let names: Vec<String> = (0..30).map(|i| format!("f{i:02}.css")).collect();
+    for name in &names {
+        c.put(name, name.as_bytes());
+        age(&c, name);
+        // Each file takes 50 ms to read: about 8 in one start.
+        read_hook::arm(&c.dir.join(name), || {
+            std::thread::sleep(Duration::from_millis(50));
+        });
+    }
+    let mut got = None;
+    for turn in 0..10 {
+        let at = Instant::now();
+        let run = c.begin();
+        let took = at.elapsed();
+        assert!(
+            took < budget + Duration::from_secs(2),
+            "turn {turn}: the start held the run {took:?}"
+        );
+        c.put(&format!("n{turn}.txt"), b"new");
+        c.end(&run);
+        if unwrap(c.store.turn_checkpoint(&run)).state == CheckpointState::Done {
+            got = Some(turn);
+            break;
+        }
+    }
+    for name in &names {
+        read_hook::disarm(&c.dir.join(name));
+    }
+    let got = got.unwrap_or_else(|| panic!("no checkpoint in 10 turns"));
+    assert!(
+        got >= 1,
+        "one start read all 30: the test no longer needs turns"
+    );
+}
+
+/// A start that reads new files syncs none one by one: it flushes them
+/// once, before its record names them (`F_FULLFSYNC` costs about 4 ms a
+/// file on a Mac: 1,200 files filled the budget).
+#[test]
+fn a_start_flushes_its_new_bytes_once() {
+    let mut c = Case::new();
+    for i in 0..20 {
+        c.put(&format!("f{i}.css"), format!("{i}").as_bytes());
+        age(&c, &format!("f{i}.css"));
+    }
+    let before = FLUSHES.with(std::cell::Cell::get);
+    let run = c.begin();
+    assert_eq!(FLUSHES.with(std::cell::Cell::get) - before, 1);
+    let before = FLUSHES.with(std::cell::Cell::get);
+    c.end(&run);
+    assert_eq!(
+        FLUSHES.with(std::cell::Cell::get) - before,
+        0,
+        "the end read nothing new: nothing to flush"
+    );
+}
+
+/// A blob a crash left short (not synced one by one) under its digest's
+/// name is never trusted for the file: the next start reads the file again
+/// and writes the blob over, so the turn is undone whole.
+#[test]
+fn a_blob_left_short_is_read_again() {
+    let mut c = Case::new();
+    c.put("a.css", b"a{color:red}");
+    age(&c, "a.css");
+    c.turn(|c| c.put("b.css", b"b{}"));
+    let digest = hex::encode(Sha256::digest(b"a{color:red}"));
+    unwrap(fs::write(c.dir.join(OBJECTS).join(&digest), b""));
+    let run = c.turn(|c| unwrap(fs::remove_file(c.dir.join("a.css"))));
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(c.read("a.css").as_deref(), Some(&b"a{color:red}"[..]));
+}
+
+/// A turn with no checkpoint still sweeps the bytes no turn and no
+/// baseline names.
+#[test]
+fn a_turn_with_no_checkpoint_still_sweeps() {
+    let mut c = Case::new();
+    c.put("a.css", b"a{}");
+    c.turn(|c| c.put("a.css", b"b{}"));
+    let stray = c.dir.join(OBJECTS).join("0".repeat(64));
+    unwrap(fs::write(&stray, b"stray"));
+    c.store = c.store.with_checkpoint_budget(Duration::ZERO);
+    let run = c.turn(|c| c.put("a.css", b"c{}"));
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::None
+    );
+    assert!(!stray.exists(), "a blob nothing names stays");
+}
+
+/// A folder on the way made a link right before its file is read: the
+/// read is refused (the folder is opened from the project, no link
+/// followed), nothing outside is saved (redteam #525 🟠 1).
+#[cfg(unix)]
+#[test]
+fn a_folder_made_a_link_before_its_file_is_read_saves_nothing_outside() {
+    let outside = unwrap(tempfile::tempdir());
+    unwrap(fs::write(
+        outside.path().join("secret.txt"),
+        b"OUTSIDE BYTES",
+    ));
+    let mut c = Case::new();
+    c.put("z/secret.txt", b"inside");
+    let run = c.begin();
+    c.put("z/secret.txt", b"inside, changed");
+    let (dir, out) = (c.dir.clone(), outside.path().to_owned());
+    let read = c.dir.join("z/secret.txt");
+    read_hook::arm(&read, move || {
+        if dir.join("z").is_dir() && !dir.join("z").is_symlink() {
+            unwrap(fs::rename(dir.join("z"), dir.join("z-was")));
+            unwrap(std::os::unix::fs::symlink(&out, dir.join("z")));
+        }
+    });
+    c.end(&run);
+    read_hook::disarm(&read);
+    assert!(
+        blobs(&c).iter().all(|b| b != b"OUTSIDE BYTES"),
+        "bytes outside the project were saved"
+    );
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(cp.state, CheckpointState::None);
+}
+
+/// A FIFO or a link put at a file's name right before it is read: never
+/// waited on, never read through (the two flags of `Dir::open_read`).
+#[cfg(unix)]
+#[test]
+fn a_fifo_or_link_at_the_name_when_read_is_not_followed() {
+    let outside = unwrap(tempfile::tempdir());
+    let secret = outside.path().join("secret.txt");
+    unwrap(fs::write(&secret, b"OUTSIDE BYTES"));
+    for fifo in [true, false] {
+        let mut c = Case::new();
+        c.put("a.css", b"a{}");
+        let run = c.begin();
+        c.put("a.css", b"b{}");
+        let (path, secret) = (c.dir.join("a.css"), secret.clone());
+        let at = path.clone();
+        read_hook::arm(&path, move || {
+            if at.is_file() && !at.is_symlink() {
+                unwrap(fs::remove_file(&at));
+                if fifo {
+                    unwrap(nix::unistd::mkfifo(
+                        &at,
+                        nix::sys::stat::Mode::from_bits_truncate(0o644),
+                    ));
+                } else {
+                    unwrap(std::os::unix::fs::symlink(&secret, &at));
+                }
+            }
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                c.store.end_checkpoint(&c.project, &run);
+                let _ = tx.send(());
+            });
+            // A FIFO waited on never returns: open it for writing to let
+            // the test end, then fail.
+            if rx.recv_timeout(Duration::from_secs(20)).is_err() {
+                let _ = fs::OpenOptions::new().write(true).open(&path);
+                panic!("fifo {fifo}: the end waited on the file");
+            }
+        });
+        read_hook::disarm(&path);
+        assert!(
+            blobs(&c).iter().all(|b| b != b"OUTSIDE BYTES"),
+            "fifo {fifo}: read through the link"
+        );
+        assert_eq!(
+            unwrap(c.store.turn_checkpoint(&run)).state,
+            CheckpointState::None,
+            "fifo {fifo}"
+        );
+    }
+}
+
+/// A page renamed in case only (`A.html` → `a.html`) is undone to one
+/// page, `A.html`, and redone to `a.html`: removals go before writes,
+/// writes before makes. On a disk blind to case (APFS) the other order
+/// trashes the page and leaves none (redteam #525 🟠 2).
+#[test]
+fn a_case_only_rename_is_undone_to_one_page() {
+    let mut c = Case::new();
+    c.put("A.html", b"<p>page</p>");
+    let run = c.turn(|c| unwrap(fs::rename(c.dir.join("A.html"), c.dir.join("a.html"))));
+    let pages = |c: &Case| -> Vec<String> {
+        let mut names: Vec<String> = unwrap(fs::read_dir(&c.dir))
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.eq_ignore_ascii_case("a.html"))
+            .collect();
+        names.sort();
+        names
+    };
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(pages(&c), vec!["A.html".to_owned()]);
+    assert_eq!(c.read("A.html").as_deref(), Some(&b"<p>page</p>"[..]));
+    let redone = unwrap(c.store.redo_turn(&run, None));
+    assert!(redone.skipped.is_empty(), "{:?}", redone.skipped);
+    assert_eq!(pages(&c), vec!["a.html".to_owned()]);
+    assert_eq!(c.read("a.html").as_deref(), Some(&b"<p>page</p>"[..]));
+}
+
+/// What a run's own agent writes through the daemon (its tool token,
+/// [`as_agent`]) is the turn's and is undone; the same write as the app's,
+/// or as another run's, is listed as the app's (#525 🟠 5).
+#[test]
+fn what_the_agent_writes_through_the_daemon_is_undone() {
+    let mut c = Case::new();
+    let run = c.begin();
+    as_agent(Some(&run), || {
+        unwrap(
+            c.store
+                .write_file(&c.project, "img/gen.png", HERO, true, None),
+        );
+    });
+    as_agent(Some("another-run"), || {
+        unwrap(
+            c.store
+                .write_file(&c.project, "other.css", b"o{}", true, None),
+        );
+    });
+    unwrap(
+        c.store
+            .write_file(&c.project, "app.css", b"a{}", true, None),
+    );
+    c.end(&run);
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    let app: Vec<(String, bool)> = cp
+        .changes
+        .iter()
+        .map(|ch| (ch.path.clone(), ch.app_written))
+        .collect();
+    assert_eq!(
+        app,
+        vec![
+            ("app.css".to_owned(), true),
+            ("img/gen.png".to_owned(), false),
+            ("other.css".to_owned(), true),
+        ]
+    );
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("img/gen.png"), None);
+    assert!(c.trashed().contains(&HERO.to_vec()));
+    assert_eq!(c.read("app.css").as_deref(), Some(&b"a{}"[..]));
+    assert_eq!(undone.undone, vec!["img/gen.png".to_owned()]);
+}
+
+/// The checkpoint folder tells git to leave it (a project opened from the
+/// user's repository): `.checkpoints/.gitignore` holds `*`.
+#[test]
+fn the_checkpoint_folder_is_ignored_by_git() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    c.seeded_turn();
+    assert_eq!(
+        fs::read(folder.path().join(".checkpoints/.gitignore")).ok(),
+        Some(b"*\n".to_vec())
+    );
+}
+
+/// A record left `running` by a daemon that died is `none` once the next
+/// one starts, and the bytes only its start held go; a turn open now is
+/// left.
+#[test]
+fn a_turn_the_daemon_died_in_is_settled_at_start_up() {
+    let mut c = Case::new();
+    c.put("a.css", b"a{}");
+    let run = c.begin();
+    // Open in this process: left as it is.
+    c.store.settle_interrupted_checkpoint(&run);
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Running
+    );
+    // The process that held it is gone; a later start-up settles it.
+    forget_open(&c.dir, &run);
+    unwrap(fs::remove_file(c.dir.join(BASELINE)));
+    c.store.settle_interrupted_checkpoint(&run);
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(cp.state, CheckpointState::None);
+    assert_eq!(cp.reason.as_deref(), Some("interrupted"));
+    assert!(blobs(&c).is_empty(), "the start's bytes stay");
+}

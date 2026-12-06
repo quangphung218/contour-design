@@ -240,6 +240,40 @@ impl Dir {
         }
     }
 
+    /// Opens the regular file `name` in it for reading: `O_NOFOLLOW` (a
+    /// link there is never read through) and `O_NONBLOCK` (a FIFO there is
+    /// never waited on).
+    ///
+    /// # Errors
+    /// `NotFound` when nothing is there; a link there (`ELOOP` on unix);
+    /// `InvalidInput` for anything but a regular file; the open's.
+    pub fn open_read(&self, name: &OsStr) -> std::io::Result<File> {
+        #[cfg(unix)]
+        let file = {
+            use nix::fcntl::{OFlag, openat};
+            let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+            File::from(openat(
+                &self.fd,
+                name,
+                flags,
+                nix::sys::stat::Mode::empty(),
+            )?)
+        };
+        #[cfg(not(unix))]
+        let file = {
+            self.check()?;
+            let path = self.path.join(name);
+            if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            File::open(path)?
+        };
+        if !file.metadata()?.is_file() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        Ok(file)
+    }
+
     /// Makes the folder `name` in it.
     ///
     /// # Errors

@@ -719,6 +719,13 @@ impl Store {
     fn delete_project_as(&self, id: &str, how: Removal<'_>) -> Result<()> {
         let project = self.get_project(id)?;
         let root = self.project_root(&project)?;
+        // A turn's checkpoint (its start, or its end once the run stopped)
+        // writes in the folder under this lock: the delete waits for it,
+        // and one taken after finds no project (#525).
+        let lock = crate::checkpoints::project_lock(&root.dir);
+        let _held = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if root.imported {
             db::delete_project(&self.conn(), id)?;
             return Ok(());

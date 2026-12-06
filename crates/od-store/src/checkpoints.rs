@@ -12,17 +12,21 @@
 //! stamped (size, mtime, ctime, inode) and each one not stamped alike in
 //! the baseline (or changed too close to when the baseline was taken: a
 //! file system with coarse times) is read once, its bytes kept under their
-//! digest. A turn's start never fails its run: past [`BUDGET`], past
+//! digest, opened from the project folder by folder with no link followed
+//! ([`open_in`]). A turn's start never fails its run: past [`BUDGET`], past
 //! [`MAX_CHECKPOINT_BYTES`] or [`MAX_FILES`], or on any error, the turn has
-//! no checkpoint and goes on. When it ends ([`Store::end_checkpoint`]) the
+//! no checkpoint and goes on (out of time, what it read stays the baseline
+//! for the next turn). When it ends ([`Store::end_checkpoint`]) the
 //! tree is read again, and the difference is the turn's changes, with the
 //! bytes before and after kept: an undo or redo then needs nothing that is
 //! not saved yet.
 //!
 //! What the app itself writes in a project while a turn goes (an upload, a
-//! Save, a restore, a rename, a delete, `od files write`) is noted by the
-//! file functions ([`note_app_write`]): such a file is never undone, it is
-//! listed as written by the app. Two runs of one project at once cannot be
+//! Save, a restore, a rename, a delete) is noted by the file functions
+//! ([`note_app_write`]): such a file is never undone, it is listed as
+//! written by the app. What the turn's own agent asks of the daemon with
+//! its tool token (`od files write`, MCP `write_file`, a media tool) is the
+//! turn's ([`as_agent`]). Two runs of one project at once cannot be
 //! told apart: such a turn is `overlapped`, and is never undone.
 //!
 //! Undo ([`Store::undo_turn`]) writes over a file only while it holds the
@@ -64,7 +68,8 @@ const TURNS: &str = ".checkpoints/turns";
 const BASELINE: &str = ".checkpoints/baseline.json";
 
 /// The most a turn's start may hold its run back: past it the turn has no
-/// checkpoint (what was saved stays, so the next turn goes on from there).
+/// checkpoint, and the files read so far are saved as the baseline, so the
+/// next turn reads only the rest (a large project gets one in a few turns).
 pub const BUDGET: Duration = Duration::from_secs(5);
 /// The most a turn's end may take before its turn is left with none.
 const END_BUDGET: Duration = Duration::from_secs(60);
@@ -265,7 +270,7 @@ fn open_turns() -> std::sync::MutexGuard<'static, Open> {
 
 /// One lock per project folder: a turn's start, end, undo and redo of one
 /// project go one at a time; other projects are not held.
-fn project_lock(dir: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn project_lock(dir: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     LOCKS
         .get_or_init(Mutex::default)
@@ -291,12 +296,40 @@ pub(crate) fn note_app_write(base: &Path, rel: &str, folder: bool) {
     if key.is_empty() || key.split('/').any(|s| s.starts_with('.')) {
         return;
     }
+    let agent = AGENT_RUN.with(|a| a.borrow().clone());
     let mut open = open_turns();
     if let Some(turns) = open.get_mut(base) {
         for turn in turns {
-            turn.app.push((key.clone(), folder));
+            if agent.as_deref() != Some(turn.run_id.as_str()) {
+                turn.app.push((key.clone(), folder));
+            }
         }
     }
+}
+
+thread_local! {
+    /// The run whose agent asked for the writes this thread does now.
+    static AGENT_RUN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f`, the store work of a request run `run`'s agent sent through
+/// the daemon with its own tool token (an MCP `write_file`, `od files
+/// write`, a media tool's file): what it writes is that turn's, not the
+/// app's, so its Undo takes it back (#525). Other turns open in the
+/// project still note it as the app's. `None` runs `f` as the app's.
+pub fn as_agent<R>(run: Option<&str>, f: impl FnOnce() -> R) -> R {
+    struct Reset(Option<String>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let was = self.0.take();
+            AGENT_RUN.with(|a| *a.borrow_mut() = was);
+        }
+    }
+    let Some(run) = run else {
+        return f();
+    };
+    let _reset = Reset(AGENT_RUN.with(|a| a.replace(Some(run.to_owned()))));
+    f()
 }
 
 fn written_by_app(app: &[(String, bool)], path: &str) -> bool {
@@ -390,24 +423,38 @@ fn is_digest(d: &str) -> bool {
 /// (a `.checkpoints` or `objects` that is a link is refused).
 struct Objects {
     dir: Dir,
+    /// A blob was written since the last [`Objects::flush`].
+    wrote: std::cell::Cell<bool>,
 }
 
 impl Objects {
     fn open(project: &Path) -> std::io::Result<Self> {
         Ok(Self {
             dir: Dir::open_made(project, Path::new(OBJECTS))?,
+            wrote: std::cell::Cell::new(false),
         })
     }
 
-    fn has(&self, digest: &str) -> bool {
-        matches!(self.dir.kind_of(OsStr::new(digest)), Ok(Some(Kind::File)))
+    /// The size of the blob saved under `digest`, when it is a file.
+    fn size_of(&self, digest: &str) -> Option<u64> {
+        fs::symlink_metadata(self.dir.path().join(digest))
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .map(|m| m.len())
     }
 
-    /// Reads the file at `src` once, no link at its name followed and no
+    /// Reads the project's file `rel` once, opened from the project folder
+    /// by folder with no link followed on the way or at its name and no
     /// FIFO waited on, and keeps its bytes under their digest. Past
-    /// `deadline` it gives up (checked every [`CHUNK`]).
-    fn keep(&self, src: &Path, deadline: Instant) -> std::result::Result<String, NoCheckpoint> {
-        let mut file = open_regular(src).map_err(|_| NoCheckpoint::Error)?;
+    /// `deadline` it gives up (checked every [`CHUNK`]). Not synced one by
+    /// one: [`Self::flush`] once, before a record names them.
+    fn keep(
+        &self,
+        project: &Path,
+        rel: &str,
+        deadline: Instant,
+    ) -> std::result::Result<String, NoCheckpoint> {
+        let mut file = open_in(project, rel).map_err(|_| NoCheckpoint::Error)?;
         let tmp = format!(".tmp-{}", uuid::Uuid::new_v4().simple());
         let tmp = OsStr::new(&tmp);
         let mut out = self.dir.new_file(tmp).map_err(|_| NoCheckpoint::Error)?;
@@ -425,7 +472,6 @@ impl Objects {
                 hasher.update(&buf[..n]);
                 out.write_all(&buf[..n]).map_err(|_| NoCheckpoint::Error)?;
             }
-            out.sync_all().map_err(|_| NoCheckpoint::Error)?;
             Ok(hex::encode(hasher.finalize()))
         })();
         drop(out);
@@ -436,41 +482,100 @@ impl Objects {
                 return Err(e);
             }
         };
-        if self.has(&digest) {
-            let _ = self.dir.remove_file(tmp);
-        } else {
-            // A name is taken by the rename itself: a link planted at the
-            // digest's name is replaced, never written through.
-            self.dir
-                .rename(tmp, &self.dir, OsStr::new(&digest))
-                .map_err(|_| {
-                    let _ = self.dir.remove_file(tmp);
-                    NoCheckpoint::Error
-                })?;
-        }
+        // Always renamed over the name: a blob a crash left short (not
+        // synced) is replaced by whole bytes, never kept for them; a link
+        // planted at the name is replaced, never written through.
+        self.dir
+            .rename(tmp, &self.dir, OsStr::new(&digest))
+            .map_err(|_| {
+                let _ = self.dir.remove_file(tmp);
+                NoCheckpoint::Error
+            })?;
+        self.wrote.set(true);
         Ok(digest)
+    }
+
+    /// Puts the blobs written since it was opened on the disk, once (as a
+    /// staged project, `files::flush_staged`): before a record or the
+    /// baseline names them. A blob a crash left short anyway is hashed
+    /// again when read ([`load`]) and never restored.
+    fn flush(&self) {
+        if !self.wrote.replace(false) {
+            return;
+        }
+        #[cfg(test)]
+        FLUSHES.with(|n| n.set(n.get() + 1));
+        if let Err(e) = files::flush_staged(self.dir.path()) {
+            tracing::warn!(error = %e, "the checkpoint's saved bytes cannot be flushed");
+        }
     }
 }
 
-/// Opens `path` for reading: no link at its name followed, no wait on a
-/// FIFO, a regular file only.
-fn open_regular(path: &Path) -> std::io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+#[cfg(test)]
+thread_local! {
+    /// [`Objects::flush`] calls that flushed, on this thread.
+    static FLUSHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Opens the project's file `rel` for reading from `project` folder by
+/// folder ([`Dir::parent_of`]): a folder on the way made a link is refused,
+/// whatever it was when the walk saw it; at the name, no link is followed
+/// and no FIFO waited on ([`Dir::open_read`]).
+fn open_in(project: &Path, rel: &str) -> std::io::Result<fs::File> {
+    #[cfg(test)]
+    read_hook::fire(&project.join(rel));
+    let (dir, name) = Dir::parent_of(project, Path::new(rel))?;
+    dir.open_read(name)
+}
+
+/// Whether nothing is at the project's `rel` now, seen as [`open_in`]
+/// sees it: a folder on the way made a link is not "nothing".
+fn gone(project: &Path, rel: &str) -> bool {
+    match Dir::parent_of(project, Path::new(rel)) {
+        Ok((dir, name)) => matches!(dir.kind_of(name), Ok(None)),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
-    #[cfg(not(unix))]
-    if fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
+}
+
+/// What a test does right before a checkpoint reads one file (keyed by
+/// the whole path: tests running at once never meet).
+#[cfg(test)]
+pub(crate) mod read_hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    type Act = Arc<Mutex<Box<dyn FnMut() + Send>>>;
+
+    static HOOKS: Mutex<Vec<(PathBuf, Act)>> = Mutex::new(Vec::new());
+
+    fn hooks() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Act)>> {
+        HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::ErrorKind::InvalidInput.into());
+
+    /// Runs `act` each time a checkpoint reads `path`, until disarmed.
+    pub(crate) fn arm(path: &Path, act: impl FnMut() + Send + 'static) {
+        let mut hooks = hooks();
+        hooks.retain(|(at, _)| at != path);
+        hooks.push((path.to_owned(), Arc::new(Mutex::new(Box::new(act)))));
     }
-    Ok(file)
+
+    pub(crate) fn disarm(path: &Path) {
+        hooks().retain(|(at, _)| at != path);
+    }
+
+    pub(super) fn fire(path: &Path) {
+        let act = hooks()
+            .iter()
+            .find(|(at, _)| at == path)
+            .map(|(_, act)| Arc::clone(act));
+        // Run with the list unlocked: the act may arm or disarm.
+        if let Some(act) = act {
+            (act.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner))();
+        }
+    }
 }
 
 /// The bytes saved under `digest`, read with no link followed below the
@@ -487,38 +592,40 @@ fn load(project: &Path, digest: &str) -> Option<Vec<u8>> {
 }
 
 /// The project's files now, each one's bytes saved. A file stamped as in
-/// `cache` (and changed well before `cache_at_ns`) whose bytes are saved is
-/// not read again.
+/// `cache` (and changed well before `cache_at_ns`) whose bytes are saved
+/// whole (the blob's size is the file's) is not read again.
 fn take(
     project: &Path,
     objects: &Objects,
     cache: &[Entry],
     cache_at_ns: i64,
     deadline: Instant,
-) -> std::result::Result<Vec<Entry>, NoCheckpoint> {
-    let seen = walk(project)?;
+) -> Taken {
+    let seen = match walk(project) {
+        Ok(seen) => seen,
+        Err(why) => return Taken::cut(Vec::new(), why),
+    };
     let total: u64 = seen.iter().map(|(_, s)| s.size).sum();
     if total > MAX_CHECKPOINT_BYTES {
-        return Err(NoCheckpoint::TooLarge);
+        return Taken::cut(Vec::new(), NoCheckpoint::TooLarge);
     }
     let cache: HashMap<&str, &Entry> = cache.iter().map(|e| (e.path.as_str(), e)).collect();
     let mut out = Vec::with_capacity(seen.len());
     for (path, stamp) in seen {
         if Instant::now() > deadline {
-            return Err(NoCheckpoint::Slow);
+            return Taken::cut(out, NoCheckpoint::Slow);
         }
-        let known = cache
-            .get(path.as_str())
-            .filter(|e| stamp_trusted(&e.stamp, &stamp, cache_at_ns) && objects.has(&e.digest));
+        let known = cache.get(path.as_str()).filter(|e| {
+            stamp_trusted(&e.stamp, &stamp, cache_at_ns)
+                && objects.size_of(&e.digest) == Some(stamp.size)
+        });
         let digest = match known {
             Some(e) => e.digest.clone(),
-            None => match objects.keep(&project.join(&path), deadline) {
+            None => match objects.keep(project, &path, deadline) {
                 Ok(d) => d,
                 // Gone since the walk (an agent's shell): not a file now.
-                Err(NoCheckpoint::Error) if fs::symlink_metadata(project.join(&path)).is_err() => {
-                    continue;
-                }
-                Err(e) => return Err(e),
+                Err(NoCheckpoint::Error) if gone(project, &path) => continue,
+                Err(why) => return Taken::cut(out, why),
             },
         };
         out.push(Entry {
@@ -527,7 +634,26 @@ fn take(
             digest,
         });
     }
-    Ok(out)
+    Taken {
+        files: out,
+        cut: None,
+    }
+}
+
+/// What [`take`] read: every file, or (`cut`) those read before it had to
+/// stop, each one's bytes saved all the same.
+struct Taken {
+    files: Vec<Entry>,
+    cut: Option<NoCheckpoint>,
+}
+
+impl Taken {
+    fn cut(files: Vec<Entry>, why: NoCheckpoint) -> Self {
+        Self {
+            files,
+            cut: Some(why),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -588,6 +714,18 @@ fn read_baseline(project: &Path) -> Baseline {
         .flatten()
         .and_then(|r| serde_json::from_slice(&r.bytes).ok())
         .unwrap_or_default()
+}
+
+/// `.checkpoints/.gitignore` holding `*`: a project opened from the user's
+/// own folder (often a git repository) never commits the saved bytes.
+fn ignored_by_git(project: &Path) {
+    let rel = format!("{CHECKPOINT_ROOT}/.gitignore");
+    if Dir::open(project, Path::new(CHECKPOINT_ROOT))
+        .is_ok_and(|d| matches!(d.kind_of(OsStr::new(".gitignore")), Ok(None)))
+        && let Err(e) = files::replace_atomic(project, &rel, b"*\n")
+    {
+        tracing::warn!(error = %e, "the checkpoint folder's .gitignore cannot be written");
+    }
 }
 
 fn write_baseline(project: &Path, baseline: &Baseline) {
@@ -773,18 +911,38 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let deadline = Instant::now() + self.checkpoint_budget;
         let taken_at_ns = now_ns();
-        let start = Objects::open(&project)
-            .map_err(|_| NoCheckpoint::Error)
-            .and_then(|objects| {
+        let start = match Objects::open(&project) {
+            Ok(objects) => {
+                ignored_by_git(&project);
                 let cache = read_baseline(&project);
-                take(
+                let taken = take(
                     &project,
                     &objects,
                     &cache.files,
                     cache.taken_at_ns,
                     deadline,
-                )
-            });
+                );
+                objects.flush();
+                match taken.cut {
+                    None => Ok(taken.files),
+                    Some(why) => {
+                        // What was read stays the baseline: the next turn
+                        // reads only the rest (a large project).
+                        if !taken.files.is_empty() {
+                            write_baseline(
+                                &project,
+                                &Baseline {
+                                    taken_at_ns,
+                                    files: taken.files,
+                                },
+                            );
+                        }
+                        Err(why)
+                    }
+                }
+            }
+            Err(_) => Err(NoCheckpoint::Error),
+        };
         let mut record = Record {
             run_id: run_id.to_owned(),
             project_id: project_id.to_owned(),
@@ -819,6 +977,45 @@ impl Store {
         }
     }
 
+    /// Ends the checkpoint of `run_id`, a run the daemon stopped running
+    /// when it died (call it at start-up, before any run): a record still
+    /// `running` is `none` (`interrupted`), and the bytes only it held go.
+    /// A turn open now (a run of this daemon) is left.
+    pub fn settle_interrupted_checkpoint(&self, run_id: &str) {
+        if !is_safe_id(run_id) {
+            return;
+        }
+        let Ok(project_id) = self.project_of_run(run_id) else {
+            return;
+        };
+        let Ok(root) = self.root_for(&project_id) else {
+            return;
+        };
+        let project = root.dir;
+        let lock = project_lock(&project);
+        let _held = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let open = open_turns()
+            .get(&project)
+            .is_some_and(|t| t.iter().any(|t| t.run_id == run_id));
+        let Ok(mut record) = read_record(&project, run_id) else {
+            return;
+        };
+        if open || record.state != CheckpointState::Running {
+            return;
+        }
+        record.state = CheckpointState::None;
+        record.reason = Some("interrupted".to_owned());
+        record.start = None;
+        record.ended_at = Some(crate::now_ms());
+        if let Err(e) = write_record(&project, &record) {
+            tracing::warn!(run = run_id, error = %e, "the turn's checkpoint cannot be ended");
+            return;
+        }
+        sweep(&project);
+    }
+
     /// Forgets the turn `run_id` began, never launched: no record stays.
     pub fn drop_checkpoint(&self, project_id: &str, run_id: &str) {
         let Ok(root) = self.root_for(project_id) else {
@@ -850,21 +1047,29 @@ impl Store {
             return;
         };
         if record.state != CheckpointState::Running {
+            // A start with none still saved bytes: those no baseline names
+            // go.
+            if record.state == CheckpointState::None {
+                sweep(&project);
+            }
             return;
         }
         let start = record.start.take().unwrap_or_default();
         let taken_at_ns = now_ns();
-        let end = Objects::open(&project)
-            .map_err(|_| NoCheckpoint::Error)
-            .and_then(|objects| {
-                take(
+        let end = match Objects::open(&project) {
+            Ok(objects) => {
+                let taken = take(
                     &project,
                     &objects,
                     &start.files,
                     start.taken_at_ns,
                     Instant::now() + END_BUDGET,
-                )
-            });
+                );
+                objects.flush();
+                taken.cut.map_or(Ok(taken.files), Err)
+            }
+            Err(_) => Err(NoCheckpoint::Error),
+        };
         record.ended_at = Some(crate::now_ms());
         record.overlapped = overlapped;
         match end {
