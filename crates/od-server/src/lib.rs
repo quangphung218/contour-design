@@ -123,6 +123,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/runs/{id}/events", get(runs::events))
         .route("/api/runs/{id}/cancel", post(runs::cancel))
         .route("/api/runs/{id}/steer", post(runs::steer))
+        .route(
+            "/api/runs/{id}/checkpoint",
+            get(routes::checkpoints::get),
+        )
+        .route("/api/runs/{id}/undo", post(routes::checkpoints::undo))
+        .route("/api/runs/{id}/redo", post(routes::checkpoints::redo))
         .merge(routes::ui::routes(&state.config.resource_root))
         .merge(routes::export::routes(&state))
         .merge(routes::file_ops::routes())

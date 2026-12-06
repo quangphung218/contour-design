@@ -669,6 +669,9 @@ async fn prepare_and_launch(
                 .or_else(|| s.data_dir().app_setting("agentPermissionMode"))
                 .and_then(|v| v.as_str().map(PermissionMode::from_setting))
                 .unwrap_or_default();
+            // Last, once nothing can fail the turn: the project as the
+            // agent finds it, for "Undo this turn" (#525). Never fails it.
+            s.begin_checkpoint(&project2.id, &run_id);
             Ok(Prepared {
                 cwd,
                 prompt,
@@ -766,6 +769,14 @@ async fn prepare_and_launch(
             let _ = std::fs::remove_file(file);
         }
         drop(look_dir);
+        // Never launched: no turn to undo.
+        let (pid, rid) = (project.id.clone(), run.id().to_owned());
+        let _ = state
+            .blocking(move |s| {
+                s.drop_checkpoint(&pid, &rid);
+                Ok(())
+            })
+            .await;
         // Stopped by a shutdown, not by Stop: told as Contour quitting.
         let category = state
             .runs
@@ -978,6 +989,18 @@ async fn persist_run(
         crate::request_id::remember_failed(run.id());
     }
     state.runs.tokens.revoke_run(run.id());
+    // What the turn changed, before its message settles: a client that
+    // sees it settled finds its checkpoint (#525). Before the jury's
+    // file, which the app writes, not the agent.
+    {
+        let (pid, rid) = (fin.project_id.clone(), run.id().to_owned());
+        let _ = state
+            .blocking(move |s| {
+                s.end_checkpoint(&pid, &rid);
+                Ok(())
+            })
+            .await;
+    }
     if let Some(file) = &fin.mcp_file {
         let _ = std::fs::remove_file(file);
     }

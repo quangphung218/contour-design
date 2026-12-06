@@ -14,6 +14,7 @@ mod agent_env_prop;
 mod c1_preview;
 mod c2;
 mod chat_ops;
+mod checkpoints;
 mod cors_sites;
 mod daemon_lock;
 mod drafts;
