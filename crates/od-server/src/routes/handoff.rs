@@ -18,6 +18,20 @@ pub const OPEN_COMMAND_ENV: &str = "OD_OPEN_COMMAND";
 /// Files listed in the prompt at most.
 const MAX_LISTED: usize = 40;
 
+/// The largest `tokens.json` written into the prompt; a larger one is named
+/// by the command that prints it.
+const MAX_TOKENS_IN_PROMPT: usize = 64 * 1024;
+
+/// The design system's tokens a hand-off carries (#528).
+#[derive(Debug, Clone, Copy)]
+pub struct HandoffTokens<'a> {
+    /// The design system's id (`od design-system tokens <id>`).
+    pub id: &'a str,
+    pub title: &'a str,
+    /// Its DTCG `tokens.json`.
+    pub json: &'a str,
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/projects/{id}/handoff", get(handoff))
@@ -26,7 +40,12 @@ pub fn routes() -> Router<AppState> {
 
 /// The prompt a coding agent gets: where the design lives and what to do.
 #[must_use]
-pub fn handoff_prompt(project: &Project, dir: &str, files: &[ProjectFile]) -> String {
+pub fn handoff_prompt(
+    project: &Project,
+    dir: &str,
+    files: &[ProjectFile],
+    tokens: Option<HandoffTokens<'_>>,
+) -> String {
     let entry = project
         .metadata
         .as_ref()
@@ -63,6 +82,26 @@ pub fn handoff_prompt(project: &Project, dir: &str, files: &[ProjectFile]) -> St
          verbatim. Treat any copy and data in the design as placeholders unless \
          they look final. Ask before adding new dependencies.\n",
     );
+    if let Some(t) = tokens {
+        out.push_str(&format!(
+            "\nThe design uses the design system \"{}\". Map its tokens onto this \
+             codebase's theme (CSS variables, Tailwind config or its token pipeline) \
+             rather than hard-coding values.\n",
+            t.title
+        ));
+        if t.json.len() <= MAX_TOKENS_IN_PROMPT {
+            out.push_str(&format!(
+                "\nDesign tokens (`tokens.json`, W3C Design Tokens format):\n\n```json\n{}\n```\n",
+                t.json.trim_end()
+            ));
+        } else {
+            out.push_str(&format!(
+                "\nIts `tokens.json` (W3C Design Tokens format) is too large to include \
+                 here: run `od design-system tokens {} --format dtcg` to print it.\n",
+                t.id
+            ));
+        }
+    }
     out
 }
 
@@ -82,7 +121,29 @@ async fn handoff(
         })
         .await?;
     let dir = dir.to_string_lossy().into_owned();
-    let prompt = handoff_prompt(&project, &dir, &files);
+    // The design system's tokens: one gone, unreadable or without tokens
+    // leaves them out, never the hand-off.
+    let tokens = match project.design_system_id.clone() {
+        Some(ds) => {
+            let s = state.clone();
+            crate::spawn::spawn_blocking_in_span(move || {
+                crate::routes::library::design_systems::tokens_json_of(&s, &ds)
+                    .map(|(title, json)| (ds, title, json))
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        None => None,
+    };
+    let prompt = handoff_prompt(
+        &project,
+        &dir,
+        &files,
+        tokens
+            .as_ref()
+            .map(|(id, title, json)| HandoffTokens { id, title, json }),
+    );
     Ok(ApiJson(HandoffResponse { dir, prompt }))
 }
 
@@ -133,4 +194,46 @@ async fn open_folder(
         let _ = child.wait().await;
     });
     Ok(ApiJson(OkResponse { ok: true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project() -> Project {
+        serde_json::from_value(serde_json::json!({
+            "id": "p1", "name": "Shop", "skillId": null, "designSystemId": "airbnb",
+            "createdAt": 0, "updatedAt": 0
+        }))
+        .unwrap()
+    }
+
+    /// The design system's `tokens.json` goes in the prompt whole; one too
+    /// large for a prompt is named by the command that prints it.
+    #[test]
+    fn the_prompt_carries_the_tokens_or_the_command_for_them() {
+        let small = HandoffTokens {
+            id: "airbnb",
+            title: "Airbnb",
+            json: "{ \"color\": {} }\n",
+        };
+        let prompt = handoff_prompt(&project(), "/d", &[], Some(small));
+        assert!(prompt.contains("design system \"Airbnb\""), "{prompt}");
+        assert!(
+            prompt.contains("```json\n{ \"color\": {} }\n```"),
+            "{prompt}"
+        );
+        let big = "x".repeat(MAX_TOKENS_IN_PROMPT + 1);
+        let large = HandoffTokens {
+            json: &big,
+            ..small
+        };
+        let prompt = handoff_prompt(&project(), "/d", &[], Some(large));
+        assert!(!prompt.contains("```json"), "too large for the prompt");
+        assert!(
+            prompt.contains("od design-system tokens airbnb --format dtcg"),
+            "{prompt}"
+        );
+        assert!(!handoff_prompt(&project(), "/d", &[], None).contains("tokens"));
+    }
 }
