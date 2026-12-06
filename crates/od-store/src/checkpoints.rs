@@ -687,14 +687,19 @@ fn digests_of(record: &Record) -> HashSet<String> {
 /// What one file holds now: `Ok(None)` when nothing is there; a link, a
 /// FIFO, a folder or a file too large to compare is `Unreadable`.
 fn now_of(project: &Path, name: &str) -> std::result::Result<Option<Vec<u8>>, SkipReason> {
+    now_in(project, name).map(|(now, _)| now)
+}
+
+/// [`now_of`], and whether the file's folder is there.
+fn now_in(project: &Path, name: &str) -> std::result::Result<(Option<Vec<u8>>, bool), SkipReason> {
     let (dir, file) = match Dir::parent_of(project, Path::new(name)) {
         Ok(found) => found,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, false)),
         Err(_) => return Err(SkipReason::Unreadable),
     };
     match od_fs::nofollow::read_file(&dir.path().join(file), MAX_CHECKPOINT_BYTES) {
-        Ok(Some(read)) => Ok(Some(read.bytes)),
-        Ok(None) if matches!(dir.kind_of(file), Ok(None)) => Ok(None),
+        Ok(Some(read)) => Ok((Some(read.bytes), true)),
+        Ok(None) if matches!(dir.kind_of(file), Ok(None)) => Ok((None, true)),
         _ => Err(SkipReason::Unreadable),
     }
 }
@@ -1014,10 +1019,16 @@ impl Store {
             Some(d) => Some(load(project, d).ok_or(SkipReason::MissingBlob)?),
             None => None,
         };
-        let now = now_of(project, &name)?;
+        let (now, folder_there) = now_in(project, &name)?;
         let now_digest = digest_of(now.as_deref());
         if now_digest.as_deref() == to {
-            return Ok(());
+            // Its folder gone too (moved away, maybe to come back): not
+            // where the turn left it, so not taken for done.
+            return if to.is_none() && !folder_there && from.is_some() {
+                Err(SkipReason::ChangedSince)
+            } else {
+                Ok(())
+            };
         }
         if now_digest.as_deref() != from {
             return Err(SkipReason::ChangedSince);
@@ -1026,7 +1037,13 @@ impl Store {
         match (now, to_bytes) {
             // The turn's file goes to the trash, as a delete the user asks.
             (Some(_), None) => match self.delete_file_held(root, project_id, &name, Removal::Trash(self.bin())) {
-                Ok(()) | Err(StoreError::FileNotFound) => Ok(()),
+                Ok(()) => Ok(()),
+                // Not found is also a folder on the way made a link since
+                // the read: done only when nothing is there now.
+                Err(StoreError::FileNotFound) => match now_of(project, &name) {
+                    Ok(None) => Ok(()),
+                    _ => Err(SkipReason::Failed),
+                },
                 Err(StoreError::TrashUnavailable) => Err(SkipReason::Trash),
                 Err(_) => Err(SkipReason::Failed),
             },

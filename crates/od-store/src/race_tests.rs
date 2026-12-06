@@ -449,3 +449,123 @@ fn a_history_root_swapped_for_a_link_mid_save_writes_nothing_in_it() {
         },
     );
 }
+
+/// A store over `case.proj` (a project opened from that folder) with one
+/// turn that changed `home/a.css` from `before` to `after`, `home/b.css`
+/// added. Returns the store and the run id.
+fn turn_over(case: &Case) -> (crate::store::Store, String) {
+    use od_contracts::{CreateConversationRequest, CreateProjectRequest, ProjectMetadata};
+    let store =
+        crate::store::Store::open(crate::data_dir::DataDir::new(case._tmp.path().join("data")))
+            .unwrap();
+    let (project, _) = store
+        .create_project(CreateProjectRequest {
+            name: "p".into(),
+            metadata: Some(ProjectMetadata {
+                base_dir: Some(case.proj.to_string_lossy().into_owned()),
+                ..ProjectMetadata::default()
+            }),
+            ..CreateProjectRequest::default()
+        })
+        .unwrap();
+    let conversation = store
+        .create_conversation(&project.id, CreateConversationRequest::default())
+        .unwrap()
+        .id;
+    store
+        .begin_turn(&crate::NewTurn {
+            conversation_id: &conversation,
+            user_message_id: "u",
+            assistant_message_id: "a",
+            content: "go",
+            prepared_message: None,
+            attachments: &[],
+            agent_id: "claude",
+            run_id: "run",
+            skills: &[],
+        })
+        .unwrap();
+    std::fs::create_dir_all(case.proj.join("home")).unwrap();
+    std::fs::write(case.proj.join("home/a.css"), b"before").unwrap();
+    store.begin_checkpoint(&project.id, "run");
+    std::fs::write(case.proj.join("home/a.css"), b"after").unwrap();
+    std::fs::write(case.proj.join("home/b.css"), b"added").unwrap();
+    store.end_checkpoint(&project.id, "run");
+    (store, "run".to_owned())
+}
+
+/// The turn as it ended, again: its files, and its record back to `done`.
+fn redo_by_hand(proj: &Path, home: &Path) {
+    std::fs::write(home.join("a.css"), b"after").unwrap();
+    std::fs::write(home.join("b.css"), b"added").unwrap();
+    let rec = proj.join(".checkpoints/turns/run.json");
+    if let Ok(text) = std::fs::read_to_string(&rec) {
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["state"] = "done".into();
+        std::fs::write(&rec, v.to_string()).unwrap();
+    }
+}
+
+/// #525: the folder a turn's files sit in is swapped for a link while
+/// the turn is undone: nothing outside is written or trashed.
+#[test]
+fn a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it() {
+    let case = Case::new();
+    std::fs::write(case.outside.join("a.css"), b"after").unwrap();
+    std::fs::write(case.outside.join("b.css"), b"added").unwrap();
+    let (store, run) = turn_over(&case);
+    let proj = case.proj.clone();
+    case.race(
+        "home",
+        |home| redo_by_hand(&proj, home),
+        || {
+            store
+                .undo_turn(&run, None)
+                .is_ok_and(|cp| cp.skipped.is_empty())
+        },
+        |home| {
+            std::fs::read(home.join("a.css")).is_ok_and(|b| b == b"before")
+                && !home.join("b.css").exists()
+        },
+    );
+}
+
+/// #525: `.checkpoints` is swapped for a link while the turn is undone:
+/// nothing is written in it, and no saved bytes are read through it.
+#[test]
+fn the_checkpoint_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it() {
+    let case = Case::new();
+    let (store, run) = turn_over(&case);
+    let proj = case.proj.clone();
+    // What a link would show: a record of the same turn, bytes to restore.
+    let real = proj.join(".checkpoints");
+    let copy = |from: &Path, to: &Path| {
+        for dir in ["turns", "objects"] {
+            std::fs::create_dir_all(to.join(dir)).unwrap();
+            for e in std::fs::read_dir(from.join(dir)).unwrap().flatten() {
+                std::fs::copy(e.path(), to.join(dir).join(e.file_name())).unwrap();
+            }
+        }
+    };
+    copy(&real, &case.outside);
+    case.race(
+        ".checkpoints",
+        |real| {
+            redo_by_hand(&proj, &proj.join("home"));
+            let rec = real.join("turns/run.json");
+            let mut v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+            v["state"] = "done".into();
+            std::fs::write(&rec, v.to_string()).unwrap();
+        },
+        || {
+            store
+                .undo_turn(&run, None)
+                .is_ok_and(|cp| cp.skipped.is_empty())
+        },
+        |_| {
+            std::fs::read(proj.join("home/a.css")).is_ok_and(|b| b == b"before")
+                && !proj.join("home/b.css").exists()
+        },
+    );
+}

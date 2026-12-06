@@ -709,3 +709,40 @@ fn copies_cut_short_by_a_crash_are_swept() {
     #[cfg(not(unix))]
     assert_eq!(removed, 2);
 }
+
+/// A turn's checkpoint (#525) stays with its project: Duplicate copies no
+/// `.checkpoints` (its turns belong to the chat, which stays behind).
+#[test]
+fn a_duplicate_copies_no_checkpoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Site");
+    let dir = dir_of(&store, &id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("styles.css"), b"a{}").unwrap();
+    let conversation = store
+        .create_conversation(&id, od_contracts::CreateConversationRequest::default())
+        .unwrap()
+        .id;
+    store
+        .begin_turn(&od_store::NewTurn {
+            conversation_id: &conversation,
+            user_message_id: "u",
+            assistant_message_id: "a",
+            content: "go",
+            prepared_message: None,
+            attachments: &[],
+            agent_id: "claude",
+            run_id: "run",
+            skills: &[],
+        })
+        .unwrap();
+    store.begin_checkpoint(&id, "run");
+    fs::write(dir.join("styles.css"), b"b{}").unwrap();
+    store.end_checkpoint(&id, "run");
+    assert!(dir.join(".checkpoints/turns/run.json").is_file());
+    let copy = store.duplicate_project(&id, None).unwrap().project;
+    let copied = dir_of(&store, &copy.id);
+    assert_eq!(fs::read(copied.join("styles.css")).unwrap(), b"b{}");
+    assert!(!copied.join(".checkpoints").exists());
+}
