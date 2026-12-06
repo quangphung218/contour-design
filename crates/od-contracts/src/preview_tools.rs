@@ -6,23 +6,139 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// P0 must be fixed, P1 should be, P2 is nice to have.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum LintSeverity {
     P0,
     P1,
+    #[default]
     P2,
 }
 
-/// One anti-slop finding in an HTML artifact.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One finding in an HTML artifact: an anti-slop rule on its source, or an
+/// accessibility rule ([`A11Y_RULES`]) on the page as it renders.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LintFinding {
     pub severity: LintSeverity,
-    /// Stable rule id (`purple-gradient`, `emoji-icon`…).
+    /// Stable rule id (`purple-gradient`, `emoji-icon`, `color-contrast`…).
     pub id: String,
     pub message: String,
     pub fix: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    /// The element, as the preview bridge names it (`od:mark` outlines it).
+    /// Accessibility findings only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    /// The deck's slide it is on, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slide: Option<u32>,
+    /// What was measured, as text (`2.85:1, needs 4.5:1`; `16×16 px, needs 24×24`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure: Option<String>,
+}
+
+/// Rule ids of the accessibility check (#527), run on the rendered page by
+/// `bridges/od-a11y.js`.
+pub const A11Y_RULES: [&str; 8] = [
+    "color-contrast",
+    "image-alt",
+    "button-name",
+    "link-name",
+    "label",
+    "html-has-lang",
+    "heading-order",
+    "target-size",
+];
+
+impl LintFinding {
+    /// One of the accessibility rules ([`A11Y_RULES`]).
+    #[must_use]
+    pub fn is_a11y(&self) -> bool {
+        A11Y_RULES.contains(&self.id.as_str())
+    }
+}
+
+/// What the accessibility check script returns for one page or slide.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct A11yPage {
+    #[serde(default)]
+    pub findings: Vec<LintFinding>,
+}
+
+/// The findings of every slide (`pages[i]` is slide `i + 1`; a page that
+/// is no deck is one entry without a slide), each found once: an element
+/// outside the slides is named on the first slide it shows on.
+#[must_use]
+pub fn a11y_findings(pages: Vec<A11yPage>) -> Vec<LintFinding> {
+    let deck = pages.len() > 1;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (i, page) in pages.into_iter().enumerate() {
+        for mut f in page.findings {
+            if !seen.insert((f.id.clone(), f.selector.clone(), f.message.clone())) {
+                continue;
+            }
+            if deck {
+                f.slide = u32::try_from(i + 1).ok();
+            }
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// The accessibility findings as a block for the agent's next turn (empty
+/// when there are none), after the anti-slop one. `error`: the check could
+/// not run, said in the block instead.
+#[must_use]
+pub fn render_a11y_for_agent(findings: &[LintFinding], error: Option<&str>) -> String {
+    let a11y: Vec<&LintFinding> = findings.iter().filter(|f| f.is_a11y()).collect();
+    if let Some(error) = error {
+        return format!(
+            "<a11y-check>\nThe accessibility check of the rendered page did not run: {error}\n</a11y-check>"
+        );
+    }
+    if a11y.is_empty() {
+        return String::new();
+    }
+    let mut sorted = a11y;
+    sorted.sort_by_key(|f| (f.severity, f.slide));
+    let mut lines = vec![
+        "<a11y-check>".to_owned(),
+        "The rendered page fails these accessibility checks (WCAG 2.2 AA).".to_owned(),
+        "Fix them in the file itself; do not write a separate explanation.".to_owned(),
+        String::new(),
+    ];
+    for f in sorted {
+        let slide = f.slide.map(|s| format!(" (slide {s})")).unwrap_or_default();
+        lines.push(format!(
+            "**[{:?}] {}**{slide}: {}",
+            f.severity, f.id, f.message
+        ));
+        lines.push(format!("  Fix: {}", f.fix));
+        if let Some(selector) = &f.selector {
+            lines.push(format!("  Element: `{selector}`"));
+        }
+        if let Some(snippet) = &f.snippet {
+            lines.push(format!("  Snippet: `{snippet}`"));
+        }
+        lines.push(String::new());
+    }
+    lines.push("</a11y-check>".to_owned());
+    lines.join("\n")
+}
+
+/// The agent's block of a lint answer: the anti-slop findings' (`lint`,
+/// already rendered) and the accessibility check's, a blank line apart.
+#[must_use]
+pub fn join_agent_blocks(lint: &str, a11y: &str) -> String {
+    match (lint.is_empty(), a11y.is_empty()) {
+        (_, true) => lint.to_owned(),
+        (true, false) => a11y.to_owned(),
+        (false, false) => format!("{lint}\n\n{a11y}"),
+    }
 }
 
 /// `POST /api/artifacts/lint`.
@@ -38,6 +154,10 @@ pub struct LintRequest {
 pub struct LintResponse {
     pub findings: Vec<LintFinding>,
     pub agent_message: String,
+    /// Why the accessibility check of the rendered page did not run (no
+    /// Chrome, a page that did not settle in time). Only a `POST` runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a11y_error: Option<String>,
 }
 
 /// One change made in the preview, addressed by the bridge's selector.
@@ -247,9 +367,10 @@ mod tests {
                 id: "x".into(),
                 message: "m".into(),
                 fix: "f".into(),
-                snippet: None,
+                ..LintFinding::default()
             }],
             agent_message: String::new(),
+            a11y_error: None,
         };
         let v = serde_json::to_value(&lint).unwrap();
         assert_eq!(v["findings"][0]["severity"], "P0");
@@ -258,5 +379,88 @@ mod tests {
             serde_json::to_value(DeliverableValidation::EntryNotTouched).unwrap(),
             "entry_not_touched"
         );
+    }
+
+    #[test]
+    fn a_finding_without_the_accessibility_fields_reads_and_writes_as_before() {
+        let old = r#"{"severity":"P1","id":"emoji-icon","message":"m","fix":"f","snippet":"s"}"#;
+        let f: LintFinding = serde_json::from_str(old).unwrap();
+        assert_eq!((f.selector, f.slide, f.measure), (None, None, None));
+        let back = serde_json::to_string(&LintFinding {
+            selector: None,
+            ..serde_json::from_str(old).unwrap()
+        })
+        .unwrap();
+        assert_eq!(back, old);
+        let res: LintResponse =
+            serde_json::from_str(r#"{"findings":[],"agentMessage":""}"#).unwrap();
+        assert_eq!(res.a11y_error, None);
+        assert!(!serde_json::to_string(&res).unwrap().contains("a11y"));
+    }
+
+    fn a11y(id: &str, selector: &str) -> LintFinding {
+        LintFinding {
+            severity: LintSeverity::P1,
+            id: id.into(),
+            message: format!("{id} message"),
+            fix: "fix it".into(),
+            selector: Some(selector.into()),
+            ..LintFinding::default()
+        }
+    }
+
+    #[test]
+    fn a_decks_findings_carry_their_slide_and_an_element_outside_the_slides_counts_once() {
+        let pages = vec![
+            A11yPage {
+                findings: vec![
+                    a11y("html-has-lang", "html"),
+                    a11y("image-alt", "img:nth-of-type(1)"),
+                ],
+            },
+            A11yPage {
+                findings: vec![
+                    a11y("html-has-lang", "html"),
+                    a11y("image-alt", "img:nth-of-type(2)"),
+                ],
+            },
+        ];
+        let got = a11y_findings(pages);
+        let slides: Vec<_> = got.iter().map(|f| (f.id.as_str(), f.slide)).collect();
+        assert_eq!(
+            slides,
+            [
+                ("html-has-lang", Some(1)),
+                ("image-alt", Some(1)),
+                ("image-alt", Some(2))
+            ]
+        );
+        // A page that is no deck names no slide.
+        let one = a11y_findings(vec![A11yPage {
+            findings: vec![a11y("label", "input")],
+        }]);
+        assert_eq!(one[0].slide, None);
+    }
+
+    #[test]
+    fn the_agent_block_names_each_finding_its_element_and_slide() {
+        let mut f = a11y("color-contrast", "p:nth-of-type(1)");
+        f.slide = Some(3);
+        let anti_slop = LintFinding {
+            id: "emoji-icon".into(),
+            ..LintFinding::default()
+        };
+        let block = render_a11y_for_agent(&[anti_slop.clone(), f], None);
+        assert!(block.starts_with("<a11y-check>"), "{block}");
+        assert!(block.contains("**[P1] color-contrast** (slide 3): color-contrast message"));
+        assert!(block.contains("Element: `p:nth-of-type(1)`"));
+        assert!(!block.contains("emoji-icon"), "{block}");
+        assert_eq!(render_a11y_for_agent(&[anti_slop], None), "");
+        let failed = render_a11y_for_agent(&[], Some("no Chrome"));
+        assert!(failed.contains("did not run: no Chrome"), "{failed}");
+        assert_eq!(join_agent_blocks("", ""), "");
+        assert_eq!(join_agent_blocks("a", ""), "a");
+        assert_eq!(join_agent_blocks("", "b"), "b");
+        assert_eq!(join_agent_blocks("a", "b"), "a\n\nb");
     }
 }

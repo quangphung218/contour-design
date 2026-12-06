@@ -29,6 +29,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:tweak-set` | `id`, `value` | Sets a declared tweak |
 | `od:mark` | `selector` (or `null`), `scroll?` | Outlines one element (scrolled into view with `scroll`: centred, or its top when taller than the frame) until the next mark |
 | `od:layers-request` | | Replies `od:layers` |
+| `od:a11y-check` | `requestId` | Runs the accessibility check (`od-a11y.js`) on the page as it renders now; replies `od:a11y-result` |
 
 ## Bridge → host
 
@@ -50,10 +51,19 @@ window, so a page cannot drive itself through the protocol.
 | `od:text-edit` | `key`, `selector`, `odId`, `tag`, `before`, `text`, `doc` | A text edit was committed (Enter or blur) and changed the text |
 | `od:palette-state` | `id` (or `null`) | After `od:palette` |
 | `od:tweaks` | `tweaks`: the valid declared tweaks (may be empty) | Each document load, and after `od:tweaks-request` |
+| `od:a11y-result` | `key`, `requestId`, `findings`: `[{severity, id, message, fix, snippet, selector, measure, slide}]` (≤ 200; `slide` 1-based, the deck's slide holding the element, else `null`), `error` (or `null`) | After `od:a11y-check` |
 | `od:layers` | `key`, `items`: `[{selector, odId, tag, kind, label, depth, hidden}]` (≤ 400, depth ≤ 12; `kind` is `link`, `image`, `text` or `container`) | After `od:layers-request` |
 | `od:open-link` | `key`, `href` (http or https) | A real plain click on a `target="_blank"` web link, or a real ⌘ / Ctrl-click on any web link, that the page did not cancel; or the page's `window.open` of a web address in its handler of a real click or key, a link or handler inside an open shadow root included. The desktop app opens `href` in the system browser |
 
 ## How each part works
+
+- **Accessibility check** (`od-a11y.js`, #527): one function expression, written from scratch. od-preview's
+  `BRIDGE_JS` puts it in front of this script as a block-scoped `const odA11yCheck`, so the page cannot replace it.
+  The daemon runs the same file in Chrome for `od lint`, once per slide. Rules: `color-contrast` (colours through a
+  canvas, so `oklch()`, `color()` and variables resolve; the background is the element's and its ancestors' laid over
+  white; none when an image or gradient is behind), `image-alt`, `button-name`, `link-name`, `label`, `html-has-lang`,
+  `heading-order`, `target-size` (24×24 CSS px; a link in running text and a labelled field are left out). Only what
+  renders is checked. Keep it ASCII (non-ASCII as `\u` escapes) and free of the closing script tag.
 
 - **Deck**: slides are top-level matches of `[data-od-slide], .slide, .reveal .slides > section`. A bare `.slide` inside an ARIA carousel (`aria-roledescription="carousel"` or `"slide"`) or a carousel library's box (`.carousel`, `.swiper`, `.slider`, `.splide`, `.glide`, `.slick-slider`, `.embla`, `.flickity-slider`) is not a slide, and bare `.slide`s make a deck only when they fill the page: one slide (layout size, before transforms) at least half the viewport wide, and a slide, the box holding them, or the slides stacked together at least half the page tall. Otherwise there is no `od:deck-ready`, and `od:slide` / `od:slide-state-request` do nothing. The active slide is the one marked `active`/`is-active`/`current`/`present`/`aria-current`/`data-active`, else the one covering most of the viewport. Navigation presses keys the deck already understands (Home, End, arrows), one step at a time; a deck that ignores keys is scrolled to the target slide.
 - **Selection**: an element is named by its nearest `data-od-id`; without one, by a `tag:nth-of-type()` path from the nearest tagged ancestor or `html`.

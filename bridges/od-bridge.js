@@ -39,6 +39,9 @@
 
   var PROTOCOL_VERSION = 1;
   var host = window.parent && window.parent !== window ? window.parent : null;
+  // The accessibility check (`od-a11y.js`): od-preview's `BRIDGE_JS` puts it
+  // in a block-scoped const in front of this script, out of the page's reach.
+  var A11Y_CHECK = typeof odA11yCheck === 'function' ? odA11yCheck : null;
 
   // A nested copy tells its parent page nothing.
   function post(type, payload) {
@@ -2140,6 +2143,55 @@
   }
 
   // ---------------------------------------------------------------------
+  // Accessibility check (#527): the rules of `od-a11y.js` on the page as it
+  // renders now. In a deck, a finding names the slide holding its element.
+  // Keyed: the host takes findings only from the bridge.
+  // ---------------------------------------------------------------------
+  var MAX_A11Y_FINDINGS = 200;
+
+  function a11yCheck(requestId) {
+    var findings = [];
+    var error = null;
+    try {
+      if (!A11Y_CHECK) throw new Error('the check is not part of this bridge');
+      var res = A11Y_CHECK({});
+      findings = (res && Array.isArray(res.findings) ? res.findings : []).slice(0, MAX_A11Y_FINDINGS);
+    } catch (e) {
+      error = String((e && e.message) || e || 'failed');
+    }
+    var list = deckAnnounced ? slides() : [];
+    var out = [];
+    for (var i = 0; i < findings.length; i++) {
+      var f = findings[i] || {};
+      var slide = null;
+      var el = f.selector ? find(f.selector) : null;
+      for (var k = 0; el && k < list.length; k++) {
+        if (list[k].contains(el)) {
+          slide = k + 1;
+          break;
+        }
+      }
+      out.push({
+        severity: String(f.severity || 'P2'),
+        id: String(f.id || ''),
+        message: String(f.message || ''),
+        fix: String(f.fix || ''),
+        snippet: f.snippet == null ? null : String(f.snippet),
+        selector: f.selector == null ? null : String(f.selector),
+        measure: f.measure == null ? null : String(f.measure),
+        slide: slide
+      });
+    }
+    postKeyed({
+      type: 'od:a11y-result',
+      key: EDIT_KEY,
+      requestId: String(requestId == null ? '' : requestId),
+      findings: out,
+      error: error
+    });
+  }
+
+  // ---------------------------------------------------------------------
   // Host messages. Registered before any author listener, so a deck that
   // speaks `od:slide` itself is not driven twice.
   // ---------------------------------------------------------------------
@@ -2211,6 +2263,9 @@
       case 'od:tweak-set':
         setTweak(String(data.id || ''), data.value);
         break;
+      case 'od:a11y-check':
+        a11yCheck(data.requestId);
+        break;
       default:
         break;
     }
@@ -2247,7 +2302,7 @@
       protocolVersion: PROTOCOL_VERSION,
       capabilities: [
         'deck', 'selection', 'locate', 'snapshot', 'size', 'redirect-guard', 'storage-shim',
-        'inspect', 'text-edit', 'palette', 'tweaks', 'mark', 'layers'
+        'inspect', 'text-edit', 'palette', 'tweaks', 'mark', 'layers', 'a11y'
       ]
     });
     watchSize();

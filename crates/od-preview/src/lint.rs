@@ -168,6 +168,7 @@ fn finding(
         message,
         fix: fix.to_owned(),
         snippet,
+        ..LintFinding::default()
     }
 }
 

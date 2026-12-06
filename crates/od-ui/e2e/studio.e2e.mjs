@@ -1059,9 +1059,22 @@ try {
   assert.match(await toolAttr(page, 'lint-badge', 'class'), /p0/);
   await pickTool(page, 'lint-badge');
   await page.locator('[data-testid="lint-finding"][data-rule="emoji-icon"]').waitFor();
+  // The accessibility check of the page as it shows (#527), through the
+  // bridge: the mock page sets no lang and puts white on the accent. A
+  // finding outlines its element in the preview.
+  await page.locator('[data-testid="a11y-finding"][data-rule="html-has-lang"]').waitFor();
+  const contrast = page.locator('[data-testid="a11y-finding"][data-rule="color-contrast"]').first();
+  await contrast.waitFor();
+  const markShown = () => frame.locator('div[data-od-bridge-ui]').evaluateAll((els) =>
+    els.some((e) => e.style.borderWidth === '2px' && e.style.display !== 'none' && e.getBoundingClientRect().width > 0));
+  assert.equal(await markShown(), false, 'no outline before a click');
+  await contrast.getByTestId('a11y-show').click();
+  await until(markShown, 'the finding outlines its element');
   await page.getByTestId('lint-send').click();
   await until(async () => runBodies[runBodies.length - 1].message.startsWith('<artifact-lint>'), 'lint sent');
   assert.match(runBodies[runBodies.length - 1].message, /\[P0\] emoji-icon/);
+  assert.match(runBodies[runBodies.length - 1].message, /<\/artifact-lint>\n\n<a11y-check>[\s\S]*html-has-lang[\s\S]*<\/a11y-check>$/);
+  results.a11yPanel = 'ok';
   await lastAssistant().getByText('Saw lint findings.').waitFor();
   await turnEnd('lint turn end');
   results.lint = 'ok';

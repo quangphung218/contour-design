@@ -321,6 +321,17 @@ impl ExportRequest {
     }
 }
 
+impl ExportRequest {
+    /// The request for project file `path`, everything else as the
+    /// renderer's defaults.
+    pub(crate) fn for_file(path: String) -> Self {
+        Self {
+            file_name: Some(path),
+            ..Self::default()
+        }
+    }
+}
+
 pub(crate) fn parse_body(body: &Bytes) -> ExportResult<ExportRequest> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(ExportRequest::default());
