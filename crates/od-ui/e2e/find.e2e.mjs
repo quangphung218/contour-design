@@ -61,8 +61,8 @@ try {
     assert.equal(r.status, 200, `write ${name}`);
   };
   await write('index.html', '<!doctype html><html><body>\n<h1>Ngân hàng ABC</h1>\n<p>Lorem</p>\n</body></html>');
-  // Tall enough that line 40 is below the code view's fold.
-  const filler = Array.from({ length: 38 }, (_, i) => `<p>Row ${i}</p>`).join('\n');
+  // Tall enough that line 122 is below the code view's fold.
+  const filler = Array.from({ length: 120 }, (_, i) => `<p>Row ${i}</p>`).join('\n');
   await write('pages/about.html', `<body>\n${filler}\n<p data-od-id="intro">Ngan hang so 1</p>\n</body>`);
   await write('styles.css', '/* NGÂN HÀNG */\nbody{}');
 
@@ -135,8 +135,9 @@ try {
   await groups.nth(1).getByTestId('find-open').click();
   const hit = page.locator('.code-view .code-line.hit');
   await hit.waitFor();
-  assert.equal(await hit.getAttribute('data-line'), '40');
+  assert.equal(await hit.getAttribute('data-line'), '122');
   assert.ok((await hit.innerText()).includes('Ngan hang so 1'));
+  assert.ok(await hit.evaluate((el) => el.offsetTop > el.closest('.code-view').clientHeight), 'the line starts out of view');
   await until(() => hit.evaluate((el) => {
     const box = el.closest('.code-view').getBoundingClientRect();
     const r = el.getBoundingClientRect();
