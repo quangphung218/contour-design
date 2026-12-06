@@ -503,3 +503,58 @@ async fn undo_turn_from_the_cli() {
         stderr(&out)
     );
 }
+
+/// `od files write` in an agent's shell sends its run's `OD_TOOL_TOKEN`: the
+/// file is the turn's, undone with it; the same command with no token is
+/// the app's, kept (#525).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn od_in_an_agents_shell_writes_for_its_turn() {
+    let d = daemon().await;
+    let store = &d.state.store;
+    let (project, conversation) = store
+        .create_project(od_contracts::CreateProjectRequest {
+            name: "Token".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let dir = store.project_root(&project).unwrap().dir;
+    std::fs::create_dir_all(&dir).unwrap();
+    store
+        .begin_turn(&od_store::NewTurn {
+            conversation_id: &conversation,
+            user_message_id: "u1",
+            assistant_message_id: "a1",
+            content: "write",
+            prepared_message: None,
+            attachments: &[],
+            agent_id: "claude",
+            run_id: "run-token",
+            skills: &[],
+        })
+        .unwrap();
+    store.begin_checkpoint(&project.id, "run-token");
+    let token =
+        d.state
+            .runs
+            .tokens
+            .issue("run-token", Some(&project.id), std::time::Duration::ZERO);
+    for (name, token) in [("agent.css", Some(token.as_str())), ("app.css", None)] {
+        let mut cmd = std::process::Command::new(OD);
+        cmd.arg("--daemon-url")
+            .arg(&d.url)
+            .args(["files", "write", &project.id, name, "--content", "a{}"])
+            .env_remove("OD_TOOL_TOKEN");
+        if let Some(token) = token {
+            cmd.env("OD_TOOL_TOKEN", token);
+        }
+        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{name}: {}", stderr(&out));
+    }
+    store.end_checkpoint(&project.id, "run-token");
+    let out = od(&d, &["project", "undo-turn", "run-token"]).await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!dir.join("agent.css").exists(), "{}", stdout(&out));
+    assert!(dir.join("app.css").is_file(), "{}", stdout(&out));
+}

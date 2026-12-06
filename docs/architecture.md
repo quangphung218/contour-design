@@ -25,7 +25,7 @@ Anchors are path:function (or Type::method); tests are path::test_name.
 Guards between them:
 - One daemon per data dir: `daemon.lock` (`crates/od-server/src/lock.rs:DaemonLock::acquire`, `DaemonLock::record_url`).
 - The desktop app also writes `daemon-app.url` (`apps/desktop/src/data_lock.rs:record_app_url`) so a new launch can wait for its own quitting copy.
-- Origin and token checks: `crates/od-server/src/guard.rs:origin_guard`, `token_guard` (`OD_API_TOKEN` is required for a non-loopback bind).
+- Origin and token checks: `crates/od-server/src/guard.rs:origin_guard`, `token_guard` (`OD_API_TOKEN` is required for a non-loopback bind). `agent_writes` marks a request sent with a run's own `OD_TOOL_TOKEN` (`od`, `od mcp` send it): its store writes are that turn's for Undo (#525), never refused.
 - Desktop IPC is granted only to the daemon origin: `apps/desktop/src/main.rs:ui_capability`, `allowed_navigation`.
 - Child processes (agents, PTYs, MCP servers) are killed as a tree: process group on Unix, Job Object on Windows (`od-job`).
 

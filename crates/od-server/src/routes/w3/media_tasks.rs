@@ -124,7 +124,14 @@ fn worker(state: AppState, deps: &Deps) -> Worker {
         let store = Arc::clone(&state.store);
         let env = Arc::clone(&env);
         let renderer = Arc::clone(&renderer);
-        Box::pin(async move {
+        // Submitted by a run's agent with its own token (`submit`): the
+        // file is that turn's (#525).
+        let agent = task
+            .request
+            .get(AGENT_RUN)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Box::pin(crate::guard::as_agent_run(agent.clone(), async move {
             // `submit` stores the model trimmed.
             if task.request.get("model").and_then(Value::as_str) == Some(motion::MODEL) {
                 return motion::render(&state, renderer.as_ref(), env.as_ref(), &task).await;
@@ -139,7 +146,9 @@ fn worker(state: AppState, deps: &Deps) -> Worker {
             let (name, bytes) = (generated.name.clone(), generated.bytes);
             let project = task.project_id.clone();
             let file = crate::spawn::spawn_blocking_in_span(move || {
-                store.write_file(&project, &name, &bytes, true, None)
+                od_store::checkpoints::as_agent(agent.as_deref(), || {
+                    store.write_file(&project, &name, &bytes, true, None)
+                })
             })
             .await
             .map_err(|e| e.to_string())?
@@ -153,9 +162,13 @@ fn worker(state: AppState, deps: &Deps) -> Worker {
                 "provider": generated.provider,
                 "providerNote": generated.note,
             }))
-        })
+        }))
     })
 }
+
+/// The field `submit` stores the run of the agent that sent the task in
+/// (its own tool token); never taken from the body sent.
+const AGENT_RUN: &str = "agentRunByToken";
 
 /// The queue over the store; persisted tasks are restored when a runtime
 /// is running (always, in the daemon).
@@ -233,6 +246,12 @@ pub async fn submit(
     }
     let pid = id.clone();
     state.blocking(move |s| s.get_project(&pid)).await?;
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove(AGENT_RUN);
+        if let Some(run) = crate::guard::agent_run() {
+            fields.insert(AGENT_RUN.to_owned(), Value::from(run));
+        }
+    }
     let task = queue.submit(&id, body);
     Ok((StatusCode::ACCEPTED, Json(json!({ "task": task }))))
 }

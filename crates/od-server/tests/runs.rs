@@ -1998,6 +1998,40 @@ async fn a_look_folder_left_by_a_crash_goes_at_start_up() {
     assert_eq!(left, (false, true));
 }
 
+/// A turn whose daemon stopped before its checkpoint ended keeps no
+/// `running` record: the next start-up ends it as none, and the bytes only
+/// its start held go (#525).
+#[tokio::test]
+async fn a_checkpoint_left_running_by_a_crash_is_settled_at_start_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    turn_and_run_ended_on_disk(tmp.path(), "r1", RunStatus::Succeeded);
+    let store = od_store::Store::open(od_store::DataDir::new(tmp.path())).unwrap();
+    let project = store.list_projects().unwrap().remove(0);
+    let dir = store.project_root(&project).unwrap().dir;
+    drop(store);
+    // As a daemon killed mid-turn leaves it (written by hand: a start in
+    // this process would be open in it).
+    let digest = "ab".repeat(32);
+    std::fs::create_dir_all(dir.join(".checkpoints/objects")).unwrap();
+    std::fs::create_dir_all(dir.join(".checkpoints/turns")).unwrap();
+    std::fs::write(dir.join(".checkpoints/objects").join(&digest), b"start").unwrap();
+    let record = json!({
+        "runId": "r1", "projectId": project.id, "startedAt": 1, "state": "running",
+        "start": {"takenAtNs": 1, "files": [{"path": "a.css", "digest": digest,
+            "stamp": {"size": 5, "mtimeNs": 1, "ctimeNs": 1, "ino": 1}}]}
+    });
+    std::fs::write(
+        dir.join(".checkpoints/turns/r1.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let (store, _runs) = restart(tmp.path()).await;
+    let cp = store.turn_checkpoint("r1").unwrap();
+    assert_eq!(cp.state, od_contracts::CheckpointState::None);
+    assert_eq!(cp.reason.as_deref(), Some("interrupted"));
+    assert!(!dir.join(".checkpoints/objects").join(&digest).exists());
+}
+
 /// A copy a crash cut short goes at the next start-up (#439).
 #[tokio::test]
 async fn a_copy_cut_short_by_a_crash_goes_at_start_up() {

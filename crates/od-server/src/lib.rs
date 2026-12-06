@@ -147,6 +147,10 @@ pub fn router(state: AppState) -> Router {
     let api = routes::platform::mount(api, &state);
     api.layer(axum::middleware::from_fn_with_state(
         state.clone(),
+        guard::agent_writes,
+    ))
+    .layer(axum::middleware::from_fn_with_state(
+        state.clone(),
         guard::origin_guard,
     ))
     .layer(axum::middleware::from_fn_with_state(
@@ -256,6 +260,16 @@ pub async fn open_runs(store: &Store, _lock: &DaemonLock) -> anyhow::Result<Arc<
     let recorded =
         routes::runs::record_runs_ended_on_disk(store, &runs, &report.ended_on_disk).await?;
     let failed = store.fail_interrupted_messages()?;
+    // Their turns' checkpoints were never ended: none, and the bytes only
+    // their starts held go (#525). Only those runs' projects are read.
+    for run_id in report
+        .interrupted
+        .iter()
+        .map(|(id, _)| id)
+        .chain(&report.ended_on_disk)
+    {
+        store.settle_interrupted_checkpoint(run_id);
+    }
     // No run of this folder goes on now: their look folders a crash left
     // go, and the copies it cut short (#443, #439).
     let looks = routes::runs::sweep_look_dirs(
