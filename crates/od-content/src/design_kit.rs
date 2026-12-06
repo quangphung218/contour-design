@@ -8,6 +8,12 @@ use regex::Regex;
 use serde::Serialize;
 use std::sync::LazyLock;
 
+pub mod tokens_io;
+pub use tokens_io::{
+    Format, ImportError, Modes, export, import_dtcg, import_figma_variables, parse_modes,
+    tokens_from_modes,
+};
+
 /// A1 identity tokens: every brand must bind these.
 pub const A1_IDENTITY: [&str; 8] = [
     "--bg",
@@ -48,7 +54,7 @@ pub struct Token {
 
 static DECL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);").expect("static regex"));
-static COMMENT_RE: LazyLock<Regex> =
+pub(crate) static COMMENT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/").expect("static regex"));
 static HEX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b").expect("static regex")
@@ -59,7 +65,7 @@ static NAMED_HEX_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("static regex")
 });
 
-fn group_of(name: &str, value: &str) -> &'static str {
+pub(crate) fn group_of(name: &str, value: &str) -> &'static str {
     let n = name.trim_start_matches("--");
     let has = |p: &str| n.starts_with(p);
     if has("font") {
@@ -81,7 +87,7 @@ fn group_of(name: &str, value: &str) -> &'static str {
     }
 }
 
-fn is_color(value: &str) -> bool {
+pub(crate) fn is_color(value: &str) -> bool {
     let v = value.trim().to_ascii_lowercase();
     v.starts_with('#')
         || v.starts_with("rgb")
@@ -312,23 +318,18 @@ fn css_value(v: &str) -> String {
     }
 }
 
-/// `tokens.css` from pasted CSS variables (a shadcn theme, Tailwind v4
-/// `@theme`, or plain `:root`): theme names are mapped, package names kept,
-/// a missing display font follows the body font. `None` without any of the
-/// colour identity tokens.
-#[must_use]
-pub fn tokens_from_css_vars(css: &str) -> Option<String> {
+/// The package's tokens from theme tokens `src`: identity and structure
+/// tokens kept, theme names mapped (a name already bound wins); with
+/// `keep_all`, every other token too, under its own name (so a `var()` to
+/// it still resolves).
+fn package_tokens(src: &[Token], keep_all: bool) -> Vec<(String, String)> {
     fn set(out: &mut Vec<(String, String)>, name: &str, value: String) {
         if !out.iter().any(|(n, _)| n == name) {
             out.push((name.to_owned(), value));
         }
     }
-    fn has(out: &[(String, String)], n: &str) -> bool {
-        out.iter().any(|(k, _)| k == n)
-    }
-    let src = parse_tokens(css);
     let mut out: Vec<(String, String)> = Vec::new();
-    for t in &src {
+    for t in src {
         if A1_IDENTITY.contains(&t.name.as_str()) || A1_STRUCTURE.contains(&t.name.as_str()) {
             set(&mut out, &t.name, css_value(&t.value));
         }
@@ -338,21 +339,50 @@ pub fn tokens_from_css_vars(css: &str) -> Option<String> {
             set(&mut out, to, css_value(&t.value));
         }
     }
-    if !["--bg", "--fg", "--accent"].iter().all(|n| has(&out, n)) {
+    if keep_all {
+        for t in src {
+            set(&mut out, &t.name, css_value(&t.value));
+        }
+    }
+    out
+}
+
+/// Checks the colour identity of `out` and fills what a package needs
+/// besides: a surface, a body font, a display font following it. `None`
+/// without background, foreground and accent.
+fn complete_identity(out: &mut Vec<(String, String)>) -> Option<()> {
+    let has = |out: &[(String, String)], n: &str| out.iter().any(|(k, _)| k == n);
+    if !["--bg", "--fg", "--accent"].iter().all(|n| has(out, n)) {
         return None;
     }
-    if !has(&out, "--surface") {
-        set(&mut out, "--surface", "var(--bg)".to_owned());
+    if !has(out, "--surface") {
+        out.push(("--surface".to_owned(), "var(--bg)".to_owned()));
     }
-    if !has(&out, "--font-body") {
+    if !has(out, "--font-body") {
         let system = "system-ui, -apple-system, \"Segoe UI\", sans-serif".to_owned();
-        set(&mut out, "--font-body", system);
+        out.push(("--font-body".to_owned(), system));
     }
-    if !has(&out, "--font-display") {
-        set(&mut out, "--font-display", "var(--font-body)".to_owned());
+    if !has(out, "--font-display") {
+        out.push(("--font-display".to_owned(), "var(--font-body)".to_owned()));
     }
-    let body: Vec<String> = out.iter().map(|(n, v)| format!("  {n}: {v};")).collect();
-    Some(format!(":root {{\n{}\n}}\n", body.join("\n")))
+    Some(())
+}
+
+/// `selector { … }` binding `tokens`.
+fn css_block(selector: &str, tokens: &[(String, String)]) -> String {
+    let body: Vec<String> = tokens.iter().map(|(n, v)| format!("  {n}: {v};")).collect();
+    format!("{selector} {{\n{}\n}}\n", body.join("\n"))
+}
+
+/// `tokens.css` from pasted CSS variables (a shadcn theme, Tailwind v4
+/// `@theme`, or plain `:root`): theme names are mapped, package names kept,
+/// a missing display font follows the body font. `None` without any of the
+/// colour identity tokens.
+#[must_use]
+pub fn tokens_from_css_vars(css: &str) -> Option<String> {
+    let mut out = package_tokens(&parse_tokens(css), false);
+    complete_identity(&mut out)?;
+    Some(css_block(":root", &out))
 }
 
 /// `tokens.css` from the palette of a pasted `DESIGN.md`: the first named
@@ -392,9 +422,16 @@ pub fn tokens_from_palette(palette: &[Swatch]) -> Option<String> {
     ))
 }
 
-/// A `DESIGN.md` for a package imported from tokens only.
+/// A `DESIGN.md` for a package imported from CSS variables only.
 #[must_use]
 pub fn design_md_from_tokens(name: &str, tokens: &[Token]) -> String {
+    design_md_imported(name, tokens, "CSS variables")
+}
+
+/// A `DESIGN.md` for a package imported from tokens only, `from` naming
+/// what they came as (`CSS variables`, `DTCG tokens`, `Figma variables`).
+#[must_use]
+pub fn design_md_imported(name: &str, tokens: &[Token], from: &str) -> String {
     let get = |n: &str| {
         tokens
             .iter()
@@ -407,7 +444,7 @@ pub fn design_md_from_tokens(name: &str, tokens: &[Token]) -> String {
         .map(|t| format!("- **{}** `{}`", t.name.trim_start_matches("--"), t.value))
         .collect();
     format!(
-        "# {name}\n\n> Category: Custom\n\nImported from CSS variables.\n\n\
+        "# {name}\n\n> Category: Custom\n\nImported from {from}.\n\n\
          ## 1. Visual Theme & Atmosphere\n\nDefined by the imported theme variables.\n\n\
          ## 2. Color\n\n{colors}\n\n\
          ## 3. Typography\n\n- Display: {display}\n- Body: {body}\n\n\

@@ -105,6 +105,12 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
          again after `canonicalize`",
     ),
     (
+        "crates/od-content/src/design_kit/tokens_io.rs",
+        "k.eq_ignore_ascii_case(want)",
+        Rule::FoldedCompare,
+        "a mode key in an imported token file (`light`, `dark`), not a file",
+    ),
+    (
         "crates/od-export/src/hyperframes.rs",
         "n.as_str().eq_ignore_ascii_case(name)",
         Rule::FoldedCompare,
