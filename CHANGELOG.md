@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A Finder ZIP of a folder opened in Contour imports; reserved or too-long names are refused in your language (#520).
+
 ## [0.2.0-beta.88] - 2026-12-06
 
 ### Highlights
