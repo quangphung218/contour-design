@@ -8,6 +8,13 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Highlights
+
+- **Undo a whole agent turn.** One click puts back every file the turn added, changed or deleted; files you edited since are kept (#537).
+- **Compare versions before you restore.** Side by side, overlaid, or as a source diff (#533).
+- **Find in project.** Cmd/Ctrl+Shift+F searches every file's text, ignoring case and accents (#534).
+- **Faster big imports and deck exports.** A 4,900-file ZIP imports about 3× faster; a 40-slide PPTX exports about 2× faster (#531, #532).
+
 ### Added
 
 - Undo this turn: put back every file an agent's turn added, changed or deleted, then Redo; files edited since are kept and listed (#537).
