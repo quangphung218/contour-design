@@ -184,13 +184,19 @@ pub const FRAME_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most frames one capture writes (one hour at 30 fps).
 pub const MAX_FRAMES: u64 = 108_000;
-/// Most tabs one MP4 capture uses: each is a renderer process holding a
-/// full-size page (four at 1080p: Chrome's peak RSS 1.25 GB instead of
-/// 0.89 GB with one, Dec 2026).
+/// Most tabs one MP4 or deck capture uses: each is a renderer process
+/// holding a full-size page (four at 1080p: Chrome's peak RSS 1.25 GB
+/// instead of 0.89 GB with one, Dec 2026).
 const MAX_FRAME_TABS: usize = 4;
 /// A tab of its own only pays off for this many frames (opening and
 /// settling one takes about as long as capturing them).
 const FRAMES_PER_TAB: u32 = 30;
+/// A tab of its own only pays off for this many slides: a slide takes about
+/// 85 ms to show and capture at 1080p, a tab about as long as two to four to
+/// open and settle (#524, release, 8 cores: 4 slides 653 → 595 ms in two
+/// tabs, 10 slides 1209 → 941 ms in two, 40 slides 4215 → 1997 ms in four).
+/// A deck of up to seven slides stays in one tab.
+const SLIDES_PER_TAB: u32 = 4;
 /// Deck PDF page width (spec 4.2: 13.333 × 7.5 in).
 const DECK_PAGE_WIDTH_IN: f64 = 13.333;
 const CSS_PX_PER_IN: f64 = 96.0;
@@ -299,7 +305,8 @@ pub struct CdpRenderer {
     step_timeout: Option<Duration>,
     /// Replaces [`LAUNCH_TIMEOUT`] for a child launch ([`Self::with_launch_timeout`]).
     launch_timeout: Option<Duration>,
-    /// Replaces [`frame_tabs`] for MP4 frames ([`Self::with_frame_tabs`]).
+    /// Replaces [`frame_tabs`] for MP4 frames and [`slide_tabs`] for deck
+    /// slides and layouts ([`Self::with_frame_tabs`]).
     frame_tabs: Option<usize>,
     /// Replaces [`warm::IDLE_TIMEOUT`] ([`Self::with_idle_timeout`]).
     idle_timeout: Option<Duration>,
@@ -362,13 +369,29 @@ impl CdpRenderer {
         self
     }
 
-    /// Captures MP4 frames in `tabs` tabs (at least one, at most one per
-    /// frame) instead of the number [`frame_tabs`] picks. For tests: one
-    /// tab is the sequential capture the parallel one must match.
+    /// Captures MP4 frames, and a deck's slides and layouts, in `tabs` tabs
+    /// (at least one, at most one per frame or slide) instead of the number
+    /// [`frame_tabs`] or [`slide_tabs`] picks. For tests: one tab is the
+    /// sequential capture the parallel one must match.
     #[must_use]
     pub fn with_frame_tabs(mut self, tabs: usize) -> Self {
         self.frame_tabs = Some(tabs);
         self
+    }
+
+    /// How many tabs capture `count` frames or slides: what
+    /// [`Self::with_frame_tabs`] asked for, else what `pick` gives for this
+    /// machine's cores; at least one, never more than `count`.
+    fn tabs_for(&self, count: u32, pick: fn(u32, usize) -> usize) -> usize {
+        self.frame_tabs.map_or_else(
+            || {
+                pick(
+                    count,
+                    std::thread::available_parallelism().map_or(1, usize::from),
+                )
+            },
+            |n| n.clamp(1, usize::try_from(count.max(1)).unwrap_or(usize::MAX)),
+        )
     }
 
     /// Lets a browser no operation uses run `limit` instead of a minute
@@ -1343,9 +1366,14 @@ impl Session {
 
     /// Opens one more tab on the session's page `url`, as [`Self::open`]
     /// opened the first: same viewport, same request gate, each call one
-    /// [`Self::step`].
+    /// [`Self::step`]; in a browser context of its own
+    /// ([`warm::Lease::another_context`]), so the page hears nothing of its
+    /// other tabs.
     async fn open_tab(&self, url: &str) -> RenderResult<Tab> {
-        let params = blank_tab(self.page_context()?)?;
+        let context = self
+            .step("opening a tab", self.lease.another_context())
+            .await?;
+        let params = blank_tab(context)?;
         let page = self
             .step(
                 "opening a tab",
@@ -1365,13 +1393,6 @@ impl Session {
         };
         self.step("loading the page", tab.page.goto(url)).await?;
         Ok(tab)
-    }
-
-    /// The browser context of the session's tabs.
-    fn page_context(&self) -> RenderResult<BrowserContextId> {
-        self.lease.context_id().ok_or_else(|| {
-            RenderError::Failed("opening a tab: the session has no context".to_owned())
-        })
     }
 
     /// Runs one CDP call, `what` naming it in errors, within
@@ -1716,18 +1737,9 @@ impl CdpRenderer {
             let info = s.settle(script::Animations::Finish).await?;
             if is_deck(mode, &info)? {
                 s.fit_to_slides(&info).await?;
-                let mut images = Vec::with_capacity(info.slides);
-                for i in 0..info.slides {
-                    s.eval(
-                        &format!("showing slide {}", i + 1),
-                        &script::show_slide(i, s.width, s.height),
-                    )
+                let images = self
+                    .across_tabs(&s, target, info.slides, slide_image)
                     .await?;
-                    images.push(
-                        s.screenshot(s.viewport_clip(0, s.height), ImageFormat::Png, false)
-                            .await?,
-                    );
-                }
                 Ok(Slides {
                     deck: true,
                     width: s.width,
@@ -1889,10 +1901,7 @@ impl CdpRenderer {
                 )));
             }
             let count = u32::try_from(count).unwrap_or(u32::MAX);
-            let tabs = self.frame_tabs.map_or_else(
-                || frame_tabs(count, std::thread::available_parallelism().map_or(1, usize::from)),
-                |n| n.clamp(1, usize::try_from(count.max(1)).unwrap_or(usize::MAX)),
-            );
+            let tabs = self.tabs_for(count, frame_tabs);
             // The other tabs open and settle together; each checks the
             // film's timeline as the first did. Dropped (a failure, the
             // timeout), they stop their gates; the browser closes them.
@@ -1947,33 +1956,64 @@ impl CdpRenderer {
 
     async fn layouts(&self, target: &RenderTarget) -> RenderResult<Vec<SlideLayout>> {
         let mut s = self.open(target).await?;
-        let result =
-            async {
-                let info = s.settle(script::Animations::Finish).await?;
-                is_deck(DeckMode::Deck, &info)?;
-                s.fit_to_slides(&info).await?;
-                let mut out = Vec::with_capacity(info.slides);
-                for i in 0..info.slides {
-                    s.eval(
-                        &format!("showing slide {}", i + 1),
-                        &script::show_slide(i, s.width, s.height),
-                    )
-                    .await?;
-                    let raw = s
-                        .eval(
-                            &format!("measuring slide {}", i + 1),
-                            od_export::pptx_editable::LAYOUT_SCRIPT,
-                        )
-                        .await?;
-                    out.push(serde_json::from_value(raw).map_err(|e| {
-                        RenderError::Failed(format!("measuring slide {}: {e}", i + 1))
-                    })?);
-                }
-                Ok(out)
-            }
-            .await;
+        let result = async {
+            let info = s.settle(script::Animations::Finish).await?;
+            is_deck(DeckMode::Deck, &info)?;
+            s.fit_to_slides(&info).await?;
+            self.across_tabs(&s, target, info.slides, slide_layout)
+                .await
+        }
+        .await;
         s.close().await;
         result
+    }
+
+    /// `each` of a deck's `slides`, in slide order, captured in up to
+    /// [`slide_tabs`] tabs of `s` at once: `s`'s own, settled and fitted to
+    /// the slides, and more opened on `target` at that size
+    /// ([`Session::open_tab`]: same request gate, a window of its own), each
+    /// settled as the first and showing as many slides. Each tab takes a
+    /// consecutive run of the slides ([`segments`]); the first failure fails
+    /// them all, and the tabs go with `s`'s browser context.
+    async fn across_tabs<T>(
+        &self,
+        s: &Session,
+        target: &RenderTarget,
+        slides: usize,
+        each: for<'p> fn(&'p Session, &'p Page, usize) -> BoxFuture<'p, RenderResult<T>>,
+    ) -> RenderResult<Vec<T>> {
+        let count = u32::try_from(slides)
+            .map_err(|_| RenderError::Failed(format!("{slides} slides are too many")))?;
+        let tabs = self.tabs_for(count, slide_tabs);
+        let url = file_url(&target.html_path)?;
+        let more = futures_util::future::try_join_all((1..tabs).map(|_| async {
+            let tab = s.open_tab(&url).await?;
+            let info = s.settle_in(&tab.page, script::Animations::Finish).await?;
+            // Loaded at the slides' size rather than resized to it: a deck
+            // that counts its slides by the viewport would differ.
+            if info.slides != slides {
+                return Err(RenderError::Failed(format!(
+                    "the deck showed {} slides in another tab, {slides} in the first",
+                    info.slides
+                )));
+            }
+            Ok::<_, RenderError>(tab)
+        }))
+        .await?;
+        let pages = std::iter::once(&s.page).chain(more.iter().map(|t| &t.page));
+        let runs = futures_util::future::try_join_all(pages.zip(segments(count, tabs)).map(
+            |(page, run)| async move {
+                let mut out = Vec::with_capacity(run.len());
+                for i in run {
+                    // In range: `i` < `count`, which came from a usize.
+                    out.push(each(s, page, i as usize).await?);
+                }
+                Ok::<_, RenderError>(out)
+            },
+        ))
+        .await?;
+        drop(more);
+        Ok(runs.into_iter().flatten().collect())
     }
 
     /// Loads `target`, waits for it to settle, and returns the value of `js`
@@ -2035,6 +2075,53 @@ impl Renderer for CdpRenderer {
     }
 }
 
+/// Slide `i` of the deck in `page` of `s`, shown alone and captured as a PNG.
+fn slide_image<'p>(
+    s: &'p Session,
+    page: &'p Page,
+    i: usize,
+) -> BoxFuture<'p, RenderResult<Vec<u8>>> {
+    Box::pin(async move {
+        s.eval_in(
+            page,
+            &format!("showing slide {}", i + 1),
+            &script::show_slide(i, s.width, s.height),
+        )
+        .await?;
+        let params = CaptureScreenshotParams::builder()
+            .clip(s.viewport_clip(0, s.height))
+            .from_surface(true)
+            .capture_beyond_viewport(false);
+        s.shoot(page, params, ImageFormat::Png).await
+    })
+}
+
+/// Slide `i` of the deck in `page` of `s`, shown alone and measured for the
+/// editable PPTX ([`od_export::pptx_editable::LAYOUT_SCRIPT`]).
+fn slide_layout<'p>(
+    s: &'p Session,
+    page: &'p Page,
+    i: usize,
+) -> BoxFuture<'p, RenderResult<SlideLayout>> {
+    Box::pin(async move {
+        s.eval_in(
+            page,
+            &format!("showing slide {}", i + 1),
+            &script::show_slide(i, s.width, s.height),
+        )
+        .await?;
+        let raw = s
+            .eval_in(
+                page,
+                &format!("measuring slide {}", i + 1),
+                od_export::pptx_editable::LAYOUT_SCRIPT,
+            )
+            .await?;
+        serde_json::from_value(raw)
+            .map_err(|e| RenderError::Failed(format!("measuring slide {}: {e}", i + 1)))
+    })
+}
+
 /// Settles `page` of `s` for MP4 frames (animations playing) and waits for
 /// the film's timeline: its `{duration, rootId, …}` ([`script::frame_ready`]).
 /// A required root timeline that never registers fails.
@@ -2060,8 +2147,20 @@ async fn film_ready(s: &Session, page: &Page, options: &FrameOptions) -> RenderR
 /// one per [`FRAMES_PER_TAB`] frames, one per two cores (Chrome's GPU and
 /// browser processes share the rest), at most [`MAX_FRAME_TABS`], at least one.
 fn frame_tabs(count: u32, cores: usize) -> usize {
-    let by_frames = usize::try_from(count / FRAMES_PER_TAB).unwrap_or(usize::MAX);
-    (cores / 2).min(MAX_FRAME_TABS).min(by_frames).max(1)
+    tabs_per(count, FRAMES_PER_TAB, cores)
+}
+
+/// How many tabs capture a deck of `count` slides on a machine with `cores`
+/// cores: as [`frame_tabs`], one per [`SLIDES_PER_TAB`] slides.
+fn slide_tabs(count: u32, cores: usize) -> usize {
+    tabs_per(count, SLIDES_PER_TAB, cores)
+}
+
+/// One tab per `per_tab` items and per two cores, at most
+/// [`MAX_FRAME_TABS`], at least one.
+fn tabs_per(count: u32, per_tab: u32, cores: usize) -> usize {
+    let by_count = usize::try_from(count / per_tab.max(1)).unwrap_or(usize::MAX);
+    (cores / 2).min(MAX_FRAME_TABS).min(by_count).max(1)
 }
 
 /// `[0, count)` cut into `tabs` consecutive runs, the first ones a frame
@@ -2126,6 +2225,45 @@ mod tests {
         assert_eq!(frame_tabs(29, 8), 1);
         assert_eq!(frame_tabs(0, 8), 1);
         assert_eq!(frame_tabs(u32::MAX, usize::MAX), MAX_FRAME_TABS);
+    }
+
+    #[test]
+    fn slides_get_a_tab_per_4_slides_and_two_cores_up_to_four() {
+        // Up to seven slides: one tab, where another costs more than it saves.
+        assert_eq!(slide_tabs(0, 8), 1);
+        assert_eq!(slide_tabs(1, 8), 1);
+        assert_eq!(slide_tabs(7, 8), 1);
+        assert_eq!(slide_tabs(8, 8), 2);
+        assert_eq!(slide_tabs(10, 8), 2);
+        assert_eq!(slide_tabs(12, 8), 3);
+        assert_eq!(slide_tabs(16, 8), 4);
+        assert_eq!(slide_tabs(40, 8), 4);
+        assert_eq!(slide_tabs(40, 16), MAX_FRAME_TABS);
+        // A 4-vCPU runner: two; one or two cores: one.
+        assert_eq!(slide_tabs(40, 4), 2);
+        assert_eq!(slide_tabs(40, 3), 1);
+        assert_eq!(slide_tabs(40, 1), 1);
+        assert_eq!(slide_tabs(u32::MAX, usize::MAX), MAX_FRAME_TABS);
+    }
+
+    /// The tab count a test asks for is held to the slides (or frames)
+    /// there are: a 2-slide deck asked to use four opens two, not two more
+    /// that would only load and settle.
+    #[test]
+    fn asked_for_tabs_are_at_least_one_and_at_most_one_per_slide() {
+        let tabs = |n, count| {
+            CdpRenderer::with_executable("chrome")
+                .with_frame_tabs(n)
+                .tabs_for(count, slide_tabs)
+        };
+        assert_eq!(tabs(4, 2), 2);
+        assert_eq!(tabs(4, 9), 4);
+        assert_eq!(tabs(0, 9), 1);
+        assert_eq!(tabs(4, 0), 1);
+        assert_eq!(tabs(1, 40), 1);
+        let picked = CdpRenderer::with_executable("chrome").tabs_for(40, slide_tabs);
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        assert_eq!(picked, slide_tabs(40, cores));
     }
 
     #[test]

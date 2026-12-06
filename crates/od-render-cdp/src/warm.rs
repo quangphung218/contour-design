@@ -2,8 +2,10 @@
 //! was most of a short export (a 10-slide PDF deck 1.1 s, PPTX 2.0 s, with
 //! a start each). Each export gets a browser context of its own (cookies,
 //! storage, cache and service workers apart from every other export's) and
-//! its tabs in it; the context goes when the export ends ([`Lease::close`],
-//! or dropped). A browser no export uses for [`IDLE_TIMEOUT`] quits; one
+//! its tabs in it; a tab the export opens beside the first (MP4 frames, deck
+//! slides) gets one more of its own ([`Lease::another_context`]), so tabs of
+//! one page do not hear each other either. The contexts go when the export
+//! ends ([`Lease::close`], or dropped). A browser no export uses for [`IDLE_TIMEOUT`] quits; one
 //! whose connection is lost (killed, crashed) is let go of and the next
 //! export starts another. A browser let go of is closed by its last holder
 //! ([`Warm`]'s `Drop`), never under another export still on it.
@@ -326,14 +328,17 @@ impl Pool {
     }
 }
 
-/// One export's hold on a browser, and the browser context its tabs live
-/// in. Dropped, the context is disposed in the background (the export was
+/// One export's hold on a browser, and the browser contexts its tabs live
+/// in. Dropped, the contexts are disposed in the background (the export was
 /// given up on); the last lease out starts the idle timer.
 pub(crate) struct Lease {
     warm: Arc<Warm>,
     slot: Arc<Slot>,
     idle: Duration,
     context: Option<BrowserContextId>,
+    /// One per tab opened beside the first ([`Self::another_context`]);
+    /// boxed, as a lease travels in `Session::open`'s error.
+    more: Box<Mutex<Vec<BrowserContextId>>>,
 }
 
 impl Lease {
@@ -343,12 +348,8 @@ impl Lease {
             slot,
             idle,
             context: None,
+            more: Box::default(),
         }
-    }
-
-    /// The export's browser context, once made ([`Self::context`]).
-    pub(crate) fn context_id(&self) -> Option<BrowserContextId> {
-        self.context.clone()
     }
 
     pub(crate) fn warm(&self) -> &Warm {
@@ -371,6 +372,29 @@ impl Lease {
         Ok(id)
     }
 
+    /// One more browser context of the export's own, for a tab beside the
+    /// first: a page in it shares no storage, `BroadcastChannel` or
+    /// `storage` event with the first tab's (a deck that keeps its windows
+    /// on one slide moved the other tabs, #524). It goes with the lease.
+    pub(crate) async fn another_context(
+        &self,
+    ) -> Result<BrowserContextId, chromiumoxide::error::CdpError> {
+        let id = self
+            .warm
+            .browser()
+            .create_browser_context(CreateBrowserContextParams::default())
+            .await?;
+        lock(&self.more).push(id.clone());
+        Ok(id)
+    }
+
+    /// Every context the lease made, taken from it.
+    fn take_contexts(&mut self) -> Vec<BrowserContextId> {
+        let mut ids: Vec<_> = self.context.take().into_iter().collect();
+        ids.append(&mut lock(&self.more));
+        ids
+    }
+
     /// A handle that lets this lease's browser go, kept by the caller while
     /// the lease is handed on ([`Retirer::discard`]).
     pub(crate) fn retirer(&self) -> Retirer {
@@ -380,13 +404,13 @@ impl Lease {
         }
     }
 
-    /// Disposes of the export's context, which closes every tab in it, within
-    /// [`CLOSE_TIMEOUT`]. A browser that cannot is let go of: the next
-    /// export must not find this one's tabs or storage.
+    /// Disposes of the export's contexts, which closes every tab in them,
+    /// all at once within [`CLOSE_TIMEOUT`]. A browser that cannot is let go
+    /// of: the next export must not find this one's tabs or storage.
     pub(crate) async fn close(mut self) {
-        if let Some(id) = self.context.take() {
-            dispose(&self.warm, &self.slot, id).await;
-        }
+        let ids = self.take_contexts();
+        let (warm, slot) = (&self.warm, &self.slot);
+        futures_util::future::join_all(ids.into_iter().map(|id| dispose(warm, slot, id))).await;
     }
 }
 
@@ -439,11 +463,15 @@ async fn dispose(warm: &Arc<Warm>, slot: &Slot, id: BrowserContextId) {
 impl Drop for Lease {
     fn drop(&mut self) {
         let rt = tokio::runtime::Handle::try_current().ok();
-        if let Some(id) = self.context.take() {
+        let ids = self.take_contexts();
+        if !ids.is_empty() {
             match &rt {
                 Some(rt) => {
                     let (warm, slot) = (Arc::clone(&self.warm), Arc::clone(&self.slot));
-                    rt.spawn(async move { dispose(&warm, &slot, id).await });
+                    rt.spawn(async move {
+                        let disposing = ids.into_iter().map(|id| dispose(&warm, &slot, id));
+                        futures_util::future::join_all(disposing).await;
+                    });
                 }
                 // No runtime to dispose of it on: the browser goes instead.
                 None => drop(self.slot.retire(&self.warm)),

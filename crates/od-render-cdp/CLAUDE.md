@@ -6,7 +6,7 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
 ## Owns
 - Finding Chrome (`src/lib.rs:find_chrome`, env `OD_CHROME_PATH`) and starting it.
 - The throwaway profile: mark, abandon, sweep (`src/lib.rs:Profile`).
-- The browser kept running between operations, one browser context per operation (`src/warm.rs`).
+- The browser kept running between operations, browser contexts of each operation's own (`src/warm.rs`).
 - Page settle, animations, captures (`src/script.rs`), ffmpeg helpers.
 
 ## Entry points
@@ -73,18 +73,29 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
 14. The motion runtime inlined in the bundled video skills (`/* Motion runtime written for Contour`, five copies kept
     equal by od-content) moves a film as GSAP 3 does when the frame bridge seeks it: values read from GSAP 3.12.5.
     - `tests/motion_runtime.rs::the_inlined_motion_runtime_moves_films_as_gsap_does` (real Chrome)
-15. MP4 frames are captured in up to four tabs of one browser at once (`frame_tabs`: one per 30 frames and two cores),
-    each a consecutive run of the film (`segments`), each in a window of its own (`Session::open_tab`) with the same
-    viewport, request gate and settle; files keep their place in the film. Each frame matches the one-tab capture within
-    45 dB; one tab failing fails the film, and every tab goes with the browser.
-    - `src/lib.rs::frames_get_a_tab_per_30_frames_and_two_cores_up_to_four`, `segments_cover_every_frame_once_in_order`
+15. MP4 frames, and a deck's slides and layouts (PPTX, PNG/JPEG/WebP deck, editable PPTX), are captured in up to
+    four tabs of one browser at once (`frame_tabs`: one per 30 frames and two cores; `slide_tabs`: one per 4 slides and
+    two cores, so a deck of up to 7 slides stays in one tab; `with_frame_tabs` sets both, held to 1..=count), each a
+    consecutive run (`segments`), each in a window and a browser context of its own (`Session::open_tab`,
+    `Lease::another_context`: a deck that syncs its windows by `BroadcastChannel` or `storage` moved the other tabs) with
+    the same viewport, request gate and settle; results keep their place. An extra deck tab that shows another slide
+    count than the first (it loads at the slide size, the first is resized to it) fails the export. Each frame or slide
+    matches the one-tab capture within 45 dB, each layout equals it; one tab failing fails the export, and every tab
+    and context goes with the lease.
+    - `src/lib.rs::frames_get_a_tab_per_30_frames_and_two_cores_up_to_four`, `slides_get_a_tab_per_4_slides_and_two_cores_up_to_four`,
+      `asked_for_tabs_are_at_least_one_and_at_most_one_per_slide`, `segments_cover_every_frame_once_in_order`
     - `tests/motion_templates.rs::frames_captured_in_tabs_match_frames_captured_in_one`, `a_tab_failing_midway_fails_the_film` (real Chrome)
-    - `tests/tmp_clean.rs::renders_leave_tmpdir_empty` (frames in four tabs, one failing)
-    - `tests/no_escape.rs::mp4_tabs_cannot_frame_local_files_or_reach_ip_literals` (request gate in every tab; real Chrome)
+    - `tests/deck_templates.rs` `tabs_*` (`tabs_match_one`: slides and layouts in 4 tabs against one, `synced-windows`;
+      `UNSTEADY_CAPTURE` lists bundled decks compared by count only, with why)
+    - `tests/warm.rs::a_slide_failing_in_another_tab_fails_the_export_and_leaves_no_tab`,
+      `a_deck_unlike_itself_in_another_tab_fails_the_export`, `an_export_leaves_no_tab` (two tabs)
+    - `tests/tmp_clean.rs::renders_leave_tmpdir_empty` (frames and a deck in four tabs, one failing)
+    - `tests/no_escape.rs::mp4_tabs_cannot_frame_local_files_or_reach_ip_literals`,
+      `deck_tabs_cannot_frame_local_files_or_reach_ip_literals` (request gate in every tab; real Chrome)
 16. One browser per renderer and launch (`warm::Key`: executable, sandbox, MP4 frames) is kept running between
     operations (`src/warm.rs:Pool`); clones share it, od-server has one (`Platform::renderer`). Each operation opens
-    its tabs in a browser context of its own (`Lease::context`, `blank_tab`: storage, cookies, cache and service
-    workers apart) and disposes of it when done or dropped; a context that cannot be disposed takes the browser with
+    its tabs in browser contexts of its own (`Lease::context`, one more per extra tab `Lease::another_context`,
+    `blank_tab`: storage, cookies, cache and service workers apart) and disposes of them when done or dropped; a context that cannot be disposed takes the browser with
     it. The browser quits after `IDLE_TIMEOUT` (60 s) without an operation, on `close_browsers` (`AppState::shutdown`:
     SIGTERM, Ctrl-C, app quit) and when the renderer drops. A browser whose connection is lost, or whose handler
     stopped with its runtime, is let go of: the next operation starts another. A kept browser that fails while
@@ -151,6 +162,10 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
   drawn again, so another tween still running on it ends it. Check a runtime change against GSAP frame by frame.
 - A second tab in the first window is a background tab: Chrome runs no animation frames there, so `settle` waits
   until `STEP_TIMEOUT`. Open each extra tab in its own window (`newWindow`; probed).
+- Tabs of one page in one browser context hear each other: `html-ppt`'s runtime posts each slide change on a
+  `BroadcastChannel` and the other windows follow, and `storage` events do the same; a deck written that way
+  (`tests/deck_templates.rs` `synced-windows`) came out 2–17 dB off in four tabs of one context (#524). Each extra tab
+  has a context of its own.
 - Frames of one film are not the same bytes in a tab that starts mid-film: Chrome redraws only what changed since the
   last frame, so a line's edge comes out a pixel apart (`motion-kpi-counters` sparklines, 9 pixels, 71 dB). Compare
   frames by PSNR, not bytes. Films with tweens outside the root timeline (`8-bit-orbit-video-template` plays some

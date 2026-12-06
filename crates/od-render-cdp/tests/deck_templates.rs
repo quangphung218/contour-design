@@ -23,6 +23,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use crate::common;
+use crate::common::psnr;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
@@ -30,7 +31,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use od_export::image::decode_rgb;
 use od_export::standalone::bundle;
-use od_export::{AssetMeta, AssetSource, DeckMode, Options, RenderTarget, Renderer};
+use od_export::{AssetMeta, AssetSource, DeckMode, Options, RenderTarget, Renderer, Slides};
 use od_render_cdp::find_chrome;
 use std::path::{Path, PathBuf};
 
@@ -142,6 +143,52 @@ const mo = new MutationObserver(() => {
 });
 slides.forEach((s) => mo.observe(s, { attributes: true, attributeFilter: ['class'] }));
 go(0);
+</script></body></html>"#;
+
+/// A deck that keeps its windows on one slide, as `html-ppt`'s runtime does
+/// for its presenter view: going to a slide (here, a slide given `active`)
+/// tells the other windows through a `BroadcastChannel` and `localStorage`,
+/// and each follows. The tabs of one capture share a browser context
+/// (#524): a tab that followed another onto its slide would draw that
+/// slide's title colour on its own. Eight slides, so the default run
+/// captures it in two tabs as well.
+const SYNCED_WINDOWS: &str = r#"<!doctype html><html><head><style>
+html,body{margin:0;overflow:hidden;background:#222}
+.slide{display:none;width:100vw;height:100vh;position:relative;overflow:hidden}
+.slide.active{display:block}
+h1{margin:0;padding:120px;font:120px sans-serif;color:#faf9f5}
+.slide.active h1{color:#e0b040}
+</style></head><body>
+<section class="slide active" style="background:#1b3a5c"><h1>One</h1></section>
+<section class="slide" style="background:#f4efe6"><h1>Two</h1></section>
+<section class="slide" style="background:#7a2e2e"><h1>Three</h1></section>
+<section class="slide" style="background:#2e5e3a"><h1>Four</h1></section>
+<section class="slide" style="background:#4a3a6e"><h1>Five</h1></section>
+<section class="slide" style="background:#6e5a2a"><h1>Six</h1></section>
+<section class="slide" style="background:#2a5e6e"><h1>Seven</h1></section>
+<section class="slide" style="background:#5e2a4a"><h1>Eight</h1></section>
+<script>
+const slides = Array.from(document.querySelectorAll('.slide'));
+let bc = null;
+try { bc = new BroadcastChannel('synced-windows'); } catch (e) {}
+let idx = 0;
+function go(n, remote) {
+  idx = n;
+  slides.forEach((s, i) => s.classList.toggle('active', i === n));
+  if (remote) return;
+  if (bc) bc.postMessage({ go: n });
+  try { localStorage.setItem('synced-windows', String(n) + ':' + Math.random()); } catch (e) {}
+}
+if (bc) bc.onmessage = (e) => go(e.data.go, true);
+addEventListener('storage', (e) => {
+  if (e.key === 'synced-windows' && e.newValue) go(parseInt(e.newValue, 10), true);
+});
+const mo = new MutationObserver(() => {
+  for (let i = 0; i < slides.length; i++) {
+    if (slides[i].classList.contains('active') && i !== idx) { go(i, false); return; }
+  }
+});
+slides.forEach((s) => mo.observe(s, { attributes: true, attributeFilter: ['class'] }));
 </script></body></html>"#;
 
 /// A slide with padding and the default `box-sizing: content-box`: its
@@ -311,11 +358,13 @@ struct Deck {
     backgrounds: Vec<[u8; 3]>,
 }
 
-/// One test per deck of the default run: [`SAMPLE`] and [`written`],
-/// listed in `DECK_TESTS` (checked against both by
+/// Two tests per deck of the default run, [`SAMPLE`] and [`written`]: its
+/// PDF against its slides, and its slides and layouts in tabs against one
+/// tab's (apart, so each stays well under a minute on a busy runner).
+/// Listed in `DECK_TESTS` (checked against both by
 /// `a_test_prints_each_sampled_and_written_deck`).
 macro_rules! deck_tests {
-    ($($test:ident => $deck:literal,)*) => {
+    ($($test:ident, $tabs:ident => $deck:literal,)*) => {
         /// The decks the tests below print, one each.
         const DECK_TESTS: &[&str] = &[$($deck),*];
         $(
@@ -326,25 +375,34 @@ macro_rules! deck_tests {
                 }
                 print_as_their_slides_look(vec![deck($deck)]).await;
             }
+
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn $tabs() {
+                if chrome_skipped() {
+                    return;
+                }
+                capture_in_tabs_as_in_one(vec![deck($deck)]).await;
+            }
         )*
     };
 }
 
 deck_tests! {
-    prints_html_ppt_zhangzara_block_frame => "html-ppt-zhangzara-block-frame",
-    prints_html_ppt_zhangzara_mat => "html-ppt-zhangzara-mat",
-    prints_html_ppt_zhangzara_soft_editorial => "html-ppt-zhangzara-soft-editorial",
-    prints_html_ppt_zhangzara_pin_and_paper => "html-ppt-zhangzara-pin-and-paper",
-    prints_html_ppt_graphify_dark_graph => "html-ppt-graphify-dark-graph",
-    prints_fixed_in_contained_slides => "fixed-in-contained-slides",
-    prints_script_follows_active => "script-follows-active",
-    prints_script_keeps_one_active => "script-keeps-one-active",
-    prints_padded_slides => "padded-slides",
-    prints_framed_deck => "framed-deck",
-    prints_animated_strip => "animated-strip",
-    prints_containing_chain => "containing-chain",
-    prints_stacking_chain => "stacking-chain",
-    prints_will_change_strip => "will-change-strip",
+    prints_html_ppt_zhangzara_block_frame, tabs_html_ppt_zhangzara_block_frame => "html-ppt-zhangzara-block-frame",
+    prints_html_ppt_zhangzara_mat, tabs_html_ppt_zhangzara_mat => "html-ppt-zhangzara-mat",
+    prints_html_ppt_zhangzara_soft_editorial, tabs_html_ppt_zhangzara_soft_editorial => "html-ppt-zhangzara-soft-editorial",
+    prints_html_ppt_zhangzara_pin_and_paper, tabs_html_ppt_zhangzara_pin_and_paper => "html-ppt-zhangzara-pin-and-paper",
+    prints_html_ppt_graphify_dark_graph, tabs_html_ppt_graphify_dark_graph => "html-ppt-graphify-dark-graph",
+    prints_fixed_in_contained_slides, tabs_fixed_in_contained_slides => "fixed-in-contained-slides",
+    prints_script_follows_active, tabs_script_follows_active => "script-follows-active",
+    prints_script_keeps_one_active, tabs_script_keeps_one_active => "script-keeps-one-active",
+    prints_padded_slides, tabs_padded_slides => "padded-slides",
+    prints_framed_deck, tabs_framed_deck => "framed-deck",
+    prints_animated_strip, tabs_animated_strip => "animated-strip",
+    prints_containing_chain, tabs_containing_chain => "containing-chain",
+    prints_stacking_chain, tabs_stacking_chain => "stacking-chain",
+    prints_will_change_strip, tabs_will_change_strip => "will-change-strip",
+    prints_synced_windows, tabs_synced_windows => "synced-windows",
 }
 
 /// The default run prints every deck of [`SAMPLE`] and [`written`], each
@@ -373,7 +431,8 @@ async fn bundled_deck_templates_print_as_their_slides_look() {
         eprintln!("OD_DECK_TEMPLATES is not set: the per-deck tests print the sample");
         return;
     };
-    print_as_their_slides_look(decks).await;
+    print_as_their_slides_look(decks.clone()).await;
+    capture_in_tabs_as_in_one(decks).await;
 }
 
 fn chrome_skipped() -> bool {
@@ -486,6 +545,135 @@ async fn print_as_their_slides_look(decks: Vec<Deck>) {
     );
 }
 
+/// Slides captured in more tabs than one must look like one tab's within
+/// this (dB), as MP4 frames do (`motion_templates.rs`). Two slides of a
+/// deck are far below it.
+const SAME_SLIDE_DB: f64 = 45.0;
+
+/// Bundled decks whose slides one tab does not capture the same way twice,
+/// or not as a window among others does, with why: only the count and size
+/// of their slides are compared across tabs.
+const UNSTEADY_CAPTURE: &[(&str, &str)] = &[
+    (
+        "html-ppt-zhangzara-8-bit-orbit",
+        "its script places stars and particles with `Math.random()`: two one-tab \
+         captures came out 36.7–40.5 dB apart on slides 1, 4, 7 and 10 (#524).",
+    ),
+    (
+        "kami-deck",
+        "its fixed dot nav (`#nav`, `backdrop-filter`) comes out missing, or as \
+         its pill without the dots, in a capture with one window, and whole \
+         when other windows are open, even in the first tab's own slides: \
+         32.6–43.9 dB (#524). Two one-tab captures match (104.9 dB).",
+    ),
+];
+
+/// How many tabs the deck is captured in against one: a deck shorter than
+/// that gets a tab per slide.
+const TABS: usize = 4;
+
+/// The slides of `deck` captured in [`TABS`] tabs against `one`, one tab's:
+/// as many, each in its place within [`SAME_SLIDE_DB`]; and its layouts for
+/// the editable PPTX measured in [`TABS`] tabs, the same as in one. What
+/// differs, one line each.
+async fn tabs_match_one(
+    renderer: &od_render_cdp::CdpRenderer,
+    deck: &RenderTarget,
+    name: &str,
+    one: &Slides,
+) -> Vec<String> {
+    let tabs = renderer.clone().with_frame_tabs(TABS);
+    let many = tabs.render_slides(deck, DeckMode::Auto).await.unwrap();
+    if let Some(dir) = std::env::var_os("OD_DECK_DUMP") {
+        let dir = Path::new(&dir).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, png) in many.images.iter().enumerate() {
+            std::fs::write(dir.join(format!("slide-{}-tabs.png", i + 1)), png).unwrap();
+        }
+    }
+    if (many.images.len(), many.width, many.height) != (one.images.len(), one.width, one.height) {
+        return vec![format!(
+            "{name}: {} slides of {}×{} in {TABS} tabs, {} of {}×{} in one",
+            many.images.len(),
+            many.width,
+            many.height,
+            one.images.len(),
+            one.width,
+            one.height
+        )];
+    }
+    if let Some((_, why)) = UNSTEADY_CAPTURE.iter().find(|(n, _)| *n == name) {
+        eprintln!("{name}: slides in {TABS} tabs not compared with one tab's: {why}");
+        return Vec::new();
+    }
+    let mut wrong = Vec::new();
+    let mut worst = f64::INFINITY;
+    for (i, (a, b)) in one.images.iter().zip(&many.images).enumerate() {
+        let db = psnr(a, b);
+        worst = worst.min(db);
+        if db < SAME_SLIDE_DB {
+            wrong.push(format!(
+                "{name} slide {}: {db:.1} dB from one tab's in {TABS} tabs",
+                i + 1
+            ));
+        }
+    }
+    let layouts_one = renderer
+        .clone()
+        .with_frame_tabs(1)
+        .extract_layouts(deck)
+        .await
+        .unwrap();
+    let layouts_many = tabs.extract_layouts(deck).await.unwrap();
+    if layouts_one.len() != layouts_many.len() {
+        wrong.push(format!(
+            "{name}: {} layouts in {TABS} tabs, {} in one",
+            layouts_many.len(),
+            layouts_one.len()
+        ));
+    }
+    for (i, (a, b)) in layouts_one.iter().zip(&layouts_many).enumerate() {
+        if a != b {
+            wrong.push(format!(
+                "{name} slide {}: layout in {TABS} tabs differs from one tab's",
+                i + 1
+            ));
+        }
+    }
+    eprintln!("{name}: slides in {TABS} tabs, worst {worst:.1} dB from one tab");
+    wrong
+}
+
+/// Captures each of `decks` in [`TABS`] tabs and in one, and compares them
+/// ([`tabs_match_one`]).
+async fn capture_in_tabs_as_in_one(decks: Vec<Deck>) {
+    let renderer = common::renderer(&find_chrome().expect("Chrome is required"));
+    let scratch = tempfile::tempdir().unwrap();
+    let mut wrong = Vec::new();
+    for Deck { name, html, .. } in &decks {
+        let path = scratch.path().join(format!("{name}.html"));
+        std::fs::write(&path, html).unwrap();
+        let deck = RenderTarget::new(path);
+        let one = renderer
+            .clone()
+            .with_frame_tabs(1)
+            .render_slides(&deck, DeckMode::Auto)
+            .await
+            .unwrap();
+        if !one.deck {
+            wrong.push(format!("{name}: not seen as a deck"));
+            continue;
+        }
+        wrong.extend(tabs_match_one(&renderer, &deck, name, &one).await);
+    }
+    assert!(
+        wrong.is_empty(),
+        "slides in tabs unlike one tab's ({} decks checked):\n{}",
+        decks.len(),
+        wrong.join("\n")
+    );
+}
+
 /// Every bundled deck with `OD_DECK_TEMPLATES=all`, or the comma-separated
 /// folders (or decks written here) it names; `None` when it is unset or empty.
 fn chosen_decks() -> Option<Vec<Deck>> {
@@ -572,6 +760,20 @@ fn written() -> Vec<Deck> {
             "stacking-chain",
             STACKING_CHAIN,
             vec![[244, 239, 230], [232, 240, 224], [240, 224, 232]],
+        ),
+        (
+            "synced-windows",
+            SYNCED_WINDOWS,
+            vec![
+                [27, 58, 92],
+                [244, 239, 230],
+                [122, 46, 46],
+                [46, 94, 58],
+                [74, 58, 110],
+                [110, 90, 42],
+                [42, 94, 110],
+                [94, 42, 74],
+            ],
         ),
         (
             "will-change-strip",

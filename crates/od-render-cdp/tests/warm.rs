@@ -153,17 +153,115 @@ async fn an_export_leaves_no_tab() {
     let renderer = common::renderer(&exe);
     let target = deck(dir.path());
     renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
-    renderer
-        .render_slides(&target, DeckMode::Auto)
-        .await
-        .unwrap();
+    // A tab per slide, each in a context of its own.
+    let tabs = renderer.clone().with_frame_tabs(2);
+    let slides = tabs.render_slides(&target, DeckMode::Auto).await.unwrap();
+    assert_eq!(slides.images.len(), 2);
+    assert_eq!(tabs.extract_layouts(&target).await.unwrap().len(), 2);
 
+    assert_no_tab_left(&renderer).await;
+    renderer.close_browsers().await;
+}
+
+/// No page of an export left open in `renderer`'s browsers, and no browser
+/// context of one.
+async fn assert_no_tab_left(renderer: &CdpRenderer) {
     let (pages, contexts) = renderer.open_tabs().await;
     assert!(
         !pages.iter().any(|url| url.starts_with("file:")),
         "tabs left: {pages:?}"
     );
     assert_eq!(contexts, 0, "browser contexts left; pages {pages:?}");
+}
+
+/// Nine 960×540 slides; showing slide 8 throws (the deck's own
+/// `setAttribute` on it), which in four tabs is the last tab's first.
+const FAILS_ON_SLIDE_8: &str = r#"<!doctype html><html><head><style>
+body{margin:0} .slide{width:960px;height:540px;background:#fff}
+</style></head><body>
+<section class="slide">1</section><section class="slide">2</section><section class="slide">3</section>
+<section class="slide">4</section><section class="slide">5</section><section class="slide">6</section>
+<section class="slide">7</section><section class="slide" id="broken">8</section><section class="slide">9</section>
+<script>
+const broken = document.getElementById('broken');
+broken.setAttribute = function (name, value) {
+  if (name === 'data-od-capture-active') throw new Error('slide 8 broke');
+  return Element.prototype.setAttribute.call(this, name, value);
+};
+</script></body></html>"#;
+
+/// A deck's slide failing in a tab beside the first fails the slides and
+/// the layouts (PPTX, PNG deck, editable PPTX), with the slide it failed
+/// on, while the other tabs capture fine; every tab and context goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slide_failing_in_another_tab_fails_the_export_and_leaves_no_tab() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = common::renderer(&exe);
+    let target = common::write(dir.path(), "deck.html", FAILS_ON_SLIDE_8);
+    let tabs = renderer.clone().with_frame_tabs(4);
+
+    let err = tabs
+        .render_slides(&target, DeckMode::Auto)
+        .await
+        .expect_err("slide 8 failed")
+        .to_string();
+    assert!(err.contains("showing slide 8"), "{err}");
+    let err = tabs
+        .extract_layouts(&target)
+        .await
+        .expect_err("slide 8 failed")
+        .to_string();
+    assert!(err.contains("showing slide 8"), "{err}");
+
+    assert_no_tab_left(&renderer).await;
+    renderer.close_browsers().await;
+}
+
+/// A deck that adds a slide when the window is wider than 1000 px: the
+/// first tab loads it at 1280 px (nine slides), then fits the window to its
+/// 960×540 slides; a tab opened beside it loads at 960 px (eight).
+const NINE_WIDE_EIGHT_NARROW: &str = r#"<!doctype html><html><head><style>
+body{margin:0} .slide{width:960px;height:540px;background:#fff}
+</style></head><body>
+<section class="slide">1</section><section class="slide">2</section><section class="slide">3</section>
+<section class="slide">4</section><section class="slide">5</section><section class="slide">6</section>
+<section class="slide">7</section><section class="slide">8</section>
+<script>
+if (innerWidth > 1000) document.body.insertAdjacentHTML('beforeend', '<section class="slide">9</section>');
+</script></body></html>"#;
+
+/// A tab beside the first that shows the deck with other slides than the
+/// first fails the export rather than capture slides that are not there;
+/// every tab and context goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deck_unlike_itself_in_another_tab_fails_the_export() {
+    let Some(exe) = chrome() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let renderer = common::renderer(&exe);
+    let mut target = common::write(dir.path(), "deck.html", NINE_WIDE_EIGHT_NARROW);
+    (target.width, target.height) = (1280, 720);
+    let tabs = renderer.clone().with_frame_tabs(4);
+
+    let err = tabs
+        .render_slides(&target, DeckMode::Auto)
+        .await
+        .expect_err("the tabs disagree")
+        .to_string();
+    assert!(
+        err.contains("the deck showed 8 slides in another tab, 9 in the first"),
+        "{err}"
+    );
+    // One tab is the deck as the first tab shows it.
+    let one = renderer
+        .clone()
+        .with_frame_tabs(1)
+        .render_slides(&target, DeckMode::Auto)
+        .await
+        .unwrap();
+    assert_eq!(one.images.len(), 9);
+
+    assert_no_tab_left(&renderer).await;
     renderer.close_browsers().await;
 }
 

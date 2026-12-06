@@ -14,6 +14,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use crate::common;
+use crate::common::psnr;
 
 use od_export::hyperframes::{composition, frame_count};
 use od_export::image::decode_rgb;
@@ -120,28 +121,6 @@ async fn frames_in(
     (0..frames.count)
         .map(|i| std::fs::read(dir.join(frame_file_name(i))).unwrap())
         .collect()
-}
-
-/// How close two PNGs of one size are: PSNR over their RGB bytes, in dB
-/// (infinite when equal).
-fn psnr(a: &[u8], b: &[u8]) -> f64 {
-    if a == b {
-        return f64::INFINITY;
-    }
-    let (a, b) = (decode_rgb(a).unwrap(), decode_rgb(b).unwrap());
-    assert_eq!((a.width, a.height), (b.width, b.height));
-    let sum: u64 = a
-        .pixels
-        .iter()
-        .zip(&b.pixels)
-        .map(|(x, y)| u64::from(x.abs_diff(*y)).pow(2))
-        .sum();
-    if sum == 0 {
-        return f64::INFINITY;
-    }
-    #[allow(clippy::cast_precision_loss)] // far below 2^52
-    let mse = sum as f64 / a.pixels.len() as f64;
-    10.0 * (255.0_f64.powi(2) / mse).log10()
 }
 
 /// Frames captured in more tabs than one must look like one tab's within

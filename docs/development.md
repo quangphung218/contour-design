@@ -365,7 +365,7 @@ cargo bench -p od-export --bench standalone       # standalone HTML export
 The main user paths, timed against a real release daemon (`scripts/bench`):
 daemon spawn → `/api/health`, Home cold in Chromium and WebKit, a 40-slide
 deck → slide 1, a brief sent → first token (a mock `claude` that answers at
-once), PDF and PPTX export of a 10-slide deck, an 8 s 1080p30 MP4 export
+once), PDF and PPTX export of a 10-slide deck, PPTX of the 40-slide one, an 8 s 1080p30 MP4 export
 first and again (the second from the download cache). `bench.yml` runs it
 every night on the Linux runner (and from the Actions tab, and on a pull
 request that changes `scripts/bench/**`): five runs of each, the medians
