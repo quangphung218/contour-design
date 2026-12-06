@@ -23,7 +23,12 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    (`src/paths.rs:through_link`, `src/files.rs:refuse_link`: checks by path, for the error).
    The act itself goes through descriptors opened from the project folder, no link on the way followed
    (`od_fs::at`: `openat`/`unlinkat`/`renameat`/`linkat`/`mkdirat`), so a folder swapped for a link after
-   the check is refused, never acted in. `src/files.rs` and `src/versions.rs` hold no `std::fs` write,
+   the check is refused, never acted in. A new file (`files::place_new`) is renamed in, never over anything
+   (macOS `renameatx_np(RENAME_EXCL)`, Linux `renameat2(RENAME_NOREPLACE)`: `Dir::rename_no_replace`), `linkat`
+   where the disk or Windows has none; into a staged project (invariant 13) it is made `O_EXCL` at its name (#523).
+   - `src/files.rs::a_link_planted_at_a_new_files_name_is_refused_not_replaced`, `::place_new_over_every_outcome_of_its_steps`,
+     `../od-fs/src/at.rs::a_rename_no_replace_never_takes_what_is_at_the_name`
+   `src/files.rs` and `src/versions.rs` hold no `std::fs` write,
    delete or rename by path. Windows has no `openat`: each folder is checked for a symlink/junction, then
    the act goes by path (a swap between the two is still possible there). A move to the trash (invariant 17) on
    Linux goes by descriptor too; macOS and Windows only take a path: the folder's real path is read from its
@@ -129,7 +134,9 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       too large; a copy cut short reads as no history,
       then saved or left marked, duplicates again)
     A duplicate (and a ZIP import, `Store::create_project_staged`) is made off the list (#439): files go into
-    `projects/.copying-<id>` (`mkdir`, marked `.contour-copying`) with no sync per file (`files::Durability::Later`,
+    `projects/.copying-<id>` (`mkdir`, marked `.contour-copying`) with no sync per file (`files::Durability::Later`;
+    an import's new files are made `O_EXCL` at their names with no temp file, `files::Place::CreateStaged`, and one whose
+    write fails is removed: `src/files.rs::a_staged_write_that_fails_leaves_nothing_at_its_name`,
     names spelled by `files::StagedNames`, as `as_on_disk` would), the folder is flushed once (`files::flush_staged`),
     then renamed to `<id>` in the transaction that adds the row (the copy's name, ` (2)`…, chosen there too); the mark
     goes after the commit. A failure or `Store::stop_long_work` (the daemon closing) removes the folder; at start-up

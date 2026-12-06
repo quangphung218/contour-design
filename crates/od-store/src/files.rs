@@ -355,11 +355,17 @@ enum Place {
     /// Fail with [`StoreError::FileExists`] if the target exists, atomically
     /// (no check-then-write race between concurrent writers).
     CreateNew,
+    /// [`Place::CreateNew`] into a staged project nobody sees yet (#439,
+    /// [`create_file_exact_staged`] only): no temp file, the target itself
+    /// is made new (`O_EXCL`, no link followed) and written; a write that
+    /// fails removes what it made. Nobody reads the folder until it is
+    /// flushed and renamed in, and a copy cut short is swept whole (#523).
+    CreateStaged,
 }
 
 /// Writes `rel` under `base` (both spelled by the caller) through a temp
 /// file in its folder, then moves it into place: `rename` to overwrite,
-/// `hard_link` (fails if the target exists) to create. The folder (made
+/// [`place_new`] (fails if the target exists) to create. The folder (made
 /// where missing) is opened from `base` with no link followed, and the
 /// temp file and the move go through its descriptor ([`Dir`]): a folder on
 /// the way swapped for a link meanwhile is refused, never written in.
@@ -424,6 +430,16 @@ fn write_atomic_over(
 ) -> Result<Over<()>> {
     let (dirs, name) = at::split(Path::new(rel)).map_err(|_| StoreError::InvalidPath)?;
     let dir = Dir::open_made(base, &dirs.iter().collect::<PathBuf>())?;
+    if place == Place::CreateStaged {
+        #[cfg(any(test, feature = "test-hooks"))]
+        agent_hook::fire(&base.join(rel));
+        return match write_new_in_place(&dir, name, bytes) {
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(StoreError::FileExists)
+            }
+            other => Ok(Over::Written(other?)),
+        };
+    }
     let tmp = format!(".od-tmp-{}", uuid::Uuid::new_v4().simple());
     let tmp = OsStr::new(&tmp);
     let ready = (|| -> std::io::Result<()> {
@@ -448,20 +464,54 @@ fn write_atomic_over(
         return moved.map(Over::Moved);
     }
     let result = ready.and_then(|()| match place {
-        Place::Overwrite => dir.rename(tmp, &dir, name),
-        Place::CreateNew => place_new(
+        Place::Overwrite => dir.rename(tmp, &dir, name).map(|()| Placed::Renamed),
+        Place::CreateNew | Place::CreateStaged => place_new(
             bytes,
             durability,
+            || claim_new(&dir, tmp, name),
             || dir.hard_link(tmp, &dir, name),
             || dir.new_file(name),
         ),
     });
-    if place == Place::CreateNew || result.is_err() {
+    #[cfg(test)]
+    place_hooks::PLACED.with(|p| p.set(result.as_ref().ok().copied()));
+    // Renamed, the temp name is the file's now: nothing of ours to remove.
+    if !matches!(result, Ok(Placed::Renamed)) {
         let _ = dir.remove_file(tmp);
     }
     match result {
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(StoreError::FileExists),
-        other => Ok(Over::Written(other?)),
+        other => Ok(Over::Written(other.map(drop)?)),
+    }
+}
+
+/// Makes `name` in `dir` new (`O_EXCL`, no link followed) and writes
+/// `bytes` there, unsynced ([`Place::CreateStaged`]). A write that fails
+/// removes the file it made, never one that was there.
+fn write_new_in_place(dir: &Dir, name: &OsStr, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = dir.new_file(name)?;
+    let written = file.write_all(bytes);
+    #[cfg(test)]
+    let written = written.and_then(|()| place_hooks::staged_write());
+    drop(file);
+    if written.is_err() {
+        let _ = dir.remove_file(name);
+    }
+    written
+}
+
+/// Moves the finished temp file `tmp` to `name` in one step, never over
+/// anything there ([`Dir::rename_no_replace`]). Elsewhere (Windows):
+/// `Unsupported`, so [`place_new`] links it as before.
+fn claim_new(dir: &Dir, tmp: &OsStr, name: &OsStr) -> std::io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        dir.rename_no_replace(tmp, dir, name)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (dir, tmp, name);
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -476,25 +526,49 @@ pub(crate) fn replace_atomic(base: &Path, rel: &str, bytes: &[u8]) -> Result<()>
     write_atomic(base, rel, bytes, Place::Overwrite, Durability::Now)
 }
 
-/// Claims the target without overwriting: `link` hard-links the finished
-/// temp file there (readers never see a partial file). File systems
-/// without hard links (exFAT, FAT, many SMB shares) fall back to `create`
-/// (a new file, `O_EXCL`) and writing in place: still never overwrites,
-/// but a reader could see a partial file.
+/// How [`place_new`] put the file at its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placed {
+    /// The temp file was renamed there: its temp name is gone.
+    Renamed,
+    /// Hard-linked there: the temp name is still to remove.
+    Linked,
+    /// Written in place: the temp name is still to remove.
+    Written,
+}
+
+/// Claims the target without overwriting, readers never seeing a partial
+/// file: `claim` renames the finished temp file there in one step, never
+/// over anything (macOS `RENAME_EXCL`, Linux `RENAME_NOREPLACE`: a third of
+/// a `linkat` + `unlinkat`, #523). Where it fails for any other reason than
+/// a name taken (a file system or kernel without it: `EINVAL`, `ENOTSUP`,
+/// `ENOSYS`; Windows), nothing moved, and `link` hard-links the temp file
+/// there instead. File systems without hard links (exFAT, FAT, many SMB
+/// shares) fall back to `create` (a new file, `O_EXCL`) and writing in
+/// place: still never overwrites, but a reader could see a partial file.
 fn place_new(
     bytes: &[u8],
     durability: Durability,
+    claim: impl FnOnce() -> std::io::Result<()>,
     link: impl FnOnce() -> std::io::Result<()>,
     create: impl FnOnce() -> std::io::Result<fs::File>,
-) -> std::io::Result<()> {
+) -> std::io::Result<Placed> {
+    let taken = |err: &std::io::Error| err.kind() == std::io::ErrorKind::AlreadyExists;
+    match claim() {
+        Ok(()) => return Ok(Placed::Renamed),
+        Err(err) if taken(&err) => return Err(err),
+        Err(err) => tracing::debug!(error = %err, "no exclusive rename; using a hard link"),
+    }
     match link() {
-        Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => {
+        Ok(()) => Ok(Placed::Linked),
+        Err(err) if taken(&err) => Err(err),
+        Err(err) => {
             tracing::debug!(error = %err, "hard link unavailable; using create_new");
             let mut file = create()?;
             file.write_all(bytes)?;
-            sync_now(&file, durability)
+            sync_now(&file, durability)?;
+            Ok(Placed::Written)
         }
-        other => other,
     }
 }
 
@@ -519,7 +593,11 @@ pub fn write_file(
         root,
         rel,
         bytes,
-        overwrite,
+        if overwrite {
+            Place::Overwrite
+        } else {
+            Place::CreateNew
+        },
         artifact_manifest,
         Durability::Now,
     )
@@ -563,7 +641,14 @@ pub fn write_file_staged(
 ) -> Result<ProjectFile> {
     assert_visible_for_import(name, root.imported)?;
     let rel = names.as_on_disk(&sanitize_path(name)?);
-    write_named(root, rel, bytes, true, artifact_manifest, Durability::Later)
+    write_named(
+        root,
+        rel,
+        bytes,
+        Place::Overwrite,
+        artifact_manifest,
+        Durability::Later,
+    )
 }
 
 /// Overwrites the file at exactly `name` (validated, not sanitized). For
@@ -574,7 +659,7 @@ pub fn write_file_staged(
 /// Path or I/O errors.
 pub fn write_file_exact(root: &ProjectRoot, name: &str, bytes: &[u8]) -> Result<ProjectFile> {
     let exact = as_on_disk(&root.dir, &validate_project_path(name)?);
-    write_named(root, exact, bytes, true, None, Durability::Now)
+    write_named(root, exact, bytes, Place::Overwrite, None, Durability::Now)
 }
 
 /// [`write_file_exact`] only over a file that still holds `was` (`None`:
@@ -591,7 +676,15 @@ pub fn write_file_exact_if(
     was: Option<&[u8]>,
 ) -> Result<Over<ProjectFile>> {
     let exact = as_on_disk(&root.dir, &validate_project_path(name)?);
-    write_named_over(root, exact, bytes, true, None, Durability::Now, Some(was))
+    write_named_over(
+        root,
+        exact,
+        bytes,
+        Place::Overwrite,
+        None,
+        Durability::Now,
+        Some(was),
+    )
 }
 
 /// [`write_file`] (overwriting) only over a file that still holds `was`,
@@ -612,7 +705,7 @@ pub fn write_file_if(
         root,
         rel,
         bytes,
-        true,
+        Place::Overwrite,
         artifact_manifest,
         Durability::Now,
         Some(was),
@@ -627,7 +720,7 @@ pub fn write_file_if(
 pub fn create_file_exact(root: &ProjectRoot, name: &str, bytes: &[u8]) -> Result<ProjectFile> {
     assert_visible_for_import(name, root.imported)?;
     let exact = as_on_disk(&root.dir, &validate_project_path(name)?);
-    write_named(root, exact, bytes, false, None, Durability::Now)
+    write_named(root, exact, bytes, Place::CreateNew, None, Durability::Now)
 }
 
 /// [`create_file_exact`] into a staged project: no sync per file, the
@@ -643,7 +736,14 @@ pub fn create_file_exact_staged(
 ) -> Result<ProjectFile> {
     assert_visible_for_import(name, root.imported)?;
     let exact = names.as_on_disk(&validate_project_path(name)?);
-    write_named(root, exact, bytes, false, None, Durability::Later)
+    write_named(
+        root,
+        exact,
+        bytes,
+        Place::CreateStaged,
+        None,
+        Durability::Later,
+    )
 }
 
 /// Writes `rel`, spelled as on disk by the caller ([`as_on_disk`]).
@@ -651,19 +751,11 @@ fn write_named(
     root: &ProjectRoot,
     rel: String,
     bytes: &[u8],
-    overwrite: bool,
+    place: Place,
     artifact_manifest: Option<&Value>,
     durability: Durability,
 ) -> Result<ProjectFile> {
-    match write_named_over(
-        root,
-        rel,
-        bytes,
-        overwrite,
-        artifact_manifest,
-        durability,
-        None,
-    )? {
+    match write_named_over(root, rel, bytes, place, artifact_manifest, durability, None)? {
         Over::Written(file) => Ok(file),
         Over::Moved(_) => Err(StoreError::Conflict("the file moved on".to_owned())),
     }
@@ -675,7 +767,7 @@ fn write_named_over(
     root: &ProjectRoot,
     rel: String,
     bytes: &[u8],
-    overwrite: bool,
+    place: Place,
     artifact_manifest: Option<&Value>,
     durability: Durability,
     was: Option<Option<&[u8]>>,
@@ -691,11 +783,6 @@ fn write_named_over(
     if manifest.is_some() {
         refuse_link(root, &sidecar_rel)?;
     }
-    let place = if overwrite {
-        Place::Overwrite
-    } else {
-        Place::CreateNew
-    };
     if let Over::Moved(now) = write_atomic_over(&root.dir, &rel, bytes, place, durability, was)? {
         return Ok(Over::Moved(now));
     }
@@ -1173,6 +1260,25 @@ pub fn move_folder(
     Ok((to, renamed))
 }
 
+/// Test hooks of the new-file writes; after every line of code the source
+/// scans read (`tests/name_key.rs` stops at the first `#[cfg(test)] mod`).
+#[cfg(test)]
+mod place_hooks {
+    use std::cell::Cell;
+    thread_local! {
+        /// A staged write on this thread fails once its bytes are written.
+        pub(super) static FAIL_STAGED: Cell<bool> = const { Cell::new(false) };
+        /// How this thread's last temp file was put in place.
+        pub(super) static PLACED: Cell<Option<super::Placed>> = const { Cell::new(None) };
+    }
+    pub(super) fn staged_write() -> std::io::Result<()> {
+        if FAIL_STAGED.with(Cell::get) {
+            return Err(std::io::Error::other("staged write failed (test)"));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1273,16 +1379,117 @@ mod tests {
         assert_eq!(stored_name(&real, &real.join("away/a.html")), None);
     }
 
+    /// `place_new` over every outcome of its three steps (#523): claim
+    /// (rename, never over) ∈ {done, name taken, other failure} × link ∈ {…}
+    /// × create ∈ {done, name taken, write fails}. A name taken at any step
+    /// ends it with `AlreadyExists`, never a later step.
+    #[test]
+    fn place_new_over_every_outcome_of_its_steps() {
+        use std::cell::RefCell;
+        use std::io::ErrorKind::{AlreadyExists, InvalidInput, Unsupported};
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Done,
+            Taken,
+            Fails,
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Dir::open(tmp.path(), Path::new("")).unwrap();
+        let out = |s: Step, other| match s {
+            Step::Done => Ok(()),
+            Step::Taken => Err(std::io::Error::from(AlreadyExists)),
+            Step::Fails => Err(std::io::Error::from(other)),
+        };
+        use Step::{Done, Fails, Taken};
+        // (claim, link, create) → (result, steps run)
+        type Cell = (
+            (Step, Step, Step),
+            Result<Placed, std::io::ErrorKind>,
+            &'static str,
+        );
+        let cells: &[Cell] = &[
+            ((Done, Done, Done), Ok(Placed::Renamed), "c"),
+            ((Taken, Done, Done), Err(AlreadyExists), "c"),
+            ((Fails, Done, Done), Ok(Placed::Linked), "cl"),
+            ((Fails, Taken, Done), Err(AlreadyExists), "cl"),
+            ((Fails, Fails, Done), Ok(Placed::Written), "clw"),
+            ((Fails, Fails, Taken), Err(AlreadyExists), "clw"),
+            ((Fails, Fails, Fails), Err(std::io::ErrorKind::Other), "clw"),
+        ];
+        for (i, &((claim, link, create), want, steps)) in cells.iter().enumerate() {
+            let name = format!("f{i}");
+            let ran = RefCell::new(String::new());
+            let got = place_new(
+                b"data",
+                Durability::Now,
+                || {
+                    ran.borrow_mut().push('c');
+                    out(claim, InvalidInput)
+                },
+                || {
+                    ran.borrow_mut().push('l');
+                    out(link, Unsupported)
+                },
+                || {
+                    ran.borrow_mut().push('w');
+                    match create {
+                        Done => dir.new_file(OsStr::new(&name)),
+                        Taken => Err(AlreadyExists.into()),
+                        // Opened for reading only: the write fails.
+                        Fails => {
+                            fs::write(tmp.path().join(&name), b"").unwrap();
+                            fs::File::open(tmp.path().join(&name))
+                        }
+                    }
+                },
+            );
+            let cell = format!("{claim:?} {link:?} {create:?}");
+            // Any failure but a name taken is told apart only from it.
+            let kind = |e: std::io::Error| match e.kind() {
+                AlreadyExists => AlreadyExists,
+                _ => std::io::ErrorKind::Other,
+            };
+            assert_eq!(got.map_err(kind), want, "{cell}");
+            assert_eq!(*ran.borrow(), steps, "{cell}");
+            if want == Ok(Placed::Written) {
+                assert_eq!(fs::read(tmp.path().join(&name)).unwrap(), b"data", "{cell}");
+            }
+        }
+    }
+
+    /// No exclusive rename here (a file system without `RENAME_NOREPLACE`,
+    /// simulated `EINVAL`): the file is linked in, still never over one.
+    #[test]
+    fn create_new_without_an_exclusive_rename_links_the_file_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Dir::open(tmp.path(), Path::new("")).unwrap();
+        fs::write(tmp.path().join(".t"), b"data").unwrap();
+        let einval = || Err(std::io::Error::from_raw_os_error(22));
+        let link = || dir.hard_link(OsStr::new(".t"), &dir, OsStr::new("a.png"));
+        let create = || dir.new_file(OsStr::new("a.png"));
+        let placed = place_new(b"data", Durability::Now, einval, link, create).unwrap();
+        assert_eq!(placed, Placed::Linked);
+        assert_eq!(fs::read(tmp.path().join("a.png")).unwrap(), b"data");
+        // A new temp file (the first is linked at `a.png` now).
+        fs::remove_file(tmp.path().join(".t")).unwrap();
+        fs::write(tmp.path().join(".t"), b"other").unwrap();
+        let link = || dir.hard_link(OsStr::new(".t"), &dir, OsStr::new("a.png"));
+        let err = place_new(b"other", Durability::Now, einval, link, create).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(tmp.path().join("a.png")).unwrap(), b"data");
+    }
+
     #[test]
     fn create_new_falls_back_when_hard_links_are_unsupported() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = Dir::open(tmp.path(), Path::new("")).unwrap();
         let target = tmp.path().join("a.png");
         let create = || dir.new_file(OsStr::new("a.png"));
-        place_new(b"data", Durability::Now, unsupported, create).unwrap();
+        place_new(b"data", Durability::Now, unsupported, unsupported, create).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"data");
         // Still never overwrites.
-        let err = place_new(b"other", Durability::Now, unsupported, create).unwrap_err();
+        let err =
+            place_new(b"other", Durability::Now, unsupported, unsupported, create).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&target).unwrap(), b"data");
     }
@@ -1295,12 +1502,133 @@ mod tests {
         let err = place_new(
             b"x",
             Durability::Now,
+            unsupported,
             || Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
             || dir.new_file(OsStr::new("a.png")),
         )
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(!target.exists(), "no fallback write when the name is taken");
+    }
+
+    fn temp_names(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".od-tmp-"))
+            .collect()
+    }
+
+    /// A link planted at a new file's name (to a file outside, to nothing)
+    /// is refused and stays: nothing replaced, nothing written outside, no
+    /// temp file left; on both the synced and the staged way (#523).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_at_a_new_files_name_is_refused_not_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (proj, out) = (tmp.path().join("proj"), tmp.path().join("out"));
+        fs::create_dir_all(proj.join("p")).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("g"), b"out").unwrap();
+        let root = ProjectRoot {
+            dir: proj.clone(),
+            imported: false,
+        };
+        let create = |name: &str| create_file_exact(&root, name, b"new");
+        let staged =
+            |name: &str| create_file_exact_staged(&root, &mut StagedNames::default(), name, b"new");
+        type Write<'a> = &'a dyn Fn(&str) -> Result<ProjectFile>;
+        let ways: [(&str, Write<'_>); 2] = [("synced", &create), ("staged", &staged)];
+        for (way, write) in ways {
+            for (link, to) in [
+                ("p/to-file.html", out.join("g")),
+                ("p/to-nothing.html", out.join("n")),
+            ] {
+                // Planted after the check by path, right before the file is
+                // put at its name: the act itself refuses it.
+                let _ = fs::remove_file(proj.join(link));
+                let (at, planted) = (proj.join(link), to.clone());
+                agent_hook::arm(&at.clone(), 1, move || {
+                    std::os::unix::fs::symlink(&planted, &at).unwrap();
+                });
+                let res = write(link);
+                assert!(
+                    !agent_hook::armed(&proj.join(link)),
+                    "{way} {link}: not planted"
+                );
+                assert!(
+                    matches!(res, Err(StoreError::FileExists)),
+                    "{way} {link}: {res:?}"
+                );
+                assert!(proj.join(link).is_symlink(), "{way} {link}");
+                assert_eq!(fs::read_link(proj.join(link)).unwrap(), to, "{way} {link}");
+            }
+            assert_eq!(fs::read(out.join("g")).unwrap(), b"out", "{way}");
+            assert!(!out.join("n").exists(), "{way}");
+            assert!(temp_names(&proj.join("p")).is_empty(), "{way}");
+        }
+    }
+
+    /// A new file synced (`create_file_exact`) goes through a temp file put
+    /// in place by the exclusive rename; a staged one is written at its
+    /// name with no temp file (#523).
+    #[test]
+    fn a_new_file_is_renamed_in_and_a_staged_one_written_at_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ProjectRoot {
+            dir: tmp.path().to_path_buf(),
+            imported: false,
+        };
+        place_hooks::PLACED.with(|p| p.set(None));
+        create_file_exact(&root, "a.html", b"a").unwrap();
+        let want = if cfg!(any(target_os = "linux", target_os = "macos")) {
+            Placed::Renamed
+        } else {
+            Placed::Linked
+        };
+        assert_eq!(place_hooks::PLACED.with(std::cell::Cell::get), Some(want));
+        place_hooks::PLACED.with(|p| p.set(None));
+        let mut names = StagedNames::default();
+        create_file_exact_staged(&root, &mut names, "b.html", b"b").unwrap();
+        assert_eq!(place_hooks::PLACED.with(std::cell::Cell::get), None);
+        assert_eq!(fs::read(tmp.path().join("a.html")).unwrap(), b"a");
+        assert_eq!(fs::read(tmp.path().join("b.html")).unwrap(), b"b");
+        assert!(temp_names(tmp.path()).is_empty());
+    }
+
+    /// A staged new file over one there is `FileExists`, and the one there
+    /// is kept as it was, never removed.
+    #[test]
+    fn a_staged_new_file_over_one_there_leaves_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ProjectRoot {
+            dir: tmp.path().to_path_buf(),
+            imported: false,
+        };
+        let mut names = StagedNames::default();
+        create_file_exact_staged(&root, &mut names, "a.html", b"first").unwrap();
+        let res = create_file_exact_staged(&root, &mut names, "a.html", b"second");
+        assert!(matches!(res, Err(StoreError::FileExists)), "{res:?}");
+        assert_eq!(fs::read(tmp.path().join("a.html")).unwrap(), b"first");
+    }
+
+    /// A staged write that fails part way leaves no file at its name: an
+    /// import that went on would never hold a partial file.
+    #[test]
+    fn a_staged_write_that_fails_leaves_nothing_at_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ProjectRoot {
+            dir: tmp.path().to_path_buf(),
+            imported: false,
+        };
+        place_hooks::FAIL_STAGED.with(|f| f.set(true));
+        let res = create_file_exact_staged(&root, &mut StagedNames::default(), "a.html", b"a");
+        place_hooks::FAIL_STAGED.with(|f| f.set(false));
+        assert!(res.is_err(), "{res:?}");
+        assert!(!tmp.path().join("a.html").exists());
+        // The name is free again.
+        create_file_exact_staged(&root, &mut StagedNames::default(), "a.html", b"a").unwrap();
+        assert_eq!(fs::read(tmp.path().join("a.html")).unwrap(), b"a");
     }
 
     /// A link renamed to the name of the file it points at is not that
@@ -1694,8 +2022,15 @@ mod tests {
             let by_disk = as_on_disk(&root.dir, name);
             let staged = names.as_on_disk(name);
             assert_eq!(staged, by_disk, "{name}");
-            write_named(&root, staged, b"x", true, None, Durability::Later)
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            write_named(
+                &root,
+                staged,
+                b"x",
+                Place::Overwrite,
+                None,
+                Durability::Later,
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
 }
