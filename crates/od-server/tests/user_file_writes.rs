@@ -502,7 +502,7 @@ fn names_no_id(arg: &Expr) -> bool {
 /// Whether the function `full` (a path, aliases expanded) changes the file
 /// system, called with `args` (`None`: named as a value, `.map(f)`, `let
 /// w = f`): `std::fs`/`tokio::fs` writes, removes, renames, copies, links,
-/// bits, owners; `File::create`; `DirBuilder`; `nix` `…at` calls and
+/// bits, owners; `File::create`; `DirBuilder`; `nix` and `rustix` `…at` calls and
 /// `unlink`/`mkdir`/`rmdir`/`open` (an `open` only with a flag that makes
 /// or changes a file); anything in `libc`; `tempfile`'s `…_in`; a
 /// `Command` running `rm`, `mv`, `cp`….
@@ -551,6 +551,7 @@ fn raw_write(full: &[String], args: Option<&Punctuated<Expr, Token![,]>>) -> boo
             "openat"
                 | "renameat"
                 | "renameat2"
+                | "renameat_with"
                 | "unlinkat"
                 | "mkdirat"
                 | "symlinkat"
@@ -1654,6 +1655,9 @@ fn every_spelling_of_a_write_in_the_zone_is_caught() {
         "fn f() { nix::fcntl::openat(d, n, fl, m); }",
         "fn f() { unsafe { libc::unlink(p) }; }",
         "fn f() { unsafe { nix::libc::rmdir(p) }; }",
+        // `rustix`'s rename that never replaces (`od_fs::at`, #523).
+        "fn f() { rustix::fs::renameat_with(d, a, d, b, RenameFlags::NOREPLACE); }",
+        "use rustix::fs::renameat_with; fn f() { renameat_with(d, a, d, b, fl); }",
         // A helper in another module that writes, however reached.
         "fn f() { util::put(p); }",
         "fn f() { crate::routes::util::put(p); }",
