@@ -190,6 +190,11 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
             Some(name) => tf(Msg::ErrInvalidFileNameNamed, &[name]),
             None => t(Msg::ErrInvalidFileName).to_owned(),
         },
+        ErrorCode::ReservedFileName => t(Msg::ErrReservedFileName).to_owned(),
+        ErrorCode::FileNameTooLong => match p("name") {
+            Some(name) => tf(Msg::ErrFileNameTooLongNamed, &[name]),
+            None => t(Msg::ErrFileNameTooLong).to_owned(),
+        },
         ErrorCode::NotAnArchive => t(Msg::ErrNotAnArchive).to_owned(),
         ErrorCode::ArchiveEncrypted => t(Msg::ErrArchiveEncrypted).to_owned(),
         ErrorCode::ArchiveEntryRefused => tf(Msg::ErrArchiveEntryRefused, &[p("name")?]),
@@ -878,6 +883,34 @@ mod tests {
                 "../a.html: tên file không hợp lệ.",
             ),
             (
+                C::ReservedFileName,
+                "reserved project path",
+                &[],
+                "Hidden folders and Contour’s own folders (.open-design) cannot be used here.",
+                "Không dùng được thư mục ẩn hay thư mục riêng của Contour (.open-design) ở đây.",
+            ),
+            (
+                C::ReservedFileName,
+                "hidden path segments are not accessible in imported folders",
+                &[("name", ".git/config")],
+                "Hidden folders and Contour’s own folders (.open-design) cannot be used here.",
+                "Không dùng được thư mục ẩn hay thư mục riêng của Contour (.open-design) ở đây.",
+            ),
+            (
+                C::FileNameTooLong,
+                "The file name is too long, or not allowed on this disk. Use a shorter name, then try again.",
+                &[],
+                "The file name is too long, or not allowed on this disk. Use a shorter name.",
+                "Tên file quá dài hoặc ổ đĩa này không cho phép. Hãy đặt tên ngắn hơn.",
+            ),
+            (
+                C::FileNameTooLong,
+                "The file name is too long, or not allowed on this disk. Use a shorter name, then try again.",
+                &[("name", "a.html")],
+                "a.html: the file name is too long, or not allowed on this disk. Use a shorter name.",
+                "a.html: tên file quá dài hoặc ổ đĩa này không cho phép. Hãy đặt tên ngắn hơn.",
+            ),
+            (
                 C::OfficeUnreadable,
                 "the file is not a readable Office package: invalid Zip archive",
                 &[],
@@ -911,6 +944,9 @@ mod tests {
                 "Zip",
                 "invalid",
                 "Could not",
+                "reserved",
+                "hidden path",
+                "too long",
             ] {
                 assert!(!shown.contains(english), "{english} in {shown}");
             }
