@@ -39,7 +39,7 @@ use crate::cas::IfMatch;
 use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::routes::content::rebrand_example;
 use crate::state::AppState;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -86,6 +86,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/design-systems/{id}/delete", post(delete))
         .route("/api/design-systems/{id}/copy", post(copy))
         .route("/api/design-systems/{id}/archive", get(archive))
+        .route("/api/design-systems/{id}/tokens", get(tokens))
         .route("/api/design-systems/{id}/assets", post(upload_assets))
         .route(
             "/api/design-systems/{id}/assets/{name}/delete",
@@ -290,6 +291,67 @@ pub struct ImportBody {
     design_md: Option<String>,
     #[serde(default)]
     css: Option<String>,
+    /// A W3C Design Tokens file: the JSON, or its text.
+    #[serde(default)]
+    dtcg: Option<Value>,
+    /// A Figma variables file (REST payload or local variables): the JSON,
+    /// or its text.
+    #[serde(default)]
+    figma_variables: Option<Value>,
+}
+
+/// The largest token file an import takes.
+const MAX_TOKEN_FILE_MB: usize = 1;
+
+/// A refused token file in the words the UI shows (`ErrorCode` and
+/// `params`, #441); `message` stays English.
+fn token_refusal(e: &design_kit::ImportError) -> ApiErr {
+    use design_kit::ImportError as E;
+    use od_contracts::ErrorCode as C;
+    let err = |code| ApiErr::new(StatusCode::BAD_REQUEST, code, e.to_string());
+    match e {
+        E::NotTokens => err(C::TokensUnreadable),
+        E::TooMany { max } => err(C::TooManyTokens).with("max", max),
+        E::BadName { name } | E::BadValue { name } => err(C::TokensUnreadable).with("name", name),
+    }
+}
+
+fn missing_colours() -> ApiErr {
+    ApiErr::new(
+        StatusCode::BAD_REQUEST,
+        od_contracts::ErrorCode::TokensMissingColours,
+        "the tokens define no background, foreground and primary colours",
+    )
+}
+
+/// The JSON of an imported token file sent as JSON or as its text, at
+/// most [`MAX_TOKEN_FILE_MB`].
+fn token_file(v: &Value) -> ApiResult<Value> {
+    let max = MAX_TOKEN_FILE_MB * 1024 * 1024;
+    let too_large = || {
+        ApiErr::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            od_contracts::ErrorCode::FileTooLarge,
+            format!("the token file is larger than {MAX_TOKEN_FILE_MB} MB"),
+        )
+        .with("maxMb", MAX_TOKEN_FILE_MB)
+    };
+    match v {
+        Value::String(text) => {
+            if text.len() > max {
+                return Err(too_large());
+            }
+            // The parser's own words stay out of the answer (#441).
+            serde_json::from_str(text)
+                .map_err(|_| token_refusal(&design_kit::ImportError::NotTokens))
+        }
+        other => {
+            if serde_json::to_vec(other).map_or(usize::MAX, |b| b.len()) > max {
+                return Err(too_large());
+            }
+            Ok(other.clone())
+        }
+    }
 }
 
 pub async fn import(
@@ -302,31 +364,61 @@ pub async fn import(
         .map(str::trim)
         .filter(|d| !d.is_empty());
     let css = body.css.as_deref().map(str::trim).filter(|c| !c.is_empty());
-    if design.is_none() && css.is_none() {
-        return Err(ApiErr::bad_request("paste a DESIGN.md or CSS variables"));
-    }
-    let tokens = match css {
-        Some(c) => design_kit::tokens_from_css_vars(c).ok_or_else(|| {
-            ApiErr::bad_request("the CSS defines no background, foreground and primary colours")
-        })?,
-        None => design
-            .map(design_kit::palette_from_markdown)
-            .and_then(|p| design_kit::tokens_from_palette(&p))
-            .ok_or_else(|| ApiErr::bad_request("the DESIGN.md names fewer than two colours"))?,
+    let given = |v: &Option<Value>| {
+        v.clone()
+            .filter(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()))
     };
+    let (dtcg, figma) = (given(&body.dtcg), given(&body.figma_variables));
+    if design.is_none() && css.is_none() && dtcg.is_none() && figma.is_none() {
+        return Err(ApiErr::bad_request(
+            "paste a DESIGN.md, CSS variables or a token file",
+        ));
+    }
+    let from_tokens = |modes: Result<design_kit::Modes, design_kit::ImportError>| {
+        modes
+            .map_err(|e| token_refusal(&e))
+            .and_then(|m| design_kit::tokens_from_modes(&m).ok_or_else(missing_colours))
+    };
+    let (tokens, from) = match (css, dtcg, figma) {
+        (Some(c), _, _) => (
+            design_kit::tokens_from_css_vars(c).ok_or_else(|| {
+                ApiErr::bad_request("the CSS defines no background, foreground and primary colours")
+            })?,
+            Some("CSS variables"),
+        ),
+        (None, Some(j), _) => (
+            from_tokens(design_kit::import_dtcg(&token_file(&j)?))?,
+            Some("DTCG tokens"),
+        ),
+        (None, None, Some(j)) => (
+            from_tokens(design_kit::import_figma_variables(&token_file(&j)?))?,
+            Some("Figma variables"),
+        ),
+        (None, None, None) => (
+            design
+                .map(design_kit::palette_from_markdown)
+                .and_then(|p| design_kit::tokens_from_palette(&p))
+                .ok_or_else(|| ApiErr::bad_request("the DESIGN.md names fewer than two colours"))?,
+            None,
+        ),
+    };
+    let imported = from.map(|f| format!("Imported from {f}."));
     let req = GenerateRequest::new(
         &body.name,
-        design.unwrap_or("Imported from CSS variables."),
+        design.or(imported.as_deref()).unwrap_or_default(),
         body.category.as_deref(),
     )?;
-    let design = match design {
-        Some(d) => d.to_owned(),
-        None => design_kit::design_md_from_tokens(&req.name, &design_kit::parse_tokens(&tokens)),
+    let design = match (design, from) {
+        (Some(d), _) => d.to_owned(),
+        (None, from) => design_kit::design_md_imported(
+            &req.name,
+            &design_kit::parse_tokens(&tokens),
+            from.unwrap_or("CSS variables"),
+        ),
     };
-    let origin = if css.is_some() {
-        "imported from CSS variables"
-    } else {
-        "imported from a pasted DESIGN.md"
+    let origin = match from {
+        Some(f) => format!("imported from {f}"),
+        None => "imported from a pasted DESIGN.md".to_owned(),
     };
     let root = user_root(&state);
     let installed = write_and_reload(&state, move || {
@@ -338,11 +430,80 @@ pub async fn import(
             staging.path(),
             &root,
             &req,
-            origin,
+            &origin,
         )?)
     })
     .await?;
     Ok(Json(json!({ "id": installed.id })))
+}
+
+// -------------------------------------------------------------------- tokens
+
+#[derive(Debug, Deserialize)]
+pub struct TokensQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// The tokens of the package in `dir` as `format`; `None` when its
+/// `tokens.css` (read through `nofollow`, bounded) binds no token.
+pub(crate) fn tokens_export(
+    dir: &std::path::Path,
+    format: design_kit::Format,
+    title: &str,
+) -> Option<String> {
+    let modes = design_kit::parse_modes(&read(dir, "tokens.css"));
+    (!modes.light.is_empty() || modes.has_dark()).then(|| design_kit::export(&modes, format, title))
+}
+
+/// The DTCG `tokens.json` of design system `id` and its title, for a
+/// project's hand-off; `None` when it is gone or has no tokens.
+pub(crate) fn tokens_json_of(state: &AppState, id: &str) -> Option<(String, String)> {
+    let e = entry(state, id).ok()?;
+    let json = tokens_export(&e.dir, design_kit::Format::Dtcg, &e.summary.title)?;
+    Some((e.summary.title, json))
+}
+
+/// `GET /api/design-systems/{id}/tokens?format=dtcg|tailwind-v4|tailwind-v3|figma-variables`
+/// (DTCG when left out): the package's tokens as a file to save.
+pub async fn tokens(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<TokensQuery>,
+) -> ApiResult<Response> {
+    let key = q.format.as_deref().map(str::trim).unwrap_or_default();
+    let format = if key.is_empty() {
+        design_kit::Format::Dtcg
+    } else {
+        design_kit::Format::from_key(key).ok_or_else(|| {
+            ApiErr::bad_request(
+                "unknown token format; use dtcg, tailwind-v4, tailwind-v3 or figma-variables",
+            )
+        })?
+    };
+    let e = entry(&state, &id)?;
+    let title = e.summary.title.clone();
+    let text = crate::spawn::spawn_blocking_in_span(move || tokens_export(&e.dir, format, &title))
+        .await
+        .map_err(|err| ApiErr::internal(err.to_string()))?
+        .ok_or_else(|| {
+            ApiErr::new(
+                StatusCode::NOT_FOUND,
+                od_contracts::ErrorCode::NoTokens,
+                "the design system has no tokens.css with tokens",
+            )
+        })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, format.mime().to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                od_export::archive::content_disposition(format.file_name()),
+            ),
+        ],
+        text,
+    )
+        .into_response())
 }
 
 // ----------------------------------------------------------------------- kit

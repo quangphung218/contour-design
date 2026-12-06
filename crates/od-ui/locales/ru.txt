@@ -1892,3 +1892,17 @@ ErrFileTypeRefused = {0}: только изображения (PNG, JPG, SVG…)
 ErrInvalidSearchPattern = Неверное регулярное выражение. Проверьте скобки и экранирование.
 McpSignOutFailed = Не удалось выйти: {0}
 PendingAttachFailed = Не удалось прикрепить файлы и @-упоминания к первому сообщению: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = Экспорт токенов
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Тема Tailwind v4
+TokenFormatTailwindV3 = Пресет Tailwind v3
+TokenFormatFigma = Переменные Figma
+TokensCopied = {0}: скопировано
+TokensCopyFailed = Не удалось скопировать токены: {0}
+ErrNoTokens = В этой дизайн-системе нет токенов для экспорта.
+ErrTokensUnreadable = В файле нет дизайн-токенов, которые может прочитать Contour (JSON DTCG или переменных Figma).
+ErrTokensUnreadableNamed = {0}: имя или значение этого токена нельзя использовать в CSS.
+ErrTooManyTokens = В файле больше {0} токенов.
+ErrTokensMissingColours = Токены не задают цвета фона, текста и основной цвет.
+TokensJsonHint = Можно также вставить tokens.json в формате DTCG или JSON переменных Figma.

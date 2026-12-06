@@ -1891,3 +1891,17 @@ ErrFileTypeRefused = {0}: apenas imagens (PNG, JPG, SVG…) e fontes.
 ErrInvalidSearchPattern = Expressão regular inválida. Confira os parênteses e os escapes.
 McpSignOutFailed = Não foi possível sair: {0}
 PendingAttachFailed = Não foi possível anexar os arquivos e menções @ à primeira mensagem: {0}
+# Design system tokens export and import (#528)
+ExportTokensMenu = Exportar tokens
+TokenFormatDtcg = Design Tokens (tokens.json)
+TokenFormatTailwindV4 = Tema do Tailwind v4
+TokenFormatTailwindV3 = Preset do Tailwind v3
+TokenFormatFigma = Variáveis do Figma
+TokensCopied = {0} copiado
+TokensCopyFailed = Não foi possível copiar os tokens: {0}
+ErrNoTokens = Este design system não tem tokens para exportar.
+ErrTokensUnreadable = O arquivo não tem design tokens que o Contour consiga ler (JSON DTCG ou de variáveis do Figma).
+ErrTokensUnreadableNamed = {0}: o nome ou o valor deste token não pode ser usado em CSS.
+ErrTooManyTokens = O arquivo tem mais de {0} tokens.
+ErrTokensMissingColours = Os tokens não definem as cores de fundo, de texto e principal.
+TokensJsonHint = Você também pode colar um tokens.json DTCG ou um JSON de variáveis do Figma.

@@ -5,6 +5,7 @@
 //! when an agent calls it as `$OD_BIN` ([`main_with`], [`CLIENT_COMMANDS`]).
 
 mod client;
+mod design_system_cmd;
 mod doctor_cmd;
 mod exit;
 mod export_cmd;
@@ -81,6 +82,9 @@ enum Command {
     /// Install skills from a local folder.
     #[command(subcommand)]
     Skill(skill_cmd::SkillCommand),
+    /// Design systems: export their tokens.
+    #[command(subcommand)]
+    DesignSystem(design_system_cmd::DesignSystemCommand),
     /// Agent tools the skills call: connectors (none yet).
     #[command(subcommand)]
     Tools(tools_cmd::ToolsCommand),
@@ -232,7 +236,17 @@ enum FilesCommand {
 /// app answers `daemon …` through [`main_code_with`] (its bundled content)
 /// and serves `mcp` itself.
 pub const CLIENT_COMMANDS: &[&str] = &[
-    "project", "files", "run", "export", "lint", "media", "plugin", "skill", "tools", "doctor",
+    "project",
+    "files",
+    "run",
+    "export",
+    "lint",
+    "media",
+    "plugin",
+    "skill",
+    "design-system",
+    "tools",
+    "doctor",
 ];
 
 /// The subcommand `od` would run for `args` (program name left out): the
@@ -393,6 +407,9 @@ pub fn main_code_with(args: Vec<OsString>, app: AppDaemon) -> u8 {
         Some(Command::Media(cmd)) => client().and_then(|c| media_cmd::run(&c, cmd, cli.json)),
         Some(Command::Plugin(cmd)) => client().and_then(|c| plugin_cmd::run(&c, cmd, cli.json)),
         Some(Command::Skill(cmd)) => client().and_then(|c| skill_cmd::run(&c, cmd, cli.json)),
+        Some(Command::DesignSystem(cmd)) => {
+            client().and_then(|c| design_system_cmd::run(&c, cmd, cli.json))
+        }
         Some(Command::Doctor) => return doctor_cmd::run(&cli.daemon_url, cli.json),
         Some(Command::Tools(cmd)) => tools_cmd::run(cmd),
     };

@@ -7,9 +7,10 @@
 //
 // Run through ./run.sh (builds the bundle and `od` first).
 
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
+import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -23,6 +24,124 @@ assert.ok(BIN, 'OD_E2E_BIN must point at the built `od` binary');
 assert.ok(MOCK_AGENTS, 'OD_MOCK_AGENTS must point at the mock agent folder');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
+
+async function until(fn, label, timeout = 15_000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await fn()) return;
+    await sleep(50);
+  }
+  throw new Error(`timed out: ${label}`);
+}
+
+// Critical and serious axe violations (WCAG 2.2 AA) on the page as it is now.
+async function axe(page) {
+  // Text still fading in reads as low contrast: let finite animations end.
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => {})),
+    ),
+  );
+  await page.addScriptTag({ path: AXE });
+  const r = await page.evaluate(() =>
+    window.axe.run(document, {
+      runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
+      iframes: false,
+      resultTypes: ['violations'],
+    }),
+  );
+  return r.violations
+    .filter((v) => v.impact === 'critical' || v.impact === 'serious')
+    .map((v) => `${v.id} (${v.impact}): ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`);
+}
+
+// Tokens tab ▸ Export ▾ (#528) in `engine`: the menu passes axe and stays
+// open while a running revision re-reads the kit; Copy puts the DTCG file
+// on the clipboard (the clipboard item is made inside the click: WebKit
+// refuses a write after an await); Download saves the Tailwind v4 theme.
+async function tokensExport(engine, name, external) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1360, height: 860 }, acceptDownloads: true });
+    if (name === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['data:', 'blob:', 'about:'].includes(url.protocol)) {
+        return route.continue();
+      }
+      external.push(url.href);
+      return route.abort();
+    });
+    // The kit answers with a revision still running: the page reads it
+    // again every few seconds, as it does while an agent revises.
+    let kitReads = 0;
+    await context.route('**/api/design-systems/airbnb/kit', async (route) => {
+      try {
+        const res = await route.fetch();
+        const kit = await res.json();
+        kitReads += 1;
+        kit.revisions = [{ id: 'r-running', kind: 'agent', status: 'running', createdAt: 1, updatedAt: 1, files: [] }];
+        await route.fulfill({ response: res, json: kit });
+      } catch {
+        // A poll still on its way as the browser closes.
+      }
+    });
+    const page = await context.newPage();
+    page.on('pageerror', (e) => log(`${name} page error:`, e.message));
+    await page.goto(`${BASE}/design-systems?id=airbnb`);
+    await page.getByTestId('kit-tab-tokens').click();
+    await page.getByTestId('kit-tokens').waitFor();
+    const button = page.getByTestId('ds-tokens-export');
+    await button.click();
+    const menu = page.getByTestId('ds-tokens-menu');
+    await menu.waitFor();
+    const items = menu.getByRole('menuitem');
+    assert.equal(await items.count(), 8, 'four formats, each to copy or download');
+    for (const label of ['Design Tokens (tokens.json)', 'Tailwind v4 theme', 'Tailwind v3 preset', 'Figma variables']) {
+      assert.equal(await menu.getByRole('group', { name: 'Copy' }).getByRole('menuitem', { name: label }).count(), 1, label);
+      assert.equal(await menu.getByRole('group', { name: 'Download' }).getByRole('menuitem', { name: label }).count(), 1, label);
+    }
+    await until(() => page.evaluate(() => document.activeElement?.closest('[data-testid="ds-tokens-menu"]') != null), 'focus in the menu');
+    const found = await axe(page);
+    assert.deepEqual(found, [], `${name}: axe on the open Export menu`);
+    // Two more reads of the kit: the menu and its focus stay.
+    const reads = kitReads;
+    await until(async () => kitReads >= reads + 2, 'the kit read again', 20_000);
+    assert.ok(await menu.isVisible(), `${name}: the menu stays open over a kit read`);
+    assert.ok(await page.evaluate(() => document.activeElement?.closest('[data-testid="ds-tokens-menu"]') != null), `${name}: focus stays in the menu`);
+    // Arrow keys move through the items; Esc closes, focus back on the button.
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'ds-tokens-export', `${name}: focus back on Export`);
+
+    // Copy: the toast says so, and Chromium reads the clipboard back.
+    await button.click();
+    await page.getByTestId('ds-tokens-copy-dtcg').click();
+    await page.getByText('Copied Design Tokens (tokens.json)').waitFor();
+    if (name === 'chromium') {
+      const text = await page.evaluate(() => navigator.clipboard.readText());
+      assert.equal(JSON.parse(text).color.accent.$value, '#ff385c');
+    }
+    // Download: the browser's download outside the app.
+    await button.click();
+    const download = page.waitForEvent('download');
+    await page.getByTestId('ds-tokens-download-tailwind-v4').click();
+    const file = await download;
+    assert.equal(file.suggestedFilename(), 'tailwind.theme.css');
+    const css = readFileSync(await file.path(), 'utf8');
+    assert.ok(css.includes('  --color-primary: #ff385c;'), css);
+    await page.getByText('Exported tailwind.theme.css').waitFor();
+    await context.unrouteAll({ behavior: 'ignoreErrors' });
+    return 'ok';
+  } finally {
+    await browser.close();
+  }
+}
 const log = (...a) => console.log('[e2e:ds]', ...a);
 
 async function waitHealthy() {
@@ -114,6 +233,13 @@ try {
   const project = await (await created).json();
   assert.equal(project.project.designSystemId, 'user:tea-house');
   results.project = 'ok';
+
+  // 3b. Tokens tab ▸ Export ▾, in Chromium and in WebKit (the desktop
+  // app's engine).
+  results.tokensExport = {
+    chromium: await tokensExport(chromium, 'chromium', external),
+    webkit: await tokensExport(webkit, 'webkit', external),
+  };
 
   // 4. Vietnamese strings.
   await fetch(`${BASE}/api/app-config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'vi' }) });

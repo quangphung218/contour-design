@@ -184,6 +184,12 @@ browser ([decisions.md](decisions.md) §2).
   watch the phased generation; review (Looks good / Needs work); browse the
   kit (Showcase, Tokens, `DESIGN.md`); upload fonts and logos; set a default
   for new chats; download or edit with the agent.
+- **Design tokens**: Tokens ▸ Export ▾ copies or downloads a design system's
+  tokens as W3C Design Tokens (`tokens.json`, which Style Dictionary reads),
+  a Tailwind v4 `@theme` file, a Tailwind v3 preset or Figma variables JSON
+  (`GET /api/design-systems/:id/tokens?format=…`). A pasted `tokens.json` or
+  Figma variables JSON makes a new design system, and a project's hand-off
+  prompt carries its design system's `tokens.json`.
 - **Templates**: 173 design templates (112 from OpenDesign `e03d5c2`, 61 made for Contour) with live previews and filters, plus
   image and video prompt templates (Copy prompt) and your saved templates.
 - **Plugins**: list and detail pages, Use and Remix, input forms, add from a
@@ -462,6 +468,7 @@ daemon, `od <command> --help` lists the options.
 | `od media reference <video\|url> [--out <dir>] [--project <id>] [--timeout <s>]` | break a reference video (at most 200 MB, 180 s) into `facts.json` (length, size, fps, sound, scene cuts), `scenes/`, `grid/`, `contact-sheet.png` and `audio.m4a`; default folder `reference/<video name>`, or `reference/<name>-<extension>` when that one holds another film's reference (named in its `.od-reference` mark); `--out` must be new, empty or one it wrote for the same film (marked `.od-reference`). A second run into a folder another run is writing is refused until that one ends. With `--project` (or `OD_PROJECT_ID`) the daemon reads and writes in the project, else it runs here. An `http(s)` link is downloaded first with yt-dlp (MP4 or WebM, at most 720p) to `reference/<title>.mp4`, then read like a file; links to this machine or its local network are refused. yt-dlp is `OD_YTDLP_PATH`, else an installed one, else Contour's copy in `<data>/tools`, downloaded once from yt-dlp's GitHub release and checked against its `SHA2-256SUMS`. With `--project`, `--timeout <s>` stops waiting after that long with exit 2 and `still downloading`; the download goes on in the daemon, and the same command again waits for it instead of starting another. Needs `ffmpeg` and `ffprobe` |
 | `od media compare <a> <b> [--points N] [--out <dir>]` | score two local videos 0–1 (SSIM) at N points (default 8) at the same share of their length; table, or JSON with `--json`; `--out` writes each pair side by side into a new, empty or earlier `--out` folder (marked `.od-compare`). Runs here, needs `ffmpeg` |
 | `od plugin list\|info\|apply\|validate` | plugins |
+| `od design-system tokens <id> [--format dtcg\|tailwind-v4\|tailwind-v3\|figma-variables] [--out <file>]` | a design system's tokens, printed or saved |
 | `od mcp`, `od mcp install` | MCP server and installer |
 | `od tools connectors list\|execute` | none yet: `list` is empty, `execute` fails |
 

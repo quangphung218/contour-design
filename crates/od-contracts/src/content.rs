@@ -254,8 +254,19 @@ pub struct CraftDetail {
 
 /// `od` subcommands: `od media …` in a skill is a Contour tool.
 pub const OD_COMMANDS: &[&str] = &[
-    "daemon", "doctor", "export", "files", "lint", "mcp", "media", "plugin", "project", "run",
-    "skill", "tools",
+    "daemon",
+    "design-system",
+    "doctor",
+    "export",
+    "files",
+    "lint",
+    "mcp",
+    "media",
+    "plugin",
+    "project",
+    "run",
+    "skill",
+    "tools",
 ];
 
 /// Variables a Contour run gives its agent; outside Contour they are unset.
