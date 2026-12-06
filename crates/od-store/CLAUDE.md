@@ -213,6 +213,17 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       at the moment before the rename); `../od-server/tests/file_ops.rs::a_save_raced_by_an_agents_write_keeps_its_text_beside_the_file`,
       `../od-server/tests/drafts.rs::a_manual_write_raced_by_an_agent_gives_its_image_back`
 
+19. The Projects poll (`GET /api/project-status` every 5 s, `Store::stored_run_statuses`) scans no messages and reads no
+    events (#522): each conversation's latest run and newest message come from `idx_messages_runs` and
+    `idx_messages_newest` alone (a row is read only for the `content` of a project's newest message after a succeeded run; `LATEST_RUN`, `NEWEST_MESSAGE` in `src/manage.rs`), and whether a succeeded run left work
+    is `messages.run_incomplete`, set by `finish_assistant_message` (every way a turn ends) and copied by a fork. A turn
+    ended before the column (NULL) is read from its events once (`src/leftover.rs`: only `type`, `name`, `stopReason`,
+    `input.todos|plan[].status`, as a `Value` would read them), kept in memory, never written back (a `GET`).
+    - `src/manage.rs::the_status_queries_read_an_index_alone`, `::a_turn_from_before_the_column_is_read_once_and_nothing_written`
+    - `tests/run_status.rs` (every state and a property against the query before; a database from before the column;
+      `#[ignore]` `status_poll_over_a_heavy_data_folder`: ≤ 30 ms a poll, a save ≤ 20 ms p90 while polls run)
+    - `src/leftover.rs::tests` (property: the fields read say what the `Value` says, any shape)
+
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell
   for every new op or state (#211).

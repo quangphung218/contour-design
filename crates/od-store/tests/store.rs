@@ -584,9 +584,11 @@ fn a_database_from_before_turn_skills_opens_with_none() {
     drop(store);
     let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
     conn.execute_batch(&format!(
-        "ALTER TABLE messages DROP COLUMN skills_json; \
+        "DROP INDEX idx_messages_runs; DROP INDEX idx_messages_newest; \
+         ALTER TABLE messages DROP COLUMN run_incomplete; \
+         ALTER TABLE messages DROP COLUMN skills_json; \
          ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
-        db::schema_version() - 3
+        db::schema_version() - 4
     ))
     .unwrap();
     drop(conn);
@@ -637,8 +639,10 @@ fn a_database_from_before_page_digest_keeps_its_comments() {
     drop(store);
     let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
     conn.execute_batch(&format!(
-        "ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
-        db::schema_version() - 2
+        "DROP INDEX idx_messages_runs; DROP INDEX idx_messages_newest; \
+         ALTER TABLE messages DROP COLUMN run_incomplete; \
+         ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
+        db::schema_version() - 3
     ))
     .unwrap();
     drop(conn);
@@ -678,8 +682,10 @@ fn a_database_from_before_the_running_index_gets_it() {
     drop(open(tmp.path()));
     let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
     conn.execute_batch(&format!(
-        "DROP INDEX idx_messages_running; PRAGMA user_version = {};",
-        db::schema_version() - 1
+        "DROP INDEX idx_messages_runs; DROP INDEX idx_messages_newest; \
+         ALTER TABLE messages DROP COLUMN run_incomplete; \
+         DROP INDEX idx_messages_running; PRAGMA user_version = {};",
+        db::schema_version() - 2
     ))
     .unwrap();
     drop(conn);

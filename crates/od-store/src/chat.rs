@@ -278,12 +278,12 @@ fn copy_messages(conn: &Connection, from: &str, to: &str, upto: i64) -> Result<(
         "INSERT INTO messages (id, conversation_id, role, content, agent_id, run_id, run_status, \
            last_run_event_id, position, events_json, attachments_json, comment_attachments_json, \
            produced_files_json, feedback_json, started_at, ended_at, created_at, prepared_message, \
-           skills_json) \
+           skills_json, run_incomplete) \
          SELECT lower(hex(randomblob(16))), ?2, role, content, agent_id, run_id, \
            CASE WHEN run_status = 'running' THEN 'canceled' ELSE run_status END, \
            last_run_event_id, position, events_json, attachments_json, comment_attachments_json, \
            produced_files_json, feedback_json, started_at, ended_at, created_at, prepared_message, \
-           skills_json \
+           skills_json, run_incomplete \
          FROM messages WHERE conversation_id = ?1 AND position <= ?3",
         params![from, to, upto],
     )?;
@@ -665,16 +665,19 @@ impl Store {
                 }
                 // The text once, in `content` (#444).
                 let events = compact_events(events, content);
+                // Read once here, so the Projects poll reads no events (#522).
+                let incomplete = crate::manage::unfinished(&events);
                 conn.execute(
                     "UPDATE messages SET content = ?2, run_status = ?3, last_run_event_id = ?4, \
-                     events_json = ?5, ended_at = ?6 WHERE id = ?1",
+                     events_json = ?5, ended_at = ?6, run_incomplete = ?7 WHERE id = ?1",
                     params![
                         message_id,
                         content,
                         status.as_str(),
                         i64_of(last_event_id),
                         serde_json::to_string(&events)?,
-                        now
+                        now,
+                        incomplete
                     ],
                 )?;
                 conn.execute(
