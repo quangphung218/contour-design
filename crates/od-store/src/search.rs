@@ -48,6 +48,10 @@ pub fn looks_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(SNIFF_BYTES)].contains(&0)
 }
 
+/// What a search does with one file's text (its project path, its text):
+/// what it found and how many hits that is, or `None`.
+pub type ScanFile<'a, T> = dyn Fn(&str, &str) -> Option<(T, usize)> + Sync + 'a;
+
 /// What [`scan_text_files`] found: each file's result, in path order, and
 /// how many files it read as text.
 #[derive(Debug)]
@@ -73,7 +77,7 @@ pub fn scan_text_files<T: Send>(
     cancel: &AtomicBool,
     workers: usize,
     stop_after: usize,
-    scan: &(dyn Fn(&str, &str) -> Option<(T, usize)> + Sync),
+    scan: &ScanFile<'_, T>,
 ) -> Result<Scanned<T>> {
     let entries = match std::fs::read_dir(&root.dir) {
         Ok(entries) => entries,

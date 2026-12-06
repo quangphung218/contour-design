@@ -833,7 +833,7 @@ impl Store {
         cancel: &std::sync::atomic::AtomicBool,
         workers: usize,
         stop_after: usize,
-        scan: &(dyn Fn(&str, &str) -> Option<(T, usize)> + Sync),
+        scan: &crate::search::ScanFile<'_, T>,
     ) -> Result<crate::search::Scanned<T>> {
         let root = self.root_for(project_id)?;
         crate::search::scan_text_files(&root, cancel, workers, stop_after, scan)
