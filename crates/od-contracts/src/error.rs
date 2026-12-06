@@ -97,6 +97,9 @@ pub enum ErrorCode {
     TooManyTokens,
     /// Imported tokens without background, foreground and primary colours.
     TokensMissingColours,
+    /// A project search's regular expression does not parse. No `params`:
+    /// the regex library's own words stay in `message`.
+    InvalidSearchPattern,
 }
 
 /// Error payload: `{ "error": { "code": "...", "message": "...",

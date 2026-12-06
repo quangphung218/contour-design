@@ -80,6 +80,44 @@ fn od_json(d: &Daemon, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+/// `od files search` folds case and accents as the app's search does,
+/// prints `path:line:col: text`, and says an invalid regex.
+#[test]
+fn files_search_finds_text_in_every_file() {
+    let d = start(false);
+    let created = od_json(&d, &["project", "create", "--name", "Bank"]);
+    let id = created["project"]["id"].as_str().unwrap().to_owned();
+    for (path, text) in [
+        ("index.html", "<h1>Ngân hàng</h1>"),
+        ("css/site.css", "/* NGAN HANG */"),
+    ] {
+        od_json(&d, &["files", "write", &id, path, "--content", text]);
+    }
+    let out = od(&d, &["files", "search", &id, "ngan hang"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "css/site.css:1:4: /* NGAN HANG */\nindex.html:1:5: <h1>Ngân hàng</h1>\n"
+    );
+    let found = od_json(
+        &d,
+        &["files", "search", &id, "Ngân", "--case", "--glob", "*.html"],
+    );
+    assert_eq!(found["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(found["hits"][0]["path"], "index.html");
+    let bad = od(&d, &["files", "search", &id, "(x", "--regex"]);
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("regular expression"),
+        "{}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+}
+
 #[test]
 fn project_and_files_commands_round_trip() {
     let d = start(false);

@@ -821,6 +821,24 @@ impl Store {
         files::list_files(&self.root_for(project_id)?)
     }
 
+    /// Reads the project's text files for a search
+    /// ([`crate::search::scan_text_files`]). Only finding the project
+    /// touches the database; the reads hold no lock.
+    ///
+    /// # Errors
+    /// [`StoreError::ProjectNotFound`], or the project folder cannot be listed.
+    pub fn scan_text_files<T: Send>(
+        &self,
+        project_id: &str,
+        cancel: &std::sync::atomic::AtomicBool,
+        workers: usize,
+        stop_after: usize,
+        scan: &crate::search::ScanFile<'_, T>,
+    ) -> Result<crate::search::Scanned<T>> {
+        let root = self.root_for(project_id)?;
+        crate::search::scan_text_files(&root, cancel, workers, stop_after, scan)
+    }
+
     /// # Errors
     /// Project, path or I/O errors.
     pub fn read_file(&self, project_id: &str, name: &str) -> Result<(ProjectFile, Vec<u8>)> {

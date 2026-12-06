@@ -23,6 +23,7 @@ mod export_extra;
 mod export_menu;
 mod file_state;
 mod files_panel;
+mod find_panel;
 mod focus;
 mod follow;
 mod home;
