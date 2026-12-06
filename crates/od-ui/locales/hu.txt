@@ -1695,6 +1695,7 @@ MemoryIndexHint = Csak az itt hivatkozott tények jutnak a promptba. Törölj eg
 MemoryIndexUnreadable = A MEMORY.md nem olvasható (hivatkozás, FIFO vagy túl nagy), így semmilyen emlék nem jut a csevegésbe. Az Index mentése újraírja.
 AppConfigUnreadable = Az adatmappában lévő app-config.json nem olvasható (hivatkozás, FIFO, túl nagy vagy érvénytelen), ezért a beállítások az alapértékeket mutatják, és semmi sem kerül mentésre fölé. Javítsd vagy távolítsd el a fájlt.
 MediaConfigUnreadable = Az adatmappában lévő media-config.json nem olvasható (hivatkozás, FIFO, túl nagy vagy érvénytelen), ezért a médiaszolgáltatóknak nincs kulcsa, és semmi sem mentődik rá. Javítsd vagy töröld ezt a fájlt.
+AgentEnvUnreadable = Az adatmappában lévő agent-cli-env.json nem olvasható (hivatkozás, FIFO, túl nagy vagy érvénytelen), ezért az ágensek ezek nélkül az értékek nélkül futnak, és semmi sem mentődik rá. Javítsd vagy töröld ezt a fájlt.
 ConfigFileWhere = A(z) {0} megnyitja azt a mappát.
 MemoryConfigUnreadable = A config.json nem olvasható (hivatkozás, FIFO, túl nagy vagy érvénytelen), így a memória ki van kapcsolva. Egy kapcsoló átállítása újraírja.
 MemoryIndexSave = Index mentése

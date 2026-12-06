@@ -1700,6 +1700,7 @@ MemoryIndexHint = Do promptu trafiają tylko fakty podlinkowane tutaj. Usuń wie
 MemoryIndexUnreadable = Nie można odczytać MEMORY.md (link, FIFO lub za duży), więc żadna pamięć nie trafia do czatu. Zapisz indeks zapisze go od nowa.
 AppConfigUnreadable = Nie można odczytać app-config.json w folderze danych (link, FIFO, za duży lub nieprawidłowy), więc ustawienia mają wartości domyślne i nic nie jest nad nim zapisywane. Popraw lub usuń ten plik.
 MediaConfigUnreadable = Nie można odczytać media-config.json w folderze danych (link, FIFO, za duży lub nieprawidłowy), więc dostawcy mediów nie mają klucza i nic nie jest na nim zapisywane. Popraw lub usuń ten plik.
+AgentEnvUnreadable = Nie można odczytać agent-cli-env.json w folderze danych (link, FIFO, za duży lub nieprawidłowy), więc agenci działają bez tych wartości i nic nie jest na nim zapisywane. Popraw lub usuń ten plik.
 ConfigFileWhere = {0} otwiera ten folder.
 MemoryConfigUnreadable = Nie można odczytać config.json (link, FIFO, za duży lub nieprawidłowy), więc pamięć jest wyłączona. Zmiana przełącznika zapisze go od nowa.
 MemoryIndexSave = Zapisz indeks

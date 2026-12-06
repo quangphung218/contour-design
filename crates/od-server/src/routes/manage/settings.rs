@@ -401,11 +401,51 @@ fn env_path(root: &Path) -> std::path::PathBuf {
     root.join(AGENT_CLI_ENV_FILE)
 }
 
+/// The most of `agent-cli-env.json` that is read (it holds a few keys).
+const MAX_ENV_BYTES: u64 = 1024 * 1024;
+
+/// `agent-cli-env.json` as read: missing is not unreadable.
+#[derive(Debug, PartialEq, Eq)]
+enum StoredEnv {
+    /// No file: no agent has extra env.
+    Missing,
+    Read(AgentEnv),
+    /// There, but a link, a FIFO, a folder, too large, not readable or not
+    /// an env map: it holds the user's agent API keys, so it is never
+    /// written over (#437, #513).
+    Unreadable(String),
+}
+
+/// Reads the file without following a link at it, waiting on a FIFO or
+/// reading past [`MAX_ENV_BYTES`] (`od_fs::nofollow`).
+fn read_stored(root: &Path) -> StoredEnv {
+    let path = env_path(root);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return StoredEnv::Missing,
+        Err(e) => return StoredEnv::Unreadable(e.to_string()),
+        Ok(_) => {}
+    }
+    match od_content::nofollow::read_file(&path, MAX_ENV_BYTES) {
+        Ok(Some(file)) => match serde_json::from_slice::<AgentEnv>(&file.bytes) {
+            Ok(env) => StoredEnv::Read(env),
+            Err(e) => StoredEnv::Unreadable(format!("not an agent env map: {e}")),
+        },
+        Ok(None) => StoredEnv::Unreadable("a link, a FIFO or no regular file".to_owned()),
+        Err(od_content::nofollow::TreeError::TooLarge) => {
+            StoredEnv::Unreadable(format!("larger than {MAX_ENV_BYTES} bytes"))
+        }
+        Err(od_content::nofollow::TreeError::Io(e)) => StoredEnv::Unreadable(e.to_string()),
+    }
+}
+
+/// The stored env for a run (`custom_bin`, `env_for`): empty when missing
+/// or unreadable. `GET` and `PUT` say an unreadable file; a write never
+/// starts from this ([`save_env`] reads [`read_stored`]).
 fn read_env(root: &Path) -> AgentEnv {
-    std::fs::read(env_path(root))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    match read_stored(root) {
+        StoredEnv::Read(env) => env,
+        StoredEnv::Missing | StoredEnv::Unreadable(_) => AgentEnv::new(),
+    }
 }
 
 /// The executable the user picked for `agent` (`CODEX_BIN`).
@@ -470,9 +510,33 @@ fn redacted(env: &AgentEnv) -> Value {
     json!({"env": out, "keys": AGENT_CLI_ENV_KEYS.iter().map(|(a, k)| (a.to_string(), json!(k))).collect::<Map<_, _>>()})
 }
 
+/// `GET /api/agent-cli-env`: a file there that cannot be read shows as
+/// empty, with `configUnreadable: true` (the keys still listed, so the
+/// panel shows it).
 pub async fn get_agent_env(State(state): State<AppState>) -> ApiResult<ApiJson<Value>> {
     let root = state.store.data_dir().root().to_path_buf();
-    Ok(ApiJson(redacted(&read_env(&root))))
+    let stored = crate::spawn::spawn_blocking_in_span(move || read_stored(&root))
+        .await
+        .map_err(|e| ApiErr::internal(e.to_string()))?;
+    Ok(ApiJson(match stored {
+        StoredEnv::Missing => redacted(&AgentEnv::new()),
+        StoredEnv::Read(env) => redacted(&env),
+        StoredEnv::Unreadable(why) => {
+            tracing::warn!(reason = %why, "agent-cli-env.json cannot be read");
+            let mut out = redacted(&AgentEnv::new());
+            out["configUnreadable"] = Value::Bool(true);
+            out
+        }
+    }))
+}
+
+/// Why a `PUT /api/agent-cli-env` saved nothing.
+#[derive(Debug)]
+enum SaveError {
+    /// The patch is not one this route takes: 400.
+    Invalid(String),
+    /// The file is there but cannot be read: 409, nothing written.
+    Unreadable(String),
 }
 
 /// `{env: {agent: {KEY: "value" | null}}}`: a string sets, `null` or `""`
@@ -489,61 +553,87 @@ pub async fn put_agent_env(
         .ok_or_else(|| ApiErr::bad_request("env must be an object"))?
         .clone();
     let root = state.store.data_dir().root().to_path_buf();
-    let saved = crate::spawn::spawn_blocking_in_span(move || -> Result<AgentEnv, String> {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let mut env = read_env(&root);
-        for (agent, vars) in patch {
-            let allowed = allowed_keys(&agent);
-            let vars = vars
-                .as_object()
-                .ok_or_else(|| format!("env.{agent} must be an object"))?;
-            let stored = env.entry(agent.clone()).or_default();
-            let routes = |m: &BTreeMap<String, String>| {
-                m.iter()
-                    .filter(|(k, _)| is_routing(k))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<Vec<_>>()
-            };
-            let before = routes(stored);
-            for (key, value) in vars {
-                if !allowed.contains(&key.as_str()) {
-                    return Err(format!("{key} cannot be set for {agent}"));
-                }
-                match value {
-                    Value::Null => {
-                        stored.remove(key);
-                    }
-                    Value::String(s) if s.trim().is_empty() => {
-                        stored.remove(key);
-                    }
-                    Value::String(s) if s.chars().any(char::is_control) => {
-                        return Err(format!("{key} must be one line"));
-                    }
-                    Value::String(s) => {
-                        stored.insert(key.clone(), s.trim().to_owned());
-                    }
-                    // `{set: true}` echoes a redacted secret: keep it.
-                    Value::Object(_) => {}
-                    other => return Err(format!("{key} must be a string, got {other}")),
-                }
+    let saved = crate::spawn::spawn_blocking_in_span(move || save_env(&root, patch))
+        .await
+        .map_err(|e| ApiErr::internal(e.to_string()))?
+        .map_err(|e| match e {
+            SaveError::Invalid(m) => ApiErr::bad_request(m),
+            SaveError::Unreadable(m) => ApiErr::new(
+                axum::http::StatusCode::CONFLICT,
+                od_contracts::ErrorCode::Conflict,
+                m,
+            ),
+        })?;
+    Ok(ApiJson(redacted(&saved)))
+}
+
+/// Applies `patch` to the stored env and writes it, under [`ENV_LOCK`]. A
+/// file there that cannot be read is never written over.
+fn save_env(root: &Path, patch: Map<String, Value>) -> Result<AgentEnv, SaveError> {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut env = match read_stored(root) {
+        StoredEnv::Missing => AgentEnv::new(),
+        StoredEnv::Read(env) => env,
+        StoredEnv::Unreadable(why) => {
+            tracing::warn!(reason = %why, "agent-cli-env.json cannot be read; not written over");
+            return Err(SaveError::Unreadable(format!(
+                "{} cannot be read ({why}); nothing was saved. Fix or remove that file, then try again.",
+                env_path(root).display()
+            )));
+        }
+    };
+    apply_patch(&mut env, patch).map_err(SaveError::Invalid)?;
+    let bytes = serde_json::to_vec_pretty(&env).map_err(|e| SaveError::Invalid(e.to_string()))?;
+    od_content::nofollow::replace_private_file(&env_path(root), &bytes)
+        .map_err(|e| SaveError::Invalid(e.to_string()))?;
+    Ok(env)
+}
+
+/// `patch` (`{agent: {KEY: value}}`) applied to `env`; see [`put_agent_env`].
+fn apply_patch(env: &mut AgentEnv, patch: Map<String, Value>) -> Result<(), String> {
+    for (agent, vars) in patch {
+        let allowed = allowed_keys(&agent);
+        let vars = vars
+            .as_object()
+            .ok_or_else(|| format!("env.{agent} must be an object"))?;
+        let stored = env.entry(agent.clone()).or_default();
+        let routes = |m: &BTreeMap<String, String>| {
+            m.iter()
+                .filter(|(k, _)| is_routing(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Vec<_>>()
+        };
+        let before = routes(stored);
+        for (key, value) in vars {
+            if !allowed.contains(&key.as_str()) {
+                return Err(format!("{key} cannot be set for {agent}"));
             }
-            if routes(stored) != before {
-                stored
-                    .retain(|k, _| !is_secret(k) || matches!(vars.get(k), Some(Value::String(_))));
-            }
-            if stored.is_empty() {
-                env.remove(&agent);
+            match value {
+                Value::Null => {
+                    stored.remove(key);
+                }
+                Value::String(s) if s.trim().is_empty() => {
+                    stored.remove(key);
+                }
+                Value::String(s) if s.chars().any(char::is_control) => {
+                    return Err(format!("{key} must be one line"));
+                }
+                Value::String(s) => {
+                    stored.insert(key.clone(), s.trim().to_owned());
+                }
+                // `{set: true}` echoes a redacted secret: keep it.
+                Value::Object(_) => {}
+                other => return Err(format!("{key} must be a string, got {other}")),
             }
         }
-        let bytes = serde_json::to_vec_pretty(&env).map_err(|e| e.to_string())?;
-        od_content::nofollow::replace_private_file(&env_path(&root), &bytes)
-            .map_err(|e| e.to_string())?;
-        Ok(env)
-    })
-    .await
-    .map_err(|e| ApiErr::internal(e.to_string()))?
-    .map_err(ApiErr::bad_request)?;
-    Ok(ApiJson(redacted(&saved)))
+        if routes(stored) != before {
+            stored.retain(|k, _| !is_secret(k) || matches!(vars.get(k), Some(Value::String(_))));
+        }
+        if stored.is_empty() {
+            env.remove(&agent);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -602,5 +692,127 @@ mod tests {
             assert_eq!(test_category(&result(false, detail)), category, "{detail}");
         }
         assert_eq!(test_category(&result(true, "Not logged in")), "success");
+    }
+
+    fn patch(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    /// Saves a key, then breaks the file with `bytes`: every save after
+    /// is refused, naming the file, and its bytes stay; a run reads none.
+    fn assert_never_written_over(dir: &Path, case: &str) {
+        let path = env_path(dir);
+        let before = std::fs::symlink_metadata(&path).map(|m| m.file_type());
+        // The bytes of a regular file only: the test must not wait on a FIFO.
+        let bytes = || {
+            std::fs::symlink_metadata(&path)
+                .is_ok_and(|m| m.is_file())
+                .then(|| std::fs::read(&path).unwrap())
+        };
+        let before_bytes = bytes();
+        assert!(
+            matches!(read_stored(dir), StoredEnv::Unreadable(_)),
+            "{case}: read as {:?}",
+            read_stored(dir)
+        );
+        let err = save_env(
+            dir,
+            patch(json!({"claude": {"ANTHROPIC_BASE_URL": "https://example.invalid"}})),
+        )
+        .unwrap_err();
+        let SaveError::Unreadable(message) = err else {
+            panic!("{case}: {err:?}");
+        };
+        assert!(message.contains(AGENT_CLI_ENV_FILE), "{case}: {message}");
+        assert_eq!(
+            std::fs::symlink_metadata(&path).map(|m| m.file_type()).ok(),
+            before.ok(),
+            "{case}: kind"
+        );
+        assert_eq!(bytes(), before_bytes, "{case}: bytes");
+        assert!(env_for(dir, "claude").is_empty(), "{case}");
+        assert_eq!(custom_bin(dir, "codex"), None, "{case}");
+    }
+
+    #[test]
+    fn an_unreadable_agent_env_is_never_written_over() {
+        for (case, bytes) in [
+            (
+                "trailing comma",
+                &br#"{"claude": {"ANTHROPIC_API_KEY": "sk-ant-test-AAAA1111"},}"#[..],
+            ),
+            ("empty", b""),
+            ("an array", b"[]"),
+            ("a string per agent", br#"{"claude": "x"}"#),
+            ("not utf-8 text", b"\xff\xfe{"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(env_path(tmp.path()), bytes).unwrap();
+            assert_never_written_over(tmp.path(), case);
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let big = format!(
+            "{{\"claude\": {{\"ANTHROPIC_BASE_URL\": \"{}\"}}}}",
+            "a".repeat(usize::try_from(MAX_ENV_BYTES).unwrap())
+        );
+        std::fs::write(env_path(tmp.path()), big).unwrap();
+        assert_never_written_over(tmp.path(), "too large");
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(env_path(tmp.path())).unwrap();
+        assert_never_written_over(tmp.path(), "a folder");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_fifo_at_the_agent_env_is_never_followed_or_waited_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside.json");
+        let theirs = br#"{"claude": {"ANTHROPIC_API_KEY": "sk-ant-outside-1234"}}"#;
+        std::fs::write(&outside, theirs).unwrap();
+        let data = tmp.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::os::unix::fs::symlink(&outside, env_path(&data)).unwrap();
+        assert_never_written_over(&data, "a link");
+        assert_eq!(std::fs::read(&outside).unwrap(), theirs);
+
+        let data = tmp.path().join("fifo");
+        std::fs::create_dir(&data).unwrap();
+        nix::unistd::mkfifo(
+            &env_path(&data),
+            nix::sys::stat::Mode::from_bits_truncate(0o600),
+        )
+        .unwrap();
+        // A read that waited on the FIFO would never return.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = data.clone();
+        std::thread::spawn(move || {
+            assert_never_written_over(&dir, "a FIFO");
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the FIFO was waited on");
+    }
+
+    #[test]
+    fn a_missing_agent_env_is_saved_and_read_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(read_stored(tmp.path()), StoredEnv::Missing);
+        assert!(env_for(tmp.path(), "claude").is_empty());
+        save_env(
+            tmp.path(),
+            patch(json!({"claude": {"ANTHROPIC_API_KEY": "sk-ant-test-AAAA1111"}})),
+        )
+        .unwrap();
+        // The panel sends a saved key back redacted: it stays.
+        save_env(
+            tmp.path(),
+            patch(json!({"claude": {"ANTHROPIC_API_KEY": {"set": true}}})),
+        )
+        .unwrap();
+        assert!(matches!(read_stored(tmp.path()), StoredEnv::Read(_)));
+        assert_eq!(
+            env_for(tmp.path(), "claude"),
+            vec![("ANTHROPIC_API_KEY".into(), "sk-ant-test-AAAA1111".into())]
+        );
     }
 }
