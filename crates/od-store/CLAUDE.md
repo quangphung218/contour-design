@@ -23,7 +23,12 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    (`src/paths.rs:through_link`, `src/files.rs:refuse_link`: checks by path, for the error).
    The act itself goes through descriptors opened from the project folder, no link on the way followed
    (`od_fs::at`: `openat`/`unlinkat`/`renameat`/`linkat`/`mkdirat`), so a folder swapped for a link after
-   the check is refused, never acted in. `src/files.rs` and `src/versions.rs` hold no `std::fs` write,
+   the check is refused, never acted in. A new file (`files::place_new`) is renamed in, never over anything
+   (macOS `renameatx_np(RENAME_EXCL)`, Linux `renameat2(RENAME_NOREPLACE)`: `Dir::rename_no_replace`), `linkat`
+   where the disk or Windows has none; into a staged project (invariant 13) it is made `O_EXCL` at its name (#523).
+   - `src/files.rs::a_link_planted_at_a_new_files_name_is_refused_not_replaced`, `::place_new_over_every_outcome_of_its_steps`,
+     `../od-fs/src/at.rs::a_rename_no_replace_never_takes_what_is_at_the_name`
+   `src/files.rs` and `src/versions.rs` hold no `std::fs` write,
    delete or rename by path. Windows has no `openat`: each folder is checked for a symlink/junction, then
    the act goes by path (a swap between the two is still possible there). A move to the trash (invariant 17) on
    Linux goes by descriptor too; macOS and Windows only take a path: the folder's real path is read from its
@@ -129,7 +134,9 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       too large; a copy cut short reads as no history,
       then saved or left marked, duplicates again)
     A duplicate (and a ZIP import, `Store::create_project_staged`) is made off the list (#439): files go into
-    `projects/.copying-<id>` (`mkdir`, marked `.contour-copying`) with no sync per file (`files::Durability::Later`,
+    `projects/.copying-<id>` (`mkdir`, marked `.contour-copying`) with no sync per file (`files::Durability::Later`;
+    an import's new files are made `O_EXCL` at their names with no temp file, `files::Place::CreateStaged`, and one whose
+    write fails is removed: `src/files.rs::a_staged_write_that_fails_leaves_nothing_at_its_name`,
     names spelled by `files::StagedNames`, as `as_on_disk` would), the folder is flushed once (`files::flush_staged`),
     then renamed to `<id>` in the transaction that adds the row (the copy's name, ` (2)`…, chosen there too); the mark
     goes after the commit. A failure or `Store::stop_long_work` (the daemon closing) removes the folder; at start-up
@@ -205,6 +212,17 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `src/agent_write_tests.rs` (`files::agent_hook`, feature `test-hooks` for the daemon's tests: an agent's write
       at the moment before the rename); `../od-server/tests/file_ops.rs::a_save_raced_by_an_agents_write_keeps_its_text_beside_the_file`,
       `../od-server/tests/drafts.rs::a_manual_write_raced_by_an_agent_gives_its_image_back`
+
+19. The Projects poll (`GET /api/project-status` every 5 s, `Store::stored_run_statuses`) scans no messages and reads no
+    events (#522): each conversation's latest run and newest message come from `idx_messages_runs` and
+    `idx_messages_newest` alone (a row is read only for the `content` of a project's newest message after a succeeded run; `LATEST_RUN`, `NEWEST_MESSAGE` in `src/manage.rs`), and whether a succeeded run left work
+    is `messages.run_incomplete`, set by `finish_assistant_message` (every way a turn ends) and copied by a fork. A turn
+    ended before the column (NULL) is read from its events once (`src/leftover.rs`: only `type`, `name`, `stopReason`,
+    `input.todos|plan[].status`, as a `Value` would read them), kept in memory, never written back (a `GET`).
+    - `src/manage.rs::the_status_queries_read_an_index_alone`, `::a_turn_from_before_the_column_is_read_once_and_nothing_written`
+    - `tests/run_status.rs` (every state and a property against the query before; a database from before the column;
+      `#[ignore]` `status_poll_over_a_heavy_data_folder`: ≤ 30 ms a poll, a save ≤ 20 ms p90 while polls run)
+    - `src/leftover.rs::tests` (property: the fields read say what the `Value` says, any shape)
 
 ## Traps
 - Each per-op fix patched one op × state cell and broke a neighbour; add a matrix cell

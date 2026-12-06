@@ -17,6 +17,7 @@ pub mod files;
 mod history_tests;
 #[cfg(test)]
 mod kept_tests;
+mod leftover;
 pub mod manage;
 pub mod memory;
 pub mod memory_index;

@@ -370,34 +370,44 @@ impl Dir {
         }
     }
 
-    /// [`Dir::rename`] that never replaces what is at `to_name` (Linux
-    /// `RENAME_NOREPLACE`; elsewhere a check, then the rename).
+    /// [`Dir::rename`] that never replaces what is at `to_name` (Linux and
+    /// macOS: [`Dir::rename_no_replace`]; elsewhere a check, then the
+    /// rename, which is not atomic).
     ///
     /// # Errors
     /// `AlreadyExists` when anything is at `to_name`; the rename's.
     pub fn rename_new(&self, from: &OsStr, to: &Self, to_name: &OsStr) -> std::io::Result<()> {
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use nix::fcntl::{RenameFlags, renameat2};
-            renameat2(
-                &self.fd,
-                from,
-                &to.fd,
-                to_name,
-                RenameFlags::RENAME_NOREPLACE,
-            )
-            .map_err(Into::into)
+            self.rename_no_replace(from, to, to_name)
         }
-        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            // No such rename here (macOS has one only through `libc`, and
-            // unsafe code is forbidden): checked, then renamed. Only tests
-            // take this on macOS; Windows and others are not atomic.
             if to.kind_of(to_name)?.is_some() {
                 return Err(std::io::ErrorKind::AlreadyExists.into());
             }
             self.rename(from, to, to_name)
         }
+    }
+
+    /// Renames `from` in it to `to_name` in `to` only while nothing is at
+    /// `to_name`, in one step (macOS `renameatx_np(RENAME_EXCL)`, Linux
+    /// `renameat2(RENAME_NOREPLACE)`): a file, a folder or a link there is
+    /// refused, never replaced and never followed.
+    ///
+    /// # Errors
+    /// `AlreadyExists` when anything is at `to_name`; a file system or
+    /// kernel without such a rename: `EINVAL`, `ENOTSUP` or `ENOSYS`; the
+    /// rename's.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn rename_no_replace(
+        &self,
+        from: &OsStr,
+        to: &Self,
+        to_name: &OsStr,
+    ) -> std::io::Result<()> {
+        use rustix::fs::{RenameFlags, renameat_with};
+        renameat_with(&self.fd, from, &to.fd, to_name, RenameFlags::NOREPLACE).map_err(Into::into)
     }
 
     /// `(device, inode)` of `name` in it, the name itself not followed.
@@ -680,6 +690,39 @@ mod tests {
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(out.join("g")).unwrap(), b"out");
+    }
+
+    /// Nothing at the name is replaced or followed: a link (to a file, to a
+    /// folder, to nothing), a file, a folder (#523).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_rename_no_replace_never_takes_what_is_at_the_name() {
+        let (_t, base, out) = setup();
+        let dir = Dir::open(&base, Path::new("a")).unwrap();
+        symlink(out.join("g"), base.join("a/to-file")).unwrap();
+        symlink(&out, base.join("a/to-folder")).unwrap();
+        symlink(out.join("none"), base.join("a/to-nothing")).unwrap();
+        std::fs::write(base.join("a/file"), "there").unwrap();
+        std::fs::write(base.join("a/tmp"), "new").unwrap();
+        for name in ["to-file", "to-folder", "to-nothing", "file", "b"] {
+            let err = dir
+                .rename_no_replace(OsStr::new("tmp"), &dir, OsStr::new(name))
+                .unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "{name}");
+        }
+        assert_eq!(std::fs::read(out.join("g")).unwrap(), b"out");
+        assert!(!out.join("none").exists());
+        assert!(!out.join("tmp").exists() && !out.join("b/tmp").exists());
+        assert_eq!(std::fs::read(base.join("a/file")).unwrap(), b"there");
+        assert_eq!(std::fs::read(base.join("a/b/f")).unwrap(), b"f");
+        for name in ["to-file", "to-folder", "to-nothing"] {
+            assert!(base.join("a").join(name).is_symlink(), "{name}");
+        }
+        // A free name takes it, and the old name is gone.
+        dir.rename_no_replace(OsStr::new("tmp"), &dir, OsStr::new("n"))
+            .unwrap();
+        assert_eq!(std::fs::read(base.join("a/n")).unwrap(), b"new");
+        assert!(!base.join("a/tmp").exists());
     }
 
     #[test]
