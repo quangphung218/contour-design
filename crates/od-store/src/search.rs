@@ -290,6 +290,32 @@ mod tests {
         }
     }
 
+    /// The listing alone (the read checks again): a link, a FIFO, a linked
+    /// folder or a file past the cap is never a unit's name.
+    #[test]
+    #[cfg(unix)]
+    fn the_listing_takes_only_regular_files_under_the_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::create_dir_all(tmp.path().join("out")).unwrap();
+        fs::write(tmp.path().join("out/o.html"), "x").unwrap();
+        fs::write(dir.join("a.html"), "x").unwrap();
+        fs::write(dir.join("sub/b.html"), "x").unwrap();
+        let big = vec![b'a'; usize::try_from(MAX_SEARCH_FILE_BYTES).unwrap() + 1];
+        fs::write(dir.join("big.txt"), big).unwrap();
+        std::os::unix::fs::symlink(dir.join("a.html"), dir.join("l.html")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("out"), dir.join("linked")).unwrap();
+        nix::unistd::mkfifo(&dir.join("pipe.html"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let mut units = Vec::new();
+        list_dir(&dir, fs::read_dir(&dir).unwrap(), "", &mut units);
+        let names: Vec<String> = units
+            .iter()
+            .flat_map(|u| u.names.iter().map(|n| u.path(n)))
+            .collect();
+        assert_eq!(names, ["a.html", "sub/b.html"]);
+    }
+
     /// A file grown past the cap after the listing, or swapped for a FIFO
     /// or a link, is skipped by its read; so is a folder swapped for a link.
     #[test]
