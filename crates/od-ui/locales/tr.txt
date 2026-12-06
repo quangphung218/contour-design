@@ -1366,6 +1366,7 @@ ViewAs = Görünüm
 Code = Kod
 TogglePreviewCode = Önizleme ve kod arasında geçiş yap
 CodeCut = {1} satırın ilk {0} satırı gösteriliyor.
+CodeLines = {2} satırın {0}–{1}. satırları gösteriliyor.
 Device = Cihaz
 Zoom = Yakınlık
 ZoomIn = Yakınlaştır

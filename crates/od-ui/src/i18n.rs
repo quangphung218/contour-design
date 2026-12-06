@@ -1639,6 +1639,7 @@ messages! {
     Code => "Code", "Code";
     TogglePreviewCode => "Switch preview and code", "Chuyển preview và code";
     CodeCut => "Showing the first {0} of {1} lines.", "Đang hiện {0} trên {1} dòng đầu.";
+    CodeLines => "Showing lines {0}–{1} of {2}.", "Đang hiện dòng {0}–{1} trên {2} dòng.";
     Device => "Device", "Thiết bị";
     Zoom => "Zoom", "Thu phóng";
     ZoomIn => "Zoom in", "Phóng to";

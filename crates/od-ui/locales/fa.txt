@@ -1367,6 +1367,7 @@ ViewAs = نمایش به‌صورت
 Code = کد
 TogglePreviewCode = جابه‌جایی بین پیش‌نمایش و کد
 CodeCut = نمایش {0} خط اول از {1} خط.
+CodeLines = نمایش خط {0} تا {1} از {2} خط.
 Device = دستگاه
 Zoom = بزرگ‌نمایی
 ZoomIn = بزرگ‌نمایی

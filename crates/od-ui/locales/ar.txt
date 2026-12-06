@@ -1367,6 +1367,7 @@ ViewAs = عرض كـ
 Code = الكود
 TogglePreviewCode = التبديل بين المعاينة والكود
 CodeCut = عرض أول {0} من {1} سطرًا.
+CodeLines = عرض الأسطر {0}–{1} من {2}.
 Device = الجهاز
 Zoom = التكبير
 ZoomIn = تكبير

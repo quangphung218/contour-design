@@ -1367,6 +1367,7 @@ ViewAs = 表示形式
 Code = コード
 TogglePreviewCode = プレビューとコードを切り替え
 CodeCut = {1}行中、最初の{0}行を表示しています。
+CodeLines = {2}行中、{0}–{1}行目を表示しています。
 Device = デバイス
 Zoom = ズーム
 ZoomIn = ズームイン

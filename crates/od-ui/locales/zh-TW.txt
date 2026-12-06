@@ -1367,6 +1367,7 @@ ViewAs = 檢視方式
 Code = 程式碼
 TogglePreviewCode = 切換預覽與程式碼
 CodeCut = 顯示 {1} 行中的前 {0} 行。
+CodeLines = 顯示第 {0}–{1} 行，共 {2} 行。
 Device = 裝置
 Zoom = 縮放
 ZoomIn = 放大

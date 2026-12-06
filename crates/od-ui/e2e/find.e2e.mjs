@@ -205,6 +205,64 @@ try {
   await until(async () => (await groups.count()) === 1, 'the regex finds');
   assert.deepEqual(await paths(), ['index.html']);
 
+  // 8. The row opened stays marked only while the panel is open, and the
+  // code is scrolled to it once: a read again of the file keeps the place.
+  await page.getByTestId('find-regex').click();
+  await page.getByTestId('find-input').fill('ngan hang so');
+  await until(async () => JSON.stringify(await paths()) === '["pages/about.html"]', 'about.html alone');
+  await groups.nth(0).getByTestId('find-open').click();
+  await until(async () => (await hit.getAttribute('data-line')) === '122', 'line 122 marked');
+  const codeView = page.locator('.code-view');
+  await until(() => hit.evaluate((el) => el.getBoundingClientRect().top >= el.closest('.code-view').getBoundingClientRect().top), 'scrolled to it');
+  await codeView.evaluate((el) => { el.scrollTop = 0; });
+  await write('pages/about.html', `<body data-v="2">\n${filler}\n<p data-od-id="intro">Ngan hang so 1</p>\n</body>`);
+  await page.locator('.code-view .code-line[data-line="1"]', { hasText: 'data-v="2"' }).waitFor();
+  await sleep(300);
+  assert.equal(await codeView.evaluate((el) => el.scrollTop), 0, 'a read again scrolled back to the row');
+  await page.getByTestId('find-close').click();
+  await until(async () => (await panel.count()) === 0, 'panel closed');
+  await until(async () => (await page.locator('.code-view .code-line.hit').count()) === 0, 'no line marked once closed');
+
+  // 9. A line past the 4,000 the code view draws: the lines around it are
+  // drawn, numbered as in the file, and the note says which.
+  const far = Array.from({ length: 5_000 }, (_, i) => (i === 4_499 ? 'Ngân hàng far away' : `line ${i + 1}`)).join('\n');
+  await write('long.txt', far);
+  await page.keyboard.press('ControlOrMeta+Shift+F');
+  await page.getByTestId('find-input').fill('far away');
+  await until(async () => JSON.stringify(await paths()) === '["long.txt"]', 'long.txt found');
+  assert.equal(await groups.nth(0).getByTestId('find-open').getAttribute('data-line'), '4500');
+  await groups.nth(0).getByTestId('find-open').click();
+  await until(async () => (await hit.getAttribute('data-line').catch(() => null)) === '4500', 'line 4500 drawn and marked');
+  assert.ok((await hit.innerText()).includes('far away'));
+  assert.equal(await page.getByTestId('code-cut').innerText(), 'Showing lines 1001–5000 of 5000.');
+  await until(() => hit.evaluate((el) => {
+    const box = el.closest('.code-view').getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return r.top >= box.top && r.bottom <= box.bottom;
+  }), 'line 4500 in view');
+  await page.getByTestId('find-close').click();
+  await until(async () => (await panel.count()) === 0, 'panel closed');
+
+  // 10. A shortcut pressed while a files panel dialog is open does not
+  // take its panel away (review of #534): the text typed stays.
+  await page.getByTestId('files-new').click();
+  await page.getByTestId('files-paste').click();
+  const fileDialog = page.getByTestId('file-dialog');
+  await fileDialog.waitFor();
+  await page.getByTestId('file-dialog-text').fill('PASTED TEXT kept');
+  for (const keys of ['ControlOrMeta+Shift+F', 'ControlOrMeta+b']) {
+    await page.getByTestId('file-dialog-text').focus();
+    await page.keyboard.press(keys);
+    await sleep(300);
+    assert.equal(await panel.count(), 0, `${keys} opened Find over the dialog`);
+    assert.equal(await fileDialog.count(), 1, `${keys} took the dialog away`);
+    assert.equal(await page.getByTestId('file-dialog-text').inputValue(), 'PASTED TEXT kept', `${keys} lost the text`);
+  }
+  await page.keyboard.press('Escape');
+  await until(async () => (await fileDialog.count()) === 0, 'dialog closed');
+  await page.keyboard.press('ControlOrMeta+Shift+F');
+  await panel.waitFor();
+
   assert.deepEqual(pageErrors, [], 'page errors');
   log('PASS');
 } catch (e) {

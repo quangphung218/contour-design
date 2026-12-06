@@ -1367,6 +1367,7 @@ ViewAs = Visualizza come
 Code = Codice
 TogglePreviewCode = Passa tra anteprima e codice
 CodeCut = Mostrate le prime {0} righe di {1}.
+CodeLines = Mostrate le righe {0}–{1} di {2}.
 Device = Dispositivo
 Zoom = Zoom
 ZoomIn = Aumenta zoom

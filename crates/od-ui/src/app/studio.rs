@@ -798,6 +798,10 @@ impl StudioCtx {
     }
 
     pub fn toggle_files(self) {
+        // A dialog of the files panel would close with it, its text lost.
+        if super::lib_ui::modal_open() {
+            return;
+        }
         let next = !self.files_open.get_untracked();
         self.files_open.set(next);
         super::store_flag(FILES_OPEN_KEY, next);
@@ -3140,21 +3144,37 @@ fn CodeView(ctx: StudioCtx, version: Option<String>) -> impl IntoView {
             Some(api::get_text(&raw).await.map_err(|e| e.to_string()))
         }
     });
-    // A Find result opened here: its line scrolled into view once drawn.
+    // A Find result opened here: its line scrolled into view once drawn,
+    // once for each row opened (a read again of the file keeps the place).
     Effect::new(move |_| {
+        let jump = ctx.find.jump.get();
         let wanted = ctx.find.line.with(Option::is_some);
         let drawn = text.with(|t| matches!(t, Some(Some(Ok(_)))));
-        if wanted && drawn {
-            request_animation_frame(|| {
+        // The text drawn may still be the file shown before: done only
+        // once the line is there.
+        if wanted && drawn && ctx.find.scrolled.get_value() != jump {
+            request_animation_frame(move || {
                 let line = document()
                     .query_selector(".code-view .code-line.hit")
                     .ok()
                     .flatten();
-                if let Some(line) = line {
+                if let Some(line) = line
+                    && ctx.find.scrolled.try_get_value().is_some_and(|s| s != jump)
+                {
+                    ctx.find.scrolled.set_value(jump);
                     line.scroll_into_view();
                 }
             });
         }
+    });
+    // The first line shown: past the cut, a Find result's line is shown in
+    // the middle of the lines around it.
+    let first = Memo::new(move |_| {
+        let path = ctx.active()?;
+        ctx.find.line.with(|l| match l {
+            Some((p, n)) if *p == path && *n > CODE_LINES => Some(n - CODE_LINES / 2),
+            _ => None,
+        })
     });
     view! {
         <div class="code-view" data-testid="code-view">
@@ -3167,10 +3187,12 @@ fn CodeView(ctx: StudioCtx, version: Option<String>) -> impl IntoView {
                     let colored = highlight(&src, lang);
                     let total = colored.len();
                     let path = ctx.active_untracked().unwrap_or_default();
+                    let skip = first.get().map_or(0, |f| f.min(total.saturating_sub(CODE_LINES)));
                     let lines = colored
                         .into_iter()
-                        .take(CODE_LINES)
                         .enumerate()
+                        .skip(skip)
+                        .take(CODE_LINES)
                         .map(|(i, line)| {
                             let parts = line
                                 .into_iter()
@@ -3187,9 +3209,20 @@ fn CodeView(ctx: StudioCtx, version: Option<String>) -> impl IntoView {
                             view! { <span class="code-line" class:hit=hit data-line=n>{parts}"\n"</span> }
                         })
                         .collect_view();
+                    let cut = (total > CODE_LINES).then(|| {
+                        let text = if skip == 0 {
+                            tf(T::CodeCut, &[&CODE_LINES.to_string(), &total.to_string()])
+                        } else {
+                            let last = (skip + CODE_LINES).min(total);
+                            tf(T::CodeLines, &[&(skip + 1).to_string(), &last.to_string(), &total.to_string()])
+                        };
+                        view! { <p class="subtle code-cut" data-testid="code-cut">{text}</p> }
+                    });
+                    // Line numbers count on from the first line shown.
+                    let numbers = format!("counter-reset: line {skip}");
                     view! {
-                        <pre class="code-src mono"><code>{lines}</code></pre>
-                        {(total > CODE_LINES).then(|| view! { <p class="subtle code-cut">{tf(T::CodeCut, &[&CODE_LINES.to_string(), &total.to_string()])}</p> })}
+                        <pre class="code-src mono" style=numbers><code>{lines}</code></pre>
+                        {cut}
                     }.into_any()
                 }
             }}

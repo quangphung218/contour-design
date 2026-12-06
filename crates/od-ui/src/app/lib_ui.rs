@@ -189,6 +189,13 @@ thread_local! {
 /// the one under it when it closes.
 struct ModalStack;
 
+/// Whether a modal dialog is open now. A shortcut that would swap the
+/// panel holding it (Find, the files panel) does nothing then: the dialog,
+/// and what is typed in it, would go with the panel.
+pub fn modal_open() -> bool {
+    OPEN_MODALS.with(|m| m.borrow().iter().any(|o| o.is_connected()))
+}
+
 /// Marks the `inert` a modal set, so only those are taken off.
 const INERT_MARK: &str = "data-modal-inert";
 

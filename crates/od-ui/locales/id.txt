@@ -1367,6 +1367,7 @@ ViewAs = Lihat sebagai
 Code = Kode
 TogglePreviewCode = Beralih antara pratinjau dan kode
 CodeCut = Menampilkan {0} dari {1} baris pertama.
+CodeLines = Menampilkan baris {0}–{1} dari {2}.
 Device = Perangkat
 Zoom = Zoom
 ZoomIn = Perbesar

@@ -1366,6 +1366,7 @@ ViewAs = Widok jako
 Code = Kod
 TogglePreviewCode = Przełącz podgląd i kod
 CodeCut = Pokazano pierwsze wiersze: {0} z {1}.
+CodeLines = Pokazano wiersze {0}–{1} z {2}.
 Device = Urządzenie
 Zoom = Powiększenie
 ZoomIn = Powiększ

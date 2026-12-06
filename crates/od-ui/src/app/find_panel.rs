@@ -51,7 +51,13 @@ pub struct Find {
     /// Asks the open panel to focus its field (a second Cmd+Shift+F).
     pub focus: RwSignal<u32>,
     /// The line the source view shows and marks: (path, line from 1).
+    /// Cleared as the panel closes.
     pub line: RwSignal<Option<(String, usize)>>,
+    /// Counts the rows opened: the source view scrolls to `line` once for
+    /// each, not again as the file is read again (an agent's write).
+    pub jump: RwSignal<u32>,
+    /// The `jump` the source view last scrolled for.
+    pub scrolled: StoredValue<u32>,
     pub mark: RwSignal<Option<Mark>>,
     /// The element focused when the panel opened, to give the focus back.
     opener: StoredValue<Option<web_sys::HtmlElement>, LocalStorage>,
@@ -67,6 +73,8 @@ impl Find {
             regex: RwSignal::new(false),
             focus: RwSignal::new(0),
             line: RwSignal::new(None),
+            jump: RwSignal::new(0),
+            scrolled: StoredValue::new(0),
             mark: RwSignal::new(None),
             opener: StoredValue::new_local(None),
         }
@@ -74,6 +82,9 @@ impl Find {
 
     /// Opens the panel, or focuses its field when it is open.
     pub fn show(self) {
+        if super::lib_ui::modal_open() {
+            return;
+        }
         if !self.open.get_untracked() {
             let focused = web_sys::window()
                 .and_then(|w| w.document())
@@ -88,6 +99,7 @@ impl Find {
     /// Closes the panel and gives the focus back to where it was.
     pub fn hide(self) {
         self.open.set(false);
+        self.line.set(None);
         // A palette row that opened it is gone by now: nothing to go back to.
         let opener = self.opener.try_update_value(Option::take).flatten();
         if let Some(el) = opener.filter(|el| el.is_connected()) {
@@ -132,6 +144,7 @@ impl StudioCtx {
     /// Opens `path`'s source at `line` (a result picked).
     pub(super) fn open_at_line(self, path: &str, line: usize) {
         self.find.line.set(Some((path.to_owned(), line)));
+        self.find.jump.update(|n| *n = n.wrapping_add(1));
         self.show_code.set(true);
         self.open_file(path);
     }
