@@ -13,6 +13,7 @@ pub mod scope;
 pub mod slide_order;
 pub mod source_patch;
 pub mod still;
+pub mod text_at;
 
 pub use edit_key::{EDIT_KEY_TTL, EditKeys, is_edit_key_id};
 pub use events::{ChangeKind, ProjectEvent, ProjectEvents, Subscription, WatchOptions};

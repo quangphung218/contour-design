@@ -182,10 +182,13 @@ pub static TOOL_DEFS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         ),
         tool(
             "search_files",
-            "Case-insensitive literal substring search across a project's text files. Returns up to max matches with file, 1-indexed line and snippet.",
+            "Search the text of a project's files (HTML, CSS, JS, Markdown, JSON…; not binaries, links or files over 2 MB). By default case and accents are folded as the app's search folds them (\"ngan hang\" finds \"Ngân hàng\"). Returns up to max matches with file, 1-indexed line and column, and a snippet.",
             json!({
                 "project": project,
-                "query": { "type": "string", "description": "Literal substring (not a regex), case-insensitive." },
+                "query": { "type": "string", "description": "Text to find; a regular expression when regex=true." },
+                "case": { "type": "boolean", "description": "Match case and accents exactly (default false: both folded)." },
+                "word": { "type": "boolean", "description": "Whole words only." },
+                "regex": { "type": "boolean", "description": "query is a regular expression (Rust regex syntax), matched per line on the text as written, case-insensitive unless case=true, accents never folded. An invalid one is an error." },
                 "pattern": { "type": "string", "description": "Optional glob on the file path, e.g. \"*.jsx\"." },
                 "max": { "type": "number", "description": "Cap on matches (default 200, hard cap 1000)." },
             }),
@@ -714,53 +717,46 @@ async fn list_files(daemon: &Daemon, args: &Map<String, Value>) -> ToolResult {
     Ok(ToolOutput::json(r.annotate(json!({ "files": list }))))
 }
 
-/// `*` and `?` glob on the whole path, or on the base name when the pattern
-/// has no `/`.
-fn glob_match(pattern: &str, path: &str) -> bool {
-    fn go(p: &[u8], s: &[u8]) -> bool {
-        match (p.first(), s.first()) {
-            (None, None) => true,
-            (Some(b'*'), _) => go(&p[1..], s) || (!s.is_empty() && go(p, &s[1..])),
-            (Some(b'?'), Some(_)) => go(&p[1..], &s[1..]),
-            (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => go(&p[1..], &s[1..]),
-            _ => false,
-        }
-    }
-    let target = if pattern.contains('/') {
-        path
-    } else {
-        path.rsplit('/').next().unwrap_or(path)
-    };
-    go(pattern.as_bytes(), target.as_bytes())
-}
-
+/// `search_files` asks the daemon's project search (`GET …/search`, #529):
+/// case and accents folded as the app's search, or a regex, or as written.
 async fn search_files(daemon: &Daemon, args: &Map<String, Value>) -> ToolResult {
     let r = resolve(daemon, args).await?;
-    let query = req_str(args, "query")?.to_lowercase();
-    let max = opt_usize(args, "max").unwrap_or(200).clamp(1, 1_000);
-    let pattern = opt_str(args, "pattern");
-    let mut matches = Vec::new();
-    let mut truncated = false;
-    'files: for f in files(daemon, &r.id).await? {
-        let name = file_name(&f);
-        if !is_text_mime(file_mime(&f)) || pattern.is_some_and(|p| !glob_match(p, name)) {
-            continue;
-        }
-        let Ok(raw) = daemon.raw(&r.id, name).await else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&raw.bytes);
-        for (i, line) in text.lines().enumerate() {
-            if line.to_lowercase().contains(&query) {
-                if matches.len() == max {
-                    truncated = true;
-                    break 'files;
-                }
-                let snippet: String = line.trim().chars().take(200).collect();
-                matches.push(json!({ "file": name, "line": i + 1, "snippet": snippet }));
-            }
+    let query = req_str(args, "query")?;
+    let max = opt_usize(args, "max")
+        .unwrap_or(200)
+        .clamp(1, od_contracts::files::MAX_SEARCH_LIMIT)
+        .to_string();
+    let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let mut query_pairs: Vec<(&str, &str)> = vec![("q", query), ("limit", max.as_str())];
+    for key in ["case", "word", "regex"] {
+        if flag(key) {
+            query_pairs.push((key, "1"));
         }
     }
+    if let Some(p) = opt_str(args, "pattern") {
+        query_pairs.push(("glob", p));
+    }
+    let found = daemon
+        .get_query(&["api", "projects", &r.id, "search"], &query_pairs)
+        .await?;
+    let matches: Vec<Value> = found
+        .get("hits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|h| {
+            json!({
+                "file": h.get("path"),
+                "line": h.get("line"),
+                "col": h.get("col"),
+                "snippet": h.get("preview"),
+            })
+        })
+        .collect();
+    let truncated = found
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(ToolOutput::json(r.annotate(
         json!({ "matches": matches, "truncated": truncated }),
     )))
@@ -1334,14 +1330,6 @@ mod tests {
         assert_eq!(names.len(), 20);
         assert_eq!(TOOL_DEFS.len(), 20);
         assert!(!names.iter().any(|n| n.contains("login")));
-    }
-
-    #[test]
-    fn glob_on_base_name_or_path() {
-        assert!(glob_match("*.jsx", "src/App.jsx"));
-        assert!(!glob_match("*.jsx", "src/App.tsx"));
-        assert!(glob_match("src/*.css", "src/a.css"));
-        assert!(glob_match("a?.html", "ab.html"));
     }
 
     #[test]

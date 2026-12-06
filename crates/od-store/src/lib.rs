@@ -26,6 +26,7 @@ mod name_key_tests;
 pub mod paths;
 #[cfg(all(test, unix))]
 mod race_tests;
+pub mod search;
 pub mod setup;
 #[cfg(test)]
 mod staged_tests;

@@ -100,7 +100,25 @@ fn table() -> &'static [Vec<u32>; 2] {
 /// [`TABLE_RANGES`] go through [`table`].
 pub fn fold_into(text: &str, out: &mut String) {
     let [latin, viet] = table();
-    for c in text.chars() {
+    let mut rest = text;
+    while !rest.is_empty() {
+        // A run of ASCII is copied and lowercased whole: most of a page,
+        // even a Vietnamese one, is ASCII (a project search folds 50 MB).
+        let run = rest
+            .bytes()
+            .position(|b| !b.is_ascii())
+            .unwrap_or(rest.len());
+        if run > 0 {
+            let start = out.len();
+            out.push_str(&rest[..run]);
+            if let Some(copied) = out.get_mut(start..) {
+                copied.make_ascii_lowercase();
+            }
+            rest = &rest[run..];
+            continue;
+        }
+        let Some(c) = rest.chars().next() else { break };
+        rest = &rest[c.len_utf8()..];
         let u = u32::from(c);
         let entry = match u {
             0..0x80 => {
@@ -181,6 +199,25 @@ mod tests {
         assert!(contains("cai dat", "Cài đặt"));
         assert!(!contains("Cài đặt", "cai dap"));
         assert!(contains("anything", ""));
+    }
+
+    #[test]
+    fn runs_of_ascii_fold_as_each_char_does() {
+        for text in [
+            "",
+            "ABC def",
+            "Thiết kế TRANG chủ, NGÂN HÀNG 2026!",
+            "ÀÁ mixed ẞ ß İ ǅ end",
+            "한국어 ABC がぎ Привет XYZ",
+        ] {
+            let mut fast = String::new();
+            fold_into(text, &mut fast);
+            let mut slow = String::new();
+            for c in text.chars() {
+                fold_char(c, |f| slow.push(f));
+            }
+            assert_eq!(fast, slow, "{text}");
+        }
     }
 
     #[test]
