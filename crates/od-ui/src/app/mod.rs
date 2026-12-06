@@ -64,6 +64,7 @@ mod tasks;
 mod templates_page;
 mod terminal;
 mod tooltip;
+mod undo_turn;
 mod updates;
 mod versions;
 mod visible;

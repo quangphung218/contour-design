@@ -209,6 +209,12 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::OfficeUnreadable => t(Msg::ErrOfficeUnreadable).to_owned(),
         ErrorCode::FileTypeRefused => tf(Msg::ErrFileTypeRefused, &[p("name")?]),
         ErrorCode::TrashUnavailable => t(Msg::ErrTrashUnavailable).to_owned(),
+        ErrorCode::TurnNotUndoable => t(match p("reason") {
+            Some("running") => Msg::ErrTurnRunning,
+            Some("overlapped") => Msg::ErrTurnOverlapped,
+            _ => Msg::ErrTurnNotUndoable,
+        })
+        .to_owned(),
         _ => return None,
     })
 }

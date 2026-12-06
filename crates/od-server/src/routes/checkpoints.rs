@@ -9,12 +9,20 @@ use axum::extract::{Path, State};
 use od_contracts::TurnCheckpoint;
 
 /// `GET /api/runs/{id}/checkpoint`: what the turn changed and whether it
-/// can be undone. Only reads.
+/// can be undone; `null` for a turn with none (no change, an old turn gone,
+/// an unknown run), so the chat asks each turn without a failed request.
+/// Only reads.
 pub async fn get(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> ApiResult<ApiJson<TurnCheckpoint>> {
-    let checkpoint = state.blocking(move |s| s.turn_checkpoint(&id)).await?;
+) -> ApiResult<ApiJson<Option<TurnCheckpoint>>> {
+    let checkpoint = state
+        .blocking(move |s| match s.turn_checkpoint(&id) {
+            Ok(c) => Ok(Some(c)),
+            Err(od_store::StoreError::CheckpointNotFound) => Ok(None),
+            Err(e) => Err(e),
+        })
+        .await?;
     Ok(ApiJson(checkpoint))
 }
 

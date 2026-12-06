@@ -114,7 +114,12 @@ async fn a_turn_is_undone_and_redone_over_http() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| (c["path"].as_str().unwrap().to_owned(), c["kind"].as_str().unwrap().to_owned()))
+        .map(|c| {
+            (
+                c["path"].as_str().unwrap().to_owned(),
+                c["kind"].as_str().unwrap().to_owned(),
+            )
+        })
         .collect();
     assert_eq!(
         changes,
@@ -131,11 +136,17 @@ async fn a_turn_is_undone_and_redone_over_http() {
     assert_eq!(status, 200, "{undone}");
     assert_eq!(undone["state"], "undone");
     assert_eq!(undone["skipped"], json!([]));
-    assert_eq!(std::fs::read(dir.join("index.html")).unwrap(), b"<p>before</p>");
+    assert_eq!(
+        std::fs::read(dir.join("index.html")).unwrap(),
+        b"<p>before</p>"
+    );
     assert_eq!(std::fs::read(dir.join("styles.css")).unwrap(), b"body{}");
     assert_eq!(std::fs::read(dir.join("old.html")).unwrap(), b"<p>old</p>");
     assert!(!dir.join("img/hero.png").exists());
-    assert!(trashed(&d).iter().any(|b| b == HERO), "hero.png in the trash");
+    assert!(
+        trashed(&d).iter().any(|b| b == HERO),
+        "hero.png in the trash"
+    );
     for page in ["index.html", "old.html"] {
         let body = d
             .get_json(&format!("/api/projects/{project}/files/{page}/versions"))
@@ -152,7 +163,10 @@ async fn a_turn_is_undone_and_redone_over_http() {
     let (status, redone) = post(&d, &format!("/api/runs/{run}/redo")).await;
     assert_eq!(status, 200, "{redone}");
     assert_eq!(redone["state"], "done");
-    assert_eq!(std::fs::read(dir.join("index.html")).unwrap(), b"<p>after</p>");
+    assert_eq!(
+        std::fs::read(dir.join("index.html")).unwrap(),
+        b"<p>after</p>"
+    );
     assert_eq!(std::fs::read(dir.join("img/hero.png")).unwrap(), HERO);
     assert!(!dir.join("old.html").exists());
     let (status, again) = post(&d, &format!("/api/runs/{run}/redo")).await;
@@ -178,8 +192,14 @@ async fn a_file_edited_after_the_turn_is_skipped() {
         undone["skipped"],
         json!([{"path": "styles.css", "reason": "changed_since"}])
     );
-    assert_eq!(std::fs::read(dir.join("styles.css")).unwrap(), b"body{color:blue}");
-    assert_eq!(std::fs::read(dir.join("index.html")).unwrap(), b"<p>before</p>");
+    assert_eq!(
+        std::fs::read(dir.join("styles.css")).unwrap(),
+        b"body{color:blue}"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("index.html")).unwrap(),
+        b"<p>before</p>"
+    );
 }
 
 /// An upload while the turn goes is the user's: never undone (sent to the
@@ -348,7 +368,10 @@ async fn a_folder_project_is_undone_too() {
     let (status, undone) = post(&d, &format!("/api/runs/{run}/undo")).await;
     assert_eq!(status, 200, "{undone}");
     assert_eq!(undone["skipped"], json!([]));
-    assert_eq!(std::fs::read(folder.join("old.html")).unwrap(), b"<p>old</p>");
+    assert_eq!(
+        std::fs::read(folder.join("old.html")).unwrap(),
+        b"<p>old</p>"
+    );
     assert!(!folder.join("img/hero.png").exists());
 }
 
@@ -362,7 +385,11 @@ async fn an_unknown_run_has_no_checkpoint() {
         .send()
         .await
         .unwrap();
-    assert_eq!(res.status().as_u16(), 404);
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(
+        res.json::<serde_json::Value>().await.unwrap(),
+        serde_json::Value::Null
+    );
     let (status, _) = post(&d, "/api/runs/nope/undo").await;
     assert_eq!(status, 404);
 }
