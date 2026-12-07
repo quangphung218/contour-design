@@ -271,17 +271,101 @@
     return text.length > own.length;
   }
 
+  var NATIVE_CONTROL = /^(INPUT|SELECT|TEXTAREA|BUTTON)$/;
+
+  // Attributes that change the size the browser gives a control.
+  var SIZE_ATTRS = ['type', 'size', 'value', 'multiple', 'rows', 'cols'];
+
+  // The "user agent control" exception: a native control the author left
+  // at the size the browser gives it. Measured against a new control of
+  // the same kind with every author style reverted (`all: revert`), in a
+  // hidden box of our own taken out again at once. Not a clone: a copy
+  // would take the page's state with it (a checked radio joins the
+  // page's group and unchecks it), and a deep one would construct the
+  // page's custom elements again. The copy holds only what sizes it: the
+  // size attributes, a button's text, a select's option texts.
+  function browserSized(el, r, box) {
+    var tag = el.tagName.toUpperCase();
+    if (!NATIVE_CONTROL.test(tag)) return false;
+    var copy = document.createElement(tag.toLowerCase());
+    for (var i = 0; i < SIZE_ATTRS.length; i++) {
+      var v = el.getAttribute(SIZE_ATTRS[i]);
+      if (v !== null) copy.setAttribute(SIZE_ATTRS[i], v);
+    }
+    if (tag === 'BUTTON') copy.textContent = el.textContent;
+    if (tag === 'SELECT') {
+      for (var j = 0; j < el.options.length; j++) {
+        var o = document.createElement('option');
+        o.textContent = el.options[j].text;
+        copy.appendChild(o);
+      }
+    }
+    copy.setAttribute('style', 'all: revert !important');
+    box.appendChild(copy);
+    var c = copy.getBoundingClientRect();
+    box.removeChild(copy);
+    return Math.abs(c.width - r.width) < 0.5 && Math.abs(c.height - r.height) < 0.5;
+  }
+
+  // Distance from (x, y) to the nearest point of rect `r`.
+  function distanceTo(x, y, r) {
+    var dx = Math.max(r.left - x, 0, x - r.right);
+    var dy = Math.max(r.top - y, 0, y - r.bottom);
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function small(r) {
+    return r.width < MIN_TARGET || r.height < MIN_TARGET;
+  }
+
+  // The "spacing" exception: a 24 px circle on the target's centre that
+  // meets no other target, nor the circle of another small one.
+  function spacedApart(t, targets) {
+    var x = t.r.left + t.r.width / 2;
+    var y = t.r.top + t.r.height / 2;
+    for (var i = 0; i < targets.length; i++) {
+      var o = targets[i];
+      if (o === t) continue;
+      if (distanceTo(x, y, o.r) < MIN_TARGET / 2) return false;
+      if (small(o.r)) {
+        var dx = o.r.left + o.r.width / 2 - x;
+        var dy = o.r.top + o.r.height / 2 - y;
+        if (Math.sqrt(dx * dx + dy * dy) < MIN_TARGET) return false;
+      }
+    }
+    return true;
+  }
+
   function checkTargets() {
+    var targets = [];
     all('a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], [role="tab"]')
       .forEach(function (el) {
         var type = (el.getAttribute('type') || '').toLowerCase();
         if (el.tagName.toUpperCase() === 'INPUT' && type === 'hidden') return;
+        var r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return;
+        targets.push({ el: el, r: r });
+      });
+    var box = null;
+    try {
+      targets.forEach(function (t) {
+        var el = t.el;
+        var r = t.r;
+        if (!small(r)) return;
         // A field with a label: clicking the label hits it too.
         if (el.labels && el.labels.length) return;
         if (inlineInText(el)) return;
-        var r = el.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0) return;
-        if (r.width >= MIN_TARGET && r.height >= MIN_TARGET) return;
+        if (spacedApart(t, targets)) return;
+        if (NATIVE_CONTROL.test(el.tagName.toUpperCase())) {
+          if (!box) {
+            box = document.createElement('div');
+            box.setAttribute('data-od-bridge-ui', '');
+            box.setAttribute('aria-hidden', 'true');
+            box.setAttribute('style', 'all: initial; position: absolute; left: -10000px; top: 0; visibility: hidden');
+            (document.body || document.documentElement).appendChild(box);
+          }
+          if (browserSized(el, r, box)) return;
+        }
         var w = Math.round(r.width * 10) / 10;
         var h = Math.round(r.height * 10) / 10;
         add('P2', 'target-size', el,
@@ -289,6 +373,9 @@
           'Make the control at least 24\u00d724 px (padding counts), or leave 24 px around it.',
           w + '\u00d7' + h + ' px, needs 24\u00d724');
       });
+    } finally {
+      if (box && box.parentNode) box.parentNode.removeChild(box);
+    }
   }
 
   // ------------------------------------------------------------------
