@@ -18,6 +18,7 @@ mod checkpoints;
 mod cors_sites;
 mod daemon_lock;
 mod design_tokens;
+mod docs_point_to_real_tests;
 mod drafts;
 mod export;
 mod file_ops;

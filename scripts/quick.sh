@@ -102,6 +102,8 @@ if not ci:
 guards = [
     ("od-store", "name_key"), ("od-server", "it:cors_sites"),
     ("od-server", "it:reference_downloads"), ("od-mcp", "stdio_entry"),
+    # CLAUDE.md notes name tests in every crate: a renamed test fails here, not on main (#543).
+    ("od-server", "it:docs_point_to_real_tests"),
 ]
 libs = {p["name"] for p in meta["packages"] if any("lib" in t["kind"] for t in p["targets"])}
 if everything:
