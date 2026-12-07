@@ -59,7 +59,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    only `save()` writes closing marks. A closed history is hidden, never deleted (decisions #8, #13):
    the page's first version moves its entries to the manifest's `hidden` (snapshots kept; listed, read
    and restored by id never, `read_by_digest` only). Still deleted: a history at the target of a rename
-   (`versions.rs:rename_store`) and the history a page renamed away took along when that file is deleted.
+   (`src/versions.rs:rename_store`) and the history a page renamed away took along when that file is deleted.
    - `src/history_tests.rs::every_operation_in_every_history_state` (ops × states matrix; no op removes a snapshot)
    - `src/history_tests.rs::a_closed_history_lists_only_the_page_now`, `::listing_a_closed_history_keeps_its_snapshots`,
      `::a_hidden_entry_is_read_only_by_its_digest`, `::a_history_closed_twice_keeps_both_hidden`
@@ -171,7 +171,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       comments, held against `od_testkit::slides`),
       `src/versions.rs::a_manifest_that_is_no_file_is_not_read`, `tests/store.rs::a_database_from_before_page_digest_keeps_its_comments`
 15. A project name has no control character (a line break or tab becomes a space) and at most 160 characters,
-    made, renamed or copied; nothing left is `name required` (`store.rs:clean_name`, #443).
+    made, renamed or copied; nothing left is `name required` (`src/store.rs:clean_name`, #443).
     - `tests/duplicate.rs::a_project_name_has_no_control_characters_and_160_at_most`
 16. A finished message stores its text once (#444): `chat::compact_events` folds `text_delta` runs and makes each run
     that `content` holds next a `text_span` (bytes of `content`); text it does not hold stays a `text_delta`. Applied when
@@ -194,7 +194,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/trash.rs` (file, user folder, folder, managed and imported project, no trash changes nothing, for good,
       a folder gone, a folder made a link, a project half made with no trash),
       `src/drafts.rs::an_unclaimed_draft_image_is_deleted_for_good`,
-      `src/race_tests.rs::a_folder_swapped_for_a_link_mid_trash_sends_nothing_outside_to_it`, `::…_mid_file_trash_…`,
+      `src/race_tests.rs::a_folder_swapped_for_a_link_mid_trash_sends_nothing_outside_to_it`, `::a_folder_swapped_for_a_link_mid_file_trash_sends_nothing_outside_to_it`,
       `src/files.rs::deleting_through_a_link_spares_what_it_points_to` (both ways)
     - `../od-fs/src/trash_tests.rs` (links on the way and at the name, freedesktop records and names, an entry left in
       `files/` never replaced, a trash that is a link, `os_trash_keeps_put_back` ignored: the real Trash);

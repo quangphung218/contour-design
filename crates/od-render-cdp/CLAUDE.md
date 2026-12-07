@@ -64,7 +64,7 @@ Renders pages with the Chrome / Edge / Chromium already installed, over CDP. Imp
     held again after a deck script answers the classes (`script::print_slides`, `show_slide`); the deck's own `@media print`
     rules still apply (`<deck-stage>` needs them); the editable PPTX background is the first box
     from the slide up with an opaque paint (its colour, else a gradient's first opaque stop), and every
-    colour goes out as `rgb()` (`od-export/src/pptx_layout.js:paint`, `rgb`).
+    colour goes out as `rgb()` (`../od-export/src/pptx_layout.js:paint`, `rgb`).
     - `tests/deck_framework.rs::a_framework_deck_exports_as_the_user_sees_it` (real Chrome, the shipped deck skeleton, oklch)
     - `tests/deck_templates.rs` `prints_*` (real Chrome, PDF pages rasterised against the slide screenshots; one test per
       deck of the sample and of the decks written there, kept complete by `a_test_prints_each_sampled_and_written_deck`);

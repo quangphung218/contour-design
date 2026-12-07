@@ -90,7 +90,7 @@ Paths below are relative to this folder.
 12. A window nobody sees does no work (#389). Repeated work goes through `src/app/visible.rs:every`
     (one `visibilitychange` listener): stopped or slower while hidden, run once at once when shown.
     Raw intervals and `AudioContext::new` are banned in `clippy.toml`; sounds share one context,
-    closed after the note that ends last (`notify.rs:play`, `Lease`). Hidden 30 s, the Studio design loads `still=1`.
+    closed after the note that ends last (`src/app/notify.rs:play`, `Lease`). Hidden 30 s, the Studio design loads `still=1`.
     The bridge does not measure the deck for a change inside a slide, nor while hidden.
     - `src/app/visible.rs::a_poll_stops_while_hidden_and_runs_once_when_shown_again`, `::hidden_for_turns_on_after_its_wait_and_off_when_shown`
     - `src/app/notify.rs::many_sounds_keep_at_most_one_context_alive`, `::the_sound_that_ends_last_closes_the_context`,
@@ -103,7 +103,7 @@ Paths below are relative to this folder.
     - `tests/timer_loops.rs` (source scan: a `TimeoutFuture`/`sleep` in a `loop`/`while`/`for`, or a fn that waits on
       one, is listed in `KEPT` with why; a renamed timer fails)
     `RunWatcher` is the one poll of runs: it reads the whole `/api/runs` once, then `?since=` (runs going and runs
-    made lately, `notify.rs:Watch`); a run seen going and left out is read alone (`GET /api/runs/{id}`).
+    made lately, `src/app/notify.rs:Watch`); a run seen going and left out is read alone (`GET /api/runs/{id}`).
     There is no message center (decision #10): a run's result shows in its chat, a notification while hidden,
     its project card and the routine's last run; `/inbox` redirects to `/projects`.
     - e2e `e2e/inbox.e2e.mjs` (no bell, `/inbox` redirect, a failed routine run on its card and its routine; hidden: no reads)
@@ -113,7 +113,7 @@ Paths below are relative to this folder.
       `::each_ended_run_is_announced_once_and_a_canceled_one_never`;
       `../od-server/tests/run_request.rs::the_run_list_since_leaves_out_runs_ended_before`
 13. A first load downloads the wasm once and no terminal code: `Trunk.toml` drops trunk's wasm preload
-    (WebKit fetched the wasm twice); xterm.js loads on the first terminal opened (`terminal.rs:xterm_ready`).
+    (WebKit fetched the wasm twice); xterm.js loads on the first terminal opened (`src/app/terminal.rs:xterm_ready`).
     - e2e `e2e/bundle.e2e.mjs` (Chromium and WebKit; not the desktop's WKWebView)
 14. A list of frames keeps only those near the view live: project covers, template thumbnails (`LazyFrame`) and
     a deck's slide thumbnails sit in `lazy_frame::Near`, which loads within 200px of the nearest scroll box and drops
@@ -151,7 +151,7 @@ Paths below are relative to this folder.
   Linux runner left page fetches open in about half the runs (#407, frames.e2e). The e2e runners drop the
   section (`e2e/strip-wasm-names.mjs`); release bundles have none.
 - A daemon refusal with a code of its own (`ErrorCode::ArchiveTooManyFiles`, `FileTooLarge`…) is worded by
-  `api.rs:refusal_text` from its `params`; appending `self.message` put English after a Vietnamese prefix (#441).
+  `src/app/api.rs:refusal_text` from its `params`; appending `self.message` put English after a Vietnamese prefix (#441).
   A new coded refusal on the daemon needs its `Msg` there and in the 18 `locales/*.txt`.
 - A tooltip is `data-tip` (side: `data-tip-pos`), shown by `src/app/tooltip.rs` in one fixed box under `body`, with
   listeners once on the document. A tip drawn by CSS on its element (`::after`) is cut by any scroller or clipped bar
@@ -160,7 +160,7 @@ Paths below are relative to this folder.
 - Deck live reload passes through slide 0; read the restore target, not the live slide (#189).
 - A deck that speaks the deck protocol itself (the agent's deck framework) posts slide 0 as its script runs,
   before the bridge's `deck-ready`: every reload (live, manual save, upload, restore) and the presenter's start
-  skip it (`studio.rs:restore_due`); e2e `e2e/preview.e2e.mjs` (`deckKeepsSlide`).
+  skip it (`src/app/studio.rs:restore_due`); e2e `e2e/preview.e2e.mjs` (`deckKeepsSlide`).
 
 ## Check
 - `make check`; e2e: run only the specs you touched (`e2e/`). QA suites: `e2e/qa/run.sh settings`.

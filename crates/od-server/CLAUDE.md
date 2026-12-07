@@ -116,7 +116,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `::copy_to_claude_code_follows_no_link`, `::copy_to_claude_code_checks_the_whole_skill_first`,
       `::a_skill_changed_after_its_preview_is_not_copied`; e2e `../od-ui/e2e/library.e2e.mjs` (`copyToClaudeDesktop`)
     - `../od-fs/src/nofollow.rs::a_link_swapped_in_for_a_file_is_never_followed`, `::a_link_swapped_in_for_a_folder_is_never_followed`,
-      `::a_fifo_swapped_in_for_a_file_never_blocks`, `::the_budget_counts_what_is_read`; `user_content.rs::a_copy_keeps_the_permission_bits_it_reviewed`
+      `::a_fifo_swapped_in_for_a_file_never_blocks`, `::the_budget_counts_what_is_read`; `../od-content/src/user_content.rs::a_copy_keeps_the_permission_bits_it_reviewed`
     - `../od-content/src/user_content.rs::an_export_copies_only_the_content_reviewed`, `::a_skill_with_no_description_is_copied`,
       `::an_export_names_what_is_there_and_replaces_only_its_own_unfinished_copy`,
       `::export_copies_a_user_skill_and_never_writes_over`, `::an_export_never_shows_a_hidden_folder_in_the_agents_skills`,
@@ -157,7 +157,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     GET and PUT tag the same file: for a skill, the one a save writes over (`user_content::skill_write_dir`:
     an override on disk, named `id` byte for byte, before the bundled folder; a user skill named like it in
     another case or Unicode form is a 409, never written over); a skill changed on disk since the index read it is read
-    again by its `GET` for its own answer (`routes/content.rs:skill_for_form`), never stored in the shared index (a read
+    again by its `GET` for its own answer (`src/routes/content.rs:skill_for_form`), never stored in the shared index (a read
     may find it half written in place; a run's prompt reads the index): held still over `SETTLE`, that file (empty, or
     under another `name:`, too); written all along, the index's copy with its own tag (the Save is a 412); not a skill
     (too large, unparsable, a link: tag `unreadable`), the index's copy tagged with that file, so a Save puts a skill there
@@ -168,7 +168,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     the root and the entry under it (a skill's or design system's folder, which may be the user's own link: the index
     lists it) are followed, every folder below the entry and the file itself `O_NOFOLLOW`, temp file `O_EXCL` of a random
     name, fsync, `renameat`; a new file (`Expect::Absent`: a first Save, a new asset) is `linkat`ed in instead, never over
-    one an agent made after the read, `::a_new_file_never_replaces_one_made_after_the_read`; one test per question of
+    one an agent made after the read, `../od-fs/src/user_store_tests.rs::a_new_file_never_replaces_one_made_after_the_read`; one test per question of
     the six in `user_store_tests.rs`). The skill form's `GET` tags
     `SKILL.md` through the same `Guard::read` (`user_content::skill_tag`), so GET and PUT see one file
     (`tests/linked_entries.rs`). Every other write of one (an accepted revision, its undo) goes through `Guard::write` too,
@@ -176,7 +176,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     names on disk are checked (`tests/user_file_writes.rs`, `syn` scan of `od-content`, `od-server` and `../od-store/src/memory_index.rs`, `KEPT` with why). The memory index and config are written with `Guard::write` too (`../od-store/tests/memory_files.rs`).
     A module that reads and writes a user root (`ZONE` in `tests/user_file_writes.rs`: `user_content.rs`, `skills.rs`,
     `plugins.rs`, `index.rs`, `design_system_gen.rs`, `memory_index.rs`, `routes/library/**`, the memory routes,
-    `routes/content.rs`, `skill_export.rs`, `routes/file_ops.rs`: Save as template, `routes/w3/design_systems.rs`) changes the disk only through `od_fs::user_store` (`Guard::write`, `remove`,
+    `src/routes/content.rs`, `skill_export.rs`, `src/routes/file_ops.rs`: Save as template, `src/routes/w3/design_systems.rs`) changes the disk only through `od_fs::user_store` (`Guard::write`, `remove`,
     `put_tree`, `put_copy`, `put_new`, `make_tree`, `remove_unfinished`, `restore`, `make_dir`, `remove_file`,
     `remove_hidden`, `UserRoot::make_root`): rule `fs` refuses there any
     `std::fs`/`tokio::fs` write, remove, rename, copy, link, bits or owner, `File::create`, `DirBuilder`, open options that
@@ -213,7 +213,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `../od-content/src/index.rs::loading_finishes_what_a_delete_or_save_cut_short_left`,
       `../od-store/tests/memory_files.rs::opening_the_store_removes_a_temp_file_a_cut_short_save_left`
     "Save anyway" (`*`) on an override deleted on disk while the index still lists it as the user's makes it again from
-    the bundled skill (`routes/library/skills.rs:save`), `od:` block and side files kept, never a `SKILL.md` alone.
+    the bundled skill (`src/routes/library/skills.rs:save`), `od:` block and side files kept, never a `SKILL.md` alone.
     - `tests/form_cas.rs::save_anyway_over_a_deleted_override_makes_it_again_from_the_bundled_skill`
     No half-copied folder is ever left where an index lists it, and none is put over one there: an override's first copy
     (something already at its name is a 409 named by its folder name), Copy design system and a generated or imported
@@ -233,7 +233,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
       `tests/library.rs::copies_under_one_name_at_once_land_in_folders_of_their_own`,
       `src/routes/library/design_systems.rs::metadata_is_never_found_cut`, `::a_status_over_metadata_changed_since_is_refused`,
       `::a_status_never_writes_over_metadata_it_cannot_read`,
-      `::an_install_cut_short_with_a_random_tag_is_put_back`,
+      `../od-content/src/user_content.rs::an_install_cut_short_with_a_random_tag_is_put_back`,
       `../od-content/src/design_system_gen.rs::a_link_at_the_free_name_is_never_written_through`,
       `::installs_of_one_name_at_once_take_a_folder_each`,
       `src/doctor.rs::the_data_folder_check_never_writes_through_a_planted_link`, `::the_probe_file_is_made_new`,
@@ -260,7 +260,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     `OD_LOOK_DIR` (`src/routes/runs.rs:look_dir`, a system temp folder, also `--add-dir`), `od export --look` writes
     there under a new name, and the folder goes when the run ends (`Finalize::look_dir`) or never launches.
     - `tests/runs.rs::a_claude_turn_looks_into_a_folder_removed_when_it_ends`
-    The folder is named `contour-look-<run id>.<random>`: at start-up (`lib.rs:open_runs`, holding the lock) a look
+    The folder is named `contour-look-<run id>.<random>`: at start-up (`src/lib.rs:open_runs`, holding the lock) a look
     folder of a run of this data folder, or any older than 7 days, goes; never through a link (#443).
     - `src/routes/runs.rs::a_look_folder_left_by_a_crash_goes_at_start`, `::a_look_sweep_never_follows_a_link`
     - `../od-cli/tests/m5.rs::a_look_lands_in_the_turns_folder_never_in_the_project`, `../od-content/src/prompt.rs::an_agent_that_reads_images_looks_at_its_render_after_the_lint`
@@ -275,7 +275,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
     - `tests/preview_tools.rs::a_move_out_of_range_or_over_a_changed_file_writes_nothing`
     - `../od-preview/src/slide_order.rs::tests`; e2e `../od-ui/e2e/preview.e2e.mjs` (`deckReorder`)
 19. A comment on a slide is a place (`slide_index`) and a selector on one page: the page it was made on,
-    `page_digest` (od-store `src/comment_pages.rs`; NULL: made before, on the history's current page). Every
+    `page_digest` (`../od-store/src/comment_pages.rs`; NULL: made before, on the history's current page). Every
     comment is rebased from its own page by `src/slide_follow.rs:rebase`: its slide is the one slide of the
     other page that reads as it did byte for byte (`known`, a move's places, instead when the comment's page
     is the page moved: slides alike); found, its selector is `followed_selector`'s (the `:nth-of-type` step
