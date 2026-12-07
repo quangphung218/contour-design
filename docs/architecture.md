@@ -105,7 +105,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
    → `crates/od-ui/src/events.rs:decode_frame` → `crates/od-ui/src/chat.rs:AssistantTurn::apply`.
 10. End of run: `crates/od-ui/src/app/preview_tools.rs:check_deliverable`
     → `crates/od-server/src/routes/preview_tools.rs:deliverable` (read only). When the run ends, `entryFile` follows the page it
-    delivered (`persist_run` → `preview_tools.rs:pin_entry`; rules in `crates/od-server/CLAUDE.md` #19).
+    delivered (`persist_run` → `preview_tools.rs:pin_entry`; rules in `crates/od-server/CLAUDE.md` #20).
 
 ### 5. Preview
 
