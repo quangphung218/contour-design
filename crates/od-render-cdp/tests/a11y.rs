@@ -209,12 +209,15 @@ async fn target_size_leaves_out_what_wcag_excepts() {
             .collect()
     };
     // Controls at the browser's size (about 153×21, 57×21, 26×19), next to
-    // each other as a form has them, and a checkbox and radio unstyled.
+    // each other as a form has them, and a checkbox and radio unstyled;
+    // two selects one over the other (too close for the spacing exception)
+    // measure at the width of their options.
     let defaults = page(
         r#"<form><input type="text" aria-label="Name"><br><input type="email" aria-label="Email">
 <select aria-label="Size"><option>S</option><option>M</option></select>
 <button>Submit</button><input type="checkbox" aria-label="Agree"><input type="radio" aria-label="One">
-<textarea aria-label="Note"></textarea></form>"#,
+<textarea aria-label="Note"></textarea>
+<div><select aria-label="Colour"><option>A rather long colour name</option></select><br><select aria-label="Shade"><option>Dark</option></select></div></form>"#,
     );
     let got = check(&renderer, &defaults).await;
     assert_eq!(got[0], Vec::<Value>::new(), "{got:?}");
@@ -259,6 +262,48 @@ async fn target_size_leaves_out_what_wcag_excepts() {
         .await
         .unwrap();
     assert_eq!(left, [Value::from(0)], "{left:?}");
+    renderer.close_browsers().await;
+}
+
+/// Measuring a control at the browser's size leaves the page as it was:
+/// a checked radio outside a form (or tied to one by `form=`) keeps its
+/// mark, a checkbox stays checked, a select keeps its choice, and custom
+/// elements inside a button are neither built nor connected again (the
+/// buttons sit one over the other, too close for the spacing exception,
+/// so the check measures them).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_target_check_leaves_the_pages_state_as_it_was() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let html = page(
+        r#"<script>window.built = 0; window.connected = 0;
+customElements.define('x-count', class extends HTMLElement {
+  constructor() { super(); window.built++; }
+  connectedCallback() { window.connected++; }
+});</script>
+<input type="radio" name="size" id="small" aria-label="Small" checked><input type="radio" name="size" aria-label="Medium">
+<form id="f"></form><input type="radio" name="tone" id="warm" form="f" aria-label="Warm" checked><input type="radio" name="tone" form="f" aria-label="Cool">
+<input type="checkbox" id="agree" aria-label="Agree" checked>
+<select id="pick" aria-label="Pick"><option>One</option><option selected>Two</option></select>
+<div><button>Go<x-count></x-count></button><br><button>Stop</button></div>"#,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("page.html");
+    std::fs::write(&path, &html).unwrap();
+    let js = format!(
+        "(() => {{ const found = ({A11Y_JS})({{}}).findings.filter((f) => f.id === 'target-size').length;
+return [found, small.checked, warm.checked, agree.checked, pick.selectedIndex, window.built, window.connected]; }})()"
+    );
+    let got = renderer
+        .evaluate_slides(&RenderTarget::new(path), &js)
+        .await
+        .unwrap();
+    assert_eq!(
+        got,
+        [serde_json::json!([0, true, true, true, 1, 1, 1])],
+        "{got:?}"
+    );
     renderer.close_browsers().await;
 }
 

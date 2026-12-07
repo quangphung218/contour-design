@@ -273,14 +273,33 @@
 
   var NATIVE_CONTROL = /^(INPUT|SELECT|TEXTAREA|BUTTON)$/;
 
+  // Attributes that change the size the browser gives a control.
+  var SIZE_ATTRS = ['type', 'size', 'value', 'multiple', 'rows', 'cols'];
+
   // The "user agent control" exception: a native control the author left
-  // at the size the browser gives it. Measured against a copy with every
-  // author style reverted (`all: revert`), in a hidden box of our own that
-  // is taken out again at once.
+  // at the size the browser gives it. Measured against a new control of
+  // the same kind with every author style reverted (`all: revert`), in a
+  // hidden box of our own taken out again at once. Not a clone: a copy
+  // would take the page's state with it (a checked radio joins the
+  // page's group and unchecks it), and a deep one would construct the
+  // page's custom elements again. The copy holds only what sizes it: the
+  // size attributes, a button's text, a select's option texts.
   function browserSized(el, r, box) {
-    if (!NATIVE_CONTROL.test(el.tagName.toUpperCase())) return false;
-    var copy = el.cloneNode(true);
-    copy.removeAttribute('id');
+    var tag = el.tagName.toUpperCase();
+    if (!NATIVE_CONTROL.test(tag)) return false;
+    var copy = document.createElement(tag.toLowerCase());
+    for (var i = 0; i < SIZE_ATTRS.length; i++) {
+      var v = el.getAttribute(SIZE_ATTRS[i]);
+      if (v !== null) copy.setAttribute(SIZE_ATTRS[i], v);
+    }
+    if (tag === 'BUTTON') copy.textContent = el.textContent;
+    if (tag === 'SELECT') {
+      for (var j = 0; j < el.options.length; j++) {
+        var o = document.createElement('option');
+        o.textContent = el.options[j].text;
+        copy.appendChild(o);
+      }
+    }
     copy.setAttribute('style', 'all: revert !important');
     box.appendChild(copy);
     var c = copy.getBoundingClientRect();
