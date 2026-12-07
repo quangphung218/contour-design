@@ -1907,6 +1907,7 @@ ErrNoHtmlEntry = У ZIP немає HTML-сторінки, яку можна ві
 ErrOfficeUnreadable = Файл пошкоджений або це не файл Word, PowerPoint чи Excel.
 ErrFileTypeRefused = {0}: лише зображення (PNG, JPG, SVG…) і шрифти.
 ErrInvalidSearchPattern = Неправильний регулярний вираз. Перевірте дужки та екранування.
+ErrFileUnreadable = Не вдається прочитати {0}, тому файл залишено без змін. Виправте або видаліть його.
 McpSignOutFailed = Не вдалося вийти: {0}
 PendingAttachFailed = Не вдалося прикріпити файли та @-згадки до першого повідомлення: {0}
 # Design system tokens export and import (#528)

@@ -1906,6 +1906,7 @@ ErrNoHtmlEntry = ZIP nie zawiera strony HTML do otwarcia.
 ErrOfficeUnreadable = Plik jest uszkodzony lub nie jest plikiem Word, PowerPoint ani Excel.
 ErrFileTypeRefused = {0}: tylko obrazy (PNG, JPG, SVG…) i czcionki.
 ErrInvalidSearchPattern = Nieprawidłowe wyrażenie regularne. Sprawdź nawiasy i znaki ucieczki.
+ErrFileUnreadable = Nie można odczytać {0}, więc plik pozostał bez zmian. Popraw go lub usuń.
 McpSignOutFailed = Nie udało się wylogować: {0}
 PendingAttachFailed = Nie udało się dołączyć plików i wzmianek @ do pierwszej wiadomości: {0}
 # Design system tokens export and import (#528)

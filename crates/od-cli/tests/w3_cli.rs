@@ -558,3 +558,68 @@ async fn od_in_an_agents_shell_writes_for_its_turn() {
     assert!(!dir.join("agent.css").exists(), "{}", stdout(&out));
     assert!(dir.join("app.css").is_file(), "{}", stdout(&out));
 }
+
+/// `od mcp` started in an agent's shell sends its run's `OD_TOOL_TOKEN`:
+/// what the agent writes with the `write_file` tool is the turn's, undone
+/// with it; `od mcp` with no token writes as the app, kept (#525).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn od_mcp_in_an_agents_shell_writes_for_its_turn() {
+    use rmcp::ServiceExt;
+    use rmcp::model::CallToolRequestParams;
+    let d = daemon().await;
+    let store = &d.state.store;
+    let (project, conversation) = store
+        .create_project(od_contracts::CreateProjectRequest {
+            name: "Mcp token".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let dir = store.project_root(&project).unwrap().dir;
+    std::fs::create_dir_all(&dir).unwrap();
+    store
+        .begin_turn(&od_store::NewTurn {
+            conversation_id: &conversation,
+            user_message_id: "u1",
+            assistant_message_id: "a1",
+            content: "write",
+            prepared_message: None,
+            attachments: &[],
+            agent_id: "claude",
+            run_id: "run-mcp",
+            skills: &[],
+        })
+        .unwrap();
+    store.begin_checkpoint(&project.id, "run-mcp");
+    let token = d
+        .state
+        .runs
+        .tokens
+        .issue("run-mcp", Some(&project.id), Duration::ZERO);
+    let no_data = d._tmp.path().join("no-data");
+    for (name, token) in [("agent.css", Some(token.as_str())), ("app.css", None)] {
+        let mut cmd = tokio::process::Command::new(OD);
+        cmd.args(["--daemon-url", &d.url, "mcp"])
+            .env("OD_DATA_DIR", &no_data)
+            .env_remove("OD_TOOL_TOKEN")
+            .stderr(std::process::Stdio::null());
+        if let Some(token) = token {
+            cmd.env("OD_TOOL_TOKEN", token);
+        }
+        let client = ().serve(rmcp::transport::TokioChildProcess::new(cmd).unwrap()).await.unwrap();
+        let args = json!({"project": project.id, "path": name, "content": "a{}"});
+        let res = client
+            .call_tool(
+                CallToolRequestParams::new("write_file")
+                    .with_arguments(args.as_object().cloned().unwrap()),
+            )
+            .await
+            .unwrap();
+        assert_ne!(res.is_error, Some(true), "{name}: {res:?}");
+        client.cancel().await.unwrap();
+    }
+    store.end_checkpoint(&project.id, "run-mcp");
+    let out = od(&d, &["project", "undo-turn", "run-mcp"]).await;
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!dir.join("agent.css").exists(), "{}", stdout(&out));
+    assert!(dir.join("app.css").is_file(), "{}", stdout(&out));
+}

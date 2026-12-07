@@ -100,6 +100,10 @@ pub struct Tools {
     pub a11y: RwSignal<A11y>,
     /// Number of the latest check; it is the answer's `requestId`.
     a11y_seq: StoredValue<u32>,
+    /// The slide a click on a finding asked for: its report there is no
+    /// reason to check again (the check covered every slide it lists), so
+    /// the list and the button focused stay (#535 review).
+    a11y_keep: StoredValue<Option<u32>>,
     /// Outcome of the last tool action (saved, failed…).
     pub status: RwSignal<Option<String>>,
     /// The file `status` is about, when it is about one: shown only on
@@ -290,6 +294,7 @@ impl Tools {
             lint_seq: StoredValue::new(0),
             a11y: RwSignal::new(A11y::default()),
             a11y_seq: StoredValue::new(0),
+            a11y_keep: StoredValue::new(None),
             status: RwSignal::new(None),
             status_for: RwSignal::new(None),
             attachments: RwSignal::new(Vec::new()),
@@ -702,6 +707,7 @@ impl StudioCtx {
         if tools.tool.get_untracked() != Some(Tool::Lint) {
             return;
         }
+        tools.a11y_keep.set_value(None);
         tools.a11y_seq.update_value(|n| *n = n.wrapping_add(1));
         let asked = tools.a11y_seq.get_value();
         tools.a11y.set(A11y::Checking(asked));
@@ -714,6 +720,16 @@ impl StudioCtx {
                 }
             },
         );
+    }
+
+    /// Whether the deck now on slide `active` (on `was` before) checks
+    /// again: not when it came where a finding clicked asked to go.
+    pub fn a11y_after_slide(self, was: Option<u32>, active: u32) -> bool {
+        let keep = self.tools.a11y_keep.get_value();
+        if keep == Some(active) {
+            self.tools.a11y_keep.set_value(None);
+        }
+        a11y_rechecks(was, active, keep)
     }
 
     /// A new document in the frame: put modes, overrides, palette and
@@ -1722,6 +1738,12 @@ fn LintPanel(ctx: StudioCtx) -> impl IntoView {
     }
 }
 
+/// Whether a slide change from `was` to `active` checks the page again;
+/// `keep` is the slide a clicked finding asked for.
+fn a11y_rechecks(was: Option<u32>, active: u32, keep: Option<u32>) -> bool {
+    was != Some(active) && keep != Some(active)
+}
+
 /// The name of an accessibility rule as the panel shows it.
 fn a11y_rule_name(id: &str) -> &'static str {
     t(match id {
@@ -1772,6 +1794,9 @@ fn A11ySection(ctx: StudioCtx) -> impl IntoView {
                         let slide = f.slide;
                         let show = move |_| {
                             if let Some(n) = slide.and_then(|n| n.checked_sub(1)) {
+                                if ctx.deck.get_untracked().map(|d| d.active) != Some(n) {
+                                    tools.a11y_keep.set_value(Some(n));
+                                }
                                 ctx.slide(Slide::Go(n));
                             }
                             bridge::post_main(&pb::mark(selector.as_deref(), true));
@@ -2361,6 +2386,28 @@ mod tests {
         );
         assert_eq!(a11y_timed_out(&A11y::Checking(4), 3), None);
         assert_eq!(a11y_timed_out(&A11y::Done(Vec::new()), 3), None);
+    }
+
+    /// A finding clicked on another slide takes the deck there and the
+    /// list stays (a check would replace it, and the button focused with
+    /// it); any other slide change checks again (#535 review).
+    #[test]
+    fn only_the_slide_a_finding_went_to_keeps_the_check() {
+        // (was, active, keep) → checks again
+        for (was, active, keep, again) in [
+            (Some(0), 1, Some(1), false), // the finding's slide reached
+            (Some(0), 1, None, true),     // arrow key, no finding clicked
+            (Some(0), 2, Some(1), true),  // another slide on the way
+            (Some(1), 1, Some(1), false), // no change
+            (Some(1), 1, None, false),
+            (None, 0, None, true), // first report of a deck
+        ] {
+            assert_eq!(
+                a11y_rechecks(was, active, keep),
+                again,
+                "{was:?} → {active}, keep {keep:?}"
+            );
+        }
     }
 
     #[test]

@@ -1907,6 +1907,7 @@ ErrNoHtmlEntry = ZIP هیچ صفحهٔ HTML برای باز کردن ندارد.
 ErrOfficeUnreadable = فایل آسیب دیده یا فایل Word، PowerPoint یا Excel نیست.
 ErrFileTypeRefused = {0}: فقط تصویر (PNG، JPG، SVG…) و فونت.
 ErrInvalidSearchPattern = عبارت باقاعده نامعتبر است. پرانتزها و نویسه‌های گریز را بررسی کنید.
+ErrFileUnreadable = {0} خوانده نمی‌شود، پس دست‌نخورده ماند. فایل را درست یا حذف کنید.
 McpSignOutFailed = خروج انجام نشد: {0}
 PendingAttachFailed = پیوست فایل‌ها و اشاره‌های @ به پیام اول انجام نشد: {0}
 # Design system tokens export and import (#528)

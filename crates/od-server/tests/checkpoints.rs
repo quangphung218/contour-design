@@ -573,3 +573,64 @@ cat >/dev/null
         assert!(dir.join(kept).is_file(), "{kept}");
     }
 }
+
+/// A media task sent with no token is the app's even when its body names
+/// the turn's run as `agentRunByToken`: the field is the daemon's, set
+/// only from a run's own token, never taken from the body (#525).
+#[tokio::test]
+async fn a_media_task_that_names_a_run_in_its_body_is_the_apps() {
+    let d = daemon().await;
+    let base = fake_images().await;
+    let res = d
+        .http
+        .put(format!("{}/api/media/config", d.base))
+        .json(&json!({"providers": {"openai": {"apiKey": "sk-test-1", "baseUrl": format!("{base}/v1")}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, true));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let started = d
+        .start(json!({"agentId": "claude", "projectId": project,
+                      "conversationId": conversation, "message": "go"}))
+        .await;
+    let mocks = d.mocks.clone();
+    until("the agent wrote", || mocks.join("wrote").exists()).await;
+    let run = started.run_id;
+    let res = d
+        .http
+        .post(format!("{}/api/projects/{project}/media/tasks", d.base))
+        .json(
+            &json!({"surface": "image", "model": "gpt-image-1", "prompt": "a red square",
+                      "output": "img/forged.png", "agentRunByToken": run}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 202);
+    let forged = dir.join("img/forged.png");
+    until("the task wrote its image", || forged.is_file()).await;
+    std::fs::write(d.mocks.join("go"), "").unwrap();
+    d.events(&run, None).await;
+    d.settled_messages(&project, &conversation).await;
+
+    let cp = d.get_json(&format!("/api/runs/{run}/checkpoint")).await;
+    let forged_change = cp["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["path"] == "img/forged.png")
+        .cloned();
+    assert_eq!(
+        forged_change.map(|c| c["appWritten"].clone()),
+        Some(Value::Bool(true)),
+        "{cp}"
+    );
+    let (status, undone) = post(&d, &format!("/api/runs/{run}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert!(forged.is_file(), "the app's image stays after Undo");
+    assert!(!dir.join("img/hero.png").exists(), "the agent's goes");
+}

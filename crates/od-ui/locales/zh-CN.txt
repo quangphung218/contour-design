@@ -1906,6 +1906,7 @@ ErrNoHtmlEntry = 该 ZIP 中没有可打开的 HTML 页面。
 ErrOfficeUnreadable = 文件已损坏，或不是 Word、PowerPoint、Excel 文件。
 ErrFileTypeRefused = {0}：仅支持图片（PNG、JPG、SVG…）和字体。
 ErrInvalidSearchPattern = 正则表达式无效。请检查括号和转义。
+ErrFileUnreadable = 无法读取 {0}，因此保持原样。请修复或删除该文件。
 McpSignOutFailed = 无法退出登录：{0}
 PendingAttachFailed = 无法将文件和 @ 提及附加到第一条消息：{0}
 # Design system tokens export and import (#528)

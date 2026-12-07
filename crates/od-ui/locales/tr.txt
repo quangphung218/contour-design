@@ -1906,6 +1906,7 @@ ErrNoHtmlEntry = ZIP içinde açılacak bir HTML sayfası yok.
 ErrOfficeUnreadable = Dosya bozuk ya da Word, PowerPoint veya Excel dosyası değil.
 ErrFileTypeRefused = {0}: yalnızca görseller (PNG, JPG, SVG…) ve yazı tipleri.
 ErrInvalidSearchPattern = Geçerli bir düzenli ifade değil. Parantezleri ve kaçış karakterlerini kontrol edin.
+ErrFileUnreadable = {0} okunamıyor, bu yüzden olduğu gibi bırakıldı. Dosyayı düzeltin veya kaldırın.
 McpSignOutFailed = Oturum kapatılamadı: {0}
 PendingAttachFailed = Dosyalar ve @ bahsetmeler ilk mesaja eklenemedi: {0}
 # Design system tokens export and import (#528)

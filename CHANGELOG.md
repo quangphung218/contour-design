@@ -8,6 +8,11 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Token export no longer reads a `:root:not(.dark)` block as dark mode (#541).
+- Set status no longer erases a design system's unreadable `metadata.json`; it says the file cannot be read (#541).
+
 ## [0.2.0-beta.89] - 2026-12-07
 
 ### Highlights

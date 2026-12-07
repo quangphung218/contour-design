@@ -1901,6 +1901,7 @@ ErrNoHtmlEntry = ZIP ไม่มีหน้า HTML ให้เปิด
 ErrOfficeUnreadable = ไฟล์เสียหาย หรือไม่ใช่ไฟล์ Word, PowerPoint หรือ Excel
 ErrFileTypeRefused = {0}: รับเฉพาะรูปภาพ (PNG, JPG, SVG…) และฟอนต์
 ErrInvalidSearchPattern = นิพจน์ปรกติไม่ถูกต้อง ตรวจวงเล็บและอักขระหลีก
+ErrFileUnreadable = อ่าน {0} ไม่ได้ จึงไม่ได้แก้ไขไฟล์ แก้ไขหรือลบไฟล์นั้น
 McpSignOutFailed = ออกจากระบบไม่ได้: {0}
 PendingAttachFailed = แนบไฟล์และการกล่าวถึง @ กับข้อความแรกไม่ได้: {0}
 # Design system tokens export and import (#528)

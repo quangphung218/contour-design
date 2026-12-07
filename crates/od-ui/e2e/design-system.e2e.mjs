@@ -90,6 +90,18 @@ async function tokensExport(engine, name, external) {
         // A poll still on its way as the browser closes.
       }
     });
+    // Each clipboard write is noted, then made: Copy must call it inside
+    // the click, before the token file it copies has come (#536 review).
+    await context.addInitScript(() => {
+      window.__clipboardWrites = 0;
+      const clip = navigator.clipboard;
+      if (!clip) return;
+      for (const key of ['write', 'writeText']) {
+        const real = clip[key] && clip[key].bind(clip);
+        if (!real) continue;
+        Object.defineProperty(clip, key, { configurable: true, value: (...args) => { window.__clipboardWrites += 1; return real(...args); } });
+      }
+    });
     const page = await context.newPage();
     page.on('pageerror', (e) => log(`${name} page error:`, e.message));
     await page.goto(`${BASE}/design-systems?id=airbnb`);
@@ -119,10 +131,22 @@ async function tokensExport(engine, name, external) {
     await menu.waitFor({ state: 'detached' });
     await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'ds-tokens-export', `${name}: focus back on Export`);
 
-    // Copy: the toast says so, and Chromium reads the clipboard back.
+    // Copy: the clipboard is written before the token file comes (held
+    // here up to 5 s); the toast says so, and Chromium reads it back.
+    let writtenBeforeFile = null;
+    const dtcgFile = (url) => url.pathname === '/api/design-systems/airbnb/tokens' && url.searchParams.get('format') === 'dtcg';
+    await page.route(dtcgFile, async (route) => {
+      const end = Date.now() + 5000;
+      let writes = 0;
+      while (Date.now() < end && !(writes = await page.evaluate(() => window.__clipboardWrites))) await new Promise((r) => setTimeout(r, 50));
+      writtenBeforeFile = writes > 0;
+      await route.continue();
+    });
     await button.click();
     await page.getByTestId('ds-tokens-copy-dtcg').click();
     await page.getByText('Copied Design Tokens (tokens.json)').waitFor();
+    await page.unroute(dtcgFile);
+    assert.equal(writtenBeforeFile, true, `${name}: the clipboard is written inside the click, before the file comes`);
     if (name === 'chromium') {
       const text = await page.evaluate(() => navigator.clipboard.readText());
       assert.equal(JSON.parse(text).color.accent.$value, '#ff385c');

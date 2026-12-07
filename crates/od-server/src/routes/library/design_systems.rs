@@ -835,7 +835,8 @@ fn patch_metadata(one: &Guard<'_>, dir: &std::path::Path, patch: &Value) -> ApiR
 }
 
 /// [`patch_metadata`], `between` run after the read, before the write: a
-/// test writes the file there as an agent would.
+/// test writes the file there as an agent would. A file there that cannot
+/// be read is a 409 with nothing written.
 fn patch_metadata_with(
     one: &Guard<'_>,
     dir: &std::path::Path,
@@ -845,9 +846,26 @@ fn patch_metadata_with(
     let rel = package_rel(dir).join("metadata.json");
     let found = one.read(&rel);
     between();
+    // A file there but not read whole is never written over with the
+    // patch alone: its title and other fields would go. A link is
+    // replaced, never followed (the file it points at is not the package's).
+    let unreadable = || {
+        ApiErr::new(
+            StatusCode::CONFLICT,
+            od_contracts::ErrorCode::FileUnreadable,
+            "metadata.json cannot be read; fix or remove it",
+        )
+        .with("name", "metadata.json")
+    };
     let meta = match &found {
-        Found::File(read) => serde_json::from_slice::<Value>(&read.bytes).ok(),
-        _ => None,
+        Found::File(read) => Some(
+            serde_json::from_slice::<Value>(&read.bytes)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or_else(unreadable)?,
+        ),
+        Found::Unreadable(user_store::Unreadable::Link) | Found::Missing => None,
+        Found::Unreadable(_) => return Err(unreadable()),
     };
     let bytes = serde_json::to_vec_pretty(&merged(meta, patch))
         .map_err(|e| ApiErr::internal(e.to_string()))?;
@@ -2321,6 +2339,67 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(d.join("metadata.json")).unwrap(),
             r#"{"title":"Agent"}"#
+        );
+    }
+
+    /// A `metadata.json` there that cannot be read (not a JSON object, too
+    /// large, a FIFO) is never written over with the status alone: the
+    /// title and every other field would go (#521 review). A link there is
+    /// replaced, never followed: the file it points at is not the
+    /// package's, and stays as it was.
+    #[test]
+    fn a_status_never_writes_over_metadata_it_cannot_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("pkg");
+        std::fs::create_dir(&d).unwrap();
+        let meta = d.join("metadata.json");
+        let root = design_root(&d);
+        let set = || patch_metadata(&root.lock(), &d, &json!({ "status": "draft" }));
+        let too_large = format!(
+            r#"{{"title":"Tea","notes":"{}"}}"#,
+            "x".repeat(usize::try_from(MAX_READ_BYTES).unwrap())
+        );
+        for kept in [r#"{"title":"Tea""#, "[1]", "not json", too_large.as_str()] {
+            std::fs::write(&meta, kept).unwrap();
+            let err = set().expect_err(kept);
+            assert_eq!(err.status, StatusCode::CONFLICT, "{kept}");
+            assert_eq!(err.code, od_contracts::ErrorCode::FileUnreadable);
+            assert_eq!(
+                err.params.get("name").map(String::as_str),
+                Some("metadata.json")
+            );
+            assert_eq!(std::fs::read_to_string(&meta).unwrap(), kept);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            std::fs::remove_file(&meta).unwrap();
+            nix::unistd::mkfifo(&meta, nix::sys::stat::Mode::S_IRWXU).unwrap();
+            assert_eq!(set().map_err(|e| e.status), Err(StatusCode::CONFLICT));
+            assert!(
+                std::fs::symlink_metadata(&meta)
+                    .unwrap()
+                    .file_type()
+                    .is_fifo()
+            );
+            std::fs::remove_file(&meta).unwrap();
+            let outside = tmp.path().join("outside.json");
+            std::fs::write(&outside, r#"{"title":"Elsewhere"}"#).unwrap();
+            std::os::unix::fs::symlink(&outside, &meta).unwrap();
+            set().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&outside).unwrap(),
+                r#"{"title":"Elsewhere"}"#
+            );
+            let now: Value = serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
+            assert_eq!(now, json!({ "status": "draft" }));
+        }
+        // None there: made with the status.
+        let _ = std::fs::remove_file(&meta);
+        set().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&meta).unwrap()).unwrap(),
+            json!({ "status": "draft" })
         );
     }
 

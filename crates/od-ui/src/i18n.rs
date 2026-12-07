@@ -265,6 +265,7 @@ messages! {
     ErrOfficeUnreadable => "The file is damaged, or not a Word, PowerPoint or Excel file.", "File bị hỏng hoặc không phải file Word, PowerPoint, Excel.";
     ErrFileTypeRefused => "{0}: only images (PNG, JPG, SVG…) and fonts.", "{0}: chỉ nhận ảnh (PNG, JPG, SVG…) và font.";
     ErrInvalidSearchPattern => "Not a valid regular expression. Check the brackets and escapes.", "Biểu thức chính quy không hợp lệ. Hãy kiểm tra dấu ngoặc và ký tự thoát.";
+    ErrFileUnreadable => "{0} cannot be read, so it was left as it is. Fix the file or remove it.", "Không đọc được {0} nên Contour giữ nguyên file. Hãy sửa hoặc xoá file đó.";
     ErrNotMotion => "This project is not a motion video, so it has no film to render. Make one with Motion on Home.", "Project này không phải video chuyển động nên không có gì để render. Hãy tạo project bằng Motion ở Trang chủ.";
     // What was not done, then why ({0}); an internal failure ends the
     // sentence with "Try again." instead (`api::failure`, QA-081).
