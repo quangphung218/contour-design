@@ -650,7 +650,8 @@ async function runDeckIdle(name) {
 }
 
 // The accessibility check through the bridge (#527), as the app's panel
-// runs it without Chrome: a page with one fault per rule and a deck whose
+// runs it without Chrome: a page with one fault per rule (controls at the
+// browser's size are no small targets) and a deck whose
 // findings name their slide. The frame is sandboxed and keyed as in the app;
 // a page script that defines its own `odA11yCheck` changes nothing.
 const a11yPage = `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
@@ -662,7 +663,8 @@ const a11yPage = `<!doctype html><html><head><script data-od-key="K">${bridge}</
 <button style="width:40px;height:40px"><svg width="16" height="16" aria-hidden="true"></svg></button>
 <input type="text" style="width:200px;height:30px">
 <h1>Title</h1><h3>Skipped</h3>
-<button aria-label="Close" style="width:16px;height:16px;padding:0;border:0"></button>
+<p><button aria-label="Close" style="width:16px;height:16px;padding:0;border:0;margin:0;vertical-align:top"></button><button style="width:40px;height:40px;margin:0;vertical-align:top">Save</button></p>
+<p><input aria-label="Name"><button>Go</button><select aria-label="Size"><option>S</option></select><input type="checkbox" aria-label="Agree"></p>
 <script>window.odA11yCheck = () => ({ findings: [{ id: 'forged' }] });</script></body></html>`;
 const a11yDeck = `<!doctype html><html lang="en"><head><script data-od-key="K">${bridge}</script>
 <style>html,body{margin:0;overflow:hidden}#deck{display:flex;width:300vw;height:100vh}.slide{width:100vw;height:100vh;flex:none;background:#222;color:#fff}</style></head>

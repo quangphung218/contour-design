@@ -112,6 +112,10 @@ async fn contrast_is_measured_on_the_rendered_colours() {
     renderer.close_browsers().await;
 }
 
+/// A 16×16 icon button right beside a 40×40 one: the 24 px circle on its
+/// centre meets the other button, so it is a small target (WCAG 2.5.8).
+const CLOSE_BESIDE_SAVE: &str = r#"<button aria-label="Close" style="width:16px;height:16px;padding:0;border:0;margin:0;vertical-align:top"></button><button style="width:40px;height:40px;margin:0;vertical-align:top">Save</button>"#;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_name_heading_and_target_rule_finds_its_one_element() {
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
@@ -126,15 +130,9 @@ async fn each_name_heading_and_target_rule_finds_its_one_element() {
             "button-name",
             r#"<button style="width:40px;height:40px"><svg width="16" height="16" aria-hidden="true"><path d="M0 0h16v16z"/></svg></button>"#,
         ),
-        (
-            "label",
-            r#"<input type="text" style="width:200px;height:30px">"#,
-        ),
+        ("label", r#"<input type="text">"#),
         ("heading-order", "<h1>Title</h1><h3>Skipped a level</h3>"),
-        (
-            "target-size",
-            r#"<button aria-label="Close" style="width:16px;height:16px;padding:0;border:0"></button>"#,
-        ),
+        ("target-size", CLOSE_BESIDE_SAVE),
         (
             "link-name",
             r#"<a href="/x" style="display:inline-block;width:40px;height:40px"></a>"#,
@@ -152,12 +150,12 @@ async fn each_name_heading_and_target_rule_finds_its_one_element() {
             "{got:?}"
         );
     }
-    let target = check(
-        &renderer,
-        &page(r#"<button aria-label="Close" style="width:16px;height:16px;padding:0;border:0"></button>"#),
-    )
-    .await;
+    let target = check(&renderer, &page(CLOSE_BESIDE_SAVE)).await;
     assert_eq!(target[0][0]["measure"], "16×16 px, needs 24×24");
+    assert!(
+        target[0][0]["snippet"].as_str().unwrap().contains("Close"),
+        "{target:?}"
+    );
 
     // The same, named or labelled: nothing. A link in running text and a
     // labelled checkbox are no small targets; h1 → h2 → h3 is in order.
@@ -192,6 +190,75 @@ async fn each_name_heading_and_target_rule_finds_its_one_element() {
     );
     let got = check(&renderer, &hidden).await;
     assert_eq!(got[0], Vec::<Value>::new(), "{got:?}");
+    renderer.close_browsers().await;
+}
+
+/// WCAG 2.2 SC 2.5.8's exceptions: a control the browser sizes (user agent
+/// control), a link in running text (inline), and a small target with room
+/// around it (spacing) are no small targets; small ones that crowd each
+/// other are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn target_size_leaves_out_what_wcag_excepts() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let targets = |got: &[Vec<Value>]| -> Vec<String> {
+        of(&got[0], "target-size")
+            .iter()
+            .map(|f| f["measure"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Controls at the browser's size (about 153×21, 57×21, 26×19), next to
+    // each other as a form has them, and a checkbox and radio unstyled.
+    let defaults = page(
+        r#"<form><input type="text" aria-label="Name"><br><input type="email" aria-label="Email">
+<select aria-label="Size"><option>S</option><option>M</option></select>
+<button>Submit</button><input type="checkbox" aria-label="Agree"><input type="radio" aria-label="One">
+<textarea aria-label="Note"></textarea></form>"#,
+    );
+    let got = check(&renderer, &defaults).await;
+    assert_eq!(got[0], Vec::<Value>::new(), "{got:?}");
+
+    // Links in a paragraph of small text.
+    let inline = page(
+        r#"<p style="font-size:12px;line-height:14px;margin:0">Read <a href="/terms">the terms</a> and
+<a href="/privacy">privacy</a> first.</p><p style="font-size:12px;line-height:14px;margin:0">Then <a href="/go">go on</a>.</p>"#,
+    );
+    let got = check(&renderer, &inline).await;
+    assert_eq!(targets(&got), Vec::<String>::new(), "{got:?}");
+
+    // A 16×16 button with 24 px of room around it: none; two 6 px apart
+    // (neither circle meets the other button, but the circles overlap): both.
+    let spaced = page(
+        r#"<div style="padding:40px"><button aria-label="Close" style="width:16px;height:16px;padding:0;border:0"></button></div>
+<div style="padding:40px"><button style="width:40px;height:40px">Save</button></div>"#,
+    );
+    let got = check(&renderer, &spaced).await;
+    assert_eq!(targets(&got), Vec::<String>::new(), "{got:?}");
+    let crowded = page(
+        r#"<button aria-label="Back" style="width:16px;height:16px;padding:0;border:0;margin:0 6px 0 0"></button><button aria-label="Next" style="width:16px;height:16px;padding:0;border:0;margin:0"></button>"#,
+    );
+    let got = check(&renderer, &crowded).await;
+    assert_eq!(targets(&got), ["16×16 px, needs 24×24"; 2], "{got:?}");
+
+    // A control the author made smaller is no longer the browser's: two
+    // shrunk buttons side by side are small targets; the box the check
+    // measures in is gone afterwards.
+    let shrunk = page(
+        r#"<button style="font-size:8px;padding:0;margin:0">A</button><button style="font-size:8px;padding:0;margin:0">B</button>"#,
+    );
+    let got = check(&renderer, &shrunk).await;
+    assert_eq!(targets(&got).len(), 2, "{got:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("page.html");
+    std::fs::write(&path, &shrunk).unwrap();
+    let js =
+        format!("(({A11Y_JS})({{}}), document.querySelectorAll('[data-od-bridge-ui]').length)");
+    let left = renderer
+        .evaluate_slides(&RenderTarget::new(path), &js)
+        .await
+        .unwrap();
+    assert_eq!(left, [Value::from(0)], "{left:?}");
     renderer.close_browsers().await;
 }
 
@@ -246,19 +313,20 @@ async fn a_deck_is_checked_slide_by_slide() {
 
     // Slides of 1280×720 are checked in a viewport of that size, as they
     // export: a 1.5vw button is 19.2 px there (28.8 px in the default
-    // 1920 px viewport would pass).
+    // 1920 px viewport would pass). Two side by side, so the spacing
+    // exception does not apply.
     let sized = r#"<!doctype html><html lang="en"><head><style>
 html,body{margin:0;background:#000}
 .slide{display:none;width:1280px;height:720px;background:#fff;color:#111}
 .slide.active{display:block}
-button{width:1.5vw;height:1.5vw;padding:0;border:0}
+button{width:1.5vw;height:1.5vw;padding:0;border:0;margin:0;vertical-align:top}
 </style></head><body>
-<section class="slide active"><h1>One</h1><button aria-label="Next"></button></section>
+<section class="slide active"><h1>One</h1><button aria-label="Back"></button><button aria-label="Next"></button></section>
 <section class="slide"><h1>Two</h1></section>
 </body></html>"#;
     let got = check(&renderer, sized).await;
     assert_eq!(got.len(), 2, "{got:?}");
-    assert_eq!(got[0].len(), 1, "{got:?}");
+    assert_eq!(got[0].len(), 2, "{got:?}");
     assert_eq!(got[0][0]["measure"], "19.2×19.2 px, needs 24×24", "{got:?}");
     renderer.close_browsers().await;
 }
