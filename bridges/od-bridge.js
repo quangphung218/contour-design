@@ -1668,82 +1668,537 @@
 
   // ---------------------------------------------------------------------
   // Snapshot: no real screenshot. Clone the DOM with computed styles inlined
-  // and draw it through an SVG foreignObject.
+  // and draw it through an SVG foreignObject. That SVG, drawn as an image, is
+  // a document of its own that loads nothing (#550), and it has none of the
+  // page's viewport (#551):
+  // - images and CSS url()s go in as data URLs, read back through a CORS
+  //   <img> (the CSP has no connect-src; the daemon lets the preview frame
+  //   read its own files) and a canvas. One that cannot be read keeps its URL;
+  // - ::before/::after with plain content become real elements, so rules
+  //   from a <link> stylesheet (not loaded) still show; animations stop;
+  // - the clone sits in a box the size of the viewport and is moved by its
+  //   margin, not a transform: fixed elements stay on screen and sticky ones
+  //   stick. A scrolled box inside the page is moved the same way;
+  // - the root's background paints the whole box, as the canvas does;
+  // - the PNG is drawn at devicePixelRatio (#554), as vectors: no viewBox,
+  //   which WebKit draws blank with a foreignObject.
+  // WebKit decodes a large image inside the SVG only once it is drawn, so
+  // the first draw can miss it: the PNG is drawn again until it stops
+  // changing. Everything ends by SNAPSHOT_BUDGET_MS, under the host's wait.
   // ---------------------------------------------------------------------
   var SNAPSHOT_MAX_NODES = 20000;
+  var SNAPSHOT_BUDGET_MS = 3000; // od-ui SNAPSHOT_WAIT_MS is 4 s
+  var SNAPSHOT_LOAD_MS = 2000;
+  var SNAPSHOT_MAX_IMAGE = 4096;
+  var SNAPSHOT_MAX_AREA = 1.5e8;
   var SKIP_TAGS = { SCRIPT: 1, NOSCRIPT: 1, TEMPLATE: 1 };
+  // Elements without ::before/::after boxes.
+  var NO_PSEUDO = /^(IMG|INPUT|TEXTAREA|SELECT|BR|HR|VIDEO|AUDIO|CANVAS|IFRAME|OBJECT|EMBED|svg)$/i;
+  var CSS_URL_PROPS = [
+    'background-image', 'border-image-source', 'mask-image', '-webkit-mask-image',
+    'list-style-image'
+  ];
+  var CSS_URL_RE = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)"'\s]*))\s*\)/g;
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var XLINK_NS = 'http://www.w3.org/1999/xlink';
+  var STOP_MOTION = 'animation:none!important;transition:none!important;';
+  var PSEUDO_OFF =
+    '[data-od-snap-pseudo~="before"]::before,[data-od-snap-pseudo~="after"]::after' +
+    '{content:none!important}';
 
-  function cloneStyled(src, budget) {
+  function cssUnescape(s) {
+    return s.replace(/\\([0-9a-fA-F]{1,6})\s?|\\([\s\S])/g, function (_, hex, ch) {
+      if (!hex) return ch;
+      var cp = parseInt(hex, 16);
+      try {
+        return String.fromCodePoint(cp);
+      } catch (_) {
+        return '�';
+      }
+    });
+  }
+
+  function absUrl(u) {
+    try {
+      return new URL(u, document.baseURI).href;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  // An image to read back as a data URL: `kind` 'i' for an element's own
+  // picture (any size keeps its look), 'c' for a CSS image (its own size
+  // matters: background-size auto, border-image-slice).
+  function want(snap, url, kind, rect) {
+    if (!url || /^data:/i.test(url)) return;
+    var key = kind + ' ' + url;
+    var w = snap.images[key];
+    if (!w) {
+      w = snap.images[key] = { url: url, kind: kind, w: 0, h: 0, data: null };
+      snap.order.push(w);
+    }
+    if (rect) {
+      w.w = Math.max(w.w, rect.width);
+      w.h = Math.max(w.h, rect.height);
+    }
+  }
+
+  function cssUrls(snap, value, rect) {
+    if (!value || value.indexOf('url(') < 0) return;
+    CSS_URL_RE.lastIndex = 0;
+    var m;
+    while ((m = CSS_URL_RE.exec(value))) {
+      var raw = m[1] != null ? m[1] : m[2] != null ? m[2] : m[3];
+      want(snap, absUrl(cssUnescape(raw)), 'c', rect);
+    }
+  }
+
+  // Inherited colours that default to `currentcolor`, which a computed
+  // style gives as the colour itself: written out, the element's own
+  // ::before and ::first-letter would inherit that colour, not follow
+  // their rule's `color` (#550 "★ NEW" in black).
+  var CURRENT_COLOR = {
+    '-webkit-text-fill-color': 1, '-webkit-text-stroke-color': 1, 'text-emphasis-color': 1,
+    '-webkit-text-emphasis-color': 1, 'caret-color': 1
+  };
+
+  function styleText(snap, cs, rect, skip) {
+    var css = '';
+    var color = cs.getPropertyValue('color');
+    for (var i = 0; i < cs.length; i++) {
+      var p = cs[i];
+      if (skip && skip[p]) continue;
+      var v = cs.getPropertyValue(p);
+      if (CURRENT_COLOR[p] && v === color) continue;
+      css += p + ':' + v + ';';
+    }
+    for (var j = 0; j < CSS_URL_PROPS.length; j++) {
+      cssUrls(snap, cs.getPropertyValue(CSS_URL_PROPS[j]), rect);
+    }
+    return css + STOP_MOTION;
+  }
+
+  // The text and pictures of a computed `content`, or null when it holds
+  // what only the page's own rule can show (counters, quotes).
+  function pseudoParts(el, content) {
+    if (!content || content === 'none' || content === 'normal') return null;
+    var re = /\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|url\(\s*(?:"((?:[^"\\]|\\.)*)"|([^)"\s]*))\s*\)|attr\(\s*([-\w]+)\s*\))\s*/g;
+    var parts = [];
+    var at = 0;
+    var m;
+    while (at < content.length) {
+      re.lastIndex = at;
+      m = re.exec(content);
+      if (!m || m.index !== at || !m[0]) return null;
+      if (m[1] != null || m[2] != null) parts.push({ text: cssUnescape(m[1] != null ? m[1] : m[2]) });
+      else if (m[3] != null || m[4] != null) {
+        parts.push({ url: absUrl(cssUnescape(m[3] != null ? m[3] : m[4])) });
+      } else parts.push({ text: el.getAttribute(m[5]) || '' });
+      at = re.lastIndex;
+    }
+    return parts;
+  }
+
+  function clonePseudo(snap, src, dst, which) {
+    var cs;
+    try {
+      cs = getComputedStyle(src, '::' + which);
+    } catch (_) {
+      return;
+    }
+    var parts = pseudoParts(src, cs && cs.getPropertyValue('content'));
+    if (!parts || --snap.budget < 0) return;
+    var span = document.createElement('span');
+    span.setAttribute('style', styleText(snap, cs, null, { content: 1 }));
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i].url) {
+        var img = document.createElement('img');
+        img.setAttribute('src', parts[i].url);
+        want(snap, parts[i].url, 'i', null);
+        span.appendChild(img);
+      } else if (parts[i].text) {
+        span.appendChild(document.createTextNode(parts[i].text));
+      }
+    }
+    var mark = dst.getAttribute('data-od-snap-pseudo');
+    dst.setAttribute('data-od-snap-pseudo', mark ? mark + ' ' + which : which);
+    if (which === 'before') dst.insertBefore(span, dst.firstChild);
+    else dst.appendChild(span);
+    snap.pseudo = true;
+  }
+
+  function px(v) {
+    var n = parseFloat(v);
+    return isFinite(n) ? n : 0;
+  }
+
+  // A box scrolled inside the page: an empty first child with a negative
+  // margin moves its content as far as it is scrolled, while the box itself
+  // stays a scroll container at 0, so sticky children stick to it. Block and
+  // one-line flex boxes only (grid and inline boxes keep their top).
+  function scrollSpacer(src, dst, cs) {
+    var top = src.scrollTop;
+    var left = src.scrollLeft;
+    if (!top && !left) return;
+    if (src === document.documentElement || src === document.scrollingElement) return;
+    if (cs.overflowX === 'visible' && cs.overflowY === 'visible') return;
+    var d = cs.display;
+    var css = 'display:block;width:0;height:0;padding:0;border:0;margin:0;';
+    if (/flex$/.test(d)) {
+      if (cs.flexWrap !== 'nowrap') return;
+      var dir = cs.flexDirection;
+      if (dir === 'column' && top) css += 'flex:none;margin-top:' + -(top + px(cs.rowGap)) + 'px;';
+      else if (dir === 'row' && left) css += 'flex:none;margin-left:' + -(left + px(cs.columnGap)) + 'px;';
+      else return;
+    } else if (/^(block|flow-root|list-item)$/.test(d) && top) {
+      css += 'margin-top:' + -top + 'px;';
+    } else {
+      return;
+    }
+    var spacer = document.createElement('span');
+    spacer.setAttribute('style', css);
+    dst.insertBefore(spacer, dst.firstChild);
+  }
+
+  // A picture the clone cannot load (canvas, video frame) as a data URL.
+  function frameData(src, w, h) {
+    if (!w || !h) return '';
+    try {
+      if (src.tagName === 'CANVAS') return src.toDataURL();
+      var c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      c.getContext('2d').drawImage(src, 0, 0, w, h);
+      return c.toDataURL();
+    } catch (_) {
+      return ''; // tainted
+    }
+  }
+
+  function cloneStyled(src, snap) {
     if (src.nodeType === 3) return src.cloneNode(false);
     if (src.nodeType !== 1) return null;
     if (SKIP_TAGS[src.tagName] || src.hasAttribute('data-od-bridge-ui')) return null;
-    if (--budget.left < 0) throw new Error('page too large to snapshot');
+    // <picture> picks its <source> first, which the clone cannot load.
+    if (src.tagName === 'SOURCE' && src.parentNode && src.parentNode.tagName === 'PICTURE') return null;
+    if (--snap.budget < 0) throw new Error('page too large to snapshot');
+    var tag = src.tagName;
+    var rect = src.getBoundingClientRect();
     var dst;
-    if (src.tagName === 'CANVAS') {
+    if (tag === 'CANVAS' || tag === 'VIDEO') {
       dst = document.createElement('img');
-      try {
-        dst.setAttribute('src', src.toDataURL());
-      } catch (_) {}
+      var data = tag === 'CANVAS' ? frameData(src, src.width, src.height) :
+        frameData(src, src.videoWidth, src.videoHeight);
+      if (data && data !== 'data:,') {
+        dst.setAttribute('src', data);
+        snap.inline.push(data);
+      } else if (tag === 'VIDEO' && src.poster) {
+        dst.setAttribute('src', src.poster);
+        want(snap, src.poster, 'i', rect);
+      }
     } else {
       dst = src.cloneNode(false);
     }
     var cs = getComputedStyle(src);
-    var css = '';
-    for (var i = 0; i < cs.length; i++) {
-      css += cs[i] + ':' + cs.getPropertyValue(cs[i]) + ';';
+    dst.setAttribute('style', styleText(snap, cs, rect));
+    if (tag === 'IMG') {
+      var cur = src.currentSrc || src.src;
+      dst.removeAttribute('srcset');
+      dst.removeAttribute('sizes');
+      if (cur) {
+        dst.setAttribute('src', cur);
+        want(snap, cur, 'i', rect);
+      }
+    } else if (tag === 'INPUT') {
+      dst.setAttribute('value', src.value);
+      if (src.checked) dst.setAttribute('checked', '');
+      else dst.removeAttribute('checked');
+      if (src.type === 'image' && src.src) {
+        dst.setAttribute('src', src.src);
+        want(snap, src.src, 'i', rect);
+      }
+    } else if (tag === 'OPTION') {
+      if (src.selected) dst.setAttribute('selected', '');
+      else dst.removeAttribute('selected');
+    } else if (src.namespaceURI === SVG_NS && src.localName === 'image') {
+      var href = src.getAttribute('href') || src.getAttributeNS(XLINK_NS, 'href');
+      if (href) {
+        var abs = absUrl(href);
+        dst.removeAttributeNS(XLINK_NS, 'href');
+        dst.setAttribute('href', abs);
+        want(snap, abs, 'i', rect);
+      }
     }
-    dst.setAttribute('style', css);
-    if (src.tagName === 'INPUT' || src.tagName === 'TEXTAREA') dst.setAttribute('value', src.value);
+    if (tag === 'TEXTAREA') {
+      dst.appendChild(document.createTextNode(src.value));
+      return dst;
+    }
     for (var c = src.firstChild; c; c = c.nextSibling) {
-      var copy = cloneStyled(c, budget);
+      var copy = cloneStyled(c, snap);
       if (copy) dst.appendChild(copy);
     }
+    if (!NO_PSEUDO.test(tag) && src.namespaceURI !== SVG_NS) {
+      clonePseudo(snap, src, dst, 'before');
+      clonePseudo(snap, src, dst, 'after');
+    }
+    scrollSpacer(src, dst, cs);
     return dst;
+  }
+
+  var BG_PROPS = [
+    'background-color', 'background-image', 'background-position', 'background-size',
+    'background-repeat', 'background-origin', 'background-clip'
+  ];
+
+  function transparentBg(cs) {
+    var c = cs.backgroundColor;
+    return (c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c)) && cs.backgroundImage === 'none';
+  }
+
+  // The canvas background (CSS 2 14.2): the root's, or the body's when the
+  // root has none. It moves from that element's clone onto a layer under
+  // everything that covers the whole page. The root's overflow (or the
+  // body's, when the root's is visible) is the viewport's, not a box's.
+  function canvasLayer(rootClone, w, h, x, y) {
+    var html = document.documentElement;
+    var body = document.body;
+    var hcs = getComputedStyle(html);
+    var bcs = body ? getComputedStyle(body) : null;
+    var bodyClone = null;
+    for (var c = rootClone.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 1 && c.tagName === 'BODY') bodyClone = c;
+    }
+    var fromBody = transparentBg(hcs) && bcs && bodyClone && body.tagName === 'BODY';
+    var cs = fromBody ? bcs : hcs;
+    var own = fromBody ? bodyClone : rootClone;
+    var css = 'position:absolute;z-index:-2147483648;margin:0;padding:0;border:0;' +
+      'left:' + -x + 'px;top:' + -y + 'px;width:' + w + 'px;height:' + h + 'px;';
+    for (var i = 0; i < BG_PROPS.length; i++) {
+      css += BG_PROPS[i] + ':' + cs.getPropertyValue(BG_PROPS[i]) + ';';
+    }
+    own.style.setProperty('background-color', 'transparent', 'important');
+    own.style.setProperty('background-image', 'none', 'important');
+    if (hcs.overflowX === 'visible' && hcs.overflowY === 'visible') {
+      if (bodyClone) bodyClone.style.setProperty('overflow', 'visible', 'important');
+    } else {
+      rootClone.style.setProperty('overflow', 'visible', 'important');
+    }
+    var layer = document.createElement('div');
+    layer.setAttribute('style', css);
+    return layer;
+  }
+
+  // Reads `w.url` back through a CORS <img> into `w.data`.
+  function readImage(w, scale, done) {
+    var img = new Image();
+    var settled = false;
+    function end() {
+      if (settled) return;
+      settled = true;
+      done();
+    }
+    img.crossOrigin = 'anonymous';
+    img.onload = function () {
+      try {
+        var nw = img.naturalWidth || Math.round(w.w) || 0;
+        var nh = img.naturalHeight || Math.round(w.h) || 0;
+        if (!nw || !nh) return end();
+        var f = 1;
+        var svg = /\.svgz?([?#]|$)/i.test(w.url);
+        if (w.kind === 'i' && w.w && w.h) {
+          f = Math.max((w.w * scale) / nw, (w.h * scale) / nh);
+          if (!svg) f = Math.min(f, 1);
+        }
+        f = Math.min(f, SNAPSHOT_MAX_IMAGE / nw, SNAPSHOT_MAX_IMAGE / nh);
+        var c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(nw * f));
+        c.height = Math.max(1, Math.round(nh * f));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        w.data = /\.jpe?g([?#]|$)/i.test(w.url) ? c.toDataURL('image/jpeg', 0.92) : c.toDataURL('image/png');
+      } catch (_) {
+        w.data = null; // no CORS: keeps its URL
+      }
+      end();
+    };
+    img.onerror = end;
+    img.src = w.url;
+  }
+
+  function readImages(snap, scale, until, done) {
+    var left = snap.order.length;
+    var finished = false;
+    function one() {
+      if (--left <= 0) all();
+    }
+    function all() {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      done();
+    }
+    var timer = later(all, Math.max(0, until - Date.now()));
+    if (!left) return all();
+    for (var i = 0; i < snap.order.length; i++) readImage(snap.order[i], scale, one);
+  }
+
+  function xmlEsc(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // Puts each read image in place of its URL: attribute values and CSS url().
+  function inlineImages(snap, xml) {
+    for (var i = 0; i < snap.order.length; i++) {
+      var w = snap.order[i];
+      if (!w.data) continue;
+      var u = xmlEsc(w.url);
+      if (w.kind === 'i') {
+        xml = xml.split('="' + u + '"').join('="' + w.data + '"');
+      } else {
+        xml = xml.split('url(&quot;' + u + '&quot;)').join('url(&quot;' + w.data + '&quot;)')
+          .split('url(' + u + ')').join('url(' + w.data + ')');
+      }
+      snap.inline.push(w.data);
+    }
+    return xml;
+  }
+
+  function sameData(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  // Draws `img` at cw x ch; with data URLs inside (WebKit decodes them only
+  // once drawn), again each frame until two draws match, after the same
+  // pictures decoded in this document, or until `until`.
+  function drawSettled(img, cw, ch, inline, until, done) {
+    function draw() {
+      var c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      c.getContext('2d').drawImage(img, 0, 0, cw, ch);
+      return c;
+    }
+    function sig(c) {
+      var t = document.createElement('canvas');
+      t.width = 128;
+      t.height = 128;
+      var g = t.getContext('2d');
+      g.drawImage(c, 0, 0, 128, 128);
+      return g.getImageData(0, 0, 128, 128).data;
+    }
+    var canvas = draw();
+    if (!inline.length || typeof Promise !== 'function') return done(canvas);
+    var decoded = inline.map(function (u) {
+      var i = new Image();
+      i.src = u;
+      return i.decode ? i.decode().catch(function () {}) : null;
+    });
+    var waited = false;
+    function compare() {
+      if (waited) return;
+      waited = true;
+      var prev = sig((canvas = draw()));
+      (function next() {
+        if (Date.now() >= until) return done(canvas);
+        later(function () {
+          var c = draw();
+          var s = sig(c);
+          canvas = c;
+          if (sameData(prev, s)) return done(canvas);
+          prev = s;
+          next();
+        }, 32);
+      })();
+    }
+    later(compare, Math.max(0, until - Date.now()));
+    Promise.all(decoded).then(compare, compare);
   }
 
   function snapshot(req) {
     var id = req.requestId;
+    var start = Date.now();
     try {
       var full = !!req.fullPage;
       var size = measure();
-      var width = Math.max(1, Math.min(8192, Math.round(full ? size.width : window.innerWidth)));
-      var height = Math.max(1, Math.min(16384, Math.round(full ? size.height : window.innerHeight)));
-      var root = cloneStyled(document.documentElement, { left: SNAPSHOT_MAX_NODES });
-      if (!full) {
-        root.style.transform = 'translate(' + -window.scrollX + 'px,' + -window.scrollY + 'px)';
+      var vw = window.innerWidth;
+      var vh = window.innerHeight;
+      var width = Math.max(1, Math.min(8192, Math.round(full ? size.width : vw)));
+      var height = Math.max(1, Math.min(16384, Math.round(full ? size.height : vh)));
+      var dpr = window.devicePixelRatio || 1;
+      var scale = Math.max(1, Math.min(dpr, 16384 / width, 16384 / height,
+        Math.sqrt(SNAPSHOT_MAX_AREA / (width * height))));
+      var x = full ? 0 : window.scrollX;
+      var y = full ? 0 : window.scrollY;
+      var snap = { budget: SNAPSHOT_MAX_NODES, images: {}, order: [], inline: [], pseudo: false };
+      var root = cloneStyled(document.documentElement, snap);
+      var hcs = getComputedStyle(document.documentElement);
+      // A root is a block formatting context: its margins do not join its
+      // children's.
+      if (hcs.display === 'block') root.style.setProperty('display', 'flow-root', 'important');
+      root.style.setProperty('margin-left', px(hcs.marginLeft) - x + 'px', 'important');
+      root.style.setProperty('margin-top', px(hcs.marginTop) - y + 'px', 'important');
+      var box = document.createElement('div');
+      box.setAttribute('style', 'position:relative;overflow:hidden;margin:0;padding:0;border:0;' +
+        'width:' + width + 'px;height:' + height + 'px;');
+      box.appendChild(canvasLayer(root, Math.max(size.width, vw), Math.max(size.height, vh), x, y));
+      if (snap.pseudo) {
+        var off = document.createElement('style');
+        off.textContent = PSEUDO_OFF;
+        box.appendChild(off);
       }
-      var xml = new XMLSerializer().serializeToString(root);
-      var svg =
-        '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '">' +
-        '<foreignObject x="0" y="0" width="100%" height="100%">' + xml + '</foreignObject></svg>';
-      var url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-      var reply = { requestId: id, width: width, height: height, format: 'svg', dataUrl: url };
-      if (req.format !== 'png') {
-        post('od:snapshot-result', reply);
-        return;
-      }
-      var img = new Image();
-      img.onload = function () {
+      box.appendChild(root);
+      var until = start + SNAPSHOT_BUDGET_MS;
+      readImages(snap, scale, Math.min(until, start + SNAPSHOT_LOAD_MS), function () {
         try {
-          var canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          canvas.getContext('2d').drawImage(img, 0, 0);
-          reply.format = 'png';
-          reply.dataUrl = canvas.toDataURL('image/png');
+          rasterize(req, id, snap, box, width, height, scale, until);
         } catch (err) {
-          reply.rasterError = String(err && err.message || err);
+          post('od:snapshot-result', { requestId: id, error: String(err && err.message || err) });
         }
-        post('od:snapshot-result', reply);
-      };
-      img.onerror = function () {
-        reply.rasterError = 'svg image failed to load';
-        post('od:snapshot-result', reply);
-      };
-      img.src = url;
+      });
     } catch (err) {
       post('od:snapshot-result', { requestId: id, error: String(err && err.message || err) });
     }
+  }
+
+  function rasterize(req, id, snap, box, width, height, scale, until) {
+    var xml = inlineImages(snap, new XMLSerializer().serializeToString(box));
+    var svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '">' +
+      '<foreignObject x="0" y="0" width="100%" height="100%">' + xml + '</foreignObject></svg>';
+    var url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    var reply = { requestId: id, width: width, height: height, scale: 1, format: 'svg', dataUrl: url };
+    if (req.format !== 'png') {
+      post('od:snapshot-result', reply);
+      return;
+    }
+    var img = new Image();
+    img.onload = function () {
+      var cw = Math.round(width * scale);
+      var ch = Math.round(height * scale);
+      try {
+        drawSettled(img, cw, ch, snap.inline, until, function (canvas) {
+          try {
+            reply.dataUrl = canvas.toDataURL('image/png');
+            reply.format = 'png';
+            reply.scale = cw / width;
+          } catch (err) {
+            reply.rasterError = String(err && err.message || err);
+          }
+          post('od:snapshot-result', reply);
+        });
+      } catch (err) {
+        reply.rasterError = String(err && err.message || err);
+        post('od:snapshot-result', reply);
+      }
+    };
+    img.onerror = function () {
+      reply.rasterError = 'svg image failed to load';
+      post('od:snapshot-result', reply);
+    };
+    img.src = url;
   }
 
   // ---------------------------------------------------------------------
