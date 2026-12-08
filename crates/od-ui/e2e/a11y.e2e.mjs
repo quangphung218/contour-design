@@ -605,6 +605,202 @@ try {
     await page.keyboard.press('Escape');
     await until(() => page.getByTestId('export').evaluate((b) => b === document.activeElement), 'focus back on Export', 3000);
   });
+  // #548: every role=menu takes the WAI-ARIA menu keys. Opened from its
+  // button by keyboard, the focus is on its first item; Down, End, Home and
+  // Up move through the enabled items, wrapping; Esc closes it and the
+  // focus is back on the button.
+  const menuKeys = async (trigger, menu, p = page) => {
+    await trigger.focus();
+    await p.keyboard.press('Enter');
+    await menu.waitFor();
+    const at = () => menu.evaluate((m) => [...m.querySelectorAll('.menu-item')].filter((e) => !e.hasAttribute('disabled')).indexOf(document.activeElement));
+    const n = await menu.evaluate((m) => [...m.querySelectorAll('.menu-item')].filter((e) => !e.hasAttribute('disabled')).length);
+    assert.ok(n >= 2, `items to move through: ${n}`);
+    await until(async () => (await at()) === 0, 'focus on the first item', 3000);
+    await p.keyboard.press('ArrowDown');
+    assert.equal(await at(), 1, 'ArrowDown');
+    await p.keyboard.press('End');
+    assert.equal(await at(), n - 1, 'End');
+    await p.keyboard.press('ArrowDown');
+    assert.equal(await at(), 0, 'ArrowDown wraps to the first');
+    await p.keyboard.press('ArrowUp');
+    assert.equal(await at(), n - 1, 'ArrowUp wraps to the last');
+    await p.keyboard.press('Home');
+    assert.equal(await at(), 0, 'Home');
+    await p.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await until(() => trigger.evaluate((b) => b === document.activeElement), 'Esc gives the focus back to the button', 3000);
+  };
+  const menuOf = (testid) => page.getByTestId(testid).locator('xpath=..').locator('[role="menu"]');
+  for (const [name, trigger, menu] of [
+    ['Export', () => page.getByTestId('export'), () => page.getByTestId('export-menu')],
+    ['composer +', () => page.getByTestId('plus-menu'), () => menuOf('plus-menu')],
+    ['conversation', () => page.getByTestId('conversation-menu'), () => menuOf('conversation-menu')],
+    ['export conversation', () => page.getByTestId('export-conversation'), () => menuOf('export-conversation')],
+    ['file row', () => page.getByTestId('row-menu').first(), () => page.getByTestId('row-menu-list')],
+    ['tab launcher', () => page.getByTestId('tab-launcher'), () => page.getByTestId('tab-launcher-menu')],
+  ]) {
+    await check(`menu keys: ${name}`, () => menuKeys(trigger(), menu()));
+  }
+  await check('menu keys: Home chip More', async () => {
+    const home = await newPage(1440, 900, 'light');
+    await home.goto(BASE + '/');
+    await home.getByTestId('brief').waitFor();
+    await menuKeys(home.getByTestId('chip-more'), home.getByTestId('chip-menu'), home);
+    await home.context().close();
+  });
+  // The "+" menu's lists: the one swapped in takes the focus (its search),
+  // Home and End stay in the search, ArrowDown goes on to the items.
+  await check('menu keys: composer + list keeps the focus', async () => {
+    await page.getByTestId('plus-menu').focus();
+    await page.keyboard.press('Enter');
+    await until(() => menuOf('plus-menu').evaluate((m) => m.contains(document.activeElement)), 'focus in the + menu', 3000);
+    await page.getByTestId('plus-skill').focus();
+    await page.keyboard.press('Enter');
+    const search = page.getByTestId('plus-search');
+    await until(() => search.evaluate((s) => s === document.activeElement), 'the list opens on its search', 3000);
+    await page.keyboard.type('ab');
+    await page.keyboard.press('Home');
+    assert.ok(await search.evaluate((s) => s === document.activeElement && s.selectionStart === 0), 'Home moves the caret');
+    await page.keyboard.press('End');
+    assert.ok(await search.evaluate((s) => s === document.activeElement && s.selectionStart === 2), 'End moves the caret');
+    await page.keyboard.press('Escape');
+    await menuOf('plus-menu').waitFor({ state: 'detached' });
+    await until(() => page.getByTestId('plus-menu').evaluate((b) => b === document.activeElement), 'focus back on +', 3000);
+  });
+
+  // A dialog an item opens inside the "+" menu (Link local code) is the
+  // top layer: the menu's arrows leave its keys alone (a field keeps its
+  // caret keys), its Esc closes it alone and the focus goes back to the
+  // item; the next Esc closes the menu.
+  const folderFromMenu = async () => {
+    await page.getByTestId('plus-menu').focus();
+    await page.keyboard.press('Enter');
+    const menu = menuOf('plus-menu');
+    await until(() => menu.evaluate((m) => m.contains(document.activeElement)), 'focus in the + menu', 3000);
+    await page.getByTestId('link-local-code').focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByTestId('folder-dialog');
+    await dialog.waitFor();
+    await until(() => dialog.evaluate((d) => d.contains(document.activeElement)), 'focus in the folder dialog', 3000);
+    return { menu, dialog };
+  };
+  const closeBoth = async (menu) => {
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+  };
+  await check('menu keys: the arrows leave a dialog opened from the + menu alone', async () => {
+    const { menu, dialog } = await folderFromMenu();
+    await dialog.locator('input').first().focus();
+    await page.evaluate(() => {
+      window.__arrows = [];
+      document.addEventListener('keydown', (e) => window.__arrows.push(e.defaultPrevented), { once: true });
+    });
+    await page.keyboard.press('ArrowDown');
+    assert.ok(await dialog.evaluate((d) => d.contains(document.activeElement)), 'focus stays in the dialog');
+    assert.deepEqual(await page.evaluate(() => window.__arrows), [false], 'ArrowDown keeps its default in the field');
+    await closeBoth(menu);
+  });
+  await check('menu keys: Esc in a dialog opened from the + menu closes the dialog only', async () => {
+    const { menu, dialog } = await folderFromMenu();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    assert.ok(await menu.isVisible(), 'Esc in the dialog leaves the menu open');
+    await until(() => page.getByTestId('link-local-code').evaluate((b) => b === document.activeElement), 'focus back on the item', 3000);
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    await until(() => page.getByTestId('plus-menu').evaluate((b) => b === document.activeElement), 'focus back on +', 3000);
+  });
+
+  // #547: every aria-modal dialog keeps the focus: the page behind is
+  // inert, Tab and Shift+Tab stay inside, Esc closes it and the focus goes
+  // back to the control that opened it.
+  const keepsFocus = async (opener, open, dialog) => {
+    await opener.focus();
+    await open();
+    await dialog.waitFor();
+    assert.equal(await dialog.getAttribute('aria-modal'), 'true', 'aria-modal');
+    const inside = () => dialog.evaluate((d) => d.contains(document.activeElement));
+    await until(inside, 'focus in the dialog', 3000);
+    assert.ok(await page.evaluate(() => Boolean(document.querySelector('[data-testid="composer"]')?.closest('[inert]'))), 'the page behind is inert');
+    for (const key of ['Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+      await page.keyboard.press(key);
+      assert.ok(await inside(), `${key} stays in the dialog`);
+    }
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    await until(() => opener.evaluate((b) => b === document.activeElement), 'Esc gives the focus back to the opener', 3000);
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[inert]').length), 0, 'nothing inert once closed');
+  };
+  await check('modal dialogs keep the focus: command palette', () =>
+    keepsFocus(page.getByTestId('composer'), () => page.keyboard.press('ControlOrMeta+k'), page.getByTestId('command-palette')));
+  await check('modal dialogs keep the focus: quick switcher', () =>
+    keepsFocus(page.getByTestId('open-switcher'), () => page.keyboard.press('Enter'), page.getByTestId('quick-switcher')));
+  // A dialog opened from what goes away with it (a menu item, the
+  // palette's field): Esc gives the focus to what opened that.
+  await check('modal dialogs keep the focus: Open file from the tab launcher', async () => {
+    await page.getByTestId('tab-launcher').focus();
+    await page.keyboard.press('Enter');
+    await until(() => page.getByTestId('launch-open-file').evaluate((b) => b === document.activeElement), 'focus on Open file', 3000);
+    await page.keyboard.press('Enter');
+    await page.getByTestId('quick-switcher').waitFor();
+    // A user reads the list before Esc; the focus is settled by then.
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    await page.getByTestId('quick-switcher').waitFor({ state: 'detached' });
+    await until(() => page.getByTestId('tab-launcher').evaluate((b) => b === document.activeElement), 'focus back on the launcher', 3000);
+  });
+  const paletteRun = async (words) => {
+    await page.getByTestId('composer').focus();
+    await page.keyboard.press('ControlOrMeta+k');
+    await page.getByTestId('palette-input').fill(words);
+    await page.getByTestId('palette-item').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.getByTestId('command-palette').waitFor({ state: 'detached' });
+  };
+  await check('modal dialogs keep the focus: Go to file from the palette', async () => {
+    await page.getByTestId('composer').focus();
+    await page.keyboard.press('ControlOrMeta+k');
+    await page.getByTestId('palette-input').fill('Go to file');
+    await page.getByTestId('palette-item').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.getByTestId('quick-switcher').waitFor();
+    await page.getByTestId('command-palette').waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await page.getByTestId('quick-switcher').waitFor({ state: 'detached' });
+    await until(() => page.getByTestId('composer').evaluate((c) => c === document.activeElement), 'focus back on the composer', 3000);
+  });
+  // A palette action runs on the page, not behind the palette's modal.
+  await check('palette actions reach the page: files panel, Find', async () => {
+    const shown = () => page.getByTestId('files-panel').isVisible();
+    const before = await shown();
+    await paletteRun('Show or hide files');
+    await until(async () => (await shown()) !== before, 'the files panel toggled', 3000);
+    await paletteRun('Show or hide files');
+    await until(async () => (await shown()) === before, 'the files panel back', 3000);
+    await paletteRun('Find in project');
+    await until(() => page.getByTestId('find-input').evaluate((i) => i === document.activeElement), 'focus in Find', 3000);
+    await page.keyboard.press('Escape');
+    await page.getByTestId('find-input').waitFor({ state: 'detached' });
+  });
+  await check('modal dialogs keep the focus: attachment preview', async () => {
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByTestId('plus-menu').click();
+    await page.getByTestId('attach-files').click();
+    await (await chooser).setFiles({ name: 'look.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') });
+    const chip = page.locator('[data-testid="attachment-chip"]', { hasText: 'look.png' });
+    await chip.locator('img').waitFor();
+    await keepsFocus(chip.locator('.thumb'), () => page.keyboard.press('Enter'), page.getByTestId('attachment-preview'));
+    await chip.locator('.chip-x').click();
+    await chip.waitFor({ state: 'detached' });
+    // The upload stays a project file: Media below counts its cards.
+    const files = `${BASE}/api/projects/${projectUrl.split('/').pop()}/files`;
+    const { files: list } = await (await fetch(files)).json();
+    for (const f of list.filter((f) => f.path.endsWith('look.png'))) {
+      assert.ok((await fetch(`${files}/${encodeURI(f.path)}`, { method: 'DELETE' })).ok, `delete ${f.path}`);
+    }
+  });
   await check('Left/Right move between tabs', async () => {
     await page.locator('.file', { hasText: 'about.html' }).click();
     await page.locator('.file', { hasText: 'index.html' }).click();

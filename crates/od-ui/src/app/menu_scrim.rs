@@ -11,18 +11,42 @@ pub fn MenuScrim(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     // The menu follows the scrim: its first item takes focus.
     let scrim = NodeRef::<leptos::html::Div>::new();
     // The scrim's parent holds the menu (and often its button).
+    open_menu(scrim, on_close, true);
+    view! { <div class="menu-scrim" node_ref=scrim on:click=move |_| on_close.run(())></div> }
+}
+
+/// [`MenuScrim`] with no scrim, for a menu that a press outside closes
+/// while the press still reaches what it is on (`composer::close_on_press_outside`):
+/// render it inside the menu's `<Show>`, beside the `menu` it names. The
+/// menu's first item takes the focus, Esc closes it (while the focus is in
+/// the menu's parent, its button there too), and the focus goes back to
+/// the button.
+#[component]
+pub fn MenuFocus(
+    menu: NodeRef<leptos::html::Div>,
+    #[prop(into)] on_close: Callback<()>,
+) -> impl IntoView {
+    open_menu(menu, on_close, false);
+}
+
+/// What [`MenuScrim`] and [`MenuFocus`] share: `node` is in the menu's
+/// parent, and is the menu or (`scrim`) right before it.
+fn open_menu(node: NodeRef<leptos::html::Div>, on_close: Callback<()>, scrim: bool) {
     close_on_escape(on_close, move || {
-        scrim
-            .get_untracked()
+        node.get_untracked()
             .and_then(|s| web_sys::Element::from(s).parent_element())
     });
-    super::focus::focus_while_open(scrim, |s| {
-        s.next_element_sibling()?
+    fn first(menu: Option<web_sys::Element>) -> Option<web_sys::Element> {
+        menu?
             .query_selector(super::focus::FIRST_ITEM)
             .ok()
             .flatten()
-    });
-    view! { <div class="menu-scrim" node_ref=scrim on:click=move |_| on_close.run(())></div> }
+    }
+    if scrim {
+        super::focus::focus_while_open(node, |s| first(s.next_element_sibling()));
+    } else {
+        super::focus::focus_while_open(node, |m| first(Some(m.clone())));
+    }
 }
 
 /// While the calling component is mounted, Esc runs `on_close` and nothing
@@ -73,5 +97,6 @@ fn on_top(scope: Option<web_sys::Element>) -> bool {
     if doc.body().is_some_and(|b| *b == active) {
         return true;
     }
-    scope.is_some_and(|s| s.contains(Some(&active)))
+    // A modal dialog an item opened inside the layer is on top of it.
+    scope.is_some_and(|s| s.contains(Some(&active)) && !super::focus::in_modal_inside(&active, &s))
 }

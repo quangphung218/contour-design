@@ -336,6 +336,9 @@ fn memory_row(m: MemoryEntry, remove: impl Fn(String) + Copy + 'static) -> impl 
 #[component]
 pub(super) fn TranscriptMenu(ctx: StudioCtx) -> impl IntoView {
     let open = RwSignal::new(false);
+    let wrap = NodeRef::<leptos::html::Div>::new();
+    super::composer::close_on_press_outside(open, wrap);
+    let menu = NodeRef::<leptos::html::Div>::new();
     let export = move |format: &'static str| {
         open.set(false);
         let Some(cid) = ctx.conversation_id.get_untracked() else {
@@ -362,7 +365,7 @@ pub(super) fn TranscriptMenu(ctx: StudioCtx) -> impl IntoView {
         });
     };
     view! {
-        <div class="menu-wrap">
+        <div class="menu-wrap" node_ref=wrap>
             <button
                 class="icon-btn"
                 aria-label=t(T::ExportConversation)
@@ -376,7 +379,9 @@ pub(super) fn TranscriptMenu(ctx: StudioCtx) -> impl IntoView {
                 {icon(Glyph::Export)}
             </button>
             <Show when=move || open.get()>
-                <div class="menu" role="menu">
+                <super::menu_scrim::MenuFocus menu=menu on_close=move || open.set(false)/>
+                <div class="menu" role="menu" aria-label=t(T::ExportConversation) node_ref=menu
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
                     {menu_item(Glyph::Markdown, t(T::ExportMarkdown), "export-md", move |_| export("md"))}
                     {menu_item(Glyph::Braces, t(T::ExportJson), "export-json", move |_| export("json"))}
                 </div>

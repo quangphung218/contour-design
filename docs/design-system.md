@@ -96,8 +96,8 @@ Weights: 400 body text, 500 buttons and labels, 600 headings. Large headings use
 | `.badge` | `accent`, `success`, `warning`, `danger`, `outline` | Small square corners (`--radius-xs`), never a pill |
 | `.card` | `padded`, `interactive` | Use only when elevation signals hierarchy; otherwise use whitespace |
 | `.tabs` + `.tab` | `active` | `.tab-name` (with icon) + `.tab-close` (shown on hover or when active) |
-| `.menu-wrap` + `.menu` / `.popover` | `left` | `.menu-item` has an icon, `.menu-sep` is a group heading |
-| `.overlay` + `.dialog` | `overlay.center` | `.dialog-head` (`.dialog-icon`), `.dialog-body`, `.dialog-foot`; `role="dialog"`, `aria-modal`, Esc and backdrop click to close. Use the `lib_ui::Modal` component: the backdrop is a `.modal-backdrop` sibling of the dialog (it does not wrap the dialog), because a button inside that closes the modal removes the DOM tree while the click is still bubbling |
+| `.menu-wrap` + `.menu` / `.popover` | `left` | `.menu-item` has an icon, `.menu-sep` is a group heading. A `role="menu"` takes the WAI-ARIA menu keys: `on:keydown` calls `focus::menu_keys` (Up, Down, Home, End), and a `MenuScrim` or `MenuFocus` beside it puts the focus on the first item, closes it on Esc and gives the focus back to its button (`crates/od-ui/tests/aria_widgets.rs`) |
+| `.overlay` + `.dialog` | `overlay.center` | `.dialog-head` (`.dialog-icon`), `.dialog-body`, `.dialog-foot`; `role="dialog"`, `aria-modal`, Esc and backdrop click to close. Use the `lib_ui::Modal` component; a dialog that is not one (the command palette, the image preview) calls `focus::modal_while_open` and `focus::modal_keys`, so the page behind is `inert`, Tab stays inside and Esc gives the focus back (`crates/od-ui/tests/modal_focus.rs`). The backdrop is a `.modal-backdrop` sibling of the dialog (it does not wrap the dialog), because a button inside that closes the modal removes the DOM tree while the click is still bubbling |
 | `lib_ui::ConfirmBar` | | Inline delete confirmation on the page (`--color-danger-soft` background). Never use `window.confirm`: the blocking dialog makes app handlers re-enter while they are still running |
 | `.toast-region` + `.toast` | `error` | Export/handoff results, auto-hide after 5 seconds |
 | `[data-tip]` | `data-tip-pos="right|left|top"` | CSS tooltip, shown after 350ms. Do not also put `title` on the same element |
@@ -149,7 +149,7 @@ Weights: 400 body text, 500 buttons and labels, 600 headings. Large headings use
 ## Composer (Home and Studio)
 
 - Shared `app/composer.rs`: `MentionArea` (input + `@`/`/` palette, file paste and drag-and-drop), `PlusMenu` ("+": attach file, Plugins, Skills, MCP, design toolbox, page-specific items via `children`), `ContextChips`, `UploadTray`, `ModelPicker`. Pure logic in `src/mention.rs`, `src/models.rs`, `src/toolbox.rs`, `src/intent.rs`.
-- Menus and popovers open upward in chat (`.menu.up`, `.popover.up`); they close on outside click or Esc (`close_outside`).
+- Menus and popovers open upward in chat (`.menu.up`, `.popover.up`); they close on outside click or Esc (`close_outside`; a `role="menu"` closes on Esc through its `MenuFocus`).
 - `@` palette: groups Design files, Plugins, Skills, MCP (`.menu-sep`), selected row `aria-selected="true"`. Attachments: chips with a 24 px thumbnail for images, `data-state` = `waiting | uploading | failed`.
 - The chat pane is resizable (`.chat-resizer`, 16 px arrows), collapsible from a button on the conversation bar, width stored in `od.studio.chat-width`. Components that remove themselves inside their own handler (rename form, delete dialog) change state on the next task.
 

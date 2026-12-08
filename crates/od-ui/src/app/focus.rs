@@ -1,5 +1,6 @@
-//! Focus for floating menus and panels: it moves in when one opens and goes
-//! back to the control that opened it when it closes.
+//! Focus for floating menus, panels and modal dialogs: it moves in when one
+//! opens, stays inside a modal dialog while it is open, and goes back to
+//! the control that opened it when it closes.
 
 use leptos::html::ElementType;
 use leptos::prelude::*;
@@ -73,25 +74,99 @@ pub fn focus_testid_next_frame(testid: &'static str) {
     });
 }
 
+/// On the next frame (once a view swapped from a signal set just now is
+/// in the page), focuses `prefer` inside `node`, or else its first item
+/// ([`FIRST_ITEM`]): a menu whose items were swapped for others (the
+/// composer's "+" opening a list) keeps the focus in it, not on the body.
+pub fn focus_next_frame_in(node: NodeRef<leptos::html::Div>, prefer: &'static str) {
+    let Some(el) = node.get_untracked() else {
+        return;
+    };
+    let el: web_sys::Element = el.into();
+    request_animation_frame(move || {
+        let pick = |sel: &str| el.query_selector(sel).ok().flatten();
+        if let Some(to) = pick(prefer).or_else(|| pick(FIRST_ITEM))
+            && let Ok(to) = to.dyn_into::<web_sys::HtmlElement>()
+        {
+            let _ = to.focus();
+        }
+    });
+}
+
 /// Call in a component that takes the focus while it is shown: when it
 /// unmounts and focus was left on nothing, it goes back to the element
 /// that had it when the component mounted.
+///
+/// An opener that is gone by then (a menu item that closed its menu, the
+/// command palette's field once Quick open ran) hands the focus on to
+/// what opened it: the menu's button, or the dialog's own opener.
 pub fn return_focus_on_cleanup() {
-    let opener = SendWrapper::new(document().active_element());
+    return_focus_to(opener_now());
+}
+
+/// The element with the focus now and where the focus goes if it is gone
+/// later ([`fallback_for`]).
+fn opener_now() -> Opener {
+    let opener = document().active_element();
+    let fallback = opener.as_ref().and_then(fallback_for);
+    (opener, fallback)
+}
+
+/// An element that had the focus, and where it goes if that one is gone.
+type Opener = (Option<web_sys::Element>, Option<web_sys::Element>);
+
+fn return_focus_to(opener: Opener) {
+    let opener = SendWrapper::new(opener);
     on_cleanup(move || {
-        let opener = opener.take();
+        let (opener, fallback) = opener.take();
         after_render(move || {
             let doc = document();
             let lost = doc
                 .active_element()
                 .is_none_or(|a| doc.body().is_some_and(|b| *b == a));
-            if let Some(o) = opener.filter(|o| lost && o.is_connected())
+            let to = [opener, fallback]
+                .into_iter()
+                .flatten()
+                .find(|o| o.is_connected());
+            if let Some(o) = to.filter(|_| lost)
                 && let Ok(o) = o.dyn_into::<web_sys::HtmlElement>()
             {
                 let _ = o.focus();
             }
         });
     });
+}
+
+/// Where the focus goes back to when `el` is gone: the button of the
+/// menu `el` is an item of (the `[aria-expanded]` beside the menu), or the
+/// opener of the modal dialog `el` is in.
+fn fallback_for(el: &web_sys::Element) -> Option<web_sys::Element> {
+    if let Some(menu) = el.closest("[role=menu]").ok().flatten() {
+        return menu
+            .parent_element()?
+            .query_selector(":scope > [aria-expanded]")
+            .ok()
+            .flatten();
+    }
+    LAYER_OPENERS.with(|l| {
+        l.borrow()
+            .iter()
+            .rev()
+            .find(|(overlay, _)| overlay.contains(Some(el)))
+            .and_then(|(_, (opener, fallback))| {
+                [opener, fallback]
+                    .into_iter()
+                    .flatten()
+                    .find(|o| o.is_connected())
+                    .cloned()
+            })
+    })
+}
+
+thread_local! {
+    /// Each open modal's overlay and who opened it, for a dialog opened from
+    /// inside it (the quick switcher from the palette).
+    static LAYER_OPENERS: std::cell::RefCell<Vec<(web_sys::Element, Opener)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Runs `f` once the DOM settled; touches only elements, so it also runs
@@ -148,6 +223,15 @@ pub fn menu_keys(ev: &web_sys::KeyboardEvent, items: &str) {
     let (Some(menu), Some(from)) = (element(ev.current_target()), element(ev.target())) else {
         return;
     };
+    // A modal dialog opened from an item (the "+" menu's folder dialog)
+    // sits inside the menu: its keys are its own.
+    if in_modal_inside(&from, &menu) {
+        return;
+    }
+    // Home and End move the caret in a text field (the "+" menu's search).
+    if matches!(key.as_str(), "Home" | "End") && is_text_field(&from) {
+        return;
+    }
     if from.tag_name().eq_ignore_ascii_case("select")
         && key != "Home"
         && key != "End"
@@ -179,6 +263,32 @@ pub fn menu_keys(ev: &web_sys::KeyboardEvent, items: &str) {
     }
 }
 
+/// Whether `el` is in a modal dialog that sits inside `layer` (a menu
+/// whose item opened it): the dialog is the layer on top, its keys its own.
+pub fn in_modal_inside(el: &web_sys::Element, layer: &web_sys::Element) -> bool {
+    el.closest("[aria-modal=\"true\"]")
+        .ok()
+        .flatten()
+        .is_some_and(|d| d != *layer && layer.contains(Some(&d)))
+}
+
+/// Whether `el` takes typed text (Home and End are its caret keys).
+fn is_text_field(el: &web_sys::Element) -> bool {
+    match el.tag_name().to_ascii_lowercase().as_str() {
+        "textarea" => true,
+        "input" => text_input_type(&el.get_attribute("type").unwrap_or_default()),
+        _ => el.has_attribute("contenteditable"),
+    }
+}
+
+/// Whether an `<input>` of `kind` (its `type`) is a text field.
+fn text_input_type(kind: &str) -> bool {
+    matches!(
+        kind.to_ascii_lowercase().as_str(),
+        "" | "text" | "search" | "email" | "url" | "tel" | "password" | "number"
+    )
+}
+
 /// The keys [`menu_keys`] handles: Left and Right stay with the page.
 fn is_menu_key(key: &str) -> bool {
     matches!(key, "ArrowUp" | "ArrowDown" | "Home" | "End")
@@ -204,6 +314,190 @@ fn next_index(key: &str, at: usize, len: usize) -> Option<usize> {
 #[must_use]
 pub fn roving(picked: bool) -> &'static str {
     if picked { "0" } else { "-1" }
+}
+
+/// Call in the component that renders a modal `dialog` (its parent is the
+/// overlay that covers the page): while it is mounted the rest of the page
+/// is `inert` ([`ModalStack`]), and once it unmounts focus goes back to the
+/// control that had it when the dialog came (call this before the dialog
+/// takes the focus). Pair it with [`modal_keys`] on the dialog: the WAI-ARIA
+/// modal dialog pattern of `lib_ui::Modal`, the command palette, the quick
+/// switcher and the composer's image preview.
+pub fn modal_while_open(dialog: NodeRef<leptos::html::Div>) -> ModalHandle {
+    let opener = opener_now();
+    return_focus_to(opener.clone());
+    let opener = SendWrapper::new(opener);
+    let shown = StoredValue::new(None::<SendWrapper<web_sys::Element>>);
+    on_cleanup(move || {
+        if let Some(overlay) = shown.try_get_value().flatten() {
+            ModalStack::close(&overlay);
+            LAYER_OPENERS.with(|l| l.borrow_mut().retain(|(o, _)| *o != *overlay));
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(el) = dialog.get()
+            && let Some(overlay) = el.parent_element()
+            && shown.with_value(Option::is_none)
+        {
+            ModalStack::open(&overlay);
+            LAYER_OPENERS.with(|l| l.borrow_mut().push((overlay.clone(), (*opener).clone())));
+            shown.set_value(Some(SendWrapper::new(overlay)));
+        }
+    });
+    ModalHandle { shown }
+}
+
+/// The modal [`modal_while_open`] keeps.
+#[derive(Clone, Copy)]
+pub struct ModalHandle {
+    shown: StoredValue<Option<SendWrapper<web_sys::Element>>>,
+}
+
+impl ModalHandle {
+    /// Gives the page back now, before the dialog goes: a pick that runs
+    /// its action while the dialog closes on the next task (the palette)
+    /// reaches a page that is no longer `inert`, and no "a modal is open"
+    /// check (`modal_open`) stops it.
+    pub fn release(self) {
+        if let Some(overlay) = self.shown.try_get_value().flatten() {
+            ModalStack::close(&overlay);
+        }
+    }
+}
+
+/// A modal dialog's keydown (the handler on the dialog, see
+/// [`modal_while_open`]): Esc runs `on_close` and goes no further, Tab and
+/// Shift+Tab go round the dialog's own controls ([`tab_round`]).
+pub fn modal_keys(ev: &web_sys::KeyboardEvent, on_close: impl FnOnce()) {
+    match ev.key().as_str() {
+        "Escape" => {
+            ev.stop_propagation();
+            on_close();
+        }
+        "Tab" => {
+            if let Some(el) = ev
+                .current_target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                && let Some(to) = tab_round(&el, ev.shift_key())
+            {
+                ev.prevent_default();
+                let _ = to.focus();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What Tab can reach inside a dialog, in order.
+const TABBABLE: &str = "a[href], button:not(:disabled), input:not([type=hidden]):not(:disabled), select:not(:disabled), textarea:not(:disabled), iframe, summary, [contenteditable=true], [tabindex]:not([tabindex='-1'])";
+
+/// Where Tab (or Shift+Tab with `back`) goes from the focused element in
+/// `dialog` when the browser's own order would leave it: from the last
+/// control to the first, from the first back to the last, and from the
+/// dialog itself (or anything outside it) to the first or last. `None`
+/// when the browser's own step stays inside.
+fn tab_round(dialog: &web_sys::Element, back: bool) -> Option<web_sys::HtmlElement> {
+    let list = dialog.query_selector_all(TABBABLE).ok()?;
+    let items: Vec<web_sys::HtmlElement> = (0..list.length())
+        .filter_map(|i| list.item(i))
+        .filter_map(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+        .filter(|e| {
+            // Tab reaches it (a roving chip's `tabindex="-1"` is skipped:
+            // as the last one, Tab from the real last control would leave),
+            // shown, and not tucked away in a closed `<details>`.
+            let r = e.get_bounding_client_rect();
+            e.tab_index() >= 0 && (r.width() > 0.0 || r.height() > 0.0)
+        })
+        .collect();
+    let (first, last) = match (items.first(), items.last()) {
+        (Some(f), Some(l)) => (f.clone(), l.clone()),
+        _ => return dialog.clone().dyn_into::<web_sys::HtmlElement>().ok(),
+    };
+    let active = document().active_element();
+    let inside = active
+        .as_ref()
+        .is_some_and(|a| a != dialog && dialog.contains(Some(a)));
+    let at = |e: &web_sys::HtmlElement| {
+        active
+            .as_ref()
+            .is_some_and(|a| a == e.unchecked_ref::<web_sys::Element>())
+    };
+    match (back, inside) {
+        (false, false) => Some(first),
+        (true, false) => Some(last),
+        (false, true) if at(&last) => Some(first),
+        (true, true) if at(&first) => Some(last),
+        _ => None,
+    }
+}
+
+thread_local! {
+    static OPEN_MODALS: std::cell::RefCell<Vec<web_sys::Element>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The open modals' overlays, last opened on top. Everything beside the
+/// top one's path to `<body>` is `inert` (out of Tab, clicks and screen
+/// readers); a toast region stays live. A modal opened over another (an
+/// update or leave prompt over a library dialog) is on top whatever part
+/// of the page it sits in: the page is made inert again for it, and for
+/// the one under it when it closes.
+struct ModalStack;
+
+/// Whether a modal dialog is open now. A shortcut that would swap the
+/// panel holding it (Find, the files panel) does nothing then: the dialog,
+/// and what is typed in it, would go with the panel.
+pub fn modal_open() -> bool {
+    OPEN_MODALS.with(|m| m.borrow().iter().any(|o| o.is_connected()))
+}
+
+/// Marks the `inert` a modal set, so only those are taken off.
+const INERT_MARK: &str = "data-modal-inert";
+
+impl ModalStack {
+    fn open(overlay: &web_sys::Element) {
+        OPEN_MODALS.with(|m| m.borrow_mut().push(overlay.clone()));
+        Self::apply();
+    }
+
+    fn close(overlay: &web_sys::Element) {
+        OPEN_MODALS.with(|m| m.borrow_mut().retain(|o| o != overlay));
+        Self::apply();
+    }
+
+    fn apply() {
+        let doc = document();
+        if let Ok(marked) = doc.query_selector_all(&format!("[{INERT_MARK}]")) {
+            for el in (0..marked.length())
+                .filter_map(|i| marked.item(i))
+                .filter_map(|n| n.dyn_into::<web_sys::Element>().ok())
+            {
+                let _ = el.remove_attribute("inert");
+                let _ = el.remove_attribute(INERT_MARK);
+            }
+        }
+        let top = OPEN_MODALS.with(|m| m.borrow().iter().rev().find(|o| o.is_connected()).cloned());
+        let Some(mut node) = top else {
+            return;
+        };
+        while let Some(parent) = node.parent_element() {
+            let mut child = parent.first_element_child();
+            while let Some(c) = child {
+                let spared = c == node
+                    || c.has_attribute("inert")
+                    || c.matches(".toast-region, script, style, link")
+                        .unwrap_or(false);
+                if !spared {
+                    let _ = c.set_attribute("inert", "");
+                    let _ = c.set_attribute(INERT_MARK, "");
+                }
+                child = c.next_element_sibling();
+            }
+            if parent.tag_name().eq_ignore_ascii_case("body") {
+                break;
+            }
+            node = parent;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +578,16 @@ mod tests {
             "<input\n  {a}\n/>\n<input {a}=true/>\n// {a} in a comment\n<x initial_{a}=1/>"
         );
         assert_eq!(autofocus_attrs("a.rs", &src), ["a.rs:2", "a.rs:4"]);
+    }
+
+    #[test]
+    fn home_and_end_stay_with_a_text_field() {
+        for k in ["", "text", "search", "SEARCH", "number"] {
+            assert!(super::text_input_type(k), "{k}");
+        }
+        for k in ["checkbox", "radio", "button", "range", "color"] {
+            assert!(!super::text_input_type(k), "{k}");
+        }
     }
 
     #[test]

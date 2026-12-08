@@ -213,9 +213,6 @@ fn filter(query: &str, all: Vec<Command>) -> Vec<Command> {
 #[component]
 pub fn CommandPalette() -> impl IntoView {
     let shell = Shell::get();
-    // Closed, the focus goes back where it was (a popup under it, the
-    // composer), not to the page body.
-    super::focus::return_focus_on_cleanup();
     let navigate = super::leave_guard::use_leave();
     let query = RwSignal::new(String::new());
     let projects = LocalResource::new(|| async {
@@ -338,7 +335,6 @@ pub fn CommandPalette() -> impl IntoView {
             list_id=PALETTE_LIST
             list_label=t(T::PaletteResults)
             item_testid="palette-item"
-            modal=true
             item=|c: Command| view! {
                 {icon(c.glyph)}
                 <span class="switcher-path">{c.label}</span>

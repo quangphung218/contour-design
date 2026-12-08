@@ -362,7 +362,8 @@ fn PresentMenu(ctx: StudioCtx) -> impl IntoView {
                 // Above the caret: the deck bar sits under the slide, and a
                 // fixed menu would be placed against `.preview`, a size
                 // container, not the window.
-                <div class="menu up" role="menu" data-testid="present-menu">
+                <div class="menu up" role="menu" data-testid="present-menu" aria-label=t(T::PresentOptions)
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
                     {menu_item(Glyph::Present, t(T::PresentInTab), "present-tab", move |_| { open.set(false); present_in_tab(ctx); })}
                     {menu_item(Glyph::Fullscreen, t(T::PresentFullscreen), "present-fullscreen", move |_| { open.set(false); fullscreen(); })}
                     {menu_item(Glyph::ExternalLink, t(T::PresentNewTab), "present-new-tab", move |_| { open.set(false); new_tab(); })}

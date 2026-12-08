@@ -554,7 +554,8 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
             </button>
             <Show when=move || open.get()>
                 <MenuScrim on_close=move || open.set(false)/>
-                <div class="menu" role="menu" data-testid="export-menu">
+                <div class="menu" role="menu" data-testid="export-menu" aria-label=t(T::Export)
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
                     {move || {
                         let path = ctx.active();
                         rows_for(path.as_deref(), ctx.export_fit.get(), film_source.get().flatten().is_some())

@@ -1178,13 +1178,34 @@ pub fn UploadTray(
             </div>
         </Show>
         {move || preview.get().map(|(name, src)| view! {
-            <div class="overlay center" role="dialog" aria-modal="true" aria-label=tf(T::PreviewNamed, &[&name])
-                data-testid="attachment-preview"
-                on:click=move |_| preview.set(None)
-                on:keydown=move |ev: web_sys::KeyboardEvent| if ev.key() == "Escape" { preview.set(None) }>
+            <AttachmentPreview name=name src=src on_close=move || preview.set(None)/>
+        })}
+    }
+}
+
+/// An attached image at full size, over the page: a modal dialog (the page
+/// behind inert, the focus on it and back on the thumbnail once it closes,
+/// #547). Esc or a click anywhere closes it: on the backdrop beside the
+/// image, or on the image.
+#[component]
+fn AttachmentPreview(
+    name: String,
+    src: String,
+    #[prop(into)] on_close: Callback<()>,
+) -> impl IntoView {
+    let dialog = NodeRef::<Div>::new();
+    super::focus::modal_while_open(dialog);
+    super::focus::focus_on_mount(dialog);
+    view! {
+        <div class="overlay center">
+            <div class="modal-backdrop" aria-hidden="true" on:click=move |_| on_close.run(())></div>
+            <div class="attachment-dialog" role="dialog" aria-modal="true" aria-label=tf(T::PreviewNamed, &[&name])
+                data-testid="attachment-preview" tabindex="-1" node_ref=dialog
+                on:click=move |_| on_close.run(())
+                on:keydown=move |ev: web_sys::KeyboardEvent| super::focus::modal_keys(&ev, || on_close.run(()))>
                 <img class="attachment-full" src=src alt=name.clone()/>
             </div>
-        })}
+        </div>
     }
 }
 
@@ -1324,7 +1345,19 @@ pub fn PlusMenu(
     let view_of = RwSignal::new(PlusView::Main);
     let search = RwSignal::new(String::new());
     let wrap = NodeRef::<Div>::new();
-    close_outside(open, wrap);
+    // Esc is the menu's own (`MenuFocus`): only while it is the top layer.
+    close_on_press_outside(open, wrap);
+    let menu = NodeRef::<Div>::new();
+    // A view swapped in (Main, a list, the toolbox) takes the place of the
+    // item that showed it, and the focus with it: its first item gets it.
+    Effect::new(move |prev: Option<PlusView>| {
+        let now = view_of.get();
+        if prev.is_some_and(|p| p != now) {
+            // A list opens on its search field.
+            super::focus::focus_next_frame_in(menu, ".plus-search");
+        }
+        now
+    });
     let open_page = super::leave_guard::use_open_after_click();
     let to_mcp = Callback::new(move |()| open_page("/integrations"));
     let children = StoredValue::new(children);
@@ -1352,7 +1385,9 @@ pub fn PlusMenu(
                 {icon(Glyph::Add)}
             </button>
             <Show when=move || open.get()>
-                <div class=if up { "menu left up plus-menu" } else { "menu left plus-menu" } role="menu">
+                <super::menu_scrim::MenuFocus menu=menu on_close=move || open.set(false)/>
+                <div class=if up { "menu left up plus-menu" } else { "menu left plus-menu" } role="menu"
+                    aria-label=t(T::AddContext) node_ref=menu on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item, .plus-search")>
                     {move || match view_of.get() {
                         PlusView::Main => {
                             view! {

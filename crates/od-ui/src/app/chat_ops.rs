@@ -30,7 +30,9 @@ pub fn ConversationMenu(ctx: StudioCtx) -> impl IntoView {
     let tasks = Tasks::here();
     let open = RwSignal::new(false);
     let wrap = NodeRef::<Div>::new();
-    super::composer::close_outside(open, wrap);
+    // Esc is the menu's own (`MenuFocus`).
+    super::composer::close_on_press_outside(open, wrap);
+    let menu = NodeRef::<Div>::new();
     let renaming = RwSignal::new(None::<String>);
     let title_input = NodeRef::<leptos::html::Input>::new();
     super::focus::focus_on_mount(title_input);
@@ -110,7 +112,9 @@ pub fn ConversationMenu(ctx: StudioCtx) -> impl IntoView {
                 {icon(Glyph::More)}
             </button>
             <Show when=move || open.get()>
-                <div class="menu" role="menu">
+                <super::menu_scrim::MenuFocus menu=menu on_close=move || open.set(false)/>
+                <div class="menu" role="menu" aria-label=t(T::ConversationActions) node_ref=menu
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
                     {menu_item(Glyph::Rename, t(T::RenameConversation), "rename-conversation", move |_| {
                         open.set(false);
                         renaming.set(Some(current_title().unwrap_or_default()));
