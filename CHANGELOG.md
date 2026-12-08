@@ -15,6 +15,7 @@ All notable changes to Contour are recorded here. The format follows
 - The accessibility check no longer reports browser-sized fields, buttons and selects, or well-spaced small controls, as small tap targets (#542).
 - The command palette, quick switcher and image preview keep keyboard focus inside; arrow keys now move through every menu (#558).
 - Preview screenshots keep images, backgrounds, canvas, fixed and sticky bars and the page background, sharp on Retina screens (#557).
+- Phone and Tablet previews keep 390×844 and 820×1180 at any window, zoom above 100%, show their size and clear the side-chat button (#559).
 
 ## [0.2.0-beta.89] - 2026-12-07
 
