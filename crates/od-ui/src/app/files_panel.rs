@@ -542,12 +542,12 @@ pub fn FilesPanel(ctx: StudioCtx) -> impl IntoView {
                 />
                 <MoreMenu open=new_open label=t(T::NewFileMenu) testid="files-new" list_testid="files-new-menu" glyph=Glyph::Add tip_left=true>
                     {menu_item(Glyph::Upload, t(T::UploadFiles), "files-upload", pick_upload)}
-                    {menu_item(Glyph::Clipboard, t(T::PasteAsFile), "files-paste", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::PasteText(ui.scope.get_untracked()))); })}
+                    {menu_item(Glyph::Clipboard, t(T::PasteAsFile), "files-paste", move |ev| { super::focus::to_menu_button(&ev); new_open.set(false); ui.dialog.set(Some(Dialog::PasteText(ui.scope.get_untracked()))); })}
                     <div class="menu-sep">{t(T::CreateNew)}</div>
-                    {menu_item(Glyph::Markdown, t(T::NewDocument), "files-new-document", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewDocument(ui.scope.get_untracked()))); })}
-                    {menu_item(Glyph::Pages, t(T::NewPage), "files-new-page", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewPage(ui.scope.get_untracked()))); })}
+                    {menu_item(Glyph::Markdown, t(T::NewDocument), "files-new-document", move |ev| { super::focus::to_menu_button(&ev); new_open.set(false); ui.dialog.set(Some(Dialog::NewDocument(ui.scope.get_untracked()))); })}
+                    {menu_item(Glyph::Pages, t(T::NewPage), "files-new-page", move |ev| { super::focus::to_menu_button(&ev); new_open.set(false); ui.dialog.set(Some(Dialog::NewPage(ui.scope.get_untracked()))); })}
                     {menu_item(Glyph::Sketch, t(T::NewSketch), "files-new-sketch", move |_| { new_open.set(false); super::sketch::new_sketch(ctx, ui, ui.scope.get_untracked()); })}
-                    {menu_item(Glyph::FolderAdd, t(T::NewFolder), "files-new-folder", move |_| { new_open.set(false); ui.dialog.set(Some(Dialog::NewFolder(ui.scope.get_untracked()))); })}
+                    {menu_item(Glyph::FolderAdd, t(T::NewFolder), "files-new-folder", move |ev| { super::focus::to_menu_button(&ev); new_open.set(false); ui.dialog.set(Some(Dialog::NewFolder(ui.scope.get_untracked()))); })}
                 </MoreMenu>
                 <button class="icon-btn" aria-label=t(T::QuickOpen) data-tip=t(T::QuickOpen) data-tip-pos="left" data-testid="open-switcher" on:click=move |_| ctx.switcher_open.set(true)>
                     {icon(Glyph::Search)}
@@ -925,8 +925,8 @@ fn RowMenu(ctx: StudioCtx, ui: FilesUi, key: String) -> impl IntoView {
                 );
                 view! {
                     <button class="menu-item" role="menuitem" data-testid="row-open-folder" on:click=move |_| { close(); ui.scope.set(d1.clone()); }>{icon(Glyph::FolderOpen)}{t(T::OpenThisFolder)}</button>
-                    <button class="menu-item" role="menuitem" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::NewDocument(d2.clone()))); }>{icon(Glyph::Markdown)}{t(T::NewDocumentHere)}</button>
-                    <button class="menu-item" role="menuitem" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::NewFolder(d3.clone()))); }>{icon(Glyph::FolderAdd)}{t(T::NewFolderHere)}</button>
+                    <button class="menu-item" role="menuitem" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::NewDocument(d2.clone()))); }>{icon(Glyph::Markdown)}{t(T::NewDocumentHere)}</button>
+                    <button class="menu-item" role="menuitem" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::NewFolder(d3.clone()))); }>{icon(Glyph::FolderAdd)}{t(T::NewFolderHere)}</button>
                     {menu_item(Glyph::Download, t(T::DownloadZip), "row-zip-folder", move |_| {
                         close();
                         let dir = d4.clone();
@@ -942,9 +942,9 @@ fn RowMenu(ctx: StudioCtx, ui: FilesUi, key: String) -> impl IntoView {
                         });
                     })}
                     <button class="menu-item" role="menuitem" on:click=move |_| { close(); copy_path(ctx, ui, &d5, false); }>{icon(Glyph::Link)}{t(T::CopyPath)}</button>
-                    <button class="menu-item" role="menuitem" data-testid="row-move-folder" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::Move(vec![format!("{d6}/")]))); }>{icon(Glyph::FolderMove)}{t(T::MoveTo)}</button>
+                    <button class="menu-item" role="menuitem" data-testid="row-move-folder" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::Move(vec![format!("{d6}/")]))); }>{icon(Glyph::FolderMove)}{t(T::MoveTo)}</button>
                     <div class="menu-sep"></div>
-                    <button class="menu-item danger" role="menuitem" data-testid="row-delete-folder" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::DeleteFolder(dir.clone()))); }>{icon(Glyph::Delete)}{t(T::DeleteFolder)}</button>
+                    <button class="menu-item danger" role="menuitem" data-testid="row-delete-folder" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::DeleteFolder(dir.clone()))); }>{icon(Glyph::Delete)}{t(T::DeleteFolder)}</button>
                 }
                 .into_any()
             }
@@ -966,9 +966,9 @@ fn RowMenu(ctx: StudioCtx, ui: FilesUi, key: String) -> impl IntoView {
                     <button class="menu-item" role="menuitem" data-testid="row-copy-path" on:click=move |_| { close(); copy_path(ctx, ui, &p4, false); }>{icon(Glyph::Link)}{t(T::CopyPath)}</button>
                     <button class="menu-item" role="menuitem" data-testid="row-copy-full-path" on:click=move |_| { close(); copy_path(ctx, ui, &p5, true); }>{icon(Glyph::Clipboard)}{t(T::CopyFullPath)}</button>
                     <div class="menu-sep"></div>
-                    <button class="menu-item" role="menuitem" data-testid="row-rename" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::Rename(p6.clone()))); }>{icon(Glyph::Rename)}{t(T::Rename)}</button>
-                    <button class="menu-item" role="menuitem" data-testid="row-move" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::Move(vec![p7.clone()]))); }>{icon(Glyph::FolderMove)}{t(T::MoveTo)}</button>
-                    <button class="menu-item danger" role="menuitem" data-testid="row-delete" on:click=move |_| { close(); ui.dialog.set(Some(Dialog::Delete(vec![p8.clone()]))); }>{icon(Glyph::Delete)}{t(T::Delete)}</button>
+                    <button class="menu-item" role="menuitem" data-testid="row-rename" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::Rename(p6.clone()))); }>{icon(Glyph::Rename)}{t(T::Rename)}</button>
+                    <button class="menu-item" role="menuitem" data-testid="row-move" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::Move(vec![p7.clone()]))); }>{icon(Glyph::FolderMove)}{t(T::MoveTo)}</button>
+                    <button class="menu-item danger" role="menuitem" data-testid="row-delete" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::Delete(vec![p8.clone()]))); }>{icon(Glyph::Delete)}{t(T::Delete)}</button>
                 }
                 .into_any()
             }
@@ -1446,15 +1446,7 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
 pub fn TabLauncher(ctx: StudioCtx) -> impl IntoView {
     let ui = FilesUi::get();
     let button = NodeRef::<leptos::html::Button>::new();
-    // The focus goes to the "+" before the menu (and its focused item) goes:
-    // a dialog an item opens then takes the "+" as its opener, and Esc in
-    // that dialog brings the focus back there, not to the page body.
-    let close = move || {
-        if let Some(b) = button.get_untracked() {
-            let _ = b.focus();
-        }
-        ui.launcher.set(false);
-    };
+    let close = move || ui.launcher.set(false);
     let pos = RwSignal::new(String::new());
     // Opened by click or Cmd/Ctrl+T: place the menu under the "+".
     Effect::new(move |_| {
@@ -1480,11 +1472,11 @@ pub fn TabLauncher(ctx: StudioCtx) -> impl IntoView {
                 <MenuScrim on_close=move || close()/>
                 <div class="menu left" role="menu" data-testid="tab-launcher-menu" aria-label=t(T::NewTab) style=move || pos.get()
                     on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
-                    <button class="menu-item" role="menuitem" data-testid="launch-open-file" on:click=move |_| { close(); ctx.switcher_open.set(true); }>
+                    <button class="menu-item" role="menuitem" data-testid="launch-open-file" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ctx.switcher_open.set(true); }>
                         {icon(Glyph::Search)}{t(T::OpenFileEllipsis)}<span class="menu-hint">{format!("{}P", super::shortcuts::modifier())}</span>
                     </button>
-                    {menu_item(Glyph::Markdown, t(T::NewDocument), "launch-new-document", move |_| { close(); ui.dialog.set(Some(Dialog::NewDocument(String::new()))); })}
-                    {menu_item(Glyph::Pages, t(T::NewPage), None, move |_| { close(); ui.dialog.set(Some(Dialog::NewPage(String::new()))); })}
+                    {menu_item(Glyph::Markdown, t(T::NewDocument), "launch-new-document", move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::NewDocument(String::new()))); })}
+                    {menu_item(Glyph::Pages, t(T::NewPage), None, move |ev| { super::focus::to_menu_button(&ev); close(); ui.dialog.set(Some(Dialog::NewPage(String::new()))); })}
                     {menu_item(Glyph::Sketch, t(T::NewSketch), None, move |_| { close(); super::sketch::new_sketch(ctx, ui, String::new()); })}
                     {menu_item(Glyph::Terminal, t(T::NewTerminal), "new-terminal", move |_| { close(); terminal::open(ctx); })}
                 </div>

@@ -602,7 +602,7 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
                         {icon(Glyph::Download)}{t(T::DownloadFile)}
                     </button>
                     <button class="menu-item" role="menuitem" data-testid="save-template" disabled=move || !ctx.active().is_some_and(|p| super::studio::is_html_path(&p))
-                        on:click=move |_| { open.set(false); template_open.set(true); }>
+                        on:click=move |ev| { super::focus::to_menu_button(&ev); open.set(false); template_open.set(true); }>
                         {icon(Glyph::Grid)}{t(T::SaveAsTemplate)}
                     </button>
                     <div class="menu-sep">{t(T::Handoff)}</div>
@@ -617,7 +617,7 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
                         {icon(Glyph::Markdown)}
                         {move || finalize_label(ctx)}
                     </button>
-                    {menu_item(Glyph::Settings, t(T::HandoffChoose), "handoff-options", move |_| { open.set(false); handoff_open.set(true); })}
+                    {menu_item(Glyph::Settings, t(T::HandoffChoose), "handoff-options", move |ev| { super::focus::to_menu_button(&ev); open.set(false); handoff_open.set(true); })}
                 </div>
             </Show>
             <Show when=move || template_open.get()>

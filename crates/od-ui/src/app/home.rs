@@ -609,7 +609,7 @@ fn HomeActions(
     view! {
         <div class="menu-sep" role="presentation">{t(T::StartFrom)}</div>
         <button type="button" class="menu-item" role="menuitem" data-testid="ds-new"
-            aria-haspopup="dialog" on:click=move |_| { close(); ds_open.set(true); }>
+            aria-haspopup="dialog" on:click=move |ev| { super::focus::to_menu_button(&ev); close(); ds_open.set(true); }>
             {icon(Glyph::DesignSystem)}{t(T::NewDesignSystem)}
         </button>
         {menu_item(Glyph::Plugin, t(T::CreatePlugin), "action-create-plugin", move |_| { close(); on_plugin.run(()); })}

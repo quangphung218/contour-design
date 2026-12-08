@@ -1393,7 +1393,7 @@ pub fn PlusMenu(
                             view! {
                                 {menu_item(Glyph::Attachment, t(T::AttachFiles), "attach-files", move |_| { open.set(false); on_attach.run(()); })}
                                 {on_library.is_some().then(|| view! {
-                                    {menu_item(Glyph::Image, t(T::ImportFromLibrary), "plus-library", move |_| { open.set(false); picker.set(true); })}
+                                    {menu_item(Glyph::Image, t(T::ImportFromLibrary), "plus-library", move |ev| { super::focus::to_menu_button(&ev); open.set(false); picker.set(true); })}
                                 })}
                                 {[MentionKind::Plugin, MentionKind::Skill, MentionKind::Mcp].into_iter().map(|k| view! {
                                     <button type="button" class="menu-item" role="menuitem" data-testid=format!("plus-{}", kind_key(k))

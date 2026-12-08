@@ -508,3 +508,274 @@ fn the_menu_scan_sees_every_way_a_menu_is_written() {
         "keys in a comment"
     );
 }
+
+/// Menu items that close their menu and open something that is not a
+/// modal dialog, so the focus has nowhere to come back to through
+/// `focus::to_menu_button`: `(file, what the handler sets, why)`.
+const NOT_A_DIALOG: [(&str, &str, &str); 6] = [
+    (
+        "app/chat_view.rs",
+        "export_open.set(true)",
+        "opens the Export menu, which takes the focus",
+    ),
+    (
+        "app/files_panel.rs",
+        "notice.set(Some(",
+        "a failed download's notice, not a dialog",
+    ),
+    (
+        "app/chat_ops.rs",
+        "renaming.set(Some(",
+        "a rename popover; its own Esc",
+    ),
+    (
+        "app/ds_page.rs",
+        "confirm_delete.set(true)",
+        "an inline ConfirmBar, not modal",
+    ),
+    (
+        "app/projects.rs",
+        "confirming.set(true)",
+        "an inline ConfirmBar, back_to_menu gives the focus back",
+    ),
+    (
+        "app/projects.rs",
+        "editing.set(true)",
+        "the inline rename field, back_to_menu gives the focus back",
+    ),
+];
+
+/// The code (strings and comments left out) of each menu item's handler
+/// in `src`, with its line: a `role="menuitem"` tag whole, or the
+/// arguments of a `menu_item(…)` or `danger_item(…)` call.
+fn menu_item_handlers(src: &str) -> Vec<(usize, String)> {
+    let (text, kind) = lex(src);
+    let line = |at: usize| src[..at].matches('\n').count() + 1;
+    let code = |s: usize, e: usize| -> String {
+        (s..e)
+            .filter(|&i| kind[i] == Kind::Code)
+            .map(|i| text[i] as char)
+            .collect()
+    };
+    let mut out = Vec::new();
+    let literal = "\"menuitem\"";
+    let mut from = 0;
+    while let Some(off) = src[from..].find(literal) {
+        let at = from + off;
+        from = at + literal.len();
+        if kind[at] != Kind::Str || text[at] == b' ' {
+            continue; // inside a comment
+        }
+        let mut eq = at;
+        while eq > 0 && text[eq - 1].is_ascii_whitespace() {
+            eq -= 1;
+        }
+        let is_role_attr = eq > 0
+            && text[eq - 1] == b'='
+            && ends_with_word(String::from_utf8_lossy(&text[..eq - 1]).trim_end(), "role");
+        if let Some((s, e)) = is_role_attr.then(|| tag_around(&text, &kind, at)).flatten() {
+            out.push((line(at), code(s, e)));
+        }
+    }
+    for call in ["menu_item(", "danger_item("] {
+        let mut from = 0;
+        while let Some(off) = src[from..].find(call) {
+            let at = from + off;
+            from = at + call.len();
+            let open = at + call.len() - 1;
+            if kind[at] != Kind::Code
+                || text[at] == b' '
+                || is_ident(&text, at)
+                || code(at.saturating_sub(3), at).ends_with("fn ")
+            {
+                continue; // a comment, `x_menu_item(`, the fn itself
+            }
+            let mut depth = 0i32;
+            let close = (open..text.len()).find(|&i| {
+                if kind[i] == Kind::Code {
+                    match text[i] {
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                depth == 0
+            });
+            if let Some(close) = close {
+                out.push((line(at), code(open, close + 1)));
+            }
+        }
+    }
+    out
+}
+
+/// `file:line` of every menu item in `files` whose handler closes its
+/// menu (`close()`, `.set(false)`, `.set(None)`) and opens something
+/// (`.set(true)`, `.set(Some(`) without first calling
+/// `focus::to_menu_button`, [`NOT_A_DIALOG`] aside.
+fn menu_dialogs_broken(files: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (name, src) in files {
+        for (line, h) in menu_item_handlers(src) {
+            let closes =
+                h.contains("close()") || h.contains(".set(false)") || h.contains(".set(None)");
+            let opens = h.contains(".set(true)") || h.contains(".set(Some(");
+            let kept = NOT_A_DIALOG
+                .iter()
+                .any(|(f, set, _)| f == name && h.contains(set));
+            if closes && opens && !kept && !h.contains("to_menu_button(") {
+                found.push(format!("{name}:{line}"));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// A menu item that closes its menu and opens a modal dialog gives
+/// the focus to the menu's button first (`focus::to_menu_button`). The
+/// menu, and the item that had the focus, go before the dialog mounts:
+/// the dialog took the body as its opener and Esc left the focus there.
+#[test]
+fn every_menu_item_that_opens_a_dialog_hands_the_focus_to_its_button() {
+    let files = sources();
+    let found = menu_dialogs_broken(&files);
+    assert!(
+        found.is_empty(),
+        "call focus::to_menu_button(&ev) before closing the menu (or list it in NOT_A_DIALOG):\n{}",
+        found.join("\n")
+    );
+    let helped: usize = files
+        .iter()
+        .map(|(_, t)| t.matches("to_menu_button(&ev)").count())
+        .sum();
+    assert!(helped >= 19, "the scan lost the items it is for: {helped}");
+    for (file, set, _) in NOT_A_DIALOG {
+        let (_, src) = files.iter().find(|(n, _)| n == file).unwrap();
+        assert!(src.contains(set), "stale NOT_A_DIALOG: {file} {set}");
+    }
+}
+
+#[test]
+fn the_menu_dialog_scan_sees_every_way_an_item_is_written() {
+    let n = |name: &str, src: &str| menu_dialogs_broken(&[(name.to_owned(), src.to_owned())]).len();
+    let x = "x.rs";
+    // Broken.
+    assert_eq!(
+        n(
+            x,
+            "<button role=\"menuitem\" on:click=move |_| { close(); ui.dialog.set(Some(D::A)); }>"
+        ),
+        1,
+        "a tag"
+    );
+    assert_eq!(
+        n(
+            x,
+            "<button\n  role = \"menuitem\"\n  on:click=move |_| {\n    open.set(false);\n    shown.set(true);\n  }\n>"
+        ),
+        1,
+        "a tag over lines"
+    );
+    assert_eq!(
+        n(
+            x,
+            "{menu_item(Glyph::A, t(T::A), \"a\", move |_| { new_open.set(false); ui.dialog.set(Some(D::A)); })}"
+        ),
+        1,
+        "menu_item"
+    );
+    assert_eq!(
+        n(
+            x,
+            "{danger_item(Glyph::A, t(T::A), \"a\", move |_| {\n    open.set(false);\n    confirming.set(true);\n})}"
+        ),
+        1,
+        "danger_item over lines"
+    );
+    assert_eq!(
+        n(
+            x,
+            "{menu_item(G, l, None, move |_| { menu.set(None); picker.set(true); })}"
+        ),
+        1,
+        "closed with None"
+    );
+    assert_eq!(
+        n(
+            x,
+            "{menu_item(G, l, None, move |_| { close(); x.set(true); /* to_menu_button(&ev) */ })}"
+        ),
+        1,
+        "the call in a comment"
+    );
+    assert_eq!(
+        n(
+            x,
+            "{menu_item(G, l, \"to_menu_button(\", move |_| { close(); x.set(true); })}"
+        ),
+        1,
+        "the call in a string"
+    );
+    assert_eq!(
+        n(
+            "app/projects.rs",
+            "{menu_item(G, l, None, move |_| { close(); other.set(true); })}"
+        ),
+        1,
+        "a kept file, another signal"
+    );
+    // Fine.
+    assert_eq!(
+        n(
+            x,
+            "<button role=\"menuitem\" on:click=move |ev| { focus::to_menu_button(&ev); close(); ui.dialog.set(Some(D::A)); }>"
+        ),
+        0
+    );
+    assert_eq!(
+        n(
+            x,
+            "{menu_item(G, l, None, move |ev| { super::focus::to_menu_button(&ev); open.set(false); shown.set(true); })}"
+        ),
+        0
+    );
+    assert_eq!(
+        n(
+            x,
+            "{menu_item(G, l, None, move |_| { close(); ctx.open_file(&p); })}"
+        ),
+        0,
+        "opens no dialog"
+    );
+    assert_eq!(
+        n(
+            x,
+            "{menu_item(G, l, None, move |_| dialog.set(Some(D::A)))}"
+        ),
+        0,
+        "the menu stays open"
+    );
+    assert_eq!(
+        n(
+            x,
+            "// {menu_item(G, l, None, move |_| { close(); x.set(true); })}"
+        ),
+        0,
+        "a comment"
+    );
+    assert_eq!(
+        n(x, "pub fn menu_item(a: A) { close(); x.set(true); }"),
+        0,
+        "the fn itself"
+    );
+    assert_eq!(
+        n(
+            "app/projects.rs",
+            "{menu_item(G, l, None, move |_| { menu_open.set(false); confirming.set(true); })}"
+        ),
+        0,
+        "kept"
+    );
+}

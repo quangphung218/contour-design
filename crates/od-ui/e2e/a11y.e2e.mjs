@@ -751,6 +751,49 @@ try {
     await page.getByTestId('quick-switcher').waitFor({ state: 'detached' });
     await until(() => page.getByTestId('tab-launcher').evaluate((b) => b === document.activeElement), 'focus back on the launcher', 3000);
   });
+  // The same for every menu item that closes its menu and opens a
+  // dialog: opened by keyboard, Esc gives the focus to the menu's button
+  // (a file row's "…" too, which shows on hover only), not to the body.
+  const dialogFromMenu = async (p, button, item, dialog) => {
+    await button.focus();
+    await p.keyboard.press('Enter');
+    await until(() => item.evaluate((b) => b === document.activeElement || b.parentElement.contains(document.activeElement)), 'focus in the menu', 3000);
+    await item.focus();
+    await p.keyboard.press('Enter');
+    await dialog.waitFor();
+    await p.waitForTimeout(300);
+    await p.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    await until(() => button.evaluate((b) => b === document.activeElement), 'Esc gives the focus back to the menu button', 3000)
+      .catch(async (e) => {
+        const at = await p.evaluate(() => document.activeElement?.outerHTML.slice(0, 80));
+        throw new Error(`${e.message}; focus on ${at}`);
+      });
+  };
+  await check('menu dialogs give the focus back: Rename from a file row', () =>
+    dialogFromMenu(page, page.locator('.file-row:has([data-testid="file-row"][data-path="about.html"])').getByTestId('row-menu'),
+      page.getByTestId('row-rename'), page.getByTestId('file-dialog')));
+  await check('menu dialogs give the focus back: New document from a folder row', async () => {
+    const files = `${BASE}/api/projects/${projectUrl.split('/').pop()}/files`;
+    await fetch(files, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'refs/note.html', content: '<p>n</p>' }) });
+    const row = page.locator('.file-row:has([data-testid="folder-row"])').first();
+    await row.waitFor();
+    try {
+      await dialogFromMenu(page, row.getByTestId('row-menu'),
+        page.getByTestId('row-menu-list').getByRole('menuitem', { name: 'New document here' }), page.getByTestId('file-dialog'));
+    } finally {
+      await fetch(`${files}/refs/note.html`, { method: 'DELETE' }).catch(() => {});
+    }
+  });
+  await check('menu dialogs give the focus back: Delete conversation', () =>
+    dialogFromMenu(page, page.getByTestId('conversation-menu'), page.getByTestId('delete-conversation'), page.getByTestId('delete-conversation-dialog')));
+  await check('menu dialogs give the focus back: New design system from Home +', async () => {
+    const home = await newPage(1440, 900, 'light');
+    await home.goto(BASE + '/');
+    await home.getByTestId('brief').waitFor();
+    await dialogFromMenu(home, home.getByTestId('plus-menu'), home.getByTestId('ds-new'), home.getByTestId('ds-create'));
+    await home.context().close();
+  });
   const paletteRun = async (words) => {
     await page.getByTestId('composer').focus();
     await page.keyboard.press('ControlOrMeta+k');

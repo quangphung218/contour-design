@@ -1073,7 +1073,7 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                             editing.set(true);
                         })}
                         <button class="menu-item" role="menuitem" data-testid="project-instructions" aria-haspopup="dialog"
-                            on:click=move |_| { menu_open.set(false); instructions_open.set(true); }>
+                            on:click=move |ev| { super::focus::to_menu_button(&ev); menu_open.set(false); instructions_open.set(true); }>
                             {icon(Glyph::Notes)}{t(T::ProjectInstructions)}
                         </button>
                         <button class="menu-item" role="menuitem" data-testid="project-duplicate" disabled=copying
