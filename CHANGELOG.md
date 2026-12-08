@@ -13,6 +13,7 @@ All notable changes to Contour are recorded here. The format follows
 - Token export no longer reads a `:root:not(.dark)` block as dark mode (#541).
 - Set status no longer erases a design system's unreadable `metadata.json`; it says the file cannot be read (#541).
 - The accessibility check no longer reports browser-sized fields, buttons and selects, or well-spaced small controls, as small tap targets (#542).
+- The command palette, quick switcher and image preview keep keyboard focus inside; arrow keys now move through every menu (#558).
 
 ## [0.2.0-beta.89] - 2026-12-07
 
