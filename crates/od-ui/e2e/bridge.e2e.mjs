@@ -4,11 +4,13 @@
 // (WKWebView, the macOS app) runs timers inside a native window.open,
 // which the app e2e in Chromium does not see. No daemon, about 10 s.
 // The press table itself runs first, in node (bridges/press.test.mjs).
-// The accessibility check (`od:a11y-check`, #527) runs here too, on both.
+// The accessibility check (`od:a11y-check`, #527) and the snapshot
+// (#550, #551, #554) run here too, on both.
 // Usage: node bridge.e2e.mjs [bridge.js]   (OD_BRIDGE_ENGINES=chromium,webkit, OD_BRIDGE_CASES=NL,NB)
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
 import { chromium, webkit } from 'playwright';
 import { runPressTests } from '../../../bridges/press.test.mjs';
 
@@ -706,6 +708,269 @@ window.check = (id) => document.getElementById('f').contentWindow.postMessage({ 
   }
 }
 
+// #550, #551, #554: the snapshot (Screenshot: Copy, Send to chat, Save as
+// PNG) holds what the frame shows. The frame is served as the daemon serves
+// it: RAW_CSP (no connect-src), the app's sandbox (an opaque origin), its
+// images with `Access-Control-Allow-Origin: *` for `Origin: null`
+// (od-server raw.rs `frame_may_read`). Pixels are read from the PNG.
+const PIC = solidPng(8, 8, [0, 0, 255]);
+const snapHead = `<!doctype html><html><head><script data-od-key="K">${bridge}</script>`;
+const snapPages = {
+  // Pictures the SVG image cannot load, pseudo-elements from a <link>
+  // stylesheet (not loaded either), CSS counters and ::first-letter from a
+  // <style>, a canvas WebKit decodes late, and form state.
+  '/content.html': `${snapHead}<link rel="stylesheet" href="style.css">
+<style>ol{counter-reset:n;margin:0;padding:0;list-style:none} li::before{counter-increment:n;content:counter(n);color:#c00}
+.cap::first-letter{color:#c00}
+.dbl::before{content:"";display:inline-block;width:40px;height:40px;background:#c00}
+@keyframes fade{from{opacity:0}to{opacity:1}} .fade{animation:fade .01s forwards}</style></head>
+<body style="margin:0;background:#fff">
+<img src="pic.png" alt="" style="position:absolute;left:10px;top:10px;width:40px;height:40px">
+<div style="position:absolute;left:60px;top:10px;width:40px;height:40px;background:url(pic.png) 0 0/40px 40px"></div>
+<canvas id="c" width="40" height="40" style="position:absolute;left:110px;top:10px"></canvas>
+<span class="badge" style="position:absolute;left:160px;top:10px;line-height:0"></span>
+<span class="star" style="position:absolute;left:210px;top:10px;font:40px/40px monospace"></span>
+<ol style="position:absolute;left:260px;top:10px;font:bold 40px/40px monospace"><li></li></ol>
+<p class="cap" style="position:absolute;left:310px;top:10px;margin:0;font:bold 40px/40px monospace">Mm</p>
+<canvas id="n" width="760" height="400" style="position:absolute;left:10px;top:60px;width:380px;height:200px"></canvas>
+<div class="fade" style="position:absolute;left:10px;top:270px;width:20px;height:20px;background:#0a0"></div>
+<span class="dbl" style="position:absolute;left:350px;top:10px;line-height:0;white-space:nowrap"></span>
+<picture><source srcset="pic.png"><img src="none.png" alt="" style="position:absolute;left:40px;top:270px;width:20px;height:20px"></picture>
+<input id="cb" type="checkbox"> <textarea id="ta">default</textarea>
+<select id="sel"><option>one</option><option>two</option></select>
+<script>
+const g = document.getElementById('c').getContext('2d');
+(function f() { g.fillStyle = '#0a0'; g.fillRect(0, 0, 40, 40); requestAnimationFrame(f); })();
+const n = document.getElementById('n').getContext('2d');
+const im = n.createImageData(760, 400);
+for (let i = 0; i < im.data.length; i++) im.data[i] = i % 4 === 3 ? 255 : Math.random() * 255;
+n.putImageData(im, 0, 0); n.fillStyle = '#0a0'; n.fillRect(300, 150, 160, 100);
+document.getElementById('cb').checked = true;
+document.getElementById('ta').value = 'typed here';
+document.getElementById('sel').value = 'two';
+</script></body></html>`,
+  '/style.css': `.badge::before{content:"";display:inline-block;width:40px;height:40px;background:#c00}
+.star::before{content:"\\2588";color:#c00}`,
+  // Scrolled 1000 px: a fixed header, a sticky nav, a sticky footer, a
+  // fixed button, the page's dark background.
+  '/scroll.html': `${snapHead}</head><body style="margin:0;background:#111">
+<header style="position:fixed;top:0;left:0;right:0;height:30px;background:#f00"></header>
+<main><div style="height:200px"></div><nav style="position:sticky;top:30px;height:30px;background:#0f0"></nav>
+<div style="height:3000px"></div><footer style="position:sticky;bottom:0;height:30px;background:#00f"></footer></main>
+<div style="height:500px"></div>
+<div style="position:fixed;right:0;bottom:100px;width:30px;height:30px;background:#ff0"></div>
+</body></html>`,
+  // The canvas background under a short page and in the body's margin.
+  '/short.html': `${snapHead}</head><body style="background:#111"><p style="color:#eee;margin:0">short</p></body></html>`,
+  // Boxes scrolled inside the page: a block with a sticky head, a flex row.
+  '/inner.html': `${snapHead}</head><body style="margin:0;background:#fff">
+<div id="col" style="position:absolute;left:0;top:0;width:200px;height:200px;overflow:auto">
+<div style="position:sticky;top:0;height:20px;background:#0ff"></div><div style="height:600px"></div>
+<div style="height:50px;background:#f0f"></div><div style="height:2000px"></div></div>
+<div id="row" style="position:absolute;left:220px;top:0;width:150px;height:60px;display:flex;gap:10px;overflow-x:auto">
+<div style="flex:none;width:100px;background:#f00"></div><div style="flex:none;width:100px;background:#0f0"></div>
+<div style="flex:none;width:100px;background:#00f"></div><div style="flex:none;width:100px;background:#ff0"></div></div>
+<script>document.getElementById('col').scrollTop = 600; document.getElementById('row').scrollLeft = 220;</script>
+</body></html>`,
+  // An image that answers in 5 s, and one that answers at once.
+  '/slow.html': `${snapHead}</head><body style="margin:0">
+<img src="slow.png" alt="" style="position:absolute;left:10px;top:10px;width:40px;height:40px">
+<img src="pic.png" alt="" style="position:absolute;left:60px;top:10px;width:40px;height:40px"></body></html>`,
+  // A 1 CSS px line: device pixels 20 and 21 at DPR 2, edges not blurred.
+  '/sharp.html': `${snapHead}</head><body style="margin:0;background:#fff">
+<div style="position:absolute;left:10px;top:0;width:1px;height:100px;background:#000"></div></body></html>`,
+};
+const snapHost = `<!doctype html><html><body style="margin:0">
+<iframe id="f" sandbox="${sandbox}" style="border:0;width:400px;height:300px"></iframe>
+<script>
+window.__msgs = [];
+const f = document.getElementById('f');
+addEventListener('message', (e) => { if (e.source === f.contentWindow) __msgs.push(e.data); });
+window.__open = (p) => new Promise((r) => { f.onload = () => r(true); f.src = 'http://design.test' + p; });
+window.__shot = (opts) => new Promise((resolve, reject) => {
+  const id = 'r' + Math.random();
+  const t0 = Date.now();
+  f.contentWindow.postMessage(Object.assign({ type: 'od:snapshot', requestId: id, format: 'png' }, opts), '*');
+  (function tick() {
+    const m = __msgs.find((m) => m && m.type === 'od:snapshot-result' && m.requestId === id);
+    if (m) return resolve(Object.assign({ ms: Date.now() - t0 }, m));
+    if (Date.now() - t0 > 10000) return reject(new Error('no od:snapshot-result in 10 s'));
+    setTimeout(tick, 20);
+  })();
+});
+// Colours (#rgb, 4 bits each) at CSS points of a PNG; '~x,y,w,h,#rgb'
+// keys say whether any pixel in that CSS box has that colour.
+window.__px = async (url, pts) => {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0);
+  const s = img.naturalWidth / f.clientWidth;
+  const hex = (d, i) => '#' + [d[i], d[i + 1], d[i + 2]].map((v) => (v >> 4).toString(16)).join('');
+  const out = { w: img.naturalWidth, h: img.naturalHeight };
+  for (const [k, x, y, w, h, want] of pts) {
+    if (!want) { out[k] = hex(g.getImageData(Math.floor(x * s), Math.floor(y * s), 1, 1).data, 0); continue; }
+    const d = g.getImageData(Math.floor(x * s), Math.floor(y * s), Math.ceil(w * s), Math.ceil(h * s)).data;
+    out[k] = false;
+    for (let i = 0; i < d.length; i += 4) if (hex(d, i) === want) { out[k] = true; break; }
+  }
+  return out;
+};
+// Device pixels of a row, red channel.
+window.__row = async (url, y, xs) => {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0);
+  return xs.map((x) => g.getImageData(x, y, 1, 1).data[0]);
+};
+</script></body></html>`;
+
+function solidPng(w, h, [r, g, b]) {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set([r, g, b], y * (w * 3 + 1) + 1 + x * 3);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+async function runSnapshot(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  const got = {};
+  try {
+    for (const dpr of [1, 2]) {
+      const context = await browser.newContext({ deviceScaleFactor: dpr });
+      await context.route('**/*', (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (url.hostname === 'snap.test') return route.fulfill({ contentType: 'text/html', body: snapHost });
+        if (url.hostname !== 'design.test') return route.abort();
+        const cors = req.headers().origin === 'null' ? { 'access-control-allow-origin': '*' } : {};
+        if (url.pathname === '/pic.png') return route.fulfill({ contentType: 'image/png', body: PIC, headers: cors });
+        if (url.pathname === '/slow.png') {
+          return sleep(5000).then(() => route.fulfill({ contentType: 'image/png', body: PIC, headers: cors })).catch(() => {});
+        }
+        if (url.pathname === '/style.css') return route.fulfill({ contentType: 'text/css', body: snapPages['/style.css'], headers: cors });
+        const body = snapPages[url.pathname];
+        if (!body) return route.fulfill({ status: 404, body: '' });
+        return route.fulfill({ contentType: 'text/html', body, headers: { 'content-security-policy': PREVIEW_CSP } });
+      });
+      const page = await context.newPage();
+      await page.goto('http://snap.test/');
+      const frame = () => page.frames().find((fr) => fr.url().startsWith('http://design.test'));
+      const shot = async (path, pts, opts) => {
+        await page.evaluate((p) => __open(p), path);
+        await sleep(200);
+        const s = await page.evaluate((o) => __shot(o), opts || {});
+        if (s.error || s.rasterError) return { error: s.error || s.rasterError };
+        const px = await page.evaluate(([u, p]) => __px(u, p), [s.dataUrl, pts]);
+        return Object.assign(px, { scale: s.scale, width: s.width, height: s.height, ms: s.ms });
+      };
+      const at = `dpr${dpr}`;
+      got[at] = {};
+      got[at].content = await shot('/content.html', [
+        ['img', 30, 30], ['bg', 80, 30], ['canvas', 130, 30], ['bigCanvas', 200, 160],
+        ['linkBefore', 180, 30], ['linkText', 210, 10, 40, 40, '#c00'],
+        ['counter', 260, 10, 40, 40, '#c00'], ['firstLetter', 310, 10, 30, 40, '#c00'], ['fade', 20, 280],
+        ['pseudo', 370, 30], ['pseudoTwice', 395, 30], ['picture', 50, 280],
+      ]);
+      // Form state, read from the SVG.
+      await page.evaluate(() => __open('/content.html'));
+      const svg = await page.evaluate(() => __shot({ format: 'svg' }));
+      const xml = decodeURIComponent(svg.dataUrl.split(',').slice(1).join(','));
+      got[at].form = {
+        checked: /<input[^>]*id="cb"[^>]*checked=""/.test(xml) || /<input[^>]*checked=""[^>]*id="cb"/.test(xml),
+        textarea: /<textarea[^>]*>typed here<\/textarea>/.test(xml),
+        selected: /<option[^>]*selected=""[^>]*>two<\/option>/.test(xml),
+      };
+      await page.evaluate(() => __open('/scroll.html'));
+      await frame().evaluate(() => scrollTo(0, 1000));
+      await sleep(100);
+      const s = await page.evaluate(() => __shot({}));
+      got[at].scroll = s.error || s.rasterError ? { error: s.error || s.rasterError } : await page.evaluate(([u]) => __px(u, [
+        ['header', 200, 15], ['nav', 200, 45], ['middle', 200, 150], ['footer', 200, 285], ['fixedButton', 385, 185],
+      ]), [s.dataUrl]);
+      const fp = await page.evaluate(() => __shot({ fullPage: true }));
+      got[at].fullPage = fp.error || fp.rasterError ? { error: fp.error || fp.rasterError }
+        : Object.assign({ width: fp.width, height: fp.height }, await page.evaluate(([u]) => __px(u, [['header', 200, 15], ['nav', 200, 215]]), [fp.dataUrl]));
+      got[at].short = await shot('/short.html', [['margin', 2, 2], ['below', 200, 280]]);
+      got[at].inner = await shot('/inner.html', [['stickyHead', 100, 10], ['scrolledTo', 100, 45], ['row0', 270, 30], ['row1', 350, 30]]);
+      if (dpr === 2) {
+        await page.evaluate(() => __open('/sharp.html'));
+        const sh = await page.evaluate(() => __shot({}));
+        got[at].sharp = sh.error || sh.rasterError ? { error: sh.error || sh.rasterError } : await page.evaluate(([u]) => __row(u, 50, [19, 20, 21, 22]), [sh.dataUrl]);
+      } else {
+        got[at].slow = await shot('/slow.html', [['slow', 30, 30], ['fast', 80, 30]]);
+      }
+      await context.close();
+    }
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
+function checkSnapshot(name, snap) {
+  for (const [at, scale] of [['dpr1', 1], ['dpr2', 2]]) {
+    const r = snap[at];
+    const where = `${name} ${at}`;
+    assert.deepEqual(
+      { w: r.content.w, h: r.content.h, scale: r.content.scale, width: r.content.width, height: r.content.height },
+      { w: 400 * scale, h: 300 * scale, scale, width: 400, height: 300 },
+      `${where} PNG size follows devicePixelRatio (#554)`,
+    );
+    assert.deepEqual(
+      [r.content.img, r.content.bg, r.content.canvas, r.content.bigCanvas, r.content.picture],
+      ['#00f', '#00f', '#0a0', '#0a0', '#00f'],
+      `${where} <img>, background-image, canvas, large canvas, <picture> (#550)`,
+    );
+    assert.deepEqual(
+      [r.content.linkBefore, r.content.linkText, r.content.counter, r.content.firstLetter, r.content.fade],
+      ['#c00', true, true, true, '#0a0'],
+      `${where} ::before from a <link>, counter, ::first-letter, animation frame (#550)`,
+    );
+    assert.deepEqual([r.content.pseudo, r.content.pseudoTwice], ['#c00', '#fff'], `${where} a ::before from a <style> drawn once`);
+    assert.deepEqual(r.form, { checked: true, textarea: true, selected: true }, `${where} form state`);
+    assert.deepEqual(
+      [r.scroll.header, r.scroll.nav, r.scroll.middle, r.scroll.footer, r.scroll.fixedButton],
+      ['#f00', '#0f0', '#111', '#00f', '#ff0'],
+      `${where} scrolled 1000 px: fixed header, sticky nav, background, sticky footer, fixed button (#551)`,
+    );
+    assert.equal(r.fullPage.width, 400, `${where} full page width`);
+    assert.ok(r.fullPage.height > 3000, `${where} full page height ${r.fullPage.height}`);
+    assert.deepEqual([r.fullPage.header, r.fullPage.nav], ['#f00', '#0f0'], `${where} full page from its top`);
+    assert.deepEqual([r.short.margin, r.short.below], ['#111', '#111'], `${where} canvas background (#551)`);
+    assert.deepEqual(
+      [r.inner.stickyHead, r.inner.scrolledTo, r.inner.row0, r.inner.row1],
+      ['#0ff', '#f0f', '#00f', '#ff0'],
+      `${where} boxes scrolled inside the page`,
+    );
+  }
+  const slow = snap.dpr1.slow;
+  assert.ok(slow.ms < 3600, `${name} a slow image holds the snapshot ${slow.ms} ms; the host waits 4 s`);
+  assert.equal(slow.fast, '#00f', `${name} the other images still in`);
+  assert.deepEqual(snap.dpr2.sharp, [255, 0, 0, 255], `${name} DPR 2 draws vectors, not a scaled 1x bitmap`);
+}
+
 const results = {};
 try {
   // The press table alone, in node, before the browsers.
@@ -718,6 +983,7 @@ try {
     results[name].fonts = await runFonts(name);
     results[name].deckIdle = await runDeckIdle(name);
     results[name].a11y = await runA11y(name);
+    results[name].snapshot = await runSnapshot(name);
   }
   for (const name of engines) {
     const wrong = cases.filter(([id, want, , only]) => (!only || only.includes(name)) && JSON.stringify(results[name][id]) !== JSON.stringify(want));
@@ -755,6 +1021,7 @@ try {
     assert.match(a11y['/page.html'].found[7][2], /^1\.\d\d:1, needs 4\.5:1$/, `${name} oklch token contrast`);
     assert.equal(a11y['/deck.html'].codeInSnippet, false, `${name} deck snippets`);
     assert.deepEqual(a11y['/deck.html'].found, [['image-alt', 2, null, true]], `${name} a deck's finding names its slide`);
+    checkSnapshot(name, results[name].snapshot);
   }
   console.log(`[e2e:bridge] PASS ${JSON.stringify(results)}`);
 } catch (e) {

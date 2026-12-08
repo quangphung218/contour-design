@@ -812,6 +812,7 @@ async fn selection_snapshot_and_size(h: &Harness) {
         .await;
     assert_eq!(snap["width"], FRAME_W, "{snap}");
     assert_eq!(snap["height"], FRAME_H);
+    assert_eq!(snap["scale"], 1, "an SVG is in CSS px");
     let url = snap["dataUrl"].as_str().unwrap();
     assert!(url.starts_with("data:image/svg+xml"), "{url:.60}");
     assert!(url.contains("foreignObject"));
