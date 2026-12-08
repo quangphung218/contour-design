@@ -119,7 +119,8 @@ pub fn ConversationMenu(ctx: StudioCtx) -> impl IntoView {
                         open.set(false);
                         renaming.set(Some(current_title().unwrap_or_default()));
                     })}
-                    {danger_item(Glyph::Delete, t(T::DeleteConversation), "delete-conversation", move |_| {
+                    {danger_item(Glyph::Delete, t(T::DeleteConversation), "delete-conversation", move |ev| {
+                        super::focus::to_menu_button(&ev);
                         open.set(false);
                         confirming.set(true);
                     })}

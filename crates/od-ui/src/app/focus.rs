@@ -142,11 +142,7 @@ fn return_focus_to(opener: Opener) {
 /// opener of the modal dialog `el` is in.
 fn fallback_for(el: &web_sys::Element) -> Option<web_sys::Element> {
     if let Some(menu) = el.closest("[role=menu]").ok().flatten() {
-        return menu
-            .parent_element()?
-            .query_selector(":scope > [aria-expanded]")
-            .ok()
-            .flatten();
+        return menu_button_of(&menu);
     }
     LAYER_OPENERS.with(|l| {
         l.borrow()
@@ -161,6 +157,34 @@ fn fallback_for(el: &web_sys::Element) -> Option<web_sys::Element> {
                     .cloned()
             })
     })
+}
+
+/// The button that opens `menu`: the `[aria-expanded]` beside it.
+fn menu_button_of(menu: &web_sys::Element) -> Option<web_sys::Element> {
+    menu.parent_element()?
+        .query_selector(":scope > [aria-expanded]")
+        .ok()
+        .flatten()
+}
+
+/// Call first in the handler of a menu item that closes its menu and
+/// opens a modal dialog (`ev` is the item's click): the focus goes to the
+/// menu's button while the item is still in the page. The menu goes
+/// before the dialog mounts, so the dialog would find the focus on the
+/// body and Esc there would leave it there; it now takes the button as
+/// its opener and gives the focus back to it, as in the WAI-ARIA menu
+/// button pattern. A row's "…" button that shows on hover only is
+/// transparent, not hidden: it takes the focus.
+pub fn to_menu_button(ev: &web_sys::Event) {
+    if let Some(button) = ev
+        .current_target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .and_then(|item| item.closest("[role=menu]").ok().flatten())
+        .and_then(|menu| menu_button_of(&menu))
+        .and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = button.focus();
+    }
 }
 
 thread_local! {

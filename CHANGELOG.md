@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Esc in a dialog opened from a menu (file row, Files +, conversation, Home +, Export) puts the focus back on the menu button.
 - Token export no longer reads a `:root:not(.dark)` block as dark mode (#541).
 - Set status no longer erases a design system's unreadable `metadata.json`; it says the file cannot be read (#541).
 - The accessibility check no longer reports browser-sized fields, buttons and selects, or well-spaced small controls, as small tap targets (#542).
