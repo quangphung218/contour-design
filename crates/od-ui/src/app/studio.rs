@@ -1769,7 +1769,7 @@ impl StudioCtx {
                     true
                 }
                 "0" => {
-                    self.zoom.set(100);
+                    self.reset_zoom();
                     true
                 }
                 "w" => {

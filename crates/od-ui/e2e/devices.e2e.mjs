@@ -184,6 +184,20 @@ async function run(engine, name, pid) {
         }, `${name} ${ww}×${wh} ${dev}: the side chat button clear of the frame`);
       }
     }
+    // A wide preview: History is a column beside the stage, and the button
+    // moves beside it, still off the frame.
+    await page.setViewportSize({ width: 1920, height: 1000 });
+    for (const dev of ['Desktop', 'Tablet']) {
+      await device(page, dev);
+      await page.getByTestId('history').click();
+      await page.getByTestId('versions').waitFor();
+      await until(async () => {
+        const [fab, frame] = [await page.getByTestId('side-chat-fab').boundingBox(), await page.locator('.frame-zoom').boundingBox()];
+        return apart(fab, frame) || `fab ${JSON.stringify(fab)} frame ${JSON.stringify(frame)}`;
+      }, `${name} 1920×1000 ${dev} with History: the side chat button clear of the frame`);
+      await page.getByTestId('history').click();
+      await page.getByTestId('versions').waitFor({ state: 'detached' });
+    }
 
     // --- #553: room left: + goes above 100% without the stage scrolling.
     await page.setViewportSize({ width: 1920, height: 1600 });
@@ -230,6 +244,14 @@ async function run(engine, name, pid) {
     await (await zoomItem(page, 'zoom-out')).click();
     await until(async () => (await zoomLabel(page)) <= fit || `${await zoomLabel(page)}%`, `${name}: − back to the fit`);
     await until(async () => !(await scrolls(page)), `${name}: back at the fit, no scrolling`);
+    // ⌘0 does what Reset does: from past the fit, back to the fit.
+    await plus.click();
+    await until(() => scrolls(page), `${name}: past the fit again`);
+    await closeZoom(page);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press('ControlOrMeta+0');
+    await until(async () => (await zoomLabel(page)) <= fit || `${await zoomLabel(page)}%`, `${name}: ⌘0 back to the fit`);
+    await until(async () => !(await scrolls(page)), `${name}: after ⌘0, no scrolling`);
     await (await zoomItem(page, 'zoom-reset')).click();
     await closeZoom(page);
 
