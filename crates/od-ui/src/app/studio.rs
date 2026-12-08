@@ -93,20 +93,14 @@ impl Device {
         }
     }
 
-    fn width(self) -> &'static str {
-        match self {
-            Self::Desktop => "100%",
-            Self::Tablet => "820px",
-            Self::Phone => "390px",
-        }
-    }
-
-    /// The width the page lays out at, px; `None` for the pane's width.
-    fn px(self) -> Option<u32> {
+    /// The CSS size the page lays out at, (width, height) px: a portrait
+    /// device, whatever the window (#552); `None` for Desktop, which takes
+    /// the pane.
+    fn size(self) -> Option<(u32, u32)> {
         match self {
             Self::Desktop => None,
-            Self::Tablet => Some(820),
-            Self::Phone => Some(390),
+            Self::Tablet => Some((820, 1180)),
+            Self::Phone => Some((390, 844)),
         }
     }
 }
@@ -134,51 +128,51 @@ fn capped(zoom: u32, cap: Option<u32>) -> u32 {
     cap.map_or(zoom, |c| zoom.min(c))
 }
 
-/// The zoom one step up or down from the one shown (`chosen` under `cap`);
-/// `None` when that step would not change the size the page is drawn at.
-fn next_zoom(chosen: u32, cap: Option<u32>, up: bool) -> Option<u32> {
-    let shown = capped(chosen, cap);
-    let next = zoom_step(shown, up);
-    (capped(next, cap) != shown).then_some(next)
+/// The zoom a device frame is drawn at: the chosen one, lowered to the
+/// fit `cap` unless zoomed in past it (`past_fit`).
+fn shown_zoom(chosen: u32, cap: Option<u32>, past_fit: Option<u32>) -> u32 {
+    if past_fit.is_some() {
+        chosen
+    } else {
+        capped(chosen, cap)
+    }
 }
 
-/// One zoom step as [`next_zoom`], with `past_fit`: the frame is drawn
-/// above its fit, the stage scrolling, and this is the zoom chosen before
-/// it went there. Only a frame that fits below the smallest step goes
-/// there: + steps past the fit, and − from the smallest step comes back to
-/// it and to that zoom (QA-024). Returns the new zoom and `past_fit`.
+/// One zoom step from the zoom shown; `None` when it would not change the
+/// size the page is drawn at. A step above the fit `cap` goes past it, the
+/// stage scrolling as on Desktop (#553); `past_fit` keeps the zoom chosen
+/// before. A step down to the fit or under it leaves it; − from the
+/// smallest step, above a fit below it, comes back to the fit and to that
+/// zoom (QA-024). `cap` is `None` for Desktop and for a stage not measured
+/// (`past_fit` then stays as it is). Returns the new zoom and `past_fit`.
 fn zoom_move(
     chosen: u32,
     cap: Option<u32>,
     past_fit: Option<u32>,
     up: bool,
 ) -> Option<(u32, Option<u32>)> {
-    let cap = cap.filter(|_| past_fit.is_none());
-    if let Some(z) = next_zoom(chosen, cap, up) {
-        return Some((z, past_fit));
-    }
-    let below_steps = cap.is_some_and(|c| c < ZOOM_STEPS[0]);
-    match (up, past_fit) {
-        (true, None) if below_steps => Some((ZOOM_STEPS[0], Some(chosen))),
-        (false, Some(before)) => Some((before, None)),
-        _ => None,
+    let shown = shown_zoom(chosen, cap, past_fit);
+    let next = zoom_step(shown, up);
+    let moves = if up { next > shown } else { next < shown };
+    match cap {
+        _ if !moves => match (up, past_fit) {
+            (false, Some(before)) if cap.is_some_and(|c| c < next) => Some((before, None)),
+            _ => None,
+        },
+        None => Some((next, past_fit)),
+        Some(c) => Some((next, (next > c).then(|| past_fit.unwrap_or(chosen)))),
     }
 }
 
-/// The zoom to go back to once the frame fits `cap` at the smallest step
-/// or more (a wider pane, another device): the one chosen before `past_fit`.
-fn leave_past_fit(cap: Option<u32>, past_fit: Option<u32>) -> Option<u32> {
-    past_fit.filter(|_| cap.is_none_or(|c| c >= ZOOM_STEPS[0]))
-}
-
-/// The zoom-in button is off because the frame already fills the pane
-/// (not at the largest step).
-fn fit_stops_zoom_in(chosen: u32, cap: Option<u32>, past_fit: Option<u32>) -> bool {
-    let cap = cap.filter(|_| past_fit.is_none());
-    let shown = capped(chosen, cap);
-    cap.is_some()
-        && zoom_move(chosen, cap, past_fit, true).is_none()
-        && zoom_step(shown, true) > shown
+/// Whether the frame no longer needs `past_fit`: it fits the stage at the
+/// zoom chosen (a larger pane), or it is Desktop. `None` while the stage is
+/// not measured (a pane hidden on a narrow window): nothing changes.
+fn leaves_past_fit(device: Device, chosen: u32, cap: Option<u32>) -> Option<bool> {
+    match (device.size(), cap) {
+        (None, _) => Some(true),
+        (Some(_), None) => None,
+        (Some(_), Some(c)) => Some(c >= chosen),
+    }
 }
 
 /// Slide states a deck restore waits through before it gives up (the
@@ -2476,19 +2470,18 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
     let device = RwSignal::new(Device::Desktop);
     let stage = NodeRef::<leptos::html::Div>::new();
     let stage_size = observe_size(stage);
-    let stage_width = Memo::new(move |_| stage_size.get().0);
-    // A device wider than the stage is scaled down to fit, as the original.
-    let zoom = Memo::new(move |_| match ctx.past_fit.get() {
-        Some(_) => ctx.zoom.get(),
-        None => fit_zoom(device.get(), ctx.zoom.get(), stage_width.get()),
-    });
+    // A device lays out at its own size and is scaled down to fit the
+    // stage, both ways (#552).
+    let cap = Memo::new(move |_| fit_cap(device.get(), stage_size.get()));
+    let zoom = Memo::new(move |_| shown_zoom(ctx.zoom.get(), cap.get(), ctx.past_fit.get()));
     Effect::new(move |_| {
-        let cap = fit_cap(device.get(), stage_width.get());
+        let (device, cap) = (device.get(), cap.get());
+        // A stage not measured (the pane hidden) keeps the zoom as it is.
+        let Some(leave) = leaves_past_fit(device, ctx.zoom.get_untracked(), cap) else {
+            return;
+        };
         ctx.zoom_cap.set(cap);
-        // Past the fit only while the frame fits below the smallest step;
-        // then back to the zoom chosen before.
-        if let Some(before) = leave_past_fit(cap, ctx.past_fit.get_untracked()) {
-            ctx.zoom.set(before);
+        if leave && ctx.past_fit.get_untracked().is_some() {
             ctx.past_fit.set(None);
         }
     });
@@ -2596,6 +2589,18 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
     });
     let is_image = move || image_shown.get();
     let is_html = move || ctx.active().is_some_and(|p| is_html_path(&p));
+    // Another device starts fitted: a zoom past the fit of the last one
+    // goes back to the zoom chosen before it.
+    let pick_device = move |d: Device| {
+        if device.get_untracked() == d {
+            return;
+        }
+        device.set(d);
+        if let Some(before) = ctx.past_fit.get_untracked() {
+            ctx.zoom.set(before);
+            ctx.past_fit.set(None);
+        }
+    };
     // Markdown, sketches and documents have their own views, kept across
     // preview reloads (an auto-save reloads the preview).
     let special = Memo::new(move |_| {
@@ -2614,6 +2619,29 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             .with(|f| f.iter().any(|f| f.path == path && is_document(f)));
         doc.then_some(Special::Doc(path))
     });
+    // The CSS size the page shown lays out at: the device's, a deck's
+    // design size, or Desktop's pane at the zoom. None where no page frame
+    // shows (code, an image, Markdown, a sketch, a document).
+    let frame_size = move || {
+        if ctx.show_code.get()
+            || ctx.preview_stopped.get()
+            || shown.with(Option::is_none)
+            || is_image()
+            || special.with(Option::is_some)
+        {
+            return None;
+        }
+        if slide_scale.get().is_some() {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            return Some((SLIDE_SIZE.0 as u32, SLIDE_SIZE.1 as u32));
+        }
+        device.get().size().or_else(|| {
+            let (w, h) = stage_size.get();
+            let scale = f64::from(zoom.get()) / 100.0;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // pane px
+            (w >= 1.0 && h >= 1.0).then(|| ((w / scale).round() as u32, (h / scale).round() as u32))
+        })
+    };
     // Rendered pages, images and versions. Built again for another file
     // only: on a reload only the frame (keyed by its URL) is new, and the
     // comment draft and drawing over it stay (QA-095).
@@ -2765,7 +2793,7 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                                     data-tip=d.label()
                                     class:active=move || device.get() == d
                                     disabled=move || ctx.show_code.get()
-                                    on:click=move |_| device.set(d)
+                                    on:click=move |_| pick_device(d)
                                 >
                                     {icon(d.glyph())}
                                 </button>
@@ -2773,6 +2801,10 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                         })
                         .collect_view()}
                 </div>
+                // The size the page lays out at (#554).
+                {move || frame_size().map(|(w, h)| view! {
+                    <span class="device-size" data-testid="device-size">{format!("{w}\u{d7}{h}")}</span>
+                })}
                 // Phone width: the tools after this fold behind it, so the
                 // head stays one row and the page gets the height.
                 <button
@@ -2873,10 +2905,8 @@ fn ZoomMenu(ctx: StudioCtx, zoom: Memo<u32>) -> impl IntoView {
                         disabled=move || ctx.show_code.get() || !ctx.can_zoom(true)
                         on:click=move |_| ctx.zoom_by(true)>
                         {icon(Glyph::ZoomIn)}
-                        {move || {
-                            let fits = fit_stops_zoom_in(ctx.zoom.get(), ctx.zoom_cap.get(), ctx.past_fit.get());
-                            t(if fits { T::ZoomFitsPane } else { T::ZoomIn })
-                        }}
+                        // Off only at the largest step: it says so (STU-16).
+                        {move || t(if zoom.get() >= ZOOM_STEPS[ZOOM_STEPS.len() - 1] { T::ZoomLargest } else { T::ZoomIn })}
                     </button>
                     <button class="menu-item" data-testid="zoom-reset"
                         on:click=move |_| { open.set(false); ctx.reset_zoom(); }>
@@ -2904,19 +2934,20 @@ enum Special {
     Doc(String),
 }
 
-/// The zoom a device frame is shown at: the chosen one, lowered so the
-/// frame fits `stage` px (its content width; 0 while not measured).
-/// Desktop follows the pane, so it keeps the chosen zoom.
-fn fit_zoom(device: Device, zoom: u32, stage: f64) -> u32 {
-    capped(zoom, fit_cap(device, stage))
-}
-
-/// The largest zoom (at most 100) a device frame fits `stage` px at;
-/// `None` for Desktop and while the stage is not measured.
-fn fit_cap(device: Device, stage: f64) -> Option<u32> {
-    let px = device.px().filter(|_| stage >= 1.0)?;
+/// The largest zoom a device frame fits a `stage` of (width, height) px
+/// at, whole of it: above 100 when there is room (#553), so that + can
+/// enlarge it without the stage scrolling. `None` for Desktop and while
+/// the stage is not measured (0 × 0 while the pane is hidden).
+fn fit_cap(device: Device, stage: (f64, f64)) -> Option<u32> {
+    let (w, h) = device.size()?;
+    let (sw, sh) = stage;
+    if sw < 1.0 || sh < 1.0 {
+        return None;
+    }
+    let fit = (sw / f64::from(w)).min(sh / f64::from(h));
     // Whole percent, rounded down so the frame never overflows.
-    Some((stage * 100.0 / f64::from(px)).floor().clamp(1.0, 100.0) as u32)
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1..=a few hundred
+    Some((fit * 100.0).floor().max(1.0) as u32)
 }
 
 /// Follows the content size of `node`, (width, height) (a
@@ -2956,11 +2987,20 @@ fn observe_size(node: NodeRef<leptos::html::Div>) -> RwSignal<(f64, f64)> {
     size
 }
 
-/// The box a zoomed preview takes in the stage: its on-screen size.
+/// The box a zoomed preview takes in the stage: its on-screen size. A
+/// device is centred in a taller stage (`margin-block:auto`, 0 once it
+/// overflows, so its top can still be scrolled to).
 fn zoom_box(device: Device, zoom: u32) -> String {
-    match device {
-        Device::Desktop => "width:100%".to_owned(),
-        d => format!("width:calc({} * {zoom} / 100);max-width:none", d.width()),
+    match device.size() {
+        None => "width:100%".to_owned(),
+        Some((w, h)) => {
+            let scale = f64::from(zoom) / 100.0;
+            format!(
+                "width:{:.2}px;height:{:.2}px;max-width:none;margin-block:auto",
+                f64::from(w) * scale,
+                f64::from(h) * scale
+            )
+        }
     }
 }
 
@@ -2970,20 +3010,23 @@ fn zoom_box(device: Device, zoom: u32) -> String {
 /// is never narrowed by the pane (`max-width:none`): its page must see the
 /// device width.
 fn zoomed(device: Device, zoom: u32) -> String {
-    if zoom == 100 {
-        return match device {
-            Device::Desktop => format!("width:{}", device.width()),
-            d => format!("width:{};max-width:none", d.width()),
-        };
-    }
-    let width = match device {
-        Device::Desktop => format!("calc(100% * 100 / {zoom})"),
-        d => d.width().to_owned(),
+    let scale = if zoom == 100 {
+        String::new()
+    } else {
+        format!(
+            ";transform:scale({});transform-origin:0 0",
+            f64::from(zoom) / 100.0
+        )
     };
-    format!(
-        "width:{width};max-width:none;height:calc(100% * 100 / {zoom});transform:scale({});transform-origin:0 0",
-        f64::from(zoom) / 100.0
-    )
+    match device.size() {
+        // Width and height: the page's `100vh` and orientation are the
+        // device's, whatever the window (#552).
+        Some((w, h)) => format!("width:{w}px;height:{h}px;max-width:none{scale}"),
+        None if zoom == 100 => "width:100%".to_owned(),
+        None => format!(
+            "width:calc(100% * 100 / {zoom});max-width:none;height:calc(100% * 100 / {zoom}){scale}"
+        ),
+    }
 }
 
 /// How long after its frame loads a deck has to say `od:deck-ready`, ms.
@@ -3417,17 +3460,26 @@ mod tests {
     }
 
     #[test]
-    fn a_zoomed_frame_lays_out_at_device_size_and_scales() {
+    fn a_device_frame_lays_out_at_the_device_size_both_ways_and_scales() {
         assert_eq!(zoomed(Device::Desktop, 100), "width:100%");
         assert_eq!(
+            zoomed(Device::Desktop, 50),
+            "width:calc(100% * 100 / 50);max-width:none;height:calc(100% * 100 / 50);transform:scale(0.5);transform-origin:0 0"
+        );
+        // Portrait at any window: the height is the device's, not the pane's (#552).
+        assert_eq!(
+            zoomed(Device::Tablet, 100),
+            "width:820px;height:1180px;max-width:none"
+        );
+        assert_eq!(
             zoomed(Device::Phone, 50),
-            "width:390px;max-width:none;height:calc(100% * 100 / 50);transform:scale(0.5);transform-origin:0 0"
+            "width:390px;height:844px;max-width:none;transform:scale(0.5);transform-origin:0 0"
         );
         assert_eq!(
             zoom_box(Device::Phone, 50),
-            "width:calc(390px * 50 / 100);max-width:none"
+            "width:195.00px;height:422.00px;max-width:none;margin-block:auto"
         );
-        assert_eq!(zoomed(Device::Tablet, 100), "width:820px;max-width:none");
+        assert_eq!(zoom_box(Device::Desktop, 50), "width:100%");
     }
 
     #[test]
@@ -3451,55 +3503,88 @@ mod tests {
     }
 
     #[test]
-    fn a_device_wider_than_the_stage_is_scaled_to_fit() {
-        // 1360 px window: a 650 px stage shows Tablet at 79 %.
-        assert_eq!(fit_zoom(Device::Tablet, 100, 650.0), 79);
-        assert_eq!(fit_zoom(Device::Tablet, 125, 650.0), 79);
-        assert_eq!(fit_zoom(Device::Tablet, 50, 650.0), 50);
-        assert_eq!(fit_zoom(Device::Tablet, 100, 1200.0), 100);
-        assert_eq!(fit_zoom(Device::Phone, 100, 650.0), 100);
-        // Desktop follows the pane; an unmeasured stage keeps the zoom.
-        assert_eq!(fit_zoom(Device::Desktop, 125, 650.0), 125);
-        assert_eq!(fit_zoom(Device::Tablet, 100, 0.0), 100);
+    fn a_device_fits_the_stage_both_ways_and_may_fit_above_100() {
+        // 1360 × 860 window: a 650 × 640 stage. Tablet's height decides.
+        assert_eq!(fit_cap(Device::Tablet, (650.0, 640.0)), Some(54));
+        assert_eq!(fit_cap(Device::Phone, (650.0, 640.0)), Some(75));
+        // A wide, tall stage: Phone fits at 181 %, not 100 (#553).
+        assert_eq!(fit_cap(Device::Phone, (706.0, 2000.0)), Some(181));
+        // Desktop follows the pane; a stage not measured (or hidden, one
+        // side 0) has no fit, rather than a frame shrunk to 1 %.
+        assert_eq!(fit_cap(Device::Desktop, (650.0, 640.0)), None);
+        assert_eq!(fit_cap(Device::Phone, (0.0, 0.0)), None);
+        assert_eq!(fit_cap(Device::Phone, (650.0, 0.0)), None);
+        assert_eq!(fit_cap(Device::Phone, (1.0, 1.0)), Some(1));
+        // Shown: the chosen zoom under the fit, or as chosen past it.
+        assert_eq!(shown_zoom(100, Some(54), None), 54);
+        assert_eq!(shown_zoom(100, Some(181), None), 100);
+        assert_eq!(shown_zoom(125, Some(54), Some(100)), 125);
+        assert_eq!(shown_zoom(125, None, None), 125);
+    }
+
+    /// Every cell of: zoom chosen {under, at, over} the fit × past the fit
+    /// {no, yes} × {+, −} × fit {device, Desktop, not measured}.
+    #[test]
+    fn zoom_moves_from_the_size_shown_and_past_the_fit() {
+        // (chosen, fit, past the fit, up, the zoom and past the fit after)
+        type Case = (
+            u32,
+            Option<u32>,
+            Option<u32>,
+            bool,
+            Option<(u32, Option<u32>)>,
+        );
+        let cases: [Case; 22] = [
+            // chosen under the fit (Phone in a tall pane, cap 181).
+            (100, Some(181), None, true, Some((125, None))),
+            (150, Some(181), None, true, Some((200, Some(150)))),
+            (100, Some(181), None, false, Some((75, None))),
+            // chosen at the fit.
+            (75, Some(75), None, true, Some((100, Some(75)))),
+            (75, Some(75), None, false, Some((67, None))),
+            // chosen over the fit, so shown at it: + goes past it, from
+            // the size shown (Desktop's 150 % on a Phone that fits at 140).
+            (150, Some(140), None, true, Some((150, Some(150)))),
+            (100, Some(79), None, true, Some((100, Some(100)))),
+            (100, Some(79), None, false, Some((75, None))),
+            // past the fit: + on to the largest step, − back down, and
+            // out of it once the step fits.
+            (100, Some(79), Some(100), true, Some((125, Some(100)))),
+            (200, Some(79), Some(100), true, None),
+            (125, Some(79), Some(100), false, Some((100, Some(100)))),
+            (100, Some(79), Some(100), false, Some((75, None))),
+            // A fit below the smallest step (QA-024): + to 50, − back to
+            // the fit and the zoom chosen before; − at the fit does nothing.
+            (100, Some(35), None, true, Some((50, Some(100)))),
+            (50, Some(35), Some(100), true, Some((67, Some(100)))),
+            (67, Some(35), Some(100), false, Some((50, Some(100)))),
+            (50, Some(35), Some(100), false, Some((100, None))),
+            (100, Some(35), None, false, None),
+            // Desktop: the plain steps, clamped at both ends.
+            (100, None, None, true, Some((125, None))),
+            (200, None, None, true, None),
+            (50, None, None, false, None),
+            // Not measured: steps, past_fit as it was.
+            (125, None, Some(100), false, Some((100, Some(100)))),
+            (50, None, Some(100), false, None),
+        ];
+        for (chosen, cap, past, up, want) in cases {
+            assert_eq!(
+                zoom_move(chosen, cap, past, up),
+                want,
+                "zoom {chosen}, fit {cap:?}, past {past:?}, up {up}"
+            );
+        }
     }
 
     #[test]
-    fn zoom_steps_from_the_size_shown_and_stops_at_the_fit() {
-        // Tablet shown at 79 %: + would not grow it, - goes to 75 %.
-        assert_eq!(next_zoom(100, Some(79), true), None);
-        assert_eq!(next_zoom(125, Some(79), false), Some(75));
-        assert_eq!(next_zoom(75, Some(79), true), Some(100));
-        // Desktop: the plain steps, clamped at both ends.
-        assert_eq!(next_zoom(100, None, true), Some(125));
-        assert_eq!(next_zoom(200, None, true), None);
-        assert_eq!(next_zoom(50, None, false), None);
-    }
-
-    #[test]
-    fn a_frame_fit_below_the_steps_zooms_past_the_fit_and_back() {
-        // Tablet on a phone: fit at 35 %. + goes past it to 50 %, then on.
-        // It keeps the zoom chosen before (100 %).
-        assert_eq!(zoom_move(100, Some(35), None, true), Some((50, Some(100))));
-        assert_eq!(
-            zoom_move(50, Some(35), Some(100), true),
-            Some((67, Some(100)))
-        );
-        assert_eq!(
-            zoom_move(67, Some(35), Some(100), false),
-            Some((50, Some(100)))
-        );
-        // − from the smallest step comes back to the fit and that zoom.
-        assert_eq!(zoom_move(50, Some(35), Some(100), false), Some((100, None)));
-        assert_eq!(zoom_move(100, Some(35), None, false), None);
-        // A wider pane (or Desktop) goes back to it too; a narrow one stays.
-        assert_eq!(leave_past_fit(Some(79), Some(100)), Some(100));
-        assert_eq!(leave_past_fit(None, Some(75)), Some(75));
-        assert_eq!(leave_past_fit(Some(40), Some(100)), None);
-        assert_eq!(leave_past_fit(Some(79), None), None);
-        // A fit within the steps still stops + (the tooltip says why).
-        assert_eq!(zoom_move(100, Some(79), None, true), None);
-        assert!(fit_stops_zoom_in(100, Some(79), None));
-        assert!(!fit_stops_zoom_in(200, None, None));
-        assert!(!fit_stops_zoom_in(100, Some(35), None));
+    fn past_the_fit_ends_when_the_frame_fits_or_on_desktop_not_while_hidden() {
+        // The pane grew so the zoom shown fits: no scrolling, same size.
+        assert_eq!(leaves_past_fit(Device::Phone, 125, Some(140)), Some(true));
+        assert_eq!(leaves_past_fit(Device::Phone, 125, Some(125)), Some(true));
+        assert_eq!(leaves_past_fit(Device::Phone, 125, Some(79)), Some(false));
+        assert_eq!(leaves_past_fit(Device::Desktop, 125, None), Some(true));
+        // The pane hidden (0 × 0): the zoom chosen stays for its return.
+        assert_eq!(leaves_past_fit(Device::Tablet, 125, None), None);
     }
 }

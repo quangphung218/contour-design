@@ -1138,7 +1138,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
    must not run past the edge. The dividers go; the zoom value stays, since
    it is the reset button and the only readout of the level. */
 @container preview (max-width: 680px) {
-  .preview-head .head-divider { display: none; }
+  .preview-head .head-divider, .preview-head .device-size { display: none; }
   .preview-head .zoom-value { min-width: 38px; padding: 0; }
 }
 @container preview (max-width: 560px) {
@@ -1151,11 +1151,13 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
    and zoom tools wait behind More and wrap onto a second row when it opens.
    The file name is in the tab above. */
 .preview-more { display: none; }
+/* The size the page lays out at, beside the device buttons (#554). */
+.device-size { flex: none; color: var(--color-text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 480px) {
   .preview-head { flex-wrap: wrap; height: auto; min-height: 44px; padding-block: var(--space-1); }
   .preview-head > .preview-more { display: inline-flex; margin-left: auto; }
   .preview-head > .spacer { display: none; }
-  .preview-head:not(.tools-open) > :is(.reload-preview, .tool-bar, .head-divider, .zoom, .tool-more, [data-testid="show-files"]) { display: none; }
+  .preview-head:not(.tools-open) > :is(.reload-preview, .tool-bar, .head-divider, .zoom, .tool-more, [data-testid="show-files"]), .preview-head > .device-size { display: none; }
   /* Opened, they go after a line break, so More stays put on the first row. */
   .preview-head > :is(.reload-preview, .tool-bar, .head-divider, .zoom, .tool-more, [data-testid="show-files"]) { order: 1; }
   .preview-head.tools-open::before { content: ""; order: 1; flex-basis: 100%; }
@@ -1409,6 +1411,12 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .side-fab[data-news="live"] .fab-dot { animation: pulse 1.4s var(--ease-out) infinite; }
 /* Open, the panel takes its place. */
 .side-fab[aria-expanded="true"], .preview.presenting > .side-fab { visibility: hidden; }
+/* The button sits in a gutter at the stage's right, wherever CSS moves it
+   below: it never covers the page's bottom-right corner (#554). Kept while
+   the panel is open, so opening it does not resize the page. */
+@media (min-width: 481px) {
+  .preview:has(> .side-fab):not(.presenting) .preview-stage { padding-right: calc(48px + 2 * var(--space-4)); }
+}
 /* Clear of the preview's own panels (History 292 px, a tool panel 316 px): beside them… */
 .preview:has(.preview-body > .versions) > .side-fab { right: calc(316px + var(--space-4)); }
 @container preview (max-width: 760px) {
