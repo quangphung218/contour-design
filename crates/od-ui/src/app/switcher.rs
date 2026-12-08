@@ -78,7 +78,9 @@ pub fn QuickSwitcher(ctx: StudioCtx) -> impl IntoView {
 /// The search field and list the quick switcher and the command palette
 /// share: typing filters `results`, the arrows move through them, Enter
 /// or a click picks one, Esc closes. The input is a combobox that names
-/// the option it is on (`aria-activedescendant`).
+/// the option it is on (`aria-activedescendant`). A modal dialog: the page
+/// behind is inert, Tab stays inside, and focus goes back to the opener
+/// (`focus::modal_while_open`, #547).
 #[component]
 pub fn QuickList<T, I, IV, P, C, E>(
     query: RwSignal<String>,
@@ -99,9 +101,6 @@ pub fn QuickList<T, I, IV, P, C, E>(
     on_close: C,
     /// The line shown when nothing matches.
     empty: E,
-    /// `aria-modal` on the dialog (the palette).
-    #[prop(optional)]
-    modal: bool,
     /// Under the list (the palette's key hints).
     #[prop(optional, into)]
     foot: Option<ViewFn>,
@@ -116,6 +115,8 @@ where
 {
     let selected = RwSignal::new(0usize);
     let input = NodeRef::<leptos::html::Input>::new();
+    let dialog = NodeRef::<leptos::html::Div>::new();
+    let modal = super::focus::modal_while_open(dialog);
     Effect::new(move |_| {
         if let Some(el) = input.get() {
             let _ = el.focus();
@@ -137,20 +138,23 @@ where
                 ev.prevent_default();
                 let i = selected.get_untracked();
                 if let Some(x) = results.with_untracked(|r| r.get(i).cloned()) {
+                    // The page is no longer behind a modal when the pick
+                    // runs (a palette action that toggles or focuses it).
+                    modal.release();
                     pick_key(x);
                 }
             }
-            "Escape" => {
-                ev.prevent_default();
-                on_close();
-            }
-            _ => {}
+            // Esc and Tab: one handler on the dialog, none on the input
+            // inside it (an Enter that closes the list would drop the
+            // dialog's listener while the key still bubbles to it).
+            _ => super::focus::modal_keys(&ev, on_close),
         }
     };
     view! {
         <div class="overlay">
             <div class="modal-backdrop" aria-hidden="true" on:click=move |_| on_close()></div>
-            <div class=class role="dialog" aria-modal=modal.then_some("true") aria-label=label data-testid=testid>
+            <div class=class role="dialog" aria-modal="true" aria-label=label data-testid=testid
+                tabindex="-1" node_ref=dialog on:keydown=on_key>
                 <div class="switcher-search">
                     {icon(glyph)}
                     <input
@@ -170,7 +174,6 @@ where
                             query.set(event_target_value(&ev));
                             selected.set(0);
                         })
-                        on:keydown=on_key
                     />
                     <kbd>"Esc"</kbd>
                 </div>
@@ -200,6 +203,7 @@ where
                                         // must not reach its handlers, gone with it.
                                         on:click=move |ev| {
                                             ev.stop_propagation();
+                                            modal.release();
                                             on_pick(x.clone());
                                         }
                                     >

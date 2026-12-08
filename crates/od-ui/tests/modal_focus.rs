@@ -1,38 +1,27 @@
 //! A modal dialog keeps the focus while it is open and gives it back when
-//! it closes: `lib_ui::Modal` makes the page behind it `inert`, sends Tab
-//! round its own controls, and returns the focus to the opener (e2e
-//! `library.e2e.mjs` "dialog focus"). A dialog built by hand with
-//! `aria-modal="true"` gets none of that: Tab walks out to the page behind
-//! the backdrop, where Esc no longer closes it.
+//! it closes: the page behind it is `inert`, Tab goes round its own
+//! controls, Esc closes it, and the focus returns to the opener (e2e
+//! `library.e2e.mjs` "dialog focus", `a11y.e2e.mjs` "modal dialogs keep
+//! the focus"). A dialog built by hand with `aria-modal="true"` gets none
+//! of that: Tab walks out to the page behind the backdrop, where Esc no
+//! longer closes it (#547: the command palette, the quick switcher, the
+//! composer's image preview).
 //!
-//! Every dialog over the page under `src/app` outside `lib_ui.rs` is
-//! listed in [`KEPT`] with how many its file has and why it may stay. A
+//! The shared parts are `focus::modal_while_open` (inert page, focus back)
+//! and `focus::modal_keys` (Esc, Tab round), used by `lib_ui::Modal` and
+//! by the few dialogs that are not a `Modal`. Every file under `src/app`
+//! with N dialogs over the page calls each of them at least N times. A
 //! dialog over the page is found by its shape, not only by the attribute a
 //! hand-built one may lack: an `aria-modal="true"`, or a `class="overlay…"`
-//! with a `role="dialog"` (or `alertdialog`) on it or right inside it (the
-//! quick switcher has no `aria-modal`). A new one, one more in a listed
-//! file, or a listed one gone fails the test: a new modal uses `Modal`, or
-//! is a decision written here.
+//! with a `role="dialog"` (or `alertdialog`) on it or right inside it.
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// `(file under src/app, times, why)`.
-const KEPT: &[(&str, usize, &str)] = &[
-    (
-        "composer.rs",
-        1,
-        "image preview over the composer; not moved to Modal yet (composer area)",
-    ),
-    (
-        "switcher.rs",
-        1,
-        "`QuickList` (quick switcher, command palette): a combobox whose list takes arrow keys, \
-         Tab is not its way round",
-    ),
-];
+/// The calls a file with a dialog over the page makes, once per dialog.
+const PARTS: [&str; 2] = ["modal_while_open(", "modal_keys("];
 
 /// How far after an overlay's `class="overlay` its `role="dialog"` may
 /// be (whitespace removed): the overlay's own tag and the next one.
@@ -58,52 +47,92 @@ fn dialogs(text: &str) -> usize {
     windows.len() + lone_modals
 }
 
-fn scan(dir: &Path, found: &mut BTreeMap<String, usize>) {
+/// `text` with its `//` comments left out.
+fn code(text: &str) -> String {
+    text.lines()
+        .map(|l| l.split_once("//").map_or(l, |(c, _)| c))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// How many times the code of `text` calls `part` (its definition left out).
+fn calls(text: &str, part: &str) -> usize {
+    let code = code(text);
+    code.matches(part).count() - code.matches(&format!("fn {part}")).count()
+}
+
+/// What is wrong with a file of `text`: a dialog over the page with no
+/// shared part of its own.
+fn missing(text: &str) -> Vec<String> {
+    let n = dialogs(text);
+    PARTS
+        .iter()
+        .filter(|p| calls(text, p) < n)
+        .map(|p| format!("{n} dialog(s), {} call(s) of {p}…)", calls(text, p)))
+        .collect()
+}
+
+fn scan(dir: &Path, found: &mut BTreeMap<String, Vec<String>>, dialogs_seen: &mut usize) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            scan(&path, found);
+            scan(&path, found, dialogs_seen);
             continue;
         }
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name == "lib_ui.rs" {
-            continue;
-        }
-        let n = dialogs(&std::fs::read_to_string(&path).unwrap());
-        if n > 0 {
-            *found.entry(name).or_default() += n;
+        let text = std::fs::read_to_string(&path).unwrap();
+        *dialogs_seen += dialogs(&text);
+        let problems = missing(&text);
+        if !problems.is_empty() {
+            found.insert(name, problems);
         }
     }
 }
 
 #[test]
-fn every_modal_dialog_is_the_shared_one_or_listed() {
+fn every_modal_dialog_uses_the_shared_focus_parts() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
     let mut found = BTreeMap::new();
-    scan(&app, &mut found);
-    let kept: BTreeMap<String, usize> = KEPT
+    let mut seen = 0;
+    scan(&app, &mut found, &mut seen);
+    // `Modal`, the palette and switcher (`QuickList`), the image preview.
+    assert!(seen >= 3, "the scan lost the dialogs it is for: {seen}");
+    let problems: Vec<String> = found
         .iter()
-        .map(|(file, n, _)| ((*file).to_owned(), *n))
+        .flat_map(|(file, p)| p.iter().map(move |p| format!("{file}: {p}")))
         .collect();
-    let mut problems = Vec::new();
-    for (file, n) in &found {
-        match kept.get(file) {
-            None => problems.push(format!(
-                "{file}: {n} dialog(s) over the page built by hand; use lib_ui::Modal (focus stays in it) or list it in KEPT with why"
-            )),
-            Some(k) if k != n => problems.push(format!("{file}: {n} dialog(s), KEPT says {k}")),
-            Some(_) => {}
-        }
-    }
-    for file in kept.keys().filter(|f| !found.contains_key(*f)) {
-        problems.push(format!(
-            "{file}: listed in KEPT but has no dialog over the page now; drop it"
-        ));
-    }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(
+        problems.is_empty(),
+        "a dialog over the page must keep the focus: use lib_ui::Modal, or call \
+         focus::modal_while_open and focus::modal_keys (#547)\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn a_dialog_without_the_shared_parts_is_found() {
+    let bare = r#"view! { <div class="overlay center" role="dialog" aria-modal="true"></div> }"#;
+    assert_eq!(missing(bare).len(), 2, "neither part");
+    let one = format!("super::focus::modal_while_open(dialog);\n{bare}");
+    assert_eq!(missing(&one).len(), 1, "no modal_keys");
+    let both = format!(
+        "super::focus::modal_while_open(dialog);\n{bare}\non:keydown=move |ev| super::focus::modal_keys(&ev, close)"
+    );
+    assert!(missing(&both).is_empty());
+    let commented = format!("// modal_while_open(dialog); modal_keys(&ev, c)\n{bare}");
+    assert_eq!(
+        missing(&commented).len(),
+        2,
+        "a call in a comment is no call"
+    );
+    let defined =
+        format!("pub fn modal_while_open(d: X) {{}}\npub fn modal_keys(e: X) {{}}\n{bare}");
+    assert_eq!(missing(&defined).len(), 2, "a definition is no call");
+    let two = format!("{both}\n{bare}");
+    assert_eq!(missing(&two).len(), 2, "two dialogs, one of each call");
 }
 
 /// The shapes the scan finds, and the popover it leaves alone.
@@ -127,18 +156,42 @@ fn a_dialog_over_the_page_is_found_by_its_shape() {
 }
 
 #[test]
-fn the_shared_modal_keeps_the_focus() {
-    // The three parts the e2e checks, so a refactor of `Modal` keeps them.
-    let src =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/lib_ui.rs"))
-            .unwrap();
-    let modal = &src[src.find("pub fn Modal(").unwrap()..src.find("pub fn from_dialog").unwrap()];
+fn the_shared_parts_keep_the_focus() {
+    // The parts the e2e checks, so a refactor keeps them.
+    let src = |f: &str| {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/app")
+                .join(f),
+        )
+        .unwrap()
+    };
+    let focus = src("focus.rs");
+    let body = |name: &str| {
+        let at = focus.find(&format!("pub fn {name}(")).unwrap();
+        let end = focus[at..].find("\n}\n").unwrap();
+        focus[at..at + end].to_owned()
+    };
+    let open = body("modal_while_open");
     for part in [
-        "return_focus_on_cleanup()",
+        "return_focus_to(",
         "ModalStack::open(",
         "ModalStack::close(",
+    ] {
+        assert!(open.contains(part), "modal_while_open lost {part}");
+    }
+    let keys = body("modal_keys");
+    for part in [
+        "\"Escape\"",
+        "stop_propagation()",
+        "\"Tab\"",
         "tab_round(&el",
     ] {
+        assert!(keys.contains(part), "modal_keys lost {part}");
+    }
+    let lib = src("lib_ui.rs");
+    let modal = &lib[lib.find("pub fn Modal(").unwrap()..lib.find("pub fn from_dialog").unwrap()];
+    for part in PARTS {
         assert!(modal.contains(part), "lib_ui::Modal lost {part}");
     }
 }

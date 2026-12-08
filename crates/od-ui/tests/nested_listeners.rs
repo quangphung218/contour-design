@@ -35,6 +35,30 @@ type Kept = (
 
 const KEPT: &[Kept] = &[
     (
+        "app/chat_view.rs",
+        "ChatPane",
+        "keydown",
+        1,
+        "the \"+\" menu's arrows (`menu_keys`) around its folder dialog (a `Modal`): the dialog's Esc \
+         stops at the dialog, and `menu_keys` leaves keys from a dialog inside the menu alone",
+    ),
+    (
+        "app/home.rs",
+        "Home",
+        "keydown",
+        1,
+        "the \"+\" menu's arrows (`menu_keys`) around Home's items and their dialogs: the dialogs' Esc \
+         stops at the dialog, and `menu_keys` leaves keys from a dialog inside the menu alone",
+    ),
+    (
+        "app/home.rs",
+        "ChipRow",
+        "keydown",
+        1,
+        "the chips' arrows (`group_keys`) around the More menu's arrows (`menu_keys`): neither closes \
+         anything, and the menu's items are no `radio` the chips' arrows would move to",
+    ),
+    (
         "app/compare.rs",
         "CompareView",
         "keydown",

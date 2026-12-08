@@ -283,11 +283,15 @@ try {
   }, b64);
   await page.locator('[data-testid="attachment-chip"]', { hasText: 'pasted.png' }).waitFor();
   await page.locator('[data-testid="attachment-chip"]', { hasText: 'dropped.txt' }).waitFor();
-  // Preview of an attached image opens and closes with Esc.
-  await page.locator('[data-testid="attachment-chip"]', { hasText: 'button.png' }).locator('.thumb').click();
+  // Preview of an attached image opens and closes with Esc, or a click.
+  const thumb = page.locator('[data-testid="attachment-chip"]', { hasText: 'button.png' }).locator('.thumb');
+  await thumb.click();
   await page.getByTestId('attachment-preview').waitFor();
-  await page.getByTestId('attachment-preview').press('Escape').catch(() => {});
+  await page.keyboard.press('Escape');
+  await page.getByTestId('attachment-preview').waitFor({ state: 'detached' });
+  await thumb.click();
   await page.getByTestId('attachment-preview').click();
+  await page.getByTestId('attachment-preview').waitFor({ state: 'detached' });
   await composer.fill('look at these');
   await composer.press('Enter');
   await lastTurnDone(2);

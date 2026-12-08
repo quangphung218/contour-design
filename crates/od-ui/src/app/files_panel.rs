@@ -981,7 +981,8 @@ fn RowMenu(ctx: StudioCtx, ui: FilesUi, key: String) -> impl IntoView {
             </button>
             <Show when=move || open.get()>
                 <MenuScrim on_close=move || close()/>
-                <div class="menu" role="menu" data-testid="row-menu-list" style=move || pos.get()>{items.clone()}</div>
+                <div class="menu" role="menu" data-testid="row-menu-list" aria-label=t(T::RowMenu) style=move || pos.get()
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>{items.clone()}</div>
             </Show>
         </div>
     }
@@ -1469,7 +1470,8 @@ pub fn TabLauncher(ctx: StudioCtx) -> impl IntoView {
             </button>
             <Show when=move || ui.launcher.get()>
                 <MenuScrim on_close=move || close()/>
-                <div class="menu left" role="menu" data-testid="tab-launcher-menu" style=move || pos.get()>
+                <div class="menu left" role="menu" data-testid="tab-launcher-menu" aria-label=t(T::NewTab) style=move || pos.get()
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
                     <button class="menu-item" role="menuitem" data-testid="launch-open-file" on:click=move |_| { close(); ctx.switcher_open.set(true); }>
                         {icon(Glyph::Search)}{t(T::OpenFileEllipsis)}<span class="menu-hint">{format!("{}P", super::shortcuts::modifier())}</span>
                     </button>

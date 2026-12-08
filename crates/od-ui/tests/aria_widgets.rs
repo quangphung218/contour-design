@@ -267,6 +267,73 @@ fn broken(files: &[(String, String)]) -> Vec<String> {
     found
 }
 
+/// The calls that open a menu the WAI-ARIA way (focus on its first item,
+/// Esc closes it, focus back on its button): one per `role="menu"` in a file.
+const MENU_OPENERS: [&str; 2] = ["MenuScrim", "MenuFocus"];
+
+/// `file:line: why` of every `role="menu"` in `files` that the arrow keys
+/// would not move through (#548): its tag needs an `on:keydown` that calls
+/// `focus::menu_keys`, and its file a [`MENU_OPENERS`] per menu.
+fn menus_broken(files: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (name, src) in files {
+        let (text, kind) = lex(src);
+        let line = |at: usize| src[..at].matches('\n').count() + 1;
+        let literal = "\"menu\"";
+        let mut menus = 0;
+        let mut from = 0;
+        while let Some(off) = src[from..].find(literal) {
+            let at = from + off;
+            from = at + literal.len();
+            if kind[at] != Kind::Str || text[at] == b' ' {
+                continue; // inside a comment
+            }
+            let mut eq = at;
+            while eq > 0 && text[eq - 1].is_ascii_whitespace() {
+                eq -= 1;
+            }
+            let is_role_attr = eq > 0
+                && text[eq - 1] == b'='
+                && ends_with_word(String::from_utf8_lossy(&text[..eq - 1]).trim_end(), "role");
+            if !is_role_attr {
+                continue; // `aria-haspopup="menu"`, a "menu" string
+            }
+            let Some(tag) = tag_around(&text, &kind, at) else {
+                found.push(format!("{name}:{}: role=menu outside a view tag", line(at)));
+                continue;
+            };
+            menus += 1;
+            let keydown = attributes(&text, &kind, tag).iter().any(|a| a == "keydown");
+            let own: String = (tag.0..tag.1)
+                .filter(|&i| kind[i] == Kind::Code)
+                .map(|i| text[i] as char)
+                .collect();
+            if !keydown || !own.contains("menu_keys(") {
+                found.push(format!(
+                    "{name}:{}: role=menu without on:keydown calling focus::menu_keys",
+                    line(at)
+                ));
+            }
+        }
+        let code: String = (0..text.len())
+            .filter(|&i| kind[i] == Kind::Code)
+            .map(|i| text[i] as char)
+            .collect();
+        let openers: usize = MENU_OPENERS
+            .iter()
+            .map(|o| {
+                code.matches(&format!("{o} ")).count() + code.matches(&format!("{o}/")).count()
+            })
+            .sum();
+        if openers < menus {
+            found.push(format!(
+                "{name}: {menus} role=menu, {openers} MenuScrim/MenuFocus (focus in on open, Esc, focus back)"
+            ));
+        }
+    }
+    found
+}
+
 fn sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -356,4 +423,88 @@ fn the_scan_sees_every_way_a_role_is_written() {
     assert_eq!(n(r#"let r = "combobox"; view! { <input role=r/> }"#), 1);
     assert_eq!(n(r#"el.set_attribute("role", "listbox")"#), 1);
     assert_eq!(n("<input aria-controls=x/>\n<input role=\"combobox\"/>"), 1);
+}
+
+#[test]
+fn every_menu_takes_the_arrow_keys_and_the_focus() {
+    let files = sources();
+    let found = menus_broken(&files);
+    assert!(
+        found.is_empty(),
+        "a role=menu promises the WAI-ARIA menu keys (#548):\n{}",
+        found.join("\n")
+    );
+    let menus: usize = files
+        .iter()
+        .map(|(_, t)| t.matches("role=\"menu\"").count())
+        .sum();
+    assert!(menus >= 10, "the scan lost the menus it is for: {menus}");
+}
+
+#[test]
+fn the_menu_scan_sees_every_way_a_menu_is_written() {
+    let n = |src: &str| menus_broken(&[("x.rs".to_owned(), src.to_owned())]).len();
+    let keys = "on:keydown=move |ev| super::focus::menu_keys(&ev, \".menu-item\")";
+    let scrim = "<MenuScrim on_close=close/>";
+    // Fine.
+    assert_eq!(
+        n(&format!("{scrim}<div class=\"menu\" role=\"menu\" {keys}>")),
+        0
+    );
+    assert_eq!(
+        n(&format!(
+            "<super::menu_scrim::MenuFocus menu=m on_close=c/>\n<div\n    role=\"menu\"\n    {keys}\n>"
+        )),
+        0
+    );
+    assert_eq!(
+        n(&format!(
+            "{scrim}<div role = \"menu\" on:keydown=move |ev| {{ focus::menu_keys(&ev, ITEMS) }}>"
+        )),
+        0
+    );
+    assert_eq!(n("<button aria-haspopup=\"menu\">"), 0, "not a menu");
+    assert_eq!(n("// <div role=\"menu\">"), 0, "a comment");
+    // Broken.
+    assert_eq!(
+        n(&format!("{scrim}<div class=\"menu\" role=\"menu\">")),
+        1,
+        "no keys"
+    );
+    assert_eq!(
+        n(&format!("<div class=\"menu\" role=\"menu\" {keys}>")),
+        1,
+        "no opener"
+    );
+    assert_eq!(
+        n(&format!("// {scrim}\n<div role=\"menu\" {keys}>")),
+        1,
+        "an opener in a comment"
+    );
+    assert_eq!(
+        n(&format!(
+            "{scrim}<div role=\"menu\" on:keydown=move |ev| close(&ev)>"
+        )),
+        1,
+        "a keydown that is not menu_keys"
+    );
+    assert_eq!(
+        n(&format!(
+            "{scrim}<div role=\"menu\" title=\"menu_keys(\" on:keydown=f>"
+        )),
+        1,
+        "menu_keys in a string"
+    );
+    assert_eq!(
+        n(&format!(
+            "{scrim}<div role=\"menu\" {keys}>\n<div role=\"menu\" {keys}>"
+        )),
+        1,
+        "two menus, one opener"
+    );
+    assert_eq!(
+        n(&format!("{scrim}<div role=\"menu\"\n    // {keys}\n>")),
+        1,
+        "keys in a comment"
+    );
 }

@@ -3,8 +3,8 @@
 
 use super::composer::{
     ContextChips, FilePicker, MentionArea, PENDING_ATTACHMENTS, PENDING_CONTEXT, PlusMenu,
-    SentFile, Sources, Upload, UploadState, UploadTray, admit, claim_uploads, close_outside,
-    settle_upload, upload_files,
+    SentFile, Sources, Upload, UploadState, UploadTray, admit, claim_uploads,
+    close_on_press_outside, settle_upload, upload_files,
 };
 use super::desktop;
 use super::ds_create::CreateFlow;
@@ -660,7 +660,9 @@ fn ChipRow(
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let wrap = NodeRef::<leptos::html::Div>::new();
-    close_outside(open, wrap);
+    // Esc is the menu's own (`MenuFocus`).
+    close_on_press_outside(open, wrap);
+    let menu = NodeRef::<leptos::html::Div>::new();
     let chip_button = move |c: Chip| {
         view! {
             <button
@@ -690,7 +692,9 @@ fn ChipRow(
                     {icon(Glyph::More)}{t(T::ChipMore)}
                 </button>
                 <Show when=move || open.get()>
-                    <div class="menu left" role="menu" data-testid="chip-menu">
+                    <super::menu_scrim::MenuFocus menu=menu on_close=move || open.set(false)/>
+                    <div class="menu left" role="menu" data-testid="chip-menu" aria-label=t(T::ChipMore) node_ref=menu
+                        on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
                         {Chip::ALL[Chip::PRIMARY.len()..].iter().map(|&c| view! {
                             <button class="menu-item" role="menuitemradio" data-testid="chip-option" data-chip=c.key()
                                 aria-checked=move || (chip.get() == c).to_string()

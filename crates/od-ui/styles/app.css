@@ -1635,6 +1635,10 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
 .attachment[data-state="uploading"], .attachment[data-state="waiting"] { color: var(--color-text-secondary); }
 .attachment[data-state="failed"] { color: var(--color-danger); background: var(--color-danger-soft); }
 .attachment-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The image preview's dialog holds the focus while it is open (#547); a
+   ring round the whole image would only hide its edge. */
+.overlay > .attachment-dialog { position: relative; display: flex; }
+.attachment-dialog:focus { outline: none; }
 .attachment-full { max-width: min(90vw, 1200px); max-height: 85vh; border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); background: var(--color-paper); }
 .turn-files { padding: var(--space-2); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--text-sm); }
 .turn-files-head { display: flex; align-items: baseline; gap: var(--space-2); padding: 0 var(--space-1) var(--space-1); }
