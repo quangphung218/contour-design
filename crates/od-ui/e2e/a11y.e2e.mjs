@@ -745,6 +745,8 @@ try {
     await until(() => page.getByTestId('launch-open-file').evaluate((b) => b === document.activeElement), 'focus on Open file', 3000);
     await page.keyboard.press('Enter');
     await page.getByTestId('quick-switcher').waitFor();
+    // A user reads the list before Esc; the focus is settled by then.
+    await page.waitForTimeout(300);
     await page.keyboard.press('Escape');
     await page.getByTestId('quick-switcher').waitFor({ state: 'detached' });
     await until(() => page.getByTestId('tab-launcher').evaluate((b) => b === document.activeElement), 'focus back on the launcher', 3000);

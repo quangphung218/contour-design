@@ -1445,8 +1445,16 @@ fn FileDialog(ctx: StudioCtx, ui: FilesUi, dialog: Dialog) -> impl IntoView {
 #[component]
 pub fn TabLauncher(ctx: StudioCtx) -> impl IntoView {
     let ui = FilesUi::get();
-    let close = move || ui.launcher.set(false);
     let button = NodeRef::<leptos::html::Button>::new();
+    // The focus goes to the "+" before the menu (and its focused item) goes:
+    // a dialog an item opens then takes the "+" as its opener, and Esc in
+    // that dialog brings the focus back there, not to the page body.
+    let close = move || {
+        if let Some(b) = button.get_untracked() {
+            let _ = b.focus();
+        }
+        ui.launcher.set(false);
+    };
     let pos = RwSignal::new(String::new());
     // Opened by click or Cmd/Ctrl+T: place the menu under the "+".
     Effect::new(move |_| {
