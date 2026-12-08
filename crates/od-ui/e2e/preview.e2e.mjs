@@ -5,7 +5,8 @@
 // Comments tab (list, images on a comment, anchor moved and lost, resolve,
 // images sent with the next message), the reload guard against a page that
 // names its own edit-key ids, the web-fonts notice (QA-110), and the
-// workspace recovery tip while the daemon is down. Every request leaving loopback is blocked and fails
+// workspace recovery tip while the daemon is down, the bridge snapshot
+// through the daemon (#550). Every request leaving loopback is blocked and fails
 // the test. Light and dark screenshots of the new screens go to
 // OD_E2E_SHOTS (default test-results/c1).
 //
@@ -239,6 +240,48 @@ try {
     await until(async () => (await notice.count()) === 0, 'notice gone after the fonts are dropped');
     await stays(async () => (await notice.count()) === 0, 'rewritten page stays without the notice');
     results.webFonts = 'notice on the page that links them, not on others, the code view or a rewrite without them';
+  }
+
+  // 0d. #550, #551: the bridge's snapshot through the real daemon. The
+  // frame (opaque origin, no connect-src) reads a relative image and a CSS
+  // background back through the preview scope's CORS, and the page's
+  // background fills the viewport under short content.
+  {
+    const sp = (await (await fetch(`${BASE}/api/projects`, json({ name: 'Snapshot' }))).json()).project.id;
+    const put = (name, content, encoding) => fetch(`${BASE}/api/projects/${sp}/files`, json({ name, content, overwrite: true, ...(encoding ? { encoding } : {}) }));
+    // 8×8 PNG, #0000ff.
+    await put('pic.png', 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEElEQVR4nGNgYPiPAw0pCQCpcD/BFMrqcwAAAABJRU5ErkJggg==', 'base64');
+    await put('index.html', `<!doctype html><html lang="en"><head><title>Snap</title></head><body style="margin:0;background:#111">
+<img id="pic" src="pic.png" alt="" style="position:absolute;left:10px;top:10px;width:40px;height:40px">
+<div style="position:absolute;left:60px;top:10px;width:40px;height:40px;background:url(pic.png) 0 0/40px 40px"></div></body></html>`);
+    await page.goto(`${BASE}/projects/${sp}`);
+    await frame.locator('#pic').waitFor();
+    await until(() => frame.locator('#pic').evaluate((i) => i.complete && i.naturalWidth > 0), 'the image shown in the frame');
+    const px = await page.evaluate(() => new Promise((resolve, reject) => {
+      const f = document.querySelector('iframe[data-testid="preview"]');
+      const id = 'e2e-snap';
+      const done = setTimeout(() => reject(new Error('no od:snapshot-result in 6 s')), 6000);
+      addEventListener('message', async function on(e) {
+        if (e.source !== f.contentWindow || !e.data || e.data.type !== 'od:snapshot-result' || e.data.requestId !== id) return;
+        removeEventListener('message', on);
+        clearTimeout(done);
+        if (!e.data.dataUrl || e.data.format !== 'png') return reject(new Error(JSON.stringify(e.data).slice(0, 300)));
+        const img = new Image();
+        img.src = e.data.dataUrl;
+        await img.decode();
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const g = c.getContext('2d');
+        g.drawImage(img, 0, 0);
+        const s = img.naturalWidth / e.data.width;
+        const at = (x, y) => '#' + [...g.getImageData(x * s, y * s, 1, 1).data.slice(0, 3)].map((v) => (v >> 4).toString(16)).join('');
+        resolve({ img: at(30, 30), bg: at(80, 30), below: at(20, e.data.height - 5) });
+      });
+      f.contentWindow.postMessage({ type: 'od:snapshot', requestId: id, format: 'png' }, '*');
+    }));
+    assert.deepEqual(px, { img: '#00f', bg: '#00f', below: '#111' }, 'snapshot through the daemon');
+    results.snapshot = 'a relative image and a CSS background read back through the daemon; the page background fills the frame';
   }
 
   // 1. A new project's first run writes a page (the later steps build on
