@@ -1417,10 +1417,13 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 @media (min-width: 481px) {
   .preview:has(> .side-fab):not(.presenting) .preview-stage { padding-right: calc(48px + 2 * var(--space-4)); }
 }
-/* Clear of the preview's own panels (History 292 px, a tool panel 316 px): beside them… */
+/* Clear of the preview's own panels (a tool panel 316 px, History 292 px):
+   beside them, inside the stage's gutter, so it stays off the frame… */
 .preview:has(.preview-body > .versions) > .side-fab { right: calc(316px + var(--space-4)); }
+.preview:has(.preview-body > .versions:not(.tool-panel)) > .side-fab { right: calc(292px + var(--space-4)); }
 @container preview (max-width: 760px) {
-  .preview:has(.preview-body > .versions) > .side-fab { right: max(var(--space-4), min(calc(316px + var(--space-4)), calc(100% - 48px - var(--space-4)))); }
+  .preview:has(.preview-body > .versions) > .side-fab,
+  .preview:has(.preview-body > .versions:not(.tool-panel)) > .side-fab { right: max(var(--space-4), min(calc(316px + var(--space-4)), calc(100% - 48px - var(--space-4)))); }
   /* …and above a tool panel that turned into a sheet under the page. */
   .preview:has(.preview-body > .tool-panel) > .side-fab { right: var(--space-4); bottom: calc(45% + var(--space-4)); }
 }
