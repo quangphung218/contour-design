@@ -1,12 +1,16 @@
 # Contributing to Contour
 
-Thanks for helping. This page covers how to get a working checkout, what to
-run before a pull request, how to write commit messages and how review works.
-The developer guide ([docs/development.md](docs/development.md)) has the
-details on the toolchain, crate layout and debugging. Everyone taking part
+This page is for people who send changes to Contour. Thank you for your help.
+It tells you how to get a working checkout and what to run before a pull request.
+It also tells you how to write commit messages and how review works.
+
+For details on the toolchain, crate layout, and debugging, see the developer
+guide ([docs/development.md](docs/development.md)). Everyone who takes part
 follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Getting set up
+
+To get a working checkout, run these commands:
 
 ```bash
 git clone https://github.com/quangphung218/contour-design.git
@@ -15,9 +19,11 @@ make setup      # checks the toolchain, prints the command for anything missing
 make run        # daemon + UI at http://127.0.0.1:7456
 ```
 
-`make help` lists every target.
+To see every target, run `make help`.
 
 ## Before you open a pull request
+
+Run these targets before you open a pull request:
 
 | Run | When | What it does |
 |---|---|---|
@@ -31,41 +37,57 @@ make run        # daemon + UI at http://127.0.0.1:7456
 
 Also:
 
-- Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for
-  anything a user would notice: one line, at most 25 words, starting with
-  a verb and ending with the PR number, such as "Fail exports within a
-  minute when Chrome quits, instead of waiting forever (#270)." Details go
-  in the pull request. `scripts/changelog-lint.sh` checks it.
-- Update the README or `docs/` when a command, flag or behaviour changes.
+- If a user can see the change, add a line under `## [Unreleased]` in
+  [CHANGELOG.md](CHANGELOG.md). The line has these rules:
+  - Write one line of 25 words or fewer.
+  - Start with a verb and end with the PR number. For example: "Fail exports
+    within a minute when Chrome quits, instead of waiting forever (#270)."
+  - Put the details in the pull request.
+
+  `scripts/changelog-lint.sh` checks the line.
+- If a command, flag, or behaviour changes, update the README or `docs/`.
+- Write docs in the style of [docs/writing-style.md](docs/writing-style.md).
+  Check them with `scripts/check-doc-sentences.py`.
 - Rust code follows the `rust-skills` guidelines in
   `.claude/skills/rust-skills` and the workspace lints in `Cargo.toml`
-  (`unsafe_code = "forbid"`, no `unwrap()` outside tests). `od-desktop`
-  alone denies `unsafe_code` instead and allows it in
-  `apps/desktop/src/js_dialogs.rs` (decision 7); it copies the other
-  workspace lints by hand, so change both together.
-- Behaviour is specified in [docs/spec.md](docs/spec.md); settled questions
-  are in [docs/decisions.md](docs/decisions.md). Propose a change to a
-  decision in the pull request description rather than working around it.
-- Nothing may reach the network except the agent or provider the user
-  configured. The e2e suite blocks every request that leaves loopback.
+  (`unsafe_code = "forbid"`, no `unwrap()` outside tests).
+- Only `od-desktop` denies `unsafe_code` instead. It allows `unsafe_code` in
+  `apps/desktop/src/js_dialogs.rs` (decision 7). It copies the other workspace
+  lints by hand. If you change the lints, change both places.
+- [docs/spec.md](docs/spec.md) specifies the behaviour.
+  [docs/decisions.md](docs/decisions.md) has the settled questions. Do not work
+  around a decision. Propose a change to it in the pull request description.
+- Do not let the app reach the network, except the agent or provider that the
+  user configured. The e2e suite blocks every request that leaves loopback.
 
 ## Commit messages
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
 in the Angular style. CI checks every commit of a pull request with
-commitlint ([commitlint.config.mjs](commitlint.config.mjs)); run
-`make commitlint` to check your branch against `main` locally.
+commitlint ([commitlint.config.mjs](commitlint.config.mjs)). To check your
+branch against `main` locally, run `make commitlint`.
 
-`make hooks` turns on a pre-push hook (`.githooks/pre-push`) for the CI
-reds that take seconds to catch. It checks the commit you push, in a
-checkout of its own (files not committed do not count), and prints the
-command that fixes each failure. On every push: commitlint, the CHANGELOG
-checks, `cargo fmt --all --check`, removed feature names
-(`scripts/stale-names.sh`) and `cargo deny check` (needs cargo-deny). When
-the branch changes them: doc links (`*.md`, `docs/`), licences and the
-workspace hack (`Cargo.toml`, `Cargo.lock`), and the script tests that name
-a changed script or workflow. About 10 seconds, up to a minute after a
-dependency change. Skip it once with `git push --no-verify`.
+`make hooks` turns on a pre-push hook (`.githooks/pre-push`). The hook finds
+the CI failures that take seconds to find. It checks the commit that you push,
+in a checkout of its own. Files that are not committed do not count. For each
+failure, it prints the command that fixes it.
+
+The hook runs these checks on every push:
+
+- commitlint.
+- The CHANGELOG checks.
+- `cargo fmt --all --check`.
+- Removed feature names (`scripts/stale-names.sh`).
+- `cargo deny check` (needs cargo-deny).
+
+The hook runs these checks only when the branch changes the related files:
+
+- Doc links (`*.md`, `docs/`).
+- Licences and the workspace hack (`Cargo.toml`, `Cargo.lock`).
+- The script tests that name a changed script or workflow.
+
+The hook takes about 10 seconds. After a dependency change, it takes up to a
+minute. To skip it once, run `git push --no-verify`.
 
 ```
 type(scope): subject
@@ -77,13 +99,14 @@ Optional footer: Fixes #123, BREAKING CHANGE: …
 
 - **type**: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`,
   `ci`, `style`, `chore`, `revert`.
-- **scope** (required): a crate directory name (`od-ui`, `od-server`,
-  `od-store`, …), `desktop` for `apps/desktop`, or one of `brand`, `e2e`,
-  `ci`, `docs`, `build`, `release`, `deps`.
+- **scope** (required): one of these values:
+  - A crate directory name (`od-ui`, `od-server`, `od-store`, and others).
+  - `desktop` for `apps/desktop`.
+  - One of `brand`, `e2e`, `ci`, `docs`, `build`, `release`, or `deps`.
 - **subject**: English, imperative, starts lowercase, no full stop, and the
   whole first line fits in 72 characters.
 - One logical change per commit. Split a branch into commits by kind
-  (build, ci, docs, fix) so each can be reviewed and reverted on its own.
+  (build, ci, docs, fix). Then you can review and revert each one alone.
 
 Examples:
 
@@ -96,20 +119,22 @@ docs(docs): translate the spec to english
 
 ## Review
 
-- Every change lands through a pull request into `main`; nobody pushes to
+- Every change goes into `main` through a pull request. Nobody pushes to
   `main` directly.
-- CI must be green: lint, Linux and Windows tests, e2e, cargo-deny, docs
-  links and commit messages. CI on pull requests does not run on macOS;
-  macOS runs at release time or on a manual run, so **`make ci` on macOS
-  is the main gate** there: say in the pull request that it passed.
-- A reviewer reads the diff against the spec and decisions, runs it when the
-  change is visible, and asks for tests for every new guard or bug fix.
-- Authors answer every comment, either with a change or with a reason.
-  Resolve threads only once the reviewer agrees.
+- CI must pass these checks: lint, Linux and Windows tests, e2e, cargo-deny,
+  docs links, and commit messages.
+- CI on pull requests does not run on macOS. macOS runs at release time or on
+  a manual run. Thus **`make ci` on macOS is the main gate** for macOS. Say in
+  the pull request that it passed.
+- A reviewer compares the diff with the spec and decisions. If the change is
+  visible, the reviewer runs it. The reviewer asks for tests for every new
+  guard or bug fix.
+- Authors answer every comment, with a change or with a reason.
+  Resolve a thread only after the reviewer agrees.
 
 ## Licence
 
-By contributing you agree that your work is released under the
-[Apache License 2.0](LICENSE), the licence of this project and of the
-original OpenDesign app. Content copied from elsewhere must keep its licence
-and be listed in [NOTICE](NOTICE).
+When you contribute, you agree to release your work under the
+[Apache License 2.0](LICENSE). This is the licence of this project and of the
+original OpenDesign app. If you copy content from a different source, keep its
+licence and add it to [NOTICE](NOTICE).

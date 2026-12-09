@@ -13,6 +13,7 @@
 - Original app source for comparison (read-only): `~/Documents/GitHub/open-design`.
 - Check: `make check` (fmt + clippy -D warnings + test).
 - Commits follow Conventional Commits; see CONTRIBUTING.md.
+- Docs (README, `docs/`): STE + Google style, `docs/writing-style.md`; check with `scripts/check-doc-sentences.py`.
 
 ## Before you push (each item cost a CI round in Nov 2026)
 

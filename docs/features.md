@@ -1,10 +1,13 @@
 # Features
 
-A tour of what Contour does, area by area, with the UI path and the CLI or
-API equivalent where there is one. Every feature here is scored in
-[parity.md](parity.md), which has the evidence (code and e2e steps) for each
-row. Commands assume a daemon on the default port; from a source checkout
-replace `od` with `cargo run -q -p od-cli --bin od --`.
+This page describes what Contour does, area by area. It is for anyone who wants the UI path to a feature and its CLI or API equivalent.
+
+[parity.md](parity.md) scores each feature on this page. It has the evidence (code and e2e steps) for each row.
+
+## Before you begin
+
+- The commands on this page need a daemon on the default port.
+- If you use a source checkout, replace `od` with `cargo run -q -p od-cli --bin od --`.
 
 ## Contents
 
@@ -27,43 +30,46 @@ replace `od` with `cargo run -q -p od-cli --bin od --`.
 
 ## Home and projects
 
-**Home** is where a design starts. Type a brief and press Enter: Contour
-creates the project and sends the first turn to the agent.
+**Home** is where a design starts. To start a design, do these steps:
 
-- **Output type** chips: Prototype, Slide deck and Motion in the row; Website
-  clone, Wireframe, Mobile app, Document, Image, Video, Audio, HyperFrames
-  and WebGL under **More**.
-- **Design system** and **template** pickers, plus a *Start from a
-  template* gallery.
-- **"+" menu** and **@ search** to attach files, plugins, skills and MCP
-  servers as context.
-- **Working directory** picker to point a project at an existing folder.
-- **Designs** (your recent projects) and **Templates** tabs under the brief,
-  and *Try an example* prompts.
+1. Type a brief on **Home**.
+2. Press Enter. Contour creates the project and sends the first turn to the agent.
 
-The left sidebar groups the screens: **Create** (Home, Projects, Templates),
-**Library** (Design systems, Skills, Plugins, Media) and **Automate**
-(Automations, Integrations). **Settings** sits at the bottom. A run's
-result shows where it happens: in the Studio chat, as a desktop notification
-and sound when the window is hidden, on its project card (**Failed** stays
-until the next run) and, for automations, on the routine's last run and
-history.
+Home has these controls:
 
-**Projects** (left rail) lists every project as a grid or a list, each
-card with its run status. Rename, duplicate, delete (also several at once),
-filter and sort; **Cmd/Ctrl+K** searches projects and conversations. Search ignores
-accents and case: `cai dat` finds *Cài đặt*.
+- **Output type** chips. The row shows Prototype, Slide deck, and Motion.
+  **More** shows Website clone, Wireframe, Mobile app, Document, Image, Video, Audio, HyperFrames, and WebGL.
+- **Design system** and **template** pickers, and a *Start from a template* gallery.
+- **"+" menu** and **@ search**. They attach files, plugins, skills, and MCP servers as context.
+- **Working directory** picker. It points a project at an existing folder.
+- **Designs** (your recent projects) and **Templates** tabs under the brief, and *Try an example* prompts.
 
-- **Delete** moves a project and its folder to the system Trash (Recycle Bin
-  on Windows), where you can put it back. A project opened from a folder
-  only leaves the list; its folder stays. Where there is no Trash (a network
-  volume, some Linux desktops), Contour asks before deleting permanently.
+The left sidebar groups the screens:
 
-- **Open a folder as a project**: File ▸ Open Folder… (Cmd+O) in the
-  desktop app, or the folder button on Projects.
-- **Import ZIP**: a Claude Design export becomes a project; its entry HTML
-  file is detected.
-- **Project instructions**: extra rules sent with every turn of that project.
+- **Create**: Home, Projects, Templates.
+- **Library**: Design systems, Skills, Plugins, Media.
+- **Automate**: Automations, Integrations.
+
+**Settings** is at the bottom of the sidebar.
+
+Contour shows the result of a run in these places:
+
+- In the Studio chat.
+- As a desktop notification and a sound, when the window is hidden.
+- On the project card. **Failed** stays on the card until the next run.
+- For automations, on the last run of the routine and in its history.
+
+**Projects** (left sidebar) shows every project as a grid or a list. Each card shows its run status.
+You can rename, duplicate, delete, filter, and sort projects. You can also delete several projects at once.
+**Cmd/Ctrl+K** searches projects and conversations. The search ignores accents and case: `cai dat` finds *Cài đặt*.
+
+- **Delete** moves a project and its folder to the system Trash (Recycle Bin on Windows). You can put it back from there.
+  A project opened from a folder only leaves the list. Its folder stays.
+  If there is no Trash (a network volume, some Linux desktops), Contour asks before it deletes permanently.
+- **Open a folder as a project**: use File ▸ Open Folder… (Cmd+O) in the desktop app.
+  You can also use the folder button on Projects.
+- **Import ZIP**: a Claude Design export becomes a project. Contour detects its entry HTML file.
+- **Project instructions**: extra rules that Contour sends with every turn of that project.
 
 ```bash
 od project create --name "Landing"        # prints "<project-id><TAB>Landing"
@@ -72,28 +78,30 @@ od project list
 
 ## Studio: chat
 
-The left pane of a project talks to the agent.
+The left pane of a project talks to the agent. It has these features:
 
-- Streaming text, thinking, tool rows and Markdown; **Stop** cancels the run
-  and every process it started.
-- A turn's plan, thinking and tool calls read as one foldable task, in the
-  order the agent did them, with its run time (counting up while it runs,
-  frozen once done); the reply and the files it wrote stay outside it.
-- Several **conversations** per project; **fork** from any message.
-- **Session modes** Ask, Plan and Design; a todo list with a *step N/M* pill.
-- **Composer**: attach or paste files, reference another project or local
-  code, pick a design system, `@` mentions, slash commands (`/mcp`,
-  `/search`), switch agent or model inline, queue messages and steer a
-  running turn.
-- **Question forms** when the agent needs an answer.
-- **Design Jury**: an optional critique pass after a run (`OD_CRITIQUE_ENABLED`
-  turns it on by default), with interrupt and replay.
-- **Project memory**: "Remember that…" saves facts the agent sees next time;
-  a toast confirms each save.
-- After a run, a warning appears when the agent produced no deliverable.
-- **Undo this turn**: the run's summary puts back every file the turn added,
-  changed or deleted, binary files too, and **Redo** applies it again. A
-  file edited since the turn is kept and listed as skipped.
+- Streaming text, thinking, tool rows, and Markdown. **Stop** cancels the run and every process that it started.
+- The plan, thinking, and tool calls of a turn show as one task that you can collapse.
+  They show in the order that the agent did them.
+  The task shows its run time. The time counts up while the turn runs and stops when the turn is done.
+  The reply and the files that the turn wrote stay outside the task.
+- Several **conversations** per project. You can **fork** from any message.
+- **Session modes** Ask, Plan, and Design, and a todo list with a *step N/M* pill.
+- **Composer**. In the composer, you can do these things:
+  - Attach or paste files.
+  - Reference another project or local code.
+  - Pick a design system.
+  - Use `@` mentions and slash commands (`/mcp`, `/search`).
+  - Switch the agent or the model inline.
+  - Queue messages and steer a running turn.
+- **Question forms**, when the agent needs an answer.
+- **Design Jury**: an optional critique pass after a run, with interrupt and replay.
+  `OD_CRITIQUE_ENABLED` turns it on by default.
+- **Project memory**: "Remember that…" saves facts that the agent sees next time. A toast confirms each save.
+- After a run, a warning shows if the agent produced no deliverable.
+- **Undo this turn**: the summary of the run puts back every file that the turn added, changed, or deleted.
+  This includes binary files. **Redo** applies the turn again.
+  If a file was edited after the turn, Contour keeps it and lists it as skipped.
 
 ```bash
 od run start --project <project-id> --agent claude --message "Landing page for a tea shop" --watch
@@ -103,32 +111,29 @@ od run cancel <run-id>
 
 ## Studio: preview and editing
 
-The right pane shows the design in a sandboxed iframe that reloads when a
-file changes.
+The right pane shows the design in a sandboxed iframe. The iframe reloads when a file changes.
 
-- **Preview / Code** toggle with syntax highlighting; device sizes Desktop,
-  Tablet, Mobile; zoom; reload; screenshot to clipboard or to the chat.
-- **Comment** mode: pin a comment on an element; it is attached to the next
-  turn. The Comments tab shows anchored, stale and lost comments, with images.
+- **Preview / Code** toggle, with syntax highlighting.
+- Device sizes (Desktop, Tablet, Mobile), zoom, and reload.
+- Screenshot to the clipboard or to the chat.
+- **Comment** mode: pin a comment on an element. Contour attaches it to the next turn.
+  The Comments tab shows anchored, stale, and lost comments, with images.
 - **Draw** on top of the preview (pen, box, text, undo/redo).
-- **Manual edit**: a layer tree and Content, Style, Attributes and HTML
-  panels write the change back to the source file. Elements that hold child
-  tags or are generated by scripts answer 409 with the reason.
-- **Inspect**, **Tweaks** (controls the artifact declares), **palette swap**
-  with 5 presets, and the **anti-slop lint** (purple gradients, emoji icons,
-  default indigo…). The lint also checks the rendered page's accessibility:
-  text contrast, images without `alt`, unnamed buttons, links and fields,
-  heading order and small targets, per slide in decks.
-- **Version history** per file (AI, manual, restore) with restore. A write over
-  a page keeps the text it replaced as a version. **Compare** two versions
-  side by side, overlaid with a slider, or as a source diff, and restore
-  either from there.
-- **Decks**: thumbnail rail, speaker notes, present in the tab, fullscreen,
-  a new tab or presenter mode.
-- Viewers for Markdown (Editor/Split/Preview), images, PDF, Office files,
-  video, audio and `.jsx`/`.tsx` React components.
-- **Finalize** writes a `DESIGN.md` package; **Hand off** builds a prompt
-  for another editor or framework, or continues in the CLI.
+- **Manual edit**: a layer tree and the Content, Style, Attributes, and HTML panels write the change back to the source file.
+  If an element holds child tags or a script generates it, the edit answers 409 with the reason.
+- **Inspect**, **Tweaks** (controls that the artifact declares), and **palette swap** with 5 presets.
+- **Anti-slop lint**: it finds purple gradients, emoji icons, default indigo, and similar patterns.
+  The lint also checks the accessibility of the rendered page. In a deck, it checks each slide.
+  It checks text contrast, images without `alt`, unnamed buttons, links, and fields, heading order, and small targets.
+- **Version history** per file (AI, manual, restore), with restore.
+  A write over a page keeps the text that it replaced as a version.
+  **Compare** shows two versions side by side, overlaid with a slider, or as a source diff.
+  You can restore either version from there.
+- **Decks**: thumbnail rail and speaker notes.
+  You can present in the tab, in fullscreen, in a new tab, or in presenter mode.
+- Viewers for Markdown (Editor/Split/Preview), images, PDF, Office files, video, audio, and `.jsx`/`.tsx` React components.
+- **Finalize** writes a `DESIGN.md` package.
+  **Hand off** builds a prompt for another editor or framework, or continues in the CLI.
 
 ```bash
 od lint <project-id> [file] --fail-on p1    # exit 1 on findings at p1 or worse
@@ -136,24 +141,22 @@ od lint <project-id> [file] --fail-on p1    # exit 1 on findings at p1 or worse
 
 ## Files, tabs and terminal
 
-- **File panel**: tree, breadcrumb, upload, drag and drop, paste as a file,
-  folders, move, download as ZIP, copy path, delete (to the Trash, as
-  projects); group by kind.
+- **File panel**: tree, breadcrumb, upload, drag and drop, and paste as a file.
+  It also has folders, move, download as ZIP, copy path, and delete (to the Trash, as for projects).
+  You can group files by kind.
 - **New sketch** and **new document** (Markdown from a template).
-- **Markdown and sketch editors** save as you type, but never over a newer
-  file: when the agent or another window wrote it since you opened it, the
-  editor says *Changed elsewhere* and offers **Reload** or **Save anyway**.
-  Leaving before you choose keeps your text in `<name> (unsaved copy)`.
-- **Tabs** for files, with a "+" launcher, Cmd/Ctrl+P quick switcher and
-  Cmd/Ctrl+1…9.
-- **Find in project** (Cmd/Ctrl+Shift+F) searches the text of every file,
-  ignoring case and accents, with whole-word and regex options; a result
-  opens the file at its line or shows the element in the preview.
-- **Terminal tab** (`>_`): your shell (or `OD_TERMINAL_SHELL`) in the
-  project folder, rendered by a bundled xterm.js. Full-screen programs such
-  as `vim` and `htop` work. Switching tabs or reloading keeps the shell
-  running and replays the scrollback; closing the tab stops the whole
-  process tree.
+- **Markdown and sketch editors** save as you type, but never over a newer file.
+  If the agent or another window wrote the file after you opened it, the editor shows *Changed elsewhere*.
+  The editor then offers **Reload** or **Save anyway**.
+  If you leave before you choose, Contour keeps your text in `<name> (unsaved copy)`.
+- **Tabs** for files, with a "+" launcher, a Cmd/Ctrl+P quick switcher, and Cmd/Ctrl+1…9.
+- **Find in project** (Cmd/Ctrl+Shift+F) searches the text of every file.
+  It ignores case and accents, and it has whole-word and regex options.
+  A result opens the file at its line or shows the element in the preview.
+- **Terminal tab** (`>_`): your shell (or `OD_TERMINAL_SHELL`) in the project folder.
+  A bundled xterm.js renders it. Full-screen programs such as `vim` and `htop` work.
+  If you switch tabs or reload, the shell continues to run and Contour replays the scrollback.
+  If you close the tab, Contour stops the full process tree.
 
 ```bash
 od files write <project-id> index.html --content "<h1>Hi</h1>"
@@ -162,8 +165,8 @@ od files list <project-id>
 
 ## Export
 
-Export (top right of the preview) or `od export <project-id> [file] --format <format>`.
-Files go to the current folder by default; `--out -` writes to stdout.
+To export, use Export (top right of the preview) or `od export <project-id> [file] --format <format>`.
+By default, files go to the current folder. `--out -` writes to stdout.
 
 | `--format` | Result | Needs |
 |---|---|---|
@@ -178,34 +181,38 @@ Files go to the current folder by default; `--out -` writes to stdout.
 
 The UI also exports Markdown and saves a project as a template.
 
-Downloading the same MP4 again, with nothing in the film changed, hands over
-the earlier render at once. Those films stay in `<data folder>/mp4-cache`,
-at most 1 GB, the least recently used going first.
+If you download the same MP4 again and nothing in the film changed, Contour gives you the earlier render immediately.
+These films stay in `<data folder>/mp4-cache`. This cache holds at most 1 GB and removes the least recently used film first.
 
-"Chrome" means Chrome, Edge or Chromium at its standard path, or
-`OD_CHROME_PATH`. Without one, those formats fail with
-`this export needs Chrome, Edge or Chromium`. Contour never downloads a
-browser ([decisions.md](decisions.md) §2).
+In the table, "Chrome" means Chrome, Edge, or Chromium at its standard path, or `OD_CHROME_PATH`.
+If there is no such browser, those formats fail with `this export needs Chrome, Edge or Chromium`.
+Contour never downloads a browser ([decisions.md](decisions.md) §2).
 
 ## Design systems, templates, plugins and skills
 
-- **Design systems**: 152 bundled packages plus your own. Create one from a
-  brand description, a URL, a GitHub repo, a file or a pasted `DESIGN.md`;
-  watch the phased generation; review (Looks good / Needs work); browse the
-  kit (Showcase, Tokens, `DESIGN.md`); upload fonts and logos; set a default
-  for new chats; download or edit with the agent.
-- **Design tokens**: Tokens ▸ Export ▾ copies or downloads a design system's
-  tokens as W3C Design Tokens (`tokens.json`, which Style Dictionary reads),
-  a Tailwind v4 `@theme` file, a Tailwind v3 preset or Figma variables JSON
-  (`GET /api/design-systems/:id/tokens?format=…`). A pasted `tokens.json` or
-  Figma variables JSON makes a new design system, and a project's hand-off
-  prompt carries its design system's `tokens.json`.
-- **Templates**: 173 design templates (112 from OpenDesign `e03d5c2`, 61 made for Contour) with live previews and filters, plus
-  image and video prompt templates (Copy prompt) and your saved templates.
-- **Plugins**: list and detail pages, Use and Remix, input forms, add from a
-  prompt, a link or a folder.
-- **Skills**: 169 bundled skills; create, edit or override them under the
-  data folder.
+- **Design systems**: 152 bundled packages, plus your own. You can do these things:
+  - Create one from a brand description, a URL, a GitHub repo, a file, or a pasted `DESIGN.md`.
+  - Watch the phased generation.
+  - Review it (Looks good / Needs work).
+  - Browse the kit (Showcase, Tokens, `DESIGN.md`).
+  - Upload fonts and logos.
+  - Set a default for new chats.
+  - Download it, or edit it with the agent.
+- **Design tokens**: Tokens ▸ Export ▾ copies or downloads the tokens of a design system
+  (`GET /api/design-systems/:id/tokens?format=…`). It has these formats:
+  - W3C Design Tokens (`tokens.json`, which Style Dictionary reads).
+  - A Tailwind v4 `@theme` file.
+  - A Tailwind v3 preset.
+  - Figma variables JSON.
+
+  A pasted `tokens.json` or Figma variables JSON makes a new design system.
+  The hand-off prompt of a project carries the `tokens.json` of its design system.
+- **Templates**: 173 design templates with live previews and filters.
+  112 come from OpenDesign `e03d5c2`, and 61 were made for Contour.
+  There are also image and video prompt templates (Copy prompt) and your saved templates.
+- **Plugins**: list and detail pages, Use and Remix, and input forms.
+  You can add a plugin from a prompt, a link, or a folder.
+- **Skills**: 169 bundled skills. You can create, edit, or override them under the data folder.
 
 ```bash
 od plugin list
@@ -214,8 +221,7 @@ od plugin apply <plugin-id> -i name=value     # prints the brief a run gets; exi
 
 ## Agents
 
-Contour drives a coding agent installed on the machine; it calls a model
-directly only in BYOK mode.
+Contour runs a coding agent that is installed on the machine. It calls a model directly only in BYOK mode.
 
 | Agent | Command on `PATH` |
 |---|---|
@@ -226,53 +232,53 @@ directly only in BYOK mode.
 | OpenCode | `opencode-cli`, then `opencode` |
 | Qwen Code | `qwen` |
 
-ACP agents: Kimi CLI (`kimi`), Kiro CLI (`kiro-cli`), Devin for Terminal
-(`devin`), Gemini CLI (`gemini`,
-[install](https://github.com/google-gemini/gemini-cli)). More CLIs (Aider,
-Amp, Qoder, Pi, Antigravity) are listed in [parity.md](parity.md) row 174.
+Contour also runs these ACP agents: Kimi CLI (`kimi`), Kiro CLI (`kiro-cli`), Devin for Terminal (`devin`), and Gemini CLI
+(`gemini`, [install](https://github.com/google-gemini/gemini-cli)).
+[parity.md](parity.md) row 174 lists more CLIs (Aider, Amp, Qoder, Pi, Antigravity).
 
-Eleven CLIs the original listed are not in Contour (DeepSeek Harness,
-DeepSeek TUI, Reasonix, Trae, Grok Build, Codebuddy, MiMo, AtomCode, Vibe,
-Kilo, Hermes): each was tested only against recordings. A config, chat or
-routine that names one still opens; Settings, the composer and the routine
-form say the agent is no longer supported, and a run with it is refused by
-name until another agent is picked.
+Eleven CLIs that OpenDesign listed are not in Contour, because each was tested only against recordings.
+They are DeepSeek Harness, DeepSeek TUI, Reasonix, Trae, Grok Build, Codebuddy, MiMo, AtomCode, Vibe, Kilo, and Hermes.
+A config, chat, or routine that names one of them still opens.
+Settings, the composer, and the routine form say that the agent is no longer supported.
+Contour refuses a run with that agent, by name, until another agent is picked.
 
-**Detection** runs each time the agent picker opens or `GET /api/agents` is
-called: the daemon finds the binary on its `PATH`, runs `--version` and reads
-`--help` for supported flags (5 seconds per command). Nothing is cached, so
-after installing an agent press **Check again** in onboarding
-(`POST /api/agents/rescan`). In the desktop app that also asks the login
-shell for its `PATH` again, so an agent installed under a new nvm Node while
-the app runs is found without a restart.
+**Detection** runs each time the agent picker opens or a client calls `GET /api/agents`.
+For each agent, the daemon does these steps (5 seconds per command):
 
-With no working agent (none installed, or the picked one failed its test),
-onboarding puts Claude Code and Codex first, each with its install command
-(Copy), its official setup page, the account it needs and how to sign in
-once installed; on Windows the setup page instead of the command. Check
-again (on Windows too) tests the
-picked agent again and says so when it still finds nothing. Agents
-not installed are folded under **Other agents**. The API key path comes with its
-limit (one HTML file, no tools). In the desktop app, web links open in the
-system browser. It also warns when no Chrome, Edge or Chromium is
-found (`GET /api/browser`), since PDF, PPTX and image export need one;
-nothing else is blocked.
+1. It finds the binary on its `PATH`.
+2. It runs `--version`.
+3. It reads `--help` for supported flags.
+
+Nothing is cached. After you install an agent, press **Check again** in onboarding (`POST /api/agents/rescan`).
+In the desktop app, this also asks the login shell for its `PATH` again.
+Thus the app finds an agent that you install under a new nvm Node while the app runs, without a restart.
+
+If no agent works (none is installed, or the picked one failed its test), onboarding shows these items:
+
+- Claude Code and Codex first. Each shows its install command (Copy), its official setup page, and the account it needs.
+  Each also shows how to sign in after you install it. On Windows, onboarding shows the setup page instead of the command.
+- **Check again**, on Windows too. It tests the picked agent again. If it still finds nothing, it says so.
+- Agents that are not installed, collapsed under **Other agents**.
+- The API key path, with its limit (one HTML file, no tools).
+- A warning if Contour finds no Chrome, Edge, or Chromium (`GET /api/browser`). PDF, PPTX, and image export need one.
+  Nothing else is blocked.
+
+In the desktop app, web links open in the system browser.
 
 ```bash
 curl -s http://127.0.0.1:7456/api/agents
 ```
 
-The agent runs with the project folder as its working directory. The daemon
-removes inherited `OD_*` variables (including `OD_API_TOKEN`) and sets the
-run's own: `OD_PROJECT_DIR`, `OD_DAEMON_URL`, `OD_TOOL_TOKEN`, `OD_BIN`…
+The agent runs with the project folder as its working directory.
+The daemon removes inherited `OD_*` variables (including `OD_API_TOKEN`).
+Then it sets the variables of the run: `OD_PROJECT_DIR`, `OD_DAEMON_URL`, `OD_TOOL_TOKEN`, `OD_BIN`, and others.
 
 ### Permissions
 
-The default is **Automatic**, as in the original app: Claude runs with
-`--permission-mode bypassPermissions` and other agents get their
-self-approve flag. **Ask first** (Settings ▸ Permissions) gives Claude
-`acceptEdits` only and drops the flag for the others. An agent waiting for an
-approval nobody gives hangs until its timeout.
+The default is **Automatic**, as in OpenDesign. Claude runs with `--permission-mode bypassPermissions`.
+Other agents get their self-approve flag.
+**Ask first** (Settings ▸ Permissions) gives Claude `acceptEdits` only and removes the flag for the other agents.
+If an agent waits for an approval and nobody gives it, the agent stops until its timeout.
 
 ```bash
 curl -s -X PUT http://127.0.0.1:7456/api/app-config \
@@ -281,9 +287,13 @@ curl -s -X PUT http://127.0.0.1:7456/api/app-config \
 
 ### BYOK (API key)
 
-Without an agent CLI, pick **API key (BYOK)**: the daemon calls the Anthropic
-Messages API, an OpenAI-compatible `chat/completions` endpoint, or Azure
-OpenAI, from 28 presets. The model has no tools and returns one HTML file.
+If you have no agent CLI, pick **API key (BYOK)**. The daemon then calls one of these APIs, from 28 presets:
+
+- The Anthropic Messages API.
+- An OpenAI-compatible `chat/completions` endpoint.
+- Azure OpenAI.
+
+The model has no tools and returns one HTML file.
 
 ```bash
 curl -s -X PUT http://127.0.0.1:7456/api/app-config \
@@ -291,72 +301,77 @@ curl -s -X PUT http://127.0.0.1:7456/api/app-config \
   -d '{"byok":{"protocol":"anthropic","apiKey":"sk-ant-...","model":"claude-opus-5-5"}}'
 ```
 
-- `protocol`: `anthropic`, `openai` (or `openai-compatible`), `azure`.
-- Optional `baseUrl` for self-hosted endpoints and `maxTokens`.
-- The key is stored in `<data folder>/app-config.json` (mode `0600`). The API
-  never returns it and it is sent only to the configured endpoint.
+- `protocol`: `anthropic`, `openai` (or `openai-compatible`), or `azure`.
+- Optional: `baseUrl` for self-hosted endpoints, and `maxTokens`.
+- Contour stores the key in `<data folder>/app-config.json` (mode `0600`).
+  The API never returns the key. Contour sends it only to the configured endpoint.
 
 ## Settings
 
-Settings (Cmd/Ctrl+,): agent and model (reasoning effort, service tier),
-connection test, proxy and custom paths, BYOK, permissions, language (20),
-theme, notifications (sound, desktop), project locations, global rules,
-global memory (hooks, import, `MEMORY.md`) and About (version, diagnostics
-export, reset onboarding). MCP servers are set up on **Integrations** and
-media providers on **Media ▸ Providers**, where they are used.
+Settings (Cmd/Ctrl+,) has these items:
+
+- Agent and model (reasoning effort, service tier).
+- Connection test.
+- Proxy and custom paths.
+- BYOK.
+- Permissions.
+- Language (20).
+- Theme.
+- Notifications (sound, desktop).
+- Project locations.
+- Global rules.
+- Global memory (hooks, import, `MEMORY.md`).
+- About (version, diagnostics export, reset onboarding).
+
+You set up MCP servers on **Integrations** and media providers on **Media ▸ Providers**, where Contour uses them.
 
 ## Media
 
-Image, video and audio projects use your own keys for OpenAI Images, fal.ai,
-ElevenLabs and MiniMax speech in Media ▸ Providers (or
-`OD_OPENAI_API_KEY`, `OD_FAL_KEY`, `OD_ELEVENLABS_API_KEY`). The other
-providers of the original (Volcengine, xAI, Gemini, ImageRouter, OpenRouter,
-a custom image endpoint, Leonardo, FishAudio, SenseAudio, AIHubMix) and
-Tavily research are not in Contour; their keys in an older
-`media-config.json` are skipped when read and kept in the file. The chat shows
-a progress row per task and an audio player. The **Library** collects every
-generated or uploaded asset; *Chat to design* starts a project from one.
+Image, video, and audio projects use your own keys for OpenAI Images, fal.ai, ElevenLabs, and MiniMax speech.
+Set the keys in Media ▸ Providers, or in `OD_OPENAI_API_KEY`, `OD_FAL_KEY`, and `OD_ELEVENLABS_API_KEY`.
+
+The other providers of OpenDesign and Tavily research are not in Contour.
+These providers are Volcengine, xAI, Gemini, ImageRouter, OpenRouter, a custom image endpoint, Leonardo, FishAudio, SenseAudio, and AIHubMix.
+If an older `media-config.json` has their keys, Contour skips them when it reads the file and keeps them in the file.
+
+The chat shows a progress row for each task, and an audio player.
+The **Library** collects every generated or uploaded asset. *Chat to design* starts a project from an asset.
 
 ```bash
 od media generate --help
 ```
 
-**A video as the model for a Motion film.** Pick **Motion** on Home, then
-attach a video or paste a link to one (YouTube, Vimeo, any `http(s)://`
-page with a video) and ask for a film like it. The agent runs
-`od media reference`, which breaks the video into its scenes, timing and
-frames, and builds the film from that.
+**A video as the model for a Motion film.** To make a film like a video, do these steps:
 
-- A link needs the network. Contour downloads it with
-  [yt-dlp](https://github.com/yt-dlp/yt-dlp) (MP4 or WebM, at most 720p)
-  into the project's `reference/` folder.
-- No yt-dlp installed? Contour downloads its official build once from
-  yt-dlp's GitHub release and runs it only when its SHA-256 matches the
-  release's checksum list.
-- Links to this machine or its local network are refused. The video can be
-  at most 200 MB and 180 s.
-- Nothing is downloaded until you paste a link. Without a network, attach
-  the file instead.
+1. Pick **Motion** on Home.
+2. Attach a video, or paste a link to a video (YouTube, Vimeo, any `http(s)://` page with a video).
+3. Ask for a film like it.
+
+The agent runs `od media reference`. This command breaks the video into its scenes, timing, and frames.
+The agent then builds the film from that.
+
+- A link needs the network.
+  Contour downloads the video with [yt-dlp](https://github.com/yt-dlp/yt-dlp) (MP4 or WebM, at most 720p) into the `reference/` folder of the project.
+- If yt-dlp is not installed, Contour downloads its official build once from the yt-dlp GitHub release.
+  Contour runs it only when its SHA-256 matches the checksum list of the release.
+- Contour refuses links to this machine or its local network. The video can be at most 200 MB and 180 s.
+- Contour downloads nothing until you paste a link. If you have no network, attach the file instead.
 
 ## Automations
 
-**Automations** runs a prompt in a project on a local cron schedule, or on
-**Run now**. Each run is a normal agent run in a new conversation named
-after the routine, so it can be reviewed in the Studio.
+**Automations** runs a prompt in a project on a local cron schedule, or when you click **Run now**.
+Each run is a normal agent run in a new conversation named after the routine. You can review it in the Studio.
 
-- Schedules: 5-field cron (`minute hour day month weekday`, with `*`, lists,
-  ranges, steps) or `@hourly`, `@daily`, `@weekly`, `@monthly`.
-- A routine never overlaps itself: a run due while the previous one is still
-  going is recorded as `skipped`.
-- Missed runs are not caught up while the daemon is off.
-- API: `GET/POST /api/routines`, `POST /api/routines/:rid/run`,
-  `GET /api/routines/:rid/runs`.
+- Schedules: 5-field cron (`minute hour day month weekday`, with `*`, lists, ranges, and steps).
+  You can also use `@hourly`, `@daily`, `@weekly`, or `@monthly`.
+- A routine never overlaps itself. If a run is due while the previous run continues, Contour records it as `skipped`.
+- If the daemon is off when a run is due, Contour does not do that run later.
+- API: `GET/POST /api/routines`, `POST /api/routines/:rid/run`, `GET /api/routines/:rid/runs`.
 
 ## MCP
 
-**Contour as an MCP server** for your coding agent (Claude Code, Codex,
-Cursor): the agent reads and edits projects, runs lint and export through
-the running daemon.
+**Contour as an MCP server** for your coding agent (Claude Code, Codex, Cursor).
+The agent reads and edits projects, and runs lint and export, through the running daemon.
 
 ```bash
 od mcp install claude --print      # show the command or config it would write
@@ -367,77 +382,75 @@ od mcp install claude --uninstall
 
 `od mcp` with no arguments is that stdio server.
 
-**Contour as an MCP client**: Settings ▸ MCP servers declares your stdio or
-HTTP servers (env, headers, OAuth 2.1 when the server asks). The daemon tests
-the connection, lists tools, and writes the enabled servers into the config
-of each agent it spawns. Only Claude, ACP agents and OpenCode receive them,
-as in the original app; ACP takes stdio servers only. Secrets live in `0600`
-files under the data folder and the API returns them masked.
+**Contour as an MCP client**: declare your stdio or HTTP servers in Settings ▸ MCP servers.
+A server can have env, headers, and OAuth 2.1 when the server asks for it.
+The daemon tests the connection and lists the tools.
+Then it writes the enabled servers into the config of each agent that it starts.
+Only Claude, ACP agents, and OpenCode receive them, as in OpenDesign. ACP takes only stdio servers.
+Contour keeps the secrets in `0600` files under the data folder. The API returns them masked.
 
 ## Desktop app
 
-- The daemon runs inside the app on a fresh loopback port each launch; no
-  sidecar process.
-- It shares the data folder with `od`. If an `od` daemon already owns it,
-  the app says so and quits; stop `od` first.
-- **File** ▸ New Design (Cmd+N, Home with the brief focused), New
-  Conversation (Shift+Cmd+N, in a Studio), Open Folder… (Cmd+O), Import
-  ZIP…; **View** ▸ Back (Cmd+[) and Forward (Cmd+]), Alt+← / Alt+→ on
-  Windows and Linux, and a Mac mouse's back and forward buttons, all
-  asking first when a comment is not sent; **Help** ▸ Documentation, Check for
-  Updates… (below), Report Issue (copies a diagnostics summary with the last
-  lines of the app log and opens the log folder), Show Data Folder, Keyboard
-  Shortcuts (Cmd+/), Command Palette (Cmd+K).
-- **Check for Updates** (Help menu, or Settings ▸ About ▸ Check for
-  updates) asks GitHub Releases for the newest release, pre-releases
-  included, and shows its version with View release (the release page,
-  with notes and downloads), "You're up to date", or a short error (its
-  own message when GitHub rate limits the network). Only that click
-  calls out: the app never checks or updates on its own.
-- **Update now** (that dialog, in the app from a `.dmg`, the AppImage or
-  the `.msi`): downloads the release's build for this system (its
-  `latest.json` on GitHub Releases), shows the percent with Cancel,
-  installs it only when its minisign signature matches the updater key in
-  `tauri.conf.json`, then offers Restart. A failed download, a release
-  without `latest.json`, or a signature that does not match installs
-  nothing and says which; View release stays. The `.deb` and dev builds
-  get View release with a one-line hint.
-- **Settings ▸ About ▸ Your usage** shows, from this machine only: how
-  far first-run setup got (5 steps: app opened, agent found, agent or API
-  key passed its test, first project, first preview; each recorded once,
-  the first time, in a data folder made by 0.2.0-beta.8 or later; with the
-  time from the first open to the first preview, or the next step, which
-  the summary gives as where setup stopped; an automation's project is not
-  a first project; an older data folder says "not recorded"), the
-  median time from creating a project to its first preview, the share of
-  projects exported (Export menu, MP4, screenshot PNG, ZIP) or with 3+
-  chat turns (both for projects started empty since 0.2.0-beta.7: not
-  imported, remixed, duplicated or from a saved template, nor the media
-  library or an automation's per-run project), and the share of runs
-  that failed, by cause (runs you stopped are listed apart).
-  Copy summary puts them on the clipboard, with the version, OS and agent,
-  to paste into the "Share your usage" thread in
-  [GitHub Discussions](https://github.com/quangphung218/contour-design/discussions)
-  (a bug goes in an issue, with steps to reproduce); the text is shown
-  before you copy.
-- Started from Finder or the Dock, the app takes `PATH` from your login
-  shell (plus `~/.local/bin`, Homebrew, npm, bun, cargo) to find agents.
-- Quitting stops every terminal shell and running agent. While agents are
-  running (in any project, also runs started from `od` or MCP), quitting
-  (⌘Q, the menu, the Dock), closing the window on Windows and Linux, or
-  Restart after an update asks first, in the same dialog as work not
-  saved: it says how many agents run, and Quit and stop agents (or
-  Restart and stop agents) stops them; Cancel keeps them running. With
-  work not saved too, the button says the drafts are dropped. Logging
-  out, restarting or shutting down the Mac does not wait on running
-  agents: they stop cleanly and Contour quits (work not saved still
-  asks). Their turns then read "Stopped", with a line that Contour was
-  quit while they ran; the files they wrote are kept and listed.
-- The window follows the system theme and opens on a splash screen while
-  the daemon starts.
-- A Studio dialog keeps the keyboard: Tab and Shift+Tab move inside it, the
-  page behind waits until it closes, and focus goes back to the button that
-  opened it.
+- The daemon runs inside the app, on a new loopback port at each launch. There is no sidecar process.
+- The app shares the data folder with `od`. If an `od` daemon already uses the data folder, stop `od` first.
+  If you do not, the app tells you and quits.
+- The app has these menus:
+  - **File** ▸ New Design (Cmd+N, Home with the brief focused) and New Conversation (Shift+Cmd+N, in a Studio).
+    It also has Open Folder… (Cmd+O) and Import ZIP….
+  - **View** ▸ Back (Cmd+[) and Forward (Cmd+]). On Windows and Linux, use Alt+← and Alt+→.
+    The back and forward buttons of a Mac mouse also work. All of them ask first if a comment is not sent.
+  - **Help** ▸ Documentation, Check for Updates… (see below), Report Issue, Show Data Folder,
+    Keyboard Shortcuts (Cmd+/), and Command Palette (Cmd+K).
+    Report Issue copies a diagnostics summary with the last lines of the app log, and opens the log folder.
+- **Check for Updates** (Help menu, or Settings ▸ About ▸ Check for updates) asks GitHub Releases for the newest release.
+  Pre-releases are included. It shows one of these results:
+  - The version, with View release (the release page, with notes and downloads).
+  - "You're up to date".
+  - A short error. If GitHub rate limits the network, the error has its own message.
+
+  Only that click calls out. The app never checks for updates or updates on its own.
+- **Update now** is in that dialog, in the app from a `.dmg`, the AppImage, or the `.msi`. It does these steps:
+  1. It downloads the build of the release for this system (its `latest.json` on GitHub Releases).
+  2. It shows the percent, with Cancel.
+  3. It installs the build only when its minisign signature matches the updater key in `tauri.conf.json`.
+  4. It offers Restart.
+
+  If the download fails, the release has no `latest.json`, or the signature does not match, Contour installs nothing.
+  It tells you which of these occurred, and View release stays. The `.deb` and dev builds get View release with a one-line hint.
+- **Settings ▸ About ▸ Your usage** shows these values, from this machine only:
+  - How far first-run setup got. Setup has 5 steps: app opened, agent found, agent or API key passed its test,
+    first project, and first preview.
+    Contour records each step once, the first time, in a data folder made by 0.2.0-beta.8 or later.
+    An older data folder shows "not recorded". The project of an automation is not a first project.
+    The value also shows the time from the first open to the first preview, or to the next step.
+    The summary gives this next step as the place where setup stopped.
+  - The median time from creating a project to its first preview.
+  - The share of projects exported (Export menu, MP4, screenshot PNG, ZIP).
+  - The share of projects with 3 or more chat turns.
+  - The share of runs that failed, by cause. Runs that you stopped are listed separately.
+
+  The two project shares count only projects started empty since 0.2.0-beta.7.
+  They do not count projects that were imported, remixed, duplicated, or made from a saved template.
+  They also do not count the media library or the per-run project of an automation.
+
+  Copy summary puts these values on the clipboard, with the version, the OS, and the agent.
+  Paste them into the "Share your usage" thread in [GitHub Discussions](https://github.com/quangphung218/contour-design/discussions).
+  Report a bug in an issue, with steps to reproduce. Contour shows the text before you copy it.
+- If you start the app from Finder or the Dock, it takes `PATH` from your login shell to find agents.
+  It also adds `~/.local/bin`, Homebrew, npm, bun, and cargo.
+- When you quit, the app stops every terminal shell and every running agent.
+  If agents are running, the app asks first. This includes agents in any project, and runs started from `od` or MCP.
+  The app asks when you quit (⌘Q, the menu, the Dock), close the window on Windows and Linux, or click Restart after an update.
+  It uses the same dialog as for work that is not saved. The dialog shows how many agents run.
+  Quit and stop agents (or Restart and stop agents) stops them. Cancel keeps them running.
+  If there is also work that is not saved, the button says that the drafts are dropped.
+- If you log out, restart, or shut down the Mac, Contour does not wait for running agents.
+  The agents stop cleanly and Contour quits. The app still asks about work that is not saved.
+  The turns of these agents then show "Stopped", with a line that says that Contour quit while they ran.
+  Contour keeps the files that they wrote and lists them.
+- The window follows the system theme. It opens on a splash screen while the daemon starts.
+- A Studio dialog keeps the keyboard focus. Tab and Shift+Tab move inside the dialog.
+  The page behind the dialog waits until the dialog closes. Then focus goes back to the button that opened the dialog.
 
 ## Keyboard shortcuts
 
@@ -447,7 +460,7 @@ files under the data folder and the API returns them masked.
 | Cmd/Ctrl+K | Search projects and conversations |
 | Cmd/Ctrl+P | Quick switcher |
 | Cmd/Ctrl+Shift+F | Find in project |
-| Cmd/Ctrl+B | Collapse the rail |
+| Cmd/Ctrl+B | Collapse the sidebar |
 | Cmd/Ctrl+T, Cmd/Ctrl+W | New tab, close tab |
 | Ctrl+Tab, Ctrl+Shift+Tab, Cmd/Ctrl+1…9 | Switch tabs |
 | Cmd/Ctrl+Shift+K | Continue in CLI |
@@ -460,10 +473,16 @@ Help ▸ Keyboard Shortcuts (Cmd/Ctrl+/) shows the full list.
 
 ## CLI reference
 
-Every command except `od` / `od daemon start` (and `od media reference`
-without a project, `od media compare`, which read local files with the
-installed ffmpeg) is a thin client of the HTTP API. `--json` prints JSON, `--daemon-url` (or `OD_DAEMON_URL`) picks the
-daemon, `od <command> --help` lists the options.
+Most commands are thin clients of the HTTP API. These commands are the exceptions:
+
+- `od` and `od daemon start`.
+- `od media reference` without a project, and `od media compare`. They read local files with the installed ffmpeg.
+
+The CLI has these general options:
+
+- `--json` prints JSON.
+- `--daemon-url` (or `OD_DAEMON_URL`) selects the daemon.
+- `od <command> --help` lists the options of a command.
 
 | Command | Does |
 |---|---|
@@ -513,14 +532,27 @@ daemon, `od <command> --help` lists the options.
 
 ## Not in Contour
 
-Some parts of OpenDesign are deliberately left out because they need an
-account, a cloud service or an online service of OpenDesign's own ([decisions.md](decisions.md)):
-connectors (Composio), Orbit digests, Figma import, marketplace and registry,
-the floating pet, the built-in browser tab, Web Clipper, xAI OAuth, team
-spaces and sharing, deploy to Vercel/Cloudflare, cloud sign-in and
-background auto-update (Check for Updates looks, and Update now installs, only when clicked). [parity.md](parity.md) marks them N/A.
+Contour leaves out some parts of OpenDesign on purpose.
+They need an account, a cloud service, or an online service of OpenDesign's own ([decisions.md](decisions.md)).
+[parity.md](parity.md) marks them N/A:
 
-Removed in 0.2.0-beta.85, each with its reason in [parity.md](parity.md):
-GenUI surfaces, Crystallize and Live artifacts; eleven agent CLIs (see
-[Agents](#agents)); ten media providers and Tavily research (see
-[Media](#media)). Data they left in the data folder stays there, unread.
+- Connectors (Composio).
+- Orbit digests.
+- Figma import.
+- Marketplace and registry.
+- The floating pet.
+- The built-in browser tab.
+- Web Clipper.
+- xAI OAuth.
+- Team spaces and sharing.
+- Deploy to Vercel/Cloudflare.
+- Cloud sign-in.
+- Background auto-update. Check for Updates looks, and Update now installs, only when you click them.
+
+Contour 0.2.0-beta.85 removed these parts. [parity.md](parity.md) gives the reason for each:
+
+- GenUI surfaces, Crystallize, and Live artifacts.
+- Eleven agent CLIs (see [Agents](#agents)).
+- Ten media providers and Tavily research (see [Media](#media)).
+
+Data that they left in the data folder stays there, and Contour does not read it.

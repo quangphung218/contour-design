@@ -165,6 +165,8 @@ fn the_shared_parts_keep_the_focus() {
                 .join(f),
         )
         .unwrap()
+        // Windows checkouts use CRLF; the body search below looks for "\n}\n".
+        .replace("\r\n", "\n")
     };
     let focus = src("focus.rs");
     let body = |name: &str| {

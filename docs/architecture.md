@@ -64,8 +64,8 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 
 - Data dir: `crates/od-store/src/data_dir.rs:DataDir::from_env` (`OD_DATA_DIR`, else the platform data dir).
 - Desktop: `apps/desktop/src/main.rs:main` opens a splash window → `start_daemon`
-  → `data_lock::acquire_waiting` → `Store::open` (migrations in `crates/od-store/src/db.rs:migrate`)
-  → `ContentStore::load` → bind `127.0.0.1:0` → `data_lock::record` → `od_server::router`
+  → `data_lock::acquire_waiting` → `Store::open` (migrations in `crates/od-store/src/db.rs:migrate`).
+  Then `ContentStore::load` → bind `127.0.0.1:0` → `data_lock::record` → `od_server::router`
   → `ui_capability(origin)` → the window navigates to the daemon URL.
 - CLI: `crates/od-cli/src/lib.rs:run_daemon` → `crates/od-server/src/lib.rs:serve`
   (`DaemonLock::acquire` → `Store::open` → `ContentStore::load` → bind → `record_url` → `open_runs`).
@@ -76,10 +76,12 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 - UI: `crates/od-ui/src/app/mod.rs:Shell::reload_agents` (`GET /api/agents`), `Shell::rescan_agents`;
   picker `crates/od-ui/src/app/onboarding.rs:AgentPicker`; choice saved by `Shell::save_config`.
 - Server: `crates/od-server/src/routes/runs.rs:agents` → `crates/od-runtime/src/agent_cache.rs:AgentCache::detect_all`
-  (in memory, per agent, keyed by PATH, the binary's path, link target, mtime and size; an answer from memory is followed by a background detection; `rescan` and
-  `POST /api/agents/{id}/detect` probe at once; the first detection starts with the daemon, `detect_agents_early`)
   → `detect.rs:detect_in`
   → `resolve_bin` (PATH, plus the login-shell PATH from `EngineConfig::with_login_path`).
+  `AgentCache` keeps its answers in memory, per agent, keyed by PATH, the binary's path, link target, mtime and size.
+  An answer from memory is followed by a background detection.
+  `rescan` and `POST /api/agents/{id}/detect` probe at once.
+  The first detection starts with the daemon (`detect_agents_early`).
 - Connection test: `crates/od-server/src/routes/manage/settings.rs:test_connection`.
 
 ### 3. Create a design
@@ -121,22 +123,22 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
   Slide order: `crates/od-ui/src/app/deck.rs:ThumbRail` (drag, menu) → `move_slide`
   → `POST /api/projects/{id}/slides/move` with the `If-Match` of `GET …/slides/<path>`
   (`crates/od-server/src/routes/preview_tools.rs:move_slide_route`) → `crates/od-preview/src/slide_order.rs:move_slide`.
-  A comment on a slide keeps the page it was made on (`page_digest`, `crates/od-store/src/comment_pages.rs`); every write
-  the daemon sees (move, restore, an agent's turn, `od files write`, source edit) and every read (list, prompt) finds
-  its slide on the page now by its bytes: `crates/od-server/src/slide_follow.rs:rebase`.
+  A comment on a slide keeps the page it was made on (`page_digest`, `crates/od-store/src/comment_pages.rs`).
+  Every write the daemon sees (move, restore, an agent's turn, `od files write`, source edit) finds
+  the comment's slide on the page now by its bytes. Every read (list, prompt) does the same: `crates/od-server/src/slide_follow.rs:rebase`.
 
 ### 6. Export
 
 - UI: `crates/od-ui/src/app/export_menu.rs:run_export` → `POST /api/projects/{id}/export/{kind}`.
 - Server: `crates/od-server/src/routes/export/mod.rs:routes` takes the daemon's one `CdpRenderer`
-  (`crates/od-server/src/routes/platform/mod.rs:Platform::renderer`, shared with the media and PPTX routes);
-  handlers `export_html`, `archive`, `export_pdf`, `export_image`, `export_pptx`;
-  MP4 in `crates/od-server/src/routes/media/mp4.rs:export_mp4`; a film already rendered into the project
+  (`crates/od-server/src/routes/platform/mod.rs:Platform::renderer`, shared with the media and PPTX routes).
+  Handlers: `export_html`, `archive`, `export_pdf`, `export_image`, `export_pptx`.
+  MP4 is in `crates/od-server/src/routes/media/mp4.rs:export_mp4`. A film already rendered into the project
   from the same source (`crates/od-server/src/routes/media/renders.rs:reusable`) is handed over, not captured again.
 - No browser: `od-export` (standalone HTML, ZIP, PDF/PPTX from PNGs).
 - Browser: `crates/od-export/src/renderer.rs:Renderer` → `crates/od-render-cdp/src/lib.rs:CdpRenderer`
   → `open_for` → `crates/od-render-cdp/src/warm.rs:Pool::lease` (the browser kept running, or
-  `Session::launch` (`find_chrome`)) → `Session::open` (a browser context and tab of the export's own).
+  `Session::launch` (`find_chrome`)). Then `Session::open` makes a browser context and tab of the export's own.
   The browser quits after 60 s without an export, and on `AppState::shutdown`.
 
 ## State: where it lives, who writes it
@@ -169,32 +171,33 @@ Nothing leaves the machine: the user copies or attaches what these give.
   file layer has its own field formatter (`PlainFields`), else span fields
   arrive with the console's ANSI colors.
 - Request ids: `crates/od-server/src/request_id.rs:tag` (outermost layer of
-  `router`) runs each request in a span `req{request_id, method, path}` and
-  answers with `x-od-request-id`; it remembers the last request that failed, and
-  `crates/od-server/src/routes/runs.rs:persist_run` the last run that failed (`remember_failed`).
-  Work moved to its own task keeps the span: od-server spawns through
-  `crates/od-server/src/spawn.rs` (`spawn_in_span`, `spawn_blocking_in_span`;
+  `router`) runs each request in a span `req{request_id, method, path}`. It
+  answers with `x-od-request-id` and remembers the last request that failed.
+  `crates/od-server/src/routes/runs.rs:persist_run` remembers the last run that failed (`remember_failed`).
+  Work moved to its own task keeps the span. od-server spawns through
+  `crates/od-server/src/spawn.rs` (`spawn_in_span`, `spawn_blocking_in_span`).
   `tests/spawn_in_span.rs` refuses a direct `tokio::spawn`/`spawn_blocking`
-  outside its start-up list), and `runs.rs` instruments its `TaskTracker` tasks;
-  `crates/od-runtime/src/engine.rs:RunEngine::launch` adds `run{run_id, agent, project}`,
-  and `finish` logs a failed run's category, exit code and reason (one line, 300 characters) there;
+  outside its start-up list. `runs.rs` instruments its `TaskTracker` tasks.
+  `crates/od-runtime/src/engine.rs:RunEngine::launch` adds `run{run_id, agent, project}`.
+  In that span, `finish` logs a failed run's category, exit code and reason (one line, 300 characters).
   `crates/od-render-cdp/src/lib.rs` instruments the request interception
-  tasks (the CDP handler outlives the export that started its browser, so it
-  runs outside any request's span: `src/warm.rs:Warm::start`). Error answers log their code and message in the span
+  tasks. The CDP handler outlives the export that started its browser, so it
+  runs outside any request's span (`src/warm.rs:Warm::start`). Error answers log their code and message in the span
   (`crates/od-server/src/error.rs:log_answer`).
   - `crates/od-server/tests/request_id.rs::every_line_of_a_failed_export_carries_its_request_id`
   - `crates/od-server/tests/request_id.rs::a_runs_lines_carry_its_run_id_and_the_request_that_started_it`
   - `crates/od-server/tests/request_id.rs::a_spawned_tasks_lines_carry_the_request_id`
   - `crates/od-server/tests/spawn_in_span.rs::every_task_spawned_in_src_keeps_the_callers_span`
-- UI: `crates/od-ui/src/app/api.rs:error_of` keeps the header in `HttpError.request_id`;
-  `failure_with_ref` adds "(Ref: …)" to export failures; a failed run's status line
+- UI: `crates/od-ui/src/app/api.rs:error_of` keeps the header in `HttpError.request_id`.
+  `failure_with_ref` adds "(Ref: …)" to export failures. A failed run's status line
   shows its run id's first 8 characters (`crates/od-ui/src/app/chat_view.rs:run_ref`).
 - Report Issue `POST /api/diagnostics/summary` (`crates/od-server/src/routes/c2/help.rs:summary`)
   and Export diagnostics `POST /api/diagnostics/export`
-  (`crates/od-server/src/routes/manage/diagnostics.rs:export`) take `?id=`
-  (else the last failed request or run) and put its lines first (`log_report`); all lines pass `scrub_line`.
+  (`crates/od-server/src/routes/manage/diagnostics.rs:export`) take `?id=`.
+  Without it, they take the last failed request or run. They put its lines first (`log_report`), and all lines pass `scrub_line`.
 - `od doctor` (`crates/od-cli/src/doctor_cmd.rs`) and Settings ▸ About ▸ Check setup
-  (`POST /api/doctor`, behind the origin guard: it starts Chrome and the agents; one run at a time) share `crates/od-server/src/doctor.rs`; each check takes its
+  (`POST /api/doctor`) share `crates/od-server/src/doctor.rs`. `POST /api/doctor` is behind the origin guard,
+  as it starts Chrome and the agents. It allows one run at a time. Each check takes its
   inputs as arguments and has a pass and a fail test there. Exit 1 on any `fail`.
   `od doctor` asks the daemon that answers to run the checks (`POST /api/doctor`, its own data folder and agents)
   and runs them itself only when none does.

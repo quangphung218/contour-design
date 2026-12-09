@@ -1,10 +1,15 @@
 # Development
 
-How to build, run, test and debug Contour from source. Start with
-[CONTRIBUTING.md](../CONTRIBUTING.md) for the pull request rules;
-[architecture.md](architecture.md) explains how the pieces fit.
+This page tells you how to build, run, test, and debug Contour from source.
+It is for contributors who change the code.
+
+For the pull request rules, start with [CONTRIBUTING.md](../CONTRIBUTING.md).
+For how the parts fit together, see [architecture.md](architecture.md).
+Before you build, install the tools in [Toolchain](#toolchain).
 
 ## Toolchain
+
+Contour needs these tools:
 
 | Tool | Used for | Install |
 |---|---|---|
@@ -17,16 +22,16 @@ How to build, run, test and debug Contour from source. Start with
 | Chrome, Edge or Chromium | PDF, image, PPTX, MP4 export at runtime | the one on your machine |
 | `ffmpeg` (optional) | MP4 export | `brew install ffmpeg` |
 
-`make setup` checks all of these, adds the wasm target and the e2e npm
-packages, and prints the install command for anything else. It never
-installs system software.
+Run `make setup` to check all of these tools. The command adds the wasm
+target and the e2e npm packages. It prints the install command for each
+other tool. It never installs system software.
 
-On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
-`scripts/linux-deps.sh` installs the same packages CI uses.
+On Debian or Ubuntu, the desktop crate also needs WebKitGTK and related
+packages. `scripts/linux-deps.sh` installs the same packages that CI uses.
 
 ## Make targets
 
-`make help` prints the list. The important ones:
+`make help` prints the full list. These are the important targets:
 
 | Target | Does |
 |---|---|
@@ -53,61 +58,67 @@ On Debian or Ubuntu the desktop crate also needs WebKitGTK and friends:
 ### Build settings
 
 - **Target dir per worktree.** `make` sets
-  `CARGO_TARGET_DIR=~/.cache/odrs-target-<checkout folder name>`. A shared
-  target dir is unsafe across git worktrees: path crates get the same
-  artifact hash in each, so cargo reuses another worktree's stale build.
-  Set `CARGO_TARGET_DIR` yourself to override.
-- `CARGO_BUILD_JOBS=4` by default (fits a 16 GB machine); override per
-  command, e.g. `CARGO_BUILD_JOBS=2 make check`.
-- **Incremental builds** follow cargo's profiles: dev and test builds
-  (`make dev`, `make quick`, `trunk build`) are incremental, so a one-line
-  `od-ui` edit rebuilds the UI in about 20 s instead of over 2 minutes;
-  release builds are not. The incremental caches make the target dir larger
-  (`debug/incremental`, `wasm32-unknown-unknown/debug/incremental`); prefix
-  a command with `CARGO_INCREMENTAL=0` to build without them. CI sets
-  `CARGO_INCREMENTAL=0` in every workflow that builds.
-  To verify a checkout once on an empty target dir (a review, a measure),
-  run `CARGO_INCREMENTAL=0 make check`: it leaves no incremental caches
-  (about 6 GB). Not on a target dir you also build with `make quick`: the
-  setting is part of each workspace crate's artifact hash, so cargo builds
-  every workspace crate and test binary again and keeps both copies.
+  `CARGO_TARGET_DIR=~/.cache/odrs-target-<checkout folder name>`.
+  Do not share one target dir across git worktrees. Path crates get the same
+  artifact hash in each worktree, so cargo reuses the stale build of another
+  worktree. To override the setting, set `CARGO_TARGET_DIR` yourself.
+- `CARGO_BUILD_JOBS=4` is the default. This value fits a 16 GB machine.
+  To override it for one command, prefix the command, for example
+  `CARGO_BUILD_JOBS=2 make check`.
+- **Incremental builds** follow the cargo profiles. Dev and test builds
+  (`make dev`, `make quick`, `trunk build`) are incremental. Release builds
+  are not. With incremental builds, a one-line `od-ui` edit rebuilds the UI
+  in about 20 s, not in over 2 minutes. The incremental caches make the
+  target dir larger (`debug/incremental`,
+  `wasm32-unknown-unknown/debug/incremental`). To build without them, prefix
+  a command with `CARGO_INCREMENTAL=0`. CI sets `CARGO_INCREMENTAL=0` in
+  every workflow that builds.
+  To verify a checkout once on an empty target dir (for a review or a
+  measurement), run `CARGO_INCREMENTAL=0 make check`. This leaves no
+  incremental caches (about 6 GB). Do not use it on a target dir that you
+  also build with `make quick`. The setting is part of the artifact hash of
+  each workspace crate. So cargo builds every workspace crate and test binary
+  again, and keeps both copies.
 - The dev profile keeps only line tables for workspace crates and no debug
-  info for dependencies, which keeps the target dir at a few GB. Set
-  `CARGO_PROFILE_DEV_DEBUG=full` when you need full variable info in a
-  debugger.
+  info for dependencies. This keeps the target dir at a few GB. If you need
+  full variable info in a debugger, set `CARGO_PROFILE_DEV_DEBUG=full`.
 - **One feature set per dependency.** Every crate takes
-  `crates/od-workspace-hack` as a dev-dependency: it asks for the features
-  the whole workspace turns on. `cargo test -p <crate>`, `make quick` and
-  `make check` then build each dependency once; without it each command
-  built the tree again beside the others (10 GB more in a worktree after
-  one `cargo test -p od-server`). Release and `cargo build` do not see
-  it. After adding or changing a dependency, run `scripts/workspace-hack.py`
-  and commit its Cargo.toml and `Cargo.lock`; CI's lint job runs it with
-  `--check`, which fails when either differs from what the script writes: a
-  feature missing, or one no crate asks for any more. A new crate takes `od-workspace-hack.workspace = true` under
+  `crates/od-workspace-hack` as a dev-dependency. This crate asks for the
+  features that the whole workspace turns on. Then `cargo test -p <crate>`,
+  `make quick`, and `make check` build each dependency once. Without it, each
+  command built the tree again beside the others. One `cargo test -p od-server`
+  added 10 GB in a worktree. Release builds and `cargo build` do not see it.
+  After you add or change a dependency, run `scripts/workspace-hack.py`.
+  Commit its Cargo.toml and `Cargo.lock`. The CI lint job runs the script
+  with `--check`. The check fails when either file differs from what the
+  script writes: a missing feature, or a feature that no crate asks for any
+  more. A new crate takes `od-workspace-hack.workspace = true` under
   `[dev-dependencies]`.
 - **One test binary per crate** for od-server, od-render-cdp, od-cli,
-  od-ui and od-runtime: `tests/it.rs` takes each file in `tests/` as a
-  module (`autotests = false`), as every binary links the whole tree
-  again. A test is `<file>::<name>` (`cargo test -p od-server --test it
-  drafts::`); a new file needs its `mod` in `tests/it.rs`
-  (`scripts/test-targets.py` fails otherwise). A file stays a `[[test]]`
-  of its own when it signals its own process, sets process-wide state, or
-  times a Chrome start or export: `cargo test` runs the files of one binary
-  at once, and beside the other Chrome tests those ran past their limits.
-- The UI bundle `crates/od-ui/dist` is built once by `make ui-dist`
-  (debug, ~76 MB of WASM) and reused (a CI stand-in from
-  `make ui-dist-stub` is built over). Release bundles always rebuild it with
-  `trunk build --release` (~12 MB).
+  od-ui, and od-runtime. Every test binary links the whole tree again. So
+  `tests/it.rs` takes each file in `tests/` as a module (`autotests = false`).
+  The name of a test is `<file>::<name>`
+  (`cargo test -p od-server --test it drafts::`). A new file needs its `mod`
+  in `tests/it.rs`. If it is missing, `scripts/test-targets.py` fails.
+  Some files stay a `[[test]]` of their own: a file that signals its own
+  process, sets process-wide state, or times a Chrome start or export.
+  `cargo test` runs the files of one binary at the same time. Beside the
+  other Chrome tests, those files ran past their limits.
+- `make ui-dist` builds the UI bundle `crates/od-ui/dist` once (debug,
+  ~76 MB of WASM). Later builds reuse it. If the bundle is a CI stand-in from
+  `make ui-dist-stub`, `make ui-dist` builds over it. Release bundles always
+  rebuild it with `trunk build --release` (~12 MB).
 
-When you run `cargo` directly, export the same target dir first so it shares
-the build with `make`:
+When you run `cargo` directly, export the same target dir first. Then cargo
+shares the build with `make`:
 
 ```bash
 export CARGO_TARGET_DIR="$HOME/.cache/odrs-target-$(basename "$PWD")"
 ```
 
 ## Repository layout
+
+The repository has these main parts:
 
 | Path | What |
 |---|---|
@@ -134,28 +145,30 @@ export CARGO_TARGET_DIR="$HOME/.cache/odrs-target-$(basename "$PWD")"
 | `assets/brand/` | logo sources and generator ([brand.md](brand.md)) |
 | `scripts/` | helpers behind the Makefile and CI |
 
-Crates keep the `od-` prefix from the project's first name; see
+Crates keep the `od-` prefix from the first name of the project. See
 [decisions.md](decisions.md) §5.
 
 ## Running
 
 ### Daemon and browser
 
+To start the daemon and the UI, run:
+
 ```bash
 make run
 ```
 
-The daemon listens on `http://127.0.0.1:7456` and serves the UI. Another
-port, and a status check against it:
+The daemon listens on `http://127.0.0.1:7456` and serves the UI. To use
+another port and check the status of the daemon on that port, run:
 
 ```bash
 cargo run -p od-cli --bin od -- daemon start --port 7460
 cargo run -p od-cli --bin od -- --daemon-url http://127.0.0.1:7460 daemon status
 ```
 
-One daemon per data folder: a second daemon on the same `OD_DATA_DIR`
-reports the first and exits. To try things without touching your real
-projects, point it at a scratch folder:
+Only one daemon runs for each data folder. A second daemon on the same
+`OD_DATA_DIR` reports the first daemon and exits. To try changes without
+touching your real projects, point the daemon at a scratch folder:
 
 ```bash
 OD_DATA_DIR="$(mktemp -d)" cargo run -p od-cli --bin od -- daemon start --port 7460
@@ -163,23 +176,29 @@ OD_DATA_DIR="$(mktemp -d)" cargo run -p od-cli --bin od -- daemon start --port 7
 
 ### UI with hot reload
 
+To start the UI with hot reload, run:
+
 ```bash
 make dev
 ```
 
-This builds `od`, starts the daemon on `:7456`, then `trunk serve` on
-`http://127.0.0.1:8080`. Trunk rebuilds the WASM on every save and proxies
-`/api/` to the daemon (`crates/od-ui/Trunk.toml`). Ctrl-C stops both.
+This command builds `od` and starts the daemon on `:7456`. Then it starts
+`trunk serve` on `http://127.0.0.1:8080`. Trunk rebuilds the WASM on every
+save. It proxies `/api/` to the daemon (`crates/od-ui/Trunk.toml`). To stop
+both, press Ctrl-C.
 
 ### Desktop app
+
+To run the desktop app, run:
 
 ```bash
 make ui-dist
 cargo run -p od-desktop
 ```
 
-Debug builds open the webview devtools with right-click ▸ Inspect Element or
-Cmd+Option+I. For a bundled app:
+In debug builds, open the webview devtools with right-click ▸ **Inspect
+Element** or Cmd+Option+I. To build a bundled app, run one of these
+commands:
 
 ```bash
 make app-debug        # $CARGO_TARGET_DIR/debug/bundle/macos/Contour.app
@@ -191,38 +210,45 @@ make app-release      # $CARGO_TARGET_DIR/release/bundle/macos/Contour.app
 ### Logs
 
 The daemon and the desktop app log to stderr through `tracing`. The desktop
-app also writes `<data folder>/logs/daemon.log` (a Finder launch has no
-stderr); `od daemon start --log-file` or `OD_LOG_FILE=1` does the same for the CLI
-daemon. The file rolls over at 5 MB and keeps 5 files (`daemon.log`,
-`daemon.1.log` … `daemon.4.log`). A panic writes its message and stack there
-first. The filter comes from `RUST_LOG` (default `info`):
+app also writes `<data folder>/logs/daemon.log`, because a Finder launch has
+no stderr. For the CLI daemon, `od daemon start --log-file` or
+`OD_LOG_FILE=1` does the same. The file rolls over at 5 MB and keeps 5 files
+(`daemon.log`, `daemon.1.log` … `daemon.4.log`). A panic writes its message
+and stack there first. `RUST_LOG` sets the filter (default `info`):
 
 ```bash
 RUST_LOG=debug cargo run -p od-cli --bin od
 RUST_LOG=info,od_runtime=trace,od_server=debug cargo run -p od-cli --bin od
 ```
 
+This table shows where each log goes:
+
 | What | Where |
 |---|---|
 | daemon log | the terminal running `od`; also `<data folder>/logs/daemon.log` with `--log-file` |
-| desktop app log | `<data folder>/logs/daemon.log`, or stderr of the app started from a terminal, e.g. `RUST_LOG=debug "$CARGO_TARGET_DIR/release/bundle/macos/Contour.app/Contents/MacOS/od-desktop"` |
+| desktop app log | `<data folder>/logs/daemon.log`, or stderr of the app started from a terminal, for example `RUST_LOG=debug "$CARGO_TARGET_DIR/release/bundle/macos/Contour.app/Contents/MacOS/od-desktop"` |
 | agent output per run | `<data folder>/runs/<run-id>/events.jsonl`, final state in `state.json` |
-| diagnostics summary | Help ▸ Report Issue, or Settings ▸ About ▸ Export diagnostics; both carry the last 200 lines of `daemon.log`, with secret-looking values (`api_key=…`, `?token=…` in a URL, `Bearer …`) redacted |
+| diagnostics summary | **Help ▸ Report Issue**, or **Settings ▸ About ▸ Export diagnostics**; both carry the last 200 lines of `daemon.log`, with secret-looking values (`api_key=…`, `?token=…` in a URL, `Bearer …`) redacted |
 | `od mcp` server | stderr, default level `warn` |
 
 ### Data folder
 
-Default `~/Library/Application Support/contour` (macOS),
-`~/.local/share/contour` (Linux), `%APPDATA%\contour` (Windows), or
-`OD_DATA_DIR`. It holds `app.sqlite`, `projects/<id>/`, `runs/<id>/`,
-`app-config.json` and `0600` secret files. `daemon.lock` keeps a second
-daemon out. Inspect the database with `sqlite3 app.sqlite .tables`.
+The default data folder is `~/Library/Application Support/contour` (macOS),
+`~/.local/share/contour` (Linux), or `%APPDATA%\contour` (Windows). If you
+set `OD_DATA_DIR`, the data folder is that path. It holds `app.sqlite`,
+`projects/<id>/`, `runs/<id>/`, `app-config.json`, and `0600` secret files.
+`daemon.lock` stops a second daemon. To inspect the database, run
+`sqlite3 app.sqlite .tables`.
 
 ### VS Code and CodeLLDB
 
-The repository ships `.vscode/launch.json` and `.vscode/tasks.json`. Install
-the [CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb)
-extension, then pick a configuration in Run and Debug:
+The repository includes `.vscode/launch.json` and `.vscode/tasks.json`. To
+debug in VS Code:
+
+1. Install the
+   [CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb)
+   extension.
+2. In **Run and Debug**, select one of the configurations in this table:
 
 | Configuration | Starts |
 |---|---|
@@ -231,15 +257,18 @@ extension, then pick a configuration in Run and Debug:
 | Desktop app (od-desktop) | the Tauri shell |
 | Unit tests (pick a crate) | one crate's unit tests, with an optional name filter |
 
-Each builds through cargo with the same per-worktree target dir as `make`
-and runs the `ui-dist` task first. Tasks (Terminal ▸ Run Task) wrap `make
-check`, `lint`, `e2e`, `dev` and `app-debug`. Breakpoints in workspace
-crates work with the default line tables; set `CARGO_PROFILE_DEV_DEBUG=full`
-in the launch `env` of `cargo` to see every local variable.
+Each configuration builds through cargo with the same per-worktree target dir
+as `make`. Each configuration runs the `ui-dist` task first. The tasks
+(**Terminal ▸ Run Task**) wrap `make check`, `lint`, `e2e`, `dev`, and
+`app-debug`. Breakpoints in workspace crates work with the default line
+tables. To see every local variable, set `CARGO_PROFILE_DEV_DEBUG=full` in
+the launch `env` of `cargo`.
 
 ## Tests
 
 ### Which check when
+
+Use this table to select a check:
 
 | Check | When | What it runs |
 |---|---|---|
@@ -248,18 +277,25 @@ in the launch `env` of `cargo` to see every local variable.
 | `make e2e` | you changed the UI (`crates/od-ui`), the daemon's HTTP API, the preview bridge or content the UI shows | Playwright, about 13 minutes |
 | `make ci` | before review on macOS, where pull request CI runs only a light test job | everything CI runs, in its order |
 
-`make quick` compares with `origin/main` (run `git fetch` first; set
-`QUICK_BASE=<ref>` for another base) and also counts uncommitted and
-untracked files. A change to `Cargo.toml`, `Cargo.lock`, `.cargo/`, the
-toolchain or `.config/nextest.toml` checks every crate; `content/`,
-`bridges/`, `crates/od-content/prompts/` and the READMEs and docs that
-od-runtime counts agents in check the crates whose tests read them
-(`readers` in the script); a change to no crate runs fmt only. It uses
-`cargo nextest` when installed (`cargo install cargo-nextest --locked` or
-`brew install cargo-nextest`), `cargo test` otherwise.
-`scripts/quick.sh --packages FILE…` prints the crates a set of files
-selects; `scripts/quick.sh --ci FILE…` prints what CI's test job runs for
-a pull request ([Continuous integration](#continuous-integration)).
+`make quick` compares with `origin/main`, so run `git fetch` first. For
+another base, set `QUICK_BASE=<ref>`. `make quick` also counts uncommitted
+and untracked files. The changed files select the crates to check:
+
+- A change to `Cargo.toml`, `Cargo.lock`, `.cargo/`, the toolchain, or
+  `.config/nextest.toml` checks every crate.
+- A change to `content/`, `bridges/`, or `crates/od-content/prompts/` checks
+  the crates whose tests read them (`readers` in the script). So does a change
+  to the READMEs and docs that od-runtime counts agents in.
+- A change to no crate runs fmt only.
+
+`make quick` uses `cargo nextest` if it is installed
+(`cargo install cargo-nextest --locked` or `brew install cargo-nextest`).
+Otherwise, it uses `cargo test`. `scripts/quick.sh --packages FILE…` prints
+the crates that a set of files selects. `scripts/quick.sh --ci FILE…` prints
+what the CI test job runs for a pull request
+([Continuous integration](#continuous-integration)).
+
+To run tests with cargo, use these commands:
 
 ```bash
 make test                                      # everything
@@ -269,38 +305,47 @@ cargo test -p od-server --test it http::       # one integration test file
 cargo test -p od-ui --lib i18n                 # UI unit tests run natively
 ```
 
-Property tests use `proptest` (a dev-dependency) through `od-testkit`:
-`od_testkit::config()` runs 256 cases, or `PROPTEST_CASES` (a property that
-opens a store takes fewer, `config_cases`), and writes no
-`proptest-regressions` file. A failure prints its input, shrunk; keep it as
-an example test. `od_testkit` builds file names that one disk takes as one
-and another as two (case, full case folding, NFD), Windows reserved names
-and 255-byte names. `PROPTEST_CASES=5000 cargo test -p od-store --test
-name_key_prop` runs longer.
+Property tests use `proptest` (a dev-dependency) through `od-testkit`.
+`od_testkit::config()` runs 256 cases, or the value of `PROPTEST_CASES`. A
+property that opens a store takes fewer cases (`config_cases`). It writes no
+`proptest-regressions` file. A failure prints its input, shrunk. Keep that
+input as an example test. `od_testkit` builds file names that one disk takes
+as one name and another disk takes as two (case, full case folding, NFD). It
+also builds Windows reserved names and 255-byte names. For a longer run, use
+`PROPTEST_CASES=5000 cargo test -p od-store --test name_key_prop`.
 
 ### End-to-end
 
-`make e2e` (`crates/od-ui/e2e/run.sh`) builds the UI and `od`, then runs the
-Playwright scenarios against a real daemon with a temporary data folder and
-mock agents (`e2e/mock-agent`). Every request that leaves loopback is
-aborted. The first run installs the npm packages; Chromium comes from
+`make e2e` (`crates/od-ui/e2e/run.sh`) builds the UI and `od`. Then it runs
+the Playwright scenarios against a real daemon, with a temporary data folder
+and mock agents (`e2e/mock-agent`). Every request that leaves loopback is
+aborted. The first run installs the npm packages. Chromium comes from
 `npx playwright install chromium`.
 
-The scenarios run `OD_E2E_JOBS` at a time (default 2, 3 on CI; `1` runs them
-one after another), each with its own port, data folder and browser. Each
-one's output goes to `e2e/test-results/logs/<name>.log` and is printed whole
-when it ends; a failing scenario fails the run and its log is printed again
+The scenarios run `OD_E2E_JOBS` at a time: 2 by default, 3 on CI. A value of
+`1` runs them one after another. Each scenario has its own port, data folder,
+and browser. The output of each scenario goes to
+`e2e/test-results/logs/<name>.log`, and the full log is printed when the
+scenario ends. A failing scenario fails the run, and its log is printed again
 at the end. `c4-depth` checks its 18 languages `OD_E2E_C4_TABS` at a time
-(default 4). `run.sh <script>…` runs only those scripts, one after another.
-`OD_E2E_SKIP_BUILD=1` reuses the UI bundle, `od` and the npm packages built
-by an earlier run. `OD_E2E_SHARD=K/N` runs every Nth scenario starting with
-the Kth (CI splits the suite in two); `OD_E2E_RETRIES=1` runs a failed
-scenario once more on its own and lists it in `test-results/logs/flaky.txt`
-when it passes then. A scenario that dies, or `run.sh` stopped, leaves no
-daemon behind: each scenario runs in a process group of its own, ended with
-it (`make e2e-qa`, `e2e/qa/run.sh`, likewise; `QA_SKIP_BUILD=1` there).
+(default 4).
 
-Run one scenario after `make e2e` has built everything once:
+Use these options to change a run:
+
+- `run.sh <script>…` runs only those scripts, one after another.
+- `OD_E2E_SKIP_BUILD=1` reuses the UI bundle, `od`, and the npm packages
+  built by an earlier run.
+- `OD_E2E_SHARD=K/N` runs every Nth scenario, starting with the Kth. CI
+  splits the suite in two.
+- `OD_E2E_RETRIES=1` runs a failed scenario once more, alone. If it passes
+  then, `test-results/logs/flaky.txt` lists it.
+
+A scenario that ends unexpectedly, or a stopped `run.sh`, leaves no daemon
+running. Each scenario runs in a process group of its own, which ends with
+the scenario. `make e2e-qa` (`e2e/qa/run.sh`) works the same way, with
+`QA_SKIP_BUILD=1` as its skip-build option.
+
+To run one scenario, first run `make e2e` once to build everything. Then run:
 
 ```bash
 cd crates/od-ui/e2e
@@ -309,51 +354,69 @@ export OD_E2E_BIN="$CARGO_TARGET_DIR/debug/od"
 node manage.e2e.mjs
 ```
 
-Scenarios: `studio`, `design-system`, `library`, `manage`, `chat`, `files`,
-`preview`, `c2`, `c3-runtimes`, `c4-depth`, `routes` (`<name>.e2e.mjs`). Screenshots
-of failures go to `crates/od-ui/e2e/test-results/`. `screens.mjs` captures
-every main screen in light and dark for design review.
-`demo.mjs` (`make demo-gif`, or `run.sh demo.mjs`) records the README demo with
-the scripted agent in `e2e/demo-agent`, which streams a short plan, writes a
-finished page and applies one pinned comment, so every recording is the same.
-It keeps the GIF under 4 MB (smaller, fewer colours, then slower) and takes the
-README screenshots of the same project in `docs/images/`.
+The scenarios are `studio`, `design-system`, `library`, `manage`, `chat`,
+`files`, `preview`, `c2`, `c3-runtimes`, `c4-depth`, and `routes`
+(`<name>.e2e.mjs`). Screenshots of failures go to
+`crates/od-ui/e2e/test-results/`. `screens.mjs` captures every main screen
+in light and dark for design review.
 
-After changing `content/skills` or `content/design-templates`, regenerate the
-golden files the content tests compare against with
-`crates/od-content/tests/fixtures/regen/run.sh` (runs the original app's
-loader; see `crates/od-content/tests/fixtures/README.md`).
+`demo.mjs` (`make demo-gif`, or `run.sh demo.mjs`) records the README demo
+with the scripted agent in `e2e/demo-agent`. This agent streams a short plan,
+writes a finished page, and applies one pinned comment. So every recording
+is the same. `demo.mjs` keeps the GIF under 4 MB (smaller, fewer colours,
+then slower). It also takes the README screenshots of the same project in
+`docs/images/`.
+
+After you change `content/skills` or `content/design-templates`, regenerate
+the golden files that the content tests compare against. To do this, run
+`crates/od-content/tests/fixtures/regen/run.sh`. This script runs the loader
+of the original app (see `crates/od-content/tests/fixtures/README.md`).
 
 ### Browser launch
 
-Changing how a render starts Chrome (`Session::launch`, or
-`crates/od-render-cdp/src/launch_services.rs`, which starts it through
-LaunchServices on macOS), or bumping `chromiumoxide`, needs the two
-ignored tests that run the real Chrome inside a throwaway `.app` bundle.
-Run them on macOS, outside any sandbox:
+Some changes need the two ignored tests that run the real Chrome inside a
+temporary `.app` bundle. These changes are:
+
+- A change to how a render starts Chrome: `Session::launch`, or
+  `crates/od-render-cdp/src/launch_services.rs`, which starts Chrome through
+  LaunchServices on macOS.
+- A bump of `chromiumoxide`.
+
+Run the tests on macOS, outside any sandbox:
 
 ```bash
 cargo test -p od-render-cdp --test launch_services -- --ignored
 ```
 
-They are ignored because Chrome run from a throwaway bundle is slow to
-open DevTools through LaunchServices under `make check` load (over 30 s in
-2 of 6 runs; 4–7 s idle) and never opens it on the GitHub macOS runners.
-What CI checks instead (`chrome-macos`, on pull requests touching
-`crates/od-render-cdp` or `crates/od-cli`): the exports with the runner's
-Chrome as Homebrew left it (quarantined: the child fallback), then with it
-approved, where `the_installed_chrome_starts_through_launch_services`
-checks that Chrome is launchd's child, not ours. When one fails, its panic lists the fake browsers and Chrome
+The tests are ignored for two reasons. Chrome from a temporary bundle is slow
+to open DevTools through LaunchServices under `make check` load. It took over
+30 s in 2 of 6 runs (4–7 s idle). On the GitHub macOS runners, it never opens
+DevTools.
+
+Instead, CI runs `chrome-macos` on pull requests that touch
+`crates/od-render-cdp` or `crates/od-cli`. This job checks:
+
+1. The exports with the runner's Chrome as Homebrew left it. This Chrome is
+   quarantined, so the exports use the child fallback.
+2. The exports with that Chrome approved. Here,
+   `the_installed_chrome_starts_through_launch_services` checks that Chrome
+   is a child of launchd, not a child of Contour.
+
+When one of these checks fails, its panic lists the fake browsers and Chrome
 profiles that were running.
 
-A start through LaunchServices that fails or passes 20 s falls back to
-starting Chrome as Contour's child, and so does a Chrome that is
-quarantined and was never opened from Finder: LaunchServices would wait
-for someone to approve its first launch (Chrome from `brew install --cask`,
-as on the GitHub macOS runners). Without the fallback v0.2.0-beta.42 could
-not export on those runners.
+Contour falls back to starting Chrome as its own child in two cases:
+
+- A start through LaunchServices fails or takes more than 20 s.
+- Chrome is quarantined and was never opened from Finder. LaunchServices then
+  waits for someone to approve its first launch. Chrome from
+  `brew install --cask` is in this state, as on the GitHub macOS runners.
+
+Without the fallback, v0.2.0-beta.42 could not export on those runners.
 
 ### Benchmarks
+
+These commands run the benchmarks of single crates:
 
 ```bash
 cargo bench -p od-content --bench index           # index all of content/
@@ -362,16 +425,24 @@ cargo bench -p od-server --bench sse_latency      # agent stdout → SSE latency
 cargo bench -p od-export --bench standalone       # standalone HTML export
 ```
 
-The main user paths, timed against a real release daemon (`scripts/bench`):
-daemon spawn → `/api/health`, Home cold in Chromium and WebKit, a 40-slide
-deck → slide 1, a brief sent → first token (a mock `claude` that answers at
-once), PDF and PPTX export of a 10-slide deck, PPTX of the 40-slide one, an 8 s 1080p30 MP4 export
-first and again (the second from the download cache). `bench.yml` runs it
-every night on the Linux runner (and from the Actions tab, and on a pull
-request that changes `scripts/bench/**`): five runs of each, the medians
-compared with `scripts/bench/baseline.json`; red when a metric takes more
-than 2× its baseline (and over 50 ms more) or was not measured. The table
-is in the run summary.
+`scripts/bench` times the main user paths against a real release daemon:
+
+- Daemon spawn → `/api/health`.
+- Home cold in Chromium and WebKit.
+- A 40-slide deck → slide 1.
+- A brief sent → first token (a mock `claude` that answers at once).
+- PDF and PPTX export of a 10-slide deck, and PPTX of the 40-slide deck.
+- An 8 s 1080p30 MP4 export, first and again (the second from the download
+  cache).
+
+`bench.yml` runs it every night on the Linux runner. It also runs from the
+Actions tab, and on a pull request that changes `scripts/bench/**`. It does
+five runs of each path and compares the medians with
+`scripts/bench/baseline.json`. The job is red when a metric takes more than
+2× its baseline (and over 50 ms more), or was not measured. The table is in
+the run summary.
+
+To run the benchmarks on your machine, use these commands:
 
 ```bash
 (cd crates/od-ui/e2e && npm ci && npx playwright install chromium webkit)
@@ -379,37 +450,47 @@ scripts/bench/run.sh --quick          # one run of each, then the table
 BENCH_SKIP_BUILD=1 scripts/bench/run.sh home deck   # some parts, no rebuild
 ```
 
-It builds the release UI and `od` first (10–20 minutes cold, several GB of
-memory): on a 16 GB machine run it once, not in a loop. It needs Chrome,
-ffmpeg, perl and jq. Numbers on a dev machine differ from the runner's, so
-the table there is a rough guide; the baseline holds only runner numbers.
-To update the baseline (after a change that makes a path faster, or slower
-on purpose): run Bench from the Actions tab on `main`, download the run's
-`bench` artifact, copy its `baseline.json` (the run's medians and the run's
-URL) over `scripts/bench/baseline.json`, and open a pull request.
+The script builds the release UI and `od` first. This takes 10–20 minutes
+cold and several GB of memory. On a 16 GB machine, run it once, not in a
+loop. It needs Chrome, ffmpeg, perl, and jq. Numbers on a dev machine differ
+from the numbers on the runner. So use the table on a dev machine only as an
+approximate guide. The baseline holds only runner numbers.
 
-The mock agent (`scripts/bench/agent/claude`) reads one line of stdin,
-not to EOF: Contour keeps the agent's stdin open (`--input-format
-stream-json`), and a mock that waits for EOF never answers.
+Update the baseline after a change that makes a path faster, or slower on
+purpose:
 
-On a pull request that tests every crate, the last step of the Linux test
-job (`scripts/bench/test-time.sh`) warns, without failing, when the job
-took more than 1.5× the median of the same job in main's last 10 pushes
-(from its start to the end of Doc tests). A pull request that tests only
-some crates is not compared, nor one when fewer than 10 runs are found.
+1. On `main`, run **Bench** from the Actions tab.
+2. Download the `bench` artifact of the run.
+3. Copy its `baseline.json` over `scripts/bench/baseline.json`. This file
+   holds the medians and the URL of the run.
+4. Open a pull request.
+
+The mock agent (`scripts/bench/agent/claude`) reads one line of stdin, not to
+EOF. Contour keeps the stdin of the agent open
+(`--input-format stream-json`). A mock that waits for EOF never answers.
+
+On a pull request that tests every crate, the last step of the Linux test job
+(`scripts/bench/test-time.sh`) can show a warning. It warns, without failing,
+when the job took more than 1.5× the median of the same job in the last 10
+pushes to `main`. The time is from the start of the job to the end of Doc
+tests. A pull request that tests only some crates is not compared. A pull
+request is also not compared when fewer than 10 runs are found.
 
 ## Continuous integration
 
-CI has two tiers. **Pull requests run only the jobs their change needs**;
-**the full tier runs every job on every OS** every night on `main` and on
-each release tag, so every test runs at least once before a release.
+CI has two tiers:
+
+- **Pull requests run only the jobs that their change needs.**
+- **The full tier runs every job on every OS** every night on `main` and on
+  each release tag. So every test runs at least once before a release.
 
 ### Pull requests and pushes to `main`
 
 The first job, `changed paths`, compares the change with its base
-(`scripts/ci-changes.sh`: the merge commit's first parent for a pull
-request, the previous commit for a push) and picks the rest. Its job
-summary says what it picked and why.
+(`scripts/ci-changes.sh`). For a pull request, the base is the first parent
+of the merge commit. For a push, the base is the previous commit. The job
+then selects the other jobs. Its job summary tells which jobs it selected,
+and why.
 
 | Change | Jobs |
 |---|---|
@@ -420,11 +501,11 @@ summary says what it picked and why.
 | version bump only | none: `changed paths` itself checks the diff is only what `make version` writes |
 | docs only | none (docs.yml checks the links) |
 
-`CI result`, the last job, passes when every job that ran passed (a
-skipped job counts as passed). It is the check to require for merging, so
-a version-only or docs-only pull request can merge too.
+`CI result`, the last job, passes when every job that ran passed. A skipped
+job counts as passed. It is the check to require for merging, so a
+version-only or docs-only pull request can merge too.
 
-Which paths pull in which job, and why:
+This table shows which paths pull in which job, and why:
 
 | Paths | Pull in | Why |
 |---|---|---|
@@ -436,109 +517,130 @@ Which paths pull in which job, and why:
 | `docs/**`, Markdown outside `content/`, `crates/`, `apps/`, `bridges/` | nothing | no build reads them; Markdown under those folders is content or fixtures that tests read, so it counts as code |
 | `CLAUDE.md` anywhere | nothing | notes for coding agents; no code reads them (the in-app guide `crates/od-ui/docs/` is included by od-ui, so it stays code) |
 
-On a pull request the test job (Linux) runs only the crates the change
-reaches (`scripts/quick.sh --ci`, listed in the `changed paths` summary):
-the changed crates, every crate that depends on them however far, the
-crates whose tests read a changed file outside their folder (`content/`,
-`bridges/`, the READMEs), and, when a `.rs` file under `crates/` or
-`apps/` changes, the test files of other crates that scan every crate's
-sources (`name_key`, `cors_sites`, `reference_downloads`,
-`stdio_entry`). A change to `Cargo.toml`, `Cargo.lock`, `.cargo/` or
-`.config/nextest.toml` runs every crate, and so does every push to
-`main`, the nightly and the tags: what a pull request leaves out is
-caught on `main` within one run. No Rust test loads the UI bundle (the
-server's static routes are tested on a bundle of their own,
-`crates/od-server/tests/ui.rs`), so a pull request gets a one-page
-stand-in (`make ui-dist-stub`, marked `dist/.stub`, which `make ui-dist`
-builds over) instead of the debug UI build; `main` builds the real one.
-The UI itself is built by the e2e job and checked by clippy for wasm.
+On a pull request, the Linux test job runs only the crates that the change
+reaches. `scripts/quick.sh --ci` selects them, and the `changed paths`
+summary lists them. These crates are:
 
-A pull request that changes a crate also gets a light `test (macos-15)`,
-so that a test red only on macOS shows before the tag (v0.2.0-beta.85
-could not publish): nextest for the changed crates and their direct
-dependents only (`macos-packages` in `quick.sh --ci`, as `make quick`
-picks), without the script tests, doc tests or source guards. A change
-to the build (every crate, about 50 minutes on macOS) leaves macOS to the
-nightly and the tag. It starts from the nightly's Rust cache, which the
-macOS job saves even when a test fails.
+- The changed crates.
+- Every crate that depends on them, directly or indirectly.
+- The crates whose tests read a changed file outside their folder
+  (`content/`, `bridges/`, the READMEs).
+- If a `.rs` file under `crates/` or `apps/` changes: the test files of
+  other crates that scan all crate sources (`name_key`, `cors_sites`,
+  `reference_downloads`, `stdio_entry`).
 
-A version bump is version-only when the diff holds nothing but: the
-`[workspace.package]` version in `Cargo.toml`, the same old → new version
-of the workspace packages in `Cargo.lock`, `CHANGELOG.md` with the new
-version's section, and docs. One byte more (a dependency, an edition,
-another file, `apps/desktop/tauri.conf.json`, which `make version` never
-writes) and it runs as code. File names outside ASCII are read as they
-are (`core.quotepath=off`). The tag build tests the release in full.
+A change to `Cargo.toml`, `Cargo.lock`, `.cargo/`, or `.config/nextest.toml`
+runs every crate. Every push to `main`, the nightly, and the tags also run
+every crate. So `main` catches what a pull request leaves out within one run.
+
+No Rust test loads the UI bundle. The static routes of the server are tested
+on a bundle of their own (`crates/od-server/tests/ui.rs`). So a pull request
+gets a one-page stand-in instead of the debug UI build. The stand-in comes
+from `make ui-dist-stub` and is marked `dist/.stub`, and `make ui-dist`
+builds over it. `main` builds the real bundle. The e2e job builds the UI
+itself, and clippy for wasm checks it.
+
+A pull request that changes a crate also gets a light `test (macos-15)` job.
+This job shows a test that is red only on macOS before the tag
+(v0.2.0-beta.85 could not publish). It runs nextest for the changed crates
+and their direct dependents only (`macos-packages` in `quick.sh --ci`, as
+`make quick` selects). It does not run the script tests, doc tests, or source
+guards. A change to the build runs every crate (about 50 minutes on macOS),
+so it leaves macOS to the nightly and the tag. The job starts from the Rust
+cache of the nightly, which the macOS job saves even when a test fails.
+
+A version bump is version-only when the diff holds nothing but these
+changes:
+
+- The `[workspace.package]` version in `Cargo.toml`.
+- The same old → new version of the workspace packages in `Cargo.lock`.
+- `CHANGELOG.md` with the section of the new version.
+- Docs.
+
+If the diff has one byte more, it runs as code. For example: a dependency,
+an edition, another file, or `apps/desktop/tauri.conf.json`, which
+`make version` never writes. File names outside ASCII are read as they are
+(`core.quotepath=off`). The tag build tests the release in full.
 
 ### Full tier: nightly and release
 
-`nightly.yml` runs `ci.yml` with `only: full` at 19:00 UTC on `main`
-(and from the Actions tab): fmt + clippy, test on Ubuntu, macOS and
-Windows, e2e, cargo-deny, Chrome on macOS, the Windows build. A red night
-shows on the Actions tab and names each job in the `CI result` table of
-the run summary; nothing is opened or posted elsewhere. A manual
-"Run workflow" of CI runs the same set.
+`nightly.yml` runs `ci.yml` with `only: full` at 19:00 UTC on `main`. You
+can also start it from the Actions tab. It runs fmt + clippy, test on Ubuntu,
+macOS, and Windows, e2e, cargo-deny, Chrome on macOS, and the Windows build.
+A red nightly run shows on the Actions tab. The `CI result` table of the run
+summary names each job. Nothing is opened or posted elsewhere. A manual
+**Run workflow** of CI runs the same set.
 
-`release.yml` calls `ci.yml` twice on the tagged commit: `only: release`
-(every test, the Windows tests included; the draft release waits for it,
-so no release goes out with a red test on any OS) and `only: windows` (the
-Windows build of every target; best effort, it never blocks the release).
-On pull requests the Windows tests run only for the paths above, and
-nightly reports them red; the tag is where they block. See [release.md](release.md).
+`release.yml` calls `ci.yml` twice on the tagged commit:
+
+- `only: release` runs every test, the Windows tests included. The draft
+  release waits for it, so no release goes out with a red test on any OS.
+- `only: windows` makes the Windows build of every target. It is best
+  effort and never blocks the release.
+
+On pull requests, the Windows tests run only for the paths above, and the
+nightly reports them red. The tag is where they block. See
+[release.md](release.md).
 
 ### Other workflows
 
+These workflows run beside CI:
+
 | Workflow | Runs on | Does |
 |---|---|---|
-| `docs.yml` | every pull request and push to `main` | `scripts/check-links.sh`, script tests, actionlint; commitlint over the PR's commits |
-| `linux-smoke.yml` | PRs touching `apps/desktop/**` or the smoke files; release (blocks the draft); manual | builds the AppImage and `.deb`, then `scripts/linux-smoke.sh` in ubuntu:22.04 and ubuntu:24.04 containers |
-| `bench.yml` | nightly at 20:00 UTC; PRs touching `scripts/bench/**`; manual | `scripts/bench/run.sh` on ubuntu-24.04: the main user paths against `scripts/bench/baseline.json`, red over 2× (Benchmarks above) |
-| `windows-smoke.yml` | PRs touching `apps/desktop/**`, the agent lookup or the smoke files; release (blocks the draft when the `.msi` built); manual | builds the `.msi`, then `scripts/windows-smoke.ps1` on windows-2025 and windows-2022 |
+| `docs.yml` | every pull request and push to `main` | `scripts/check-links.sh`, script tests, actionlint; commitlint over the pull request's commits |
+| `linux-smoke.yml` | pull requests touching `apps/desktop/**` or the smoke files; release (blocks the draft); manual | builds the AppImage and `.deb`, then `scripts/linux-smoke.sh` in ubuntu:22.04 and ubuntu:24.04 containers |
+| `bench.yml` | nightly at 20:00 UTC; pull requests touching `scripts/bench/**`; manual | `scripts/bench/run.sh` on ubuntu-24.04: the main user paths against `scripts/bench/baseline.json`, red over 2× (Benchmarks above) |
+| `windows-smoke.yml` | pull requests touching `apps/desktop/**`, the agent lookup or the smoke files; release (blocks the draft when the `.msi` built); manual | builds the `.msi`, then `scripts/windows-smoke.ps1` on windows-2025 and windows-2022 |
 
 ### Speed and stability
 
-- The test job runs `cargo nextest run --profile ci` (test binaries side by
-  side; `cargo test` runs them one after another), then the doc tests.
-  `.config/nextest.toml` keeps the file-watcher tests of `od-preview`
-  serial, as their mutex did under `cargo test`. Windows keeps
+These settings keep CI fast and stable:
+
+- The test job runs `cargo nextest run --profile ci`, then the doc tests.
+  nextest runs test binaries side by side; `cargo test` runs them one after
+  another. `.config/nextest.toml` keeps the file-watcher tests of
+  `od-preview` serial, as their mutex did under `cargo test`. Windows keeps
   `cargo test`.
 - Rust caches (`Swatinem/rust-cache`) are saved from `main` only. A cache
-  saved by a pull request or a tag serves only that ref; those filled the
-  10 GB repository cache and pushed `main`'s out, so pull requests built
-  from cold.
-- e2e runs in two shards side by side (`OD_E2E_SHARD=1/2`, `2/2`: every
-  other scenario of the longest-first list); in one job it was the longest
-  job of a pull request (13–16 minutes).
-- e2e: a scenario that fails runs once more, alone (`OD_E2E_RETRIES=1`).
-  One that passes then is flaky: a warning, a "flaky" section in the job
-  summary, and `flaky-row:` lines in the log for
+  saved by a pull request or a tag serves only that ref. Those caches filled
+  the 10 GB repository cache and pushed the `main` cache out, so pull
+  requests built from cold.
+- e2e runs in two shards side by side (`OD_E2E_SHARD=1/2`, `2/2`). Each shard
+  takes every other scenario of the longest-first list. In one job, e2e was
+  the longest job of a pull request (13–16 minutes).
+- e2e: a scenario that fails runs once more, alone (`OD_E2E_RETRIES=1`). If
+  it passes then, it is flaky. A flaky scenario gives a warning, a "flaky"
+  section in the job summary, and `flaky-row:` lines in the log for
   [qa/flaky.md](qa/flaky.md). Its first log stays as
   `test-results/logs/<name>.try1.log` in the uploaded artifact.
-- Setup steps that download (apt, brew, choco, npm, Playwright browsers)
-  go through `scripts/ci-retry.sh`: three tries, 15 s and 30 s apart.
-  Every apt call goes through `scripts/linux-deps.sh`: 10 minutes a try,
-  three tries, and in CI 10 minutes for all of them together
-  (`APT_BUDGET_SECONDS`); then the step fails with an error that names
-  the mirror, instead of using up the job's 45 minutes. The test job
-  installs ffmpeg through it; the e2e job installs what Playwright's
-  Chromium and WebKit need, and ffmpeg (`--playwright crates/od-ui/e2e`,
-  the list from `playwright install-deps --dry-run`), then downloads the
-  browsers from Playwright's CDN without `--with-deps`. That flag ran its
-  own `sudo apt-get` with no limit, no retry and no cache: on 18–19/11 it
-  took 35 to 44 minutes for 126 MB at 47 kB/s, and e2e shard 2/2 hit its
-  45 minutes while `make e2e` (3 minutes) ran. The lint, test and e2e jobs keep
-  the downloaded `.deb` files (`APT_ARCHIVES`): every run restores the
-  newest `apt-<job>-…` cache, and `main` saves a new one when apt changed
-  the folder, also after apt gave up, so the next run goes on from there
-  instead of from zero; a pull request saves one when apt gave up or
-  it found none of its job's, and e2e starts from the test job's cache until it has its own.
-  apt then fetches only the package lists (13 MB, seconds) and what
-  changed since.
-  cargo and rustup retry their own downloads. Tests are never retried, except the single e2e
-  retry above.
+- Setup steps that download (apt, brew, choco, npm, Playwright browsers) go
+  through `scripts/ci-retry.sh`. This script makes three tries, 15 s and
+  30 s apart.
+- Every apt call goes through `scripts/linux-deps.sh`. This script gives each
+  try 10 minutes and makes three tries. In CI, all tries together get
+  10 minutes (`APT_BUDGET_SECONDS`). Then the step fails with an error that
+  names the mirror, and does not use up the 45 minutes of the job.
+  The test job installs ffmpeg through this script. The e2e job installs
+  ffmpeg and what the Playwright Chromium and WebKit need
+  (`--playwright crates/od-ui/e2e`, the list from
+  `playwright install-deps --dry-run`). Then it downloads the browsers from
+  the Playwright CDN without `--with-deps`. That flag ran its own
+  `sudo apt-get` with no limit, no retry, and no cache. On 18–19 November
+  2026, it took 35 to 44 minutes for 126 MB at 47 kB/s. e2e shard 2/2 hit
+  its 45 minutes while `make e2e` (3 minutes) ran.
+- The lint, test, and e2e jobs keep the downloaded `.deb` files
+  (`APT_ARCHIVES`). Every run restores the newest `apt-<job>-…` cache.
+  `main` saves a new cache when apt changed the folder, also after apt gave
+  up. So the next run continues from there, not from zero. A pull request
+  saves a cache when apt gave up, or when it found no cache of its job. e2e
+  starts from the cache of the test job until it has its own. apt then
+  fetches only the package lists (13 MB, seconds) and what changed since.
+- cargo and rustup retry their own downloads. Tests are never retried,
+  except the single e2e retry above.
 
-Actions are pinned to commit SHAs, permissions are read-only, and a newer
+Actions are pinned to commit SHAs, and permissions are read-only. A newer
 push cancels the running workflow for the same branch. Dependabot opens at
-most one grouped pull request per month for each of Cargo, GitHub Actions
+most one grouped pull request per month for each of Cargo, GitHub Actions,
 and the e2e npm packages. `make ci` runs the same checks locally (without
 the OS matrix).
