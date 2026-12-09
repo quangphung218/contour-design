@@ -1,8 +1,8 @@
 # Getting started
 
-This guide takes you from nothing to a first exported design in about 10
-minutes. Each step says what you should see. It is for people using
-Contour; contributors want [development.md](development.md).
+This guide helps you go from an empty machine to a first exported design in about 10
+minutes. It is for people who use Contour. Each step tells you what you see.
+If you are a contributor, read [development.md](development.md).
 
 ## Contents
 
@@ -20,7 +20,7 @@ Contour; contributors want [development.md](development.md).
 
 ### Download a release
 
-Releases are published on the repository's
+The releases are on the repository's
 [Releases page](https://github.com/quangphung218/contour-design/releases):
 
 | Platform | File | Notes |
@@ -31,21 +31,22 @@ Releases are published on the repository's
 
 #### Open a build without Developer ID on macOS
 
-A build without a signing certificate is stopped by macOS the first time
-("Apple could not verify Contour…"). Allow it once; later launches open
-normally.
+The first time, macOS stops a build that has no signing certificate
+("Apple could not verify Contour…"). Allow it one time. Later, Contour
+opens normally.
 
-**macOS 15 (Sequoia) and later.** Control-click ▸ Open no longer gets past
-this check.
+**macOS 15 (Sequoia) and later.** On these versions, Control-click ▸ Open
+does not get past this check. Do these steps:
 
 1. Open Contour from Applications. When macOS refuses, click **Done**.
 2. Open **System Settings ▸ Privacy & Security** and scroll to
-   **Security**. Next to "Contour was blocked to protect your Mac", click
-   **Open Anyway** and enter your password.
-3. Open Contour again and click **Open Anyway** in the dialog.
+   **Security**.
+3. Next to "Contour was blocked to protect your Mac", click
+   **Open Anyway**. Enter your password.
+4. Open Contour again. In the dialog, click **Open Anyway**.
 
 **macOS 13.3 to 14 (Sonoma).** Control-click (or right-click) Contour in
-Applications ▸ **Open**, then **Open** in the dialog.
+Applications ▸ **Open**. Then click **Open** in the dialog.
 
 **Any version, from Terminal:**
 
@@ -55,19 +56,20 @@ xattr -dr com.apple.quarantine /Applications/Contour.app
 
 #### Check a download
 
-Every release has a `SHA256SUMS` file. Put it next to your download, then:
+Each release has a `SHA256SUMS` file. Put it in the same folder as your download.
+Then run the command for your system:
 
 ```bash
 shasum -a 256 -c SHA256SUMS --ignore-missing    # macOS: your file prints "OK"
 sha256sum -c SHA256SUMS --ignore-missing        # Linux
 ```
 
-On Windows, compare `Get-FileHash .\Contour_<version>_x64_en-US.msi`
-(PowerShell) with the line in `SHA256SUMS`.
+On Windows, run `Get-FileHash .\Contour_<version>_x64_en-US.msi`
+(PowerShell). Compare the result with the line in `SHA256SUMS`.
 
-On macOS you can also check the app's signature. It is signed ad-hoc, and
-the signature seals the whole app, so macOS remembers a permission such as
-Documents access once you allow it:
+On macOS, you can also check the signature of the app. The app is signed
+ad-hoc, and the signature seals the whole app. Thus macOS keeps a
+permission, such as Documents access, after you allow it one time:
 
 ```sh
 codesign --verify --deep --strict --verbose=2 /Applications/Contour.app
@@ -78,29 +80,29 @@ codesign -dv /Applications/Contour.app 2>&1 | grep -E 'Signature|Sealed'
 # Sealed Resources version=2 …
 ```
 
-Any other output means the app changed after it was built: download it
-again.
+If you see a different output, the app changed after the build. Download
+it again.
 
 #### Install on Ubuntu
 
-Ubuntu 22.04 LTS and 24.04 LTS on x64 are supported; every release is
-installed and opened on both before it is published. Pick one of the two
-files.
+Contour supports Ubuntu 22.04 LTS and 24.04 LTS on x64. Before each
+release is published, it is installed and opened on both versions. Pick
+one of the two files.
 
-**The `.deb` (recommended).** `apt` pulls in WebKitGTK and GTK:
+**The `.deb` (recommended).** `apt` installs WebKitGTK and GTK with it:
 
 ```bash
 cd ~/Downloads
 sudo apt install ./Contour_<version>_amd64.deb
 ```
 
-Contour is then in the app menu (Graphics and Development) and starts
-from a terminal as `od-desktop`. To update, install the newer `.deb` the
-same way (the `.deb` does not update itself; the AppImage does, see
+Contour is then in the app menu (Graphics and Development). From a
+terminal, start it with `od-desktop`. To update, install the newer `.deb`
+in the same way. The `.deb` does not update itself; the AppImage does (see
 [Updating](#updating)).
 
-**The AppImage.** No install, but it needs FUSE 2, which Ubuntu does not
-ship by default:
+**The AppImage.** The AppImage needs no install, but it needs FUSE 2.
+Ubuntu does not ship FUSE 2 by default:
 
 ```bash
 sudo apt install libfuse2        # Ubuntu 22.04
@@ -109,67 +111,78 @@ chmod +x Contour_<version>_amd64.AppImage
 ./Contour_<version>_amd64.AppImage
 ```
 
-Without FUSE (some containers and VMs), let it unpack itself instead:
+If there is no FUSE (some containers and VMs), let the AppImage unpack itself:
 `APPIMAGE_EXTRACT_AND_RUN=1 ./Contour_<version>_amd64.AppImage`.
 
 **Uninstall.** `sudo apt remove contour` removes the app and its menu
-entry; for the AppImage, delete the file. Your projects and settings stay
-in `~/.local/share/contour`; delete that folder too to remove them.
+entry. For the AppImage, delete the file. Your projects and settings stay
+in `~/.local/share/contour`. To remove them, delete that folder too.
 
-**Logs.** `~/.local/share/contour/logs/daemon.log` (Help ▸ Report Issue
-opens the folder). Started from a terminal (`od-desktop`), the log also
-prints there.
+**Logs.** The log is `~/.local/share/contour/logs/daemon.log`.
+Help ▸ Report Issue opens its folder. If you start Contour from a terminal
+(`od-desktop`), the log also shows in that terminal.
 
-**Agents.** Opened from the app menu, Contour asks your login shell for
-its `PATH` (`bash -il`, which reads `~/.profile` and `~/.bashrc`), so
-agents installed with nvm, npm or the native installers (`~/.local/bin`)
-are found. PDF, image and PPTX export use Google Chrome or Chromium.
+**Agents.** When you open Contour from the app menu, it asks your login
+shell for its `PATH` (`bash -il`, which reads `~/.profile` and `~/.bashrc`).
+Thus Contour finds agents that you installed with nvm, npm, or the native
+installers (`~/.local/bin`). PDF, image, and PPTX export use Google Chrome
+or Chromium.
 
 #### Install on Windows
 
-Windows 10 and 11 on x64 are supported; every release's installer is
-installed, opened and uninstalled on clean Windows Server 2025 and 2022
-(the server editions of Windows 11 and 10) before it is published.
+Contour supports Windows 10 and 11 on x64. Before each release is
+published, its installer is tested on clean Windows Server 2025 and 2022.
+The test installs, opens, and uninstalls the app. These are the server
+editions of Windows 11 and 10.
 
 1. Download `Contour_<version>_x64_en-US.msi` and double-click it.
-2. The installer is not signed yet, so Microsoft Defender SmartScreen may
-   say "Windows protected your PC". Click **More info**, check that the
-   app is `Contour_<version>_x64_en-US.msi`, then **Run anyway**.
-3. Allow the installer to make changes (it installs for all users, in
-   `C:\Program Files\Contour`). Contour is then in the Start menu.
+2. If Microsoft Defender SmartScreen says "Windows protected your PC",
+   click **More info**. SmartScreen can show this because the installer is
+   not signed yet.
+3. Make sure that the app is `Contour_<version>_x64_en-US.msi`. Then
+   click **Run anyway**.
+4. Allow the installer to make changes. It installs for all users, in
+   `C:\Program Files\Contour`. Contour is then in the Start menu.
 
-The app uses Microsoft Edge WebView2, which Windows 10 and 11 already have;
-if it is missing the installer downloads it. To update, use Update now
-([Updating](#updating)) or install the newer `.msi` the same way.
+The app uses Microsoft Edge WebView2. Windows 10 and 11 already have it.
+If it is missing, the installer downloads it. To update, use Update now
+([Updating](#updating)), or install the newer `.msi` in the same way.
 
-To install without questions (a script, Intune), from an administrator
-PowerShell:
+To install with no questions (for a script or Intune), run this command
+from an administrator PowerShell:
 
 ```powershell
 msiexec /i Contour_<version>_x64_en-US.msi /qn /l*v contour-install.log
 ```
 
-**Uninstall.** Settings ▸ Apps ▸ Installed apps ▸ Contour ▸ **Uninstall**,
-or `msiexec /x Contour_<version>_x64_en-US.msi /qn`. This removes the app
-and its Start menu entry. Your projects and settings stay in
-`%APPDATA%\contour`; delete that folder too to remove them.
+**Uninstall.** Go to Settings ▸ Apps ▸ Installed apps ▸ Contour ▸
+**Uninstall**. Or run `msiexec /x Contour_<version>_x64_en-US.msi /qn`.
+This removes the app and its Start menu entry. Your projects and settings
+stay in `%APPDATA%\contour`. To remove them, delete that folder too.
 
-**Logs.** `%APPDATA%\contour\logs\daemon.log` (Help ▸ Report Issue opens
-the folder). The installer writes a log only when asked to, with
-`/l*v <file>` as above.
+**Logs.** The log is `%APPDATA%\contour\logs\daemon.log`.
+Help ▸ Report Issue opens its folder. The installer writes a log only when
+you ask for it with `/l*v <file>`, as in the command above.
 
-**Agents.** Contour looks for `claude.exe`, `claude.cmd` and the like on
-your `Path`, including folders an installer added since you signed in to
-Windows, and in the usual install folders: `%USERPROFILE%\.local\bin`
-(the Claude Code installer) and `%APPDATA%\npm` (`npm install -g`).
-Installed an agent while Contour is open? Press **Check again** on the
-first screen. PDF, image and PPTX export use Microsoft Edge, which Windows
-has, or Chrome.
+**Agents.** Contour looks for `claude.exe`, `claude.cmd`, and similar files
+on your `Path`. This includes folders that an installer added after you
+signed in to Windows. Contour also looks in the usual install folders:
+
+- `%USERPROFILE%\.local\bin` (the Claude Code installer)
+- `%APPDATA%\npm` (`npm install -g`)
+
+If you installed an agent while Contour is open, press **Check again** on
+the first screen. PDF, image, and PPTX export use Microsoft Edge, which
+Windows has, or Chrome.
 
 ### Build from source
 
-You need Rust 1.89+, Node.js 20+ and `trunk`. `make setup` checks them and
-prints the command for anything missing.
+#### Before you begin
+
+You need Rust 1.89+, Node.js 20+, and `trunk`. `make setup` checks them.
+It prints the command for each tool that is missing.
+
+Run these commands:
 
 ```bash
 git clone https://github.com/quangphung218/contour-design.git
@@ -179,8 +192,8 @@ make app-release      # optimised Contour.app, about 10 minutes the first time
 make install          # copies it to /Applications (macOS)
 ```
 
-On Ubuntu, `scripts/linux-deps.sh` installs the build packages first, and
-the desktop packages come from Tauri:
+On Ubuntu, first run `scripts/linux-deps.sh` to install the build packages.
+The desktop packages come from Tauri:
 
 ```bash
 scripts/linux-deps.sh
@@ -188,7 +201,7 @@ make ui-release
 (cd apps/desktop && npx --yes @tauri-apps/cli@2.12.4 build --bundles deb,appimage)
 ```
 
-Or skip the desktop app and run the daemon with the UI in your browser:
+You can also run the daemon without the desktop app, and use the UI in your browser:
 
 ```bash
 make run              # http://127.0.0.1:7456
@@ -196,42 +209,48 @@ make run              # http://127.0.0.1:7456
 
 ### Updating
 
-Help ▸ Check for Updates (or Settings ▸ About ▸ Check for updates) asks
-GitHub Releases for the newest release, betas included, only when you
-click it. In the app from a `.dmg`, the AppImage or the `.msi`, a newer
-release offers **Update now**:
+To look for a newer release, click Help ▸ Check for Updates (or
+Settings ▸ About ▸ Check for updates). Contour then asks GitHub Releases
+for the newest release, betas included. It asks only when you click.
 
-1. Contour downloads that release's build for your system and shows the
-   percent (Cancel stops it).
-2. It installs the build only if its signature matches Contour's updater
-   key. A download that fails or does not match installs nothing and says
-   why; View release still opens the release page.
-3. **Restart** opens the new version. On Windows the installer takes over,
-   closes Contour and opens it again.
+In the app from a `.dmg`, the AppImage, or the `.msi`, a newer release
+shows **Update now**. When you click it, this occurs:
+
+1. Contour downloads the build of that release for your system and shows the
+   percent. Cancel stops the download.
+2. Contour installs the build only if its signature matches the updater
+   key of Contour. If the download fails or does not match, Contour
+   installs nothing and tells you why. View release still opens the
+   release page.
+3. **Restart** opens the new version. On Windows, the installer closes
+   Contour and opens it again.
 
 Nothing downloads before you click Update now. The `.deb` and builds from
-source cannot replace themselves: the dialog says so and offers View
-release (install the new `.deb`, or `git pull` and rebuild). A release
-built without the updater key has no `latest.json`; Update now then says
-to download it from the release page.
+source cannot replace themselves. For them, the dialog says so and shows
+View release. Install the new `.deb`, or run `git pull` and build again.
+A release built without the updater key has no `latest.json`. In that
+case, Update now tells you to download it from the release page.
 
 ## 2. Connect an agent
 
-Contour does not call a model itself. It drives a coding agent installed on
-your machine, and the agent writes the files into the project folder.
+Contour does not call a model itself. It controls a coding agent that is
+installed on your machine. The agent writes the files into the project
+folder.
 
-1. Install an agent and sign in to it once in a terminal. For Claude Code:
-   `npm install -g @anthropic-ai/claude-code`, then run `claude`.
-2. Open Contour. The first screen, **Choose your coding agent**, lists every
-   agent it found, each marked **Installed** with its version.
-3. Pick one and press **Continue**.
+1. Install an agent. For Claude Code, run
+   `npm install -g @anthropic-ai/claude-code`.
+2. In a terminal, run the agent one time and sign in. For Claude Code, run
+   `claude`.
+3. Open Contour. The first screen, **Choose your coding agent**, lists each
+   agent that Contour found. Each one shows **Installed** and its version.
+4. Pick one and press **Continue**.
 
 **You see:** Home, with the brief box ready.
 
-Installed an agent while Contour was open? Press **Check again**. An agent
-that is missing shows an **Install guide** with the command to copy.
+If you installed an agent while Contour was open, press **Check again**.
+An agent that is missing shows an **Install guide** with the command to copy.
 
-Contour knows 15 agent CLIs. The common ones:
+Contour knows 15 agent CLIs. This table shows the common ones:
 
 | Agent | Command on `PATH` |
 |---|---|
@@ -243,98 +262,105 @@ Contour knows 15 agent CLIs. The common ones:
 | Qwen Code | `qwen` |
 
 Four more agents speak ACP (Kimi, Kiro, Devin for Terminal, Gemini CLI).
-The rest, such as Amp, Aider and Pi, are listed in
-[features.md](features.md#agents).
+[features.md](features.md#agents) lists the other agents, such as Amp,
+Aider, and Pi.
 
 **No agent?** Choose **API key** on the first screen (or **Use an API key
-instead**) and paste a key for Anthropic, OpenAI, Azure OpenAI or one of the
-other 28 provider presets. The model then answers with one HTML file and
-uses no tools.
+instead**). Then paste a key for Anthropic, OpenAI, Azure OpenAI, or one
+of the other 28 provider presets. In this mode, the model answers with one
+HTML file and uses no tools.
 
-To change the agent or model later, open **Settings ▸ Models & providers**
-and press **Test** to check the connection.
+To change the agent or model later, open **Settings ▸ Models & providers**.
+To check the connection, press **Test**.
 
 ## 3. Make your first design
 
-1. On **Home**, type a brief in the box under *Let's create a prototype*,
-   for example *"Landing page for a tea shop, warm colours"*.
+1. On **Home**, type a brief in the box under *Let's create a prototype*.
+   For example, type *"Landing page for a tea shop, warm colours"*.
 2. Optional: pick the output type (**Prototype**, **Slide deck**, **Motion**,
-   or more under **More**), a design system and a template.
+   or more under **More**), a design system, and a template.
 3. Press **Enter** or **Create**.
 
-**You see:** the Studio. The agent's plan and reply stream in the chat on
-the left. The preview in the middle shows *The agent is working*, then the
-page as soon as the first HTML file is written. The file list is on the
-right. When the turn ends, the chat says **Done** with the files it wrote.
+**You see:** the Studio, with these parts:
 
-**Have a video to copy?** Pick **Motion**, attach the video or paste its
-link, and ask for a film like it. A link needs the network: Contour
-downloads it with yt-dlp ([details](features.md#media)).
+- The chat on the left shows the plan and the reply of the agent while it works.
+- The preview in the middle shows *The agent is working*. When the agent
+  writes the first HTML file, the preview shows the page.
+- The file list is on the right.
+- When the turn ends, the chat shows **Done** and the files that the agent wrote.
+
+**Have a video to copy?** Pick **Motion**, then attach the video or paste
+its link. Ask for a film like it. A link needs the network, because
+Contour downloads it with yt-dlp ([details](features.md#media)).
 
 ## 4. Change it: comment or edit
 
 **Ask the agent with a comment.**
 
-1. Press **Add comment** in the preview toolbar. The bar says *Click an
+1. Press **Add comment** in the preview toolbar. The bar shows *Click an
    element to comment*.
-2. Click the element, type what to change and press **Add comment**.
-3. Above the composer, *1 comment goes with your next message* appears.
-   Press **Send** there, or write a message and send it.
+2. Click the element.
+3. Type what to change and press **Add comment**. Above the composer,
+   *1 comment goes with your next message* shows.
+4. Press **Send** there, or write a message and send it.
 
-**You see:** the agent's next turn, and the preview reloads with the change.
+**You see:** the next turn of the agent. The preview loads again with the change.
 
-**Change it yourself.** Open **Edit** in the preview toolbar:
+**Change it yourself.** Open **Edit** in the preview toolbar. It has two
+modes:
 
 - **Edit text**: click a text and type.
-- **Edit element**: a layer tree and Content, Style, Attributes and HTML
+- **Edit element**: a layer tree and Content, Style, Attributes, and HTML
   panels.
 
-**You see:** the change in the preview at once. It is written back to the
-source file.
+**You see:** the change in the preview immediately. Contour writes it back
+to the source file.
 
 **Go back to an earlier version.** Press **History** (the clock button) in
-the top bar, open a version and restore it. Every agent write, manual edit
-and restore is kept.
+the top bar. Open a version and restore it. Contour keeps each agent write,
+manual edit, and restore.
 
 ## 5. Export
 
 1. Press **Export** at the top right.
 2. Pick a format, for example **HTML (single file)**.
 
-**You see:** *Exported index.html*. In the desktop app, a Save dialog asks
-where to put it first.
+**You see:** *Exported index.html*. In the desktop app, a Save dialog first
+asks where to put the file.
 
-The menu also has ZIP, PDF, images (PNG, JPEG, WebP), PowerPoint (images or
-editable shapes), MP4 and Markdown. PDF, images, PowerPoint and MP4 need
-Chrome, Edge or Chromium installed; MP4 also needs `ffmpeg`. Details in
-[features.md](features.md#export).
+The menu also has these formats: ZIP, PDF, images (PNG, JPEG, WebP),
+PowerPoint (images or editable shapes), MP4, and Markdown. PDF, images,
+PowerPoint, and MP4 need Chrome, Edge, or Chromium. MP4 also needs
+`ffmpeg`. For more information, see [features.md](features.md#export).
 
 ## Find your way around
+
+These are the main parts of the app:
 
 - **Sidebar.** **Create**: Home, Projects, Templates. **Library**: Design
   systems, Skills, Plugins, Media. **Automate**: Automations, Integrations.
   **Settings** is at the bottom.
-- **Run results.** A finished or failed run shows in its chat, on its
-  project card (**Failed** stays until the next run) and, for an automation,
-  on the routine's last run in **Automations**. A hidden window also gets a
-  desktop notification.
+- **Run results.** A run that finishes or fails shows its result in its
+  chat. It also shows on its project card (**Failed** stays until the next run).
+  For an automation, it shows on the last run of the routine in **Automations**.
+  If the window is hidden, you also get a desktop notification.
 - **Search or run a command.** Press Cmd/Ctrl+K to find a project, a
-  conversation or a command. Accents and case do not matter.
+  conversation, or a command. Accents and case do not matter.
 - **Desktop menu.** File ▸ New Design (Cmd/Ctrl+N), New Conversation
-  (Shift+Cmd/Ctrl+N), Open Folder… and Import ZIP…; View ▸ Back (Cmd+[) and
-  Forward (Cmd+]), Alt+← and Alt+→ on Windows and Linux.
-- **Delete.** A deleted project, file or folder goes to the system Trash
-  (Recycle Bin on Windows), so you can put it back.
-- **Side chat.** The round button at the bottom right of the preview asks
-  the same agent on the side; the main chat keeps its place.
+  (Shift+Cmd/Ctrl+N), Open Folder…, and Import ZIP…. View ▸ Back (Cmd+[) and
+  Forward (Cmd+]), or Alt+← and Alt+→ on Windows and Linux.
+- **Delete.** A deleted project, file, or folder goes to the system Trash
+  (Recycle Bin on Windows). Thus you can restore it.
+- **Side chat.** The round button at the bottom right of the preview sends
+  a question to the same agent in a separate chat. The main chat stays as it is.
 - **Settings.** Models & providers, permissions, appearance (light, dark,
-  system), language (20), notifications, project locations, rules, memory
-  and About. MCP servers are on **Integrations**; media providers on
+  system), language (20), notifications, project locations, rules, memory,
+  and About. MCP servers are on **Integrations**. Media providers are on
   **Media**.
 
 ## Where your work lives
 
-Projects, runs and settings are in one data folder:
+Contour keeps projects, runs, and settings in one data folder:
 
 | OS | Folder |
 |---|---|
@@ -342,27 +368,37 @@ Projects, runs and settings are in one data folder:
 | Linux | `$XDG_DATA_HOME/contour` (default `~/.local/share/contour`) |
 | Windows | `%APPDATA%\contour` |
 
-Set `OD_DATA_DIR` to use another folder. Help ▸ Show Data Folder opens it.
-If you used Contour when it was still called *Nét*, the first start moves
-the old `open-design-rs` folder to `contour`; nothing is copied or deleted.
-On macOS and Linux it also leaves a link at the old path, so an older build
-still finds the data; on Windows there is no link. Old builds kept it next to the new
-folder on macOS and Linux, and in `%HOME%\.local\share\open-design-rs` on
-Windows when `HOME` was set. Without `HOME` they used `.od` in the folder
-they were started from; that one is not moved, so point `OD_DATA_DIR` at it.
+To use a different folder, set `OD_DATA_DIR`. Help ▸ Show Data Folder opens
+the folder.
+
+If you used Contour when its name was *Nét*, the first start moves the old
+`open-design-rs` folder to `contour`. It does not copy or delete anything.
+On macOS and Linux, it also leaves a link at the old path. Thus an older
+build still finds the data. On Windows, there is no link.
+
+Old builds kept the data folder in these locations:
+
+- macOS and Linux: next to the new folder.
+- Windows, when `HOME` was set: `%HOME%\.local\share\open-design-rs`.
+- Windows, without `HOME`: `.od` in the folder that the build started from.
+  Contour does not move this folder. To use it, point `OD_DATA_DIR` at it.
 
 ## Run the installed app's daemon without its window
 
-For QA and agents that test the real app next to the one you have open:
-the app's binary takes `od`'s `daemon start` (and `daemon status`) with
-the same flags and environment (`od`'s `--json` and `--daemon-url` may
-come before `daemon`), and then runs only the daemon. No window opens, no
-Dock icon appears, and the open app is not touched. Give it a data folder
-of its own with `OD_DATA_DIR`; without it, it uses the app's folder, and
-refuses to start while the app is open ("an od daemon is already running
-at …"). It finds the agents as the app does, on your login shell's `PATH`
-(on Windows, the `Path` in the registry) and in the usual install folders,
-not only on the `PATH` of the terminal that started it.
+This section is for QA and for agents that test the real app while you
+have the app open. The binary of the app takes `od`'s `daemon start` and
+`daemon status`. It then runs only the daemon:
+
+- It takes the same flags and environment as `od`. `od`'s `--json` and
+  `--daemon-url` can come before `daemon`.
+- No window opens, no Dock icon shows, and it does not touch the open app.
+- It finds the agents as the app does. It looks on the `PATH` of your login
+  shell (on Windows, the `Path` in the registry) and in the usual install
+  folders. It does not use only the `PATH` of the terminal that started it.
+
+Give it its own data folder with `OD_DATA_DIR`. If you do not, it uses the
+folder of the app. Then it refuses to start while the app is open ("an od
+daemon is already running at …").
 
 ```sh
 # macOS
@@ -376,12 +412,14 @@ OD_DATA_DIR=/tmp/contour-qa od-desktop daemon start --port 0
 $env:OD_DATA_DIR = "$env:TEMP\contour-qa"; .\od-desktop.exe daemon start --port 0 --log-file
 ```
 
-`--port 0` picks a free port; the URL is in `<data>/daemon.lock` once the
-daemon listens (`od --daemon-url <url> …`, `GET <url>/api/health`). It
-serves the app's bundled skills and templates. Ctrl-C or `kill` stops it
-and the agents it runs. On Windows the app has no console: nothing is
-printed (`--log-file` writes `<data>/logs/daemon.log`), and
-`Stop-Process` ends it without stopping its agents first.
+`--port 0` picks a free port. When the daemon listens, its URL is in
+`<data>/daemon.lock` (`od --daemon-url <url> …`, `GET <url>/api/health`).
+The daemon serves the bundled skills and templates of the app. Ctrl-C or
+`kill` stops it and the agents that it runs.
+
+On Windows, the app has no console, so it prints nothing.
+`--log-file` writes `<data>/logs/daemon.log`. `Stop-Process` stops the
+daemon, but it does not stop its agents first.
 
 ## Next
 

@@ -1,36 +1,46 @@
 # Releasing
 
-How a version of Contour goes from `main` to a published GitHub Release.
-CI does the building; a person decides when and checks the result.
+This page tells you how to take a version of Contour from `main` to a
+published GitHub Release. It is for the maintainer who makes a release.
+CI builds the files. A person decides when to release and checks the result.
+
+## Before you begin
+
+You need these items:
+
+- A Mac. CI on `main` does not run on macOS, and only a person on a Mac
+  checks the macOS download.
+- The `gh` CLI, for the release text and the download counts.
 
 ## Versioning
 
-- Semantic Versioning. Before 1.0, a minor bump (`0.2.0`) may break things;
-  a patch bump (`0.1.1`) only fixes them.
+- Contour uses Semantic Versioning. Before 1.0, a minor bump (`0.2.0`) can
+  break things. A patch bump (`0.1.1`) only fixes them.
 - **One source:** `[workspace.package] version` in the root `Cargo.toml`.
-  Every crate inherits it, the daemon reports it (`od --version`,
-  `GET /api/health`), and the desktop bundle reads it because
+  Every crate inherits it. The daemon reports it (`od --version`,
+  `GET /api/health`). The desktop bundle reads it, because
   `apps/desktop/tauri.conf.json` has no `version` of its own.
-- Tags are `v<version>`, e.g. `v0.2.0`. The release workflow refuses a tag
-  that does not match `Cargo.toml`.
+- Tags are `v<version>`, for example `v0.2.0`. The release workflow refuses a
+  tag that does not match `Cargo.toml`.
 
 ## Steps
 
-1. **Start from a green `main`.** CI on `main` runs on Linux and Windows, so pull
-   and run the full local check on macOS:
+1. **Start from a green `main`.** CI on `main` runs on Linux and Windows.
+   Pull `main` and run the full local check on macOS:
 
    ```bash
    git switch main && git pull
    make ci
    ```
 
-2. **Review the changelog.** Everything user-visible since the last release
-   should be under `## [Unreleased]` in [CHANGELOG.md](../CHANGELOG.md),
-   grouped as Added, Changed, Fixed, Removed, Security, one short line
-   per change (CONTRIBUTING.md; `scripts/changelog-lint.sh`). Optionally
-   put 2–4 bullets a user cares about most in a `### Highlights` block at
-   the top of the section, each a bold name and one sentence; they head
-   the release text ([Release text](#release-text)).
+2. **Review the changelog.** Make sure that each user-visible change since the
+   last release is under `## [Unreleased]` in [CHANGELOG.md](../CHANGELOG.md).
+   The groups are Added, Changed, Fixed, Removed, and Security. Each change has
+   one short line (CONTRIBUTING.md; `scripts/changelog-lint.sh`).
+
+   Optional: add a `### Highlights` block at the top of the section. Put in it
+   2–4 bullets that users care about most. Each bullet is a bold name and one
+   sentence. The bullets go first in the release text ([Release text](#release-text)).
 
 3. **Bump the version** on a release branch:
 
@@ -39,17 +49,21 @@ CI does the building; a person decides when and checks the result.
    make version V=0.2.0
    ```
 
-   This rewrites the workspace version, refreshes `Cargo.lock`, turns
-   `## [Unreleased]` into `## [0.2.0] - <today>` with a fresh empty
-   Unreleased above it, and updates the compare links at the bottom. Check
-   the notes it prints:
+   The command does these changes:
+
+   - It rewrites the workspace version and refreshes `Cargo.lock`.
+   - It turns `## [Unreleased]` into `## [0.2.0] - <today>`, with a new empty
+     Unreleased above it.
+   - It updates the compare links at the bottom.
+
+   Check the notes that it prints:
 
    ```bash
    scripts/release-notes.sh 0.2.0
    git diff
    ```
 
-4. **Build locally once** to catch bundling problems before CI does:
+4. **Build locally once.** This finds bundling problems before CI does:
 
    ```bash
    make app-release      # Contour.app, about 130 MB (UI WASM about 12 MB)
@@ -87,27 +101,31 @@ CI does the building; a person decides when and checks the result.
 8. **Check the packaged app** with the files on the draft, as in
    [Before publishing](#before-publishing-check-the-packaged-app).
 
-9. **Set the release text** ([Release text](#release-text)), then press
-   **Publish** on the draft. Publishing is what makes Update now see it:
-   drafts are not in the releases list the app checks.
+9. **Set the release text** ([Release text](#release-text)).
 
-10. **After publishing**, follow [After publishing](#after-publishing).
+10. Press **Publish** on the draft. Update now sees the release only after you
+    publish it. The releases list that the app checks does not include drafts.
 
-To rebuild a release (for example after a flaky runner), run the workflow by
-hand from the Actions tab with the existing tag. Files are replaced only
-while the release is still a draft; a published release is never rewritten
-(the job fails instead), so cut a new patch version. A rebuild also sets the
-draft's text back to the CHANGELOG section: set the
-[release text](#release-text) again after it.
+11. **After publishing**, follow [After publishing](#after-publishing).
+
+To rebuild a release, run the workflow by hand from the Actions tab with the
+existing tag. For example, do this after a runner failed for no clear reason.
+The workflow replaces files only while the release is a draft.
+It never rewrites a published release; the job fails instead.
+If the release is published, cut a new patch version.
+A rebuild also sets the text of the draft back to the CHANGELOG section.
+After a rebuild, set the [release text](#release-text) again.
 
 ## Before publishing: check the packaged app
 
-CI tests the source and the smoke tests open the Linux and Windows
-packages; only a person on a Mac checks what a macOS user downloads. Use
-the files attached to the draft, not a local build. Keep the owner's own
-Contour and its data untouched: install a renamed copy with its own data
-folder, as [first-run-beta50-native.md](qa/first-run-beta50-native.md)
-describes.
+CI tests the source, and the smoke tests open the Linux and Windows packages.
+Only a person on a Mac checks what a macOS user downloads.
+
+1. Use the files attached to the draft, not a local build.
+2. Install a renamed copy with its own data folder, as
+   [first-run-beta50-native.md](qa/first-run-beta50-native.md) describes.
+   Do not change the owner's own Contour or its data.
+3. Check each item in this list:
 
 - [ ] **Checksums.** Download the `.dmg` and `SHA256SUMS`;
       `shasum -a 256 --ignore-missing -c SHA256SUMS` prints `OK` for each.
@@ -117,31 +135,37 @@ describes.
       Requirement", and `codesign -dv` shows `Sealed Resources version=2`.
 - [ ] **Install and first open.** Drag to Applications. Gatekeeper says
       "“Contour” Not Opened"; the README's `xattr` step lets it open.
-- [ ] **Main flow** on an empty data folder with a real agent (Claude Code):
-      the agent screen finds and tests it, a one-sentence brief on Home
-      becomes a page, one comment changes it, and HTML, PDF and PNG export
-      through the Save panel. Open each exported file.
+- [ ] **Main flow.** Use an empty data folder and a real agent (Claude Code).
+      Check these results:
+      - The agent screen finds and tests the agent.
+      - A one-sentence brief on Home becomes a page.
+      - One comment changes the page.
+      - HTML, PDF, and PNG export through the Save panel.
+        Open each exported file.
 - [ ] **Linux and Windows.** The `smoke-ubuntu-*` and `smoke-windows-*`
       screenshots show the window on each system.
 - [ ] **Updater.** `latest.json` is on the draft and lists
       `darwin-aarch64`, `darwin-x86_64`, `linux-x86_64` and (when the
       Windows bundle built) `windows-x86_64`.
 
-Write what you ran into a note under [docs/qa/](qa/) (build, OS, agent
-version, each step's result and time), and update [STATUS.md](STATUS.md)
-when what works changed. A step not run stays open: say so in the note and
-in the Verified line, or leave the release in draft.
+Write what you ran into a note under [docs/qa/](qa/). Include the build, OS,
+agent version, and the result and time of each step. If what works changed,
+update [STATUS.md](STATUS.md).
+
+If you did not run a step, it stays open. Say so in the note and in the
+Verified line, or leave the release in draft.
 
 ## Release text
 
 `scripts/release-notes.sh <version>` prints the CHANGELOG section without
-its `### Highlights` block; `release.yml` uses it for the draft and for
-`latest.json`, which the app shows in Update now. Before publishing, replace
-the draft's text with the full release body.
+its `### Highlights` block. `release.yml` uses this output for the draft and
+for `latest.json`. The app shows `latest.json` in Update now. Before you
+publish, replace the text of the draft with the full release body.
 
-Do this **after the last run of the Release workflow** for the tag: every
-run on a draft sets the draft's text again from the CHANGELOG (`gh release
-edit --notes-file`), so a rebuild after this step drops the body.
+Do this step **after the last run of the Release workflow** for the tag.
+Each run on a draft sets the text of the draft again from the CHANGELOG
+(`gh release edit --notes-file`). Thus a rebuild after this step removes the
+body.
 
 ```bash
 gh release view v0.2.0 --json assets -q '.assets[].name' > /tmp/assets
@@ -164,18 +188,22 @@ The body has four parts:
 
 ## After publishing
 
-- [ ] **Update now** from the previous release, on a Mac (and the AppImage
-      and `.msi` when you can): Check for Updates finds the new version,
-      Update now downloads it, Restart opens it, and About shows the new
-      version. CI cannot check this; record it in the QA note.
+- [ ] **Update now** from the previous release, on a Mac. If you can, also
+      check the AppImage and the `.msi`. Check these results:
+      - **Check for Updates** finds the new version.
+      - **Update now** downloads it.
+      - **Restart** opens it.
+      - **About** shows the new version.
+
+      CI cannot check this. Record the result in the QA note.
 - [ ] **The Releases page** shows the new version with its Highlights and
       every file in the Downloads table.
 - [ ] **Issues fixed in this release**: close each one only when the tag
-      contains the fix (`git merge-base --is-ancestor <fix-commit> v<v>`),
-      with a comment naming the version and how the fix was checked.
+      contains the fix (`git merge-base --is-ancestor <fix-commit> v<v>`).
+      Add a comment with the version and how you checked the fix.
 - [ ] **STATUS.md** says which version it describes.
-- [ ] **Downloads after 7 days.** Record how often each file was downloaded,
-      in the QA note of that release:
+- [ ] **Downloads after 7 days.** In the QA note of that release, record
+      how often users downloaded each file:
 
       ```bash
       gh api repos/quangphung218/contour-design/releases/tags/v<v> \
@@ -184,56 +212,62 @@ The body has four parts:
 
 ## Signing and notarisation (macOS)
 
-Optional. Without these secrets the workflow signs the bundle **ad-hoc**
-(`APPLE_SIGNING_IDENTITY=-`), prints a warning and carries on. Gatekeeper
-still blocks it: users allow it once with System Settings ▸ Privacy &
-Security ▸ Open Anyway on macOS 15 and later, Control-click ▸ Open on
-macOS 14 and earlier, or `xattr -dr com.apple.quarantine
-/Applications/Contour.app` (see getting-started.md).
+Signing is optional. Without these secrets, the workflow signs the bundle
+**ad-hoc** (`APPLE_SIGNING_IDENTITY=-`), prints a warning, and continues.
+Gatekeeper still blocks an ad-hoc bundle. Users allow it once in one of
+these ways (see getting-started.md):
 
-The ad-hoc signature seals the whole `.app` (resources and `Info.plist`),
-so macOS can keep a privacy grant such as Documents access. A linker-only
-signature, what `cargo` leaves on the binary, cannot: macOS asked for
-Documents on every agent run (QA-112). Each version has a new code hash, so
-macOS asks once again after each update. The "Sealed signature" step fails
-the release unless the `.app` inside the `.dmg` and inside the updater
-archive passes `scripts/macos-signature.sh` (`codesign --verify --deep
---strict` and sealed resources); run it on a local build the same way.
+- On macOS 15 and later: **System Settings ▸ Privacy & Security ▸ Open Anyway**.
+- On macOS 14 and earlier: Control-click ▸ **Open**.
+- On all versions: `xattr -dr com.apple.quarantine /Applications/Contour.app`.
 
-Add them under Settings ▸ Secrets and variables ▸ Actions:
+The ad-hoc signature seals the whole `.app` (resources and `Info.plist`).
+Thus macOS can keep a privacy grant, such as Documents access. A linker-only
+signature cannot do this. This is the signature that `cargo` leaves on the
+binary. With it, macOS asked for Documents on every agent run (QA-112).
+Each version has a new code hash, so macOS asks once again after each update.
+
+The "Sealed signature" step checks the `.app` inside the `.dmg` and inside
+the updater archive. Each must pass `scripts/macos-signature.sh`
+(`codesign --verify --deep --strict` and sealed resources). If one fails,
+the release fails. Run the script on a local build the same way.
+
+Add the secrets under **Settings ▸ Secrets and variables ▸ Actions**:
 
 | Secret | Value |
 |---|---|
 | `APPLE_CERTIFICATE` | the Developer ID Application certificate exported as `.p12`, base64-encoded (`base64 -i cert.p12 \| pbcopy`) |
 | `APPLE_CERTIFICATE_PASSWORD` | the `.p12` password |
-| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_SIGNING_IDENTITY` | for example, `Developer ID Application: Your Name (TEAMID)` |
 | `APPLE_ID` | Apple ID used for notarisation |
 | `APPLE_PASSWORD` | an app-specific password for that Apple ID |
 | `APPLE_TEAM_ID` | the 10-character team id |
 
-With the first three the bundle is signed; with all six it is also
-notarised and stapled by the Tauri CLI. The values reach only the
-environment of the "Tauri bundle" step (never `GITHUB_ENV` or other steps)
-and are never printed.
+With the first three secrets, the Tauri CLI signs the bundle. With all six,
+the Tauri CLI also notarises and staples it. The values go only to the
+environment of the "Tauri bundle" step, never to `GITHUB_ENV` or other steps.
+The workflow never prints them.
 
-To sign a local build, export the same variables before `make dmg`; for
-an ad-hoc one, `APPLE_SIGNING_IDENTITY=- make dmg`.
+To sign a local build, export the same variables before `make dmg`.
+For an ad-hoc signature, run `APPLE_SIGNING_IDENTITY=- make dmg`.
 
 ## Updater signing
 
-Update now (Check for Updates, in the app from a `.dmg`, the AppImage or the
-`.msi`) installs a release only when its build carries a minisign
-signature made with the updater's private key. The matching public key is
-built into the app: `plugins.updater.pubkey` in `apps/desktop/tauri.conf.json`
-(public, safe to commit). There is no way to turn the check off, and the
-plugin's own IPC commands are not granted to the UI (it goes through the
-shell's `install_update`, which takes only a version).
+Update now is in **Check for Updates**, in the app from a `.dmg`, the
+AppImage, or the `.msi`. It installs a release only if the build has a
+minisign signature from the private key of the updater.
 
-**Where the app looks.** For the release the check found (`v<v>`, betas
-included), `https://github.com/quangphung218/contour-design/releases/download/v<v>/latest.json`.
-Not `releases/latest/download/latest.json`: GitHub resolves `latest` to the
-newest release that is not a pre-release, so a beta would never see the
-next beta.
+The matching public key is in the app: `plugins.updater.pubkey` in
+`apps/desktop/tauri.conf.json`. This key is public and safe to commit.
+You cannot turn the check off. The UI does not get the IPC commands of the
+plugin. It uses `install_update` of the shell, which takes only a version.
+
+**Where the app looks.** For the release that the check found (`v<v>`, betas
+included), the app reads
+`https://github.com/quangphung218/contour-design/releases/download/v<v>/latest.json`.
+It does not read `releases/latest/download/latest.json`. GitHub resolves
+`latest` to the newest release that is not a pre-release. Thus a beta never
+sees the next beta.
 
 **Secrets** (Settings ▸ Secrets and variables ▸ Actions):
 
@@ -242,15 +276,23 @@ next beta.
 | `TAURI_SIGNING_PRIVATE_KEY` | the content of the private key file (not its path) |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password (empty if it has none) |
 
-They reach only the "Tauri bundle" steps (Linux, Windows, macOS) and are
-never printed. With the key, those steps pass
-`--config '{"bundle":{"createUpdaterArtifacts":true}}'`, so the Tauri CLI
-signs `Contour.app.tar.gz`, the AppImage and the `.msi`, and the release job
-writes `latest.json` from the `.sig` files. Without it every job still goes
-green: each step prints a warning, the release has no `latest.json` and no
-`.sig`, and Update now in older apps says this release cannot be installed
-from the app and offers View release. A `.sig` made for another version
-stops the draft (`scripts/updater-manifest.py`).
+The secrets go only to the "Tauri bundle" steps (Linux, Windows, macOS).
+The workflow never prints them.
+
+With the key, these steps pass
+`--config '{"bundle":{"createUpdaterArtifacts":true}}'`. Then:
+
+1. The Tauri CLI signs `Contour.app.tar.gz`, the AppImage, and the `.msi`.
+2. The release job writes `latest.json` from the `.sig` files.
+
+Without the key, every job still passes, with these results:
+
+- Each step prints a warning.
+- The release has no `latest.json` and no `.sig`.
+- Update now in older apps says that the app cannot install this release.
+  It shows **View release**.
+
+A `.sig` made for a different version stops the draft (`scripts/updater-manifest.py`).
 
 **Make a key** (once, on a trusted machine):
 
@@ -259,31 +301,36 @@ npx @tauri-apps/cli@2.12.4 signer generate -w ~/.tauri/contour-updater.key
 cat ~/.tauri/contour-updater.key.pub   # what goes in plugins.updater.pubkey
 ```
 
-Keep the private key and its password in a password manager as well as in
-the secrets. **If it is lost, no installed copy can update itself again:**
-users must download the next release by hand.
+Keep the private key and its password in a password manager and in the
+secrets. **If you lose the key, no installed copy can update itself again.**
+Users must then download the next release by hand.
 
-**Rotate the key** (it leaked, or to retire it). Installed apps trust only
-the public key they were built with, so:
+**Rotate the key** if it leaked, or to stop its use. Installed apps trust
+only the public key that they were built with. Thus, do these steps:
 
 1. Make a new key pair. Put the new public key in `tauri.conf.json`.
-2. Release that change **signed with the old key** (keep the old secrets
-   for this one release). Apps on the old key update to it, and from then on
-   trust the new key.
-3. Replace both secrets with the new key; later releases are signed with it.
+2. Release that change **signed with the old key**. Keep the old secrets for
+   this one release. Apps on the old key update to it. After that, they trust
+   the new key.
+3. Replace both secrets with the new key. Later releases use the new key.
 
-If the old key leaked, do step 2 as soon as possible and say in the notes
-that copies older than that release must be updated by hand once (anyone
-with the old key could sign a build those copies accept). If the old key
-is lost, skip step 2: every copy then updates by hand once.
+If the old key leaked, do step 2 as soon as possible. In the notes, say that
+users must update copies older than that release by hand once. The reason:
+anyone with the old key can sign a build that those copies accept.
 
-What a published release must be checked for by hand, because CI cannot:
-Update now from the previous release on macOS (both architectures, from the
-universal bundle), the AppImage and the `.msi`, through Restart.
+If you lost the old key, skip step 2. Then every copy updates by hand once.
+
+CI cannot check the updater, so check these items by hand on each published
+release. Use Update now from the previous release, through **Restart**:
+
+- macOS, both architectures, from the universal bundle.
+- The AppImage.
+- The `.msi`.
 
 ## Hotfixes
 
-Branch from the release tag, fix, bump the patch version and tag:
+To make a hotfix, run these commands. Branch from the release tag, fix, bump
+the patch version, and tag:
 
 ```bash
 git switch -c hotfix/v0.2.1 v0.2.0
@@ -303,6 +350,6 @@ make install          # replaces /Applications/Contour.app only if it is Contour
 ```
 
 `make install` checks the bundle identifier (`dev.contour.desktop`) of an
-existing `/Applications/Contour.app` and refuses to replace anything else.
-Other apps in `/Applications` are never touched. `INSTALL_DIR=~/Applications
-make install` installs somewhere else.
+existing `/Applications/Contour.app`. It refuses to replace a different app.
+It never changes other apps in `/Applications`. To install in a different
+folder, run `INSTALL_DIR=~/Applications make install`.

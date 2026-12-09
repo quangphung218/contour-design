@@ -197,21 +197,21 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - **Security** [S `server.ts:3226–3557`, `api-token-auth.ts`, `origin-validation.ts`]:
   - Binds to loopback by default, no auth needed.
   - Binding beyond loopback requires `OD_API_TOKEN` (Bearer or Basic).
-  - Origin guard: requests without `Origin` (CLI) pass. `Origin: null` may only GET preview files, and is let read one cross-origin (CORS) only as the app's preview frame of that project: through its preview scope, or with that frame's page as `Referer` (Contour, #430). Any other origin must be loopback or LAN on the right port, or listed in `OD_ALLOWED_ORIGINS`.
-  - The agent calls back into the daemon with `OD_TOOL_TOKEN`: TTL at least 15 minutes, valid for one run only, restricted to an allowlist of tool endpoints [S `tool-tokens.ts`].
+  - Origin guard: requests without `Origin` (CLI) pass. `Origin: null` may only GET preview files. It is let read one cross-origin (CORS) only as the app's preview frame of that project (Contour, #430). That frame comes through its preview scope, or sends the frame's page as `Referer`. Any other origin must be loopback or LAN on the right port, or listed in `OD_ALLOWED_ORIGINS`.
+  - The agent calls back into the daemon with `OD_TOOL_TOKEN`. The token has a TTL of at least 15 minutes and is valid for one run only. It is restricted to an allowlist of tool endpoints [S `tool-tokens.ts`].
   - **The Rust version should keep**: loopback by default, origin guard, per-run tool token. **Drop**: the desktop HMAC for folder import, since the Rust shell calls it in-process.
 
 ### 2.3 Launching and streaming coding agents
 
 **General model** [S `runtimes/types.ts:145–338`, `runtimes/registry.ts`; D `docs/agent-adapters.md`]:
 - Each agent is **a data declaration**, with no agent-specific `run()` code. The declaration contains:
-  - the binary and fallback binaries;
-  - a function building argv from prompt, images, extra dirs, model, reasoning, session;
-  - `streamFormat` and its parser;
-  - how the prompt is fed: stdin, file or argv; `text` or `stream-json`;
-  - resume flags;
-  - timeouts;
-  - version, help, model, auth probes;
+  - the binary and fallback binaries.
+  - a function building argv from prompt, images, extra dirs, model, reasoning, session.
+  - `streamFormat` and its parser.
+  - how the prompt is fed: stdin, file or argv; `text` or `stream-json`.
+  - resume flags.
+  - timeouts.
+  - version, help, model, auth probes.
   - how MCP config is injected.
 - One shared engine handles detection, spawn, parse, cancel.
 - **The Rust version should keep exactly this model**: a pure-data `RuntimeDef` trait plus one `RunEngine`.
@@ -228,18 +228,18 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - Runtimes that take the whole prompt at once get it via stdin pointed at a file (all-or-nothing). Claude stream-json, ACP, pi, dsh and codex app-server keep the pipe open.
 - A process record is written to `runs/<runId>`. On the next start, the daemon cleans up orphaned agents.
 - **Env passed to the agent**:
-  - `OD_DATA_DIR`, `OD_DAEMON_URL`, `OD_TOOL_TOKEN`, `OD_PROJECT_ID`, `OD_PROJECT_DIR`, `OD_BIN` (path to `od` so the agent can call tools);
-  - Claude only: `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`;
-  - Contour: an agent that reads images (Claude) in a mode that writes files gets `OD_LOOK_DIR`, a temp folder of the turn's own outside the project (also `--add-dir`), where `od export --look` puts the picture it takes of its render; removed when the run ends;
+  - `OD_DATA_DIR`, `OD_DAEMON_URL`, `OD_TOOL_TOKEN`, `OD_PROJECT_ID`, `OD_PROJECT_DIR`, `OD_BIN` (path to `od` so the agent can call tools).
+  - Claude only: `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`.
+  - Contour: an agent that reads images (Claude) in a mode that writes files gets `OD_LOOK_DIR` (also `--add-dir`). It is a temp folder of the turn's own, outside the project. `od export --look` puts the picture it takes of its render there. The folder is removed when the run ends.
   - `OD_API_TOKEN` is never passed.
 - **Skill staging**: the active skill is copied into `<cwd>/.od-skills/<name>-<hash>/`, no symlinks. The SKILL.md body gets a preamble pointing to the auxiliary files [S `skills.ts` `withSkillRootPreamble`; D `docs/skills-protocol.md` §3].
 
 **Claude Code** [S `runtimes/defs/claude.ts:67–117`, `run-steering.ts:95–103`, `claude-stream.ts`]:
 - **argv**: `-p --input-format stream-json --output-format stream-json --verbose`, plus conditionally:
-  - `--include-partial-messages`, if `-p --help` lists the flag;
-  - `--model <m>`, unless the model is `default`;
-  - `--add-dir <dirs>`;
-  - `--resume <id>` when resuming, otherwise `--session-id <new uuid>`;
+  - `--include-partial-messages`, if `-p --help` lists the flag.
+  - `--model <m>`, unless the model is `default`.
+  - `--add-dir <dirs>`.
+  - `--resume <id>` when resuming, otherwise `--session-id <new uuid>`.
   - always `--permission-mode bypassPermissions`. The rewriter must **decide whether to keep it**: this is a safety choice, see section 5.6.
 - **Prompt**: one JSONL line shaped as a user message (role user, content is one text block), written to stdin, **stdin kept open**.
 - **MCP**: write `.mcp.json` into cwd, only when cwd is a daemon-managed project directory.
@@ -250,7 +250,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   3. the end-of-turn `result` frame.
   - De-duplicate by message id. Skip sub-agent frames (those with `parent_tool_use_id`).
   - A `stop_reason` other than `tool_use` ends the turn and closes stdin. Closing stdin on `tool_use` truncates the answer [D `AGENTS.md` Agent runtime conventions].
-- **Mapping Claude frames to standard events**: `system/init` → `status`; `content_block_delta` → `text_delta`/`thinking_delta`/`tool_input_delta`; `content_block_stop` → `tool_use`; `tool_result` blocks in a `user` frame → `tool_result`; `result` → `usage`, plus `error` if `is_error`. `TaskCreate`/`TaskUpdate` calls are merged into one `TodoWrite` snapshot [S `claude-stream.ts:304–345, 717–1160`].
+- **Mapping Claude frames to standard events**: `system/init` → `status`. `content_block_delta` → `text_delta`/`thinking_delta`/`tool_input_delta`. `content_block_stop` → `tool_use`. `tool_result` blocks in a `user` frame → `tool_result`. `result` → `usage`, plus `error` if `is_error`. `TaskCreate`/`TaskUpdate` calls are merged into one `TodoWrite` snapshot [S `claude-stream.ts:304–345, 717–1160`].
 - **Test fixtures**: the original app has real stream recordings in `apps/daemon/tests/fixtures/claude-cli-recordings/` [D]. This is Apache-2.0 data, usable as golden input (needs NOTICE).
 
 **Codex** [S `runtimes/defs/codex.ts:327–688`]:
@@ -295,12 +295,12 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - Table `agent_sessions`, keyed by (conversation, agent), stores sessionId, model, cwd, last message, hash of the stable prompt prefix.
 - No resume (resend the full transcript) when the model changed, cwd changed, the pointer is missing, or the conversation has moved on.
 - Two ways to get the session id:
-  - Claude: the daemon generates a UUID and passes it via `--session-id`;
+  - Claude: the daemon generates a UUID and passes it via `--session-id`.
   - Codex, OpenCode, ACP: captured from the stream.
-- A failed resume (detected via stderr, or via an error `result` with 0 turns) clears the handle and reruns once automatically, without reporting an error to the user.
+- A failed resume (detected via stderr, or via an error `result` with 0 turns) clears the handle. The daemon then reruns once automatically, without reporting an error to the user.
 
 **Retry, timeout, guards** [S `run-retry-policy.ts`, `runtimes/chat-run-lifecycle.ts`, `tool-loop-guard.ts`]:
-- **Retry**: at most once, only for transient errors and **only if nothing has been shown to the user yet**. Backoff 500 ms (1,000 ms when rate limited), doubling up to 8 s, with jitter.
+- **Retry**: at most once, only for transient errors. A retry happens **only if nothing has been shown to the user yet**. Backoff 500 ms (1,000 ms when rate limited), doubling up to 8 s, with jitter.
 - **Timeout**: stop after 10 minutes with no output (Copilot 30 minutes).
 - **Tool-loop guard**: warn after 5 consecutive errors, stop at 10. The same action failing 4 times warns, 8 stops. Default is warn only.
 
@@ -309,22 +309,22 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - The whole assembled prompt is **one user message**; the CLI's system-prompt flags are not used [S `runtimes/chat-prompt-inputs.ts:115–307`].
 - **Two blocks**: the instructions (read first), then the user's request, with attachments and images.
 - **Order of blocks in the instructions** (legacy version) [S `apps/daemon/src/prompts/system.ts:1040–1528`]:
-  1. anti prompt injection;
-  2. mode override (plan, chat, API);
-  3. locale;
-  4. discovery: guidance to ask back via question-form;
-  5. visual direction library, dropped when a design system is set;
-  6. device frame and platform contract;
-  7. active design system: `DESIGN.md`, `tokens.css`;
-  8. craft;
-  9. active skill;
-  10. plugin;
-  11. deck framework;
-  12. media contract;
-  13. critique;
+  1. anti prompt injection.
+  2. mode override (plan, chat, API).
+  3. locale.
+  4. discovery: guidance to ask back via question-form.
+  5. visual direction library, dropped when a design system is set.
+  6. device frame and platform contract.
+  7. active design system: `DESIGN.md`, `tokens.css`.
+  8. craft.
+  9. active skill.
+  10. plugin.
+  11. deck framework.
+  12. media contract.
+  13. critique.
   14. comment identity.
   - Per-turn blocks go last, so the head stays stable for the prompt cache.
-- **The design system has its own order too** [D `docs/skills-protocol.md` §5]: `USAGE.md` → `DESIGN.md` → import-mode guidance → `tokens.css` → component manifest → index of rich-content files (the agent reads them when needed) → craft → skill body.
+- **The design system has its own order too** [D `docs/skills-protocol.md` §5]: `USAGE.md` → `DESIGN.md` → import-mode guidance → `tokens.css` → component manifest. Then the index of rich-content files (the agent reads them when needed) → craft → skill body.
 - **Two parallel implementations** (legacy and "OD Next"), chosen per run [D `docs/prompt-composition.md`; `AGENTS.md` Prompt variants]. The Rust version **does only one**. Proposal: follow legacy, since its structure is clear and it lives entirely in `apps/daemon/src/prompts/`.
 - **Two execution profiles** [D `docs/architecture.md` §4]:
   - Runtimes with file tools (Claude, Codex…): the agent writes files into the project itself; the preview follows the files.
@@ -334,11 +334,11 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 
 - **Transport**: stdio only. The server is stateless; every tool is one HTTP call to the daemon. Tools can still be listed while the daemon is down. Exits on its own after 30 minutes idle [S `apps/daemon/src/mcp.ts`, `mcp-bootstrap.ts`].
 - **Finding the daemon**: `--daemon-url` → `OD_DAEMON_URL` → sidecar state → default `http://127.0.0.1:7456`.
-- **Tools** (22; 20 once the 2 login tools are dropped, 21 with `undo_turn`, #525) [S `mcp.ts:365–860`]:
-  - read: `list_projects`, `get_project`, `get_active_context`, `get_artifact`, `get_file` (by line, default 2,000), `search_files` (literal, case-insensitive, default 200 results), `list_files`;
-  - write: `create_artifact` (refuses if the file exists), `write_file`, `delete_file`, `delete_project` (requires id and `confirm: true`), `create_project`;
-  - catalogue: `list_skills`, `list_plugins`, `list_agents`;
-  - run: `start_run`, `get_run`, `cancel_run`, `undo_turn` (undo or redo every file a turn changed, #525);
+- **Tools** (22) [S `mcp.ts:365–860`]. There are 20 once the 2 login tools are dropped, and 21 with `undo_turn` (#525). The groups are:
+  - read: `list_projects`, `get_project`, `get_active_context`, `get_artifact`, `get_file` (by line, default 2,000), `search_files` (literal, case-insensitive, default 200 results), `list_files`.
+  - write: `create_artifact` (refuses if the file exists), `write_file`, `delete_file`, `delete_project` (requires id and `confirm: true`), `create_project`.
+  - catalogue: `list_skills`, `list_plugins`, `list_agents`.
+  - run: `start_run`, `get_run`, `cancel_run`, `undo_turn` (undo or redo every file a turn changed, #525).
   - brief: `collect_brief` and `confirm_brief`, open the brief form via MCP Apps.
 - **Resources**: `od://focus/active`, `od://skills/<id>/SKILL.md`, `od://design-systems/<id>/DESIGN.md`.
 - **Active Project** [S `routes/active-context.ts`, `constants.ts`]:
@@ -416,7 +416,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   - `.transcript.jsonl`: transcript, generated on demand.
   - `.file-versions` and `.live-artifacts` are reserved names; the file API refuses to touch them.
 - **Projects at an external location**: add `.open-design/project.json` (schemaVersion 1, id, name, timestamps, skillId, designSystemId) [S `project-locations.ts:8–22`].
-  - **Proposal for the Rust version**: every project has this file (rename the hidden directory for the new repo), so a project can describe itself if SQLite is lost.
+  - **Proposal for the Rust version**: every project has this file (rename the hidden directory for the new repo). Then a project can describe itself if SQLite is lost.
 - **Folder import**: never creates the root directory; rejects any path with a hidden segment; every path goes through safe resolution [S `projects.ts:129`; D `docs/architecture.md` §6].
 
 ### 3.3 SQLite
@@ -445,12 +445,12 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 
 - **Format**: a directory containing `SKILL.md` (YAML frontmatter plus Markdown body), optionally `assets/`, `references/`, scripts, `example.html`, `examples/<key>.html` [D `docs/skills-protocol.md` §1–2].
 - **Frontmatter keys**:
-  - top level: `name`, `description`, `triggers`, translations of name and description;
-  - under `od`: `mode`, `surface`, `platform`, `scenario`, `category`, `preview{type, entry}`, `design_system.requires` (default true), `craft.requires`, `example_prompt`, `featured`, `speaker_notes`, `animations`, `upstream`, `upstream_license`, `critique.policy`;
+  - top level: `name`, `description`, `triggers`, translations of name and description.
+  - under `od`: `mode`, `surface`, `platform`, `scenario`, `category`, `preview{type, entry}`, `design_system.requires` (default true), `craft.requires`, `example_prompt`, `featured`, `speaker_notes`, `animations`, `upstream`, `upstream_license`, `critique.policy`.
   - `inputs`, `parameters`, `outputs`, `capabilities_required` only matter for plugins.
 - **The original app's frontmatter parser is a YAML subset**: scalars, `|` block strings, flat lists, indentation-nested maps; no flow style or anchors [S `design-systems/frontmatter.ts`]. If the Rust version uses a full YAML parser it **must be tested against every bundled file** to make sure results match.
 - **Normalisation** [S `apps/daemon/src/skills.ts`]:
-  - `mode` is one of 8 values: prototype, deck, template, design-system, image, video, audio, utility. If wrong or missing, it is inferred by regex over the description and body in the order image → video → audio → deck → design-system → template, else prototype.
+  - `mode` is one of 8 values: prototype, deck, template, design-system, image, video, audio, utility. If wrong or missing, it is inferred by regex over the description and body. The order is image → video → audio → deck → design-system → template, else prototype.
   - `platform` defaults to desktop; becomes mobile if the text mentions mobile, phone, ios, android.
   - `example_prompt` defaults to the first sentence of `description`, at most 320 characters.
   - id is `name`, falling back to the directory name. There is an alias table for renamed ids.
@@ -500,7 +500,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 
 ### 3.7 Reusing content under its licenses
 
-- The original repo is Apache-2.0, **with no NOTICE file at the root** [S]. But the content directories hold **102 separate LICENSE files**, mostly MIT; some prompts are CC-BY-4.0; some fonts ship with a license and some without [S, counted with grep].
+- The original repo is Apache-2.0, **with no NOTICE file at the root** [S]. But the content directories hold **102 separate LICENSE files**, mostly MIT. Some prompts are CC-BY-4.0. Some fonts ship with a license and some without [S, counted with grep].
 - **Recommendation**: the target repo creates a `NOTICE` crediting the original app, and **keeps every nested LICENSE file intact** when copying.
 
 | Directory | Count | Reusable as-is? | Notes |
@@ -529,10 +529,10 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 **Two load modes** [S `components/file-viewer-render-mode.ts:104–137`]:
 - **By URL** (default for multi-file artifacts): iframe `src` = `/api/projects/:id/raw/<path>?v=<mtime>&…`. Each asset loads separately and is cacheable.
 - **srcDoc**: the host builds a document with the bridge pre-injected. srcDoc is required when:
-  - it is a deck;
-  - inspect, edit, palette or tweaks is on;
-  - there is a form or a hash router;
-  - the HTML references files with paths starting at `/`;
+  - it is a deck.
+  - inspect, edit, palette or tweaks is on.
+  - there is a form or a hash router.
+  - the HTML references files with paths starting at `/`.
   - comment or draw is on and the URL has no matching bridge.
 - **Selection heuristic**: raw string matching, no HTML parsing. E.g. `localStorage` present means a Web Storage shim is needed; `SharedArrayBuffer`, `.wasm`, WebGL2, `navigator.gpu` mean a "powered preview" (cross-origin isolated) is needed.
 - The host keeps both iframes at once and only toggles CSS visibility, so switching modes does not flicker [D `AGENTS.md` Chat UI].
@@ -542,7 +542,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - Powered: adds `allow-same-origin` and runs on a per-project host (`od-<hash>.localhost`).
 
 **Daemon preview serving** [S `routes/project/index.ts:5950, 6454, 6846, 7014, 7093, 7233`]:
-- `raw`: ETag and Last-Modified. For HTML ≤ 2 MiB, if the query asks for a bridge, the bridge script is injected before the author's scripts, along with a `<base href>` pointing at the preview scope.
+- `raw`: ETag and Last-Modified. For HTML ≤ 2 MiB, if the query asks for a bridge, the bridge script is injected before the author's scripts. A `<base href>` pointing at the preview scope is injected with it.
 - `preview-url`: issues a short-lived scope token with CSP and sandbox. `preview/<scope>/…` is served with a strict CSP: only `'self'`, `data:`, `blob:`; `connect-src 'none'`; `form-action 'none'`; `base-uri 'none'`.
 - `powered`: `Document-Isolation-Policy` header, no CSP.
 
@@ -562,15 +562,15 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - One watcher per project, reference-counted by subscribers; created on the first subscriber, closed when the last one leaves.
 - Waits for the file to settle for 200 ms. Ignores symlinks and junk files. Falls back to polling when watch handles run out.
 - Events go over the project SSE. The client reconnects with 1–30 s backoff; on an event it refreshes the file list, and the changed `?v=` makes the iframe reload.
-- When the watcher drops events (FSEvents `MustScanSubDirs`, an inotify queue overflow; notify's `Flag::Rescan`) it names no path, so a `reload-all` goes out after the same 200 ms settle: the client refreshes the file list and reloads the preview, whichever file it shows. Contour addition; the original stays silent.
+- When the watcher drops events (FSEvents `MustScanSubDirs`, an inotify queue overflow; notify's `Flag::Rescan`), it names no path. A `reload-all` then goes out after the same 200 ms settle. The client refreshes the file list and reloads the preview, whichever file it shows. Contour addition; the original stays silent.
 - **Criterion for the Rust version**: file write → preview updates in ≤ 500 ms (excluding webview render time).
 
 **A design's `alert`, `confirm`, `prompt` in the desktop app (macOS)** (Contour addition; QA-064, QA-066 … QA-068; `apps/desktop/src/js_dialogs.rs`, `web_process.rs`):
-- WKWebView shows none by itself; the shell shows an `NSAlert` titled with the frame's origin ("This page says" for a sandboxed design). The message is cut at 2000 characters; over 400 characters or 8 lines it scrolls in a box 240 points tall, so the buttons stay on screen.
+- WKWebView shows none by itself. The shell shows an `NSAlert` titled with the frame's origin ("This page says" for a sandboxed design). The message is cut at 2000 characters. Over 400 characters or 8 lines, it scrolls in a box 240 points tall, so the buttons stay on screen.
 - A dialog within 3 s of the last offers "Don't allow this design to show more dialogs". Ticked, later dialogs return at once (`confirm` `false`, `prompt` `null`) until the page loads again, another design opens, or the preview reloads (button, file change).
-- **Hang threshold**: once blocked, **50 refused dialogs within 1 s** from one webview mean the page is looping. The count is per webview, not per design: a design that asks 50 times in a finite loop after the user blocked it is stopped too. The shell ends the web content process and opens the same page again with `?preview=stopped`; the Studio shows no frame, says why, and offers Run again. Present mode goes back to the design's Studio.
-- **Crashes**: a web content process that ends by itself reloads the page; a second crash within 10 s opens it with the preview stopped; a third leaves the window as it is.
-- **View ▸ Reload (⌘R)** goes to the page first (`od:menu` `reload`): it answers the shell and reloads through its leave guard, which asks when work is not saved. A page that has not answered after 1 s may be busy, not hung: the shell asks with a native alert, "This page isn't responding", **Wait** (the default) or **Reload**. Wait asks again 5 s later if the page is still silent; Reload ends the web content process and opens the page with the design's preview stopped (`?preview=stopped`). A page that answers while the alert is up keeps the reload to itself, whichever button. ⌘Q and ⌘R reach the menu before the webview, so both work while a page hangs the window.
+- **Hang threshold**: once blocked, **50 refused dialogs within 1 s** from one webview mean the page is looping. The count is per webview, not per design. A design that asks 50 times in a finite loop after the user blocked it is stopped too. The shell ends the web content process and opens the same page again with `?preview=stopped`. The Studio shows no frame, says why, and offers Run again. Present mode goes back to the design's Studio.
+- **Crashes**: a web content process that ends by itself reloads the page. A second crash within 10 s opens it with the preview stopped. A third leaves the window as it is.
+- **View ▸ Reload (⌘R)** goes to the page first (`od:menu` `reload`). The page answers the shell and reloads through its leave guard, which asks when work is not saved. A page that has not answered after 1 s may be busy, not hung. The shell asks with a native alert, "This page isn't responding", **Wait** (the default) or **Reload**. Wait asks again 5 s later if the page is still silent. Reload ends the web content process and opens the page with the design's preview stopped (`?preview=stopped`). A page that answers while the alert is up keeps the reload to itself, whichever button. ⌘Q and ⌘R reach the menu before the webview, so both work while a page hangs the window.
 - **Limit**: the dialog-loop threshold misses a design that hangs without dialogs (`while (true) {}`) or slows its loop under 50 refusals a second. ⌘R then stops the preview (Reload in the alert above), and ⌘Q quits.
 
 ### 4.2 Export: what needs a browser engine
@@ -603,9 +603,9 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 5. ffmpeg: libx264, `yuv420p`, `+faststart`, pad dimensions to even numbers, 5-minute timeout.
 
 **Boundary for the Rust version**: everything that needs a browser engine goes through **one `Renderer` trait** with 4 operations:
-- `render_slides`: deck → list of PNGs;
-- `render_frames`: timeline → PNGs at fps;
-- `print_pdf`;
+- `render_slides`: deck → list of PNGs.
+- `render_frames`: timeline → PNGs at fps.
+- `print_pdf`.
 - `capture_page`.
 
 The daemon does not need to know what sits underneath (see 5.3).
@@ -619,7 +619,7 @@ The daemon does not need to know what sits underneath (see 5.3).
 - **Keep the daemon ↔ UI boundary as HTTP and SSE**, like the original app. Reason: the `od` CLI, the MCP server and the UI share one API, which preserves the dual-track rule; headless and Docker runs need no changes.
 - **UI and daemon share one process on desktop**: axum binds a random loopback port and the webview points at it. No sidecar IPC, no HMAC.
 - **Only one prompt set** (legacy). No rollout, no analytics.
-- **Network only when a feature needs it, on the user's request** (`decisions.md`, General constraints, 2026-12-01): agents or providers the user configured, a video link the user gives (`od media reference`, with yt-dlp), Check for Updates (the GitHub Releases API, only when clicked) with its Update now (that release's signed build, only when clicked). No telemetry, no account, nothing sent or downloaded in the background, no silent auto-update.
+- **Network only when a feature needs it, on the user's request** (`decisions.md`, General constraints, 2026-12-01). It covers agents or providers the user configured, and a video link the user gives (`od media reference`, with yt-dlp). It also covers Check for Updates (the GitHub Releases API, only when clicked) with its Update now (that release's signed build, only when clicked). No telemetry, no account, nothing sent or downloaded in the background, no silent auto-update.
 
 ### 5.2 Crate layout (Cargo workspace)
 
@@ -717,26 +717,26 @@ Each milestone has done-criteria checkable with `cargo test` or e2e tests. Mock 
 
 **M3: MVP UI and live preview** (about 2 weeks)
 - Scope: `od-ui` (Leptos), Tauri shell, `od-preview`. Includes:
-  - Home (brief box, prototype and deck chips, design system and template pickers);
-  - project list;
-  - Studio (chat stream, stop, question-form, file tree);
-  - URL-load iframe preview plus watcher;
-  - agent-picking onboarding;
+  - Home (brief box, prototype and deck chips, design system and template pickers).
+  - project list.
+  - Studio (chat stream, stop, question-form, file tree).
+  - URL-load iframe preview plus watcher.
+  - agent-picking onboarding.
   - agent and model Settings.
 - Done when (e2e via WebDriver/tauri-driver, or Playwright against the headless build):
-  - Golden scenario: enter a brief → mock agent writes `index.html` → the preview shows that content. Agent overwrites the file → preview changes within ≤ 1 s. Type turn 2 → the agent receives a prompt with the transcript or a resume.
+  - Golden scenario. Enter a brief → mock agent writes `index.html` → the preview shows that content. Agent overwrites the file → preview changes within ≤ 1 s. Type turn 2 → the agent receives a prompt with the transcript or a resume.
   - A question-form in the stream renders as a form; submitting creates a user message with the formatted answers.
   - No network request leaves loopback during the whole scenario (checked with a blocking proxy).
 
 **M4: Deck, bridges and editing on the preview** (about 1.5 weeks)
-- Scope: srcDoc mode plus freshly written bridges (deck, selection/comment, snapshot, guards), deck viewer (keys, thumbnails, present), comments sent with the next turn, version history in the UI.
+- Scope: srcDoc mode plus freshly written bridges (deck, selection/comment, snapshot, guards). It also covers the deck viewer (keys, thumbnails, present), comments sent with the next turn, version history in the UI.
 - Done when:
-  - With a sample deck from `design-templates/`: next, prev, go(i) commands make the reported slide state return the right index; Home and End go to the ends.
+  - With a sample deck from `design-templates/`: next, prev, go(i) commands make the reported slide state return the right index. Home and End go to the ends.
   - Clicking an element in comment mode creates a comment with a stable selector. After a preview reload the comment still sticks to the right element.
   - A page with a `location.reload()` loop does not hang the host (redirect guard).
 
 **M5: Export, CLI and MCP** (about 2 weeks)
-- Scope: ZIP, standalone HTML, transcript, `od-render-cdp` (raster and vector PDF, PNG, image PPTX), `od export`, `od mcp` (21 tools, resources, active project), `od mcp install` (claude, codex, cursor first).
+- Scope: ZIP, standalone HTML, transcript, `od-render-cdp` (raster and vector PDF, PNG, image PPTX), `od export`. It also covers `od mcp` (21 tools, resources, active project) and `od mcp install` (claude, codex, cursor first).
 - Done when:
   - Standalone HTML opens with **networking off**, with no requests to any relative path (test re-reads it: no local relative URLs remain). Exceeding the limits returns 413.
   - 5-slide deck → 5-page PDF and 5-slide PPTX (re-read with a parser, count pages and slides). PNG is exactly 1920×1080.
@@ -744,7 +744,7 @@ Each milestone has done-criteria checkable with `cargo test` or e2e tests. Mock 
   - `od mcp install cursor --print` prints valid JSON. A real install merges into the config without removing other entries (tested with a fake config file).
 
 **M6: Extensions (P1 and P2)** (about 2–3 weeks, can be split)
-- Scope: shared ACP client (Kimi, Kiro…), OpenCode, BYOK, bundled plugins as presets, media gen (OpenAI, fal, ElevenLabs), HyperFrames MP4, i18n (en, vi).
+- Scope: shared ACP client (Kimi, Kiro…), OpenCode, BYOK, bundled plugins as presets. It also covers media gen (OpenAI, fal, ElevenLabs), HyperFrames MP4, i18n (en, vi).
 - Done when:
   - ACP: a mock ACP agent goes through `initialize` → `session/new` → `session/prompt`. Permission requests are auto-approved per config. Cancel sends `session/cancel` before killing.
   - HyperFrames: a 2 s, 30 fps sample composition → MP4 with 60 frames (counted with ffprobe), h264-encoded with `yuv420p`.

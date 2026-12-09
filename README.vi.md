@@ -11,7 +11,7 @@
 
 <p align="center">
   <b>Contour là app thiết kế trên desktop, chạy bằng chính coding agent AI đang dùng.</b><br>
-  Dành cho designer, founder và developer muốn làm trang web, slide, tài liệu ngay trên máy mình, không cần tài khoản, không telemetry.
+  App dành cho designer, founder và developer làm trang web, slide, tài liệu trên máy mình, không tài khoản, không telemetry.
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@
 3. **Mô tả thứ cần làm.** Gõ brief ở Home, ví dụ *"Landing page cho tiệm trà, tông màu ấm"*, rồi nhấn Enter.
    Trang hiện dần khi agent viết. Comment, sửa tay, rồi **Export**.
 
-Hướng dẫn đầy đủ, ghi rõ mỗi bước sẽ thấy gì, ở [Getting started](docs/getting-started.md) (tiếng Anh).
+Xem hướng dẫn đầy đủ, ghi rõ mỗi bước thấy gì, ở [Getting started](docs/getting-started.md) (tiếng Anh).
 
 ## Làm được gì
 
@@ -92,9 +92,15 @@ Hướng dẫn đầy đủ, ghi rõ mỗi bước sẽ thấy gì, ở [Getting
   </tr>
 </table>
 
-Ngoài ra còn có: dựng phim Motion theo link video dán vào làm mẫu (cần mạng, tải bằng yt-dlp), slide kèm ghi
-chú thuyết trình, tab terminal, automation chạy theo lịch, MCP server và CLI `od`.
-Xem [Features](docs/features.md).
+Contour còn có các tính năng sau:
+
+- Dựng phim Motion theo link video dán vào làm mẫu. Tính năng này cần mạng, và yt-dlp tải video.
+- Slide kèm ghi chú thuyết trình.
+- Tab terminal.
+- Automation chạy theo lịch.
+- MCP server và CLI `od`.
+
+Xem danh sách đầy đủ ở [Features](docs/features.md).
 
 ## Tải về
 
@@ -125,8 +131,8 @@ macOS 13.3 đến 14: Control-click vào app rồi chọn **Open**
 
 ### Build từ source
 
-Cần Rust 1.89+, Node.js 20+ và `trunk`. Sau đó chạy `make setup` và `make app-release`.
-Các bước đầy đủ ở [Getting started](docs/getting-started.md#build-from-source) và
+Cần Rust 1.89+, Node.js 20+ và `trunk`. Chạy `make setup`, rồi chạy `make app-release`.
+Xem các bước đầy đủ ở [Getting started](docs/getting-started.md#build-from-source) và
 [Development](docs/development.md).
 
 ## Trạng thái
@@ -146,11 +152,11 @@ Các bước đầy đủ ở [Getting started](docs/getting-started.md#build-fr
 ## Quyền riêng tư
 
 - **Không telemetry, không tài khoản, không cloud.** Trong code không có client analytics, báo crash hay tracing.
-- **File nằm trên máy.** Project là thư mục bình thường. Dữ liệu chỉ ra ngoài tới các dịch vụ do chính người dùng
-  cấu hình: agent hoặc nhà cung cấp model, cùng MCP server hay nhà cung cấp media thêm vào.
-- **Chỉ tải thứ người dùng yêu cầu.** Link video dán vào làm mẫu được tải bằng yt-dlp; máy chưa có yt-dlp thì
-  Contour tải bản chính thức một lần và kiểm SHA-256 trước khi chạy.
-- **Chỉ cập nhật khi bấm.** Help ▸ Check for Updates hỏi GitHub Releases. Contour không bao giờ tự kiểm tra ngầm.
+- **File nằm trên máy.** Project là thư mục bình thường. Dữ liệu chỉ gửi ra ngoài tới các dịch vụ do người dùng
+  cấu hình. Đó là agent hoặc nhà cung cấp model, cùng MCP server hay nhà cung cấp media thêm vào.
+- **Chỉ tải thứ người dùng yêu cầu.** Contour dùng yt-dlp để tải link video dán vào làm mẫu.
+  Nếu máy chưa có yt-dlp, Contour tải bản chính thức một lần và kiểm SHA-256 trước khi chạy.
+- **Chỉ cập nhật khi bấm.** **Help ▸ Check for Updates** hỏi GitHub Releases. Contour không bao giờ tự kiểm tra ngầm.
 
 ## Giới hạn đã biết
 
@@ -158,7 +164,7 @@ Các bước đầy đủ ở [Getting started](docs/getting-started.md#build-fr
 - **Bản build chưa ký:** macOS và Windows hỏi một lần khi mở lần đầu (xem ở trên).
 - **Export PDF, ảnh, PowerPoint và MP4 cần Chrome, Edge hoặc Chromium.** Contour không tự tải trình duyệt.
   MP4 cần thêm `ffmpeg`.
-- **Bản `.deb` và bản build từ source không tự cập nhật.** Cần cài bản mới bằng tay.
+- **Bản `.deb` và bản build từ source không tự cập nhật.** Cài bản mới bằng tay.
 - **MCP server bên ngoài chỉ tới được Claude, các ACP agent và OpenCode.**
 
 Chi tiết ở [docs/STATUS.md](docs/STATUS.md#known-limitations).
@@ -166,7 +172,7 @@ Chi tiết ở [docs/STATUS.md](docs/STATUS.md#known-limitations).
 ## Khác OpenDesign ở đâu?
 
 Contour bắt đầu là bản viết lại bằng Rust của [OpenDesign](https://github.com/nexu-io/open-design). Contour
-giữ hành vi, nội dung và prompt của OpenDesign, và bỏ những gì cần tài khoản hay dịch vụ cloud.
+giữ hành vi, nội dung và prompt của OpenDesign. Contour bỏ những gì cần tài khoản hay dịch vụ cloud.
 
 | | Contour | OpenDesign |
 |---|---|---|
@@ -174,7 +180,7 @@ giữ hành vi, nội dung và prompt của OpenDesign, và bỏ những gì c�
 | Tài khoản và cloud | Không có | Cloud tuỳ chọn, cần đăng nhập |
 | Viết bằng | Rust: daemon axum, UI Leptos/WASM, vỏ Tauri 2 | TypeScript: daemon Node, UI Next.js, vỏ Electron |
 
-So sánh từng tính năng ở [docs/parity.md](docs/parity.md#how-contour-differs); lý do của từng lựa chọn ở
+Xem so sánh từng tính năng ở [docs/parity.md](docs/parity.md#how-contour-differs). Xem lý do của từng lựa chọn ở
 [docs/decisions.md](docs/decisions.md).
 
 ## Tài liệu
@@ -192,13 +198,13 @@ Tài liệu chi tiết viết bằng tiếng Anh.
 ## Giấy phép và ghi công
 
 Contour dùng [Apache License 2.0](LICENSE), giống OpenDesign. Contour xây trên OpenDesign của nexu-io và các
-contributor. Skill, design system, 112 trên 173 template, craft guide, plugin và prompt lấy từ OpenDesign
-(commit `e03d5c2`) và giữ nguyên giấy phép, ghi công gốc. 61 template còn lại làm riêng cho Contour.
+contributor. Các phần sau lấy từ OpenDesign (commit `e03d5c2`): skill, design system, craft guide, plugin, prompt
+và 112 trên 173 template. Các phần này giữ nguyên giấy phép và ghi công gốc. 61 template còn lại làm riêng cho Contour.
 [NOTICE](NOTICE) liệt kê code bên thứ ba đi kèm và các file Contour đã sửa.
 [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES) chứa văn bản giấy phép của mọi Rust crate và asset đi kèm.
-App hiện cả hai ở Settings ▸ About ▸ Licenses (Cài đặt ▸ Giới thiệu ▸ Giấy phép).
+App hiện cả hai ở **Settings ▸ About ▸ Licenses** (Cài đặt ▸ Giới thiệu ▸ Giấy phép).
 
 **Nhãn hiệu.** 90 trên 152 design system mang tên một công ty hay sản phẩm có thật (Airbnb, Apple,
-Stripe…). Mỗi bộ lấy cảm hứng từ ngôn ngữ thiết kế công khai của thương hiệu đó. Contour không liên kết với,
+Stripe và các tên khác). Mỗi bộ lấy ý tưởng từ ngôn ngữ thiết kế công khai của thương hiệu đó. Contour không liên kết với,
 và không được bất kỳ thương hiệu nào trong số đó bảo trợ. Claude Code, Codex, Cursor, Copilot và các tên
 khác là nhãn hiệu của chủ sở hữu tương ứng.

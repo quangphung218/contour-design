@@ -11,7 +11,7 @@
 
 <p align="center">
   <b>Contour is a desktop design studio driven by the AI coding agent you already use.</b><br>
-  For designers, founders and developers who want pages, decks and documents made on their own machine, with no account and no telemetry.
+  It is for designers, founders, and developers who make pages, decks, and documents on their own machine, with no account and no telemetry.
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@
 3. **Describe what you want.** Type a brief on Home, such as *"Landing page for a tea shop, warm colours"*,
    and press Enter. The page appears as the agent writes it. Comment, edit, then **Export**.
 
-The full walk-through, with what you see at each step, is in [Getting started](docs/getting-started.md).
+For the full walk-through, with what you see at each step, see [Getting started](docs/getting-started.md).
 
 ## What you can do
 
@@ -92,9 +92,15 @@ The full walk-through, with what you see at each step, is in [Getting started](d
   </tr>
 </table>
 
-More: Motion films from a video link you paste (needs the network, downloaded with yt-dlp), decks with
-speaker notes, terminal tabs, automations on a schedule, an MCP server and the `od` CLI.
-See [Features](docs/features.md).
+Contour also has these features:
+
+- Motion films from a video link that you paste. This needs the network, and yt-dlp downloads the video.
+- Decks with speaker notes.
+- Terminal tabs.
+- Automations on a schedule.
+- An MCP server and the `od` CLI.
+
+For the full list, see [Features](docs/features.md).
 
 ## Download
 
@@ -125,8 +131,8 @@ On macOS 13.3 to 14, Control-click the app and choose **Open**
 
 ### Build from source
 
-Needs Rust 1.89+, Node.js 20+ and `trunk`. Then `make setup` and `make app-release`.
-Full steps are in [Getting started](docs/getting-started.md#build-from-source) and
+You need Rust 1.89+, Node.js 20+, and `trunk`. Run `make setup`, then `make app-release`.
+For the full steps, see [Getting started](docs/getting-started.md#build-from-source) and
 [Development](docs/development.md).
 
 ## Status
@@ -146,11 +152,11 @@ Full steps are in [Getting started](docs/getting-started.md#build-from-source) a
 ## Privacy
 
 - **No telemetry, no account, no cloud.** The code has no analytics, crash-reporting or tracing client.
-- **Your files stay on your machine.** Projects are plain folders. Data leaves only for the services you set
-  up: your agent or model provider, and any MCP server or media provider you add.
-- **Downloads only what you ask for.** A video link you paste as a reference is fetched with yt-dlp; if none
-  is installed, Contour fetches the official build once and checks its SHA-256 first.
-- **Updates only when you click.** Help ▸ Check for Updates asks GitHub Releases. Contour never checks in the
+- **Your files stay on your machine.** Projects are plain folders. Data goes out only to the services that you set
+  up. These are your agent or model provider, and any MCP server or media provider that you add.
+- **Downloads only what you ask for.** Contour uses yt-dlp to fetch a video link that you paste as a reference.
+  If yt-dlp is not installed, Contour fetches the official build once and checks its SHA-256 first.
+- **Updates only when you click.** **Help ▸ Check for Updates** asks GitHub Releases. Contour never checks in the
   background.
 
 ## Known limitations
@@ -175,8 +181,8 @@ OpenDesign's behaviour, content and prompts, and leaves out what needs an accoun
 | Account and cloud | None | Optional cloud with sign-in |
 | Built with | Rust: axum daemon, Leptos/WASM UI, Tauri 2 shell | TypeScript: Node daemon, Next.js UI, Electron shell |
 
-The feature-by-feature comparison is in [docs/parity.md](docs/parity.md#how-contour-differs), and the
-reasons behind each choice in [docs/decisions.md](docs/decisions.md).
+For the feature-by-feature comparison, see [docs/parity.md](docs/parity.md#how-contour-differs). For the
+reasons for each choice, see [docs/decisions.md](docs/decisions.md).
 
 ## Documentation
 
@@ -191,13 +197,13 @@ reasons behind each choice in [docs/decisions.md](docs/decisions.md).
 ## License and credits
 
 Contour is licensed under the [Apache License 2.0](LICENSE), like OpenDesign. It is built on OpenDesign by
-nexu-io and contributors. The skills, design systems, 112 of the 173 templates, craft guides, plugins and
-prompts come from OpenDesign (commit `e03d5c2`) and keep their own licences and attribution. The other 61
+nexu-io and contributors. These parts come from OpenDesign (commit `e03d5c2`): the skills, design systems, craft guides,
+plugins, prompts, and 112 of the 173 templates. They keep their own licences and attribution. The other 61
 templates were made for Contour. [NOTICE](NOTICE) lists the bundled third-party code and the files Contour
 changed. [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES) holds the licence text of every Rust crate and
-vendored asset. The app shows both in Settings ▸ About ▸ Licenses.
+vendored asset. The app shows both in **Settings ▸ About ▸ Licenses**.
 
 **Trademarks.** 90 of the 152 design systems are named after a real company or product (Airbnb, Apple,
-Stripe…). Each is inspired by that brand's public design language. Contour is not affiliated with or
+Stripe, and others). Each uses ideas from the public design language of that brand. Contour is not affiliated with or
 endorsed by any of them. Claude Code, Codex, Cursor, Copilot and other names are trademarks of their
 owners.
