@@ -359,16 +359,22 @@ fn dtcg_type(name: &str, group: &str, resolved: &str) -> &'static str {
     }
 }
 
-fn dtcg(m: &Modes, title: &str) -> Value {
-    let groups = export_groups(m);
-    let refer = |v: &str| -> String {
-        VAR_RE
-            .replace_all(v, |c: &Captures<'_>| match (c.get(2), groups.get(&c[1])) {
+/// `value` with each `var(--x)` of an exported token (no fallback) as the
+/// DTCG reference `{group.x}`; DTCG and Figma write references alike.
+fn refer(groups: &HashMap<&str, &'static str>, value: &str) -> String {
+    VAR_RE
+        .replace_all(value, |c: &Captures<'_>| {
+            match (c.get(2), groups.get(&c[1])) {
                 (None, Some(g)) => format!("{{{g}.{}}}", &c[1][2..]),
                 _ => c[0].to_owned(),
-            })
-            .into_owned()
-    };
+            }
+        })
+        .into_owned()
+}
+
+fn dtcg(m: &Modes, title: &str) -> Value {
+    let groups = export_groups(m);
+    let refer = |v: &str| refer(&groups, v);
     let mut root = Map::new();
     root.insert(
         "$description".to_owned(),
@@ -758,6 +764,16 @@ fn figma(m: &Modes) -> Value {
                     Some(target) if kinds.get(target.as_str()) == Some(&kind) => {
                         json!({ "type": "VARIABLE_ALIAS", "id": id(&target) })
                     }
+                    // A string that names tokens (a shadow on a colour)
+                    // keeps the references, so they follow the token and its
+                    // mode after an import (#569); one with a fallback is
+                    // written resolved.
+                    _ if kind == "STRING"
+                        && raw.contains("var(")
+                        && !refer(&groups, raw).contains("var(") =>
+                    {
+                        json!(refer(&groups, raw))
+                    }
                     _ => {
                         let resolved = m.resolved(&t.name, in_dark).unwrap_or_default();
                         match figma_value(&t.name, &resolved) {
@@ -1075,6 +1091,9 @@ pub fn import_dtcg(json: &Value) -> Result<Modes, ImportError> {
 /// A Figma variable before its values are read.
 struct FigmaVar<'a> {
     name: String,
+    /// Its Figma name as a DTCG path (`color/border` as `color.border`),
+    /// what a reference in a string names.
+    path: String,
     kind: &'a str,
     /// `(dark, value)` of each mode taken.
     values: Vec<(bool, &'a Value)>,
@@ -1171,6 +1190,7 @@ pub fn import_figma_variables(json: &Value) -> Result<Modes, ImportError> {
                 id,
                 FigmaVar {
                     name,
+                    path: shown.replace('/', "."),
                     kind,
                     values: Vec::new(),
                 },
@@ -1233,12 +1253,24 @@ pub fn import_figma_variables(json: &Value) -> Result<Modes, ImportError> {
                     values.push((dark, value));
                 }
             }
-            ids.push((id.as_str(), FigmaVar { name, kind, values }));
+            ids.push((
+                id.as_str(),
+                FigmaVar {
+                    name,
+                    path: shown.replace('/', "."),
+                    kind,
+                    values,
+                },
+            ));
         }
     } else {
         return Err(ImportError::NotTokens);
     }
     let name_of: HashMap<&str, &str> = ids.iter().map(|(i, v)| (*i, v.name.as_str())).collect();
+    let by_path: HashMap<&str, &str> = ids
+        .iter()
+        .map(|(_, v)| (v.path.as_str(), v.name.as_str()))
+        .collect();
     let mut raws = Vec::new();
     for (_, v) in &ids {
         let mut raw = Raw {
@@ -1247,7 +1279,7 @@ pub fn import_figma_variables(json: &Value) -> Result<Modes, ImportError> {
             dark: None,
         };
         for (dark, value) in &v.values {
-            let css = figma_css(v, value, &name_of)?;
+            let css = figma_css(v, value, &name_of, &by_path)?;
             let slot = if *dark { &mut raw.dark } else { &mut raw.light };
             if slot.is_none() {
                 *slot = css;
@@ -1265,11 +1297,13 @@ pub fn import_figma_variables(json: &Value) -> Result<Modes, ImportError> {
 }
 
 /// One Figma value as CSS text: an alias as `var()`, a colour as hex, a
-/// number in px (unitless for a weight), a string as it is.
+/// number in px (unitless for a weight), a string as it is but for each
+/// reference `{group.name}` to a variable of the file, as `var()`.
 fn figma_css(
     v: &FigmaVar<'_>,
     value: &Value,
     name_of: &HashMap<&str, &str>,
+    by_path: &HashMap<&str, &str>,
 ) -> Result<Option<String>, ImportError> {
     let bad = || ImportError::BadValue {
         name: v.name.clone(),
@@ -1306,7 +1340,16 @@ fn figma_css(
                 Some(format!("{}px", number_text(n)))
             }
         }
-        (_, Value::String(s)) => Some(s.clone()),
+        // A reference to no variable stays, and the value is refused.
+        (_, Value::String(s)) => Some(
+            REF_RE
+                .replace_all(s, |c: &Captures<'_>| {
+                    by_path
+                        .get(c[1].trim())
+                        .map_or_else(|| c[0].to_owned(), |n| format!("var({n})"))
+                })
+                .into_owned(),
+        ),
         (_, Value::Number(n)) => Some(number_text(n)),
         _ => None,
     })
@@ -1573,6 +1616,54 @@ mod tests {
         assert_eq!(back.value("--accent-on", false), Some("var(--bg)"));
         let light_only = figma(&parse_modes(":root { --bg: #fff; }"));
         assert_eq!(light_only["variableModes"].as_array().unwrap().len(), 1);
+    }
+
+    /// #569: a string that names tokens keeps the references through
+    /// Figma, in both modes; one with a fallback goes resolved, and a
+    /// reference to no variable of the file is refused.
+    #[test]
+    fn figma_strings_keep_their_token_references() {
+        let css = ":root { --border: #d2d2d7; --space-2: 8px; \
+            --elev-ring: 0 0 0 1px var(--border); \
+            --elev-gap: 0 0 0 var(--gap, 4px) var(--border); } \
+            [data-theme=\"dark\"] { --border: #333; }";
+        let v = figma(&parse_modes(css));
+        let values = |id: &str| -> Vec<Value> {
+            v["variableModeValues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x["variableId"] == id)
+                .map(|x| x["value"].clone())
+                .collect()
+        };
+        let ring = json!("0 0 0 1px {color.border}");
+        assert_eq!(values("var--elev-ring"), [ring.clone(), ring]);
+        assert_eq!(
+            values("var--elev-gap"),
+            [json!("0 0 0 4px #d2d2d7"), json!("0 0 0 4px #333")]
+        );
+        let back = import_figma_variables(&v).unwrap();
+        assert_eq!(
+            back.value("--elev-ring", false),
+            Some("0 0 0 1px var(--border)")
+        );
+        assert_eq!(
+            back.resolved("--elev-ring", true).as_deref(),
+            Some("0 0 0 1px #333333")
+        );
+        let mut lost = v.clone();
+        for x in lost["variableModeValues"].as_array_mut().unwrap() {
+            if x["variableId"] == "var--elev-ring" {
+                x["value"] = json!("0 0 0 1px {color.gone}");
+            }
+        }
+        assert_eq!(
+            import_figma_variables(&lost),
+            Err(ImportError::BadValue {
+                name: "--elev-ring".to_owned()
+            })
+        );
     }
 
     /// The answer of `GET /v1/files/:key/variables/local` reads too: modes
