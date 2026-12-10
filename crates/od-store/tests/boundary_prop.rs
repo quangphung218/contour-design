@@ -192,9 +192,9 @@ fn no_file_call_reaches_out_of_the_project_or_waits_on_a_fifo() {
 /// A turn's checkpoint over the same trees (#525): an agent's turn adds,
 /// changes and deletes files at the top of the project, then the turn is
 /// undone and redone. Taking the turn reads no FIFO and no link, and its
-/// undo and redo never change the folder outside; with `.checkpoints` a
-/// link out of the project, nothing is written through it and the undo is
-/// refused.
+/// undo and redo never change the folder outside; with the old
+/// `.checkpoints` (before #565) a link out of the project, nothing is read
+/// or written through it and it stays a link.
 #[test]
 fn a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo() {
     let config = proptest::test_runner::Config {
@@ -302,8 +302,13 @@ fn a_turns_checkpoint_never_reaches_out_of_the_project_or_waits_on_a_fifo() {
                     what
                 );
                 prop_assert!(!leaks(&answer), "{}: read outside: {}", what, answer);
-                if linked && call == 1 {
-                    prop_assert!(answer.contains("TurnNotUndoable(\"linked\")"), "{}", answer);
+                if linked {
+                    prop_assert!(
+                        std::fs::symlink_metadata(p.root.join(".checkpoints"))
+                            .is_ok_and(|m| m.is_symlink()),
+                        "{}: the old store is no longer a link",
+                        what
+                    );
                 }
             }
             Ok(())

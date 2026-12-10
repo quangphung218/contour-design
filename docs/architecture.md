@@ -150,7 +150,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 | Database | `<data>/app.sqlite` | `od-store` only (`crates/od-store/src/db.rs:migrate`) |
 | Project files | `<data>/projects/<id>/` or the imported folder | the agent (direct), `Store::write_file`, `Store::upload_files`, manual edit |
 | File history | `<project>/.file-versions/<hash>/manifest.json` + snapshots | `crates/od-store/src/versions.rs:create_version`, via `Store` |
-| Turn checkpoints | `<project>/.checkpoints/` (`baseline.json`, `turns/<run>.json`, `objects/<sha256>`) | `crates/od-store/src/checkpoints.rs:begin_checkpoint`, `end_checkpoint`, `undo_turn` |
+| Turn checkpoints | `<data>/checkpoints/<project id>/` (`baseline.json`, `turns/<run>.json`, `objects/<sha256>`); an older `<project>/.checkpoints/` moves there on the next turn | `crates/od-store/src/checkpoints.rs:begin_checkpoint`, `end_checkpoint`, `undo_turn` |
 | Drafts ledger | tables `draft_uploads`, `draft_sessions_released` | `crates/od-store/src/drafts.rs:record_draft_upload`, `release_draft_session`, `sweep_draft_uploads` |
 | Unsent drafts in the UI | memory (`StudioCtx.comment_drafts`); chat composer text in `localStorage` | `crates/od-ui/src/app/preview_comments.rs`, `crates/od-ui/src/app/composer.rs:draft_key` |
 | Run files | `<data>/runs/<id>/events.jsonl`, `state.json` | `od-runs` (`Run::emit`, `write_state`); read back by `Runs::load` (an `end` in the log wins over a `running` state: `LoadReport::ended_on_disk`, its turn recorded by `od-server` `open_runs`) |

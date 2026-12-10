@@ -175,6 +175,32 @@ async fn a_turn_is_undone_and_redone_over_http() {
     assert_eq!(again["error"]["params"]["reason"], "state");
 }
 
+/// #569 over HTTP: a redo whose every file changed since the undo puts
+/// nothing back: 409 `TURN_NOT_UNDOABLE`, reason `changed_since`, and the
+/// turn stays undone (Redo, never "Undo this turn").
+#[tokio::test]
+async fn a_redo_that_redoes_nothing_is_refused_and_stays_undone() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let run = run_turn(&d, &project, &conversation).await;
+    let (status, undone) = post(&d, &format!("/api/runs/{run}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    for name in ["index.html", "styles.css", "old.html", "img/hero.png"] {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(name), "later").unwrap();
+    }
+    let (status, again) = post(&d, &format!("/api/runs/{run}/redo")).await;
+    assert_eq!(status, 409, "{again}");
+    assert_eq!(again["error"]["code"], "TURN_NOT_UNDOABLE");
+    assert_eq!(again["error"]["params"]["reason"], "changed_since");
+    let cp = d.get_json(&format!("/api/runs/{run}/checkpoint")).await;
+    assert_eq!(cp["state"], "undone", "{cp}");
+    assert_eq!(std::fs::read(dir.join("index.html")).unwrap(), b"later");
+}
+
 /// Criterion 3 over HTTP: a file edited after the turn is listed, the rest
 /// undone.
 #[tokio::test]
@@ -289,8 +315,9 @@ where
     run.run_id
 }
 
-/// Criterion 5: the checkpoint folder is in no ZIP and no standalone page,
-/// and Duplicate leaves it behind.
+/// Criterion 5: the checkpoint store is in the data folder (#565), never
+/// in the project's, so in no ZIP and no standalone page, and Duplicate
+/// leaves it behind.
 #[tokio::test]
 async fn checkpoints_are_not_copied_or_exported() {
     let d = daemon().await;
@@ -299,7 +326,14 @@ async fn checkpoints_are_not_copied_or_exported() {
     let dir = project_dir(&d, &project);
     seed(&dir);
     run_turn(&d, &project, &conversation).await;
-    assert!(dir.join(".checkpoints/objects").is_dir());
+    assert!(
+        d.data
+            .join("checkpoints")
+            .join(&project)
+            .join("objects")
+            .is_dir()
+    );
+    assert!(!dir.join(".checkpoints").exists());
     // A page that points into it: its bytes are never inlined.
     std::fs::write(
         dir.join("index.html"),

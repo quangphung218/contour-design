@@ -726,6 +726,15 @@ impl Store {
         let _held = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = self.delete_project_folder(id, &root, how);
+        if removed.is_ok() {
+            // Its turns' checkpoints are the app's data (#565): gone with it.
+            self.remove_checkpoints(id);
+        }
+        removed
+    }
+
+    fn delete_project_folder(&self, id: &str, root: &ProjectRoot, how: Removal<'_>) -> Result<()> {
         if root.imported {
             db::delete_project(&self.conn(), id)?;
             return Ok(());

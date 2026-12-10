@@ -494,11 +494,20 @@ fn turn_over(case: &Case) -> (crate::store::Store, String) {
     (store, "run".to_owned())
 }
 
+/// The project's checkpoint store, `<data>/checkpoints/<id>` (#565), as
+/// a path from the project folder (the swap names it so).
+fn store_rel(case: &Case, store: &crate::store::Store) -> String {
+    let id = store.list_projects().unwrap().remove(0).id;
+    let rel = format!("../data/checkpoints/{id}");
+    assert!(case.proj.join(&rel).is_dir());
+    rel
+}
+
 /// The turn as it ended, again: its files, and its record back to `done`.
-fn redo_by_hand(proj: &Path, home: &Path) {
+fn redo_by_hand(store_dir: &Path, home: &Path) {
     std::fs::write(home.join("a.css"), b"after").unwrap();
     std::fs::write(home.join("b.css"), b"added").unwrap();
-    let rec = proj.join(".checkpoints/turns/run.json");
+    let rec = store_dir.join("turns/run.json");
     if let Ok(text) = std::fs::read_to_string(&rec) {
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         v["state"] = "done".into();
@@ -514,10 +523,10 @@ fn a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it() {
     std::fs::write(case.outside.join("a.css"), b"after").unwrap();
     std::fs::write(case.outside.join("b.css"), b"added").unwrap();
     let (store, run) = turn_over(&case);
-    let proj = case.proj.clone();
+    let store_dir = case.proj.join(store_rel(&case, &store));
     case.race(
         "home",
-        |home| redo_by_hand(&proj, home),
+        |home| redo_by_hand(&store_dir, home),
         || {
             store
                 .undo_turn(&run, None)
@@ -530,15 +539,17 @@ fn a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it() {
     );
 }
 
-/// #525: `.checkpoints` is swapped for a link while the turn is undone:
-/// nothing is written in it, and no saved bytes are read through it.
+/// #525: the project's checkpoint store (`<data>/checkpoints/<id>` since
+/// #565) is swapped for a link while the turn is undone: nothing is
+/// written in it, and no saved bytes are read through it.
 #[test]
 fn the_checkpoint_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it() {
     let case = Case::new();
     let (store, run) = turn_over(&case);
     let proj = case.proj.clone();
+    let rel = store_rel(&case, &store);
     // What a link would show: a record of the same turn, bytes to restore.
-    let real = proj.join(".checkpoints");
+    let real = proj.join(&rel);
     let copy = |from: &Path, to: &Path| {
         for dir in ["turns", "objects"] {
             std::fs::create_dir_all(to.join(dir)).unwrap();
@@ -549,9 +560,9 @@ fn the_checkpoint_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it() {
     };
     copy(&real, &case.outside);
     case.race(
-        ".checkpoints",
+        &rel,
         |real| {
-            redo_by_hand(&proj, &proj.join("home"));
+            redo_by_hand(real, &proj.join("home"));
             let rec = real.join("turns/run.json");
             let mut v: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();

@@ -68,6 +68,8 @@ You can rename, duplicate, delete, filter, and sort projects. You can also delet
   If there is no Trash (a network volume, some Linux desktops), Contour asks before it deletes permanently.
 - **Open a folder as a project**: use File ▸ Open Folder… (Cmd+O) in the desktop app.
   You can also use the folder button on Projects.
+  Contour does not write its undo data in the folder. It keeps the data in `<data folder>/checkpoints/<project id>/`.
+  An older version kept it in `<folder>/.checkpoints/`. Contour moves that folder to the data folder on the next turn.
 - **Import ZIP**: a Claude Design export becomes a project. Contour detects its entry HTML file.
 - **Project instructions**: extra rules that Contour sends with every turn of that project.
 
@@ -102,6 +104,10 @@ The left pane of a project talks to the agent. It has these features:
 - **Undo this turn**: the summary of the run puts back every file that the turn added, changed, or deleted.
   This includes binary files. **Redo** applies the turn again.
   If a file was edited after the turn, Contour keeps it and lists it as skipped.
+  If every file was edited after the turn, Contour changes nothing and tells you so.
+  Contour keeps the bytes in `<data folder>/checkpoints/<project id>/`, not in the project folder.
+  Where the disk supports it (APFS, Btrfs, XFS), the saved copy is a clone and uses no extra space.
+  Contour does not save files larger than 25 MB. The dialog marks such a file as one that it cannot undo.
 
 ```bash
 od run start --project <project-id> --agent claude --message "Landing page for a tea shop" --watch

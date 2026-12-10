@@ -54,6 +54,8 @@ pub enum SkipReason {
     Trash,
     /// The disk refused the write.
     Failed,
+    /// Over 25 MB: its bytes are not kept, so it cannot be undone (#565).
+    TooLarge,
 }
 
 /// One file a turn changed.
@@ -65,6 +67,10 @@ pub struct CheckpointChange {
     /// The app wrote it during the turn: an undo leaves it.
     #[serde(default)]
     pub app_written: bool,
+    /// Over 25 MB on one side: its bytes are not kept, so undo and redo
+    /// leave it (#565).
+    #[serde(default)]
+    pub too_large: bool,
 }
 
 /// A file an undo or redo left as it was.
