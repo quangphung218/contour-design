@@ -3,7 +3,8 @@
 //!
 //! The walk lists what the file list lists (no hidden entry, no generated
 //! tree such as `node_modules`, no `.artifact.json` sidecar, no link: an
-//! entry's type is read without following it), in name order, and leaves
+//! entry's type is read without following it), in natural name order (as
+//! the Files tree, `od_contracts::name_order`: `2` before `10`), and leaves
 //! out media and archives by extension. Each file is read through
 //! [`od_fs::nofollow::read_file_under`] from the project folder: every
 //! folder on the way opened `O_NOFOLLOW`, the file `O_NOFOLLOW|O_NONBLOCK`
@@ -16,6 +17,7 @@
 use crate::error::Result;
 use crate::files::ProjectRoot;
 use crate::paths::{extension_lower, is_ignored_dir_name};
+use od_contracts::name_order;
 use od_fs::nofollow::DirUnder;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -179,7 +181,7 @@ fn list_dir(root: &Path, entries: std::fs::ReadDir, rel_dir: &str, out: &mut Vec
         })
         .filter(|(name, _, _)| !name.starts_with('.'))
         .collect();
-    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    listed.sort_by(|a, b| name_order::by_name(&a.0, &b.0));
     for (name, file_type, len) in listed {
         let rel = if rel_dir.is_empty() {
             name.clone()
@@ -392,5 +394,28 @@ mod tests {
             assert_eq!(names, want, "{workers} workers");
         }
         assert_eq!(scanned(&project(&tmp.path().join("gone")), false, 2).1, 0);
+    }
+
+    /// #569: names in natural order, any case, as the Files tree lists
+    /// them (`2` before `10`); a folder's files where its name falls, as
+    /// the quick switcher's flat list.
+    #[test]
+    fn files_are_read_in_natural_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in [11, 3, 10, 1, 2] {
+            fs::write(tmp.path().join(format!("trang-con-so-{n}-dai.html")), "x").unwrap();
+        }
+        for dir in ["p10", "p2"] {
+            fs::create_dir(tmp.path().join(dir)).unwrap();
+            fs::write(tmp.path().join(dir).join("a.html"), "x").unwrap();
+        }
+        fs::write(tmp.path().join("B.html"), "x").unwrap();
+        fs::write(tmp.path().join("c.html"), "x").unwrap();
+        let mut want = vec!["B.html".to_owned(), "c.html".to_owned()];
+        want.extend(["p2/a.html", "p10/a.html"].map(str::to_owned));
+        want.extend([1, 2, 3, 10, 11].map(|n| format!("trang-con-so-{n}-dai.html")));
+        for workers in [1, 3] {
+            assert_eq!(scanned(&project(tmp.path()), false, workers).0, want);
+        }
     }
 }
