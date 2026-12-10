@@ -568,6 +568,7 @@ async fn bridge_pass() {
     pins_follow_their_elements(&h).await;
     storage_shim(&h).await;
     inspect_prints_survive_scripts(&h).await;
+    find_names_the_element_that_holds_the_match(&h).await;
     edit_key_stays_with_the_bridge(&h).await;
     bridge_runs_before_any_author_markup(&h).await;
     host_reloads_are_not_a_loop(&h).await;
@@ -950,6 +951,98 @@ async fn inspect_prints_survive_scripts(h: &Harness) {
         ))
         .await;
     assert_eq!(anchored["overrides"]["color"], "red", "{anchored}");
+}
+
+/// #563: Find's selector, taken from the source by `text_at`, names in
+/// Chrome's DOM an element that holds the match, or there is none; and the
+/// bridge answers missing for an element that does not hold it.
+async fn find_names_the_element_that_holds_the_match(h: &Harness) {
+    let pricing = "<!doctype html><html><body><section><h2>Pro plan</h2>\n\
+                   <p class=\"lead\"><div>New</div></p>\n\
+                   <div>49 USD per month</div><p>Cancel any time.</p></section></body></html>";
+    let pages: [(&str, &[&str]); 5] = [
+        (
+            pricing,
+            &["Pro plan", "New", "49 USD per month", "Cancel any time"],
+        ),
+        (
+            "<!doctype html><html><body><table><tbody><tr><td>Plan</td></tr><div>Moved</div></tbody></table>\
+             <div>Price 49</div></body></html>",
+            &["Plan", "Moved", "Price 49"],
+        ),
+        (
+            "<!doctype html><html><body><p><a href=\"#a\">One <a href=\"#b\">Two</a></a></p>\
+             <a href=\"#c\">Three</a></body></html>",
+            &["One", "Two", "Three"],
+        ),
+        (
+            "<!doctype html><html><body><form><form><input></form></form><form><p>Inside</p></form>\
+             <svg><p>Out</p></svg><p>After svg</p><section><h2>x</h2></p><p>Stray</p></section></body></html>",
+            &["Inside", "Out", "After svg", "Stray"],
+        ),
+        (
+            "<!doctype html><html><head><title>t</title></head><body><header><h1>Bank</h1></header>\
+             <main><section data-od-id=\"hero\"><p>Save more</p><p>Open an account</p></section>\
+             <ul><li>One fee</li><li>No fee</li></ul><table><tbody><tr><td>Rate 4%</td></tr></tbody></table>\
+             <p>Fine <b>print</b></p></main></body></html>",
+            &[
+                "Bank",
+                "Save more",
+                "Open an account",
+                "One fee",
+                "No fee",
+                "Rate 4%",
+                "print",
+            ],
+        ),
+    ];
+    let inspect = |selector: &str, text: Option<&str>| {
+        let text = text.map_or("undefined".to_owned(), |t| format!("{t:?}"));
+        format!(
+            "(async () => {{ const since = window.__msgs.length; \
+             window.__send({{ type: 'od:inspect', selector: {selector:?}, text: {text} }}); \
+             return await window.__after('od:inspect-result', since, null, 5000); }})()"
+        )
+    };
+    let mut named = 0;
+    for (html, needles) in pages {
+        h.load(html).await;
+        h.wait("od:ready", "null", 5_000).await;
+        for needle in needles {
+            let at = html.find(needle).unwrap();
+            let Some(selector) = od_preview::text_at::selector_at(html, at) else {
+                continue;
+            };
+            named += 1;
+            let got = h.eval(&inspect(&selector, None)).await;
+            let text = got["text"].as_str().unwrap_or_default().to_lowercase();
+            assert!(
+                got["missing"] != json!(true) && text.contains(&needle.to_lowercase()),
+                "{needle:?}: {selector} names {got}"
+            );
+        }
+    }
+    // Every needle of the last page (7), and on the pages before it the
+    // ones before any move: "Pro plan", "Plan", "One".
+    assert_eq!(named, 7 + 3, "selectors named");
+
+    // The second layer: the selector the source counts before #563, sent
+    // with the match, finds nothing; with the text it holds, it is there.
+    h.load(pricing).await;
+    h.wait("od:ready", "null", 5_000).await;
+    let first_div = "html > body:nth-of-type(1) > section:nth-of-type(1) > div:nth-of-type(1)";
+    let wrong = h.eval(&inspect(first_div, Some("49 USD per month"))).await;
+    assert_eq!(wrong["missing"], json!(true), "{wrong}");
+    let right = h.eval(&inspect(first_div, Some("new"))).await;
+    assert_eq!(right["text"], "New", "{right}");
+    // A match in a start tag: the class name.
+    let lead = h
+        .eval(&inspect(
+            "html > body:nth-of-type(1) > section:nth-of-type(1) > p:nth-of-type(1)",
+            Some("class=\"lead\""),
+        ))
+        .await;
+    assert_ne!(lead["missing"], json!(true), "{lead}");
 }
 
 async fn storage_shim(h: &Harness) {

@@ -369,6 +369,13 @@ pub fn mark(selector: Option<&str>, scroll: bool) -> Value {
     json!({ "type": "od:mark", "selector": selector, "scroll": scroll })
 }
 
+/// Host → bridge: outline `selector` only if it holds Find's match `text`
+/// (its source bytes), scrolled into view (#563).
+#[must_use]
+pub fn mark_holding(selector: &str, text: &str) -> Value {
+    json!({ "type": "od:mark", "selector": selector, "scroll": true, "text": text })
+}
+
 /// Host → bridge: run the accessibility check on the page as it renders
 /// now; the answer (`od:a11y-result`) carries `request_id`.
 #[must_use]
@@ -406,6 +413,13 @@ pub fn locate<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> Value 
 #[must_use]
 pub fn inspect(selector: &str) -> Value {
     json!({ "type": "od:inspect", "selector": selector })
+}
+
+/// Host → bridge: [`inspect`], with the element missing unless it holds
+/// Find's match `text` (#563).
+#[must_use]
+pub fn inspect_holding(selector: &str, text: &str) -> Value {
+    json!({ "type": "od:inspect", "selector": selector, "text": text })
 }
 
 /// Host → bridge: override one inline style property.
@@ -646,6 +660,10 @@ mod tests {
         assert_eq!(items[0].text.as_deref(), Some("Hi"));
         assert_eq!(mark(Some("h1"), true)["scroll"], true);
         assert_eq!(mark(None, false)["selector"], Value::Null);
+        assert_eq!(mark(Some("h1"), true).get("text"), None);
+        assert_eq!(mark_holding("h1", "49 USD")["text"], "49 USD");
+        assert_eq!(inspect_holding("h1", "49 USD")["text"], "49 USD");
+        assert_eq!(inspect("h1").get("text"), None);
         assert_eq!(layers_request()["type"], "od:layers-request");
     }
 }

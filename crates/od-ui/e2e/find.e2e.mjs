@@ -5,7 +5,9 @@
 // written while the panel is open shows up, and the focus stays on the row
 // it was on. A bad regex says so. Esc closes the panel only (comment mode
 // stays), and the focus goes back where it was, the composer's text kept.
-// axe finds nothing critical or serious with the panel open.
+// axe finds nothing critical or serious with the panel open. A match the
+// source cannot place in the DOM (the parser moved an element, #563) has
+// no eye.
 //
 // Port: OD_E2E_PORT + 26 (or OD_E2E_FIND_PORT). Run through ./run.sh.
 
@@ -262,6 +264,20 @@ try {
   await until(async () => (await fileDialog.count()) === 0, 'dialog closed');
   await page.keyboard.press('ControlOrMeta+Shift+F');
   await panel.waitFor();
+
+  // 11. #563: a page whose parser moves an element (a div in a p). The
+  // source no longer says which element of the DOM holds a match after
+  // it: no eye, rather than an outline on the "New" badge. A match before
+  // the move still has one, and it outlines its heading.
+  await write('pricing.html', '<!doctype html><html><body><section><h2>Pro plan</h2>\n<p class="lead"><div>New</div></p>\n<div>49 USD per month</div><p>Cancel any time.</p></section></body></html>');
+  await page.getByTestId('find-input').fill('49 USD per month');
+  await until(async () => JSON.stringify(await paths()) === '["pricing.html"]', 'pricing.html found');
+  assert.equal(await groups.nth(0).getByTestId('find-show').count(), 0, 'no eye on a match the source cannot place');
+  await page.getByTestId('find-input').fill('Pro plan');
+  await until(async () => JSON.stringify(await paths()) === '["pricing.html"]', 'the heading found');
+  await groups.nth(0).getByTestId('find-show').click();
+  await frame.locator('h2', { hasText: 'Pro plan' }).waitFor();
+  await until(() => outlined('h2'), 'the heading outlined');
 
   assert.deepEqual(pageErrors, [], 'page errors');
   log('PASS');
