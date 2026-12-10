@@ -1275,15 +1275,20 @@ fn a_large_file_a_turn_changes_is_listed_and_left() {
     assert_eq!(c.read("a.css").as_deref(), Some(&b"a{}"[..]));
     assert!(c.dir.join("new.mov").is_file(), "never trashed");
     let only = c.turn(|c| sized(c, "big.mov", MAX_FILE_BYTES + 3));
-    let left = unwrap(c.store.undo_turn(&only, None));
+    // Nothing to put back: refused, the turn still done (#565).
+    assert!(matches!(
+        c.store.undo_turn(&only, None),
+        Err(StoreError::TurnNotUndoable("skipped"))
+    ));
+    let left = unwrap(c.store.turn_checkpoint(&only));
+    assert_eq!(left.state, CheckpointState::Done);
     assert_eq!(
         c.skipped(&left),
         vec![("big.mov".to_owned(), SkipReason::TooLarge)]
     );
-    assert!(left.undone.is_empty());
     assert!(matches!(
         c.store.redo_turn(&only, None),
-        Err(StoreError::TurnNotUndoable("skipped"))
+        Err(StoreError::TurnNotUndoable("state"))
     ));
 }
 
@@ -1493,9 +1498,10 @@ fn an_old_blob_over_25_mb_moves_whole_and_still_undoes() {
 }
 
 /// An old blob past the old store's limit is not read whole, so it is
-/// never told spoilt: the move stops and the old store stays whole.
+/// never told spoilt: its record waits, the old store stays whole, and
+/// the new turn keeps its checkpoint.
 #[test]
-fn an_old_blob_past_the_old_limit_stops_the_move() {
+fn an_old_blob_past_the_old_limit_waits_and_new_turns_go_on() {
     let folder = unwrap(tempfile::tempdir());
     let mut c = Case::with(Some(folder.path()));
     let run = c.seeded_turn();
@@ -1508,19 +1514,21 @@ fn an_old_blob_past_the_old_limit_stops_the_move() {
     OLD_BLOB_LIMIT.with(|l| l.set(None));
     assert_eq!(snapshot(&legacy), before, "the old store stays whole");
     assert!(!holds_record(&c.ck(), &run));
-    assert!(!holds_record(&c.ck(), &cut));
+    assert!(holds_record(&c.ck(), &cut), "the new turn goes on");
     unwrap(c.store.undo_turn(&run, None));
     assert!(!legacy.exists());
     assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{}"[..]));
 }
 
 /// An old blob, or its folder, that cannot be read (no permission, an I/O
-/// error) is not a spoilt one: the move stops, the old store stays whole,
-/// no record goes over without its bytes. Once it can be read, the move
-/// finishes and the turn undoes.
+/// error) is not a spoilt one: its record waits, the old store stays
+/// whole, no record goes over without its bytes, and its Undo is refused
+/// (`error`, not "not found"). New turns keep their checkpoint and undo;
+/// a record that waits is never hashed again turn after turn. Once it can
+/// be read, the move finishes and the old turn undoes.
 #[cfg(unix)]
 #[test]
-fn an_old_blob_that_cannot_be_read_stops_the_move() {
+fn an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on() {
     use std::os::unix::fs::PermissionsExt;
     let folder = unwrap(tempfile::tempdir());
     let mut c = Case::with(Some(folder.path()));
@@ -1542,14 +1550,33 @@ fn an_old_blob_that_cannot_be_read_stops_the_move() {
     if root {
         return; // root reads a 000 file: nothing to show
     }
+    let whole = snapshot(&legacy);
     for (locked, open) in [(blob.clone(), 0o644), (objects.clone(), 0o755)] {
         mode(&locked, 0);
         let cut = c.turn(|c| c.put("other.css", b"o{}"));
+        HOLDS.with(|n| n.set(0));
+        let next = c.turn(|c| c.put("next.css", b"n{}"));
+        let hashed = HOLDS.with(std::cell::Cell::get);
+        let refused = c.store.undo_turn(&run, None);
+        // Undone while the old record waits (an undo moves it once read).
+        let undone_next = c.store.undo_turn(&next, None).map(|cp| cp.state);
+        let undone_cut = c.store.undo_turn(&cut, None).map(|cp| cp.state);
         mode(&locked, open);
-        assert!(blob.is_file(), "{}: the old blob stays", locked.display());
-        assert!(legacy.join("turns").join(format!("{run}.json")).is_file());
-        assert!(!holds_record(&c.ck(), &run), "no record without its bytes");
-        assert!(!holds_record(&c.ck(), &cut));
+        let at = locked.display();
+        assert_eq!(snapshot(&legacy), whole, "{at}: the old store stays whole");
+        assert!(
+            !holds_record(&c.ck(), &run),
+            "{at}: no record without its bytes"
+        );
+        assert!(holds_record(&c.ck(), &cut), "{at}: the new turn goes on");
+        assert_eq!(hashed, 0, "{at}: a record that waits is not hashed again");
+        assert!(
+            matches!(refused, Err(StoreError::TurnNotUndoable("error"))),
+            "{at}: {refused:?}"
+        );
+        assert_eq!(unwrap(undone_next), CheckpointState::Undone, "{at}");
+        assert_eq!(unwrap(undone_cut), CheckpointState::Undone, "{at}");
+        assert_eq!(c.read("other.css"), None);
     }
     c.turn(|c| c.put("third.css", b"t{}"));
     assert!(!legacy.exists());
@@ -1738,4 +1765,211 @@ fn copy_tree(from: &Path, to: &Path) {
             unwrap(fs::write(&path, bytes));
         }
     }
+}
+
+/// The digest `path` held before `run`'s turn.
+fn before_of(c: &Case, run: &str, path: &str) -> String {
+    unwrap(read_record(&c.ck(), run))
+        .changes
+        .iter()
+        .find(|ch| ch.path == path)
+        .and_then(|ch| ch.before.clone())
+        .unwrap_or_else(|| panic!("no {path} in {run}"))
+}
+
+/// An old blob that is a link, or no file (a FIFO), was never read by an
+/// undo (`load` opens a file only, no link followed): it is left, the
+/// move finishes, and new turns undo. What a link points to stays.
+#[cfg(unix)]
+#[test]
+fn an_old_blob_that_is_a_link_or_a_fifo_is_left_and_the_move_finishes() {
+    for fifo in [false, true] {
+        let folder = unwrap(tempfile::tempdir());
+        let outside = unwrap(tempfile::tempdir());
+        let mut c = Case::with(Some(folder.path()));
+        let run = c.seeded_turn();
+        let digest = before_of(&c, &run, "styles.css");
+        c.make_legacy();
+        let legacy = folder.path().join(CHECKPOINT_ROOT);
+        let blob = legacy.join(OBJECTS).join(&digest);
+        unwrap(fs::remove_file(&blob));
+        let target = outside.path().join("blob");
+        unwrap(fs::write(&target, b"body{}"));
+        if fifo {
+            unwrap(nix::unistd::mkfifo(&blob, nix::sys::stat::Mode::S_IRWXU));
+        } else {
+            unwrap(std::os::unix::fs::symlink(&target, &blob));
+        }
+        let cut = c.turn(|c| c.put("other.css", b"o{}"));
+        assert!(!legacy.exists(), "fifo {fifo}: the move finishes");
+        assert!(holds_record(&c.ck(), &run));
+        assert!(holds_record(&c.ck(), &cut));
+        assert_eq!(unwrap(fs::read(&target)), b"body{}");
+        unwrap(c.store.undo_turn(&cut, None));
+        assert_eq!(c.read("other.css"), None);
+        unwrap(c.store.undo_turn(&run, None));
+        assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+    }
+}
+
+/// An old blob that is a folder (on every OS) is left as one that is no
+/// file: the move finishes and new turns undo.
+#[test]
+fn an_old_blob_that_is_a_folder_is_left_and_the_move_finishes() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let run = c.seeded_turn();
+    let digest = before_of(&c, &run, "styles.css");
+    c.make_legacy();
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    let blob = legacy.join(OBJECTS).join(&digest);
+    unwrap(fs::remove_file(&blob));
+    unwrap(fs::create_dir(&blob));
+    unwrap(fs::write(blob.join("x"), b"x"));
+    let cut = c.turn(|c| c.put("other.css", b"o{}"));
+    assert!(!legacy.exists(), "the move finishes");
+    assert!(holds_record(&c.ck(), &run));
+    assert!(holds_record(&c.ck(), &cut));
+    unwrap(c.store.undo_turn(&cut, None));
+    assert_eq!(c.read("other.css"), None);
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+}
+
+/// An old `objects` that is a link held no blob an undo read: its records
+/// move without them and the link goes as a link. An old `turns` that is
+/// a link is never read: the old store stays. Either way new turns keep
+/// their checkpoint, and what the link points to stays.
+#[cfg(unix)]
+#[test]
+fn an_old_objects_or_turns_that_is_a_link_stops_no_turn() {
+    for linked in [OBJECTS, TURNS] {
+        let folder = unwrap(tempfile::tempdir());
+        let outside = unwrap(tempfile::tempdir());
+        let mut c = Case::with(Some(folder.path()));
+        let run = c.seeded_turn();
+        c.make_legacy();
+        let legacy = folder.path().join(CHECKPOINT_ROOT);
+        let real = outside.path().join(linked);
+        unwrap(fs::rename(legacy.join(linked), &real));
+        unwrap(std::os::unix::fs::symlink(&real, legacy.join(linked)));
+        let before = snapshot(outside.path());
+        let cut = c.turn(|c| c.put("other.css", b"o{}"));
+        assert_eq!(snapshot(outside.path()), before, "{linked}: left as it is");
+        assert!(
+            holds_record(&c.ck(), &cut),
+            "{linked}: the turn has its checkpoint"
+        );
+        unwrap(c.store.undo_turn(&cut, None));
+        assert_eq!(c.read("other.css"), None);
+        if linked == OBJECTS {
+            assert!(!legacy.exists(), "moved, the link gone as a link");
+            assert!(holds_record(&c.ck(), &run));
+        } else {
+            assert!(legacy.join(OBJECTS).is_dir(), "nothing of it goes");
+            assert!(!holds_record(&c.ck(), &run));
+        }
+    }
+}
+
+/// A turn with a file over 25 MB, whose other files all changed since,
+/// puts nothing back: Undo is refused (`changed_since`), the turn stays
+/// done, and it undoes once they are back. The same for Redo.
+#[test]
+fn an_undo_that_puts_nothing_back_beside_a_large_file_keeps_the_turn() {
+    let mut c = Case::new();
+    c.put("a.css", b"a{}");
+    sized(&c, "big.mov", MAX_FILE_BYTES + 1);
+    let run = c.turn(|c| {
+        c.put("a.css", b"a{color:red}");
+        sized(c, "big.mov", MAX_FILE_BYTES + 2);
+    });
+    c.put("a.css", b"mine");
+    assert!(matches!(
+        c.store.undo_turn(&run, None),
+        Err(StoreError::TurnNotUndoable("changed_since"))
+    ));
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(cp.state, CheckpointState::Done);
+    assert_eq!(c.read("a.css").as_deref(), Some(&b"mine"[..]));
+    c.put("a.css", b"a{color:red}");
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(undone.undone, vec!["a.css".to_owned()]);
+    assert_eq!(
+        c.skipped(&undone),
+        vec![("big.mov".to_owned(), SkipReason::TooLarge)]
+    );
+    assert_eq!(c.read("a.css").as_deref(), Some(&b"a{}"[..]));
+    c.put("a.css", b"again");
+    assert!(matches!(
+        c.store.redo_turn(&run, None),
+        Err(StoreError::TurnNotUndoable("changed_since"))
+    ));
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Undone
+    );
+    c.put("a.css", b"a{}");
+    unwrap(c.store.redo_turn(&run, None));
+    assert_eq!(c.read("a.css").as_deref(), Some(&b"a{color:red}"[..]));
+}
+
+/// The same beside a file the app wrote during the turn: Undo is refused
+/// while the agent's file changed since. A turn with only files never
+/// put back (the app's, one over 25 MB) puts nothing back: refused
+/// (`skipped`), the turn stays done.
+#[test]
+fn an_undo_beside_a_file_the_app_wrote_puts_back_or_keeps_the_turn() {
+    let mut c = Case::new();
+    c.put("a.css", b"a{}");
+    c.put("notes.md", b"# mine");
+    let run = c.turn(|c| {
+        unwrap(
+            c.store
+                .replace_file(&c.project, "notes.md", b"# saved", "Save"),
+        );
+        c.put("a.css", b"a{color:red}");
+    });
+    c.put("a.css", b"mine");
+    assert!(matches!(
+        c.store.undo_turn(&run, None),
+        Err(StoreError::TurnNotUndoable("changed_since"))
+    ));
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Done
+    );
+    let only = c.turn(|c| {
+        unwrap(
+            c.store
+                .replace_file(&c.project, "notes.md", b"# again", "Save"),
+        );
+        sized(c, "big.mov", MAX_FILE_BYTES + 1);
+    });
+    assert!(matches!(
+        c.store.undo_turn(&only, None),
+        Err(StoreError::TurnNotUndoable("skipped"))
+    ));
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&only)).state,
+        CheckpointState::Done
+    );
+    assert_eq!(c.read("notes.md").as_deref(), Some(&b"# again"[..]));
+}
+
+/// Files over 25 MB are never kept, so they count for nothing toward the
+/// store's limit: a folder with 550 MB of video still gets a checkpoint
+/// for each turn, and it undoes.
+#[test]
+fn large_files_count_for_nothing_toward_the_store_limit() {
+    let mut c = Case::new();
+    c.put("index.html", b"<p>before</p>");
+    for i in 0..11 {
+        sized(&c, &format!("media/clip-{i}.mp4"), 50_000_000);
+    }
+    let run = c.turn(|c| c.put("index.html", b"<p>after</p>"));
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(cp.state, CheckpointState::Done, "{:?}", cp.reason);
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
 }

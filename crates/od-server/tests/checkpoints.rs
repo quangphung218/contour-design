@@ -230,7 +230,8 @@ async fn a_file_edited_after_the_turn_is_skipped() {
 
 /// An upload while the turn goes is the user's: never undone (sent to the
 /// trash), listed as written by the app; and an undo while a run of the
-/// project goes is refused with nothing changed.
+/// project goes is refused with nothing changed. A turn with nothing else
+/// to put back is refused (`skipped`, #565): it stays done.
 #[tokio::test]
 async fn an_upload_during_the_turn_is_not_undone() {
     let d = daemon().await;
@@ -262,10 +263,13 @@ async fn an_upload_during_the_turn_is_not_undone() {
         .cloned()
         .unwrap_or_else(|| panic!("no photo.png in {cp}"));
     assert_eq!(photo["appWritten"], true, "{cp}");
-    let (status, undone) = post(&d, &format!("/api/runs/{second}/undo")).await;
-    assert_eq!(status, 200, "{undone}");
+    let (status, refused) = post(&d, &format!("/api/runs/{second}/undo")).await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["error"]["params"]["reason"], "skipped");
+    let cp = d.get_json(&format!("/api/runs/{second}/checkpoint")).await;
+    assert_eq!(cp["state"], "done", "{cp}");
     assert_eq!(
-        undone["skipped"],
+        cp["skipped"],
         json!([{"path": "photo.png", "reason": "written_by_app"}])
     );
     assert_eq!(std::fs::read(dir.join("photo.png")).unwrap(), b"PNGDATA");
