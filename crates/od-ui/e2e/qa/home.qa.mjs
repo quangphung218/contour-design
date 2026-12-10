@@ -114,6 +114,8 @@ test('HOME-07', 'The chosen design system is used by the new project and its fir
   const { page, runs } = await home(newPage, d);
   const opt = page.locator('[data-testid="design-system"] option').nth(2);
   const dsId = await opt.getAttribute('value');
+  // The pickers sit in Start from's panel (#567).
+  await page.getByTestId('start-from').click();
   await page.getByTestId('design-system').selectOption(dsId);
   await page.getByTestId('brief').fill('Pricing page');
   await page.getByTestId('brief').press('Enter');
@@ -127,6 +129,7 @@ test('HOME-08', 'The chosen template becomes the skill of the new project', asyn
   const { page } = await home(newPage, d);
   await until(async () => (await page.locator('[data-testid="template"] option').count()) > 1, 'templates');
   const tpl = await page.locator('[data-testid="template"] option').nth(1).getAttribute('value');
+  await page.getByTestId('start-from').click();
   await page.getByTestId('template').selectOption(tpl);
   await page.getByTestId('brief').fill('Use the template');
   await page.getByTestId('brief').press('Enter');
@@ -171,6 +174,7 @@ test('HOME-12', 'While design systems load, the kept pick shows its name or a lo
   const pick = await select.locator('option').evaluateAll((os) =>
     os.map((o) => ({ id: o.value, name: o.textContent.trim() })).find((o) => o.id && o.name !== o.id));
   assert.ok(pick, 'no design system whose name differs from its id');
+  await page.getByTestId('start-from').click();
   await select.selectOption(pick.id);
   let release;
   const held = new Promise((r) => { release = r; });
@@ -199,22 +203,27 @@ test('HOME-13', 'An address no page answers says "Page not found" and leads back
   await page.getByTestId('brief').waitFor();
 });
 
-test('HOME-14', 'Home has one composer with one row of controls; starting points live in "+"', async ({ d, newPage }) => {
+test('HOME-14', 'Home has one composer with two rows of controls; starting points live in "+"', async ({ d, newPage }) => {
   const { page } = await newPage({ viewport: { width: 1440, height: 900 } });
   await page.goto(d.base + '/');
   await page.getByTestId('brief').waitFor();
   assert.equal(await page.getByTestId('recommended').count(), 0, '"Recommended… Start creating" next to the composer');
   assert.equal(await page.locator('.composer-foot button:visible').count(), 0, 'buttons under the composer');
-  const rows = await page.locator('.composer-bar > :visible').evaluateAll((els) => new Set(els.map((e) => { const r = e.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 16); })).size);
-  assert.equal(rows, 1, `composer controls on ${rows} rows`);
-  // Cut to fit that row, the pickers say their full name on hover.
-  assert.equal(await page.getByTestId('template').getAttribute('title'), 'Default template');
-  // A narrow window wraps the row instead: names are not cut there.
-  await page.setViewportSize({ width: 390, height: 844 });
-  for (const id of ['design-system', 'template']) {
-    const max = await page.getByTestId(id).evaluate((e) => getComputedStyle(e).maxWidth);
-    assert.equal(max, '200px', `${id} capped at ${max} on a phone`);
+  // #567: the type tabs on top, + · Start from · Create under the brief.
+  for (const sel of ['.kind-tabs > :visible', '.composer-bar > :visible']) {
+    const rows = await page.locator(sel).evaluateAll((els) => new Set(els.map((e) => { const r = e.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 16); })).size);
+    assert.equal(rows, 1, `${sel} on ${rows} rows`);
   }
+  // The pickers say their full name on hover.
+  assert.equal(await page.getByTestId('template').getAttribute('title'), 'Default template');
+  // On a phone, the panel's pickers show their names whole.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId('start-from').click();
+  for (const id of ['design-system-shown', 'template-shown']) {
+    const cut = await page.getByTestId(id).evaluate((e) => e.scrollWidth > e.clientWidth);
+    assert.equal(cut, false, `${id} cut on a phone`);
+  }
+  await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const id of ['ds-new', 'action-create-plugin', 'action-from-folder']) assert.equal(await page.getByTestId(id).count(), 0, `${id} outside "+"`);
   await page.getByTestId('plus-menu').click();

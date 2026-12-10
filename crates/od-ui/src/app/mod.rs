@@ -27,7 +27,6 @@ mod find_panel;
 mod focus;
 mod follow;
 mod home;
-mod home_tabs;
 mod icons;
 mod integrations;
 mod lazy_frame;

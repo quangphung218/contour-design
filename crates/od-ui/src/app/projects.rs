@@ -916,12 +916,14 @@ pub fn StatusBadge(#[prop(into)] state: Signal<RunState>) -> impl IntoView {
 /// How many recent projects Home lists.
 const RECENT: usize = 6;
 
-/// Home's "Recent projects": newest first, filtered by type, with run state.
+/// Home's "Continue where you left off": the newest projects, each with its
+/// run state (a project that never ran shows its brief on its cover).
+/// Nothing at all until the list comes, and nothing for a user with no
+/// project: no heading over an empty space (#567).
 #[component]
 pub fn RecentStrip() -> impl IntoView {
     let projects = RwSignal::new(None::<Vec<Project>>);
     let statuses = RwSignal::new(BTreeMap::<String, manage::Status>::new());
-    let tag = RwSignal::new(None::<Tag>);
     Tasks::here().spawn(async move {
         let list = api::get::<ProjectsResponse>("/api/projects")
             .await
@@ -930,73 +932,58 @@ pub fn RecentStrip() -> impl IntoView {
         projects.set(Some(list));
         statuses.set(manage::fetch_statuses().await.unwrap_or_default());
     });
-    view! {
-        <section class="home-section" data-testid="recent-projects">
-            <div class="section-head">
-                <h2>{t(T::RecentProjects)}</h2>
-                <span class="spacer"></span>
-                <select class="small select-auto" data-testid="recent-type-filter" aria-label=t(T::FilterByType)
-                    on:change=live(move |ev| tag.set(Tag::parse(&event_target_value(&ev))))>
-                    <option value="">{t(T::AnyType)}</option>
-                    {Tag::ALL.into_iter().map(|tg| view! { <option value=tg.id()>{tg.label()}</option> }).collect_view()}
-                </select>
-                <A href="/projects" attr:class="btn ghost small">
-                    {t(T::AllProjects)}
-                    {icon(Glyph::ChevronRight)}
-                </A>
-            </div>
-            <div class="project-grid">
-                {move || match projects.get() {
-                    None => (0..3)
-                        .map(|_| view! { <div class="skeleton card-skeleton"></div> })
-                        .collect_view()
-                        .into_any(),
-                    Some(list) if list.is_empty() => view! {
-                        <div class="empty-state compact">
-                            <span class="empty-icon">{icon(Glyph::Projects)}</span>
-                            <p>{t(T::NoProjectsFirstBrief)}</p>
-                        </div>
-                    }
-                        .into_any(),
-                    Some(list) => {
-                        let mut shown = manage::filtered(&list, tag.get(), "", Sort::Newest);
-                        shown.truncate(RECENT);
-                        if shown.is_empty() {
-                            return view! { <p class="muted small">{t(T::NoProjectsMatch)}</p> }.into_any();
-                        }
-                        shown.into_iter()
-                            .map(|p| {
-                                let status = statuses.with(|s| s.get(&p.id).and_then(|s| s.on_card()));
-                                view! { <ProjectCard project=p status=status/> }
-                            })
-                            .collect_view()
-                            .into_any()
-                    }
-                }}
-            </div>
-        </section>
+    // The cards read `projects` only: the states coming in later change
+    // each card's chip, not the cards (whose covers would load again).
+    move || {
+        let shown = projects.with(|l| recent(l.as_deref()?))?;
+        Some(view! {
+            <section class="home-section home-recent" data-testid="recent-projects">
+                <div class="section-head">
+                    <h2>{t(T::ContinueWhereLeftOff)}</h2>
+                    <span class="spacer"></span>
+                    <A href="/projects" attr:class="btn ghost small">
+                        {t(T::AllProjects)}
+                        {icon(Glyph::ChevronRight)}
+                    </A>
+                </div>
+                <div class="project-grid">
+                    {shown.into_iter()
+                        .map(|p| {
+                            let id = p.id.clone();
+                            let state = Signal::derive(move || {
+                                statuses.with(|s| s.get(&id).map_or(RunState::NotStarted, |s| s.state))
+                            });
+                            view! { <ProjectCard project=p state=state/> }
+                        })
+                        .collect_view()}
+                </div>
+            </section>
+        })
     }
 }
 
-/// A project card linking to its Studio (Home's recent list and Designs
-/// tab): the Projects card without its menu. `status` is the badge to
-/// show (`manage::card_badge`), none for a state that asks for nothing.
+/// The projects Home's recent row shows, newest first; none for no project.
+fn recent(list: &[Project]) -> Option<Vec<Project>> {
+    let mut shown = manage::filtered(list, None, "", Sort::Newest);
+    shown.truncate(RECENT);
+    (!shown.is_empty()).then_some(shown)
+}
+
+/// A project card linking to its Studio (Home's recent row): the Projects
+/// card without its menu, with the same status chip and cover (#568).
 #[component]
-pub fn ProjectCard(
-    project: Project,
-    #[prop(default = None)] status: Option<RunState>,
-    #[prop(optional)] testid: Option<&'static str>,
-) -> impl IntoView {
+pub fn ProjectCard(project: Project, state: Signal<RunState>) -> impl IntoView {
     let tag = Tag::of(&project);
     let href = format!("/projects/{}", project.id);
+    let id = project.id.clone();
     view! {
-        <A href=href attr:class="project-card card interactive" attr:data-testid=testid>
-            <ProjectCover project=project.clone()/>
+        <A href=href attr:class="project-card card interactive" attr:data-project=id>
+            <ProjectCover project=project.clone() state=state/>
             <span class="project-body">
                 <span class="project-name">{project.name.clone()}</span>
                 <span class="project-meta">
+                    <StatusBadge state=state/>
                     <KindLabel glyph=tag.glyph() text=tag.label()/>
-                    {status.map(|s| view! { <StatusBadge state=s/> })}
                     <span>{ago(project.updated_at)}</span>
                 </span>
             </span>
@@ -1483,5 +1470,21 @@ mod tests {
         for v in [View::Grid, View::List] {
             assert_eq!(View::parse(v.id()), v, "{v:?} reads back");
         }
+    }
+
+    fn project(id: &str, updated: i64) -> Project {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "skillId": null, "designSystemId": null,
+            "metadata": null, "createdAt": 1, "updatedAt": updated
+        }))
+        .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn the_recent_row_is_newest_first_capped_and_absent_with_no_project() {
+        assert!(recent(&[]).is_none(), "a new user gets no row");
+        let list: Vec<Project> = (0..9).map(|i| project(&format!("p{i}"), i)).collect();
+        let ids: Vec<String> = recent(&list).unwrap().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["p8", "p7", "p6", "p5", "p4", "p3"]);
     }
 }

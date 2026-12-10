@@ -197,8 +197,10 @@ try {
     };
   }, id);
   const barRows = () => page.locator('.composer-bar > :visible').evaluateAll((els) => new Set(els.map((e) => { const r = e.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 16); })).size);
-  await page.getByTestId('design-system').waitFor();
+  await page.getByTestId('design-system').waitFor({ state: 'attached' });
   await until(async () => (await page.getByTestId('design-system').isEnabled()), 'design systems loaded');
+  // The pickers sit in Start from's panel (#567).
+  await page.getByTestId('start-from').click();
   for (const width of [1440, 1360]) {
     await page.setViewportSize({ width, height: 860 });
     for (const id of ['design-system', 'template']) {

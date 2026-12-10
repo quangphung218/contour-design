@@ -37,12 +37,13 @@ This page describes what Contour does, area by area. It is for anyone who wants 
 
 Home has these controls:
 
-- **Output type** chips. The row shows Prototype, Slide deck, and Motion.
-  **More** shows Website clone, Wireframe, Mobile app, Document, Image, Video, Audio, HyperFrames, and WebGL.
-- **Design system** and **template** pickers, and a *Start from a template* gallery.
+- **Output type** tabs on top of the brief box. The row shows Prototype, Slide deck, Motion, and Image.
+  **⋯** shows Website clone, Wireframe, Mobile app, Document, Video, Audio, HyperFrames, and WebGL.
+- **Start from** picker. It holds the design system and the template, and suggests templates that fit the brief.
 - **"+" menu** and **@ search**. They attach files, plugins, skills, and MCP servers as context.
 - **Working directory** picker. It points a project at an existing folder.
-- **Designs** (your recent projects) and **Templates** tabs under the brief, and *Try an example* prompts.
+- Example briefs under the box.
+- **Continue where you left off**: your recent projects, each with its state.
 
 The left sidebar groups the screens:
 

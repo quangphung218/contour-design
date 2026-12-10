@@ -50,35 +50,11 @@ impl RunState {
     }
 }
 
-/// How long a finished run's "Completed" stays on its card.
-pub const COMPLETED_SHOWN_MS: i64 = 60 * 60 * 1000;
-
-/// What a project card shows of a run state, at `now` (ms): only what asks
-/// for a look. A run on, a question, a failure always; "Completed" for an
-/// hour after the run ended (`at`); never "Not started", "Incomplete" or
-/// "Canceled", which say nothing to act on (the board keeps every state).
-#[must_use]
-pub fn card_badge(state: RunState, at: Option<i64>, now: i64) -> Option<RunState> {
-    match state {
-        RunState::Running | RunState::AwaitingInput | RunState::Failed => Some(state),
-        RunState::Succeeded if at.is_some_and(|t| now - t < COMPLETED_SHOWN_MS) => Some(state),
-        _ => None,
-    }
-}
-
 /// A project's run state and when it last changed (ms), if it ever ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Status {
     pub state: RunState,
     pub at: Option<i64>,
-}
-
-impl Status {
-    /// What its card shows now.
-    #[must_use]
-    pub fn on_card(self) -> Option<RunState> {
-        card_badge(self.state, self.at, js_sys::Date::now() as i64)
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -340,15 +316,6 @@ pub enum Tag {
 }
 
 impl Tag {
-    pub const ALL: [Self; 6] = [
-        Self::Prototype,
-        Self::Slide,
-        Self::Motion,
-        Self::WebClone,
-        Self::Media,
-        Self::Other,
-    ];
-
     #[must_use]
     pub fn of(project: &Project) -> Self {
         let meta = project.metadata.as_ref();
@@ -378,11 +345,6 @@ impl Tag {
             Self::Prototype => "prototype",
             Self::Other => "other",
         }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.id() == s)
     }
 
     #[must_use]
@@ -554,7 +516,6 @@ mod tests {
             )),
             Tag::Prototype
         );
-        assert_eq!(Tag::parse("live-artifact"), None);
         assert_eq!(
             Tag::of(&project("a", 1, json!({"kind": "video"}))),
             Tag::Media
@@ -569,7 +530,6 @@ mod tests {
             Tag::Motion
         );
         assert_eq!(Tag::Motion.id(), "motion");
-        assert_eq!(Tag::parse("motion"), Some(Tag::Motion));
         assert_eq!(
             Tag::of(&project("a", 1, json!({"intent": "web-clone"}))),
             Tag::WebClone
@@ -621,30 +581,6 @@ mod tests {
         );
         assert_eq!(RunState::parse("queued"), RunState::Running);
         assert_eq!(RunState::parse("?"), RunState::NotStarted);
-    }
-
-    #[test]
-    fn a_card_shows_a_state_only_when_it_asks_for_a_look() {
-        let now = 10 * COMPLETED_SHOWN_MS;
-        let just = Some(now - 60_000);
-        let long_ago = Some(now - COMPLETED_SHOWN_MS);
-        for s in [RunState::Running, RunState::AwaitingInput, RunState::Failed] {
-            assert_eq!(card_badge(s, long_ago, now), Some(s), "{s:?}");
-            assert_eq!(card_badge(s, None, now), Some(s), "{s:?}");
-        }
-        assert_eq!(
-            card_badge(RunState::Succeeded, just, now),
-            Some(RunState::Succeeded)
-        );
-        assert_eq!(card_badge(RunState::Succeeded, long_ago, now), None);
-        assert_eq!(card_badge(RunState::Succeeded, None, now), None);
-        for s in [
-            RunState::NotStarted,
-            RunState::Incomplete,
-            RunState::Canceled,
-        ] {
-            assert_eq!(card_badge(s, just, now), None, "{s:?}");
-        }
     }
 
     /// Every run state lands on one of the five chips of #568 (Stopped for

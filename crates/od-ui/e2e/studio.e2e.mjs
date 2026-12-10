@@ -151,8 +151,19 @@ try {
   assert.equal(await page.locator('[data-testid="design-system"] option[value="minimal"]').getAttribute('title'), null);
   // Nothing picked yet: the picker still says its whole label on hover.
   assert.equal(await page.locator('[data-testid="design-system"]').getAttribute('title'), 'No design system');
-  // QA-111: at 1440 (and this test's 1360) the two pickers show their whole
-  // name, with the composer's controls still on one row.
+  // #567: the brief box has two rows of controls, the type tabs on top and
+  // + · Start from · keys · Create under the brief; no help line under it.
+  const startFrom = page.getByTestId('start-from');
+  const panel = page.getByTestId('start-from-panel');
+  const openStartFrom = async () => {
+    if ((await startFrom.getAttribute('aria-expanded')) !== 'true') await startFrom.click();
+    await panel.waitFor();
+  };
+  assert.equal(await panel.isVisible(), false, 'Start from opens closed');
+  assert.equal((await page.getByTestId('start-from-name').innerText()).trim(), 'Blank');
+  assert.match(await page.getByTestId('key-hints').innerText(), /create.*new line/s);
+  assert.equal(await page.getByText('Enter to create, Shift+Enter for a new line').count(), 0, 'the old help line');
+  // QA-111: the two pickers show their whole name (in the panel now).
   const pickerFit = (id) => page.getByTestId(id).evaluate((e) => {
     const cs = getComputedStyle(e);
     const ctx = document.createElement('canvas').getContext('2d');
@@ -161,134 +172,73 @@ try {
     const room = e.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     return { text, need: Math.ceil(ctx.measureText(text).width), room: Math.floor(room) };
   });
-  const barRows = () => page.locator('.composer-bar > :visible').evaluateAll((els) => new Set(els.map((e) => { const r = e.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 16); })).size);
-  for (const width of [1440, 1360]) {
+  const rowsOf = (sel) => page.locator(sel).evaluateAll((els) => new Set(els.map((e) => { const r = e.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 16); })).size);
+  for (const width of [1920, 1440, 1360, 1024]) {
     await page.setViewportSize({ width, height: 900 });
+    assert.equal(await rowsOf('.composer-bar > :visible'), 1, `${width}: bar controls on one row`);
+    assert.equal(await rowsOf('.kind-tabs > :visible'), 1, `${width}: type tabs on one row`);
+    await openStartFrom();
     for (const id of ['design-system', 'template']) {
       const fit = await pickerFit(id);
       assert.ok(fit.need <= fit.room, `${width}: ${id} "${fit.text}" needs ${fit.need}px, has ${fit.room}px`);
     }
-    assert.equal(await barRows(), 1, `${width}: composer controls on one row`);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
   }
   await page.setViewportSize({ width: 1360, height: 860 });
+  // Esc closes the panel and gives the focus back to its button.
+  await openStartFrom();
+  await until(() => panel.evaluate((p) => p.contains(document.activeElement)), 'focus in the panel');
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'hidden' });
+  await until(() => startFrom.evaluate((b) => b === document.activeElement), 'focus back on Start from');
   results.pickers = {
     designSystems: (await page.locator('[data-testid="design-system"] option').count()) - 1,
     prototypeTemplates: (await page.locator('[data-testid="template"] option').count()) - 1,
   };
-  // 2b. The template select follows the gallery, also after a hand pick
-  // (an option picked by hand ignores the `selected` attribute).
+  // 2b. Start from names the picks: the template picked, then none.
   const tplOptions = page.locator('[data-testid="template"] option');
   const tplA = await tplOptions.nth(1).getAttribute('value');
-  const tplB = await tplOptions.nth(2).getAttribute('value');
-  const cards = page.getByTestId('template-card');
+  const tplAName = (await tplOptions.nth(1).innerText()).trim();
+  await openStartFrom();
   await page.getByTestId('template').selectOption(tplA);
-  await cards.nth(1).click();
-  assert.equal(await page.getByTestId('template').inputValue(), tplB);
-  await cards.nth(0).click();
-  assert.equal(await page.getByTestId('template').inputValue(), tplA, 'select shows the template that will be sent');
-  assert.equal(await cards.nth(0).getAttribute('aria-pressed'), 'true');
+  await until(async () => (await page.getByTestId('start-from-name').innerText()).trim() === tplAName, 'Start from names the template');
+  assert.equal((await page.getByTestId('template-shown').innerText()).trim(), tplAName);
   await page.getByTestId('template').selectOption('');
-  assert.equal(await cards.nth(0).getAttribute('aria-pressed'), 'false');
+  await until(async () => (await page.getByTestId('start-from-name').innerText()).trim() === 'Blank', 'none picked');
+  // A press outside closes it.
+  await page.getByTestId('home-title').click();
+  await panel.waitFor({ state: 'hidden' });
   results.templatePicker = 'ok';
 
-  // 2c. Finding a deck template: the title names "a slide deck"; search,
-  // purpose chips and the brief's suggestions narrow the long list; a
-  // card shows its short name with the long one under it.
+  // 2c. Finding a deck template: the title names "a slide deck"; the
+  // brief's suggestions sit in Start from; the picker shows short names.
   const deckChip = page.locator('[data-testid="chip"][data-chip="deck"]');
   await deckChip.click();
   await page.getByTestId('home-title').getByText('Let’s create a slide deck').waitFor();
-  const grid = page.getByTestId('template-grid');
-  const gridCards = grid.getByTestId('template-card');
-  const search = page.getByTestId('home-tpl-search');
-  await search.waitFor();
-  await until(async () => (await gridCards.count()) === 8, 'deck gallery shows 8');
-  const showAll = page.getByTestId('home-show-all');
-  const deckTotal = Number((await showAll.innerText()).match(/\d+/)[0]);
-  assert.ok(deckTotal > 60, `deck templates: ${deckTotal}`);
-  // One count on the head: the library link has none (no "72" next to "185").
-  assert.equal(await page.getByTestId('home-all-templates').innerText(), 'Template library');
-  const ids = () => gridCards.evaluateAll((els) => els.map((e) => e.dataset.id));
-  // Search: every word, any order; the whole match list, no Show all.
-  await search.fill('menu launch');
-  await until(async () => (await ids()).includes('deck-menu-cards'), 'search finds the menu deck');
-  assert.ok((await gridCards.count()) < 8, 'search narrows the grid');
-  assert.equal(await showAll.count(), 0, 'Show all hides while filtering');
-  await search.fill('zzzz-no-such-template');
-  await page.getByTestId('template-no-match').waitFor();
-  await page.getByTestId('template-no-match').getByRole('button').click();
-  assert.equal(await search.inputValue(), '');
-  await until(async () => (await gridCards.count()) === 8, 'filters cleared');
-  // Clear filters goes with the empty grid: focus moves to the search box,
-  // not to the page, by mouse and by keyboard, wide and on a phone.
-  const focusedTestid = () => page.evaluate(() => document.activeElement?.dataset?.testid || document.activeElement?.tagName);
-  assert.equal(await focusedTestid(), 'home-tpl-search', 'focus after Clear filters (click)');
-  await search.fill('zzzz-no-such-template');
-  await page.getByTestId('template-no-match').getByRole('button').focus();
-  await page.keyboard.press('Enter');
-  await until(async () => (await gridCards.count()) === 8, 'filters cleared by keyboard');
-  assert.equal(await focusedTestid(), 'home-tpl-search', 'focus after Clear filters (Enter)');
-  await page.setViewportSize({ width: 390, height: 844 });
-  await search.fill('zzzz-no-such-template');
-  await page.getByTestId('template-no-match').getByRole('button').click();
-  await until(async () => (await search.inputValue()) === '', 'filters cleared at 390');
-  assert.equal(await focusedTestid(), 'home-tpl-search', 'focus after Clear filters at 390 px');
-  await page.setViewportSize({ width: 1360, height: 860 });
-  // Purpose chips: Pitch shows the pitch decks, a second click clears it.
-  const pitch = page.locator('[data-testid="purpose-chip"][data-purpose="pitch"]');
-  assert.ok((await page.getByTestId('purpose-chip').count()) >= 6, 'All + purposes');
-  await pitch.click();
-  assert.equal(await pitch.getAttribute('aria-pressed'), 'true');
-  await until(async () => (await ids()).includes('ib-pitch-book'), 'pitch decks');
-  assert.ok(!(await ids()).includes('deck-postmortem-redline'), 'an incident review is not a pitch');
-  const pitchIds = await ids();
-  await search.fill('series');
-  await until(async () => {
-    const got = await ids();
-    return got.includes('html-ppt-zhangzara-bold-poster') && got.length < pitchIds.length
-      && got.every((id) => pitchIds.includes(id));
-  }, 'search within the purpose');
-  await search.fill('');
-  await pitch.click();
-  assert.equal(await pitch.getAttribute('aria-pressed'), 'false');
-  await until(async () => (await gridCards.count()) === 8, 'purpose cleared');
-  // The short name on the card, the role-play name under it.
-  await showAll.click();
-  const coral = grid.locator('[data-id="html-ppt-zhangzara-coral"]');
-  assert.equal(await coral.locator('.template-name').innerText(), 'Coral · Growth campaign');
-  assert.equal(await coral.locator('.template-desc').innerText(), 'Plan a Community-Growth Campaign like a Head of Growth');
-  await showAll.click();
-  // The brief suggests three at most, best first; a suggestion picks.
+  await until(async () => (await tplOptions.count()) > 60, 'deck templates listed');
+  assert.equal((await page.locator('[data-testid="template"] option[value="html-ppt-zhangzara-coral"]').innerText()).trim(), 'Coral · Growth campaign');
   const suggestions = page.getByTestId('template-suggestions');
-  // 2b's picks left a template's example prompt in the brief.
   await page.getByTestId('brief').fill('');
-  await until(async () => (await suggestions.count()) === 0, 'no brief, no suggestions');
+  await openStartFrom();
+  assert.equal(await suggestions.count(), 0, 'no brief, no suggestions');
+  await page.keyboard.press('Escape');
   await page.getByTestId('brief').fill('Seasonal menu launch for our cafe');
+  await openStartFrom();
   await suggestions.waitFor();
-  const suggested = suggestions.getByTestId('template-card');
+  const suggested = suggestions.getByTestId('template-suggestion');
   assert.ok((await suggested.count()) <= 3);
   assert.equal(await suggested.first().getAttribute('data-id'), 'deck-menu-cards');
-  const rowBefore = await suggested.evaluateAll((els) => els.map((e) => e.dataset.id));
   await suggested.first().click();
   assert.equal(await page.getByTestId('template').inputValue(), 'deck-menu-cards');
-  // The row a pick was made in stays as it was, the card marked picked.
-  assert.deepEqual(await suggested.evaluateAll((els) => els.map((e) => e.dataset.id)), rowBefore);
   assert.equal(await suggested.first().getAttribute('aria-pressed'), 'true');
-  // A filter hides the suggestions; clearing it brings them back.
-  await search.fill('menu');
-  await until(async () => (await suggestions.count()) === 0, 'suggestions hide while searching');
-  await search.fill('');
-  await suggestions.waitFor();
-  // A pick from the grid: no row shows up over it (it would push the grid
-  // under the pointer); Default template brings the suggestions back.
-  await gridCards.nth(1).click();
-  await until(async () => (await suggestions.count()) === 0, 'no suggestions over a grid pick');
-  await page.getByTestId('template').selectOption('');
-  await suggestions.waitFor();
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'hidden' });
   // Gone with the brief; back to Prototype for the next steps.
   await page.getByTestId('brief').fill('');
-  await until(async () => (await suggestions.count()) === 0, 'suggestions go with the brief');
   await page.locator('[data-testid="chip"][data-chip="prototype"]').click();
   await page.getByTestId('home-title').getByText('Let’s create a prototype').waitFor();
+  assert.equal(await page.getByTestId('template').inputValue(), '', 'a type change drops the template');
   results.templateFinder = 'ok';
 
   const brief = 'A landing page for a tea shop';

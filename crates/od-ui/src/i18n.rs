@@ -330,9 +330,7 @@ messages! {
     DesignSystemFailed => "Could not create the design system: {0}", "Không tạo được design system: {0}";
     Template => "Template", "Template";
     DefaultTemplate => "Default template", "Template mặc định";
-    RecentProjects => "Recent projects", "Project gần đây";
     AllProjects => "All projects", "Tất cả project";
-    NoProjectsFirstBrief => "No projects yet. Your first brief creates one.", "Chưa có project nào. Brief đầu tiên sẽ tạo project.";
     KindPrototype => "Prototype", "Prototype";
     KindDeck => "Deck", "Deck";
     KindProject => "Project", "Project";
@@ -354,8 +352,6 @@ messages! {
 
     // ---- Management screens (Projects, Settings, Automations, Integrations) ----
     // Projects page
-    AnyType => "Any type", "Mọi loại";
-    FilterByType => "Filter by type", "Lọc theo loại";
     SortBy => "Sort", "Sắp xếp";
     SortNewest => "Newest first", "Mới nhất trước";
     SortOldest => "Oldest first", "Cũ nhất trước";
@@ -1484,24 +1480,17 @@ messages! {
     CollapseSidebar => "Collapse sidebar", "Thu gọn thanh bên";
     ExpandSidebar => "Expand sidebar", "Mở rộng thanh bên";
     HomeSubtitle => "Describe it in a sentence. The agent builds a live prototype or deck you keep refining.", "Mô tả bằng một câu. Agent dựng prototype hoặc deck chạy được để chỉnh tiếp.";
-    CreateHint => "Enter to create, Shift+Enter for a new line", "Enter để tạo, Shift+Enter để xuống dòng";
-    TemplatesTitle => "Start from a template", "Bắt đầu từ template";
-    TemplatesShowAll => "Show all {0}", "Xem cả {0}";
     TemplatesShowFewer => "Show fewer", "Thu gọn";
-    PurposeAll => "All", "Tất cả";
     PurposePitch => "Pitch", "Gọi vốn";
     PurposeReport => "Report", "Báo cáo";
     PurposeTraining => "Training", "Đào tạo";
     PurposeSales => "Sales & marketing", "Bán hàng";
     PurposeEvent => "Event & talk", "Sự kiện";
     PurposeStory => "Story & portfolio", "Câu chuyện";
-    TemplatesPurposes => "Purpose", "Mục đích";
     TemplatesSuggested => "Fits your brief", "Hợp với brief";
-    TemplatesLibrary => "Template library", "Thư viện template";
     CommentsGoNextOne => "1 comment goes with your next message", "1 bình luận sẽ gửi kèm tin nhắn tiếp theo";
     CommentsGoNextMany => "{0} comments go with your next message", "{0} bình luận sẽ gửi kèm tin nhắn tiếp theo";
     TemplateSelected => "Selected", "Đang chọn";
-    NoTemplates => "No templates for this output type yet.", "Chưa có template cho loại đầu ra này.";
     ProjectsEmptyTitle => "No projects yet", "Chưa có project nào";
     ProjectsEmptyBody => "Write a brief on Home, or open a folder you already have.", "Viết brief ở Trang chủ, hoặc mở một thư mục có sẵn.";
     OtherAgentsCount => "Other agents ({0})", "Agent khác ({0})";
@@ -1846,7 +1835,6 @@ messages! {
     ChipHyperFrames => "HyperFrames", "HyperFrames";
     ChipWebGl => "WebGL", "WebGL";
     ChipMore => "More", "Thêm";
-    CarouselHint => "Attach a file, link your design system, or describe what you want to make", "Đính file, chọn design system, hoặc mô tả thứ cần làm";
     ExamplesTitle => "Try an example", "Thử một ví dụ";
     ExPrototype1 => "Design a high-converting website for an AI CRM with a clear hero, feature story, proof points, and trial CTA", "Thiết kế website cho một CRM dùng AI: hero rõ ràng, câu chuyện tính năng, bằng chứng và nút dùng thử";
     ExPrototype2 => "Create a desktop dashboard for a team knowledge base with search, recent updates, permissions, and collaboration entry points", "Làm dashboard desktop cho kho tri thức của nhóm: tìm kiếm, cập nhật gần đây, phân quyền và lối vào cộng tác";
@@ -2140,15 +2128,15 @@ messages! {
     BrandStepDone => "{0} is ready and set as the default design system.", "{0} đã sẵn sàng và được đặt làm design system mặc định.";
     BrandStepWait => "Wait until the design system is extracted", "Chờ trích xong design system";
     Optional => "Optional", "Tuỳ chọn";
-    HomeTabsLabel => "Start from", "Bắt đầu từ";
-    HomeTabDesigns => "Designs", "Thiết kế";
-    HomeTabTemplates => "Templates", "Template";
+    StartFromLabel => "Start from", "Bắt đầu từ";
+    StartFromBlank => "Blank", "Trang trắng";
+    KeyCreate => "create", "tạo";
+    KeyNewLine => "new line", "xuống dòng";
+    ContinueWhereLeftOff => "Continue where you left off", "Làm tiếp việc đang dở";
     HomeTabSystems => "Design systems", "Design system";
     HomeTabImage => "Image templates", "Template ảnh";
     HomeTabVideo => "Video templates", "Template video";
-    HomeNoDesigns => "No designs yet. Describe one above.", "Chưa có thiết kế nào. Mô tả một cái ở trên.";
     HomeNoSystems => "No design systems yet.", "Chưa có design system nào.";
-    HomeAllDesigns => "All projects", "Mọi project";
     QuickSettings => "Quick settings", "Cài đặt nhanh";
     Help => "Help", "Trợ giúp";
     Documentation => "Documentation", "Tài liệu hướng dẫn";

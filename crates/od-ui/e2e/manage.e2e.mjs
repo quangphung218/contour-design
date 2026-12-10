@@ -877,7 +877,7 @@ try {
   await page.unroute('**/api/mcp/servers', serversRoute);
   results.integrations = 'ok';
 
-  // 6. No message center (an old /inbox link opens Projects, inbox.e2e), rail, Home recent filter.
+  // 6. No message center (an old /inbox link opens Projects, inbox.e2e), rail, Home recent row.
   await page.goto(BASE + '/inbox');
   await page.waitForURL(BASE + '/projects');
   results.inbox = 'redirects';
@@ -888,18 +888,49 @@ try {
   await page.goto(BASE + '/design-systems');
   await until(async () => (await page.getByTestId('ds-row').count()) > 0, 'design systems listed');
   results.rail = 'ok';
+  // Home's "Continue where you left off" (#567): newest first, six at most,
+  // a state chip on every card. The states come after the list: they
+  // change the chips, not the cards (a rebuilt card loads its cover again).
+  let releaseStates;
+  const statesHeld = new Promise((r) => { releaseStates = r; });
+  await page.route('**/api/project-status', async (route) => { await statesHeld; await route.continue(); });
+  const coverLoads = [];
+  const onCover = (req) => { if (/\/api\/projects\/[^/]+\/raw\//.test(new URL(req.url()).pathname)) coverLoads.push(req.url()); };
+  page.on('request', onCover);
   await page.goto(BASE + '/');
-  // Designs lists the recent projects already: "Recent projects" shows
-  // under Templates only.
-  await page.getByTestId('home-tab-designs').click();
-  await page.getByTestId('home-design').first().waitFor();
-  assert.equal(await page.getByTestId('recent-projects').count(), 0, 'no Recent projects under Designs');
-  await page.getByTestId('home-tab-templates').click();
-  await page.getByTestId('recent-type-filter').selectOption('slide');
-  await until(async () => {
-    const names = await page.locator('[data-testid="recent-projects"] .project-name').allTextContents();
-    return names.length > 0 && names.every((n) => ['Pitch deck', 'Investor deck'].includes(n));
-  }, 'recent filter');
+  const recentRow = page.getByTestId('recent-projects');
+  await recentRow.locator('.project-card').first().waitFor();
+  const all = (await api('/api/projects')).body.projects;
+  const at = new Map(all.map((p) => [p.id, p.updatedAt]));
+  const shownIds = await recentRow.locator('.project-card').evaluateAll((cards) => cards.map((c) => c.dataset.project));
+  assert.equal(shownIds.length, Math.min(6, all.length), 'six at most');
+  const times = shownIds.map((id) => at.get(id));
+  assert.ok(times.every((t, i) => i === 0 || times[i - 1] >= t), `newest first: ${times}`);
+  const notShown = all.filter((p) => !shownIds.includes(p.id)).map((p) => p.updatedAt);
+  assert.ok(notShown.every((t) => t <= Math.min(...times)), 'the newest are the ones shown');
+  assert.equal(await page.getByTestId('recent-type-filter').count(), 0, 'the type filter is the Projects page\'s');
+  // Every card that has a page has asked for it; then the states come.
+  const withPage = await recentRow.locator('.project-card iframe').count();
+  assert.ok(withPage > 0, 'a card with a page cover');
+  await until(async () => new Set(coverLoads.map((u) => u.split('/raw/')[0])).size >= withPage, 'covers asked for');
+  const coversBefore = coverLoads.length;
+  const states = (await api('/api/project-status')).body.statuses || {};
+  const ran = shownIds.filter((id) => states[id]);
+  assert.ok(ran.length > 0, 'a card whose project ran');
+  const statesCame = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/project-status');
+  releaseStates();
+  await statesCame;
+  await until(async () => (await recentRow.locator(`[data-project="${ran[0]}"] [data-testid="project-status"]`).getAttribute('data-status')) !== 'not_started', 'the states show');
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  page.off('request', onCover);
+  await page.unroute('**/api/project-status');
+  assert.deepEqual(coverLoads.slice(coversBefore), [], 'the states loaded the covers again');
+  for (const card of await recentRow.locator('.project-card').all()) {
+    const id = await card.getAttribute('data-project');
+    const chip = card.getByTestId('project-status');
+    assert.equal(await chip.count(), 1, `${id}: one state chip`);
+    if (!states[id]) assert.equal(await chip.getAttribute('data-status'), 'not_started', `${id}: never ran`);
+  }
   results.homeRecent = 'ok';
 
   // 7. Vietnamese strings on the new screens.
@@ -953,7 +984,7 @@ try {
     await shot('design-systems', async (p) => { await p.goto(BASE + '/design-systems'); await p.getByTestId('ds-row').first().waitFor(); });
     await shot('skills', async (p) => { await p.goto(BASE + '/skills'); await p.getByTestId('skills-page').waitFor(); });
     await shot('plugins', async (p) => { await p.goto(BASE + '/plugins'); await p.getByTestId('plugins-page').waitFor(); });
-    await shot('home-recent', async (p) => { await p.goto(BASE + '/'); await p.getByTestId('home-tab-templates').click(); await p.getByTestId('recent-projects').scrollIntoViewIfNeeded(); });
+    await shot('home-recent', async (p) => { await p.goto(BASE + '/'); await p.getByTestId('recent-projects').scrollIntoViewIfNeeded(); });
     await fetch(BASE + '/api/app-config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ onboardingCompleted: false }) });
     await shot('onboarding', async (p) => { await p.goto(BASE + '/onboarding'); await p.locator('[data-testid="onboarding-test"] [data-ok="true"]').waitFor({ timeout: 20_000 }); });
     await shot('onboarding-byok', async (p) => { await p.getByTestId('onboarding-byok').click(); await p.getByTestId('byok-form').waitFor(); });

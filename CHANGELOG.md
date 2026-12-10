@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Changed
 
+- Home puts type tabs on the brief box, one Start from picker, whole example cards, and recent work with its state (#567).
 - Studio puts tabs and preview controls in one bar, hides Files for three files or fewer, and scales Desktop from 1280 to fit (#566).
 - Projects shows a status chip on every card, the brief on covers without a page, and one row of filter chips with counts (#568).
 - Projects: Import ZIP and Open folder sit under Import ▾, Select is in a card's ⋯ menu, and Recently viewed is the Last opened sort (#568).

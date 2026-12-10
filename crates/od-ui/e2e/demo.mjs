@@ -70,7 +70,7 @@ try {
   const page = await context.newPage();
   await page.goto(BASE + '/');
   await until(async () => (await page.locator('[data-testid="design-system"] option').count()) > 1, 'design systems');
-  await until(async () => (await page.locator('.template-card iframe').count()) >= 4, 'template thumbnails');
+  await page.getByTestId('example-prompt').first().waitFor();
   await sleep(1000);
 
   // 1. A brief on Home becomes a project; the agent writes the page.

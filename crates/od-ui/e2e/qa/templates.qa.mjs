@@ -327,7 +327,7 @@ test('TPL-16', 'A remixed film is tagged like one started with Use template (Mot
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const { page } = await newPage();
   await page.goto(d.base + '/');
-  // Home shows it twice (the Designs tab and Recent projects), one card.
+  // Home shows it under Continue where you left off.
   const card = page.locator('.project-card', { hasText: 'Remixed end screen' });
   await card.first().waitFor();
   const badges = (await card.locator('.kind-label').allInnerTexts()).map((b) => b.trim());
