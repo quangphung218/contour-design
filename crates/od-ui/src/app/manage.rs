@@ -48,32 +48,6 @@ impl RunState {
             Self::Canceled => "canceled",
         }
     }
-
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        t(match self {
-            Self::NotStarted => T::StatusNotStarted,
-            Self::Running => T::StatusRunning,
-            Self::AwaitingInput => T::StatusAwaitingInput,
-            Self::Incomplete => T::StatusIncomplete,
-            Self::Succeeded => T::StatusSucceeded,
-            Self::Failed => T::StatusFailed,
-            Self::Canceled => T::StatusCanceled,
-        })
-    }
-
-    /// Badge variant: state colours only for real states.
-    #[must_use]
-    pub fn badge_class(self) -> &'static str {
-        match self {
-            Self::Running => "badge accent",
-            Self::AwaitingInput => "badge warning",
-            Self::Succeeded => "badge success",
-            Self::Failed => "badge danger",
-            // A run that ended with plan items open is not a problem to flag.
-            Self::NotStarted | Self::Incomplete | Self::Canceled => "badge outline",
-        }
-    }
 }
 
 /// How long a finished run's "Completed" stays on its card.
@@ -120,10 +94,13 @@ struct StatusResponse {
     statuses: BTreeMap<String, StatusEntry>,
 }
 
-/// Every project's state; empty when the daemon does not answer.
-pub async fn fetch_statuses() -> BTreeMap<String, Status> {
+/// Every project's state; `None` when the daemon does not answer, so the
+/// caller keeps the states it has: one failed read does not turn every card
+/// into "Not started".
+pub async fn fetch_statuses() -> Option<BTreeMap<String, Status>> {
     api::get::<StatusResponse>("/api/project-status")
         .await
+        .ok()
         .map(|r| {
             r.statuses
                 .into_iter()
@@ -136,7 +113,219 @@ pub async fn fetch_statuses() -> BTreeMap<String, Status> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+}
+
+/// What a project's status chip says (#568): one of five words for the
+/// user, from the seven run states. A plan left open asks for the user as
+/// a question does; a run the user stopped says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardState {
+    Done,
+    Running,
+    NeedsYou,
+    Failed,
+    Stopped,
+    NotStarted,
+}
+
+impl CardState {
+    #[must_use]
+    pub fn of(state: RunState) -> Self {
+        match state {
+            RunState::Succeeded => Self::Done,
+            RunState::Running => Self::Running,
+            RunState::AwaitingInput | RunState::Incomplete => Self::NeedsYou,
+            RunState::Failed => Self::Failed,
+            RunState::Canceled => Self::Stopped,
+            RunState::NotStarted => Self::NotStarted,
+        }
+    }
+
+    /// The state of project `id` in `states`; a project with no entry
+    /// never ran.
+    #[must_use]
+    pub fn in_map(states: &BTreeMap<String, Status>, id: &str) -> Self {
+        states
+            .get(id)
+            .map_or(Self::NotStarted, |s| Self::of(s.state))
+    }
+
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Running => "running",
+            Self::NeedsYou => "needs-you",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::NotStarted => "not-started",
+        }
+    }
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        t(match self {
+            Self::Done => T::CardDone,
+            Self::Running => T::StatusRunning,
+            Self::NeedsYou => T::CardNeedsYou,
+            Self::Failed => T::StatusFailed,
+            Self::Stopped => T::StatusCanceled,
+            Self::NotStarted => T::StatusNotStarted,
+        })
+    }
+
+    /// The badge's colour: a neutral fill for the states that ask nothing.
+    #[must_use]
+    pub fn badge_class(self) -> &'static str {
+        match self {
+            Self::Done => "badge success",
+            Self::Running => "badge accent",
+            Self::NeedsYou => "badge warning",
+            Self::Failed => "badge danger",
+            Self::Stopped | Self::NotStarted => "badge",
+        }
+    }
+
+    #[must_use]
+    pub fn glyph(self) -> Glyph {
+        match self {
+            Self::Done => Glyph::CheckCircle,
+            Self::Running => Glyph::Loader,
+            Self::NeedsYou => Glyph::Info,
+            Self::Failed => Glyph::Failed,
+            Self::Stopped => Glyph::Stop,
+            Self::NotStarted => Glyph::Schedule,
+        }
+    }
+
+    /// The line under the brief on the cover of a project with no page yet.
+    #[must_use]
+    pub fn cover_line(self) -> &'static str {
+        t(match self {
+            Self::Done => T::CoverDone,
+            Self::Running => T::CoverRunning,
+            Self::NeedsYou => T::CoverNeedsYou,
+            Self::Failed => T::CoverFailed,
+            Self::Stopped => T::CoverStopped,
+            Self::NotStarted => T::CoverNotStarted,
+        })
+    }
+}
+
+/// A chip of the Projects filter row (#568): every project, a state, or a
+/// type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    State(CardState),
+    Tag(Tag),
+}
+
+impl Filter {
+    /// The chips in their order. The first six are always shown, with a
+    /// count of 0 too; the other types only when a project has one.
+    pub const CHIPS: [Self; 10] = [
+        Self::All,
+        Self::State(CardState::Running),
+        Self::State(CardState::NeedsYou),
+        Self::State(CardState::NotStarted),
+        Self::Tag(Tag::Prototype),
+        Self::Tag(Tag::Slide),
+        Self::Tag(Tag::Motion),
+        Self::Tag(Tag::WebClone),
+        Self::Tag(Tag::Media),
+        Self::Tag(Tag::Other),
+    ];
+    /// How many of [`Self::CHIPS`] show with no project in them.
+    pub const ALWAYS: usize = 6;
+
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::State(s) => s.id(),
+            Self::Tag(tg) => tg.id(),
+        }
+    }
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => t(T::FilterAll),
+            Self::State(s) => s.label(),
+            Self::Tag(Tag::Prototype) => t(T::FilterPrototypes),
+            Self::Tag(Tag::Slide) => t(T::FilterDecks),
+            Self::Tag(tg) => tg.label(),
+        }
+    }
+
+    /// Whether it reads the run states.
+    #[must_use]
+    pub fn by_state(self) -> bool {
+        matches!(self, Self::State(_))
+    }
+
+    #[must_use]
+    pub fn matches(self, project: &Project, states: &BTreeMap<String, Status>) -> bool {
+        match self {
+            Self::All => true,
+            Self::State(s) => CardState::in_map(states, &project.id) == s,
+            Self::Tag(tg) => Tag::of(project) == tg,
+        }
+    }
+
+    /// The count of every chip of [`Self::CHIPS`], in that order: one pass
+    /// over `list`.
+    #[must_use]
+    pub fn counts(list: &[Project], states: &BTreeMap<String, Status>) -> [usize; 10] {
+        let mut out = [0; 10];
+        for p in list {
+            for (i, f) in Self::CHIPS.iter().enumerate() {
+                if f.matches(p, states) {
+                    out[i] += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// What the empty grid of this chip says to do.
+    #[must_use]
+    pub fn empty_hint(self) -> &'static str {
+        t(match self {
+            Self::All => T::NoProjectsMatchHint,
+            Self::State(CardState::Running) => T::EmptyRunningHint,
+            Self::State(CardState::NeedsYou) => T::EmptyNeedsYouHint,
+            Self::State(CardState::NotStarted) => T::EmptyNotStartedHint,
+            Self::State(_) | Self::Tag(_) => T::EmptyTypeHint,
+        })
+    }
+}
+
+/// `list` with the projects opened last first, in the order of `opened`
+/// (`/api/recently-viewed`, latest first); the others after them, in the
+/// order they had.
+pub fn by_last_opened(list: &mut [Project], opened: &[String]) {
+    list.sort_by_key(|p| {
+        opened
+            .iter()
+            .position(|id| id == &p.id)
+            .unwrap_or(usize::MAX)
+    });
+}
+
+/// The words a project's cover shows when it has no page yet: the brief it
+/// was made from while that waits to be sent, else its name (made from the
+/// brief's first line, `intent::project_name`), else `None`.
+#[must_use]
+pub fn brief_of(project: &Project) -> Option<String> {
+    project
+        .pending_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .or_else(|| Some(project.name.trim()).filter(|n| !n.is_empty()))
+        .map(str::to_owned)
 }
 
 /// The type tag of a card, first match wins (the original's order).
@@ -224,17 +413,21 @@ impl Tag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
     Newest,
+    /// The projects opened last first ([`by_last_opened`]); the others
+    /// newest first.
+    LastOpened,
     Oldest,
     Name,
 }
 
 impl Sort {
-    pub const ALL: [Self; 3] = [Self::Newest, Self::Oldest, Self::Name];
+    pub const ALL: [Self; 4] = [Self::Newest, Self::LastOpened, Self::Oldest, Self::Name];
 
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
             Self::Newest => "updated-desc",
+            Self::LastOpened => "opened-desc",
             Self::Oldest => "updated-asc",
             Self::Name => "name-asc",
         }
@@ -252,14 +445,19 @@ impl Sort {
     pub fn label(self) -> &'static str {
         t(match self {
             Self::Newest => T::SortNewest,
+            Self::LastOpened => T::SortLastOpened,
             Self::Oldest => T::SortOldest,
             Self::Name => T::SortName,
         })
     }
 
+    /// Sorts `list`; [`Self::LastOpened`] sorts newest first here, the
+    /// caller then applies [`by_last_opened`] with the views it has.
     pub fn apply(self, list: &mut [Project]) {
         match self {
-            Self::Newest => list.sort_by_key(|a| std::cmp::Reverse(a.updated_at)),
+            Self::Newest | Self::LastOpened => {
+                list.sort_by_key(|a| std::cmp::Reverse(a.updated_at))
+            }
             Self::Oldest => list.sort_by_key(|a| a.updated_at),
             Self::Name => list.sort_by_key(|p| p.name.to_lowercase()),
         }
@@ -447,5 +645,111 @@ mod tests {
         ] {
             assert_eq!(card_badge(s, just, now), None, "{s:?}");
         }
+    }
+
+    /// Every run state lands on one of the five chips of #568 (Stopped for
+    /// a canceled run); "Needs you" takes a question and an open plan.
+    #[test]
+    fn every_run_state_has_one_card_chip() {
+        let cases = [
+            ("succeeded", CardState::Done),
+            ("running", CardState::Running),
+            ("queued", CardState::Running),
+            ("awaiting_input", CardState::NeedsYou),
+            ("incomplete", CardState::NeedsYou),
+            ("failed", CardState::Failed),
+            ("canceled", CardState::Stopped),
+            ("not_started", CardState::NotStarted),
+            ("anything else", CardState::NotStarted),
+        ];
+        for (value, chip) in cases {
+            assert_eq!(CardState::of(RunState::parse(value)), chip, "{value}");
+        }
+        // A project the daemon lists no state for never ran.
+        assert_eq!(
+            CardState::in_map(&BTreeMap::new(), "x"),
+            CardState::NotStarted
+        );
+    }
+
+    fn states(pairs: &[(&str, &str)]) -> BTreeMap<String, Status> {
+        pairs
+            .iter()
+            .map(|(id, v)| {
+                let status = Status {
+                    state: RunState::parse(v),
+                    at: None,
+                };
+                ((*id).to_owned(), status)
+            })
+            .collect()
+    }
+
+    /// The chips count every project, a chip with none counts 0, and each
+    /// chip lists exactly the projects it counts.
+    #[test]
+    fn the_chips_count_what_they_list() {
+        let list = vec![
+            project("tea", 1, json!({"kind": "prototype"})),
+            project("deck", 2, json!({"kind": "deck"})),
+            project("plan", 3, json!({"kind": "prototype"})),
+            project("new", 4, json!({"kind": "prototype"})),
+        ];
+        let st = states(&[
+            ("tea", "awaiting_input"),
+            ("plan", "incomplete"),
+            ("deck", "succeeded"),
+        ]);
+        let counts = Filter::counts(&list, &st);
+        let by_id: BTreeMap<_, _> = Filter::CHIPS
+            .iter()
+            .zip(counts)
+            .map(|(f, n)| (f.id(), n))
+            .collect();
+        assert_eq!(by_id["all"], 4);
+        assert_eq!(by_id["running"], 0);
+        assert_eq!(by_id["needs-you"], 2);
+        assert_eq!(by_id["not-started"], 1);
+        assert_eq!(by_id["prototype"], 3);
+        assert_eq!(by_id["slide"], 1);
+        assert_eq!(by_id["motion"], 0);
+        for (f, n) in Filter::CHIPS.iter().zip(counts) {
+            let listed = list.iter().filter(|p| f.matches(p, &st)).count();
+            assert_eq!(listed, n, "{}", f.id());
+        }
+        let ids = Filter::CHIPS.map(Filter::id);
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "chip ids are unique");
+    }
+
+    #[test]
+    fn last_opened_puts_the_opened_projects_first_in_their_order() {
+        let mut list = vec![
+            project("c", 3, json!({})),
+            project("b", 2, json!({})),
+            project("a", 1, json!({})),
+        ];
+        Sort::LastOpened.apply(&mut list);
+        by_last_opened(&mut list, &["a".to_owned(), "b".to_owned()]);
+        let names: Vec<_> = list.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert_eq!(Sort::parse("opened-desc"), Sort::LastOpened);
+    }
+
+    /// The cover's words: the brief while it waits, else the name; blank
+    /// ones count as none.
+    #[test]
+    fn a_cover_shows_the_brief_then_the_name() {
+        let mut p = project("Tea shop", 1, json!({}));
+        assert_eq!(brief_of(&p).as_deref(), Some("Tea shop"));
+        p.pending_prompt = Some("  A landing page for a tea shop  ".to_owned());
+        assert_eq!(
+            brief_of(&p).as_deref(),
+            Some("A landing page for a tea shop")
+        );
+        p.pending_prompt = Some("   ".to_owned());
+        assert_eq!(brief_of(&p).as_deref(), Some("Tea shop"));
+        p.name = " ".to_owned();
+        assert_eq!(brief_of(&p), None);
     }
 }

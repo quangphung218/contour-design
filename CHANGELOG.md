@@ -11,9 +11,12 @@ All notable changes to Contour are recorded here. The format follows
 ### Changed
 
 - Studio puts tabs and preview controls in one bar, hides Files for three files or fewer, and scales Desktop from 1280 to fit (#566).
+- Projects shows a status chip on every card, the brief on covers without a page, and one row of filter chips with counts (#568).
+- Projects: Import ZIP and Open folder sit under Import ▾, Select is in a card's ⋯ menu, and Recently viewed is the Last opened sort (#568).
 
 ### Fixed
 
+- A card's ⋯ menu near the bottom of the window opens above its button again, not below the window (#568).
 - Esc in a dialog opened from a menu (file row, Files +, conversation, Home +, Export) puts the focus back on the menu button.
 - Token export no longer reads a `:root:not(.dark)` block as dark mode (#541).
 - Set status no longer erases a design system's unreadable `metadata.json`; it says the file cannot be read (#541).

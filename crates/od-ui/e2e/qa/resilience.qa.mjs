@@ -66,7 +66,7 @@ function readOnlyFolder() {
 
 async function openFolder(page, d, dir) {
   await page.goto(d.base + '/projects');
-  await page.getByTestId('open-folder').click();
+  await page.getByTestId('import-menu').click(); await page.getByTestId('open-folder').click();
   await page.getByTestId('folder-path').fill(dir);
   await page.getByTestId('folder-import').click();
 }

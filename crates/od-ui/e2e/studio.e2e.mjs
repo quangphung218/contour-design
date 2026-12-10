@@ -724,7 +724,7 @@ try {
   await page.locator('.project-card', { hasText: brief }).waitFor();
   const folder = mkdtempSync(join(tmpdir(), 'od-e2e-folder-'));
   writeFileSync(join(folder, 'index.html'), '<!doctype html><h1 id="title">From my folder</h1>');
-  await page.getByTestId('open-folder').click();
+  await page.getByTestId('import-menu').click(); await page.getByTestId('open-folder').click();
   await page.getByTestId('folder-path').fill(folder);
   await page.getByTestId('folder-import').click();
   await page.waitForURL('**/projects/*');

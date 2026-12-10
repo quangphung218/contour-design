@@ -969,9 +969,12 @@ try {
     await shot(page, 'projects-390-light');
     const b = await page.getByTestId('new-project').boundingBox();
     assert.ok(b.x >= 0 && b.x + b.width <= 390, `New project spans ${b.x}..${b.x + b.width}`);
-    // The main action leads: not on a line under Import ZIP and Open folder.
-    const zip = await page.getByTestId('import-zip').boundingBox();
-    assert.ok(b.y <= zip.y + 1, `New project at y ${b.y}, below Import ZIP at y ${zip.y}`);
+    // The main action leads: not on a line under Import ▾.
+    const imp = await page.getByTestId('import-menu').boundingBox();
+    assert.ok(b.y <= imp.y + 1, `New project at y ${b.y}, below Import at y ${imp.y}`);
+    // The filter chips wrap: nothing runs past the window (#568).
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(wide <= 390, `Projects is ${wide} px wide`);
   });
   await check('390: Studio shows Chat, Preview and Files one at a time', async () => {
     await page.goto(projectUrl);
@@ -1083,13 +1086,13 @@ try {
     await until(async () => (await shown(0)) === '0' && (await shown(1)) === '0', 'boxes hidden again once nothing is picked');
     // Projects: the boxes come with select mode, so they all show.
     await page.goto(BASE + '/projects');
-    await page.getByTestId('select-mode').click();
+    // Select mode starts from a card's ⋯ ▸ Select…, that card picked.
+    await page.getByTestId('project-card-menu').first().click();
+    await page.getByTestId('project-select-item').first().click();
     const projectBox = page.getByTestId('project-select').first();
     await projectBox.waitFor();
     await rest();
     await until(async () => (await page.locator('[data-testid="project-card"] .card-check').first().evaluate((el) => getComputedStyle(el).opacity)) === '1', 'project boxes shown in select mode');
-    await projectBox.focus();
-    await page.keyboard.press('Space');
     await page.getByTestId('selection-bar').getByText('1 selected').waitFor();
     const found = await axe(page);
     assert.deepEqual(found, [], `${found.length} critical/serious on Projects in select mode`);
