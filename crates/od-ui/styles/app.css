@@ -362,8 +362,9 @@ a.project-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
   overflow-wrap: break-word;
 }
-.brief-text.empty { color: var(--color-text-tertiary); font-style: italic; }
-.brief-line { display: flex; align-items: center; gap: var(--space-1); min-width: 0; font-size: var(--text-xs); color: var(--color-text-tertiary); }
+.brief-text.empty { font-style: italic; }
+/* Secondary, not tertiary: 4.3:1 on a light tint is under 4.5:1. */
+.brief-line { display: flex; align-items: center; gap: var(--space-1); min-width: 0; font-size: var(--text-xs); color: var(--color-text-secondary); }
 .brief-line > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brief-line .ico { flex: none; width: var(--icon-sm); height: var(--icon-sm); }
 .project-row .brief-cover { padding: var(--space-1-5) var(--space-2); }
