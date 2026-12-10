@@ -6,7 +6,6 @@ use super::chat_view::{ChatItem, ItemKind, render_block};
 use super::export_menu::download;
 use super::follow::{JumpToLatest, StickToBottom};
 use super::icons::{Glyph, icon};
-use super::lib_ui::menu_item;
 use super::sse::Sse;
 use super::studio::StudioCtx;
 use super::tasks::{Tasks, live};
@@ -138,79 +137,94 @@ impl StudioCtx {
     }
 }
 
-/// Mode, jury, memory and export controls under the conversation picker.
+/// "Design ▾" in the composer: the session mode of the next message, as
+/// a menu (#566; it was a row of its own over the chat). Off while a run
+/// goes, as the mode is the conversation's.
 #[component]
-pub fn ChatTools(ctx: StudioCtx) -> impl IntoView {
-    view! {
-        <div class="chat-tools">
-            <div class="segmented small" role="radiogroup" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::SessionMode) data-testid="session-mode">
-                {[SessionMode::Design, SessionMode::Chat, SessionMode::Plan]
-                    .into_iter()
-                    .map(|m| {
-                        let (label, hint) = mode_label(m);
-                        view! {
-                            <button
-                                class="seg"
-                                role="radio"
-                                title=hint
-                                data-mode=mode_id(m)
-                                class:active=move || ctx.session_mode.get() == m
-                                aria-checked=move || (ctx.session_mode.get() == m).to_string() tabindex=move || super::focus::roving(ctx.session_mode.get() == m)
-                                disabled=move || ctx.live_run.get().is_some()
-                                on:click=move |_| ctx.set_session_mode(m)
-                            >
-                                {label}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-            </div>
-            <JuryToggle ctx=ctx/>
-            <MemoryMenu ctx=ctx/>
-        </div>
-        <AskModeWarning/>
-    }
-}
-
-#[component]
-fn JuryToggle(ctx: StudioCtx) -> impl IntoView {
-    let toggle = move |_| {
-        let next = !ctx.jury.get_untracked();
-        ctx.jury.set(next);
-        ctx.tasks.spawn(async move {
-            let path = format!("{}/critique", ctx.base());
-            if let Err(e) =
-                api::put::<_, CritiqueSettings>(&path, &CritiqueSettings { enabled: next }).await
-            {
-                ctx.jury.set(!next);
-                let what = if next {
-                    T::JuryOnFailed
-                } else {
-                    T::JuryOffFailed
-                };
-                ctx.notice.set(Some(ctx.failed_to(what, &e)));
-            }
-        });
-    };
-    view! {
-        <button
-            class="btn small ghost"
-            class:active=move || ctx.jury.get()
-            data-testid="jury-toggle"
-            aria-label=t(T::DesignJury)
-            title=t(T::JuryHint)
-            aria-pressed=move || ctx.jury.get().to_string()
-            on:click=toggle
-        >
-            {icon(Glyph::Jury)}
-            <span class="btn-label">{t(T::DesignJury)}</span>
-        </button>
-    }
-}
-
-#[component]
-fn MemoryMenu(ctx: StudioCtx) -> impl IntoView {
+pub fn ModePicker(ctx: StudioCtx) -> impl IntoView {
     let open = RwSignal::new(false);
+    let wrap = NodeRef::<leptos::html::Div>::new();
+    super::composer::close_on_press_outside(open, wrap);
+    let menu = NodeRef::<leptos::html::Div>::new();
+    let current = move || mode_label(ctx.session_mode.get());
+    view! {
+        <div class="menu-wrap mode-picker" node_ref=wrap data-testid="session-mode">
+            <button
+                class="btn small ghost"
+                class:active=move || open.get()
+                data-testid="mode-picker"
+                data-current=move || mode_id(ctx.session_mode.get())
+                aria-haspopup="menu"
+                aria-expanded=move || open.get().to_string()
+                // The name holds the shown mode (WCAG 2.5.3).
+                aria-label=move || format!("{}: {}", t(T::SessionMode), current().0)
+                data-tip=move || current().1
+                disabled=move || ctx.live_run.get().is_some()
+                on:click=move |_| open.update(|o| *o = !*o)
+            >
+                <span class="btn-label-keep">{move || current().0}</span>
+                {icon(Glyph::ChevronDown)}
+            </button>
+            <Show when=move || open.get()>
+                <super::menu_scrim::MenuFocus menu=menu on_close=move || open.set(false)/>
+                <div class="menu up mode-menu" role="menu" aria-label=t(T::SessionMode) node_ref=menu
+                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                    {[SessionMode::Design, SessionMode::Chat, SessionMode::Plan]
+                        .into_iter()
+                        .map(|m| {
+                            let (label, hint) = mode_label(m);
+                            view! {
+                                <button
+                                    class="menu-item"
+                                    role="menuitemradio"
+                                    data-mode=mode_id(m)
+                                    aria-checked=move || (ctx.session_mode.get() == m).to_string()
+                                    disabled=move || ctx.live_run.get().is_some()
+                                    on:click=move |_| {
+                                        open.set(false);
+                                        ctx.set_session_mode(m);
+                                    }
+                                >
+                                    <span class="mode-item">
+                                        <span>{label}</span>
+                                        <span class="subtle small-text">{hint}</span>
+                                    </span>
+                                    <span class="menu-hint">{move || (ctx.session_mode.get() == m).then(|| icon(Glyph::Check))}</span>
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+/// Turns the Design Jury on or off for the project; a failed save puts
+/// it back and says so.
+pub(super) fn toggle_jury(ctx: StudioCtx) {
+    let next = !ctx.jury.get_untracked();
+    ctx.jury.set(next);
+    ctx.tasks.spawn(async move {
+        let path = format!("{}/critique", ctx.base());
+        if let Err(e) =
+            api::put::<_, CritiqueSettings>(&path, &CritiqueSettings { enabled: next }).await
+        {
+            ctx.jury.set(!next);
+            let what = if next {
+                T::JuryOnFailed
+            } else {
+                T::JuryOffFailed
+            };
+            ctx.notice.set(Some(ctx.failed_to(what, &e)));
+        }
+    });
+}
+
+/// The project memory, opened from the chat's ⋯ (`open`). It lives in the
+/// chat header, not in that menu: closing the menu keeps what is typed.
+#[component]
+pub fn MemoryPanel(ctx: StudioCtx, open: RwSignal<bool>) -> impl IntoView {
     let draft = RwSignal::new(String::new());
     let base = move || format!("{}/memory", ctx.base());
     let apply = move |res: Result<MemoryResponse, api::HttpError>| match res {
@@ -240,79 +254,96 @@ fn MemoryMenu(ctx: StudioCtx) -> impl IntoView {
             }
         });
     };
+    // Closed: focus back on the ⋯ it was opened from.
+    let close = move || {
+        open.set(false);
+        focus_testid("conversation-menu");
+    };
     view! {
-        <div class="menu-wrap">
-            <button
-                class="btn small ghost"
-                class:active=move || open.get()
-                data-testid="memory-toggle"
-                // The name holds the shown label and count (WCAG 2.5.3).
-                aria-label=move || format!("{} {}", t(T::Memory), ctx.memory.with(Vec::len))
-                data-tip=t(T::Memory)
-                aria-expanded=move || open.get().to_string()
-                on:click=move |_| {
-                    if !open.get_untracked() {
-                        ctx.reload_memory();
+        <Show when=move || open.get()>
+            {
+            let panel = NodeRef::<leptos::html::Div>::new();
+            super::focus::focus_while_open(panel, |p| p.query_selector(super::focus::FIRST_ITEM).ok().flatten());
+            view! {
+            <div class="menu popover memory-panel" data-testid="memory-panel" role="dialog" aria-label=t(T::Memory) node_ref=panel
+                // One listener for the panel: Esc closes it, Enter in the
+                // field adds the fact (no listener inside one for the
+                // same event, tests/nested_listeners.rs).
+                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                    if ev.is_composing() {
+                        return;
                     }
-                    open.update(|o| *o = !*o);
-                }
-            >
-                {icon(Glyph::Memory)}
-                <span class="btn-label">{t(T::Memory)}</span>
-                {" "}
-                <span class="count">{move || ctx.memory.with(Vec::len)}</span>
-            </button>
-            <Show when=move || open.get()>
-                {
-                let panel = NodeRef::<leptos::html::Div>::new();
-                super::focus::focus_while_open(panel, |p| p.query_selector(super::focus::FIRST_ITEM).ok().flatten());
-                view! {
-                <div class="menu popover left memory-panel" data-testid="memory-panel" role="dialog" aria-label=t(T::Memory) node_ref=panel>
-                    <div class="popover-head">
-                        <strong>{icon(Glyph::Memory)}{t(T::Memory)}</strong>
-                        <button class="icon-btn small" aria-label=t(T::Close) on:click=move |_| open.set(false)>{icon(Glyph::Close)}</button>
-                    </div>
-                    <p class="muted small-text">{t(T::MemoryHint)}</p>
-                    <ul class="memory-list">
-                        {move || {
-                            let list = ctx.memory.get();
-                            if list.is_empty() {
-                                return view! { <li class="memory-empty subtle">{t(T::MemoryEmpty)}</li> }.into_any();
-                            }
-                            list.into_iter().map(|m| memory_row(m, remove)).collect_view().into_any()
-                        }}
-                    </ul>
-                    <div class="row">
-                        <input
-                            class="input"
-                            data-testid="memory-input"
-                            placeholder=t(T::MemoryPlaceholder)
-                            prop:value=move || draft.get()
-                            on:input=live(move |ev| draft.set(event_target_value(&ev)))
-                            on:keydown=move |ev: web_sys::KeyboardEvent| {
-                                if ev.key() == "Enter" && !ev.is_composing() {
-                                    ev.prevent_default();
-                                    add();
-                                }
-                            }
-                        />
-                        <button class="btn small primary" data-testid="memory-add" on:click=move |_| add()>
-                            {icon(Glyph::Add)}
-                            {t(T::MemoryAdd)}
-                        </button>
-                    </div>
-                    <Show when=move || ctx.memory.with(|m| !m.is_empty())>
-                        <button class="btn small ghost danger memory-clear" data-testid="memory-clear" on:click=clear>
-                            {icon(Glyph::Delete)}
-                            {t(T::MemoryClear)}
-                        </button>
-                    </Show>
+                    if ev.key() == "Escape" {
+                        ev.prevent_default();
+                        close();
+                    } else if ev.key() == "Enter"
+                        && ev
+                            .target()
+                            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok())
+                            .and_then(|e| e.get_attribute("data-testid"))
+                            .as_deref()
+                            == Some("memory-input")
+                    {
+                        ev.prevent_default();
+                        add();
+                    }
+                }>
+                <div class="popover-head">
+                    <strong>{icon(Glyph::Memory)}{t(T::Memory)}</strong>
+                    <button class="icon-btn small" data-testid="memory-close" aria-label=t(T::Close) on:click=move |_| close()>{icon(Glyph::Close)}</button>
                 </div>
-                }
-                }
-            </Show>
-        </div>
+                <p class="muted small-text">{t(T::MemoryHint)}</p>
+                <ul class="memory-list">
+                    {move || {
+                        let list = ctx.memory.get();
+                        if list.is_empty() {
+                            return view! { <li class="memory-empty subtle">{t(T::MemoryEmpty)}</li> }.into_any();
+                        }
+                        list.into_iter().map(|m| memory_row(m, remove)).collect_view().into_any()
+                    }}
+                </ul>
+                <div class="row">
+                    <input
+                        class="input"
+                        data-testid="memory-input"
+                        placeholder=t(T::MemoryPlaceholder)
+                        prop:value=move || draft.get()
+                        on:input=live(move |ev| draft.set(event_target_value(&ev)))
+                    />
+                    <button class="btn small primary" data-testid="memory-add" on:click=move |_| add()>
+                        {icon(Glyph::Add)}
+                        {t(T::MemoryAdd)}
+                    </button>
+                </div>
+                <Show when=move || ctx.memory.with(|m| !m.is_empty())>
+                    <button class="btn small ghost danger memory-clear" data-testid="memory-clear" on:click=clear>
+                        {icon(Glyph::Delete)}
+                        {t(T::MemoryClear)}
+                    </button>
+                </Show>
+            </div>
+            }
+            }
+        </Show>
     }
+}
+
+/// Focuses the element with `data-testid` `id` on the next frame, if it
+/// shows.
+pub(super) fn focus_testid(id: &'static str) {
+    request_animation_frame(move || {
+        let el = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| {
+                d.query_selector(&format!("[data-testid={id}]"))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|el| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(el).ok());
+        if let Some(el) = el {
+            let _ = el.focus();
+        }
+    });
 }
 
 fn memory_row(m: MemoryEntry, remove: impl Fn(String) + Copy + 'static) -> impl IntoView {
@@ -333,61 +364,30 @@ fn memory_row(m: MemoryEntry, remove: impl Fn(String) + Copy + 'static) -> impl 
     }
 }
 
-#[component]
-pub(super) fn TranscriptMenu(ctx: StudioCtx) -> impl IntoView {
-    let open = RwSignal::new(false);
-    let wrap = NodeRef::<leptos::html::Div>::new();
-    super::composer::close_on_press_outside(open, wrap);
-    let menu = NodeRef::<leptos::html::Div>::new();
-    let export = move |format: &'static str| {
-        open.set(false);
-        let Some(cid) = ctx.conversation_id.get_untracked() else {
-            return;
-        };
-        ctx.tasks.spawn(async move {
-            let path = format!(
-                "{}/conversations/{}/transcript?format={format}",
-                ctx.base(),
-                api::seg(&cid)
-            );
-            match api::get_bytes(&path).await {
-                Ok(bytes) => {
-                    let short: String = cid.chars().take(8).collect();
-                    let mime = if format == "json" {
-                        "application/json"
-                    } else {
-                        "text/markdown"
-                    };
-                    download(&bytes, &format!("conversation-{short}.{format}"), mime);
-                }
-                Err(e) => ctx.notice.set(Some(ctx.failed_to(T::TranscriptFailed, &e))),
-            }
-        });
+/// Downloads the open conversation as `format` (`md` or `json`).
+pub(super) fn export_transcript(ctx: StudioCtx, format: &'static str) {
+    let Some(cid) = ctx.conversation_id.get_untracked() else {
+        return;
     };
-    view! {
-        <div class="menu-wrap" node_ref=wrap>
-            <button
-                class="icon-btn"
-                aria-label=t(T::ExportConversation)
-                data-tip=t(T::ExportConversation)
-                data-tip-pos="left"
-                aria-expanded=move || open.get().to_string()
-                data-testid="export-conversation"
-                disabled=move || ctx.conversation_id.get().is_none()
-                on:click=move |_| open.update(|o| *o = !*o)
-            >
-                {icon(Glyph::Export)}
-            </button>
-            <Show when=move || open.get()>
-                <super::menu_scrim::MenuFocus menu=menu on_close=move || open.set(false)/>
-                <div class="menu" role="menu" aria-label=t(T::ExportConversation) node_ref=menu
-                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
-                    {menu_item(Glyph::Markdown, t(T::ExportMarkdown), "export-md", move |_| export("md"))}
-                    {menu_item(Glyph::Braces, t(T::ExportJson), "export-json", move |_| export("json"))}
-                </div>
-            </Show>
-        </div>
-    }
+    ctx.tasks.spawn(async move {
+        let path = format!(
+            "{}/conversations/{}/transcript?format={format}",
+            ctx.base(),
+            api::seg(&cid)
+        );
+        match api::get_bytes(&path).await {
+            Ok(bytes) => {
+                let short: String = cid.chars().take(8).collect();
+                let mime = if format == "json" {
+                    "application/json"
+                } else {
+                    "text/markdown"
+                };
+                download(&bytes, &format!("conversation-{short}.{format}"), mime);
+            }
+            Err(e) => ctx.notice.set(Some(ctx.failed_to(T::TranscriptFailed, &e))),
+        }
+    });
 }
 
 /// Copilot and Qwen in "Ask first" mode can block on a prompt nobody
@@ -887,11 +887,23 @@ fn fail(turn: RwSignal<AssistantTurn>, message: String) {
 }
 
 /// The side chat's round button, at the preview's bottom right (CSS moves
-/// it clear of the preview's own panels). A dot on it says an answer is on
+/// it clear of the preview's own panels). Only while the chat column is
+/// hidden (CSS, #566): with it shown, the chat's ⋯ opens the side chat. A dot on it says an answer is on
 /// its way or came while the panel was closed.
 #[component]
 pub fn SideChatFab(ctx: StudioCtx) -> impl IntoView {
     let side = ctx.side;
+    let focus = super::files_panel::FilesUi::get().focus;
+    // Under 481 px the Studio shows one pane at a time (the CSS).
+    let one_pane = RwSignal::new(one_pane_window());
+    let resize =
+        window_event_listener(leptos::ev::resize, move |_| one_pane.set(one_pane_window()));
+    on_cleanup(move || resize.remove());
+    let chat_hidden = move || {
+        ctx.chat.collapsed.get()
+            || focus.get()
+            || (one_pane.get() && ctx.pane.get() != super::studio::NarrowPane::Chat)
+    };
     let news = move || {
         if side.live_run.with(Option::is_some) {
             "live"
@@ -902,6 +914,7 @@ pub fn SideChatFab(ctx: StudioCtx) -> impl IntoView {
         }
     };
     view! {
+        <Show when=chat_hidden>
         <button
             class="side-fab"
             data-testid="side-chat-fab"
@@ -917,22 +930,34 @@ pub fn SideChatFab(ctx: StudioCtx) -> impl IntoView {
                 <span class="fab-dot" aria-hidden="true"></span>
             </Show>
         </button>
+        </Show>
     }
 }
 
-/// Focuses the side chat's round button once it shows again.
+/// Whether the window shows one Studio pane at a time (the CSS breakpoint).
+fn one_pane_window() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(max-width: 480px)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
+/// Focuses the side chat's round button once it shows again; with the
+/// chat column shown it has none (#566), and focus goes back to the chat's
+/// ⋯, where the side chat was opened from.
 fn focus_fab() {
     request_animation_frame(|| {
-        let fab = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| {
-                d.query_selector("[data-testid=side-chat-fab]")
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|el| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(el).ok());
-        if let Some(fab) = fab {
-            let _ = fab.focus();
+        let shown = |sel: &str| {
+            web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.query_selector(sel).ok().flatten())
+                .and_then(|el| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(el).ok())
+                // `display: none` has no offset parent.
+                .filter(|el| el.offset_parent().is_some())
+        };
+        if let Some(el) = shown("[data-testid=side-chat-fab]")
+            .or_else(|| shown("[data-testid=conversation-menu]"))
+        {
+            let _ = el.focus();
         }
     });
 }

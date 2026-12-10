@@ -865,7 +865,10 @@ fn DraftBox(ctx: StudioCtx, id: u64) -> impl IntoView {
     let uploading = move || flag(|d| !d.uploads.is_empty());
     // Kept in the draft: a box shown again while it is sent knows it.
     let sending = move || flag(|d| d.sending);
-    let style = move || with(&|d| Some(draft_style(&d.picked.rect, view_height)));
+    let style = move || {
+        let scale = ctx.frame_scale.get();
+        with(&|d| Some(draft_style(&d.picked.rect, view_height, scale)))
+    };
     let label = move || {
         with(&|d| {
             let p = &d.picked;
@@ -953,7 +956,7 @@ fn DraftElsewhere(ctx: StudioCtx, file: String, slide: u32) -> impl IntoView {
             file.with_value(|file| {
                 d.get(file)
                     .and_then(|d| d.waiting.as_ref())
-                    .map(|w| draft_style(&w.picked.rect, view_height))
+                    .map(|w| draft_style(&w.picked.rect, view_height, ctx.frame_scale.get()))
             })
             .unwrap_or_default()
         })
@@ -1006,14 +1009,17 @@ const DRAFT_HEIGHT: f64 = 180.0;
 /// Where the note box opens: under the element, or pinned to the frame's
 /// visible bottom when that would put it below the frame (QA-057: a tall
 /// element hid "Add comment" under the preview's edge). `view` is the
-/// frame's height when known.
-fn draft_style(at: &CommentRect, view: Option<f64>) -> String {
+/// frame's height when known. The box keeps its size on a page drawn
+/// smaller (`scale` < 1, app.css scales it back from the corner it is
+/// placed by), so it takes `DRAFT_HEIGHT / scale` of the page.
+fn draft_style(at: &CommentRect, view: Option<f64>, scale: f64) -> String {
     let left = at.x.max(0.0);
     let below = (at.y + at.height + 6.0).max(0.0);
-    if view.is_some_and(|h| below + DRAFT_HEIGHT > h) {
-        format!("left:{left:.0}px;bottom:6px")
+    let height = DRAFT_HEIGHT / scale.max(0.05);
+    if view.is_some_and(|h| below + height > h) {
+        format!("left:{left:.0}px;bottom:6px;transform-origin:0 100%")
     } else {
-        format!("left:{left:.0}px;top:{below:.0}px")
+        format!("left:{left:.0}px;top:{below:.0}px;transform-origin:0 0")
     }
 }
 
@@ -1801,22 +1807,37 @@ mod tests {
     #[test]
     fn the_note_box_stays_inside_the_frame() {
         assert_eq!(
-            draft_style(&rect(100.0, 50.0), Some(800.0)),
-            "left:20px;top:156px"
+            draft_style(&rect(100.0, 50.0), Some(800.0), 1.0),
+            "left:20px;top:156px;transform-origin:0 0"
         );
         // Taller than the frame: pinned to its visible bottom.
         assert_eq!(
-            draft_style(&rect(0.0, 2000.0), Some(800.0)),
-            "left:20px;bottom:6px"
+            draft_style(&rect(0.0, 2000.0), Some(800.0), 1.0),
+            "left:20px;bottom:6px;transform-origin:0 100%"
         );
         assert_eq!(
-            draft_style(&rect(700.0, 50.0), Some(800.0)),
-            "left:20px;bottom:6px"
+            draft_style(&rect(700.0, 50.0), Some(800.0), 1.0),
+            "left:20px;bottom:6px;transform-origin:0 100%"
         );
         // Frame height unknown: under the element, as before.
         assert_eq!(
-            draft_style(&rect(0.0, 2000.0), None),
-            "left:20px;top:2006px"
+            draft_style(&rect(0.0, 2000.0), None, 1.0),
+            "left:20px;top:2006px;transform-origin:0 0"
+        );
+    }
+
+    #[test]
+    fn the_note_box_on_a_page_drawn_smaller_takes_more_of_it() {
+        // Under the element (from 406 px) the box fits a frame of 800 at
+        // 100% (180 px); at 40% it takes 450 px of the page, so it goes to
+        // the frame's visible bottom.
+        assert_eq!(
+            draft_style(&rect(100.0, 300.0), Some(800.0), 1.0),
+            "left:20px;top:406px;transform-origin:0 0"
+        );
+        assert_eq!(
+            draft_style(&rect(100.0, 300.0), Some(800.0), 0.4),
+            "left:20px;bottom:6px;transform-origin:0 100%"
         );
     }
 

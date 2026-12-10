@@ -351,8 +351,9 @@ These are the main parts of the app:
   Forward (Cmd+]), or Alt+← and Alt+→ on Windows and Linux.
 - **Delete.** A deleted project, file, or folder goes to the system Trash
   (Recycle Bin on Windows). Thus you can restore it.
-- **Side chat.** The round button at the bottom right of the preview sends
-  a question to the same agent in a separate chat. The main chat stays as it is.
+- **Side chat.** Open it from the chat's ⋯ menu, or from the round button at
+  the bottom right of the preview when the chat is hidden. It sends a question
+  to the same agent in a separate chat. The main chat stays as it is.
 - **Settings.** Models & providers, permissions, appearance (light, dark,
   system), language (20), notifications, project locations, rules, memory,
   and About. MCP servers are on **Integrations**. Media providers are on

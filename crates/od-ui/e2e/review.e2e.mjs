@@ -201,6 +201,9 @@ try {
     const tabs = await page.getByTestId('tabs').boundingBox();
     for (const id of ['tab-launcher', 'focus-workspace']) {
       const box = await page.getByTestId(id).boundingBox();
+      // A preview under 760 px drops the focus toggle (#566): Collapse
+      // is in the chat's ⋯; shown, it must sit inside the row.
+      if (id === 'focus-workspace' && !box) continue;
       assert.ok(box && box.width > 0, `${id} shown`);
       assert.ok(box.x >= tabs.x - 1 && box.x + box.width <= tabs.x + tabs.width + 1, `${id} inside the tab row: ${JSON.stringify({ box, tabs })}`);
     }
@@ -277,6 +280,8 @@ try {
     const tpl = new URL('../../../content/design-templates/html-ppt-pitch-deck/example.html', import.meta.url).pathname;
     writeFileSync(join(data, 'projects', deckPid, 'index.html'), readFileSync(tpl));
     await page.goto(`${BASE}/projects/${deckPid}`);
+    // Two files: the file column opens on Files (#566).
+    if ((await page.getByTestId('files-panel').count()) === 0) await page.getByTestId('show-files').click();
     await page.locator('[data-testid="file-row"][data-path="index.html"]').click();
     const rail = page.getByTestId('thumb-rail');
     await rail.waitFor();

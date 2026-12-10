@@ -8,6 +8,7 @@ import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync, realpathS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, run, createProject, listProjects, listFiles, until, zip, writeFile, sleep } from './lib.mjs';
+import { toggleHistory } from '../studio-bar.mjs';
 
 const card = (page, name) => page.getByTestId('project-card').filter({ has: page.locator('a.project-name', { hasText: name }) });
 const cardOf = (page, id) => page.locator(`[data-testid="project-card"][data-project="${id}"]`);
@@ -294,7 +295,7 @@ test('PRJ-17', 'Restoring a version in a project deleted from another tab says t
   await page.route(/\/api\/projects\/[^/]+\/events$/, () => {});
   await page.goto(`${d.base}/projects/${id}`);
   await page.getByTestId('composer').waitFor();
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   const v1 = page.locator('[data-testid="version"][data-version="1"]');
   await v1.waitFor();
   assert.equal((await api(`/api/projects/${id}`, { method: 'DELETE' })).status, 200);
@@ -315,7 +316,8 @@ test('PRJ-18', 'Asking in the side chat of a project deleted from another tab sa
   await page.route(/\/api\/projects\/[^/]+\/events$/, () => {});
   await page.goto(`${d.base}/projects/${id}`);
   await page.getByTestId('composer').waitFor();
-  await page.getByTestId('side-chat-fab').click();
+  await page.getByTestId('conversation-menu').click();
+  await page.getByTestId('side-chat-open').click();
   await page.getByTestId('side-composer').waitFor();
   assert.equal((await api(`/api/projects/${id}`, { method: 'DELETE' })).status, 200);
   await page.getByTestId('side-composer').fill('tiêu đề có to quá không? 🤔');
@@ -371,6 +373,7 @@ test('PRJ-20', 'On a phone with the chat folded on a wide window first, a projec
   const { page } = await newPage();
   const gone = await phoneStudio(page, d, id);
   // Fold the chat on a laptop-wide window, then narrow it to a phone.
+  await page.getByTestId('conversation-menu').click();
   await page.getByTestId('collapse-chat').click();
   await page.getByTestId('show-chat').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -493,7 +496,8 @@ test('PRJ-25', 'Asking again in the side chat of a project deleted from another 
   await page.route(/\/api\/projects\/[^/]+\/events$/, () => {});
   await page.goto(`${d.base}/projects/${id}`);
   await page.getByTestId('composer').waitFor();
-  await page.getByTestId('side-chat-fab').click();
+  await page.getByTestId('conversation-menu').click();
+  await page.getByTestId('side-chat-open').click();
   const ask = async (text) => {
     await page.getByTestId('side-composer').fill(text);
     await page.getByTestId('side-composer').press('Enter');

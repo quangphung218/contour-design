@@ -8,6 +8,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, run, createProject, listFiles, until, writeFile, waitTurn, pickTool, openTool, toolAttr } from './lib.mjs';
+import { toggleHistory } from '../studio-bar.mjs';
 
 // 1×1 PNGs, red and blue.
 const RED = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
@@ -103,7 +104,7 @@ test('STU-07', 'Restoring an older version brings it back and keeps the newer on
     await frame(page).locator('#title', { hasText: msg === 'first version' ? 'Mock page v1' : 'Mock page v2' }).waitFor();
   }
   await waitTurn(page, 1);
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await page.locator('[data-testid="version"][data-version="2"]').waitFor();
   await page.locator('[data-testid="version"][data-version="1"]').getByTestId('version-restore').click();
   await frame(page).locator('#title', { hasText: 'Mock page v1' }).waitFor();
@@ -314,7 +315,7 @@ test('STU-20', "History: a late answer for the file just left does not show its 
   await page.getByTestId('file-tree').waitFor();
   await row(page, 'a.html').click();
   await frame(page).locator('h1', { hasText: 'A third' }).waitFor();
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await until(() => held.length > 0, "a.html's versions asked for");
   await row(page, 'b.html').click();
   const panel = page.getByTestId('versions');
@@ -350,7 +351,7 @@ test('STU-21', "History: a version of the file just left, viewed a moment before
   await page.getByTestId('file-tree').waitFor();
   await row(page, 'a.html').click();
   await frame(page).locator('h1', { hasText: 'A new' }).waitFor();
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   const panel = page.getByTestId('versions');
   await panel.locator('[data-testid="version"]', { hasText: 'A old' }).getByTestId('version-view').click();
   await until(() => held.length > 0, "a.html's old version asked for");
@@ -389,7 +390,7 @@ test('STU-21b', 'History: a version viewed, then Ctrl+Tab or Ctrl+W to the other
   for (const key of ['Control+Tab', 'Control+w']) {
     await row(page, 'a.html').click();
     await frame(page).locator('h1', { hasText: 'A new' }).waitFor();
-    if (!(await panel.count())) await page.getByTestId('history').click();
+    if (!(await panel.count())) await toggleHistory(page);
     await panel.locator('[data-testid="version"]', { hasText: 'A old' }).getByTestId('version-view').click();
     await page.getByTestId('version-preview').waitFor();
     await page.locator('body').click({ position: { x: 5, y: 5 } }).catch(() => {});

@@ -196,6 +196,7 @@ test('EXP-10', 'Esc that closes the Export menu leaves comment mode on', async (
 test('EXP-11', 'Esc that closes the Export menu does not stop a running Design Jury', async ({ d, api, newPage }) => {
   const { page, id } = await studio(newPage, d, 'Esc jury', { 'index.html': PAGE });
   await page.getByTestId('chat-empty').waitFor();
+  await page.getByTestId('conversation-menu').click();
   await page.getByTestId('jury-toggle').click();
   await until(async () => (await api(`/api/projects/${id}/critique`)).body?.enabled === true, 'jury on');
   await page.getByTestId('composer').fill('qa-jury-slow poster');

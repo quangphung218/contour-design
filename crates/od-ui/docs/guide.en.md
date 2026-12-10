@@ -16,10 +16,11 @@ Contour turns a description into a design: pages, prototypes, slide decks, docum
 
 ## Studio
 
-- Chat on the left, preview in the middle, files on the right.
+- Chat on the left, preview in the middle, files on the right. **Files** in the tab bar shows or hides the file column. It starts hidden for 3 files or fewer.
+- **Desktop** lays the page out at 1280 px and scales it down to fit a narrower preview. The line under the preview gives the size and the zoom.
 - The preview toolbar has Comment, Inspect, Edit text, Draw, Tweaks, Palette and Lint. Comments you add are attached to the next message.
 - **Export** saves HTML, ZIP, PDF, images, PowerPoint, MP4 or Markdown.
-- **Design Jury** scores a design over several rounds before it ships. Press **Interrupt** (or Esc) to stop it; the best round so far ships. **Replay** plays a finished jury back.
+- **Design Jury** scores a design over several rounds before it ships. Turn it on in the chat's ⋯ menu. Press **Interrupt** (or Esc) to stop it; the best round so far ships. **Replay** plays a finished jury back.
 - When the agent generates images, audio or video, a row in the chat shows each one as it is made.
 
 ## Design systems

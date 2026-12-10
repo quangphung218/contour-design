@@ -272,6 +272,7 @@ try {
   results.mediaRow = 'ok';
 
   // 7. Design Jury: Interrupt ships the best round; Replay plays it back.
+  await page.getByTestId('conversation-menu').click();
   await page.getByTestId('jury-toggle').click();
   await until(async () => (await api(`/api/projects/${projectId}/critique`)).enabled === true, 'jury on');
   await send('c2-jury-slow poster');
@@ -302,12 +303,15 @@ try {
     const onReq = (req) => { if (req.method() === 'POST' && /\/critique\/[^/]+\/interrupt$/.test(new URL(req.url()).pathname)) interrupts.push(req.url()); };
     page.on('request', onReq);
     for (const from of ['side-chat-close', 'side-composer']) {
-      await page.getByTestId('side-chat-fab').click();
+      // The chat shows: the side chat opens from its ⋯ (#566).
+      await page.getByTestId('conversation-menu').click();
+      await page.getByTestId('side-chat-open').click();
       await page.getByTestId('side-chat').waitFor();
+      await until(() => page.getByTestId('side-composer').evaluate((b) => b === document.activeElement), 'focus in the side composer');
       await page.getByTestId(from).focus();
       await page.keyboard.press('Escape');
       await page.getByTestId('side-chat').waitFor({ state: 'detached' });
-      await until(() => page.getByTestId('side-chat-fab').evaluate((b) => b === document.activeElement), `Esc from ${from}: focus back on the button`);
+      await until(() => page.getByTestId('conversation-menu').evaluate((b) => b === document.activeElement), `Esc from ${from}: focus back on ⋯`);
       assert.equal(await jury2.getAttribute('data-status'), 'running', `Esc from ${from} stopped the jury`);
       assert.equal(await jury2.getByTestId('jury-interrupt').count(), 1, `Esc from ${from}: Interrupt gone`);
     }
@@ -317,6 +321,7 @@ try {
   await page.locator('body').click({ position: { x: 700, y: 20 } });
   await page.keyboard.press('Escape');
   await lastTurnDone(6);
+  await page.getByTestId('conversation-menu').click();
   await page.getByTestId('jury-toggle').click();
   results.jury = 'ok';
 

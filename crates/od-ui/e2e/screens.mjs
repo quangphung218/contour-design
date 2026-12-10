@@ -12,6 +12,8 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { filesOpen } from './files-open.mjs';
+import { toggleHistory } from './studio-bar.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -53,6 +55,7 @@ try {
 
   for (const scheme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: scheme, deviceScaleFactor: 1 });
+    await context.addInitScript(filesOpen);
     await context.route('**/*', (route) => {
       const url = new URL(route.request().url());
       const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['data:', 'blob:', 'about:'].includes(url.protocol);
@@ -147,10 +150,10 @@ try {
     });
     await page.getByTestId('export').click();
     await shot('studio-history', async () => {
-      await page.getByTestId('history').click();
+      await toggleHistory(page);
       await page.getByTestId('version').first().waitFor();
     });
-    await page.getByTestId('history').click();
+    await toggleHistory(page);
     await shot('studio-inspect', async () => {
       await page.getByTestId('inspect-mode').click();
       await page.frameLocator('[data-testid="preview"]').locator('#title').click();
@@ -170,10 +173,11 @@ try {
     await page.keyboard.press('Escape');
     await shot('studio-memory', async () => {
       await openStudio();
+      await page.getByTestId('conversation-menu').click();
       await page.getByTestId('memory-toggle').click();
       await page.getByTestId('memory-panel').waitFor();
     });
-    await page.getByTestId('memory-toggle').click();
+    await page.getByTestId('memory-close').click();
     await shot('studio-switcher', async () => {
       await page.getByTestId('open-switcher').click();
       await page.getByTestId('quick-switcher').waitFor();
@@ -196,14 +200,14 @@ try {
     });
     await page.getByTestId('view-preview').click();
     await shot('studio-phone-zoom', async () => {
-      await page.getByRole('radio', { name: /^(Phone|Điện thoại)$/ }).click();
+      await page.getByRole('radio', { name: /^(Phone|Điện thoại)/ }).click();
       await page.getByTestId('zoom-in').click();
       await page.getByTestId('hide-files').click();
       await page.getByTestId('show-files').waitFor();
     });
     await page.getByTestId('zoom-reset').click();
     await page.getByTestId('show-files').click();
-    await page.getByRole('radio', { name: /^(Desktop|Máy tính)$/ }).click();
+    await page.getByRole('radio', { name: /^(Desktop|Máy tính)/ }).click();
     await shot('studio-deck', async () => {
       await page.locator('.file', { hasText: 'deck.html' }).click();
       await until(async () => (await page.getByTestId('deck-counter').textContent()) === '1 / 3', 'deck ready');
@@ -216,7 +220,8 @@ try {
       await sleep(600);
     });
     await shot('studio-side-chat', async () => {
-      await page.getByTestId('side-chat-fab').click();
+      await page.getByTestId('conversation-menu').click();
+      await page.getByTestId('side-chat-open').click();
       await page.getByTestId('side-chat').waitFor();
     });
 

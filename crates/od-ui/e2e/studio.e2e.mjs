@@ -21,6 +21,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { toggleHistory } from './studio-bar.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -309,7 +310,10 @@ try {
   // 4. Preview shows the file the agent wrote.
   const frame = page.frameLocator('[data-testid="preview"]');
   await frame.locator('#title', { hasText: 'Mock page v1' }).waitFor();
-  await page.locator('.file.active', { hasText: 'index.html' }).waitFor();
+  await page.locator('.tab.active', { hasText: 'index.html' }).waitFor();
+  // One file: the file column stays closed, Files says 1 (#566).
+  await until(async () => /1\s*$/.test(await page.getByTestId('show-files').innerText()), 'Files 1');
+  assert.equal(await page.getByTestId('files-panel').count(), 0, 'file column open for 1 file');
   results.preview = 'ok';
   await page.screenshot({ path: OUT + 'studio-light.png' });
 
@@ -435,7 +439,7 @@ try {
   // Let the watcher's file-changed (200 ms debounce) land before driving the
   // deck, or it reloads the frame mid-navigation.
   await sleep(800);
-  await page.locator('.file', { hasText: 'deck.html' }).click();
+  await page.locator('.tab', { hasText: 'deck.html' }).locator('.tab-name').click();
   const counter = page.getByTestId('deck-counter');
   await until(async () => (await counter.textContent()) === '1 / 3', 'deck ready 1/3');
   await page.getByTestId('deck-next').click();
@@ -469,6 +473,11 @@ try {
   await until(async () => (await counter.textContent()) === '1 / 3', 'thumbnail goes to slide 1');
   await page.getByTestId('deck-present').click();
   await until(async () => (await page.getByTestId('preview-pane').getAttribute('class')).includes('presenting'), 'present mode');
+  // The slide has the window: no bar over it (#566 put the tabs, History
+  // and Export in one bar), no caption under it.
+  for (const id of ['tabs', 'history', 'export', 'frame-caption']) {
+    assert.equal(await page.getByTestId(id).isVisible(), false, `${id} shown while presenting`);
+  }
   await page.keyboard.press('End');
   await until(async () => (await counter.textContent()) === '3 / 3', 'End in present mode');
   await page.screenshot({ path: OUT + 'deck-present.png' });
@@ -593,10 +602,15 @@ try {
   assert.match(await page.getByTestId('composer').inputValue(), /^In `deck\.html`:\n<artifact-lint>[\s\S]*\[P0\] slide-theme-missing/);
   await page.getByTestId('composer').fill('');
   assert.equal(await assistant.first().getByTestId('next-steps').count(), 0, 'next steps only under the latest turn');
+  // Ctrl+B and the bar's Files button both open and close the file column.
   await page.evaluate(() => document.activeElement?.blur());
+  const filesShown = async () => (await page.getByTestId('file-tree').count()) > 0;
+  const wasShown = await filesShown();
   await page.keyboard.press('Control+b');
-  await until(async () => (await page.getByTestId('file-tree').count()) === 0, 'files panel hidden');
+  await until(async () => (await filesShown()) !== wasShown, 'Ctrl+B toggles the file column');
   await page.getByTestId('show-files').click();
+  await until(async () => (await filesShown()) === wasShown, 'Files toggles it back');
+  if (!wasShown) await page.getByTestId('show-files').click();
   await page.getByTestId('file-tree').waitFor();
   await page.getByTestId('view-code').click();
   await page.getByTestId('code-view').getByText('Mock page').waitFor();
@@ -606,11 +620,15 @@ try {
   assert.equal(await page.getByTestId('comment-mode').getAttribute('aria-pressed'), 'true');
   await page.getByTestId('comment-mode').click();
   await frame.locator('#title').waitFor();
+  // Desktop in this pane is 1280 scaled to fit (#566): + goes one step up
+  // from the fit, Ctrl+0 back to it.
+  const fitted = await page.getByTestId('zoom-menu').textContent();
+  assert.ok(parseInt(fitted, 10) < 100, `Desktop fitted at ${fitted}`);
   await pickTool(page, 'zoom-in');
-  assert.equal(await page.getByTestId('zoom-menu').textContent(), '125%');
+  assert.ok(parseInt(await page.getByTestId('zoom-menu').textContent(), 10) > parseInt(fitted, 10), 'zoom in');
   await page.keyboard.press('Escape');
   await page.keyboard.press('Control+0');
-  assert.equal(await page.getByTestId('zoom-menu').textContent(), '100%');
+  assert.equal(await page.getByTestId('zoom-menu').textContent(), fitted);
 
   const palette = async (query) => {
     // A command closes the palette on the next task: Cmd/Ctrl+K pressed
@@ -649,7 +667,7 @@ try {
   results.palette = 'ok';
 
   // 12. Version history: restore the first AI version of index.html.
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await page.locator('[data-testid="version"][data-version="1"]').waitFor();
   // The code view of a version on view is that version's source.
   await page.locator('[data-testid="version"][data-version="1"]').getByTestId('version-view').click();
@@ -663,7 +681,7 @@ try {
   await page.locator('[data-testid="version"][data-version="1"]').getByTestId('version-restore').click();
   await frame.locator('#title', { hasText: 'Mock page v1' }).waitFor();
   assert.match(readFileSync(join(data, 'projects', page.url().split('/').pop(), 'index.html'), 'utf8'), /Mock page v1/);
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   results.restoreVersion = 'ok';
 
   // 13. Fork from the first answer into a new conversation, then go back.
@@ -732,7 +750,14 @@ try {
     await until(async () => (await assistant.last().getAttribute('data-state')) === 'succeeded', `${label} done`);
     await page.getByTestId('stop').waitFor({ state: 'hidden' });
   };
-  const mode = (m) => page.getByTestId('session-mode').locator(`[data-mode="${m}"]`);
+  // "Design ▾" in the composer (#566): a menu of the three modes.
+  const mode = (m) => ({
+    click: async () => {
+      await page.getByTestId('mode-picker').click();
+      await page.getByTestId('session-mode').locator(`[data-mode="${m}"]`).click();
+      await page.getByTestId('session-mode').locator('[role="menu"]').waitFor({ state: 'detached' });
+    },
+  });
   const modeOf = async () => (await api('/conversations')).conversations.find((c) => c.id === mainCid)?.sessionMode;
 
   await mode('chat').click();
@@ -743,7 +768,11 @@ try {
   await assistant.last().getByText('Mode: chat.').waitFor();
   assert.equal(runBodies.at(-1).sessionMode, 'chat');
   await page.reload();
-  await mode('chat').and(page.locator('[aria-checked="true"]')).waitFor();
+  await until(async () => (await page.getByTestId('mode-picker').getAttribute('data-current')) === 'chat', 'chat mode after a reload');
+  await page.getByTestId('mode-picker').click();
+  await page.getByTestId('session-mode').locator('[data-mode="chat"][aria-checked="true"]').waitFor();
+  await page.keyboard.press('Escape');
+  await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'mode-picker', 'Esc: focus back on Design ▾');
   await mode('plan').click();
   before = await assistant.count();
   await sendMain('outline the next screen');
@@ -754,38 +783,58 @@ try {
   await until(async () => (await modeOf()) === 'design', 'design mode saved');
   results.sessionMode = 'ok';
 
-  await page.getByTestId('memory-toggle').click();
+  // Memory opens from the chat's ⋯ (#566); the panel is not the menu, so
+  // what is typed in it stays when it closes and opens again.
+  const chatMenu = async (id) => {
+    await page.getByTestId('conversation-menu').click();
+    await page.getByTestId(id).click();
+  };
+  const openMemory = async () => {
+    await chatMenu('memory-toggle');
+    await page.getByTestId('memory-panel').waitFor();
+  };
+  const closeMemory = async () => {
+    await page.getByTestId('memory-close').click();
+    await page.getByTestId('memory-panel').waitFor({ state: 'detached' });
+    await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'conversation-menu', 'memory closed: focus on ⋯');
+  };
+  await openMemory();
+  await page.getByTestId('memory-input').fill('half a fact');
+  await closeMemory();
+  await openMemory();
+  assert.equal(await page.getByTestId('memory-input').inputValue(), 'half a fact', 'memory: closing lost what was typed');
   await page.getByTestId('memory-input').fill('Brand color is teal');
   await page.getByTestId('memory-add').click();
   await page.getByTestId('memory-item').filter({ hasText: 'Brand color is teal' }).waitFor();
-  await page.getByTestId('memory-toggle').click();
+  await closeMemory();
   before = await assistant.count();
   await sendMain('Remember that headings use Inter');
   await settledMain(before, 'memory turn');
   await assistant.last().getByText('Memory: Brand color is teal.').waitFor();
-  await page.getByTestId('memory-toggle').click();
+  await openMemory();
   await until(async () => (await page.getByTestId('memory-item').count()) === 2, 'chat fact remembered');
   await page.getByTestId('memory-item').filter({ hasText: 'headings use Inter' }).getByText('from chat').waitFor();
   await page.getByTestId('memory-item').filter({ hasText: 'Brand color' }).getByTestId('memory-delete').click();
   await until(async () => (await page.getByTestId('memory-item').count()) === 1, 'memory deleted');
   assert.deepEqual((await api('/memory')).memory.map((m) => m.text), ['headings use Inter']);
-  await page.getByTestId('memory-toggle').click();
+  await closeMemory();
   results.memory = 'ok';
 
-  // Side chat: a round button at the preview's bottom right, not a tab.
+  // Side chat: from the chat's ⋯ while the chat shows (#566), from a round
+  // button at the preview's bottom right while it is hidden; not a tab.
   const fab = page.getByTestId('side-chat-fab');
   const sidePanel = page.getByTestId('side-chat');
   const sideComposer = page.getByTestId('side-composer');
   const focused = () => page.evaluate(() => document.activeElement?.dataset.testid);
+  const openSide = async () => {
+    await chatMenu('side-chat-open');
+    await sidePanel.waitFor();
+    await until(async () => (await focused()) === 'side-composer', 'open: focus in the side composer');
+  };
   assert.equal(await page.getByTestId('tabs').getByText('Side chat').count(), 0, 'no Side chat tab');
-  assert.equal(await fab.getAttribute('aria-label'), await fab.getAttribute('data-tip'), 'tooltip says what the name says');
-  assert.match(await fab.getAttribute('aria-label'), /side/i);
-  assert.equal(await fab.getAttribute('aria-expanded'), 'false');
+  assert.equal(await fab.count(), 0, 'no round button over the page while the chat shows');
   const mainCount = await assistant.count();
-  await fab.click();
-  await sidePanel.waitFor();
-  await until(async () => (await focused()) === 'side-composer', 'open: focus in the side composer');
-  assert.equal(await fab.getAttribute('aria-expanded'), 'true');
+  await openSide();
   {
     // Over the preview, clear of the main chat and its Send.
     const [panel, chat, send] = await Promise.all([sidePanel.boundingBox(), page.locator('.studio > .chat').boundingBox(), page.getByTestId('send').boundingBox()]);
@@ -804,16 +853,15 @@ try {
   await sideComposer.fill('half a question');
   await sideComposer.press('Escape');
   await sidePanel.waitFor({ state: 'detached' });
-  await until(async () => (await focused()) === 'side-chat-fab', 'closed: focus back on the button');
-  await page.keyboard.press('Enter');
-  await sidePanel.waitFor();
+  await until(async () => (await focused()) === 'conversation-menu', 'closed: focus back on ⋯');
+  await openSide();
   assert.equal(await sideComposer.inputValue(), 'half a question', 'Esc keeps what is typed');
   await page.getByTestId('side-chat-close').click();
   await sidePanel.waitFor({ state: 'detached' });
-  await until(async () => (await focused()) === 'side-chat-fab', '× : focus back on the button');
+  await until(async () => (await focused()) === 'conversation-menu', '× : focus back on ⋯');
   await page.getByTestId('tab').first().locator('.tab-name').click();
   await page.getByTestId('preview').waitFor();
-  await fab.click();
+  await openSide();
   assert.equal(await sideComposer.inputValue(), 'half a question', '× and a file tab keep what is typed');
   assert.equal(await sideMsg.count(), 1, 'history kept while closed');
   await sideComposer.fill('');
@@ -823,7 +871,7 @@ try {
   // The side chat's conversation stays out of the main list.
   const conversationNames = await page.locator('[data-testid="conversation"] option').allTextContents();
   assert.ok(!conversationNames.includes('Side chat'), `main list: ${conversationNames}`);
-  await fab.click();
+  await openSide();
   await sideMsg.first().getByText('Mode: chat.').waitFor();
   // The side chat follows its stream the same way: small wheel steps up
   // while it streams keep the reader's place, Jump goes back to the end.
@@ -854,9 +902,17 @@ try {
     assert.equal(await focused(), 'side-composer', 'focus lands in the side composer');
     // Closed while it streams: the run goes on, the button's dot says so,
     // then that an answer waits; opening shows it whole and clears the dot.
+    // The chat shown, the dot is on its ⋯; hidden, on the round button.
     await page.getByTestId('side-chat-close').click();
     await sidePanel.waitFor({ state: 'detached' });
-    assert.equal(await fab.getAttribute('data-news'), 'live', 'dot while the side chat answers');
+    await page.getByTestId('side-news-dot').waitFor();
+    await chatMenu('collapse-chat');
+    await fab.waitFor();
+    await until(async () => (await focused()) === 'show-chat', 'chat hidden: focus on Show chat, not the page');
+    assert.equal(await fab.getAttribute('aria-label'), await fab.getAttribute('data-tip'), 'tooltip says what the name says');
+    assert.match(await fab.getAttribute('aria-label'), /side/i);
+    assert.equal(await fab.getAttribute('aria-expanded'), 'false');
+    assert.ok(['live', 'unseen'].includes(await fab.getAttribute('data-news')), 'dot while the side chat answers');
     await fab.locator('.fab-dot').waitFor();
     await until(async () => (await fab.getAttribute('data-news')) === 'unseen', 'dot: an answer not seen yet', 20_000);
     await fab.click();
@@ -864,13 +920,16 @@ try {
     assert.match(await sideMsg.last().textContent(), /line249\b/, 'the answer streamed while closed');
     assert.equal(await fab.getAttribute('data-news'), 'none', 'seen: no dot');
     assert.equal(await fab.locator('.fab-dot').count(), 0);
+    assert.equal(await fab.getAttribute('aria-expanded'), 'true');
   }
   await page.getByTestId('side-chat-close').click();
+  await page.getByTestId('show-chat').click();
+  await fab.waitFor({ state: 'detached' });
   // Esc from a button of the panel closes the panel only: the open tool
   // (here Inspect) stays, as the Studio's own Esc would close it.
   await pickTool(page, 'inspect-mode');
   await page.getByTestId('tool-panel').waitFor();
-  await fab.click();
+  await openSide();
   await page.getByTestId('side-chat-close').focus();
   await page.keyboard.press('Escape');
   await sidePanel.waitFor({ state: 'detached' });
@@ -880,17 +939,17 @@ try {
   await page.getByTestId('tool-panel').waitFor({ state: 'detached' });
   results.sideChat = 'ok';
 
-  await page.getByTestId('export-conversation').click();
+  await page.getByTestId('conversation-menu').click();
   const [mdDownload] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-md').click()]);
   assert.match(mdDownload.suggestedFilename(), /^conversation-.+\.md$/);
   const md = readFileSync(await mdDownload.path(), 'utf8');
   assert.match(md, /## User\n\nwhat font is that/);
-  await page.getByTestId('export-conversation').click();
+  await page.getByTestId('conversation-menu').click();
   const [jsonDownload] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-json').click()]);
   assert.equal(JSON.parse(readFileSync(await jsonDownload.path(), 'utf8')).conversation.id, mainCid);
   results.transcriptExport = 'ok';
 
-  await page.getByTestId('jury-toggle').click();
+  await chatMenu('jury-toggle');
   await until(async () => (await api('/critique')).enabled === true, 'jury on');
   before = await assistant.count();
   await sendMain('poster for a jazz night');
@@ -903,7 +962,7 @@ try {
   await jury.getByTestId('jury-artifact').click();
   await frame.locator('#title', { hasText: 'Jury final' }).waitFor();
   await page.screenshot({ path: OUT + 'design-jury.png' });
-  await page.getByTestId('jury-toggle').click();
+  await chatMenu('jury-toggle');
   await until(async () => (await api('/critique')).enabled === false, 'jury off');
   results.designJury = 'ok';
   // 15c. Terminal tab: a shell in the project folder; type echo, reload

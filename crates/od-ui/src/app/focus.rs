@@ -266,9 +266,11 @@ pub fn menu_keys(ev: &web_sys::KeyboardEvent, items: &str) {
     let Ok(found) = menu.query_selector_all(items) else {
         return;
     };
+    // An item the layout hides (a narrow pane's extra, #566) is not one.
     let items: Vec<web_sys::HtmlElement> = (0..found.length())
         .filter_map(|i| found.item(i)?.dyn_into().ok())
         .filter(|e: &web_sys::HtmlElement| !e.has_attribute("disabled"))
+        .filter(|e: &web_sys::HtmlElement| e.offset_parent().is_some())
         .collect();
     let at = items.iter().position(|t| **t == from);
     let next = match at {

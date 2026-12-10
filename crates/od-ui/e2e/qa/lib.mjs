@@ -15,6 +15,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { filesOpen } from '../files-open.mjs';
 
 export const BIN = process.env.OD_E2E_BIN;
 export const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -207,6 +208,7 @@ export function diskFiles(d, id) {
  */
 export async function newPage(browser, d, { viewport = { width: 1360, height: 860 }, locale, userAgent } = {}) {
   const context = await browser.newContext({ viewport, acceptDownloads: true, locale, userAgent });
+  await context.addInitScript(filesOpen);
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: d.base });
   const external = [];
   await context.route('**/*', (route) => {

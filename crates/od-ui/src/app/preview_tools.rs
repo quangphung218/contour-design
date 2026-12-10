@@ -1259,8 +1259,8 @@ fn EditMenu(ctx: StudioCtx) -> impl IntoView {
     }
 }
 
-/// `⋯` at the end of the preview head: All comments, Lint, Tweaks, the
-/// palette pick and the screenshot. A dot on it tells of lint findings or
+/// `⋯` at the end of the preview bar: All comments, Lint, Reload, Tweaks,
+/// the palette pick and the screenshot. A dot on it tells of lint findings or
 /// unread comments, which their own buttons showed before. It owns the
 /// screenshot's tasks and busy state, so a capture outlives the panel.
 #[component]
@@ -1354,6 +1354,25 @@ pub fn ToolMore(ctx: StudioCtx) -> impl IntoView {
                     on:keydown=move |ev| super::focus::menu_keys(&ev, "button.menu-item, select")>
                     <super::comments_panel::CommentsToggle ctx=ctx on_pick=close/>
                     {lint_item}
+                    // Was a button of its own in the preview head (#566).
+                    <button class="menu-item reload-preview" data-testid="reload-preview"
+                        on:click=move |_| {
+                            open.set(false);
+                            ctx.reload_preview();
+                        }>
+                        {icon(Glyph::Refresh)}{t(T::ReloadPreview)}
+                    </button>
+                    // A narrow pane's History (#566 review): the bar's
+                    // button goes there so Export stays on the first row;
+                    // app.css shows one or the other.
+                    <button class="menu-item tool-history" data-testid="tool-history"
+                        aria-pressed=move || ctx.history_open.get().to_string()
+                        on:click=move |_| {
+                            open.set(false);
+                            ctx.history_open.update(|o| *o = !*o);
+                        }>
+                        {icon(Glyph::History)}{t(T::History)}
+                    </button>
                     <Show when=move || tools.tweaks.with(|t| !t.is_empty())>
                         <button
                             class="menu-item"
