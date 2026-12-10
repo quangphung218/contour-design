@@ -27,6 +27,8 @@ All notable changes to Contour are recorded here. The format follows
 - The Vietnamese UI says cuộc trò chuyện, bình luận and phiên bản where it still said conversation, comment or version (#569).
 - Figma Variables export keeps token references in shadows and other text values; import reads them back as references (#569).
 - Show in preview no longer outlines the wrong table row when a table leaves out its tbody or tr tags.
+- Undo of a turn with a file over 25 MB no longer locks the turn when the other files were edited since (#565).
+- An old `.checkpoints` folder with an unreadable saved file no longer turns off Undo for new turns (#565).
 - Find's Show in preview outlines only the element that holds the match, or none, when the page's parser moves tags (#563).
 - The accessibility check no longer freezes the app on long pages: 16,000 tap targets take under a second; a rule stopping shows 25+ (#564).
 

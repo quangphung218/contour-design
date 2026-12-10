@@ -84,16 +84,20 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 20. Each agent turn that changes a project file keeps a checkpoint in `<data>/checkpoints/<project id>/`, never in the
     project folder, bounded (never a failed run); a file over 25 MB is stamped, not kept. Undo/redo put back only a file
     that holds what the other side left, are refused while a run goes, follow no link, and record a Restore version or
-    trash (invariants 6, 17). One that puts nothing back because every file changed since keeps the turn's state (409).
+    trash (invariants 6, 17). One that puts nothing back keeps the turn's state (409): every file that may change changed
+    since (`changed_since`), or only files never put back (over 25 MB, written by the app: `skipped`).
     - `src/checkpoint_tests.rs`, `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
       `../od-server/tests/checkpoints.rs`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
     - An old `<project>/.checkpoints/` is moved only through `checkpoints::Store::checkpoint_store` (start, undo, redo):
-      each blob copied and checked, then the record, then the old entries Contour made. A move that stops writes
-      nothing for its turn and leaves the old store whole. A `GET` and start-up move nothing. An old blob is read under
-      the old limit (512 MB, not 25 MB); only one not there or not hashing to its name is left; any other read failure
-      stops the move.
+      each blob copied and checked, then the record, then the old entries Contour made. A move that stops (out of time,
+      a copy that does not match) writes nothing for its turn and leaves the old store whole. A `GET` and start-up move
+      nothing. An old blob is read under the old limit (512 MB, not 25 MB). One not there, a link, a folder or no file
+      is left (no undo ever read it). One that cannot be read whole now (no permission, past the limit) makes its
+      record wait: the old store stays, new turns keep their checkpoint, and that record is not hashed again. A `turns`
+      that is a link is never read.
       `src/checkpoint_tests.rs::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
-      `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_stops_the_move`
+      `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on`,
+      `::an_old_blob_that_is_a_link_or_a_fifo_is_left_and_the_move_finishes`, `::an_old_objects_or_turns_that_is_a_link_stops_no_turn`
 
 ## Traps
 - A `0444` manifest does not fail a temp + rename write; make the folder `0555` in tests.
