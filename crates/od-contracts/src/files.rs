@@ -234,7 +234,7 @@ pub const MAX_SEARCH_LIMIT: usize = 1000;
 /// One place a project search found its text (#529). `line` and `col` count
 /// from 1, `col` and `len` in chars of the line; `preview` is the line cut
 /// around the match, which starts at char `preview_start` of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub path: String,
@@ -249,7 +249,8 @@ pub struct SearchHit {
     pub selector: Option<String>,
 }
 
-/// `GET /api/projects/{id}/search`: the hits in path order, then line;
+/// `GET /api/projects/{id}/search`: the hits in path order (natural, as
+/// the Files tree), then line;
 /// `truncated` when more were there than `limit`; `files` the text files
 /// searched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

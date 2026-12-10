@@ -906,7 +906,7 @@ try {
   await fetch(BASE + '/api/app-config', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'vi' }) });
   await page.goto(BASE + '/projects');
   await page.getByTestId('project-search').waitFor();
-  assert.equal(await page.getByTestId('project-search').getAttribute('placeholder'), 'Tìm project, conversation, tin nhắn…');
+  assert.equal(await page.getByTestId('project-search').getAttribute('placeholder'), 'Tìm project, cuộc trò chuyện, tin nhắn…');
   await page.locator('[data-testid="project-status"][data-status="awaiting_input"]', { hasText: 'Chờ phản hồi' }).waitFor();
   // A refused ZIP import reads whole in Vietnamese, the limit kept: no
   // English reason after the Vietnamese prefix (#441).

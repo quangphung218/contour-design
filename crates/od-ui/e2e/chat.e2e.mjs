@@ -1122,7 +1122,7 @@ try {
   await page.locator('[data-testid="plus-menu"][aria-label="Thêm ngữ cảnh"]').waitFor();
   await page.getByTestId('home-title').getByText('Cùng tạo', { exact: false }).waitFor();
   await page.goto(projectUrl);
-  await page.locator('[data-testid="conversation-menu"][aria-label="Thao tác conversation"]').waitFor();
+  await page.locator('[data-testid="conversation-menu"][aria-label="Thao tác cuộc trò chuyện"]').waitFor();
   results.vietnamese = 'ok';
 
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(' | ')}`);

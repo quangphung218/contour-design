@@ -25,8 +25,9 @@ use regex::{Regex, RegexBuilder};
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
-/// Chars of the line shown before the match, at most.
-const PREVIEW_BEFORE: usize = 40;
+/// Chars of the line shown before the match, at most: few enough that
+/// the match shows in the find panel's row (#569).
+const PREVIEW_BEFORE: usize = 12;
 /// Chars of a preview, at most (more when the match itself is longer).
 const PREVIEW_CHARS: usize = 160;
 /// The largest compiled regex taken (the default of the `regex` crate is
@@ -196,21 +197,87 @@ fn folded_matches(line: &str, needle: &str, word: bool, out: &mut Vec<(usize, us
     }
 }
 
+/// Whether `c` is drawn as part of the character before it: a combining
+/// mark (a diacritic typed NFD), a joiner, a variation selector, a skin
+/// tone or a tag of an emoji.
+fn joins_previous(c: char) -> bool {
+    unicode_normalization::char::is_combining_mark(c)
+        || matches!(c,
+            '\u{200d}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{1f3fb}'..='\u{1f3ff}'
+            | '\u{e0020}'..='\u{e007f}'
+            | '\u{e0100}'..='\u{e01ef}')
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    matches!(c, '\u{1f1e6}'..='\u{1f1ff}')
+}
+
+/// Whether a cut of `text` at byte `at` splits no character as it is
+/// drawn: not before a mark or after a joiner, not inside a flag (two
+/// regional indicators, paired from the start of their run).
+fn at_cluster_edge(text: &str, at: usize) -> bool {
+    let (Some(prev), Some(next)) = (text[..at].chars().next_back(), text[at..].chars().next())
+    else {
+        return true;
+    };
+    if joins_previous(next) || prev == '\u{200d}' {
+        return false;
+    }
+    if is_regional_indicator(prev) && is_regional_indicator(next) {
+        let run = text[..at]
+            .chars()
+            .rev()
+            .take_while(|&c| is_regional_indicator(c))
+            .count();
+        return run % 2 == 0;
+    }
+    true
+}
+
+/// Where the preview of a match at byte `start` begins, at or after
+/// `floor` (the line less its indent): at most [`PREVIEW_BEFORE`] chars
+/// back, at a word's start when one starts there, never inside a drawn
+/// character.
+fn preview_from(line: &str, floor: usize, start: usize) -> usize {
+    let mut from = line[floor..start]
+        .char_indices()
+        .rev()
+        .nth(PREVIEW_BEFORE - 1)
+        .map_or(floor, |(b, _)| floor + b);
+    if from == floor {
+        return from;
+    }
+    let word = |c: char| is_word_char(c) || joins_previous(c);
+    let mid_word = line[..from].chars().next_back().is_some_and(word)
+        && line[from..].chars().next().is_some_and(word);
+    if mid_word && let Some((b, _)) = line[from..start].char_indices().find(|&(_, c)| !word(c)) {
+        // From the end of the word cut, less the spaces after it.
+        from += b;
+        let rest = &line[from..start];
+        from += rest.len() - rest.trim_start().len();
+    }
+    while from < start && !at_cluster_edge(line, from) {
+        from += line[from..].chars().next().map_or(1, char::len_utf8);
+    }
+    from
+}
+
 /// The line cut around `line[start..end]`, and where the match starts in
 /// it (in chars).
 fn preview(line: &str, start: usize, end: usize) -> (String, usize) {
     let lead = line.len() - line.trim_start().len();
-    let from = line[lead.min(start)..start]
-        .char_indices()
-        .rev()
-        .nth(PREVIEW_BEFORE - 1)
-        .map_or(lead.min(start), |(b, _)| lead.min(start) + b);
+    let from = preview_from(line, lead.min(start), start);
     let shown_before = line[from..start].chars().count();
     let room = PREVIEW_CHARS.saturating_sub(shown_before + line[start..end].chars().count());
-    let to = line[end..]
+    let mut to = line[end..]
         .char_indices()
         .nth(room)
         .map_or(line.len(), |(b, _)| end + b);
+    while to > end && !at_cluster_edge(line, to) {
+        to -= line[..to].chars().next_back().map_or(1, char::len_utf8);
+    }
     let mut out = String::new();
     let mut at = shown_before;
     if from > lead {
@@ -452,5 +519,67 @@ mod tests {
         let start = viet.find('N').unwrap();
         let (p, at) = preview(&viet, start, viet.len());
         assert_eq!(p.chars().skip(at).collect::<String>(), "Ngân hàng");
+        assert_eq!(at, PREVIEW_BEFORE + 1, "a word too long to keep whole");
+    }
+
+    /// #569: so few chars before the match that the find panel's row shows
+    /// it; the cut starts a word when one starts there, and splits no
+    /// character as drawn: a diacritic typed NFD, an emoji with a joiner
+    /// or a skin tone, a flag.
+    #[test]
+    fn a_preview_keeps_little_before_the_match_cut_at_a_word() {
+        let cut = |line: &str, needle: &str| {
+            let start = line.find(needle).unwrap();
+            let (p, at) = preview(line, start, start + needle.len());
+            assert_eq!(
+                p.chars()
+                    .skip(at)
+                    .take(needle.chars().count())
+                    .collect::<String>(),
+                needle,
+                "{p}"
+            );
+            assert!(at <= PREVIEW_BEFORE + 1, "{at}: {p}");
+            p.chars().take(at).collect::<String>()
+        };
+        // The issue's page: the style before the price is cut.
+        let page =
+            r#"<div class="price" style="font-size:28px;margin-top:8px">49 USD per month</div>"#;
+        assert_eq!(cut(page, "49 USD"), "…-top:8px\">");
+        // Mid-word: from the next word.
+        assert_eq!(cut("the quick brownfox jumps over", "over"), "…jumps ");
+        assert_eq!(cut("Thông tin tài khoản ngân hàng", "ngân"), "…tài khoản ");
+        let nfd: String = "Thông tin tài khoản ngân hàng".nfd().collect();
+        assert_eq!(
+            cut(&nfd, "ngân".nfd().collect::<String>().as_str()),
+            "…tài khoản ".nfd().collect::<String>()
+        );
+        // A long word: by chars, never between a letter and its marks.
+        let marks: String = "ệ".nfd().collect();
+        // 61 chars before the match: a cut 12 back lands on a mark.
+        let long = format!("{}xNgân", marks.repeat(20));
+        let before = cut(&long, "Ngân");
+        let first = before.chars().nth(1).unwrap();
+        assert!(!joins_previous(first), "{before:?}");
+        // Emoji: a family (joiners), a skin tone, a flag pair.
+        for emoji in ["👨‍👩‍👧", "👍🏽", "🇻🇳"] {
+            let line = format!("{} Ngân", emoji.repeat(12));
+            let before = cut(&line, "Ngân");
+            let shown = before.trim_start_matches('…').trim_end();
+            assert!(!shown.is_empty(), "{emoji}");
+            assert!(
+                shown.len() % emoji.len() == 0 && shown == emoji.repeat(shown.len() / emoji.len()),
+                "{emoji}: {before:?}"
+            );
+        }
+        // The end too: no char split after the match.
+        // 154 chars after the space: a cut there lands inside a family.
+        let tail = format!("Ngân  {}", "👨‍👩‍👧".repeat(80));
+        let (p, _) = preview(&tail, 0, "Ngân".len());
+        let shown = p
+            .trim_end_matches('…')
+            .trim_start_matches("Ngân")
+            .trim_start();
+        assert_eq!(shown, "👨‍👩‍👧".repeat(shown.len() / "👨‍👩‍👧".len()), "{p}");
     }
 }
