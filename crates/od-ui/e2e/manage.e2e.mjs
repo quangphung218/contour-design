@@ -1,8 +1,8 @@
 // UI e2e, track B2-manage: onboarding with the agent test and BYOK; the
-// Projects page (run status badges, type filter, sort, grid and list
-// views, search over projects and conversations, multi-select delete,
-// recently viewed, new-project panel, Claude Design ZIP import, project
-// instructions); Settings (agent test, advanced env, API provider with
+// Projects page (a status chip on every card, brief covers, filter chips
+// with counts, sort with "Last opened", grid and list views, search over
+// projects and conversations, multi-select delete from ⋯ ▸ Select…, Import
+// ▾, new-project panel, Claude Design ZIP import, project instructions); Settings (agent test, advanced env, API provider with
 // test and model list, global rules, memory, notifications, project
 // locations, media providers, about with diagnostics and reset
 // onboarding); Automations (template, new project each run, weekly preset
@@ -222,11 +222,11 @@ try {
   await page.goto(BASE + '/projects');
   const teaCard = page.locator(`[data-testid="project-card"][data-project="${tea.project.id}"]`);
   await teaCard.locator('[data-testid="project-status"][data-status="awaiting_input"]').waitFor();
-  assert.equal(await teaCard.getByTestId('project-status').textContent(), 'Needs input');
+  assert.equal(await teaCard.getByTestId('project-status').textContent(), 'Needs you');
   assert.equal(await page.locator(`[data-project="${deck.project.id}"] [data-testid="project-tag"]`).textContent(), 'Slide');
-  await page.getByTestId('project-type-filter').selectOption('slide');
+  await page.getByTestId('filter-slide').click();
   await until(async () => (await page.getByTestId('project-card').count()) === 1, 'type filter');
-  await page.getByTestId('project-type-filter').selectOption('');
+  await page.getByTestId('filter-all').click();
   await page.getByTestId('project-sort').selectOption('name-asc');
   await until(async () => (await page.getByTestId('project-card').first().getAttribute('data-project')) === bakery.project.id, 'sort by name');
   await page.screenshot({ path: OUT + 'projects-grid.png' });
@@ -248,14 +248,114 @@ try {
   await page.getByTestId('project-search').fill('');
   results.projectsViews = 'ok';
 
+  // #568: one status chip on every card, from /api/project-status; a
+  // project that never ran says "Not started" and its cover shows its
+  // brief and what it waits for.
+  await until(async () => (await page.getByTestId('project-card').count()) === 3, 'three cards');
+  for (const card of await page.getByTestId('project-card').all()) {
+    assert.equal(await card.getByTestId('project-status').count(), 1, 'one chip per card');
+  }
+  const bakeryCard = page.locator(`[data-testid="project-card"][data-project="${bakery.project.id}"]`);
+  assert.equal(await bakeryCard.getByTestId('project-status').textContent(), 'Not started');
+  assert.equal(await bakeryCard.getByTestId('project-brief-cover').locator('.brief-text').textContent(), '\u201cBakery\u201d');
+  assert.equal(await bakeryCard.getByTestId('project-brief-line').textContent(), 'Waiting for its first turn');
+  // The brief waiting to be sent is the cover's words, not the name.
+  const brief = 'A landing page for a neighbourhood bakery, with a weekly bread schedule, a map, opening hours and a short story about the family that runs it since 1962';
+  const briefed = (await post('/api/projects', { name: 'Briefed', pendingPrompt: brief, metadata: { kind: 'prototype' } })).body;
+  // Chips: counts of the whole list, 0 shown too; "Needs you" holds the
+  // question; an empty chip says what it would hold and leads back.
+  await page.reload();
+  const count = async (id) => Number(await page.getByTestId(`filter-${id}`).getByTestId('filter-count').textContent());
+  await until(async () => (await count('all')) === 4 && (await count('needs-you')) === 1 && (await count('not-started')) === 3 && (await count('running')) === 0, 'chip counts');
+  const briefedCover = page.locator(`[data-project="${briefed.project.id}"] .brief-text`);
+  assert.equal(await briefedCover.textContent(), `\u201c${brief}\u201d`);
+  const clamp = await briefedCover.evaluate((el) => ({ clipped: el.scrollHeight > el.clientHeight, lines: Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)) }));
+  assert.ok(clamp.clipped && clamp.lines <= 4, `a long brief is cut at four lines: ${JSON.stringify(clamp)}`);
+  await page.getByTestId('filter-needs-you').click();
+  await until(async () => (await page.getByTestId('project-card').count()) === 1, 'Needs you filter');
+  assert.equal(await page.getByTestId('project-card').getAttribute('data-project'), tea.project.id);
+  await page.getByTestId('filter-running').click();
+  await page.getByTestId('projects-empty-filter').getByText('A project shows here while the agent works on it.').waitFor();
+  await page.getByTestId('filter-show-all').click();
+  await until(async () => (await page.getByTestId('project-card').count()) === 4, 'back to all');
+  assert.equal(await page.getByTestId('filter-all').getAttribute('aria-checked'), 'true');
+
+  // A rename being typed stays while the states change under a state
+  // chip: the chip filters by the states read when it was picked.
+  await page.getByTestId('filter-not-started').click();
+  await until(async () => (await page.getByTestId('project-card').count()) === 3, 'Not started filter');
+  const briefedCard = page.locator(`[data-testid="project-card"][data-project="${briefed.project.id}"]`);
+  await briefedCard.getByTestId('project-card-menu').click();
+  await briefedCard.getByTestId('project-rename-item').click();
+  await briefedCard.getByTestId('project-rename').fill('Half typed');
+  // The chip follows the run with no reload: Running, then Done.
+  await page.evaluate(() => { window.__noReload = true; });
+  const slow = (await post('/api/runs', { agentId: 'claude', projectId: deck.project.id, conversationId: deck.conversationId, message: 'slow please' })).body;
+  await until(async () => (await count('running')) === 1, 'the Running count follows the run', 20_000);
+  const deckCard = page.locator(`[data-testid="project-card"][data-project="${deck.project.id}"]`);
+  await deckCard.locator('[data-testid="project-status"][data-status="running"]').waitFor({ timeout: 20_000 });
+  await until(async () => (await api(`/api/runs/${slow.runId}`)).body.run.status !== 'running', 'slow run ends', 30_000);
+  await deckCard.locator('[data-testid="project-status"][data-chip="done"]').waitFor({ timeout: 20_000 });
+  assert.equal(await deckCard.getByTestId('project-status').textContent(), 'Done');
+  assert.equal(await page.evaluate(() => window.__noReload), true, 'no page reload');
+  assert.equal(await briefedCard.getByTestId('project-rename').inputValue(), 'Half typed', 'the typed name stays');
+  await briefedCard.getByTestId('project-rename').press('Escape');
+  // One failed read of the states keeps the chips as they were.
+  let statusReads = 0;
+  const failStatus = (route) => { statusReads += 1; return route.fulfill({ status: 500, body: 'down' }); };
+  await page.route('**/api/project-status', failStatus);
+  await until(async () => statusReads >= 1, 'a failed poll', 20_000);
+  assert.equal(await deckCard.getByTestId('project-status').textContent(), 'Done', 'a failed read keeps the chip');
+  assert.equal(await count('not-started'), 2, 'a failed read keeps the counts');
+  await page.unroute('**/api/project-status', failStatus);
+  await page.getByTestId('filter-all').click();
+
+  // ⋯ ▸ Select… by keyboard: its box takes the focus, Shift+Tab reaches
+  // the box of the card before (Tea shop is last by name), Space picks it, Esc leaves select mode on that card's ⋯.
+  const isActive = (loc) => loc.evaluate((el) => document.activeElement === el);
+  const teaMore = teaCard.getByTestId('project-card-menu');
+  await teaMore.focus();
+  await page.keyboard.press('Enter');
+  await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('role'))) === 'menuitem', 'the menu takes the focus');
+  for (let i = 0; i < 8 && (await page.evaluate(() => document.activeElement?.dataset.testid)) !== 'project-select-item'; i++) {
+    await page.keyboard.press('ArrowDown');
+  }
+  await page.keyboard.press('Enter');
+  const teaBox = teaCard.getByTestId('project-select');
+  await until(() => isActive(teaBox), 'the box of the card takes the focus');
+  assert.equal(await teaBox.isChecked(), true);
+  await page.getByTestId('selection-bar').getByText('1 selected').waitFor();
+  for (let i = 0; i < 12 && !(await page.evaluate(() => document.activeElement?.dataset.testid === 'project-select' && !document.activeElement.checked)); i++) {
+    await page.keyboard.press('Shift+Tab');
+  }
+  await page.keyboard.press('Space');
+  await page.getByTestId('selection-bar').getByText('2 selected').waitFor();
+  // A chip that hides a picked card drops it from the selection.
+  await page.getByTestId('filter-needs-you').click();
+  await page.getByTestId('selection-bar').getByText('1 selected').waitFor();
+  await page.getByTestId('filter-all').click();
+  await teaBox.focus();
+  await page.keyboard.press('Escape');
+  await until(async () => (await page.getByTestId('selection-bar').count()) === 0, 'Esc leaves select mode');
+  await until(() => isActive(teaMore), 'the focus goes to the card\'s ⋯');
+
+  // Import ▾ holds Import ZIP and Open folder.
+  await page.getByTestId('import-menu').click();
+  await page.getByTestId('import-menu-list').getByTestId('import-zip').waitFor();
+  assert.equal(await page.getByTestId('import-menu-list').getByTestId('open-folder').count(), 1);
+  await page.keyboard.press('Escape');
+  await until(async () => (await page.getByTestId('import-menu-list').count()) === 0, 'Import menu closes');
+  await api(`/api/projects/${briefed.project.id}?permanent=true`, { method: 'DELETE' });
+  results.statusChips = 'ok';
+
   // Multi-select delete.
   const extra1 = await mk('Throwaway one', { kind: 'prototype' });
   const extra2 = await mk('Throwaway two', { kind: 'prototype' });
   await page.reload();
-  await page.getByTestId('select-mode').click();
-  for (const p of [extra1, extra2]) {
-    await page.locator(`[data-project="${p.project.id}"] [data-testid="project-select"]`).check();
-  }
+  // Select mode starts from a card's ⋯ ▸ Select…, that card picked.
+  await page.locator(`[data-project="${extra1.project.id}"] [data-testid="project-card-menu"]`).click();
+  await page.locator(`[data-project="${extra1.project.id}"] [data-testid="project-select-item"]`).click();
+  await page.locator(`[data-project="${extra2.project.id}"] [data-testid="project-select"]`).check();
   await page.getByTestId('selection-bar').getByText('2 selected').waitFor();
   await page.getByTestId('delete-selected').click();
   assert.equal((await page.getByTestId('confirm-delete-selected').textContent()).trim(), 'Move to Trash');
@@ -287,10 +387,9 @@ try {
   };
   await page.route('**/api/projects/*', noTrash);
   await page.reload();
-  await page.getByTestId('select-mode').click();
-  for (const p of [extra3, extra4]) {
-    await page.locator(`[data-project="${p.project.id}"] [data-testid="project-select"]`).check();
-  }
+  await page.locator(`[data-project="${extra3.project.id}"] [data-testid="project-card-menu"]`).click();
+  await page.locator(`[data-project="${extra3.project.id}"] [data-testid="project-select-item"]`).click();
+  await page.locator(`[data-project="${extra4.project.id}"] [data-testid="project-select"]`).check();
   await page.getByTestId('delete-selected').click();
   await page.getByTestId('confirm-delete-selected').click();
   await page.getByTestId('delete-for-good-text').getByText('The Trash is not available here. Delete 1 project(s) and their files permanently? This cannot be undone.').waitFor();
@@ -326,8 +425,8 @@ try {
   // The card's one menu, by keyboard only: shown without a hover (a touch
   // reaches it too), Enter opens it on its first item, the arrows move and
   // wrap, Esc closes it back on ⋯, and Rename takes the typing at once.
-  // A project that never ran shows no "Not started" badge.
-  assert.equal(await page.locator(`[data-project="${bakery.project.id}"] [data-testid="project-status"]`).count(), 0, 'no "Not started" badge');
+  // A project that never ran says so (#568).
+  assert.equal(await page.locator(`[data-project="${bakery.project.id}"] [data-testid="project-status"]`).textContent(), 'Not started');
   // Sorted by name, so the rename below moves the card to the top.
   await page.getByTestId('project-sort').selectOption('name-asc');
   const more = teaCard.getByTestId('project-card-menu');
@@ -432,10 +531,9 @@ try {
   await page.goto(BASE + `/projects/${bakery.project.id}`);
   await page.getByTestId('composer').waitFor();
   await page.goto(BASE + '/projects');
-  await page.getByTestId('collection-recent').click();
-  await until(async () => (await page.getByTestId('project-card').count()) === 1, 'recently viewed');
-  assert.equal(await page.getByTestId('project-card').getAttribute('data-project'), bakery.project.id);
-  await page.getByTestId('collection-all').click();
+  await page.getByTestId('project-sort').selectOption('opened-desc');
+  await until(async () => (await page.getByTestId('project-card').first().getAttribute('data-project')) === bakery.project.id, 'last opened first');
+  await page.getByTestId('project-sort').selectOption('name-asc');
   results.recentlyViewed = 'ok';
 
   // New-project panel: a deck with speaker notes.
@@ -798,7 +896,7 @@ try {
   await page.goto(BASE + '/projects');
   await page.getByTestId('project-search').waitFor();
   assert.equal(await page.getByTestId('project-search').getAttribute('placeholder'), 'Tìm project, conversation, tin nhắn…');
-  await page.locator('[data-testid="project-status"][data-status="awaiting_input"]', { hasText: 'Cần trả lời' }).waitFor();
+  await page.locator('[data-testid="project-status"][data-status="awaiting_input"]', { hasText: 'Chờ phản hồi' }).waitFor();
   // A refused ZIP import reads whole in Vietnamese, the limit kept: no
   // English reason after the Vietnamese prefix (#441).
   const tooMany = Object.fromEntries(Array.from({ length: 5001 }, (_, i) => [`p${i}.html`, '']));
@@ -826,7 +924,7 @@ try {
     await shot('projects-grid', async (p) => { await p.goto(BASE + '/projects'); await p.getByTestId('view-grid').click(); await p.getByTestId('project-card').first().waitFor(); });
     await shot('projects-list', async (p) => { await p.getByTestId('view-list').click(); await p.getByTestId('project-list').waitFor(); });
     await shot('projects-search', async (p) => { await p.getByTestId('view-grid').click(); await p.getByTestId('project-search').fill('tea'); await p.getByTestId('search-hits').waitFor(); });
-    await shot('projects-select', async (p) => { await p.getByTestId('project-search').fill(''); await p.getByTestId('select-mode').click(); await p.getByTestId('project-select').first().check(); });
+    await shot('projects-select', async (p) => { await p.getByTestId('project-search').fill(''); await p.getByTestId('project-card-menu').first().click(); await p.getByTestId('project-select-item').first().click(); await p.getByTestId('selection-bar').waitFor(); });
     await shot('new-project-panel', async (p) => { await p.reload(); await p.getByTestId('new-project').click(); await p.getByTestId('new-project-panel').waitFor(); });
     await shot('new-project-media', async (p) => { await p.getByTestId('panel-tab-media').click(); await p.getByTestId('panel-surface-video').click(); });
     await shot('project-instructions', async (p) => { await p.keyboard.press('Escape'); await p.reload(); await p.getByTestId('project-card-menu').first().click(); await p.getByTestId('project-instructions').first().click(); await p.getByTestId('instructions-dialog').waitFor(); });

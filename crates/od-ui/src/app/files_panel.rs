@@ -272,7 +272,9 @@ pub fn anchor_style(ev: &web_sys::MouseEvent, left: bool) -> String {
         })
         .unwrap_or((0.0, 0.0));
     let vertical = if r.bottom() + 320.0 > h && r.top() > 320.0 {
-        format!("bottom:{}px", h - r.top() + 6.0)
+        // `top: auto` too: `.menu` sets a `top`, and with both the menu
+        // is stretched between them, off the bottom of the window.
+        format!("top:auto;bottom:{}px", h - r.top() + 6.0)
     } else {
         format!("top:{}px", r.bottom() + 6.0)
     };
