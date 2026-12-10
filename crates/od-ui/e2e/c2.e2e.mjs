@@ -163,31 +163,26 @@ try {
   assert.ok(brandStep);
   results.onboardingBrand = 'ok';
 
-  // 2. Home: the entry tabs (no "Recommended for you" strip competing with
-  // the composer).
-  await page.getByTestId('home-tabs').waitFor();
-  // No project yet: Home starts from the templates.
-  await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'templates', 'a new user opens on Templates');
+  // 2. Home for a new user (#567): the brief box and its examples, no
+  // "Recommended for you" strip competing with it, no tabs, and no recent
+  // row (no heading over an empty space) while there is no project.
+  await page.getByTestId('example-prompt').first().waitFor();
   assert.equal(await page.getByTestId('recommended').count(), 0, 'a second "start creating" next to the composer');
-  // Two tabs: Design systems and image or video templates have their pages
-  // and the composer's pickers (one place per job).
-  assert.equal(await page.locator('[data-testid="home-tabs"] [role="tab"]').count(), 2, 'Designs and Templates only');
-  for (const tab of ['designs', 'templates']) {
-    await page.getByTestId(`home-tab-${tab}`).click();
-    await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === tab, `tab ${tab}`);
-    // Designs is the recent projects: "Recent projects" shows under Templates only.
-    assert.equal(await page.getByTestId('recent-projects').count(), tab === 'designs' ? 0 : 1, `Recent projects on ${tab}`);
-  }
-  await page.getByTestId('home-tab-designs').click();
+  assert.equal(await page.getByTestId('home-tabs').count(), 0, 'no Designs / Templates tabs');
+  assert.equal((await api('/api/projects')).projects.length, 0, 'no project yet');
+  // The list has come (the projects request answered): still no row.
+  const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/projects');
   await page.reload();
-  await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'designs', 'tab remembered');
-  // A tab remembered from before (Image templates) opens as none picked.
-  await page.evaluate(() => localStorage.setItem('od.home.tab', 'image'));
+  await listed;
+  await page.getByTestId('example-prompt').first().waitFor();
+  assert.equal(await page.getByTestId('recent-projects').count(), 0, 'no recent row with no project');
+  // A tab remembered from before #567 changes nothing.
+  await page.evaluate(() => localStorage.setItem('od.home.tab', 'designs'));
   await page.reload();
-  await until(async () => (await page.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'templates', 'an old tab opens on the default');
-  await page.getByTestId('home-tab-templates').click();
+  await page.getByTestId('example-prompt').first().waitFor();
+  assert.equal(await page.getByTestId('recent-projects').count(), 0);
   await page.getByTestId('brief').fill('');
-  await shot('home-tabs', async () => page.getByTestId('home-tabs').scrollIntoViewIfNeeded());
+  await shot('home-new-user');
   results.home = 'ok';
 
   // 3. Import from library: "+" on Home (uploaded with the first turn).
@@ -751,10 +746,10 @@ try {
   await page.getByTestId('home-title').getByText('Let’s create', { exact: false }).waitFor();
   results.settingsButton = 'ok';
 
-  // 12. A returning user (projects made, no tab picked in this browser)
-  // lands on their designs, in view at 1440×900, not on Templates with
-  // "Recent projects" under the fold; the title names the chip shown as
-  // picked, not a rotating "slide decks" beside Prototype (PO 28/11).
+  // 12. A returning user (projects made) finds them under "Continue where
+  // you left off", in view at 1440×900, each card with its cover and its
+  // state; the title names the chip shown as picked, not a rotating
+  // "slide decks" beside Prototype (PO 28/11).
   const fresh = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await fresh.route('**/*', (route) => {
     const url = new URL(route.request().url());
@@ -768,20 +763,22 @@ try {
   back.on('pageerror', (e) => pageErrors.push(`${e.message} (returning Home)`));
   assert.ok((await api('/api/projects')).projects.length > 0, 'projects made by the steps above');
   await back.goto(BASE + '/');
-  await until(async () => (await back.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'designs', 'a returning user opens on Designs');
-  assert.equal(await back.getByTestId('home-tab-designs').getAttribute('aria-selected'), 'true');
-  const card = await back.getByTestId('home-design').first().boundingBox();
-  // The Projects card, small: a cover, not a name alone.
-  assert.equal(await back.getByTestId('home-design').first().locator('.project-cover').count(), 1, 'a design on Home shows its cover');
+  const recent = back.getByTestId('recent-projects');
+  await recent.locator('.project-card').first().waitFor();
+  assert.equal((await recent.locator('h2').innerText()).trim(), 'Continue where you left off');
+  const card = await recent.locator('.project-card').first().boundingBox();
+  // The Projects card: a cover, not a name alone, and a state chip each.
+  assert.equal(await recent.locator('.project-card').first().locator('.project-cover').count(), 1, 'a design on Home shows its cover');
+  assert.equal(
+    await recent.locator('.project-card [data-testid="project-status"]').count(),
+    await recent.locator('.project-card').count(),
+    'a state chip on every card',
+  );
   assert.ok(card && card.y + card.height <= 900, `first design in view: ${JSON.stringify(card)}`);
   await back.locator('[data-testid="chip"][data-chip="prototype"][aria-checked="true"]').waitFor();
   assert.equal((await back.getByTestId('home-title').innerText()).trim(), 'Let’s create a prototype');
   await back.locator('[data-testid="chip"][data-chip="deck"]').click();
   assert.equal((await back.getByTestId('home-title').innerText()).trim(), 'Let’s create a slide deck');
-  // A tab picked by hand is kept over the default.
-  await back.getByTestId('home-tab-templates').click();
-  await back.reload();
-  await until(async () => (await back.getByTestId('home-tab-panel').getAttribute('data-tab')) === 'templates', 'picked tab kept');
   await fresh.close();
   results.returningHome = 'ok';
 

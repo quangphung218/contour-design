@@ -398,15 +398,13 @@ try {
           .map(({ e, b }) => `${e.getAttribute('aria-label') || e.textContent.trim()} ${Math.round(b.width)}×${Math.round(b.height)}`),
       );
       assert.deepEqual(small, [], 'touch targets under 44 px');
-      // Home's gallery links too. Projects exist by now, so Home opens on
-      // Designs: the gallery is one tab over.
+      // Home's recent row link too (projects exist by now, #567).
       await page.goto(BASE + '/');
-      await page.getByTestId('home-tab-templates').click();
-      const all = page.getByTestId('home-all-templates');
+      const all = page.getByTestId('recent-projects').locator('.section-head a');
       await all.waitFor();
-      assert.ok((await all.boundingBox()).height >= 44, 'All templates link is a 44 px target');
+      assert.ok((await all.boundingBox()).height >= 44, 'All projects link is a 44 px target');
       const fit = await page.evaluate(() => {
-        const headRow = document.querySelector('[data-testid=home-all-templates]').closest('.section-head');
+        const headRow = document.querySelector('[data-testid=recent-projects] .section-head');
         const h2 = headRow.querySelector('h2');
         const cs = getComputedStyle(h2);
         const lineHeight = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3;
@@ -414,8 +412,8 @@ try {
         const right = Math.max(...[...headRow.querySelectorAll('.btn')].map((b) => b.getBoundingClientRect().right));
         return { lines, right, edge: headRow.getBoundingClientRect().right };
       });
-      assert.equal(fit.lines, 1, 'Start from a template on one line');
-      assert.ok(fit.right <= fit.edge + 0.5, `gallery links inside the head (${fit.right} > ${fit.edge})`);
+      assert.equal(fit.lines, 1, 'Continue where you left off on one line');
+      assert.ok(fit.right <= fit.edge + 0.5, `All projects inside the head (${fit.right} > ${fit.edge})`);
     }
   }
 

@@ -240,7 +240,9 @@ try {
   assert.equal(await page.getByTestId('design-system').inputValue(), 'user:tea-house');
   const label = await page.locator('[data-testid="design-system"] option[value="user:tea-house"]').textContent();
   assert.equal(label, 'Tea House · Custom');
-  // The "created" line is about Tea House: another pick retires it.
+  // The "created" line is about Tea House: another pick retires it (the
+  // pickers sit in Start from's panel, #567).
+  await page.getByTestId('start-from').click();
   await page.getByTestId('design-system').selectOption('');
   await page.getByTestId('ds-status').waitFor({ state: 'detached' });
   await page.getByTestId('design-system').selectOption('user:tea-house');

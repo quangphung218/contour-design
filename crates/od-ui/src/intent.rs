@@ -75,18 +75,18 @@ impl Chip {
         Self::Prototype,
         Self::Deck,
         Self::Motion,
+        Self::Image,
         Self::WebClone,
         Self::Wireframe,
         Self::MobileApp,
         Self::Document,
-        Self::Image,
         Self::Video,
         Self::Audio,
         Self::HyperFrames,
         Self::WebGl,
     ];
     /// Shown in the row; the rest sit under "More".
-    pub const PRIMARY: [Self; 3] = [Self::Prototype, Self::Deck, Self::Motion];
+    pub const PRIMARY: [Self; 4] = [Self::Prototype, Self::Deck, Self::Motion, Self::Image];
 
     #[must_use]
     pub fn mode(self) -> SkillMode {
@@ -906,7 +906,7 @@ mod tests {
     fn every_chip_has_a_unique_key_and_primary_chips_come_first() {
         let keys: std::collections::HashSet<_> = Chip::ALL.iter().map(|c| c.key()).collect();
         assert_eq!(keys.len(), Chip::ALL.len());
-        assert_eq!(Chip::ALL[..3], Chip::PRIMARY);
+        assert_eq!(Chip::ALL[..Chip::PRIMARY.len()], Chip::PRIMARY);
     }
 
     #[test]

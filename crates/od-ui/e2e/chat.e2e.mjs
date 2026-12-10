@@ -124,9 +124,9 @@ try {
 
   // 3. All 12 output chips; picking one pins the title, media chips show
   // their picker, examples follow the chip.
-  assert.equal(await page.getByTestId('chip').count(), 3, 'three chips in the row');
+  assert.equal(await page.getByTestId('chip').count(), 4, 'four type tabs in the row');
   await page.getByTestId('chip-more').click();
-  assert.equal(await page.getByTestId('chip-option').count(), 9);
+  assert.equal(await page.getByTestId('chip-option').count(), 8);
   await page.locator('[data-testid="chip-option"][data-chip="video"]').click();
   await title.getByText('Let’s create a video').waitFor();
   await page.getByTestId('media-bar').waitFor();
@@ -135,9 +135,22 @@ try {
   await page.getByTestId('media-resolution').selectOption('4k');
   assert.ok((await page.locator('[data-testid="media-model"] option').count()) > 1, 'video models listed');
   await page.locator('[data-testid="chip"][data-chip="video"][aria-checked="true"]').waitFor();
+  // A template picked for the type (Start from), when it has one.
+  await page.getByTestId('start-from').click();
+  const videoTpl = (await page.locator('[data-testid="template"] option').count()) > 1
+    ? await page.locator('[data-testid="template"] option').nth(1).getAttribute('value')
+    : '';
+  if (videoTpl) await page.getByTestId('template').selectOption(videoTpl);
+  await page.keyboard.press('Escape');
   const examples = page.getByTestId('example-prompt');
   assert.equal(await examples.count(), 3);
+  // Each example card is whole and says its type.
+  assert.equal((await examples.first().locator('.example-kind').innerText()).trim(), 'Video');
   await examples.first().click();
+  // The example is the type's own: the type, its template and its media
+  // options stay as picked (#567).
+  assert.equal(await page.getByTestId('media-aspect').inputValue(), '9:16', 'an example reset the ratio');
+  assert.equal(await page.getByTestId('template').inputValue(), videoTpl, 'an example dropped the template');
   assert.match(await brief.inputValue(), /product reveal/);
   // A second example goes under the first: nothing typed is lost.
   const firstExample = await brief.inputValue();
@@ -150,9 +163,8 @@ try {
   await page.getByTestId('media-audio-kind').selectOption('sfx');
   const durations = await page.locator('[data-testid="media-duration"] option').allTextContents();
   assert.deepEqual(durations, ['5s', '10s', '15s', '30s']);
-  // Image: model and style notes.
-  await page.getByTestId('chip-more').click();
-  await page.locator('[data-testid="chip-option"][data-chip="image"]').click();
+  // Image (a tab of its own, #567): model and style notes.
+  await page.locator('[data-testid="chip"][data-chip="image"]').click();
   await page.getByTestId('media-model').selectOption('gpt-image-2');
   await page.getByTestId('media-notes').fill('soft light');
   await page.getByTestId('media-notes').press('Tab');
@@ -1109,8 +1121,7 @@ try {
   await page.screenshot({ path: OUT + 'b3-studio-dark.png' });
   await page.keyboard.press('Escape');
   await page.goto(BASE + '/');
-  await page.getByTestId('chip-more').click();
-  await page.locator('[data-testid="chip-option"][data-chip="image"]').click();
+  await page.locator('[data-testid="chip"][data-chip="image"]').click();
   await page.getByTestId('brief').pressSequentially('@');
   await page.getByTestId('mention-palette').waitFor();
   await sleep(400);

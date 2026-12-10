@@ -659,6 +659,41 @@ try {
     await menuKeys(home.getByTestId('chip-more'), home.getByTestId('chip-menu'), home);
     await home.context().close();
   });
+  // #567: the type tabs are one radio group the arrow keys move through;
+  // "Start from" takes the focus when open, gives it back on Esc, and
+  // takes no key while closed.
+  await check('Home type tabs and Start from', async () => {
+    const home = await newPage(1440, 900, 'light');
+    await home.goto(BASE + '/');
+    await home.getByTestId('brief').waitFor();
+    const picked = () => home.locator('[data-testid="chip"][aria-checked="true"]').getAttribute('data-chip');
+    assert.equal(await home.getByRole('radiogroup').count(), 1);
+    await home.locator('[data-testid="chip"][data-chip="prototype"]').focus();
+    await home.keyboard.press('ArrowRight');
+    await until(async () => (await picked()) === 'deck', 'ArrowRight picks the next type', 3000);
+    assert.equal(await home.evaluate(() => document.activeElement?.dataset.chip), 'deck');
+    await home.keyboard.press('ArrowLeft');
+    await until(async () => (await picked()) === 'prototype', 'ArrowLeft picks the one before', 3000);
+    // Closed: Esc on its button goes on to the page.
+    await home.evaluate(() => { window.__esc = 0; window.addEventListener('keydown', (e) => { if (e.key === 'Escape') window.__esc += 1; }); });
+    const button = home.getByTestId('start-from');
+    await button.focus();
+    await home.keyboard.press('Escape');
+    assert.equal(await home.evaluate(() => window.__esc), 1, 'a closed Start from took Esc');
+    await home.evaluate(() => document.activeElement.blur());
+    await home.keyboard.press('Escape');
+    assert.equal(await home.evaluate(() => window.__esc), 2, 'a closed Start from took Esc on the page');
+    // Open: the focus goes in; Esc closes it and only it.
+    await button.focus();
+    await home.keyboard.press('Enter');
+    const panel = home.getByTestId('start-from-panel');
+    await until(() => panel.evaluate((p) => !p.hidden && p.contains(document.activeElement)), 'focus in Start from', 3000);
+    await home.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
+    await until(() => button.evaluate((b) => b === document.activeElement), 'focus back on Start from', 3000);
+    assert.equal(await home.evaluate(() => window.__esc), 2, 'the Esc that closed it went on');
+    await home.context().close();
+  });
   // The "+" menu's lists: the one swapped in takes the focus (its search),
   // Home and End stay in the search, ArrowDown goes on to the items.
   await check('menu keys: composer + list keeps the focus', async () => {

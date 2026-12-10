@@ -143,7 +143,7 @@ fn import_refusal(body: &str) -> String {
     api::failure(T::ImportZipFailed, &e)
 }
 
-fn is_mac() -> bool {
+pub(super) fn is_mac() -> bool {
     web_sys::window()
         .and_then(|w| w.navigator().user_agent().ok())
         .is_some_and(|ua| ua.contains("Mac OS"))
