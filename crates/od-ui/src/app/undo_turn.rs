@@ -30,10 +30,11 @@ enum Way {
 
 /// The way the turn can go now: Undo while it stands as it ended (or an
 /// undo was cut short), Redo once undone; none for a turn with nothing to
-/// take back (every file over 25 MB, #565), one whose undo put nothing
-/// back (nothing to redo), or one that ran beside another.
+/// take back (every file over 25 MB or written by the app, #565), one
+/// whose undo put nothing back (nothing to redo), or one that ran beside
+/// another.
 fn way_of(c: &TurnCheckpoint) -> Option<Way> {
-    if c.overlapped || c.changes.iter().all(|ch| ch.too_large) {
+    if c.overlapped || c.changes.iter().all(|ch| ch.too_large || ch.app_written) {
         return None;
     }
     match c.state {
@@ -236,8 +237,8 @@ mod tests {
         assert!(way_of(&cp(S::Done, 1, true)).is_none());
     }
 
-    /// #565: a turn whose every file is over 25 MB has nothing to undo;
-    /// one with a small file too still offers Undo. #569: an undo that put
+    /// #565: a turn whose every file is over 25 MB or written by the app
+    /// has nothing to undo; one with a small file too still offers Undo. #569: an undo that put
     /// nothing back leaves nothing to redo.
     #[test]
     fn a_turn_with_nothing_to_take_back_offers_neither_way() {
@@ -249,6 +250,9 @@ mod tests {
         assert!(way_of(&large).is_none());
         large.changes[1].too_large = false;
         assert!(way_of(&large) == Some(Way::Undo));
+        // One over 25 MB, one the app wrote: neither is ever put back.
+        large.changes[1].app_written = true;
+        assert!(way_of(&large).is_none());
         let mut empty = cp(S::Undone, 1, false);
         empty.undone.clear();
         assert!(way_of(&empty).is_none());
