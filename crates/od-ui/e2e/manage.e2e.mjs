@@ -330,6 +330,17 @@ try {
   }
   await page.keyboard.press('Space');
   await page.getByTestId('selection-bar').getByText('2 selected').waitFor();
+  // Esc in a rename box (or a dialog) is for it: select mode stays.
+  await teaMore.click();
+  await teaCard.getByTestId('project-rename-item').click();
+  await teaCard.getByTestId('project-rename').press('Escape');
+  await until(async () => (await teaCard.getByTestId('project-rename').count()) === 0, 'the rename box closes');
+  await teaMore.click();
+  await teaCard.getByTestId('project-instructions').click();
+  await page.getByTestId('instructions-dialog').waitFor();
+  await page.keyboard.press('Escape');
+  await until(async () => (await page.getByTestId('instructions-dialog').count()) === 0, 'the dialog closes');
+  await page.getByTestId('selection-bar').getByText('2 selected').waitFor();
   // A chip that hides a picked card drops it from the selection.
   await page.getByTestId('filter-needs-you').click();
   await page.getByTestId('selection-bar').getByText('1 selected').waitFor();

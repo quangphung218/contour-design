@@ -287,11 +287,15 @@ pub fn Projects() -> impl IntoView {
         {
             return;
         }
-        let active = document().active_element();
-        if active.as_ref().is_some_and(esc_belongs_to) {
+        // The key's target, not the focus now: a rename box takes its Esc
+        // first and is gone (the focus on the body) by the time it is here.
+        let target = ev
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+        if target.as_ref().is_some_and(esc_belongs_to) {
             return;
         }
-        let card = active
+        let card = target
             .as_ref()
             .and_then(|a| a.closest("[data-testid=project-card]").ok().flatten());
         page.selecting.set(false);
@@ -1346,7 +1350,9 @@ fn SelectFocus(page: Page, id: String) -> impl IntoView {
 }
 
 /// Whether an Esc pressed on `el` is for it, not for select mode: a field
-/// that takes text, or anything in a menu or a dialog.
+/// that takes text, or anything in a menu or a dialog. `el` may be out of
+/// the page already (its handler closed it); `closest` still walks the
+/// tree it was in.
 fn esc_belongs_to(el: &web_sys::Element) -> bool {
     let tag = el.tag_name().to_ascii_lowercase();
     let text_input = tag == "input"
