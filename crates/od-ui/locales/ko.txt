@@ -671,6 +671,7 @@ A11yRuleLabel = 레이블 없는 입력란
 A11yRuleLang = 페이지 언어 미지정
 A11yRuleHeading = 제목 수준 건너뜀
 A11yRuleTarget = 24×24 px보다 작은 터치 영역
+A11yMore = {0}개 이상 발견: 처음 {0}개만 표시합니다.
 DrawPen = 펜
 DrawBox = 상자
 DrawClear = 지우기

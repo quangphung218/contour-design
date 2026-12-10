@@ -670,6 +670,7 @@ A11yRuleLabel = Campo de formulário sem rótulo
 A11yRuleLang = Idioma da página não definido
 A11yRuleHeading = Nível de título pulado
 A11yRuleTarget = Área de toque menor que 24×24 px
+A11yMore = {0}+ encontrados: os primeiros {0} estão listados.
 DrawPen = Caneta
 DrawBox = Caixa
 DrawClear = Limpar

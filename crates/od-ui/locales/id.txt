@@ -671,6 +671,7 @@ A11yRuleLabel = Kolom formulir tanpa label
 A11yRuleLang = Bahasa halaman belum diatur
 A11yRuleHeading = Level judul terlewat
 A11yRuleTarget = Area ketuk lebih kecil dari 24×24 px
+A11yMore = Ditemukan {0}+: hanya {0} pertama yang ditampilkan.
 DrawPen = Pena
 DrawBox = Kotak
 DrawClear = Bersihkan

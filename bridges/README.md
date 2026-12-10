@@ -18,7 +18,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:snapshot` | `requestId`; `fullPage?`; `format?`: `svg` (default) or `png` | Replies `od:snapshot-result` |
 | `od:size-request` | | Replies `od:size` |
 | `od:locate` | `items`: `[{id, selector}]` (≤ 500) | Replies `od:located`, and again after every scroll or resize until the next `od:locate` |
-| `od:inspect` | `selector` | Replies `od:inspect-result` |
+| `od:inspect` | `selector`, `text?` | Replies `od:inspect-result`; with `text` (Find's match), `missing: true` when the element does not hold it |
 | `od:inspect-set` | `selector`, `prop`, `value` | Overrides one inline style property, then replies `od:inspect-result` |
 | `od:inspect-reset` | `selector?`, `prop?` | Undoes overrides of one property, one element, or (no `selector`) all |
 | `od:inspect-replay` | `items`: `[{selector, prop, value, tag, text}]` | Sets overrides again (the host replays its unsaved ones after a reload), only on an element that still has `tag` and `text` (`tag` alone when the selector ends in the element's own `[data-od-id]`); replies `od:inspect-replay-skipped` for the rest |
@@ -27,7 +27,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:palette` | `id`: `coral` `electric` `acid-forest` `risograph` `mono-noir`, or `null` | Recolors the page, or restores it; replies `od:palette-state` |
 | `od:tweaks-request` | | Replies `od:tweaks` |
 | `od:tweak-set` | `id`, `value` | Sets a declared tweak |
-| `od:mark` | `selector` (or `null`), `scroll?` | Outlines one element (scrolled into view with `scroll`: centred, or its top when taller than the frame) until the next mark |
+| `od:mark` | `selector` (or `null`), `scroll?`, `text?` | Outlines one element (scrolled into view with `scroll`: centred, or its top when taller than the frame) until the next mark; with `text` (Find's match, #563), only an element whose text or markup holds it, case and white space aside |
 | `od:layers-request` | | Replies `od:layers` |
 | `od:a11y-check` | `requestId` | Runs the accessibility check (`od-a11y.js`) on the page as it renders now; replies `od:a11y-result` |
 
@@ -62,7 +62,9 @@ window, so a page cannot drive itself through the protocol.
   The daemon runs the same file in Chrome for `od lint`, once per slide. Rules: `color-contrast` (colours through a
   canvas, so `oklch()`, `color()` and variables resolve; the background is the element's and its ancestors' laid over
   white; none when an image or gradient is behind), `image-alt`, `button-name`, `link-name`, `label`, `html-has-lang`,
-  `heading-order`, `target-size` (24×24 CSS px, with WCAG 2.5.8's exceptions: a link in running text, a control at the browser's own size (measured against a copy with `all: revert` in a hidden box taken out at once), and a small target whose 24 px circle meets no other target or small target's circle; a labelled field is left out too). Only what
+  `heading-order`, `target-size` (24×24 CSS px, with WCAG 2.5.8's exceptions: a link in running text, a control at the browser's own size (measured against a copy with `all: revert` in a hidden box taken out at once), and a small target whose 24 px circle meets no other target or small target's circle; a labelled field is left out too).
+  The spacing check reads only the targets in the 24 px cells near one, so a long page stays fast (#564). A rule
+  stops at 25 findings (`MAX_PER_RULE`); its last one then has `more: true`, shown as "25+". Only what
   renders is checked. Keep it ASCII (non-ASCII as `\u` escapes) and free of the closing script tag.
 
 - **Deck**: slides are top-level matches of `[data-od-slide], .slide, .reveal .slides > section`. A bare `.slide` inside an ARIA carousel (`aria-roledescription="carousel"` or `"slide"`) or a carousel library's box (`.carousel`, `.swiper`, `.slider`, `.splide`, `.glide`, `.slick-slider`, `.embla`, `.flickity-slider`) is not a slide, and bare `.slide`s make a deck only when they fill the page: one slide (layout size, before transforms) at least half the viewport wide, and a slide, the box holding them, or the slides stacked together at least half the page tall. Otherwise there is no `od:deck-ready`, and `od:slide` / `od:slide-state-request` do nothing. The active slide is the one marked `active`/`is-active`/`current`/`present`/`aria-current`/`data-active`, else the one covering most of the viewport. Navigation presses keys the deck already understands (Home, End, arrows), one step at a time; a deck that ignores keys is scrolled to the target slide.

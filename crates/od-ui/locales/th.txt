@@ -671,6 +671,7 @@ A11yRuleLabel = ช่องฟอร์มไม่มีป้ายกำก�
 A11yRuleLang = ไม่ได้ระบุภาษาของหน้า
 A11yRuleHeading = ข้ามระดับหัวข้อ
 A11yRuleTarget = พื้นที่แตะเล็กกว่า 24×24 px
+A11yMore = พบ {0}+ รายการ: แสดงเฉพาะ {0} รายการแรก
 DrawPen = ปากกา
 DrawBox = กล่อง
 DrawClear = ล้าง

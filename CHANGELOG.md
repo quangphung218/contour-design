@@ -19,6 +19,8 @@ All notable changes to Contour are recorded here. The format follows
 - Phone and Tablet previews keep 390×844 and 820×1180 at any window, zoom above 100%, show their size and clear the side-chat button (#559).
 - Undo data now lives in the data folder, not your project folder; files over 25 MB are not copied (#565).
 - A Redo that changes nothing because every file was edited since keeps the turn undone and says so (#569).
+- Find's Show in preview outlines only the element that holds the match, or none, when the page's parser moves tags (#563).
+- The accessibility check no longer freezes the app on long pages: 16,000 tap targets take under a second; a rule stopping shows 25+ (#564).
 
 ## [0.2.0-beta.89] - 2026-12-07
 

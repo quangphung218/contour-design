@@ -671,6 +671,7 @@ A11yRuleLabel = حقل نموذج بلا تسمية
 A11yRuleLang = لغة الصفحة غير محددة
 A11yRuleHeading = تخطي مستوى العنوان
 A11yRuleTarget = هدف لمس أصغر من 24×24 px
+A11yMore = تم العثور على {0}+: تُعرض أول {0} فقط.
 DrawPen = قلم
 DrawBox = مربع
 DrawClear = مسح

@@ -671,6 +671,7 @@ A11yRuleLabel = Campo de formulario sin etiqueta
 A11yRuleLang = Idioma de la página sin indicar
 A11yRuleHeading = Nivel de encabezado omitido
 A11yRuleTarget = Área táctil menor de 24×24 px
+A11yMore = Se encontraron {0}+: se muestran los primeros {0}.
 DrawPen = Lápiz
 DrawBox = Recuadro
 DrawClear = Limpiar

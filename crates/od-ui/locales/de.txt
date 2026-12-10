@@ -671,6 +671,7 @@ A11yRuleLabel = Formularfeld ohne Beschriftung
 A11yRuleLang = Seitensprache nicht angegeben
 A11yRuleHeading = Überschriftenebene übersprungen
 A11yRuleTarget = Tippziel kleiner als 24×24 px
+A11yMore = {0}+ gefunden: Die ersten {0} sind aufgeführt.
 DrawPen = Stift
 DrawBox = Rahmen
 DrawClear = Leeren

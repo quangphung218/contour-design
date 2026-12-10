@@ -670,6 +670,7 @@ A11yRuleLabel = Pole formularza bez etykiety
 A11yRuleLang = Nie podano języka strony
 A11yRuleHeading = Pominięty poziom nagłówka
 A11yRuleTarget = Obszar dotyku mniejszy niż 24×24 px
+A11yMore = Znaleziono {0}+: pokazano pierwsze {0}.
 DrawPen = Pióro
 DrawBox = Ramka
 DrawClear = Wyczyść

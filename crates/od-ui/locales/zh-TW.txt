@@ -671,6 +671,7 @@ A11yRuleLabel = 表單欄位缺少標籤
 A11yRuleLang = 未設定頁面語言
 A11yRuleHeading = 標題層級跳級
 A11yRuleTarget = 點按區域小於 24×24 px
+A11yMore = 發現 {0}+ 處：僅列出前 {0} 處。
 DrawPen = 畫筆
 DrawBox = 方框
 DrawClear = 清除

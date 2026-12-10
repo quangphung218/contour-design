@@ -37,7 +37,15 @@ pub struct LintFinding {
     /// What was measured, as text (`2.85:1, needs 4.5:1`; `16×16 px, needs 24×24`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measure: Option<String>,
+    /// The rule found more than [`A11Y_MAX_PER_RULE`] on the page and
+    /// stopped: this is the last finding listed ("25+", #564).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
+
+/// The findings the accessibility check keeps of one rule on one page or
+/// slide (`MAX_PER_RULE` in `bridges/od-a11y.js`).
+pub const A11Y_MAX_PER_RULE: usize = 25;
 
 /// Rule ids of the accessibility check (#527), run on the rendered page by
 /// `bridges/od-a11y.js`.
@@ -78,6 +86,16 @@ pub fn a11y_findings(pages: Vec<A11yPage>) -> Vec<LintFinding> {
     for (i, page) in pages.into_iter().enumerate() {
         for mut f in page.findings {
             if !seen.insert((f.id.clone(), f.selector.clone(), f.message.clone())) {
+                // A slide's rule that stopped, on an element named before:
+                // the rule's last finding listed says so.
+                if f.more
+                    && let Some(last) = out
+                        .iter_mut()
+                        .rev()
+                        .find(|o: &&mut LintFinding| o.id == f.id)
+                {
+                    last.more = true;
+                }
                 continue;
             }
             if deck {
@@ -123,6 +141,12 @@ pub fn render_a11y_for_agent(findings: &[LintFinding], error: Option<&str>) -> S
         }
         if let Some(snippet) = &f.snippet {
             lines.push(format!("  Snippet: `{snippet}`"));
+        }
+        if f.more {
+            lines.push(format!(
+                "  More: the check stopped at {A11Y_MAX_PER_RULE} `{}` findings{slide}; there are more. Fix the cause in the shared style or component, then check again.",
+                f.id
+            ));
         }
         lines.push(String::new());
     }
@@ -440,6 +464,57 @@ mod tests {
             findings: vec![a11y("label", "input")],
         }]);
         assert_eq!(one[0].slide, None);
+    }
+
+    /// #564: a rule that stopped says so on its last finding listed, also
+    /// when a deck's slide stopped on an element an earlier slide named.
+    #[test]
+    fn a_rule_that_stopped_says_so_once_its_findings_are_merged() {
+        let more = |id: &str, sel: &str| LintFinding {
+            more: true,
+            ..a11y(id, sel)
+        };
+        let f: LintFinding = serde_json::from_str(
+            r#"{"severity":"P2","id":"target-size","message":"m","fix":"f","more":true}"#,
+        )
+        .unwrap();
+        assert!(f.more);
+        assert!(
+            !serde_json::to_string(&a11y("label", "x"))
+                .unwrap()
+                .contains("more")
+        );
+        let got = a11y_findings(vec![
+            A11yPage {
+                findings: vec![
+                    a11y("target-size", "a:nth-of-type(1)"),
+                    a11y("label", "input"),
+                ],
+            },
+            A11yPage {
+                findings: vec![more("target-size", "a:nth-of-type(1)")],
+            },
+        ]);
+        let flags: Vec<_> = got.iter().map(|f| (f.id.as_str(), f.more)).collect();
+        assert_eq!(flags, [("target-size", true), ("label", false)]);
+        let block = render_a11y_for_agent(&got, None);
+        assert!(
+            block.contains(
+                "More: the check stopped at 25 `target-size` findings (slide 1); there are more."
+            ),
+            "{block}"
+        );
+        assert_eq!(block.matches("More:").count(), 1, "{block}");
+    }
+
+    /// The cap the script keeps is the one the contract and the UI name.
+    #[test]
+    fn the_scripts_cap_is_the_contracts() {
+        let js = include_str!("../../../bridges/od-a11y.js");
+        assert!(
+            js.contains(&format!("var MAX_PER_RULE = {A11Y_MAX_PER_RULE};")),
+            "bridges/od-a11y.js MAX_PER_RULE"
+        );
     }
 
     #[test]

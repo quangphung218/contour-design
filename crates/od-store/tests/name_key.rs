@@ -184,6 +184,12 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "an HTML tag name, not a file",
     ),
     (
+        "crates/od-preview/src/text_at.rs",
+        "bytes[i + 2..after].eq_ignore_ascii_case(name.as_bytes())",
+        Rule::FoldedCompare,
+        "an HTML end tag's name (`</p>`), not a file",
+    ),
+    (
         "crates/od-preview/src/source_patch.rs",
         "target.tag.eq_ignore_ascii_case(expected.trim())",
         Rule::FoldedCompare,

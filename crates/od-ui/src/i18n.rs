@@ -923,6 +923,7 @@ messages! {
     A11yRuleLang => "Page language not set", "Trang chưa khai báo ngôn ngữ";
     A11yRuleHeading => "Heading level skipped", "Tiêu đề nhảy cấp";
     A11yRuleTarget => "Tap target under 24×24 px", "Vùng bấm nhỏ hơn 24×24 px";
+    A11yMore => "{0}+ found: the first {0} are listed.", "Tìm thấy {0}+: chỉ liệt kê {0} cái đầu.";
     DrawPen => "Pen", "Bút";
     DrawBox => "Box", "Khung";
     DrawClear => "Clear", "Xoá nét";

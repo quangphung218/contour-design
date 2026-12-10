@@ -671,6 +671,7 @@ A11yRuleLabel = Űrlapmező címke nélkül
 A11yRuleLang = Az oldal nyelve nincs megadva
 A11yRuleHeading = Kihagyott címsorszint
 A11yRuleTarget = 24×24 px-nél kisebb érintési terület
+A11yMore = {0}+ találat: az első {0} látható.
 DrawPen = Toll
 DrawBox = Keret
 DrawClear = Törlés

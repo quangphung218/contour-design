@@ -31,11 +31,13 @@ const SETTLE: Duration = Duration::from_millis(200);
 
 /// What Find outlines in the preview: `selector` in `path`, once a frame
 /// other than `after` (the one shown when it was asked, another file's or
-/// the source view's) shows it.
+/// the source view's) shows it. `text` is the match, which the element
+/// must hold (#563).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
     pub path: String,
     pub selector: String,
+    pub text: String,
     pub after: Option<u32>,
 }
 
@@ -151,7 +153,8 @@ impl StudioCtx {
 
     /// Shows `path` rendered and outlines `selector` in it once its frame
     /// is there: Find's own outline, or Manual edit's pick when it is on.
-    pub(super) fn show_found(self, path: &str, selector: &str) {
+    /// Only an element that holds the match `text` is outlined.
+    pub(super) fn show_found(self, path: &str, selector: &str, text: &str) {
         let tool = self.tools.tool.get_untracked();
         if matches!(tool, Some(Tool::Comments | Tool::Inspect)) {
             self.set_tool(None);
@@ -161,6 +164,7 @@ impl StudioCtx {
         self.find.mark.set(Some(Mark {
             path: path.to_owned(),
             selector: selector.to_owned(),
+            text: text.to_owned(),
             after: (!shown_now).then(|| self.frame_ready.get_untracked()),
         }));
         self.show_code.set(false);
@@ -257,14 +261,14 @@ pub fn FindPanel(ctx: StudioCtx) -> impl IntoView {
         }
         if ctx.tools.tool.get_untracked() == Some(Tool::Manual) {
             find.mark.set(None);
-            ctx.manual_select(&mark.selector);
+            ctx.manual_select_found(&mark.selector, &mark.text);
             return;
         }
         let key = (mark.clone(), rev);
         if posted.get_value().as_ref() == Some(&key) {
             return;
         }
-        bridge::post_main(&pb::mark(Some(&mark.selector), true));
+        bridge::post_main(&pb::mark_holding(&mark.selector, &mark.text));
         posted.set_value(Some(key));
         if mark.after.is_some() {
             find.mark.set(Some(Mark {
@@ -418,6 +422,7 @@ fn FindRow(ctx: StudioCtx, hit: SearchHit) -> impl IntoView {
     };
     let show = hit.selector.clone().map(|selector| {
         let path = path.clone();
+        let text = matched.clone();
         view! {
             <button
                 type="button"
@@ -426,7 +431,7 @@ fn FindRow(ctx: StudioCtx, hit: SearchHit) -> impl IntoView {
                 data-tip=t(T::FindShowInPreview)
                 data-tip-pos="left"
                 data-testid="find-show"
-                on:click=move |_| ctx.show_found(&path, &selector)
+                on:click=move |_| ctx.show_found(&path, &selector, &text)
             >
                 {icon(Glyph::Eye)}
             </button>

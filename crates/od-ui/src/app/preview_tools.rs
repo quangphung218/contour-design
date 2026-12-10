@@ -1813,6 +1813,12 @@ fn A11ySection(ctx: StudioCtx) -> impl IntoView {
                                     {f.snippet.clone().map(|s| view! { <code class="snippet">{s}</code> })}
                                 </button>
                             </li>
+                            // The rule stopped here: there are more (#564).
+                            {f.more.then(|| view! {
+                                <li class="small muted" data-testid="a11y-more" data-rule=f.id.clone()>
+                                    {tf(T::A11yMore, &[&od_contracts::A11Y_MAX_PER_RULE.to_string()])}
+                                </li>
+                            })}
                         }
                     })
                     .collect_view()}

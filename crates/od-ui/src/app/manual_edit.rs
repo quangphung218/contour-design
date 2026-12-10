@@ -73,6 +73,10 @@ pub struct Manual {
     html: RwSignal<String>,
     /// Number of the latest element read; older answers are dropped.
     read_seq: StoredValue<u32>,
+    /// Find's match the picked element must hold, until the frame says
+    /// whether it does (#563): Find names the element from the source,
+    /// and the page's parser may have moved it.
+    found_text: StoredValue<Option<String>>,
     /// Which drafts are clean (match the source or were just written).
     book: StoredValue<mm::DraftBook>,
     /// Images uploaded from the Content tab and not written into a page
@@ -112,6 +116,7 @@ impl Manual {
             attrs: RwSignal::new(String::new()),
             html: RwSignal::new(String::new()),
             read_seq: StoredValue::new(0),
+            found_text: StoredValue::new(None),
             book: StoredValue::new(mm::DraftBook::default()),
             uploaded: StoredValue::new(Vec::new()),
             kept: RwSignal::new(BTreeMap::new()),
@@ -138,6 +143,7 @@ impl Manual {
         self.read_seq.update_value(|n| *n = n.wrapping_add(1));
         self.layers.set(Vec::new());
         self.selected.set(None);
+        self.found_text.set_value(None);
         self.element.set(None);
         self.history.update(History::clear);
         self.error.set(None);
@@ -157,6 +163,21 @@ impl Manual {
             self.book.set_value(k.book);
             self.tab.set(k.tab);
         }
+    }
+
+    /// The frame answered whether the picked element is there (`missing`
+    /// or not); `true` when it was Find's pick and does not hold the match:
+    /// then none is picked, rather than the wrong one, and no reload asks
+    /// again (#563). Once answered, what it holds may change (an edit).
+    fn found_answered(self, missing: bool) -> bool {
+        let was_found = self.found_text.get_value().is_some();
+        self.found_text.set_value(None);
+        if was_found && missing {
+            self.selected.set(None);
+            self.element.set(None);
+            return true;
+        }
+        false
     }
 
     /// Files with a change typed and not applied, `shown` the file on
@@ -343,6 +364,7 @@ impl StudioCtx {
     pub(super) fn leave_manual(self) {
         let m = self.tools.manual;
         m.selected.set(None);
+        m.found_text.set_value(None);
         m.element.set(None);
         bridge::post_main(&pb::mark(None, false));
     }
@@ -351,15 +373,23 @@ impl StudioCtx {
     /// reload): read the layers and the picked element again.
     pub(super) fn manual_ready(self) {
         bridge::post_main(&pb::layers_request());
-        if let Some(sel) = self.tools.manual.selected.get_untracked() {
-            bridge::post_main(&pb::mark(Some(&sel), false));
-            bridge::post_main(&pb::inspect(&sel));
+        let m = self.tools.manual;
+        if let Some(sel) = m.selected.get_untracked() {
+            if let Some(text) = m.found_text.get_value() {
+                // Still to be told whether it holds Find's match: ask so.
+                bridge::post_main(&pb::mark_holding(&sel, &text));
+                bridge::post_main(&pb::inspect_holding(&sel, &text));
+            } else {
+                bridge::post_main(&pb::mark(Some(&sel), false));
+                bridge::post_main(&pb::inspect(&sel));
+            }
         }
     }
 
     /// An element picked in the preview or the layer list.
     pub(super) fn manual_select(self, selector: &str) {
         let m = self.tools.manual;
+        m.found_text.set_value(None);
         m.selected.set(Some(selector.to_owned()));
         m.element.set(None);
         m.error.set(None);
@@ -367,11 +397,29 @@ impl StudioCtx {
         self.inspect(selector);
     }
 
+    /// Find's pick of `selector`, which must hold the match `text`: the
+    /// frame answers missing for another element, and then none is
+    /// picked (#563).
+    pub(super) fn manual_select_found(self, selector: &str, text: &str) {
+        let m = self.tools.manual;
+        m.selected.set(Some(selector.to_owned()));
+        m.found_text.set_value(Some(text.to_owned()));
+        m.element.set(None);
+        m.error.set(None);
+        bridge::post_main(&pb::mark_holding(selector, text));
+        self.tools.extracted.set(None);
+        bridge::post_main(&pb::inspect_holding(selector, text));
+    }
+
     /// The frame answered the inspect of the picked element: read it from
     /// the source, as the preview showed it.
     pub(super) fn manual_inspected(self, i: &Inspected) {
         let m = self.tools.manual;
         if m.selected.get_untracked().as_deref() != Some(i.selector.as_str()) {
+            return;
+        }
+        if m.found_answered(i.missing) {
+            bridge::post_main(&pb::mark(None, false));
             return;
         }
         if i.missing {
@@ -1112,6 +1160,42 @@ mod forget_tests {
             assert_eq!(m.tab.get_untracked(), Tab::Html);
             assert!(m.unapplied(), "still to apply, on a.html");
             assert_eq!(m.unapplied_files(Some("a.html")), ["a.html"]);
+        });
+    }
+
+    /// #563: Find's pick of an element that does not hold the match is
+    /// dropped, so a reload (`manual_ready`) does not pick it again without
+    /// the match; once it held the match, a later "missing" is the usual one.
+    #[test]
+    fn finds_pick_of_another_element_is_dropped() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let m = Manual::new();
+            m.selected.set(Some("div:nth-of-type(1)".to_owned()));
+            m.found_text.set_value(Some("49 USD".to_owned()));
+            assert!(m.found_answered(true));
+            assert!(m.selected.get_untracked().is_none());
+            assert!(m.found_text.get_value().is_none());
+
+            m.selected.set(Some("div:nth-of-type(2)".to_owned()));
+            m.found_text.set_value(Some("49 USD".to_owned()));
+            assert!(!m.found_answered(false), "it holds the match");
+            assert!(m.found_text.get_value().is_none(), "asked once");
+            assert!(
+                !m.found_answered(true),
+                "an edit took it away: missing as usual"
+            );
+            assert_eq!(
+                m.selected.get_untracked().as_deref(),
+                Some("div:nth-of-type(2)")
+            );
+
+            m.found_text.set_value(Some("x".to_owned()));
+            m.forget(None, None);
+            assert!(
+                m.found_text.get_value().is_none(),
+                "another file: no match to hold"
+            );
         });
     }
 
