@@ -212,6 +212,7 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::TurnNotUndoable => t(match p("reason") {
             Some("running") => Msg::ErrTurnRunning,
             Some("overlapped") => Msg::ErrTurnOverlapped,
+            Some("changed_since") => Msg::ErrTurnChangedSince,
             _ => Msg::ErrTurnNotUndoable,
         })
         .to_owned(),
