@@ -149,7 +149,7 @@ test('PRJ-10', 'Opening a folder that does not exist shows an error and creates 
   const before = (await listProjects(d)).length;
   const { page } = await newPage();
   await page.goto(d.base + '/projects');
-  await page.getByTestId('open-folder').click();
+  await page.getByTestId('import-menu').click(); await page.getByTestId('open-folder').click();
   await page.getByTestId('folder-path').fill('/no/such/folder/anywhere');
   await page.getByTestId('folder-import').click();
   await page.locator('[role="alert"], .error').filter({ hasText: /exist|found|folder|directory/i }).first().waitFor({ timeout: 8000 });
@@ -162,7 +162,7 @@ test('PRJ-11', 'Opening an existing folder uses its files in place', async ({ d,
   try {
     const { page } = await newPage();
     await page.goto(d.base + '/projects');
-    await page.getByTestId('open-folder').click();
+    await page.getByTestId('import-menu').click(); await page.getByTestId('open-folder').click();
     await page.getByTestId('folder-path').fill(dir);
     await page.getByTestId('folder-import').click();
     await page.waitForURL('**/projects/*');

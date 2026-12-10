@@ -1,14 +1,16 @@
-//! Projects page (spec 1.1): grid and list views with the run
-//! status of each project, type filter, sort, "Recently viewed", search over
-//! projects and conversations, multi-select delete, rename, duplicate,
-//! project instructions, the new-project panel, Claude Design ZIP import
-//! and "Open folder" (the native picker on desktop, a path field in a
-//! browser).
+//! Projects page (spec 1.1, #568): grid and list views with a status chip
+//! on every card, a cover that shows the brief of a project with no page
+//! yet, one row of filter chips with counts (state and type), sort (with
+//! "Last opened"), search over projects and conversations, multi-select
+//! delete (⋯ ▸ Select…), rename, duplicate, project instructions, the
+//! new-project panel, and Import ▾: Claude Design ZIP and "Open folder"
+//! (the native picker on desktop, a path field in a browser).
 
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
 use super::lib_ui::{CardCheck, KindLabel, Modal, MoreMenu, danger_item, menu_item};
-use super::manage::{self, RunState, Sort, Tag};
+use super::manage::{self, CardState, Filter, RunState, Sort, Tag};
+use super::menu_scrim::MenuScrim;
 use super::new_project::NewProjectPanel;
 use super::tasks::{Tasks, live};
 use super::{ago, api, desktop};
@@ -58,12 +60,6 @@ impl View {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Collection {
-    All,
-    Recent,
-}
-
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Hit {
@@ -97,7 +93,14 @@ struct ViewsResponse {
 #[derive(Clone, Copy)]
 struct Page {
     projects: RwSignal<Option<Vec<Project>>>,
+    /// Every project's run state, read every few seconds: the chips on the
+    /// cards and the counts follow it.
     statuses: RwSignal<BTreeMap<String, manage::Status>>,
+    /// The states a state chip filters by: the ones read when the chip was
+    /// picked or the list loaded, not each poll. A poll that moved a card
+    /// out of the chip would rebuild every card, and a rename being typed
+    /// or a delete being asked on one would go.
+    filter_states: RwSignal<BTreeMap<String, manage::Status>>,
     selecting: RwSignal<bool>,
     selected: RwSignal<BTreeSet<String>>,
     error: RwSignal<Option<String>>,
@@ -112,6 +115,9 @@ struct Page {
     /// second Duplicate until the daemon answers. Here, not in the card:
     /// a reload meanwhile builds the cards again.
     duplicating: RwSignal<BTreeSet<String>>,
+    /// The card whose ⋯ ▸ Select… started select mode: its box takes the
+    /// focus once it is there, then this clears.
+    select_focus: RwSignal<Option<String>>,
     /// The page's tasks: a row's work that ends in a reload runs here, as
     /// the reload replaces the rows.
     tasks: Tasks,
@@ -123,16 +129,36 @@ impl Page {
             match api::get::<ProjectsResponse>("/api/projects").await {
                 Ok(r) => {
                     self.projects.set(Some(r.projects));
-                    self.statuses.set(manage::fetch_statuses().await);
+                    self.take_statuses(manage::fetch_statuses().await);
+                    self.snapshot_states();
                 }
                 Err(e) => self.error.set(Some(e.to_string())),
             }
         });
     }
 
-    /// The state the card of `id` shows, if any (`manage::card_badge`).
-    fn badge(self, id: &str) -> Option<RunState> {
-        self.statuses.with(|s| s.get(id).and_then(|s| s.on_card()))
+    /// Keeps the states read, when read and changed: a failed read keeps
+    /// the last ones, and the same ones again wake nothing.
+    fn take_statuses(self, read: Option<BTreeMap<String, manage::Status>>) {
+        if let Some(read) = read
+            && self.statuses.with_untracked(|s| *s != read)
+        {
+            self.statuses.set(read);
+        }
+    }
+
+    /// A state chip filters by the states read now.
+    fn snapshot_states(self) {
+        let now = self.statuses.get_untracked();
+        if self.filter_states.with_untracked(|s| *s != now) {
+            self.filter_states.set(now);
+        }
+    }
+
+    /// The run state of the card of `id`; a project with none never ran.
+    fn state(self, id: &str) -> RunState {
+        self.statuses
+            .with(|s| s.get(id).map_or(RunState::NotStarted, |s| s.state))
     }
 }
 
@@ -142,12 +168,14 @@ pub fn Projects() -> impl IntoView {
     let page = Page {
         projects: RwSignal::new(None),
         statuses: RwSignal::new(BTreeMap::new()),
+        filter_states: RwSignal::new(BTreeMap::new()),
         selecting: RwSignal::new(false),
         selected: RwSignal::new(BTreeSet::new()),
         error: RwSignal::new(None),
         fresh: RwSignal::new(None),
         refocus: RwSignal::new(None),
         duplicating: RwSignal::new(BTreeSet::new()),
+        select_focus: RwSignal::new(None),
         tasks: Tasks::here(),
     };
     let tasks = page.tasks;
@@ -155,19 +183,19 @@ pub fn Projects() -> impl IntoView {
     // Stops while the window is hidden; shown again, it reads at once (#389).
     super::visible::every_shown(STATUS_POLL, move || {
         tasks.spawn(async move {
-            page.statuses.set(manage::fetch_statuses().await);
+            page.take_statuses(manage::fetch_statuses().await);
         });
     })
     .until_cleanup();
 
     let query = RwSignal::new(String::new());
-    let tag = RwSignal::new(None::<Tag>);
+    let filter = RwSignal::new(Filter::All);
     let sort = RwSignal::new(Sort::parse(&manage::stored(SORT_KEY).unwrap_or_default()));
     let view = RwSignal::new(View::parse(&manage::stored(VIEW_KEY).unwrap_or_default()));
-    let collection = RwSignal::new(Collection::All);
     let recent = RwSignal::new(Vec::<String>::new());
     let hits = RwSignal::new(Vec::<Hit>::new());
     let panel = RwSignal::new(false);
+    let import_open = RwSignal::new(false);
     let confirm_bulk = RwSignal::new(false);
     // The projects the trash could not take, selected, wait for the
     // user's word to go for good (#449).
@@ -197,8 +225,10 @@ pub fn Projects() -> impl IntoView {
             }
         });
     });
+    // "Last opened" orders by the Studios opened last, read when picked
+    // (also when it was the sort saved).
     Effect::new(move |_| {
-        if collection.get() == Collection::Recent {
+        if sort.get() == Sort::LastOpened {
             tasks.spawn(async move {
                 if let Ok(r) = api::get::<ViewsResponse>("/api/recently-viewed").await {
                     recent.set(r.views.into_iter().map(|v| v.project_id).collect());
@@ -207,16 +237,85 @@ pub fn Projects() -> impl IntoView {
         }
     });
 
+    // A state chip reads `filter_states`, not the live states: see there.
     let shown = Memo::new(move |_| {
         let list = page.projects.get()?;
-        let mut out = manage::filtered(&list, tag.get(), &query.get(), sort.get());
-        if collection.get() == Collection::Recent {
-            let order = recent.get();
-            out.retain(|p| order.contains(&p.id));
-            out.sort_by_key(|p| order.iter().position(|id| id == &p.id));
+        let mut out = manage::filtered(&list, None, &query.get(), sort.get());
+        if sort.get() == Sort::LastOpened {
+            recent.with(|r| manage::by_last_opened(&mut out, r));
+        }
+        let f = filter.get();
+        if f.by_state() {
+            page.filter_states.with(|s| out.retain(|p| f.matches(p, s)));
+        } else if f != Filter::All {
+            out.retain(|p| f.matches(p, &BTreeMap::new()));
         }
         Some(out)
     });
+    // The count of each chip, from the live states.
+    let counts = Memo::new(move |_| {
+        page.projects.with(|p| {
+            let list = p.as_deref().unwrap_or_default();
+            page.statuses.with(|s| Filter::counts(list, s))
+        })
+    });
+    // A selected card the filter or the search hides is no longer
+    // selected: a delete takes only what the user sees.
+    Effect::new(move |_| {
+        let Some(list) = shown.get() else {
+            return;
+        };
+        let hidden = page
+            .selected
+            .with_untracked(|sel| sel.iter().any(|id| !list.iter().any(|p| &p.id == id)));
+        if hidden {
+            page.selected
+                .update(|sel| sel.retain(|id| list.iter().any(|p| &p.id == id)));
+        }
+    });
+    let pick_filter = move |f: Filter| {
+        page.snapshot_states();
+        filter.set(f);
+    };
+    // Esc leaves select mode, unless the key is for a field, a menu or a
+    // dialog (they take it first, `MenuScrim` in the capture phase).
+    let esc = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() != "Escape"
+            || ev.default_prevented()
+            || ev.is_composing()
+            || !page.selecting.get_untracked()
+        {
+            return;
+        }
+        // The key's target, not the focus now: a rename box takes its Esc
+        // first and is gone (the focus on the body) by the time it is here.
+        let target = ev
+            .target()
+            .and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+        if target.as_ref().is_some_and(esc_belongs_to) {
+            return;
+        }
+        let card = target
+            .as_ref()
+            .and_then(|a| a.closest("[data-testid=project-card]").ok().flatten());
+        page.selecting.set(false);
+        page.selected.set(BTreeSet::new());
+        confirm_bulk.set(false);
+        bulk_for_good.set(false);
+        // The focus stays on the card it was on: its ⋯ button, as the box
+        // it was on goes.
+        if let Some(menu) = card
+            .and_then(|c| {
+                c.query_selector("[data-testid=project-card-menu]")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|m| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(m).ok())
+        {
+            let _ = menu.focus();
+        }
+    });
+    on_cleanup(move || esc.remove());
 
     // Imports `dir` and opens its Studio.
     let nav = navigate.clone();
@@ -285,7 +384,16 @@ pub fn Projects() -> impl IntoView {
     };
 
     let delete_selected = move |permanent: bool| {
-        let ids: Vec<String> = page.selected.get_untracked().into_iter().collect();
+        // Only the cards shown (the prune above keeps it so).
+        let ids: Vec<String> = shown.with_untracked(|list| {
+            page.selected.with_untracked(|sel| {
+                list.iter()
+                    .flatten()
+                    .filter(|p| sel.contains(&p.id))
+                    .map(|p| p.id.clone())
+                    .collect()
+            })
+        });
         confirm_bulk.set(false);
         bulk_for_good.set(false);
         let total = ids.len();
@@ -376,27 +484,46 @@ pub fn Projects() -> impl IntoView {
                         node_ref=zip_input
                         on:change=live(on_zip)
                     />
-                    <button
-                        class="btn"
-                        data-testid="import-zip"
-                        data-tip=t(T::ImportZipTitle)
-                        disabled=move || importing.get()
-                        on:click=move |_| {
-                            if let Some(input) = zip_input.get_untracked() {
-                                input.click();
-                            }
-                        }
-                    >
-                        {move || if importing.get() {
-                            view! { <span class="spinner"></span>{t(T::ImportingZip)} }.into_any()
-                        } else {
-                            view! { {icon(Glyph::Zip)}{t(T::ImportZip)} }.into_any()
-                        }}
-                    </button>
-                    <button class="btn" data-testid="open-folder" aria-expanded=move || path_field.with(Option::is_some).to_string() on:click=open_folder>
-                        {icon(Glyph::FolderOpen)}
-                        {t(T::OpenFolder)}
-                    </button>
+                    // Import ZIP and Open folder, behind one button (#568).
+                    <div class="menu-wrap">
+                        <button
+                            class="btn"
+                            class:active=move || import_open.get()
+                            data-testid="import-menu"
+                            aria-haspopup="menu"
+                            aria-expanded=move || import_open.get().to_string()
+                            disabled=move || importing.get()
+                            on:click=move |_| import_open.update(|o| *o = !*o)
+                        >
+                            {move || if importing.get() {
+                                view! { <span class="spinner"></span>{t(T::ImportingZip)} }.into_any()
+                            } else {
+                                view! { {icon(Glyph::Add)}{t(T::ImportMenu)}{icon(Glyph::ChevronDown)} }.into_any()
+                            }}
+                        </button>
+                        <Show when=move || import_open.get()>
+                            <MenuScrim on_close=move || import_open.set(false)/>
+                            <div class="menu" role="menu" data-testid="import-menu-list" aria-label=t(T::ImportMenu)
+                                on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
+                                <button class="menu-item" role="menuitem" data-testid="import-zip" data-tip=t(T::ImportZipTitle)
+                                    on:click=move |_| {
+                                        import_open.set(false);
+                                        if let Some(input) = zip_input.get_untracked() {
+                                            input.click();
+                                        }
+                                    }>
+                                    {icon(Glyph::Zip)}{t(T::ImportZip)}
+                                </button>
+                                <button class="menu-item" role="menuitem" data-testid="open-folder"
+                                    on:click={
+                                        let open_folder = open_folder.clone();
+                                        move |ev| { import_open.set(false); open_folder(ev); }
+                                    }>
+                                    {icon(Glyph::FolderOpen)}{t(T::OpenFolder)}
+                                </button>
+                            </div>
+                        </Show>
+                    </div>
                     <button class="btn primary" data-testid="new-project" aria-haspopup="dialog" on:click=move |_| panel.set(true)>
                         {icon(Glyph::Add)}{t(T::NewProject)}
                     </button>
@@ -436,20 +563,10 @@ pub fn Projects() -> impl IntoView {
             }}
 
             <div class="projects-toolbar">
-                <div class="segmented small" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::ProjectCollections)>
-                    <button class="seg" role="tab" data-testid="collection-all"
-                        aria-selected=move || (collection.get() == Collection::All).to_string() tabindex=move || super::focus::roving(collection.get() == Collection::All)
-                        class:active=move || collection.get() == Collection::All
-                        on:click=move |_| collection.set(Collection::All)>{t(T::CollectionAll)}</button>
-                    <button class="seg" role="tab" data-testid="collection-recent"
-                        aria-selected=move || (collection.get() == Collection::Recent).to_string() tabindex=move || super::focus::roving(collection.get() == Collection::Recent)
-                        class:active=move || collection.get() == Collection::Recent
-                        on:click=move |_| collection.set(Collection::Recent)>{t(T::CollectionRecent)}</button>
-                </div>
                 <label class="search-field grow">
                     {icon(Glyph::Search)}
                     <input
-                        class="input small"
+                        class="input"
                         type="search"
                         data-testid="project-search"
                         aria-label=t(T::SearchProjects)
@@ -458,19 +575,41 @@ pub fn Projects() -> impl IntoView {
                         on:input=live(move |ev| query.set(event_target_value(&ev)))
                     />
                 </label>
-                <select
-                    class="small select-auto"
-                    data-testid="project-type-filter"
-                    aria-label=t(T::FilterByType)
-                    on:change=live(move |ev| tag.set(Tag::parse(&event_target_value(&ev))))
-                >
-                    <option value="" selected=move || tag.get().is_none()>{t(T::AnyType)}</option>
-                    {Tag::ALL.into_iter().map(|tg| view! {
-                        <option value=tg.id() selected=move || tag.get() == Some(tg)>{tg.label()}</option>
+                <div class="segmented icons" role="group" aria-label=t(T::ViewMode)>
+                    {view_button(View::Grid, Glyph::Grid, T::ViewGrid)}
+                    {view_button(View::List, Glyph::List, T::ViewList)}
+                </div>
+            </div>
+            <div class="projects-filters">
+                // One choice: a state or a type (#568). Each chip says how
+                // many projects it holds, 0 too.
+                <div class="chips filter-chips" role="radiogroup" aria-label=t(T::ProjectFilters)
+                    data-testid="project-filters"
+                    on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                    {Filter::CHIPS.into_iter().enumerate().map(|(i, f)| {
+                        let count = move || counts.with(|c| c[i]);
+                        let on = move || filter.get() == f;
+                        // Outside `view!`: a `>` in an attribute ends the tag.
+                        let shown = move || i < Filter::ALWAYS || count() != 0 || on();
+                        view! {
+                            <Show when=shown>
+                                <button class="chip" role="radio" data-testid=format!("filter-{}", f.id())
+                                    aria-checked=move || on().to_string()
+                                    tabindex=move || super::focus::roving(on())
+                                    on:click=move |_| pick_filter(f)>
+                                    {match f {
+                                        Filter::State(s) => Some(icon(s.glyph())),
+                                        _ => None,
+                                    }}
+                                    {f.label()}
+                                    <span class="chip-count" data-testid="filter-count">{count}</span>
+                                </button>
+                            </Show>
+                        }
                     }).collect_view()}
-                </select>
+                </div>
                 <select
-                    class="small select-auto"
+                    class="sort-select"
                     data-testid="project-sort"
                     aria-label=t(T::SortBy)
                     on:change=live(move |ev| {
@@ -483,23 +622,6 @@ pub fn Projects() -> impl IntoView {
                         <option value=s.id() selected=move || sort.get() == s>{s.label()}</option>
                     }).collect_view()}
                 </select>
-                <div class="segmented small icons" role="group" aria-label=t(T::ViewMode)>
-                    {view_button(View::Grid, Glyph::Grid, T::ViewGrid)}
-                    {view_button(View::List, Glyph::List, T::ViewList)}
-                </div>
-                <button
-                    class="btn small"
-                    data-testid="select-mode"
-                    aria-pressed=move || page.selecting.get().to_string()
-                    on:click=move |_| {
-                        page.selecting.update(|s| *s = !*s);
-                        page.selected.set(BTreeSet::new());
-                        confirm_bulk.set(false);
-                        bulk_for_good.set(false);
-                    }
-                >
-                    {icon(Glyph::MultiSelect)}{t(T::SelectMode)}
-                </button>
             </div>
 
             <Show when=move || page.selecting.get()>
@@ -551,14 +673,29 @@ pub fn Projects() -> impl IntoView {
                 }.into_any(),
                 (Some(list), _) if list.is_empty() => {
                     let none_at_all = page.projects.with(|p| p.as_ref().is_some_and(Vec::is_empty));
-                    view! {
-                        <div class="empty-state">
-                            <span class="empty-icon">{icon(Glyph::Projects)}</span>
-                            <strong>{if none_at_all { t(T::ProjectsEmptyTitle) } else { t(T::NoProjectsMatch) }}</strong>
-                            {none_at_all.then(|| view! {
+                    if none_at_all {
+                        return view! {
+                            <div class="empty-state">
+                                <span class="empty-icon">{icon(Glyph::Projects)}</span>
+                                <strong>{t(T::ProjectsEmptyTitle)}</strong>
                                 <p>{t(T::ProjectsEmptyBody)}</p>
                                 <A href="/" attr:class="btn primary">{icon(Glyph::Add)}{t(T::NewProject)}</A>
-                            })}
+                            </div>
+                        }.into_any();
+                    }
+                    // A chip or a search with nothing in it: what it would
+                    // hold, and the way back to every project.
+                    let f = filter.get();
+                    let hint = if query.with(|q| q.trim().is_empty()) { f.empty_hint() } else { Filter::All.empty_hint() };
+                    view! {
+                        <div class="empty-state" data-testid="projects-empty-filter">
+                            <span class="empty-icon">{icon(Glyph::Projects)}</span>
+                            <strong>{t(T::NoProjectsMatch)}</strong>
+                            <p>{hint}</p>
+                            <button class="btn" data-testid="filter-show-all" on:click=move |_| {
+                                query.set(String::new());
+                                pick_filter(Filter::All);
+                            }>{t(T::ShowAllProjects)}</button>
                         </div>
                     }.into_any()
                 }
@@ -642,10 +779,16 @@ fn SearchHits(hits: RwSignal<Vec<Hit>>, query: RwSignal<String>) -> impl IntoVie
 
 /// A project's cover: its film's middle frame when the project's entry is a
 /// video (a Motion render, UI-013), else its entry page (`entryFile` from
-/// the list) rendered small once it scrolls into view, else the kind's icon.
+/// the list) rendered small once it scrolls into view, else its brief
+/// (`manage::brief_of`) on a tint of its own, with a line on its run state
+/// when `state` is given (#568). Public for Home (#567).
 #[component]
-fn ProjectCover(project: Project) -> impl IntoView {
-    let glyph = Tag::of(&project).glyph();
+pub fn ProjectCover(
+    project: Project,
+    /// The run state the brief cover speaks of; none for no such line.
+    #[prop(optional, into)]
+    state: Option<Signal<RunState>>,
+) -> impl IntoView {
     let raw = |path: &str| {
         format!(
             "/api/projects/{}/raw/{}",
@@ -660,6 +803,8 @@ fn ProjectCover(project: Project) -> impl IntoView {
         .and_then(|m| m.entry_file.as_deref())
         .filter(|f| is_video_path(f))
         .map(raw);
+    let brief = manage::brief_of(&project);
+    let tint = cover_tint(&project.id);
     // A film that is gone or will not decode falls back to the page.
     let film_failed = RwSignal::new(false);
     view! {
@@ -673,10 +818,33 @@ fn ProjectCover(project: Project) -> impl IntoView {
                         on:error=move |_| film_failed.set(true)></video>
                 }.into_any(),
                 (None, Some(src)) => view! { <LazyFrame src=src/> }.into_any(),
-                (None, None) => view! { <span class="cover-glyph">{icon(glyph)}</span> }.into_any(),
+                (None, None) => {
+                    let brief = brief.clone();
+                    view! {
+                        <span class=format!("brief-cover tint-{tint}") data-testid="project-brief-cover">
+                            {match brief {
+                                Some(b) => view! { <span class="brief-text">{format!("\u{201c}{b}\u{201d}")}</span> }.into_any(),
+                                None => view! { <span class="brief-text empty">{t(T::NoBriefYet)}</span> }.into_any(),
+                            }}
+                            {state.map(|st| view! {
+                                <span class="brief-line" data-testid="project-brief-line">
+                                    {move || icon(CardState::of(st.get()).glyph())}
+                                    <span>{move || CardState::of(st.get()).cover_line()}</span>
+                                </span>
+                            })}
+                        </span>
+                    }.into_any()
+                }
             }}
         </span>
     }
+}
+
+/// One of the four cover tints, the same for a project every time.
+fn cover_tint(id: &str) -> u32 {
+    id.bytes()
+        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)))
+        % 4
 }
 
 /// Seeks a cover film to its middle: a Motion film fades in from a dark
@@ -722,17 +890,25 @@ fn is_video_path(path: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
-/// The run-state badge of a card.
+/// The status chip of a card: one of the five words of
+/// [`CardState`], with the run state itself in `data-status`. Public for
+/// Home (#567).
 #[component]
 pub fn StatusBadge(#[prop(into)] state: Signal<RunState>) -> impl IntoView {
+    let chip = move || CardState::of(state.get());
     view! {
         <span
-            class=move || format!("{} run-status", state.get().badge_class())
+            class=move || format!("{} status-chip", chip().badge_class())
             data-testid="project-status"
             data-status=move || state.get().as_str()
+            data-chip=move || chip().id()
         >
-            {move || (state.get() == RunState::Running).then(|| view! { <span class="status-dot" aria-hidden="true"></span> })}
-            {move || state.get().label()}
+            {move || if chip() == CardState::Running {
+                view! { <span class="status-dot" aria-hidden="true"></span> }.into_any()
+            } else {
+                icon(chip().glyph()).into_any()
+            }}
+            {move || chip().label()}
         </span>
     }
 }
@@ -752,7 +928,7 @@ pub fn RecentStrip() -> impl IntoView {
             .map(|r| r.projects)
             .unwrap_or_default();
         projects.set(Some(list));
-        statuses.set(manage::fetch_statuses().await);
+        statuses.set(manage::fetch_statuses().await.unwrap_or_default());
     });
     view! {
         <section class="home-section" data-testid="recent-projects">
@@ -878,7 +1054,7 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
     let imported = project.metadata.as_ref().and_then(|m| m.base_dir.clone());
     let is_imported = imported.is_some();
     let updated = project.updated_at;
-    let badge = Memo::new(move |_| page.badge(&id.get_value()));
+    let state = Memo::new(move |_| page.state(&id.get_value()));
     let menu_open = RwSignal::new(false);
     let checked = move || page.selected.with(|s| s.contains(&id.get_value()));
     let toggle_select = move || {
@@ -1018,9 +1194,10 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                 // Only in select mode, so the box shows on every card.
                 <CardCheck label=t(T::SelectProject) testid="project-select" checked=Signal::derive(checked)
                     shown=true on_toggle=Callback::new(move |()| toggle_select())/>
+                <SelectFocus page=page id=id.get_value()/>
             </Show>
             <A href=href attr:class="cover-link" attr:tabindex="-1" attr:aria-hidden="true">
-                <ProjectCover project=project.clone()/>
+                <ProjectCover project=project.clone() state=state/>
             </A>
             <div class="project-body">
                 {move || {
@@ -1056,8 +1233,9 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                     }
                 }}
                 <div class="project-meta">
+                    // Every card, one chip (#568).
+                    <StatusBadge state=state/>
                     <KindLabel glyph=tag.glyph() text=tag.label() testid="project-tag"/>
-                    {move || badge.get().map(|s| view! { <StatusBadge state=s/> })}
                     {move || copying().then(|| view! {
                         <span class="muted" role="status" data-testid="project-duplicating">
                             <span class="spinner"></span>{t(T::Duplicating)}
@@ -1080,6 +1258,14 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                             on:click=move |ev| { menu_open.set(false); duplicate(ev); }>
                             {icon(Glyph::Duplicate)}{t(T::Duplicate)}
                         </button>
+                        // Starts multi-select with this card picked; its box
+                        // takes the focus (`Space` picks, `Esc` leaves).
+                        {menu_item(Glyph::MultiSelect, t(T::SelectProjects), "project-select-item", move |_| {
+                            menu_open.set(false);
+                            page.selected.set(BTreeSet::from([id.get_value()]));
+                            page.selecting.set(true);
+                            page.select_focus.set(Some(id.get_value()));
+                        })}
                         <div class="menu-sep"></div>
                         {danger_item(Glyph::Delete, t(T::Delete), "project-delete", move |_| { menu_open.set(false); confirming.set(true); })}
                     </MoreMenu>
@@ -1131,6 +1317,59 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
             </Show>
         </article>
     }
+}
+
+/// Put beside a card's select box: when ⋯ ▸ Select… on this card started
+/// select mode, the box takes the focus once it is mounted, after the menu
+/// closed and gave the focus back to ⋯ (an Effect, not a frame later: a
+/// list built again keeps its nodes, so a frame may find another card).
+#[component]
+fn SelectFocus(page: Page, id: String) -> impl IntoView {
+    let anchor = NodeRef::<leptos::html::Span>::new();
+    Effect::new(move |_| {
+        let Some(el) = anchor.get() else {
+            return;
+        };
+        if page.select_focus.get().as_deref() != Some(id.as_str()) {
+            return;
+        }
+        page.select_focus.set(None);
+        let input = web_sys::Element::from(el)
+            .parent_element()
+            .and_then(|card| {
+                card.query_selector("[data-testid=project-select]")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|i| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(i).ok());
+        if let Some(input) = input {
+            let _ = input.focus();
+        }
+    });
+    view! { <span hidden node_ref=anchor></span> }
+}
+
+/// Whether an Esc pressed on `el` is for it, not for select mode: a field
+/// that takes text, or anything in a menu or a dialog. `el` may be out of
+/// the page already (its handler closed it); `closest` still walks the
+/// tree it was in.
+fn esc_belongs_to(el: &web_sys::Element) -> bool {
+    let tag = el.tag_name().to_ascii_lowercase();
+    let text_input = tag == "input"
+        && !matches!(
+            el.get_attribute("type").as_deref(),
+            Some("checkbox" | "radio" | "button" | "submit")
+        );
+    text_input
+        || matches!(tag.as_str(), "textarea" | "select")
+        || el
+            .get_attribute("contenteditable")
+            .is_some_and(|v| v != "false")
+        || el
+            .closest("[role=menu], [role=dialog], [role=alertdialog]")
+            .ok()
+            .flatten()
+            .is_some()
 }
 
 /// Project instructions: injected into every message of the project. The

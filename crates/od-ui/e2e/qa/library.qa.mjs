@@ -140,11 +140,11 @@ test('LIB-11', 'An upload to the media library does not add a "Media library" pr
   await page.goto(d.base + '/media');
   await page.getByTestId('media-upload-input').setInputFiles({ name: 'mood.png', mimeType: 'image/png', buffer: PNG });
   await until(async () => (await api('/api/library/assets')).body.assets?.some((a) => a.path.endsWith('mood.png')), 'upload stored');
-  for (const tab of ['collection-all', 'collection-recent']) {
+  for (const sort of ['updated-desc', 'opened-desc']) {
     await page.goto(d.base + '/projects');
-    await page.getByTestId(tab).click();
+    await page.getByTestId('project-sort').selectOption(sort);
     await page.waitForLoadState('networkidle').catch(() => {});
-    assert.doesNotMatch(await page.locator('main').innerText(), /Media library/, `${tab} lists the media library`);
+    assert.doesNotMatch(await page.locator('main').innerText(), /Media library/, `${sort} lists the media library`);
   }
   assert.ok(!(await listProjects(d)).some((p) => p.id === 'media-library'), 'the API lists the media library');
 });

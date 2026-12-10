@@ -317,7 +317,8 @@ button.nav-link { width: 100%; border: 0; background: transparent; font: inherit
 
 /* ---------- project cards ---------- */
 .project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: var(--space-4); }
-.project-grid.large { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-5); }
+/* Projects: four columns at 1360 px, one on a phone, never wider than the page (#568). */
+.project-grid.large { grid-template-columns: repeat(auto-fill, minmax(min(212px, 100%), 1fr)); gap: var(--space-4); }
 /* Home's Designs: the Projects card, smaller. */
 .project-grid.small { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
 .project-grid.small .project-body { padding: var(--space-2-5) var(--space-3) var(--space-3); gap: var(--space-1); }
@@ -344,6 +345,31 @@ a.project-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-
   box-shadow: inset 0 -24px 24px -24px rgb(60 46 24 / 0.10);
 }
 .project-card:hover .cover-glyph { color: var(--color-accent); }
+/* A project with no page yet: its brief, and a line on its run (#568).
+   The clamp ends on a whole line; only a word longer than a line breaks. */
+.brief-cover {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-3-5);
+  background-color: var(--color-cover-0);
+  text-align: start;
+}
+.brief-cover.tint-1 { background-color: var(--color-cover-1); }
+.brief-cover.tint-2 { background-color: var(--color-cover-2); }
+.brief-cover.tint-3 { background-color: var(--color-cover-3); }
+.brief-text {
+  font-size: var(--text-md); line-height: var(--leading-snug); color: var(--color-text-secondary);
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+  overflow-wrap: break-word;
+}
+.brief-text.empty { font-style: italic; }
+/* Secondary, not tertiary: 4.3:1 on a light tint is under 4.5:1. */
+.brief-line { display: flex; align-items: center; gap: var(--space-1); min-width: 0; font-size: var(--text-xs); color: var(--color-text-secondary); }
+.brief-line > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brief-line .ico { flex: none; width: var(--icon-sm); height: var(--icon-sm); }
+.project-row .brief-cover { padding: var(--space-1-5) var(--space-2); }
+.project-row .brief-text { font-size: var(--text-2xs); -webkit-line-clamp: 3; }
+.project-row .brief-line { display: none; }
 .project-body { display: flex; flex-direction: column; gap: var(--space-1-5); min-width: 0; padding: var(--space-3) var(--space-3-5) var(--space-3-5); }
 article.project-card:has(> .project-actions) .project-body { padding-bottom: var(--space-1); }
 article.project-card .project-body { padding-bottom: var(--space-2-5); }
@@ -535,8 +561,25 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .routine-skeleton { height: 128px; border-radius: var(--radius-lg); }
 
 /* ---------- management: projects views ---------- */
-.projects-toolbar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-4); }
-.projects-toolbar .select-auto { min-width: 140px; }
+.projects-toolbar { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
+.projects-toolbar .search-field { min-width: 0; }
+.projects-filters { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-5); }
+.filter-chips { flex: 1; min-width: 0; }
+.chip-count { font-size: var(--text-2xs); color: var(--color-text-tertiary); font-variant-numeric: tabular-nums; }
+.chip[aria-checked="true"] .chip-count { color: inherit; }
+.chip:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--color-focus-ring); }
+.sort-select {
+  flex: none; align-self: flex-start; height: var(--control-sm); width: auto;
+  padding: 0 var(--space-5) 0 var(--space-2);
+  border: 0; border-radius: var(--radius-md);
+  background-color: transparent; color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+.sort-select:hover { background-color: var(--color-fill); color: var(--color-text); }
+@media (max-width: 480px) {
+  .projects-filters { flex-direction: column; align-items: stretch; }
+  .sort-select { align-self: flex-end; }
+}
 .search-field { position: relative; display: flex; align-items: center; min-width: 220px; }
 .search-field > .ico { position: absolute; left: var(--space-2-5); width: var(--icon-sm); height: var(--icon-sm); color: var(--color-text-tertiary); pointer-events: none; }
 .search-field .input { width: 100%; padding-left: calc(var(--space-2-5) + var(--icon-sm) + var(--space-2)); }
@@ -551,7 +594,14 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .project-card, .project-row { position: relative; }
 .project-card.selected, .project-row.selected { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
 .project-meta { flex-wrap: wrap; }
-.run-status { gap: var(--space-1); }
+/* A grid card's meta stays on one line, its ⋯ at the end (#568): the
+   chip keeps its width, the kind and the time give way. */
+.project-grid .project-card .project-meta { flex-wrap: nowrap; min-width: 0; }
+.project-grid .project-card .project-meta > .kind-label .ico { display: none; }
+.project-grid .project-card .project-meta > span:not(.badge) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-grid .project-card .project-meta > .badge, .project-grid .project-card .project-meta > .menu-wrap { flex: none; }
+/* A card's status chip: one per card, before the kind (#568). */
+.status-chip { height: 20px; padding: 0 var(--space-1-5); border-radius: var(--radius-full); font-size: var(--text-xs); gap: var(--space-1); }
 .status-dot { width: 6px; height: 6px; border-radius: var(--radius-full); background: currentColor; animation: pulse 1.4s var(--ease-in-out) infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .status-dot { animation: none; } }
