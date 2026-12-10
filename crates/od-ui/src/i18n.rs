@@ -1744,10 +1744,12 @@ messages! {
     SkipChangedSince => "changed after this turn", "đã đổi sau lượt này";
     SkipWrittenByApp => "changed in Contour during this turn", "đã sửa trong Contour khi lượt chạy";
     SkipFailed => "could not be restored", "không khôi phục được";
+    SkipTooLarge => "cannot undo this file (over 25 MB)", "không hoàn tác được file này (quá 25 MB)";
     UndoTurnFailed => "Could not undo the turn: {0}", "Không hoàn tác được lượt: {0}";
     ErrTurnRunning => "A turn is running in this project. Try again when it ends.", "Dự án đang có lượt chạy. Thử lại khi lượt đó xong.";
     ErrTurnOverlapped => "Another turn ran at the same time, so this one cannot be undone alone.", "Có lượt khác chạy cùng lúc nên không hoàn tác riêng lượt này được.";
     ErrTurnNotUndoable => "This turn can no longer be undone.", "Lượt này không còn hoàn tác được.";
+    ErrTurnChangedSince => "These files changed after this turn, so nothing was put back.", "Các file đã đổi sau lượt này nên không có gì được đưa về.";
     RunFailed => "Failed", "Lỗi";
     RunFailedHint => "See the message above, then retry or check the agent in Settings.", "Xem thông báo ở trên, rồi thử lại hoặc kiểm tra agent trong Cài đặt.";
     RunAppClosedHint => "Lost the connection to Contour, so this turn was cut off. Retry once it is back.", "Mất kết nối với Contour nên lượt này bị ngắt. Bấm Thử lại khi đã kết nối lại.";

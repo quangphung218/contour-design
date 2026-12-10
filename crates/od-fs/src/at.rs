@@ -444,6 +444,39 @@ impl Dir {
         renameat_with(&self.fd, from, &to.fd, to_name, RenameFlags::NOREPLACE).map_err(Into::into)
     }
 
+    /// Makes the new file `name` in it a clone of `src` (#565): the two
+    /// share their blocks until one side changes, so the copy takes no
+    /// room (macOS `fclonefileat` on APFS, Linux `FICLONE` on Btrfs or
+    /// XFS). Nothing at `name` is replaced or followed.
+    ///
+    /// # Errors
+    /// `AlreadyExists` when anything is at `name`; `src` on another volume,
+    /// or a file system with no clones (`EXDEV`, `ENOTSUP`, `EOPNOTSUPP`,
+    /// `EINVAL`); `Unsupported` on other systems. A failed clone leaves
+    /// nothing at `name`: copy the bytes instead.
+    pub fn clone_new(&self, src: &File, name: &OsStr) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            use rustix::fs::{CloneFlags, fclonefileat};
+            fclonefileat(src, &self.fd, name, CloneFlags::NOFOLLOW).map_err(Into::into)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let dst = self.new_file(name)?;
+            if let Err(e) = rustix::fs::ioctl_ficlone(&dst, src) {
+                drop(dst);
+                let _ = self.remove_file(name);
+                return Err(e.into());
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (src, name);
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// `(device, inode)` of `name` in it, the name itself not followed.
     ///
     /// # Errors
@@ -766,5 +799,31 @@ mod tests {
         let e = [OsStr::new("e"), OsStr::new("b")];
         assert!(folder(&base, &e, true).unwrap().is_some());
         assert!(folder(&base, &e, false).is_err());
+    }
+
+    /// #565: a clone holds the source's bytes and never replaces or
+    /// follows what is at its name; a failed one leaves nothing there.
+    /// macOS temp folders are APFS, so the clone is taken there.
+    #[test]
+    fn a_clone_is_made_only_where_nothing_is() {
+        let (_t, base, out) = setup();
+        let dir = Dir::open(&base, Path::new("a")).unwrap();
+        let src = File::open(base.join("a/b/f")).unwrap();
+        let made = dir.clone_new(&src, OsStr::new("copy"));
+        #[cfg(target_os = "macos")]
+        made.as_ref().unwrap();
+        if made.is_ok() {
+            assert_eq!(std::fs::read(base.join("a/copy")).unwrap(), b"f");
+        } else {
+            assert!(!base.join("a/copy").exists(), "{made:?}");
+        }
+        symlink(out.join("g"), base.join("a/link")).unwrap();
+        assert!(dir.clone_new(&src, OsStr::new("link")).is_err());
+        assert_eq!(std::fs::read(out.join("g")).unwrap(), b"out");
+        assert!(
+            std::fs::symlink_metadata(base.join("a/link"))
+                .unwrap()
+                .is_symlink()
+        );
     }
 }

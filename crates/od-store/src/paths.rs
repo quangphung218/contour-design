@@ -13,7 +13,9 @@ use std::path::{Component, Path, PathBuf};
 /// Internal folders the file API refuses to touch. `.live-artifacts` holds
 /// what live artifacts wrote before they were removed (decision #15): it
 /// stays reserved so that data is never listed, shipped or written over.
-/// `.checkpoints` holds what each agent turn changed (#525).
+/// `.checkpoints` held what each agent turn changed (#525) until #565
+/// moved it to the data folder; one left by an older app stays reserved
+/// until it moves.
 pub const RESERVED_SEGMENTS: [&str; 4] = [
     ".file-versions",
     ".live-artifacts",

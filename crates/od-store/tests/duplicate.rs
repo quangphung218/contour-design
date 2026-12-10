@@ -711,7 +711,8 @@ fn copies_cut_short_by_a_crash_are_swept() {
 }
 
 /// A turn's checkpoint (#525) stays with its project: Duplicate copies no
-/// `.checkpoints` (its turns belong to the chat, which stays behind).
+/// checkpoint (its turns belong to the chat, which stays behind). The
+/// store is in the data folder (#565), never in the project's.
 #[test]
 fn a_duplicate_copies_no_checkpoint() {
     let tmp = tempfile::tempdir().unwrap();
@@ -740,9 +741,12 @@ fn a_duplicate_copies_no_checkpoint() {
     store.begin_checkpoint(&id, "run");
     fs::write(dir.join("styles.css"), b"b{}").unwrap();
     store.end_checkpoint(&id, "run");
-    assert!(dir.join(".checkpoints/turns/run.json").is_file());
+    let checkpoints = tmp.path().join("checkpoints");
+    assert!(checkpoints.join(&id).join("turns/run.json").is_file());
+    assert!(!dir.join(".checkpoints").exists());
     let copy = store.duplicate_project(&id, None).unwrap().project;
     let copied = dir_of(&store, &copy.id);
     assert_eq!(fs::read(copied.join("styles.css")).unwrap(), b"b{}");
     assert!(!copied.join(".checkpoints").exists());
+    assert!(!checkpoints.join(&copy.id).exists());
 }

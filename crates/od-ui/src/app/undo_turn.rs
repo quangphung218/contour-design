@@ -30,13 +30,15 @@ enum Way {
 
 /// The way the turn can go now: Undo while it stands as it ended (or an
 /// undo was cut short), Redo once undone; none for a turn with nothing to
-/// take back, or one that ran beside another.
+/// take back (every file over 25 MB, #565), one whose undo put nothing
+/// back (nothing to redo), or one that ran beside another.
 fn way_of(c: &TurnCheckpoint) -> Option<Way> {
-    if c.overlapped || c.changes.is_empty() {
+    if c.overlapped || c.changes.iter().all(|ch| ch.too_large) {
         return None;
     }
     match c.state {
         CheckpointState::Done | CheckpointState::Undoing => Some(Way::Undo),
+        CheckpointState::Undone if c.undone.is_empty() => None,
         CheckpointState::Undone | CheckpointState::Redoing => Some(Way::Redo),
         CheckpointState::Running | CheckpointState::None => None,
     }
@@ -54,6 +56,7 @@ fn reason_text(reason: SkipReason) -> &'static str {
     t(match reason {
         SkipReason::ChangedSince => T::SkipChangedSince,
         SkipReason::WrittenByApp => T::SkipWrittenByApp,
+        SkipReason::TooLarge => T::SkipTooLarge,
         _ => T::SkipFailed,
     })
 }
@@ -153,6 +156,9 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
                                 {move || checkpoint.with(|c| c.iter().flat_map(|c| c.changes.iter()).map(|ch| view! {
                                     <li data-path=ch.path.clone()>
                                         <span class="muted">{kind_text(ch.kind)}</span>" "<code>{ch.path.clone()}</code>
+                                        {ch.too_large.then(|| view! {
+                                            " "<span class="muted" data-testid="undo-turn-too-large">{t(T::SkipTooLarge)}</span>
+                                        })}
                                     </li>
                                 }).collect_view())}
                             </ul>
@@ -209,9 +215,10 @@ mod tests {
                     path: format!("f{i}"),
                     kind: ChangeKind::Modified,
                     app_written: false,
+                    too_large: false,
                 })
                 .collect(),
-            undone: Vec::new(),
+            undone: (0..changes).map(|i| format!("f{i}")).collect(),
             skipped: Vec::new(),
         }
     }
@@ -227,5 +234,23 @@ mod tests {
         assert!(way_of(&cp(S::None, 1, false)).is_none());
         assert!(way_of(&cp(S::Done, 0, false)).is_none());
         assert!(way_of(&cp(S::Done, 1, true)).is_none());
+    }
+
+    /// #565: a turn whose every file is over 25 MB has nothing to undo;
+    /// one with a small file too still offers Undo. #569: an undo that put
+    /// nothing back leaves nothing to redo.
+    #[test]
+    fn a_turn_with_nothing_to_take_back_offers_neither_way() {
+        use CheckpointState as S;
+        let mut large = cp(S::Done, 2, false);
+        for ch in &mut large.changes {
+            ch.too_large = true;
+        }
+        assert!(way_of(&large).is_none());
+        large.changes[1].too_large = false;
+        assert!(way_of(&large) == Some(Way::Undo));
+        let mut empty = cp(S::Undone, 1, false);
+        empty.undone.clear();
+        assert!(way_of(&empty).is_none());
     }
 }

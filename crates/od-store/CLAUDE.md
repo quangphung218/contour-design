@@ -81,11 +81,19 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     - `src/agent_write_tests.rs` (feature `test-hooks`), `../od-server/tests/file_ops.rs::a_save_raced_by_an_agents_write_keeps_its_text_beside_the_file`
 19. The Projects poll scans no messages and reads no events: it reads indexes alone, and `messages.run_incomplete`.
     - `src/manage.rs::the_status_queries_read_an_index_alone`, `tests/run_status.rs`
-20. Each agent turn that changes a project file keeps a checkpoint in `.checkpoints/`, bounded (never a failed run);
-    undo/redo put back only a file that holds what the other side left, are refused while a run goes, follow no link,
-    and record a Restore version or trash (invariants 6, 17).
+20. Each agent turn that changes a project file keeps a checkpoint in `<data>/checkpoints/<project id>/`, never in the
+    project folder, bounded (never a failed run); a file over 25 MB is stamped, not kept. Undo/redo put back only a file
+    that holds what the other side left, are refused while a run goes, follow no link, and record a Restore version or
+    trash (invariants 6, 17). One that puts nothing back because every file changed since keeps the turn's state (409).
     - `src/checkpoint_tests.rs`, `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
       `../od-server/tests/checkpoints.rs`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
+    - An old `<project>/.checkpoints/` is moved only through `checkpoints::Store::checkpoint_store` (start, undo, redo):
+      each blob copied and checked, then the record, then the old entries Contour made. A move that stops writes
+      nothing for its turn and leaves the old store whole. A `GET` and start-up move nothing. An old blob is read under
+      the old limit (512 MB, not 25 MB); only one not there or not hashing to its name is left; any other read failure
+      stops the move.
+      `src/checkpoint_tests.rs::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
+      `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_stops_the_move`
 
 ## Traps
 - A `0444` manifest does not fail a temp + rename write; make the folder `0555` in tests.

@@ -1,12 +1,24 @@
 //! Per-turn project checkpoints (#525): "Undo this turn" and Redo for
 //! every file one agent turn added, changed or deleted, binary files too.
 //!
-//! Layout: `<project>/.checkpoints/` (a reserved folder: never listed,
-//! copied by Duplicate, shipped in a ZIP or written through the file API):
-//! - `objects/<sha256>`: file bytes by content, shared by every turn.
+//! Layout: `<data>/checkpoints/<project id>/`, in the app's data folder,
+//! never in the project's own (#565: a project opened from the user's
+//! folder gets nothing written in it):
+//! - `objects/<sha256>`: file bytes by content, shared by every turn. A
+//!   clone of the file where the disk can make one (APFS, Btrfs, XFS):
+//!   it takes no room until one side changes.
 //! - `turns/<run id>.json`: one turn's record ([`Record`]).
 //! - `baseline.json`: the last manifest taken (path, stat, digest), so a
 //!   turn's start reads only the files changed since ([`Baseline`]).
+//!
+//! A file over [`MAX_FILE_BYTES`] is stamped, never kept: a turn that
+//! changes it lists it as one it cannot undo.
+//!
+//! Before #565 the store was `<project>/.checkpoints/` (still a reserved
+//! name: never listed, copied or written through the file API). The first
+//! start, end, undo or redo of a project moves it ([`Store::checkpoint_store`]): each
+//! blob and record is copied, checked, and only then the old folder goes.
+//! A read (`GET …/checkpoint`) moves nothing: it reads the old record.
 //!
 //! When a run starts ([`Store::begin_checkpoint`]) the project's files are
 //! stamped (size, mtime, ctime, inode) and each one not stamped alike in
@@ -61,11 +73,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// The checkpoint folder in a project.
+/// The checkpoint folder a project held before #565, in its own folder:
+/// moved to the data folder ([`Store::checkpoint_store`]).
 pub const CHECKPOINT_ROOT: &str = ".checkpoints";
-const OBJECTS: &str = ".checkpoints/objects";
-const TURNS: &str = ".checkpoints/turns";
-const BASELINE: &str = ".checkpoints/baseline.json";
+/// The stores in the data folder: `<data>/checkpoints/<project id>/`.
+pub const STORE_ROOT: &str = "checkpoints";
+const OBJECTS: &str = "objects";
+const TURNS: &str = "turns";
+const BASELINE: &str = "baseline.json";
+/// A file past this is not kept (#565): a turn that changes it cannot
+/// undo it.
+pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
 /// The most a turn's start may hold its run back: past it the turn has no
 /// checkpoint, and the files read so far are saved as the baseline, so the
@@ -90,6 +108,36 @@ const RACY_NS: i64 = 2_000_000_000;
 const MAX_RECORD_BYTES: u64 = 64 * 1024 * 1024;
 const CHUNK: usize = 1024 * 1024;
 const ARTIFACT_SUFFIX: &str = ".artifact.json";
+
+/// Where a project's checkpoints are: `prefix` under `base`, every folder
+/// below `base` opened with no link followed. Its own store is
+/// `<data>/checkpoints` + `<id>`; the one from before #565 is `<project>` +
+/// `.checkpoints`.
+#[derive(Debug, Clone)]
+pub(crate) struct Ck {
+    base: PathBuf,
+    prefix: String,
+}
+
+impl Ck {
+    fn legacy(project: &Path) -> Self {
+        Self {
+            base: project.to_path_buf(),
+            prefix: CHECKPOINT_ROOT.to_owned(),
+        }
+    }
+
+    /// `name` in the store, as a path under [`Self::base`].
+    fn rel(&self, name: &str) -> String {
+        format!("{}/{name}", self.prefix)
+    }
+
+    /// The store's folder (tests read it by hand).
+    #[cfg(test)]
+    pub(crate) fn dir(&self) -> PathBuf {
+        self.base.join(&self.prefix)
+    }
+}
 
 /// What a file's stat says, to tell it unchanged without reading it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,13 +186,29 @@ impl Stamp {
     }
 }
 
+impl Entry {
+    /// A file past [`MAX_FILE_BYTES`], known by its stamp alone.
+    fn large(path: String, stamp: Stamp) -> Self {
+        Self {
+            path,
+            stamp,
+            digest: String::new(),
+            large: true,
+        }
+    }
+}
+
 /// One file of a manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     path: String,
     stamp: Stamp,
+    /// Empty for a file kept by its stamp alone (`large`).
     digest: String,
+    /// Over [`MAX_FILE_BYTES`]: never read, told changed by its stamp.
+    #[serde(default)]
+    large: bool,
 }
 
 /// The project's files at one moment, and when that moment began.
@@ -167,6 +231,9 @@ struct Change {
     after: Option<String>,
     #[serde(default)]
     app_written: bool,
+    /// A side over [`MAX_FILE_BYTES`]: no bytes kept, never undone.
+    #[serde(default)]
+    too_large: bool,
 }
 
 impl Change {
@@ -219,6 +286,7 @@ impl Record {
                     path: c.path.clone(),
                     kind: c.kind(),
                     app_written: c.app_written,
+                    too_large: c.too_large,
                 })
                 .collect(),
             undone: self.undone.clone(),
@@ -419,18 +487,28 @@ fn is_digest(d: &str) -> bool {
 // ---------------------------------------------------------------------------
 // The saved bytes.
 
-/// `.checkpoints/objects`, opened from the project with no link followed
-/// (a `.checkpoints` or `objects` that is a link is refused).
+/// The store's `objects`, opened from its base with no link followed (a
+/// store or `objects` that is a link is refused).
 struct Objects {
     dir: Dir,
     /// A blob was written since the last [`Objects::flush`].
     wrote: std::cell::Cell<bool>,
 }
 
+/// What [`Objects::adopt_blob`] did with one blob of the old store.
+#[derive(Debug, PartialEq, Eq)]
+enum Adopted {
+    /// It is in the new store, whole.
+    Kept,
+    /// The old blob is no longer what its name says (never restored
+    /// anyway): left behind.
+    Spoilt,
+}
+
 impl Objects {
-    fn open(project: &Path) -> std::io::Result<Self> {
+    fn open(ck: &Ck) -> std::io::Result<Self> {
         Ok(Self {
-            dir: Dir::open_made(project, Path::new(OBJECTS))?,
+            dir: Dir::open_made(&ck.base, Path::new(&ck.rel(OBJECTS)))?,
             wrote: std::cell::Cell::new(false),
         })
     }
@@ -445,7 +523,9 @@ impl Objects {
 
     /// Reads the project's file `rel` once, opened from the project folder
     /// by folder with no link followed on the way or at its name and no
-    /// FIFO waited on, and keeps its bytes under their digest. Past
+    /// FIFO waited on, and keeps its bytes under their digest: a clone
+    /// where the disk makes one, else a copy. `None`: past
+    /// [`MAX_FILE_BYTES`] (grown since the walk), nothing kept. Past
     /// `deadline` it gives up (checked every [`CHUNK`]). Not synced one by
     /// one: [`Self::flush`] once, before a record names them.
     fn keep(
@@ -453,46 +533,160 @@ impl Objects {
         project: &Path,
         rel: &str,
         deadline: Instant,
-    ) -> std::result::Result<String, NoCheckpoint> {
-        let mut file = open_in(project, rel).map_err(|_| NoCheckpoint::Error)?;
-        let tmp = format!(".tmp-{}", uuid::Uuid::new_v4().simple());
-        let tmp = OsStr::new(&tmp);
-        let mut out = self.dir.new_file(tmp).map_err(|_| NoCheckpoint::Error)?;
-        let copied = (|| {
-            let mut hasher = Sha256::new();
-            let mut buf = vec![0u8; CHUNK];
-            loop {
-                if Instant::now() > deadline {
-                    return Err(NoCheckpoint::Slow);
-                }
-                let n = file.read(&mut buf).map_err(|_| NoCheckpoint::Error)?;
-                if n == 0 {
-                    break;
-                }
-                hasher.update(&buf[..n]);
-                out.write_all(&buf[..n]).map_err(|_| NoCheckpoint::Error)?;
-            }
-            Ok(hex::encode(hasher.finalize()))
-        })();
-        drop(out);
+    ) -> std::result::Result<Option<String>, NoCheckpoint> {
+        let file = open_in(project, rel).map_err(|_| NoCheckpoint::Error)?;
+        let (tmp, copied) = self.copy_in(file, MAX_FILE_BYTES, deadline);
         let digest = match copied {
-            Ok(d) => d,
+            Ok(Copy {
+                digest: Some(d), ..
+            }) => d,
+            Ok(Copy { digest: None, .. }) => {
+                let _ = self.dir.remove_file(OsStr::new(&tmp));
+                return Ok(None);
+            }
             Err(e) => {
-                let _ = self.dir.remove_file(tmp);
+                let _ = self.dir.remove_file(OsStr::new(&tmp));
                 return Err(e);
             }
         };
-        // Always renamed over the name: a blob a crash left short (not
-        // synced) is replaced by whole bytes, never kept for them; a link
-        // planted at the name is replaced, never written through.
+        self.place(&tmp, &digest)?;
+        Ok(Some(digest))
+    }
+
+    /// Copies `src` into a new temp blob: a clone when the disk makes one,
+    /// else its bytes. The digest is the clone's, read back from it (an
+    /// agent writing the file meanwhile cannot make the two differ), or of
+    /// the bytes written. `digest: None` once past `limit` bytes.
+    /// Returns the temp name, to place or remove.
+    fn copy_in(
+        &self,
+        src: fs::File,
+        limit: u64,
+        deadline: Instant,
+    ) -> (String, std::result::Result<Copy, NoCheckpoint>) {
+        let tmp = format!(".tmp-{}", uuid::Uuid::new_v4().simple());
+        let name = OsStr::new(&tmp);
+        #[cfg(test)]
+        let cloned = !NO_CLONE.with(std::cell::Cell::get) && self.dir.clone_new(&src, name).is_ok();
+        #[cfg(not(test))]
+        let cloned = self.dir.clone_new(&src, name).is_ok();
+        if cloned {
+            #[cfg(test)]
+            CLONES.with(|n| n.set(n.get() + 1));
+            let copied = match self.dir.open_read(name) {
+                Ok(clone) => hash_copy(clone, None, limit, deadline).map(|digest| Copy {
+                    digest,
+                    source: None,
+                }),
+                Err(_) => Err(NoCheckpoint::Error),
+            };
+            return (tmp, copied);
+        }
+        let copied = match self.dir.new_file(name) {
+            Ok(out) => hash_copy(src, Some(out), limit, deadline).map(|digest| Copy {
+                source: digest.clone(),
+                digest,
+            }),
+            Err(_) => Err(NoCheckpoint::Error),
+        };
+        // The bytes as they landed, read back: what the store holds.
+        let copied = copied.and_then(|c| match (&c.digest, self.dir.open_read(name)) {
+            (None, _) => Ok(c),
+            (Some(_), Ok(back)) => hash_copy(back, None, limit, deadline).map(|digest| Copy {
+                digest,
+                source: c.source,
+            }),
+            (Some(_), Err(_)) => Err(NoCheckpoint::Error),
+        });
+        (tmp, copied)
+    }
+
+    /// Renames the temp blob `tmp` to `digest`. Always over the name: a
+    /// blob a crash left short (not synced) is replaced by whole bytes,
+    /// never kept for them; a link planted at the name is replaced, never
+    /// written through.
+    fn place(&self, tmp: &str, digest: &str) -> std::result::Result<(), NoCheckpoint> {
+        let tmp = OsStr::new(tmp);
         self.dir
-            .rename(tmp, &self.dir, OsStr::new(&digest))
+            .rename(tmp, &self.dir, OsStr::new(digest))
             .map_err(|_| {
                 let _ = self.dir.remove_file(tmp);
                 NoCheckpoint::Error
             })?;
         self.wrote.set(true);
-        Ok(digest)
+        Ok(())
+    }
+
+    /// Copies the old store's blob `digest` into this one (#565), unless
+    /// it is here whole already. The copy is read back and must hold the
+    /// bytes read from the old blob: else the move stops (`Error`), the
+    /// old store left as it is.
+    ///
+    /// An old blob is read under the old store's limit
+    /// ([`MAX_CHECKPOINT_BYTES`], as [`load`]), never [`MAX_FILE_BYTES`]:
+    /// a blob saved before #565 may be larger, and it may be the only copy
+    /// of a file before its turn. Only a blob not there, or read whole and
+    /// not hashing to its name, is left behind (`Spoilt`). Any other
+    /// failure to read it (no permission, an I/O error, past the limit)
+    /// stops the move: the old store then stays whole.
+    fn adopt_blob(
+        &self,
+        old: &Ck,
+        digest: &str,
+        deadline: Instant,
+    ) -> std::result::Result<Adopted, NoCheckpoint> {
+        if !is_digest(digest) {
+            return Ok(Adopted::Spoilt);
+        }
+        if self.size_of(digest).is_some() && self.holds(digest) {
+            return Ok(Adopted::Kept);
+        }
+        let from = Dir::open(&old.base, Path::new(&old.rel(OBJECTS)))
+            .and_then(|d| d.open_read(OsStr::new(digest)));
+        let from = match from {
+            Ok(from) => from,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Adopted::Spoilt),
+            Err(_) => return Err(NoCheckpoint::Error),
+        };
+        let (tmp, copied) = self.copy_in(from, old_blob_limit(), deadline);
+        #[cfg(test)]
+        if !adopt_hook::fire(&self.dir.path().join(&tmp)) {
+            // A crash here: what a stop leaves, nothing tidied.
+            return Err(NoCheckpoint::Error);
+        }
+        let landed = copied.map(|c| {
+            let digest_now = c.digest?;
+            #[cfg(test)]
+            let digest_now = adopt_hook::landed(&self.dir.path().join(&tmp), digest_now);
+            Some((c.source, digest_now))
+        });
+        let outcome = match landed {
+            Ok(Some((_, now))) if now == digest => {
+                return self.place(&tmp, digest).map(|()| Adopted::Kept);
+            }
+            // Copied bytes that are not what was read: the copy is bad.
+            Ok(Some((Some(source), now))) if source != now => Err(NoCheckpoint::Error),
+            // Read whole, and the old blob itself does not hash to its name.
+            Ok(Some(_)) => Ok(Adopted::Spoilt),
+            // Past the old limit: not read whole, so never told spoilt.
+            Ok(None) => Err(NoCheckpoint::Error),
+            Err(e) => Err(e),
+        };
+        let _ = self.dir.remove_file(OsStr::new(&tmp));
+        outcome
+    }
+
+    /// Whether the blob saved under `digest` still hashes to it.
+    fn holds(&self, digest: &str) -> bool {
+        self.dir
+            .open_read(OsStr::new(digest))
+            .ok()
+            .and_then(|f| {
+                hash_copy(f, None, MAX_CHECKPOINT_BYTES, far_off())
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|d| d == digest)
     }
 
     /// Puts the blobs written since it was opened on the disk, once (as a
@@ -515,6 +709,117 @@ impl Objects {
 thread_local! {
     /// [`Objects::flush`] calls that flushed, on this thread.
     static FLUSHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Blobs kept as clones, on this thread.
+    static CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// No clone made on this thread: blobs are copied.
+    static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The most read of one blob of an old store: the old store's own limit
+/// ([`MAX_CHECKPOINT_BYTES`]); a test can lower it.
+fn old_blob_limit() -> u64 {
+    #[cfg(test)]
+    if let Some(limit) = OLD_BLOB_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_CHECKPOINT_BYTES
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`old_blob_limit`] on this thread, when set.
+    static OLD_BLOB_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// What [`Objects::copy_in`] made.
+struct Copy {
+    /// The digest of the bytes in the store; `None` past [`MAX_FILE_BYTES`].
+    digest: Option<String>,
+    /// The digest of the bytes read from the source, for a copy (a clone
+    /// is the source's own blocks).
+    source: Option<String>,
+}
+
+/// A deadline no read meets.
+fn far_off() -> Instant {
+    Instant::now() + Duration::from_secs(24 * 3600)
+}
+
+/// Hashes what `from` holds, writing it to `to` as it goes. `None` once
+/// past `limit` bytes (the rest not read).
+fn hash_copy(
+    mut from: fs::File,
+    mut to: Option<fs::File>,
+    limit: u64,
+    deadline: Instant,
+) -> std::result::Result<Option<String>, NoCheckpoint> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; CHUNK];
+    let mut total = 0u64;
+    loop {
+        if Instant::now() > deadline {
+            return Err(NoCheckpoint::Slow);
+        }
+        let n = from.read(&mut buf).map_err(|_| NoCheckpoint::Error)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > limit {
+            return Ok(None);
+        }
+        hasher.update(&buf[..n]);
+        if let Some(out) = to.as_mut() {
+            out.write_all(&buf[..n]).map_err(|_| NoCheckpoint::Error)?;
+        }
+    }
+    Ok(Some(hex::encode(hasher.finalize())))
+}
+
+/// What a test does while the old store moves (#565): `fire` right after a
+/// blob's copy landed (false: stop there, as a crash would), `landed` may
+/// spoil the digest read back. Keyed by thread: tests running at once
+/// never meet.
+#[cfg(test)]
+pub(crate) mod adopt_hook {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Fire = Box<dyn FnMut(&Path) -> bool>;
+    type Landed = Box<dyn FnMut(&Path, String) -> String>;
+
+    thread_local! {
+        static FIRE: RefCell<Option<Fire>> = RefCell::new(None);
+        static LANDED: RefCell<Option<Landed>> = RefCell::new(None);
+    }
+
+    pub(crate) fn arm(fire: impl FnMut(&Path) -> bool + 'static) {
+        FIRE.with(|f| *f.borrow_mut() = Some(Box::new(fire)));
+    }
+
+    pub(crate) fn arm_landed(landed: impl FnMut(&Path, String) -> String + 'static) {
+        LANDED.with(|f| *f.borrow_mut() = Some(Box::new(landed)));
+    }
+
+    pub(crate) fn disarm() {
+        FIRE.with(|f| *f.borrow_mut() = None);
+        LANDED.with(|f| *f.borrow_mut() = None);
+    }
+
+    pub(super) fn fire(tmp: &Path) -> bool {
+        FIRE.with(|f| f.borrow_mut().as_mut().is_none_or(|act| act(tmp)))
+    }
+
+    pub(super) fn landed(tmp: &Path, digest: String) -> String {
+        LANDED.with(|f| match f.borrow_mut().as_mut() {
+            Some(act) => act(tmp, digest),
+            None => digest,
+        })
+    }
 }
 
 /// Opens the project's file `rel` for reading from `project` folder by
@@ -579,15 +884,15 @@ pub(crate) mod read_hook {
 }
 
 /// The bytes saved under `digest`, read with no link followed below the
-/// project and hashed again: `None` when gone, unreadable, or no longer
-/// what was saved (never restored).
-fn load(project: &Path, digest: &str) -> Option<Vec<u8>> {
+/// store's base and hashed again: `None` when gone, unreadable, or no
+/// longer what was saved (never restored).
+fn load(ck: &Ck, digest: &str) -> Option<Vec<u8>> {
     if !is_digest(digest) {
         return None;
     }
-    let rel = format!("{OBJECTS}/{digest}");
-    let read =
-        od_fs::nofollow::read_file_under(project, Path::new(&rel), MAX_CHECKPOINT_BYTES).ok()??;
+    let rel = ck.rel(&format!("{OBJECTS}/{digest}"));
+    let read = od_fs::nofollow::read_file_under(&ck.base, Path::new(&rel), MAX_CHECKPOINT_BYTES)
+        .ok()??;
     (hex::encode(Sha256::digest(&read.bytes)) == digest).then_some(read.bytes)
 }
 
@@ -605,7 +910,12 @@ fn take(
         Ok(seen) => seen,
         Err(why) => return Taken::cut(Vec::new(), why),
     };
-    let total: u64 = seen.iter().map(|(_, s)| s.size).sum();
+    // A file past [`MAX_FILE_BYTES`] is never kept: not counted.
+    let total: u64 = seen
+        .iter()
+        .map(|(_, s)| s.size)
+        .filter(|size| *size <= MAX_FILE_BYTES)
+        .sum();
     if total > MAX_CHECKPOINT_BYTES {
         return Taken::cut(Vec::new(), NoCheckpoint::TooLarge);
     }
@@ -615,14 +925,24 @@ fn take(
         if Instant::now() > deadline {
             return Taken::cut(out, NoCheckpoint::Slow);
         }
+        if stamp.size > MAX_FILE_BYTES {
+            out.push(Entry::large(path, stamp));
+            continue;
+        }
         let known = cache.get(path.as_str()).filter(|e| {
-            stamp_trusted(&e.stamp, &stamp, cache_at_ns)
+            !e.large
+                && stamp_trusted(&e.stamp, &stamp, cache_at_ns)
                 && objects.size_of(&e.digest) == Some(stamp.size)
         });
         let digest = match known {
             Some(e) => e.digest.clone(),
             None => match objects.keep(project, &path, deadline) {
-                Ok(d) => d,
+                Ok(Some(d)) => d,
+                // Grown past the limit since the walk: not kept.
+                Ok(None) => {
+                    out.push(Entry::large(path, stamp));
+                    continue;
+                }
                 // Gone since the walk (an agent's shell): not a file now.
                 Err(NoCheckpoint::Error) if gone(project, &path) => continue,
                 Err(why) => return Taken::cut(out, why),
@@ -632,6 +952,7 @@ fn take(
             path,
             stamp,
             digest,
+            large: false,
         });
     }
     Taken {
@@ -659,21 +980,21 @@ impl Taken {
 // ---------------------------------------------------------------------------
 // Records.
 
-fn record_rel(run_id: &str) -> String {
-    format!("{TURNS}/{run_id}.json")
+fn record_rel(ck: &Ck, run_id: &str) -> String {
+    ck.rel(&format!("{TURNS}/{run_id}.json"))
 }
 
 /// How a project's checkpoint folder reads.
 enum Folder {
     /// No checkpoint was ever taken.
     Absent,
-    /// `.checkpoints` or `turns` is a link, or no folder.
+    /// The store or its `turns` is a link, or no folder.
     Linked,
     Turns(Dir),
 }
 
-fn turns_folder(project: &Path) -> Folder {
-    match Dir::open(project, Path::new(TURNS)) {
+fn turns_folder(ck: &Ck) -> Folder {
+    match Dir::open(&ck.base, Path::new(&ck.rel(TURNS))) {
         Ok(dir) => Folder::Turns(dir),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Folder::Absent,
         Err(_) => Folder::Linked,
@@ -683,8 +1004,8 @@ fn turns_folder(project: &Path) -> Folder {
 /// The record of `run_id`: [`StoreError::CheckpointNotFound`] when there is
 /// none, `TurnNotUndoable("linked")` when its folder or file is a link (or
 /// cannot be read as one): never taken for none.
-fn read_record(project: &Path, run_id: &str) -> Result<Record> {
-    let dir = match turns_folder(project) {
+fn read_record(ck: &Ck, run_id: &str) -> Result<Record> {
+    let dir = match turns_folder(ck) {
         Folder::Absent => return Err(StoreError::CheckpointNotFound),
         Folder::Linked => return Err(StoreError::TurnNotUndoable("linked")),
         Folder::Turns(dir) => dir,
@@ -695,43 +1016,53 @@ fn read_record(project: &Path, run_id: &str) -> Result<Record> {
         Ok(Some(Kind::File)) => {}
         _ => return Err(StoreError::TurnNotUndoable("linked")),
     }
-    let read =
-        od_fs::nofollow::read_file_under(project, Path::new(&record_rel(run_id)), MAX_RECORD_BYTES)
-            .ok()
-            .flatten()
-            .ok_or(StoreError::TurnNotUndoable("linked"))?;
+    let read = od_fs::nofollow::read_file_under(
+        &ck.base,
+        Path::new(&record_rel(ck, run_id)),
+        MAX_RECORD_BYTES,
+    )
+    .ok()
+    .flatten()
+    .ok_or(StoreError::TurnNotUndoable("linked"))?;
     serde_json::from_slice(&read.bytes).map_err(|_| StoreError::TurnNotUndoable("linked"))
 }
 
-fn write_record(project: &Path, record: &Record) -> Result<()> {
+fn write_record(ck: &Ck, record: &Record) -> Result<()> {
     let bytes = serde_json::to_vec(record)?;
-    files::replace_atomic(project, &record_rel(&record.run_id), &bytes)
+    files::replace_atomic(&ck.base, &record_rel(ck, &record.run_id), &bytes)
 }
 
-fn read_baseline(project: &Path) -> Baseline {
-    od_fs::nofollow::read_file_under(project, Path::new(BASELINE), MAX_RECORD_BYTES)
+/// Whether the store holds a record of `run_id` (a linked folder or entry
+/// counts: reading it says so).
+fn holds_record(ck: &Ck, run_id: &str) -> bool {
+    match turns_folder(ck) {
+        Folder::Absent => false,
+        Folder::Linked => true,
+        Folder::Turns(dir) => {
+            !matches!(dir.kind_of(OsStr::new(&format!("{run_id}.json"))), Ok(None))
+        }
+    }
+}
+
+/// Removes the record of `run_id`, if any.
+fn remove_record(ck: &Ck, run_id: &str) {
+    if let Folder::Turns(dir) = turns_folder(ck) {
+        let _ = dir.remove_file(OsStr::new(&format!("{run_id}.json")));
+    }
+}
+
+fn read_baseline(ck: &Ck) -> Baseline {
+    od_fs::nofollow::read_file_under(&ck.base, Path::new(&ck.rel(BASELINE)), MAX_RECORD_BYTES)
         .ok()
         .flatten()
         .and_then(|r| serde_json::from_slice(&r.bytes).ok())
         .unwrap_or_default()
 }
 
-/// `.checkpoints/.gitignore` holding `*`: a project opened from the user's
-/// own folder (often a git repository) never commits the saved bytes.
-fn ignored_by_git(project: &Path) {
-    let rel = format!("{CHECKPOINT_ROOT}/.gitignore");
-    if Dir::open(project, Path::new(CHECKPOINT_ROOT))
-        .is_ok_and(|d| matches!(d.kind_of(OsStr::new(".gitignore")), Ok(None)))
-        && let Err(e) = files::replace_atomic(project, &rel, b"*\n")
-    {
-        tracing::warn!(error = %e, "the checkpoint folder's .gitignore cannot be written");
-    }
-}
-
-fn write_baseline(project: &Path, baseline: &Baseline) {
+fn write_baseline(ck: &Ck, baseline: &Baseline) {
     let written = serde_json::to_vec(baseline)
         .map_err(StoreError::from)
-        .and_then(|bytes| files::replace_atomic(project, BASELINE, &bytes));
+        .and_then(|bytes| files::replace_atomic(&ck.base, &ck.rel(BASELINE), &bytes));
     if let Err(e) = written {
         tracing::warn!(error = %e, "the checkpoint baseline cannot be saved");
     }
@@ -740,11 +1071,11 @@ fn write_baseline(project: &Path, baseline: &Baseline) {
 /// Drops the oldest turns past [`MAX_TURNS_KEPT`], then while the bytes
 /// they hold pass [`MAX_CHECKPOINT_BYTES`]; then every saved blob no turn
 /// kept and not the baseline names. A turn still going is kept.
-fn sweep(project: &Path) {
-    let Folder::Turns(turns) = turns_folder(project) else {
+fn sweep(ck: &Ck) {
+    let Folder::Turns(turns) = turns_folder(ck) else {
         return;
     };
-    let Ok(objects) = Objects::open(project) else {
+    let Ok(objects) = Objects::open(ck) else {
         return;
     };
     let Ok(entries) = fs::read_dir(turns.path()) else {
@@ -758,7 +1089,7 @@ fn sweep(project: &Path) {
             if !is_safe_id(&run) {
                 return None;
             }
-            let record = read_record(project, &run).ok()?;
+            let record = read_record(ck, &run).ok()?;
             Some((name, record))
         })
         .collect();
@@ -783,7 +1114,7 @@ fn sweep(project: &Path) {
             let _ = turns.remove_file(OsStr::new(&name));
         }
     }
-    held.extend(read_baseline(project).files.into_iter().map(|e| e.digest));
+    held.extend(read_baseline(ck).files.into_iter().map(|e| e.digest));
     let Ok(blobs) = fs::read_dir(objects.dir.path()) else {
         return;
     };
@@ -807,6 +1138,8 @@ fn digests_of(record: &Record) -> HashSet<String> {
     if let Some(start) = &record.start {
         out.extend(start.files.iter().map(|e| e.digest.clone()));
     }
+    // A file kept by its stamp alone names no blob.
+    out.retain(|d| is_digest(d));
     out
 }
 
@@ -910,11 +1243,23 @@ impl Store {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let deadline = Instant::now() + self.checkpoint_budget;
+        // The one way to the store: an old one not moved yet stays where
+        // it is, and this turn writes nothing, no record either.
+        let ck = match self.checkpoint_store(project_id, &project, deadline) {
+            Ok(ck) => ck,
+            Err(why) => {
+                tracing::info!(
+                    run = run_id,
+                    reason = why.as_str(),
+                    "no checkpoint for this turn: the old store is not moved yet"
+                );
+                return;
+            }
+        };
         let taken_at_ns = now_ns();
-        let start = match Objects::open(&project) {
+        let start = match Objects::open(&ck) {
             Ok(objects) => {
-                ignored_by_git(&project);
-                let cache = read_baseline(&project);
+                let cache = read_baseline(&ck);
                 let taken = take(
                     &project,
                     &objects,
@@ -930,7 +1275,7 @@ impl Store {
                         // reads only the rest (a large project).
                         if !taken.files.is_empty() {
                             write_baseline(
-                                &project,
+                                &ck,
                                 &Baseline {
                                     taken_at_ns,
                                     files: taken.files,
@@ -959,7 +1304,7 @@ impl Store {
         match start {
             Ok(files) => {
                 let base = Baseline { taken_at_ns, files };
-                write_baseline(&project, &base);
+                write_baseline(&ck, &base);
                 record.start = Some(base);
             }
             Err(why) => {
@@ -972,7 +1317,7 @@ impl Store {
                 record.reason = Some(why.as_str().to_owned());
             }
         }
-        if let Err(e) = write_record(&project, &record) {
+        if let Err(e) = write_record(&ck, &record) {
             tracing::warn!(run = run_id, error = %e, "the turn's checkpoint cannot be saved");
         }
     }
@@ -999,7 +1344,10 @@ impl Store {
         let open = open_turns()
             .get(&project)
             .is_some_and(|t| t.iter().any(|t| t.run_id == run_id));
-        let Ok(mut record) = read_record(&project, run_id) else {
+        // At start-up nothing is moved (it may take long): the record is
+        // ended where it is.
+        let ck = self.located(&project_id, &project, run_id);
+        let Ok(mut record) = read_record(&ck, run_id) else {
             return;
         };
         if open || record.state != CheckpointState::Running {
@@ -1009,11 +1357,11 @@ impl Store {
         record.reason = Some("interrupted".to_owned());
         record.start = None;
         record.ended_at = Some(crate::now_ms());
-        if let Err(e) = write_record(&project, &record) {
+        if let Err(e) = write_record(&ck, &record) {
             tracing::warn!(run = run_id, error = %e, "the turn's checkpoint cannot be ended");
             return;
         }
-        sweep(&project);
+        sweep(&ck);
     }
 
     /// Forgets the turn `run_id` began, never launched: no record stays.
@@ -1022,8 +1370,9 @@ impl Store {
             return;
         };
         forget_open(&root.dir, run_id);
-        if let Folder::Turns(dir) = turns_folder(&root.dir) {
-            let _ = dir.remove_file(OsStr::new(&format!("{run_id}.json")));
+        // The start wrote only in the project's own store.
+        if let Some(ck) = self.store_of(project_id) {
+            remove_record(&ck, run_id);
         }
     }
 
@@ -1043,20 +1392,25 @@ impl Store {
         let _held = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Ok(mut record) = read_record(&project, run_id) else {
+        // Only where the start wrote its record: a start that could not
+        // move an old store wrote none, and nothing is moved here.
+        let Some(ck) = self.store_of(project_id) else {
+            return;
+        };
+        let Ok(mut record) = read_record(&ck, run_id) else {
             return;
         };
         if record.state != CheckpointState::Running {
             // A start with none still saved bytes: those no baseline names
             // go.
             if record.state == CheckpointState::None {
-                sweep(&project);
+                sweep(&ck);
             }
             return;
         }
         let start = record.start.take().unwrap_or_default();
         let taken_at_ns = now_ns();
-        let end = match Objects::open(&project) {
+        let end = match Objects::open(&ck) {
             Ok(objects) => {
                 let taken = take(
                     &project,
@@ -1076,7 +1430,7 @@ impl Store {
             Ok(files) => {
                 record.changes = diff(&start.files, &files, &app);
                 record.state = CheckpointState::Done;
-                write_baseline(&project, &Baseline { taken_at_ns, files });
+                write_baseline(&ck, &Baseline { taken_at_ns, files });
             }
             Err(why) => {
                 record.state = CheckpointState::None;
@@ -1084,13 +1438,11 @@ impl Store {
             }
         }
         if record.state == CheckpointState::Done && record.changes.is_empty() {
-            if let Folder::Turns(dir) = turns_folder(&project) {
-                let _ = dir.remove_file(OsStr::new(&format!("{run_id}.json")));
-            }
-        } else if let Err(e) = write_record(&project, &record) {
+            remove_record(&ck, run_id);
+        } else if let Err(e) = write_record(&ck, &record) {
             tracing::warn!(run = run_id, error = %e, "the turn's checkpoint cannot be saved");
         }
-        sweep(&project);
+        sweep(&ck);
     }
 
     /// The project a run belongs to (its message's conversation).
@@ -1121,7 +1473,9 @@ impl Store {
         }
         let project_id = self.project_of_run(run_id)?;
         let root = self.root_for(&project_id)?;
-        Ok(read_record(&root.dir, run_id)?.shown())
+        // Only reads: an old store not moved yet is read where it is.
+        let ck = self.located(&project_id, &root.dir, run_id);
+        Ok(read_record(&ck, run_id)?.shown())
     }
 
     /// Takes back every file `run_id`'s turn changed that still holds what
@@ -1174,7 +1528,15 @@ impl Store {
         let _held = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut record = read_record(&project, run_id)?;
+        let ck = self
+            .checkpoint_store(&project_id, &project, Instant::now() + END_BUDGET)
+            .map_err(|why| {
+                StoreError::TurnNotUndoable(match why {
+                    NoCheckpoint::Slow => "slow",
+                    _ => "error",
+                })
+            })?;
+        let mut record = read_record(&ck, run_id)?;
         match (record.state, way) {
             (CheckpointState::Running, _) => return Err(StoreError::TurnNotUndoable("running")),
             (CheckpointState::None, _) => return Err(StoreError::TurnNotUndoable("none")),
@@ -1183,9 +1545,10 @@ impl Store {
             | (CheckpointState::Undone | CheckpointState::Redoing, Way::Redo) => {}
             _ => return Err(StoreError::TurnNotUndoable("state")),
         }
-        if !matches!(turns_folder(&project), Folder::Turns(_)) {
+        if !matches!(turns_folder(&ck), Folder::Turns(_)) {
             return Err(StoreError::TurnNotUndoable("linked"));
         }
+        let was = record.state;
         let undone: HashSet<String> = record.undone.iter().map(|p| path_key(p)).collect();
         let mut todo: Vec<Change> = match way {
             Way::Undo => record.changes.clone(),
@@ -1212,17 +1575,24 @@ impl Store {
             Way::Redo => CheckpointState::Redoing,
         };
         // Saved before any file changes: one cut short is finished again.
-        write_record(&project, &record)?;
+        write_record(&ck, &record)?;
         let mut applied = Vec::new();
         let mut skipped = Vec::new();
         for change in &todo {
-            match self.apply_one(&root, &project_id, change, way, follow) {
+            match self.apply_one(&root, &ck, &project_id, change, way, follow) {
                 Ok(()) => applied.push(change.path.clone()),
                 Err(reason) => skipped.push(SkippedFile {
                     path: change.path.clone(),
                     reason,
                 }),
             }
+        }
+        // Nothing to put back, or every file changed since (#569): the
+        // turn stays as it was. Files left for other reasons are listed in
+        // an answer, as before.
+        let all_changed = skipped.iter().all(|s| s.reason == SkipReason::ChangedSince);
+        if applied.is_empty() && (todo.is_empty() || all_changed) {
+            return Err(self.nothing_applied(&ck, record, was, way, skipped));
         }
         match way {
             Way::Undo => {
@@ -1237,10 +1607,41 @@ impl Store {
         record.skipped = skipped;
         // The files are as they are now: a record that cannot follow is
         // logged; the next Undo or Redo reads them as done already.
-        if let Err(e) = write_record(&project, &record) {
+        if let Err(e) = write_record(&ck, &record) {
             tracing::warn!(run = run_id, error = %e, "the turn's checkpoint cannot record its undo");
         }
         Ok(record.shown())
+    }
+
+    /// An undo or redo that put no file back (#569): the turn stays as it
+    /// was (Undo still offered, or Redo), and the answer says why: every
+    /// file changed since (`changed_since`), or nothing to put back
+    /// (`skipped`).
+    fn nothing_applied(
+        &self,
+        ck: &Ck,
+        mut record: Record,
+        was: CheckpointState,
+        way: Way,
+        skipped: Vec<SkippedFile>,
+    ) -> StoreError {
+        record.state = match (way, was) {
+            // An undo cut short stays one: what it did is kept.
+            (Way::Undo, CheckpointState::Undoing) => CheckpointState::Undoing,
+            (Way::Undo, _) => CheckpointState::Done,
+            (Way::Redo, CheckpointState::Redoing) => CheckpointState::Redoing,
+            (Way::Redo, _) => CheckpointState::Undone,
+        };
+        let why = if skipped.is_empty() {
+            "skipped"
+        } else {
+            "changed_since"
+        };
+        record.skipped = skipped;
+        if let Err(e) = write_record(ck, &record) {
+            tracing::warn!(run = %record.run_id, error = %e, "the turn's checkpoint cannot be put back");
+        }
+        StoreError::TurnNotUndoable(why)
     }
 
     /// Applies one file's change `way`. `Ok` when the file now holds the
@@ -1248,6 +1649,7 @@ impl Store {
     fn apply_one(
         &self,
         root: &ProjectRoot,
+        ck: &Ck,
         project_id: &str,
         change: &Change,
         way: Way,
@@ -1256,11 +1658,14 @@ impl Store {
         if change.app_written {
             return Err(SkipReason::WrittenByApp);
         }
+        if change.too_large {
+            return Err(SkipReason::TooLarge);
+        }
         let project = &root.dir;
         let name = acted_name(project, &change.path).ok_or(SkipReason::BadPath)?;
         let (from, to) = sides(change, way);
         let to_bytes = match to {
-            Some(d) => Some(load(project, d).ok_or(SkipReason::MissingBlob)?),
+            Some(d) => Some(load(ck, d).ok_or(SkipReason::MissingBlob)?),
             None => None,
         };
         let (now, folder_there) = now_in(project, &name)?;
@@ -1381,6 +1786,158 @@ impl Store {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Where a project's store is, and the move of an old one (#565).
+
+/// Entries of an old store that Contour made: only these go once it moved.
+const LEGACY_ENTRIES: [&str; 4] = [OBJECTS, TURNS, BASELINE, ".gitignore"];
+
+impl Store {
+    /// `<data>/checkpoints/<project id>`; `None` for an id that is no
+    /// plain name.
+    pub(crate) fn store_of(&self, project_id: &str) -> Option<Ck> {
+        is_safe_id(project_id).then(|| Ck {
+            base: self.data_dir().root().join(STORE_ROOT),
+            prefix: project_id.to_owned(),
+        })
+    }
+
+    /// The project's store, an old one in its folder moved into it first
+    /// ([`Self::adopt`]): the one way a start, end, undo or redo reaches
+    /// its store. While an old store is not moved (out of time, a copy
+    /// that does not match), it is an error and nothing is written: the
+    /// old store stays whole until a later call moves it.
+    fn checkpoint_store(
+        &self,
+        project_id: &str,
+        project: &Path,
+        deadline: Instant,
+    ) -> std::result::Result<Ck, NoCheckpoint> {
+        let ck = self.store_of(project_id).ok_or(NoCheckpoint::Error)?;
+        // The app's own folder, in the data folder.
+        fs::create_dir_all(&ck.base).map_err(|_| NoCheckpoint::Error)?;
+        self.adopt(project_id, project, deadline)?;
+        Ok(ck)
+    }
+
+    /// Where the record of `run_id` is read, moving nothing (a `GET`, the
+    /// start-up): the project's store, or the old one in its folder when
+    /// only that holds it.
+    fn located(&self, project_id: &str, project: &Path, run_id: &str) -> Ck {
+        let legacy = Ck::legacy(project);
+        match self.store_of(project_id) {
+            Some(ck) if holds_record(&ck, run_id) || !holds_record(&legacy, run_id) => ck,
+            _ => legacy,
+        }
+    }
+
+    /// Moves the old store `<project>/.checkpoints` (before #565) into the
+    /// data folder. Each record goes to the store of its project (two
+    /// projects opened from one folder shared it), unless that store has
+    /// one of the same run already; its blobs go first, each copy read
+    /// back and checked. Run again it carries on where it stopped. Only
+    /// once every record is in does the old folder go: the entries
+    /// Contour made in it, then the folder if nothing else is left. An old
+    /// store that is a link is never read or removed.
+    fn adopt(
+        &self,
+        project_id: &str,
+        project: &Path,
+        deadline: Instant,
+    ) -> std::result::Result<(), NoCheckpoint> {
+        let legacy = Ck::legacy(project);
+        match Dir::open(project, Path::new("")).map(|d| d.kind_of(OsStr::new(CHECKPOINT_ROOT))) {
+            Ok(Ok(Some(Kind::Dir))) => {}
+            // None, a link, a file: nothing of ours to move.
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(_)) => return Err(NoCheckpoint::Error),
+            // The project's folder is gone: nothing to move.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(NoCheckpoint::Error),
+        }
+        let runs: Vec<String> = match turns_folder(&legacy) {
+            Folder::Absent => Vec::new(),
+            Folder::Linked => return Err(NoCheckpoint::Error),
+            Folder::Turns(dir) => fs::read_dir(dir.path())
+                .map_err(|_| NoCheckpoint::Error)?
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter_map(|n| n.strip_suffix(".json").map(str::to_owned))
+                .filter(|run| is_safe_id(run))
+                .collect(),
+        };
+        for run in runs {
+            if Instant::now() > deadline {
+                return Err(NoCheckpoint::Slow);
+            }
+            // A record that cannot be read was never undoable: left.
+            let Ok(mut record) = read_record(&legacy, &run) else {
+                continue;
+            };
+            let owner = self.owner_of(&record.project_id, project_id, project);
+            if owner != record.project_id {
+                record.project_id = owner.clone();
+            }
+            let ck = self.store_of(&owner).ok_or(NoCheckpoint::Error)?;
+            if holds_record(&ck, &run) {
+                continue;
+            }
+            let objects = Objects::open(&ck).map_err(|_| NoCheckpoint::Error)?;
+            for digest in digests_of(&record) {
+                objects.adopt_blob(&legacy, &digest, deadline)?;
+            }
+            objects.flush();
+            write_record(&ck, &record).map_err(|_| NoCheckpoint::Error)?;
+        }
+        // Every record is in: what Contour made in the old folder goes.
+        let dir =
+            Dir::open(project, Path::new(CHECKPOINT_ROOT)).map_err(|_| NoCheckpoint::Error)?;
+        for name in LEGACY_ENTRIES {
+            match dir.remove_tree(OsStr::new(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(error = %e, "the old checkpoint folder cannot be removed");
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        // `rmdir`: never a link, never a folder that holds something else.
+        if let Err(e) = fs::remove_dir(project.join(CHECKPOINT_ROOT)) {
+            tracing::info!(error = %e, "the old checkpoint folder holds other files: left");
+        }
+        Ok(())
+    }
+
+    /// The project an old record goes to: the one it names when that one
+    /// is opened from this same folder, else the project moving it.
+    fn owner_of(&self, named: &str, moving: &str, project: &Path) -> String {
+        if named != moving
+            && is_safe_id(named)
+            && self
+                .root_for(named)
+                .is_ok_and(|root| root.dir.as_path() == project)
+        {
+            named.to_owned()
+        } else {
+            moving.to_owned()
+        }
+    }
+
+    /// Removes the store of a project being deleted: the app's own data,
+    /// so for good (od-store invariant 17).
+    pub(crate) fn remove_checkpoints(&self, project_id: &str) {
+        let Some(ck) = self.store_of(project_id) else {
+            return;
+        };
+        match od_fs::at::remove_tree(&ck.base, Path::new(&ck.prefix)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!(project = project_id, error = %e, "the project's checkpoints cannot be removed");
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The digests a change goes from and to, `way`.
 fn sides(change: &Change, way: Way) -> (Option<&str>, Option<&str>) {
     let (before, after) = (change.before.as_deref(), change.after.as_deref());
@@ -1404,22 +1961,30 @@ fn forget_open(project: &Path, run_id: &str) -> Option<(Vec<(String, bool)>, boo
 }
 
 /// The turn's changes from `start` to `end`, by path.
+/// A file over [`MAX_FILE_BYTES`] on either side is told changed by its
+/// stamp, and the change is `too_large`.
 fn diff(start: &[Entry], end: &[Entry], app: &[(String, bool)]) -> Vec<Change> {
-    let mut sides: BTreeMap<&str, (Option<&str>, Option<&str>)> = BTreeMap::new();
+    let mut sides: BTreeMap<&str, (Option<&Entry>, Option<&Entry>)> = BTreeMap::new();
     for e in start {
-        sides.entry(&e.path).or_default().0 = Some(&e.digest);
+        sides.entry(&e.path).or_default().0 = Some(e);
     }
     for e in end {
-        sides.entry(&e.path).or_default().1 = Some(&e.digest);
+        sides.entry(&e.path).or_default().1 = Some(e);
     }
     sides
         .into_iter()
-        .filter(|(_, (b, a))| b != a)
+        .filter(|(_, (b, a))| match (b, a) {
+            (Some(b), Some(a)) if b.large || a.large => b.large != a.large || b.stamp != a.stamp,
+            (Some(b), Some(a)) => b.digest != a.digest,
+            (None, None) => false,
+            _ => true,
+        })
         .map(|(path, (before, after))| Change {
             path: path.to_owned(),
-            before: before.map(str::to_owned),
-            after: after.map(str::to_owned),
+            before: before.map(|e| e.digest.clone()),
+            after: after.map(|e| e.digest.clone()),
             app_written: written_by_app(app, path),
+            too_large: before.is_some_and(|e| e.large) || after.is_some_and(|e| e.large),
         })
         .collect()
 }
