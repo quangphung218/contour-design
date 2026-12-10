@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { crc32 } from 'node:zlib';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { filesOpen } from './files-open.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -170,6 +171,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  await context.addInitScript(filesOpen);
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: BASE });
   const external = [];
   await context.route('**/*', (route) => {

@@ -5,9 +5,16 @@
 //   is scaled to fit the pane both ways;
 // - zoom goes above 100% while the frame still fits, and past the fit with
 //   the stage scrolling; + is off only at the largest step and says so (#553);
-// - the size the page lays out at shows beside the device buttons, and not
-//   where no page frame shows (code view); a deck shows its 1920×1080 (#554);
-// - the side chat's button does not cover the frame (#554);
+// - Desktop lays the page out at 1280 px at least: a narrower stage shows
+//   it scaled to fit, a wider one at its own width, never enlarged (#566);
+// - the caption under the stage says the size the page lays out at and its
+//   zoom, and shows nowhere no page frame shows (code view); a deck shows
+//   its 1920×1080 (#554, #566);
+// - the side chat's button shows only with the chat column hidden, and
+//   does not cover the frame (#554, #566);
+// - the file column starts closed for 3 files or fewer and stays so when a
+//   4th file comes; the user's choice is kept per project (#566);
+// - a comment on Desktop scaled to fit lands on the element clicked (#566);
 // - a comment draft on a Phone frame keeps its text and its place when the
 //   frame's scale changes under it;
 // - axe finds no critical or serious violation on the Studio with the size.
@@ -88,7 +95,27 @@ async function inner(page) {
 }
 
 const device = (page, name) => page.getByRole('radiogroup', { name: 'Device' }).getByRole('radio', { name }).click();
-const sizeText = (page) => page.getByTestId('device-size').innerText();
+/** The caption's size, `W×H` ("Laid out at 1280 × 1000 · 70%"). */
+const sizeText = async (page) => {
+  const m = (await page.getByTestId('frame-caption').innerText()).match(/(\d+) × (\d+)/);
+  return m ? `${m[1]}×${m[2]}` : '';
+};
+/** The stage's content width: its padding and the side chat's gutter out. */
+const contentWidth = (page) => page.locator('.preview-stage').evaluate((el) => {
+  const cs = getComputedStyle(el);
+  return el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+});
+/** Opens the file column if it is closed. */
+async function openFiles(page) {
+  if (!(await page.getByTestId('files-panel').isVisible().catch(() => false))) await page.getByTestId('show-files').click();
+  await page.getByTestId('files-panel').waitFor();
+}
+/** Hides the chat column (Collapse, in the chat's ⋯). */
+async function collapseChat(page) {
+  await page.getByTestId('conversation-menu').click();
+  await page.getByTestId('collapse-chat').click();
+  await page.locator('.studio.chat-collapsed').waitFor();
+}
 const zoomLabel = async (page) => parseInt(await page.getByTestId('zoom-menu').innerText(), 10);
 /** The drawn width of the frame in % of the device's width. */
 const drawn = async (page, w) => Math.round(((await page.locator('.frame-zoom').boundingBox()).width / w) * 100);
@@ -149,6 +176,34 @@ async function run(engine, name, pid) {
     await page.getByTestId('preview').waitFor();
     await until(async () => (await inner(page)).vh > 0, 'the page in the frame');
 
+    // --- #566: 2 files, the file column closed; Files says how many.
+    if (name === 'chromium') {
+      await until(async () => /Files\s*2/.test(await page.getByTestId('show-files').innerText()) || (await page.getByTestId('show-files').innerText()), `${name}: Files 2`);
+      assert.equal(await page.getByTestId('files-panel').count(), 0, `${name}: file column open for 2 files`);
+      assert.equal(await page.getByTestId('show-files').getAttribute('aria-pressed'), 'false');
+      // Files written while the Studio is open (as an agent's turn): the
+      // count follows, the column stays closed.
+      for (const f of ['a.css', 'b.js']) {
+        const r = await fetch(`${BASE}/api/projects/${pid}/files`, json({ name: f, content: '/* x */', overwrite: true }));
+        assert.ok(r.ok, `write ${f}`);
+      }
+      await until(async () => /Files\s*4/.test(await page.getByTestId('show-files').innerText()) || (await page.getByTestId('show-files').innerText()), `${name}: Files 4`);
+      await sleep(300);
+      assert.equal(await page.getByTestId('files-panel').count(), 0, `${name}: the column opened by itself`);
+      // The user's choice is kept for the project.
+      await page.getByTestId('show-files').click();
+      await page.getByTestId('files-panel').waitFor();
+      await page.reload();
+      await page.getByTestId('files-panel').waitFor();
+      await page.getByTestId('show-files').click();
+      await page.getByTestId('files-panel').waitFor({ state: 'detached' });
+      await page.reload();
+      await page.getByTestId('preview').waitFor();
+      await sleep(500);
+      assert.equal(await page.getByTestId('files-panel').count(), 0, `${name}: closed by the user, open after a reload`);
+      await until(async () => (await inner(page)).vh > 0, 'the page in the frame');
+    }
+
     // --- #552: the device's size, portrait, at every window size; the
     // frame fits the pane both ways at the default zoom.
     for (const [ww, wh] of WINDOWS) {
@@ -164,16 +219,45 @@ async function run(engine, name, pid) {
         assert.equal(await scrolls(page), false, `${name} ${ww}×${wh} ${dev}: the fitted frame overflows the stage`);
         assert.ok(Math.abs((await zoomLabel(page)) - (await drawn(page, w))) <= 1, `${name} ${ww}×${wh} ${dev}: the label is not the size drawn`);
       }
-      // Desktop: the pane's own size, as the page sees it.
+      // Desktop: 1280 wide at least, the caption the page's own size.
       await device(page, 'Desktop');
       await until(async () => {
         const s = await inner(page);
         const [w, h] = (await sizeText(page)).split('×').map(Number);
-        return (Math.abs(w - s.w) <= 1 && Math.abs(h - s.h) <= 1) || `${w}×${h} vs ${s.w}×${s.h}`;
-      }, `${name} ${ww}×${wh} Desktop: the readout is the page's size`);
+        return (s.w >= 1280 && Math.abs(w - s.w) <= 1 && Math.abs(h - s.h) <= 1) || `${w}×${h} vs ${s.w}×${s.h}`;
+      }, `${name} ${ww}×${wh} Desktop: at least 1280 wide, the caption the page's size`);
     }
 
-    // --- #554: the side chat's button is not over the frame, Desktop or Tablet.
+    // --- #566: at 1360 × 860 with the chat open, Desktop lays out at 1280
+    // and is scaled to fit; the caption and the device button say so.
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await device(page, 'Desktop');
+    await until(async () => (await inner(page)).w === 1280 || JSON.stringify(await inner(page)), `${name}: Desktop at 1280`);
+    {
+      await settled(page, 1280, 'Desktop to settle');
+      const stage = await contentWidth(page);
+      assert.ok(stage < 1280, `${name}: the stage is ${stage} px wide`);
+      const z = await zoomLabel(page);
+      assert.ok(z < 100 && Math.abs(z - Math.floor((stage / 1280) * 100)) <= 2, `${name}: Desktop drawn at ${z}% in a ${stage} px stage`);
+      assert.equal(await scrolls(page), false, `${name}: Desktop fitted overflows the stage`);
+      const caption = await page.getByTestId('frame-caption').innerText();
+      assert.match(caption, new RegExp(`^Laid out at 1280 × \\d+, scaled to fit · ${z}%$`), `${name}: caption ${caption}`);
+      const desk = page.getByRole('radiogroup', { name: 'Device' }).getByRole('radio', { name: 'Desktop 1280' });
+      assert.equal(await desk.getAttribute('aria-checked'), 'true');
+      // A narrow bar drops the word, then the width: the caption has it.
+    }
+    // A wide stage (the chat hidden): the stage's own width, at 100%.
+    await page.setViewportSize({ width: 1920, height: 1000 });
+    await collapseChat(page);
+    await until(async () => {
+      const stage = await contentWidth(page);
+      const s = await inner(page);
+      return (stage >= 1280 && Math.abs(s.w - stage) <= 1 && (await zoomLabel(page)) === 100) || `${s.w} in ${stage}, ${await zoomLabel(page)}%`;
+    }, `${name}: Desktop on a wide stage is the stage's width at 100%`);
+    assert.match(await page.getByTestId('frame-caption').innerText(), /^Laid out at \d+ × \d+ · 100%$/);
+
+    // --- #566: the chat hidden, the side chat's button shows; #554: it is
+    // not over the frame, Desktop or Tablet.
     for (const [ww, wh] of [[1280, 720], [1440, 900]]) {
       await page.setViewportSize({ width: ww, height: wh });
       for (const dev of ['Desktop', 'Tablet']) {
@@ -198,6 +282,16 @@ async function run(engine, name, pid) {
       await page.getByTestId('history').click();
       await page.getByTestId('versions').waitFor({ state: 'detached' });
     }
+    // The chat shown again: no button over the page; its ⋯ opens the side chat.
+    await page.getByTestId('show-chat').click();
+    await page.getByTestId('side-chat-fab').waitFor({ state: 'detached' });
+    await page.getByTestId('conversation-menu').click();
+    await page.getByTestId('side-chat-open').click();
+    await page.getByTestId('side-chat').waitFor();
+    await until(() => page.evaluate(() => document.activeElement?.dataset.testid === 'side-composer'), `${name}: opened from ⋯, focus in the side composer`);
+    await page.keyboard.press('Escape');
+    await page.getByTestId('side-chat').waitFor({ state: 'detached' });
+    await until(() => page.getByTestId('conversation-menu').evaluate((b) => b === document.activeElement), `${name}: focus back on the chat's ⋯`);
 
     // --- #553: room left: + goes above 100% without the stage scrolling.
     await page.setViewportSize({ width: 1920, height: 1600 });
@@ -255,18 +349,46 @@ async function run(engine, name, pid) {
     await (await zoomItem(page, 'zoom-reset')).click();
     await closeZoom(page);
 
-    // --- #554: no readout where no page frame shows; a deck's own size.
+    // --- #554: no caption and no device switch where no page frame shows;
+    // a deck's own size, not 1280 (#566).
     await page.getByTestId('view-code').click();
-    await until(async () => (await page.getByTestId('device-size').count()) === 0, `${name}: no size in the code view`);
+    await until(async () => (await page.getByTestId('frame-caption').count()) === 0, `${name}: no size in the code view`);
+    assert.equal(await page.getByRole('radiogroup', { name: 'Device' }).count(), 0, `${name}: device switch in the code view`);
     await page.getByTestId('view-preview').click();
-    await page.getByTestId('device-size').waitFor();
-    assert.deepEqual(await axe(page), [], `${name}: axe on the Studio with the size readout`);
+    await page.getByTestId('frame-caption').waitFor();
+    assert.deepEqual(await axe(page), [], `${name}: axe on the Studio with the caption`);
     await device(page, 'Desktop');
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await openFiles(page);
     await page.locator('[data-testid="file-row"][data-path="deck.html"]').click();
     await until(async () => (await page.getByTestId('deck-counter').textContent()) === '1 / 2', `${name}: deck ready`);
     await until(async () => (await sizeText(page)) === '1920×1080' || (await sizeText(page)), `${name}: the deck's size`);
+    {
+      // Scaled once, to the stage: the slide box fills its width or height.
+      const [box, stage] = [await page.locator('.frame-zoom').boundingBox(), await page.locator('.preview-stage').boundingBox()];
+      assert.ok(box.width >= stage.width - 100 || box.height >= stage.height - 100, `${name}: the deck shrunk twice (${box.width}×${box.height} in ${stage.width}×${stage.height})`);
+    }
     await page.locator('[data-testid="file-row"][data-path="index.html"]').click();
     await until(async () => (await inner(page)).vh > 0, 'the page again');
+    await page.getByTestId('show-files').click();
+    await page.getByTestId('files-panel').waitFor({ state: 'detached' });
+
+    // --- #566: a comment on Desktop scaled to fit lands on the element.
+    await device(page, 'Desktop');
+    await until(async () => (await inner(page)).w === 1280 || JSON.stringify(await inner(page)), `${name}: Desktop at 1280 again`);
+    assert.ok((await zoomLabel(page)) < 100);
+    await page.getByTestId('comment-mode').click();
+    {
+      const title = page.frameLocator('[data-testid="preview"]').locator('#title');
+      await title.click();
+      await page.getByTestId('comment-note').waitFor();
+      const [draft, heading] = [await page.getByTestId('comment-draft').boundingBox(), await title.boundingBox()];
+      assert.ok(draft.y >= heading.y - 4 && draft.y <= heading.y + heading.height + 160,
+        `${name}: the draft is off its element on Desktop scaled (draft ${JSON.stringify(draft)}, title ${JSON.stringify(heading)})`);
+      await page.getByTestId('comment-cancel').click();
+      await page.getByTestId('comment-note').waitFor({ state: 'detached' });
+    }
+    await page.getByTestId('comment-mode').click();
 
     // --- A comment draft on a Phone keeps its text and its place when the
     // frame's scale changes (a hint bar, a smaller window).

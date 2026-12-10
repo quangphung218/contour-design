@@ -512,7 +512,7 @@ fn the_menu_scan_sees_every_way_a_menu_is_written() {
 /// Menu items that close their menu and open something that is not a
 /// modal dialog, so the focus has nowhere to come back to through
 /// `focus::to_menu_button`: `(file, what the handler sets, why)`.
-const NOT_A_DIALOG: [(&str, &str, &str); 6] = [
+const NOT_A_DIALOG: [(&str, &str, &str); 8] = [
     (
         "app/chat_view.rs",
         "export_open.set(true)",
@@ -542,6 +542,16 @@ const NOT_A_DIALOG: [(&str, &str, &str); 6] = [
         "app/projects.rs",
         "editing.set(true)",
         "the inline rename field, back_to_menu gives the focus back",
+    ),
+    (
+        "app/chat_ops.rs",
+        "memory_open.set(true)",
+        "the memory panel, not modal; its close gives the focus to ⋯",
+    ),
+    (
+        "app/chat_ops.rs",
+        "collapsed.set(true)",
+        "hides the chat and its ⋯; the focus goes to Show chat",
     ),
 ];
 

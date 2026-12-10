@@ -5,7 +5,7 @@
 
 use super::chat_view::focus_composer;
 use super::icons::{Glyph, icon};
-use super::lib_ui::{Modal, danger_item, menu_item};
+use super::lib_ui::{Modal, menu_item};
 use super::studio::{StudioCtx, file_glyph, main_conversation_title};
 use super::tasks::{Tasks, live};
 use super::{Shell, api, desktop};
@@ -24,9 +24,12 @@ use wasm_bindgen::JsCast;
 /// Rows of "Files from this turn" shown before "+N more".
 const FILES_SHOWN: usize = 4;
 
-/// Rename and delete of the open conversation, next to its picker.
+/// The chat's one ⋯ (#566): rename, export and delete the open
+/// conversation, the side chat, the project memory (`memory_open`), the
+/// Design Jury and collapsing the chat. The menu stays on during a run:
+/// what a run blocks is off item by item.
 #[component]
-pub fn ConversationMenu(ctx: StudioCtx) -> impl IntoView {
+pub fn ConversationMenu(ctx: StudioCtx, memory_open: RwSignal<bool>) -> impl IntoView {
     let tasks = Tasks::here();
     let open = RwSignal::new(false);
     let wrap = NodeRef::<Div>::new();
@@ -37,6 +40,9 @@ pub fn ConversationMenu(ctx: StudioCtx) -> impl IntoView {
     let title_input = NodeRef::<leptos::html::Input>::new();
     super::focus::focus_on_mount(title_input);
     let confirming = RwSignal::new(false);
+    let side_news = move || ctx.side.live_run.with(Option::is_some) || ctx.side.unseen.get();
+    // No conversation yet, or a run going: rename and delete are off.
+    let busy = move || ctx.conversation_id.get().is_none() || ctx.live_run.get().is_some();
     let current_title = move || {
         let cid = ctx.conversation_id.get_untracked()?;
         let side = ctx.side.conversation_id.get_untracked();
@@ -106,24 +112,88 @@ pub fn ConversationMenu(ctx: StudioCtx) -> impl IntoView {
                 data-tip-pos="left"
                 aria-expanded=move || open.get().to_string()
                 data-testid="conversation-menu"
-                disabled=move || ctx.conversation_id.get().is_none() || ctx.live_run.get().is_some()
                 on:click=move |_| open.update(|o| *o = !*o)
             >
                 {icon(Glyph::More)}
+                // The side chat's news (an answer on its way or not seen),
+                // which its round button shows while the chat is hidden.
+                {move || side_news().then(|| view! { <span class="unread-dot" data-testid="side-news-dot" aria-hidden="true"></span> })}
             </button>
             <Show when=move || open.get()>
                 <super::menu_scrim::MenuFocus menu=menu on_close=move || open.set(false)/>
                 <div class="menu" role="menu" aria-label=t(T::ConversationActions) node_ref=menu
                     on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
-                    {menu_item(Glyph::Rename, t(T::RenameConversation), "rename-conversation", move |_| {
+                    <button type="button" class="menu-item" role="menuitem" data-testid="rename-conversation"
+                        disabled=busy
+                        on:click=move |_| {
+                            open.set(false);
+                            renaming.set(Some(current_title().unwrap_or_default()));
+                        }>
+                        {icon(Glyph::Rename)}{t(T::RenameConversation)}
+                    </button>
+                    <button type="button" class="menu-item" role="menuitem" data-testid="export-md"
+                        disabled=move || ctx.conversation_id.get().is_none()
+                        on:click=move |_| {
+                            open.set(false);
+                            super::agent_w3::export_transcript(ctx, "md");
+                        }>
+                        {icon(Glyph::Markdown)}{t(T::ExportMarkdown)}
+                    </button>
+                    <button type="button" class="menu-item" role="menuitem" data-testid="export-json"
+                        disabled=move || ctx.conversation_id.get().is_none()
+                        on:click=move |_| {
+                            open.set(false);
+                            super::agent_w3::export_transcript(ctx, "json");
+                        }>
+                        {icon(Glyph::Braces)}{t(T::ExportJson)}
+                    </button>
+                    <div class="menu-sep" role="separator"></div>
+                    {menu_item(Glyph::SideChat, view! {
+                        <span class="grow">{t(T::SideChat)}</span>
+                        {move || side_news().then(|| view! { <span class="unread-dot" aria-hidden="true"></span> })}
+                    }, "side-chat-open", move |_| {
                         open.set(false);
-                        renaming.set(Some(current_title().unwrap_or_default()));
+                        // After the menu gave the focus back to ⋯: the panel
+                        // then takes it, so its Esc and typing work at once.
+                        next_tick(tasks, move || ctx.side.show(ctx));
                     })}
-                    {danger_item(Glyph::Delete, t(T::DeleteConversation), "delete-conversation", move |ev| {
-                        super::focus::to_menu_button(&ev);
+                    {menu_item(Glyph::Memory, view! {
+                        <span class="grow">{t(T::Memory)}</span>
+                        <span class="menu-hint count">{move || ctx.memory.with(Vec::len)}</span>
+                    }, "memory-toggle", move |_| {
                         open.set(false);
-                        confirming.set(true);
+                        if !memory_open.get_untracked() {
+                            ctx.reload_memory();
+                        }
+                        memory_open.set(true);
                     })}
+                    <button type="button" class="menu-item" role="menuitemcheckbox" data-testid="jury-toggle"
+                        title=t(T::JuryHint)
+                        aria-checked=move || ctx.jury.get().to_string()
+                        on:click=move |_| {
+                            open.set(false);
+                            super::agent_w3::toggle_jury(ctx);
+                        }>
+                        {icon(Glyph::Jury)}<span class="grow">{t(T::DesignJury)}</span>
+                        <span class="menu-hint">{move || ctx.jury.get().then(|| icon(Glyph::Check))}</span>
+                    </button>
+                    {menu_item(Glyph::SidebarFold, t(T::CollapseChat), "collapse-chat", move |_| {
+                        open.set(false);
+                        ctx.chat.collapsed.set(true);
+                        // ⋯ goes with the chat: the focus goes to the button
+                        // that shows it again, not to the page.
+                        next_tick(tasks, || super::agent_w3::focus_testid("show-chat"));
+                    })}
+                    <div class="menu-sep" role="separator"></div>
+                    <button type="button" class="menu-item danger" role="menuitem" data-testid="delete-conversation"
+                        disabled=busy
+                        on:click=move |ev| {
+                            super::focus::to_menu_button(&ev);
+                            open.set(false);
+                            confirming.set(true);
+                        }>
+                        {icon(Glyph::Delete)}{t(T::DeleteConversation)}
+                    </button>
                 </div>
             </Show>
             {move || renaming.get().map(|title| view! {

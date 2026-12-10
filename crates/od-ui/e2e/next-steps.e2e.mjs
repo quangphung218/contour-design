@@ -137,7 +137,10 @@ try {
     await menu.waitFor();
     const linted = page.waitForResponse((r) => r.url().includes('/lint/'));
     // From script: the menu's scrim covers the button, as it should.
-    await page.evaluate(() => document.querySelector('.reload-preview').click());
+    // Reload is in the preview bar's tool ⋯ (#566).
+    await page.evaluate(() => document.querySelector('[data-testid=tool-more]').click());
+    await page.waitForFunction(() => document.querySelector('[data-testid=reload-preview]'));
+    await page.evaluate(() => document.querySelector('[data-testid=reload-preview]').click());
     await linted;
     await stays(async () => (await menu.count()) === 1, '⋯ open after the reload');
     await page.keyboard.press('Escape');

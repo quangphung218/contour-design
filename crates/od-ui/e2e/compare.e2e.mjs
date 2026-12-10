@@ -21,6 +21,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { filesOpen } from './files-open.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -108,6 +109,7 @@ try {
   for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
     browser = await engine.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await context.addInitScript(filesOpen);
     await context.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['data:', 'blob:', 'about:'].includes(url.protocol)) {

@@ -18,6 +18,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { filesOpen } from './files-open.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -124,6 +125,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(filesOpen);
   const external = [];
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
@@ -1271,6 +1273,7 @@ document.getElementById('same').addEventListener('click', (e) => e.preventDefaul
 document.getElementById('mail').addEventListener('click', (e) => e.preventDefault());
 </script></body></html>`);
   const deskContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await deskContext.addInitScript(filesOpen);
   await deskContext.route('**/*', (route) => {
     const url = new URL(route.request().url());
     return url.hostname === '127.0.0.1' || ['data:', 'blob:', 'about:'].includes(url.protocol) ? route.continue() : route.abort();
@@ -1448,7 +1451,9 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   // opening another design does.
   const gateResets = () => desk.evaluate(() => window.__shellCalls.filter((c) => c === 'reset_dialog_gate').length);
   const resetsBefore = await gateResets();
-  await desk.locator('.reload-preview').click();
+  // Reload is in the preview bar's tool ⋯ (#566).
+  await desk.getByTestId('tool-more').click();
+  await desk.getByTestId('reload-preview').click();
   await until(async () => (await gateResets()) > resetsBefore, 'the preview reload resets the dialog gate');
   // QA-067: the shell opened the app again after a design hung it: the
   // Studio says so and shows no frame until Run again.
@@ -1705,6 +1710,7 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
     assert.ok(await tip.isVisible(), `banner seen (${where})`);
   };
   await oneTip('chat and preview');
+  await page.getByTestId('conversation-menu').click();
   await page.getByTestId('collapse-chat').click();
   await page.getByTestId('show-chat').waitFor();
   await oneTip('chat folded');

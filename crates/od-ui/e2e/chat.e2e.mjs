@@ -953,7 +953,8 @@ try {
   await until(async () => (await page.getByTestId('assistant-msg').count()) > 0, 'remaining conversation shown');
   results.conversations = 'ok';
 
-  // 16. Collapse and resize the chat pane.
+  // 16. Collapse (from the chat's ⋯, #566) and resize the chat pane.
+  await page.getByTestId('conversation-menu').click();
   await page.getByTestId('collapse-chat').click();
   await page.getByTestId('show-chat').waitFor();
   assert.equal(await page.locator('.chat').isVisible(), false);
@@ -1121,7 +1122,7 @@ try {
   await page.locator('[data-testid="plus-menu"][aria-label="Thêm ngữ cảnh"]').waitFor();
   await page.getByTestId('home-title').getByText('Cùng tạo', { exact: false }).waitFor();
   await page.goto(projectUrl);
-  await page.locator('[data-testid="collapse-chat"][aria-label="Thu gọn khung chat"]').waitFor();
+  await page.locator('[data-testid="conversation-menu"][aria-label="Thao tác conversation"]').waitFor();
   results.vietnamese = 'ok';
 
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(' | ')}`);

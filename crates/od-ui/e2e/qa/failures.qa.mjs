@@ -86,23 +86,36 @@ test('FAIL-01', 'Design Jury: a switch that could not be saved goes back off, sa
   const { page, id } = await studio(newPage, d, 'Jury switch fails');
   await page.getByTestId('chat-empty').waitFor();
   const brk = await breakApi(page, (u, r) => u.pathname === projectPath(id, '/critique') && r.method() === 'PUT');
+  // The switch is an item of the chat's ⋯ (#566); the menu closes on it.
   const toggle = page.getByTestId('jury-toggle');
-  await toggle.click();
+  const flip = async () => {
+    await page.getByTestId('conversation-menu').click();
+    await toggle.click();
+  };
+  const checked = async () => {
+    await page.getByTestId('conversation-menu').click();
+    const on = await toggle.getAttribute('aria-checked');
+    await page.keyboard.press('Escape');
+    await toggle.waitFor({ state: 'detached' });
+    return on;
+  };
+  await flip();
   const notice = page.getByTestId('notice');
   await notice.waitFor();
   const said = await notice.innerText();
-  await until(async () => (await toggle.getAttribute('aria-pressed')) === 'false', 'the switch goes back off');
+  await until(async () => (await checked()) === 'false', 'the switch goes back off');
   assert.equal((await api(projectPath(id, '/critique'))).body?.enabled, false, 'the jury is on although saving failed');
   brk.heal();
-  await toggle.click();
+  await flip();
   await until(async () => (await api(projectPath(id, '/critique'))).body?.enabled === true, 'jury on after a retry');
-  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(await checked(), 'true');
   plainWords(said, 'Design Jury switch');
 });
 
 test('FAIL-02', 'Design Jury: a Stop that was refused can be pressed again and stops the jury', async ({ d, api, newPage }) => {
   const { page, id } = await studio(newPage, d, 'Jury stop fails');
   await page.getByTestId('chat-empty').waitFor();
+  await page.getByTestId('conversation-menu').click();
   await page.getByTestId('jury-toggle').click();
   await until(async () => (await api(projectPath(id, '/critique'))).body?.enabled === true, 'jury on');
   const brk = await breakApi(page, (u, r) => /\/critique\/[^/]+\/interrupt$/.test(u.pathname) && r.method() === 'POST');
@@ -429,13 +442,13 @@ test('FAIL-14', 'Transcript export: a download that failed says so, and the next
   await page.getByTestId('composer').press('Enter');
   await waitTurn(page, 0);
   const brk = await breakApi(page, (u, r) => u.pathname.startsWith(projectPath(id, '/conversations/')) && u.pathname.endsWith('/transcript') && r.method() === 'GET');
-  await page.getByTestId('export-conversation').click();
+  await page.getByTestId('conversation-menu').click();
   await page.getByTestId('export-md').click();
   const notice = page.getByTestId('notice');
   await notice.waitFor();
   const said = await notice.innerText();
   brk.heal();
-  await page.getByTestId('export-conversation').click();
+  await page.getByTestId('conversation-menu').click();
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-md').click()]);
   assert.match(dl.suggestedFilename(), /^conversation-.+\.md$/);
   assert.match(readFileSync(await dl.path(), 'utf8'), /hello there/);

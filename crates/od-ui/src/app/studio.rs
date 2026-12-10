@@ -95,7 +95,7 @@ impl Device {
 
     /// The CSS size the page lays out at, (width, height) px: a portrait
     /// device, whatever the window (#552); `None` for Desktop, which takes
-    /// the pane.
+    /// the pane, at least [`DESKTOP_WIDTH`] wide ([`frame_dims`]).
     fn size(self) -> Option<(u32, u32)> {
         match self {
             Self::Desktop => None,
@@ -104,6 +104,11 @@ impl Device {
         }
     }
 }
+
+/// The narrowest width Desktop lays a page out at, CSS px: a narrower
+/// stage shows it scaled down, so a desktop design keeps its desktop
+/// layout beside the chat (#566).
+const DESKTOP_WIDTH: u32 = 1280;
 
 /// Zoom levels of the preview, percent.
 pub const ZOOM_STEPS: [u32; 7] = [50, 67, 75, 100, 125, 150, 200];
@@ -143,8 +148,9 @@ fn shown_zoom(chosen: u32, cap: Option<u32>, past_fit: Option<u32>) -> u32 {
 /// stage scrolling as on Desktop (#553); `past_fit` keeps the zoom chosen
 /// before. A step down to the fit or under it leaves it; − from the
 /// smallest step, above a fit below it, comes back to the fit and to that
-/// zoom (QA-024). `cap` is `None` for Desktop and for a stage not measured
-/// (`past_fit` then stays as it is). Returns the new zoom and `past_fit`.
+/// zoom (QA-024). `cap` is `None` for Desktop on a stage of 1280 px or
+/// more, for a deck and for a stage not measured (`past_fit` then stays as
+/// it is). Returns the new zoom and `past_fit`.
 fn zoom_move(
     chosen: u32,
     cap: Option<u32>,
@@ -165,13 +171,14 @@ fn zoom_move(
 }
 
 /// Whether the frame no longer needs `past_fit`: it fits the stage at the
-/// zoom chosen (a larger pane), or it is Desktop. `None` while the stage is
-/// not measured (a pane hidden on a narrow window): nothing changes.
-fn leaves_past_fit(device: Device, chosen: u32, cap: Option<u32>) -> Option<bool> {
-    match (device.size(), cap) {
-        (None, _) => Some(true),
-        (Some(_), None) => None,
-        (Some(_), Some(c)) => Some(c >= chosen),
+/// zoom chosen (a larger pane), or it has no fit (Desktop on a stage of
+/// 1280 px or more, a deck). `None` while the stage is not `measured` (a
+/// pane hidden on a narrow window): nothing changes.
+fn leaves_past_fit(device: Device, chosen: u32, cap: Option<u32>, measured: bool) -> Option<bool> {
+    match (cap, device.size()) {
+        (Some(c), _) => Some(c >= chosen),
+        (None, Some(_)) => None,
+        (None, None) => measured.then_some(true),
     }
 }
 
@@ -231,11 +238,23 @@ pub(super) fn restore_due(
 /// scroll and what is typed in it.
 const STILL_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// `localStorage` key of the files panel state.
-const FILES_OPEN_KEY: &str = "od.studio.files-open";
+/// `localStorage` key of the files column state of project `id`: the
+/// user's choice, kept per project (#566).
+fn files_open_key(id: &str) -> String {
+    format!("od.studio.files-open.{id}")
+}
 /// Below this window width the file column starts closed (until the user
 /// opens it), so the preview keeps room for its toolbar and tool panels.
 const FILES_OPEN_MIN_WIDTH: f64 = 1100.0;
+/// A project with this many files or fewer starts with the file column
+/// closed: the bar's Files button lists them (#566).
+const FEW_FILES: usize = 3;
+
+/// Whether the file column starts open for a project of `count` files
+/// the user never opened or closed it in, the window `wide` enough.
+fn files_open_by_default(count: usize, wide: bool) -> bool {
+    count > FEW_FILES && wide
+}
 
 fn wide_window() -> bool {
     web_sys::window()
@@ -445,6 +464,9 @@ pub struct StudioCtx {
     pub side: SideChat,
     /// The file tree on the right; remembered in `localStorage`.
     pub files_open: RwSignal<bool>,
+    /// The file column's state is the user's choice or was set from the
+    /// first list of files ([`StudioCtx::decide_files`]).
+    pub files_decided: StoredValue<bool>,
     /// Source of the active file instead of its rendering.
     pub show_code: RwSignal<bool>,
     /// Preview zoom, percent (one of [`ZOOM_STEPS`]).
@@ -789,7 +811,9 @@ impl StudioCtx {
                     self.show_tab(&entry);
                 }
             }
+            let count = files.len();
             self.files.set(files);
+            self.decide_files(count);
         });
     }
 
@@ -799,8 +823,21 @@ impl StudioCtx {
             return;
         }
         let next = !self.files_open.get_untracked();
+        self.files_decided.set_value(true);
         self.files_open.set(next);
-        super::store_flag(FILES_OPEN_KEY, next);
+        super::store_flag(&files_open_key(&self.project_id.get_value()), next);
+    }
+
+    /// The first list of files read: the file column opens for a project
+    /// of many files, unless the user chose before. Only once: a file the
+    /// agent writes later never moves the layout under the user (#566).
+    fn decide_files(self, count: usize) {
+        if self.files_decided.get_value() {
+            return;
+        }
+        self.files_decided.set_value(true);
+        self.files_open
+            .set(files_open_by_default(count, wide_window()));
     }
 
     /// One zoom step from the size shown, when it changes that size.
@@ -2073,6 +2110,9 @@ pub fn Studio() -> impl IntoView {
         })
     };
     let tabs = RwSignal::new(Tabs::default());
+    // Closed until the first list of files says otherwise, so a project
+    // of few files never shows the column and then hides it.
+    let files_choice = super::stored_flag(&files_open_key(&project_id));
     let ctx = StudioCtx {
         shell,
         tasks: Tasks::here(),
@@ -2136,7 +2176,8 @@ pub fn Studio() -> impl IntoView {
         jury: RwSignal::new(false),
         memory: RwSignal::new(Vec::new()),
         side: SideChat::new(),
-        files_open: RwSignal::new(super::stored_flag(FILES_OPEN_KEY).unwrap_or_else(wide_window)),
+        files_open: RwSignal::new(files_choice.unwrap_or(false)),
+        files_decided: StoredValue::new(files_choice.is_some()),
         show_code: RwSignal::new(false),
         zoom: RwSignal::new(100),
         zoom_cap: RwSignal::new(None),
@@ -2433,6 +2474,21 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
             }}
             </div>
             <TabLauncher ctx=ctx/>
+            // The file column, open or closed, with the number of files: it
+            // starts closed for a few files (#566). Cmd+B does the same.
+            <button
+                class="btn small ghost files-btn"
+                class:active=move || ctx.files_open.get()
+                data-testid="show-files"
+                aria-pressed=move || ctx.files_open.get().to_string()
+                aria-keyshortcuts="Meta+B Control+B"
+                data-tip=move || t(if ctx.files_open.get() { T::HideFiles } else { T::ShowFiles })
+                on:click=move |_| ctx.toggle_files()
+            >
+                {icon(Glyph::Folder)}
+                <span class="btn-label">{t(T::Files)}</span>
+                <span class="files-count">{move || ctx.files.with(Vec::len).to_string()}</span>
+            </button>
             <span class="spacer"></span>
             <super::files_panel::FocusToggle/>
         </div>
@@ -2470,21 +2526,6 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
     let device = RwSignal::new(Device::Desktop);
     let stage = NodeRef::<leptos::html::Div>::new();
     let stage_size = observe_size(stage);
-    // A device lays out at its own size and is scaled down to fit the
-    // stage, both ways (#552).
-    let cap = Memo::new(move |_| fit_cap(device.get(), stage_size.get()));
-    let zoom = Memo::new(move |_| shown_zoom(ctx.zoom.get(), cap.get(), ctx.past_fit.get()));
-    Effect::new(move |_| {
-        let (device, cap) = (device.get(), cap.get());
-        // A stage not measured (the pane hidden) keeps the zoom as it is.
-        let Some(leave) = leaves_past_fit(device, ctx.zoom.get_untracked(), cap) else {
-            return;
-        };
-        ctx.zoom_cap.set(cap);
-        if leave && ctx.past_fit.get_untracked().is_some() {
-            ctx.past_fit.set(None);
-        }
-    });
     // A deck lays out at its design size and is scaled to the stage, so a
     // narrow pane shows the same slide, only smaller. Remembered per file:
     // a reload (an auto-save) keeps the slide size instead of flashing the
@@ -2495,21 +2536,47 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             deck_file.set(ctx.active_untracked());
         }
     });
+    let deck_shown = Memo::new(move |_| {
+        device.get() == Device::Desktop
+            && (ctx.deck.with(Option::is_some)
+                || deck_file.with(|f| f.is_some() && *f == ctx.active()))
+    });
+    // A device lays out at its own size and is scaled down to fit the
+    // stage, both ways (#552); Desktop at 1280 px at least (#566). A deck
+    // has its own fit (`slide_fit`), not this one as well.
+    let cap = Memo::new(move |_| fit_cap(device.get(), stage_size.get(), deck_shown.get()));
+    let zoom = Memo::new(move |_| shown_zoom(ctx.zoom.get(), cap.get(), ctx.past_fit.get()));
+    // The CSS size the frame lays out at; `None` for Desktop taking the
+    // stage's own width.
+    let dims =
+        Memo::new(move |_| frame_dims(device.get(), stage_size.get(), zoom.get(), cap.get()));
+    Effect::new(move |_| {
+        let (device, cap) = (device.get(), cap.get());
+        let (w, h) = stage_size.get();
+        // A stage not measured (the pane hidden) keeps the zoom as it is.
+        let Some(leave) =
+            leaves_past_fit(device, ctx.zoom.get_untracked(), cap, w >= 1.0 && h >= 1.0)
+        else {
+            return;
+        };
+        ctx.zoom_cap.set(cap);
+        if leave && ctx.past_fit.get_untracked().is_some() {
+            ctx.past_fit.set(None);
+        }
+    });
     let slide_scale = Memo::new(move |_| {
-        let deck =
-            ctx.deck.with(Option::is_some) || deck_file.with(|f| f.is_some() && *f == ctx.active());
-        if !deck || device.get() != Device::Desktop {
+        if !deck_shown.get() {
             return None;
         }
         slide_fit(stage_size.get(), zoom.get())
     });
     let frame_box = move || match slide_scale.get() {
         Some(scale) => slide_box(scale),
-        None => zoom_box(device.get(), zoom.get()),
+        None => zoom_box(dims.get(), zoom.get()),
     };
     let frame_inner = move || match slide_scale.get() {
         Some(scale) => slide_frame(scale),
-        None => zoomed(device.get(), zoom.get()),
+        None => zoomed(dims.get(), zoom.get()),
     };
     let still = super::visible::hidden_for(STILL_AFTER);
     let src = Memo::new(move |_| {
@@ -2635,7 +2702,7 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             return Some((SLIDE_SIZE.0 as u32, SLIDE_SIZE.1 as u32));
         }
-        device.get().size().or_else(|| {
+        dims.get().or_else(|| {
             let (w, h) = stage_size.get();
             let scale = f64::from(zoom.get()) / 100.0;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // pane px
@@ -2655,14 +2722,14 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             view! { <CodeView ctx=ctx version=None/> }.into_any()
         }
         (Some(_), Some(v)) => view! {
-            <div class="frame-zoom" style=move || zoom_box(device.get(), zoom.get())>
+            <div class="frame-zoom" style=move || zoom_box(dims.get(), zoom.get())>
             <iframe
                 class="preview-frame"
                 data-testid="version-preview"
                 title=tf(T::ViewingVersion, &[&v.version.to_string()])
                 sandbox="allow-scripts"
                 srcdoc=v.content
-                style=move || zoomed(device.get(), zoom.get())
+                style=move || zoomed(dims.get(), zoom.get())
             ></iframe>
             </div>
         }
@@ -2727,10 +2794,43 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             live_page()
         }
     };
+    // A page shows in a frame: the device, zoom and the tools act on it.
+    let page_frame = Signal::derive(move || {
+        !ctx.show_code.get()
+            && !ctx.preview_stopped.get()
+            && shown.with(Option::is_some)
+            && !is_image()
+            && special.with(Option::is_none)
+    });
+    // What the caption under the stage says: the size the page lays out at
+    // and the zoom it is drawn at, scaled to fit or not (#566).
+    let caption = move || {
+        let (w, h) = frame_size()?;
+        let (pct, fit) = match slide_scale.get() {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few hundred %
+            Some(scale) => ((scale * 100.0).round() as u32, ctx.zoom.get() == 100),
+            None => (
+                zoom.get(),
+                cap.get() == Some(zoom.get()) && zoom.get() != 100,
+            ),
+        };
+        let args = [w.to_string(), h.to_string(), pct.to_string()];
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Some(tf(if fit { T::LaidOutFit } else { T::LaidOutAt }, &args))
+    };
+    let laid_width = Signal::derive(move || frame_size().map(|(w, _)| w));
     view! {
         <section class="preview" class:presenting=move || ctx.presenting.get() data-testid="preview-pane">
+            // One bar: the file tabs and Files, then what acts on the page
+            // shown (device, tools, zoom), then History and Export (#566).
             <div class="preview-top">
                 <TabsBar ctx=ctx/>
+                <StackFrame>
+                <Show when=move || ctx.active_term.with(Option::is_none)>
+                    <PreviewBar ctx=ctx device=device zoom=zoom laid_width=laid_width page_frame=page_frame
+                        image=Signal::derive(is_image) html=Signal::derive(is_html) on_device=Callback::new(pick_device)/>
+                </Show>
+                </StackFrame>
                 <div class="preview-actions">
                     <Show when=move || is_html() && ctx.active_term.with(Option::is_none)>
                         <button
@@ -2739,6 +2839,7 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                             aria-pressed=move || ctx.history_open.get().to_string()
                             aria-label=t(T::History)
                             data-tip=t(T::History)
+                            data-tip-pos="left"
                             data-testid="history"
                             on:click=move |_| ctx.history_open.update(|o| *o = !*o)
                         >
@@ -2751,91 +2852,6 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             <StackFrame>
             {move || ctx.active_term.get().map(|id| view! { <TerminalView id=id/> })}
             <div class="preview-main" style=move || if ctx.active_term.with(Option::is_some) { "display:none" } else { "display:contents" }>
-            <div class="pane-head preview-head" class:tools-open=move || ctx.preview_tools_open.get() data-testid="preview-toolbar">
-                <button class="icon-btn reload-preview" aria-label=t(T::ReloadPreview) data-tip=t(T::ReloadPreview) on:click=move |_| ctx.reload_preview()>
-                    {icon(Glyph::Refresh)}
-                </button>
-                <div class="segmented small" role="radiogroup" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::ViewAs)>
-                    <button
-                        class="seg"
-                        role="radio"
-                        data-testid="view-preview"
-                        aria-label=t(T::Preview)
-                        aria-checked=move || (!ctx.show_code.get()).to_string() tabindex=move || super::focus::roving(!ctx.show_code.get())
-                        class:active=move || !ctx.show_code.get()
-                        on:click=move |_| ctx.show_code.set(false)
-                    >
-                        {icon(Glyph::Eye)}<span class="btn-label">{t(T::Preview)}</span>
-                    </button>
-                    <button
-                        class="seg"
-                        role="radio"
-                        data-testid="view-code"
-                        aria-label=t(T::Code)
-                        aria-checked=move || ctx.show_code.get().to_string() tabindex=move || super::focus::roving(ctx.show_code.get())
-                        class:active=move || ctx.show_code.get()
-                        disabled=move || is_image() || ctx.active().is_none()
-                        on:click=move |_| ctx.show_code.set(true)
-                    >
-                        {icon(Glyph::Code)}<span class="btn-label">{t(T::Code)}</span>
-                    </button>
-                </div>
-                <div class="segmented small icons" role="radiogroup" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Device)>
-                    {Device::ALL
-                        .into_iter()
-                        .map(|d| {
-                            view! {
-                                <button
-                                    class="seg"
-                                    role="radio"
-                                    aria-checked=move || (device.get() == d).to_string() tabindex=move || super::focus::roving(device.get() == d)
-                                    aria-label=d.label()
-                                    data-tip=d.label()
-                                    class:active=move || device.get() == d
-                                    disabled=move || ctx.show_code.get()
-                                    on:click=move |_| pick_device(d)
-                                >
-                                    {icon(d.glyph())}
-                                </button>
-                            }
-                        })
-                        .collect_view()}
-                </div>
-                // The size the page lays out at (#554).
-                {move || frame_size().map(|(w, h)| view! {
-                    <span class="device-size" data-testid="device-size">{format!("{w}\u{d7}{h}")}</span>
-                })}
-                // Phone width: the tools after this fold behind it, so the
-                // head stays one row and the page gets the height.
-                <button
-                    class="icon-btn preview-more"
-                    class:active=move || ctx.preview_tools_open.get()
-                    aria-label=t(T::MoreActions)
-                    data-tip=t(T::MoreActions)
-                    data-tip-pos="left"
-                    aria-expanded=move || ctx.preview_tools_open.get().to_string()
-                    data-testid="preview-more"
-                    on:click=move |_| ctx.preview_tools_open.update(|o| *o = !*o)
-                >
-                    {icon(Glyph::More)}
-                </button>
-                // No file name here: the tab above names the file.
-                <span class="spacer"></span>
-                <Show when=move || is_html() && !ctx.is_viewing() && !ctx.show_code.get()>
-                    <span class="head-divider" aria-hidden="true"></span>
-                    <ToolBar ctx=ctx/>
-                    <span class="head-divider" aria-hidden="true"></span>
-                </Show>
-                <ZoomMenu ctx=ctx zoom=zoom/>
-                <Show when=move || is_html() && !ctx.is_viewing() && !ctx.show_code.get()>
-                    <preview_tools::ToolMore ctx=ctx/>
-                </Show>
-                <Show when=move || !ctx.files_open.get()>
-                    <button class="icon-btn" aria-label=t(T::ShowFiles) data-tip=t(T::ShowFiles) data-tip-pos="left" data-testid="show-files" on:click=move |_| ctx.toggle_files()>
-                        {icon(Glyph::FilesPanel)}
-                    </button>
-                </Show>
-            </div>
             <Show when=move || is_html() && !ctx.is_viewing() && !ctx.show_code.get()>
                 <ToolHints ctx=ctx/>
             </Show>
@@ -2866,6 +2882,9 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                     <ToolPanel ctx=ctx/>
                 </Show>
             </div>
+            // The size the page lays out at and its zoom, under it (#566;
+            // it was a readout beside the device buttons, #554).
+            {move || caption().map(|text| view! { <p class="frame-caption" data-testid="frame-caption">{text}</p> })}
             // Under the slide, not a third bar over it (designer audit 30/11).
             <DeckBar ctx=ctx/>
             <NotesPanel ctx=ctx/>
@@ -2873,6 +2892,121 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             </StackFrame>
             <SideChatFab ctx=ctx/>
         </section>
+    }
+}
+
+/// What acts on the page shown, in the preview bar after the file tabs
+/// (#566): the device (Desktop with the width it lays out at), the tools,
+/// page or code, the zoom and ⋯. Only what means something for the file
+/// shown: no device or zoom without a page frame, no tools but on HTML.
+#[component]
+#[allow(clippy::too_many_arguments)] // the pane's state it shows
+fn PreviewBar(
+    ctx: StudioCtx,
+    device: RwSignal<Device>,
+    zoom: Memo<u32>,
+    laid_width: Signal<Option<u32>>,
+    page_frame: Signal<bool>,
+    image: Signal<bool>,
+    html: Signal<bool>,
+    on_device: Callback<Device>,
+) -> impl IntoView {
+    let tools_on = move || html.get() && !ctx.is_viewing() && !ctx.show_code.get();
+    view! {
+        <div class="pane-head preview-head" class:tools-open=move || ctx.preview_tools_open.get() data-testid="preview-toolbar">
+            <Show when=move || page_frame.get()>
+                <div class="segmented small icons device-switch" role="radiogroup" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Device)>
+                    {Device::ALL
+                        .into_iter()
+                        .map(|d| {
+                            // Desktop chosen says the width it lays out at:
+                            // the name holds the words shown (WCAG 2.5.3).
+                            let wide = move || d == Device::Desktop && device.get() == d;
+                            let name = move || match laid_width.get().filter(|_| wide()) {
+                                Some(w) => format!("{} {w}", d.label()),
+                                None => d.label().to_owned(),
+                            };
+                            view! {
+                                <button
+                                    class="seg"
+                                    role="radio"
+                                    aria-checked=move || (device.get() == d).to_string() tabindex=move || super::focus::roving(device.get() == d)
+                                    aria-label=name
+                                    data-tip=name
+                                    class:active=move || device.get() == d
+                                    on:click=move |_| on_device.run(d)
+                                >
+                                    {icon(d.glyph())}
+                                    {move || wide().then(|| view! {
+                                        <span class="btn-label">{d.label()}</span>
+                                        <span class="device-width">{laid_width.get().map(|w| w.to_string())}</span>
+                                    })}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            </Show>
+            // Phone width: the tools after this fold behind it, so the
+            // bar stays short and the page gets the height.
+            <button
+                class="icon-btn preview-more"
+                class:active=move || ctx.preview_tools_open.get()
+                aria-label=t(T::MoreActions)
+                data-tip=t(T::MoreActions)
+                data-tip-pos="left"
+                aria-expanded=move || ctx.preview_tools_open.get().to_string()
+                data-testid="preview-more"
+                on:click=move |_| ctx.preview_tools_open.update(|o| *o = !*o)
+            >
+                {icon(Glyph::More)}
+            </button>
+            <span class="spacer"></span>
+            <Show when=tools_on>
+                <ToolBar ctx=ctx/>
+            </Show>
+            <div class="segmented small icons view-as" role="radiogroup" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::ViewAs)>
+                <button
+                    class="seg"
+                    role="radio"
+                    data-testid="view-preview"
+                    aria-label=t(T::Preview)
+                    data-tip=t(T::Preview)
+                    aria-checked=move || (!ctx.show_code.get()).to_string() tabindex=move || super::focus::roving(!ctx.show_code.get())
+                    class:active=move || !ctx.show_code.get()
+                    on:click=move |_| ctx.show_code.set(false)
+                >
+                    {icon(Glyph::Eye)}
+                </button>
+                <button
+                    class="seg"
+                    role="radio"
+                    data-testid="view-code"
+                    aria-label=t(T::Code)
+                    data-tip=t(T::Code)
+                    aria-checked=move || ctx.show_code.get().to_string() tabindex=move || super::focus::roving(ctx.show_code.get())
+                    class:active=move || ctx.show_code.get()
+                    disabled=move || image.get() || ctx.active().is_none()
+                    on:click=move |_| ctx.show_code.set(true)
+                >
+                    {icon(Glyph::Code)}
+                </button>
+            </div>
+            <Show when=move || page_frame.get()>
+                <ZoomMenu ctx=ctx zoom=zoom/>
+            </Show>
+            // A tab with no tool ⋯ (Markdown, a sketch, an image, a React
+            // component) keeps the reload by itself: it reads the file
+            // again. On HTML it is in ⋯.
+            <Show when=move || !tools_on()>
+                <button class="icon-btn reload-preview" data-testid="reload-preview" aria-label=t(T::ReloadPreview) data-tip=t(T::ReloadPreview) data-tip-pos="left" on:click=move |_| ctx.reload_preview()>
+                    {icon(Glyph::Refresh)}
+                </button>
+            </Show>
+            <Show when=tools_on>
+                <preview_tools::ToolMore ctx=ctx/>
+            </Show>
+        </div>
     }
 }
 
@@ -2936,18 +3070,54 @@ enum Special {
 
 /// The largest zoom a device frame fits a `stage` of (width, height) px
 /// at, whole of it: above 100 when there is room (#553), so that + can
-/// enlarge it without the stage scrolling. `None` for Desktop and while
-/// the stage is not measured (0 × 0 while the pane is hidden).
-fn fit_cap(device: Device, stage: (f64, f64)) -> Option<u32> {
-    let (w, h) = device.size()?;
+/// enlarge it without the stage scrolling. Desktop fits by width only, and
+/// only a stage narrower than [`DESKTOP_WIDTH`]: a wider one lays the page
+/// out at its own width, never enlarged (#566). `None` for a wider stage,
+/// a `deck` (it has its own fit) and while the stage is not measured
+/// (0 × 0 while the pane is hidden).
+fn fit_cap(device: Device, stage: (f64, f64), deck: bool) -> Option<u32> {
     let (sw, sh) = stage;
     if sw < 1.0 || sh < 1.0 {
         return None;
     }
-    let fit = (sw / f64::from(w)).min(sh / f64::from(h));
+    let fit = match device.size() {
+        Some((w, h)) => (sw / f64::from(w)).min(sh / f64::from(h)),
+        None if deck => return None,
+        None => sw / f64::from(DESKTOP_WIDTH),
+    };
+    if device.size().is_none() && fit >= 1.0 {
+        return None;
+    }
     // Whole percent, rounded down so the frame never overflows.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1..=a few hundred
     Some((fit * 100.0).floor().max(1.0) as u32)
+}
+
+/// The CSS size, (width, height) px, a page lays out at on `device` in a
+/// `stage` at `zoom` with the fit `cap`: a device's own size; Desktop in a
+/// stage narrower than [`DESKTOP_WIDTH`] that width, and the stage's height
+/// at that zoom (zoomed out under the fit, wider, the stage's width at the
+/// zoom as before). `None` for Desktop with no fit: the stage's own width.
+fn frame_dims(
+    device: Device,
+    stage: (f64, f64),
+    zoom: u32,
+    cap: Option<u32>,
+) -> Option<(u32, u32)> {
+    if let Some(size) = device.size() {
+        return Some(size);
+    }
+    let cap = cap?;
+    let (sw, sh) = stage;
+    let scale = f64::from(zoom.max(1)) / 100.0;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // pane px
+    let (wide, high) = ((sw / scale).round() as u32, (sh / scale).round() as u32);
+    let width = if zoom < cap {
+        wide.max(DESKTOP_WIDTH)
+    } else {
+        DESKTOP_WIDTH
+    };
+    Some((width, high.max(1)))
 }
 
 /// Follows the content size of `node`, (width, height) (a
@@ -2988,10 +3158,11 @@ fn observe_size(node: NodeRef<leptos::html::Div>) -> RwSignal<(f64, f64)> {
 }
 
 /// The box a zoomed preview takes in the stage: its on-screen size. A
-/// device is centred in a taller stage (`margin-block:auto`, 0 once it
-/// overflows, so its top can still be scrolled to).
-fn zoom_box(device: Device, zoom: u32) -> String {
-    match device.size() {
+/// frame of its own size (`dims`, [`frame_dims`]) is centred in a taller
+/// stage (`margin-block:auto`, 0 once it overflows, so its top can still
+/// be scrolled to).
+fn zoom_box(dims: Option<(u32, u32)>, zoom: u32) -> String {
+    match dims {
         None => "width:100%".to_owned(),
         Some((w, h)) => {
             let scale = f64::from(zoom) / 100.0;
@@ -3004,12 +3175,12 @@ fn zoom_box(device: Device, zoom: u32) -> String {
     }
 }
 
-/// The frame inside [`zoom_box`]: laid out at the device size, scaled to
-/// fit. A transform, not CSS `zoom`, so WebKit and Chromium agree and the
-/// comment pins and drawing (local coordinates) follow it. A device frame
-/// is never narrowed by the pane (`max-width:none`): its page must see the
-/// device width.
-fn zoomed(device: Device, zoom: u32) -> String {
+/// The frame inside [`zoom_box`]: laid out at `dims`, scaled to fit. A
+/// transform, not CSS `zoom`, so WebKit and Chromium agree and the comment
+/// pins and drawing (local coordinates) follow it. A frame of its own size
+/// is never narrowed by the pane (`max-width:none`): its page must see that
+/// width.
+fn zoomed(dims: Option<(u32, u32)>, zoom: u32) -> String {
     let scale = if zoom == 100 {
         String::new()
     } else {
@@ -3018,7 +3189,7 @@ fn zoomed(device: Device, zoom: u32) -> String {
             f64::from(zoom) / 100.0
         )
     };
-    match device.size() {
+    match dims {
         // Width and height: the page's `100vh` and orientation are the
         // device's, whatever the window (#552).
         Some((w, h)) => format!("width:{w}px;height:{h}px;max-width:none{scale}"),
@@ -3461,25 +3632,25 @@ mod tests {
 
     #[test]
     fn a_device_frame_lays_out_at_the_device_size_both_ways_and_scales() {
-        assert_eq!(zoomed(Device::Desktop, 100), "width:100%");
+        assert_eq!(zoomed(None, 100), "width:100%");
         assert_eq!(
-            zoomed(Device::Desktop, 50),
+            zoomed(None, 50),
             "width:calc(100% * 100 / 50);max-width:none;height:calc(100% * 100 / 50);transform:scale(0.5);transform-origin:0 0"
         );
         // Portrait at any window: the height is the device's, not the pane's (#552).
         assert_eq!(
-            zoomed(Device::Tablet, 100),
+            zoomed(Device::Tablet.size(), 100),
             "width:820px;height:1180px;max-width:none"
         );
         assert_eq!(
-            zoomed(Device::Phone, 50),
+            zoomed(Device::Phone.size(), 50),
             "width:390px;height:844px;max-width:none;transform:scale(0.5);transform-origin:0 0"
         );
         assert_eq!(
-            zoom_box(Device::Phone, 50),
+            zoom_box(Device::Phone.size(), 50),
             "width:195.00px;height:422.00px;max-width:none;margin-block:auto"
         );
-        assert_eq!(zoom_box(Device::Desktop, 50), "width:100%");
+        assert_eq!(zoom_box(None, 50), "width:100%");
     }
 
     #[test]
@@ -3505,16 +3676,15 @@ mod tests {
     #[test]
     fn a_device_fits_the_stage_both_ways_and_may_fit_above_100() {
         // 1360 × 860 window: a 650 × 640 stage. Tablet's height decides.
-        assert_eq!(fit_cap(Device::Tablet, (650.0, 640.0)), Some(54));
-        assert_eq!(fit_cap(Device::Phone, (650.0, 640.0)), Some(75));
+        assert_eq!(fit_cap(Device::Tablet, (650.0, 640.0), false), Some(54));
+        assert_eq!(fit_cap(Device::Phone, (650.0, 640.0), false), Some(75));
         // A wide, tall stage: Phone fits at 181 %, not 100 (#553).
-        assert_eq!(fit_cap(Device::Phone, (706.0, 2000.0)), Some(181));
-        // Desktop follows the pane; a stage not measured (or hidden, one
-        // side 0) has no fit, rather than a frame shrunk to 1 %.
-        assert_eq!(fit_cap(Device::Desktop, (650.0, 640.0)), None);
-        assert_eq!(fit_cap(Device::Phone, (0.0, 0.0)), None);
-        assert_eq!(fit_cap(Device::Phone, (650.0, 0.0)), None);
-        assert_eq!(fit_cap(Device::Phone, (1.0, 1.0)), Some(1));
+        assert_eq!(fit_cap(Device::Phone, (706.0, 2000.0), false), Some(181));
+        // A stage not measured (or hidden, one side 0) has no fit, rather
+        // than a frame shrunk to 1 %.
+        assert_eq!(fit_cap(Device::Phone, (0.0, 0.0), false), None);
+        assert_eq!(fit_cap(Device::Phone, (650.0, 0.0), false), None);
+        assert_eq!(fit_cap(Device::Phone, (1.0, 1.0), false), Some(1));
         // Shown: the chosen zoom under the fit, or as chosen past it.
         assert_eq!(shown_zoom(100, Some(54), None), 54);
         assert_eq!(shown_zoom(100, Some(181), None), 100);
@@ -3580,11 +3750,98 @@ mod tests {
     #[test]
     fn past_the_fit_ends_when_the_frame_fits_or_on_desktop_not_while_hidden() {
         // The pane grew so the zoom shown fits: no scrolling, same size.
-        assert_eq!(leaves_past_fit(Device::Phone, 125, Some(140)), Some(true));
-        assert_eq!(leaves_past_fit(Device::Phone, 125, Some(125)), Some(true));
-        assert_eq!(leaves_past_fit(Device::Phone, 125, Some(79)), Some(false));
-        assert_eq!(leaves_past_fit(Device::Desktop, 125, None), Some(true));
+        assert_eq!(
+            leaves_past_fit(Device::Phone, 125, Some(140), true),
+            Some(true)
+        );
+        assert_eq!(
+            leaves_past_fit(Device::Phone, 125, Some(125), true),
+            Some(true)
+        );
+        assert_eq!(
+            leaves_past_fit(Device::Phone, 125, Some(79), true),
+            Some(false)
+        );
+        // Desktop on a stage of 1280 px or more, or a deck: no fit.
+        assert_eq!(
+            leaves_past_fit(Device::Desktop, 125, None, true),
+            Some(true)
+        );
+        // Desktop on a narrower stage goes by its fit, as a device does.
+        assert_eq!(
+            leaves_past_fit(Device::Desktop, 100, Some(70), true),
+            Some(false)
+        );
+        assert_eq!(
+            leaves_past_fit(Device::Desktop, 100, Some(100), true),
+            Some(true)
+        );
         // The pane hidden (0 × 0): the zoom chosen stays for its return.
-        assert_eq!(leaves_past_fit(Device::Tablet, 125, None), None);
+        assert_eq!(leaves_past_fit(Device::Tablet, 125, None, false), None);
+        assert_eq!(leaves_past_fit(Device::Desktop, 125, None, false), None);
+    }
+
+    /// #566: Desktop lays out at 1280 px at least and is scaled to a
+    /// narrower stage; a wider stage is its own width, never enlarged; a
+    /// deck keeps its own fit.
+    #[test]
+    fn desktop_lays_out_at_1280_and_is_scaled_to_a_narrower_stage() {
+        // 1360 × 860 window, chat open: a 900 × 700 stage fits 1280 at 70 %.
+        assert_eq!(fit_cap(Device::Desktop, (900.0, 700.0), false), Some(70));
+        assert_eq!(shown_zoom(100, Some(70), None), 70);
+        assert_eq!(
+            frame_dims(Device::Desktop, (900.0, 700.0), 70, Some(70)),
+            Some((1280, 1000))
+        );
+        // Drawn 896 px wide in the 900 px stage, laid out at 1280.
+        assert_eq!(
+            zoom_box(Some((1280, 1000)), 70),
+            "width:896.00px;height:700.00px;max-width:none;margin-block:auto"
+        );
+        assert_eq!(
+            zoomed(Some((1280, 1000)), 70),
+            "width:1280px;height:1000px;max-width:none;transform:scale(0.7);transform-origin:0 0"
+        );
+        // Zoomed out under the fit: wider than 1280, the stage at that zoom.
+        assert_eq!(
+            frame_dims(Device::Desktop, (900.0, 700.0), 50, Some(70)),
+            Some((1800, 1400))
+        );
+        // Past the fit: still 1280 wide, the stage scrolls sideways.
+        assert_eq!(
+            frame_dims(Device::Desktop, (900.0, 700.0), 100, Some(70)),
+            Some((1280, 700))
+        );
+        // A stage of 1280 px or more: no fit, the stage's own width.
+        assert_eq!(fit_cap(Device::Desktop, (1280.0, 700.0), false), None);
+        assert_eq!(fit_cap(Device::Desktop, (1600.0, 900.0), false), None);
+        assert_eq!(
+            frame_dims(Device::Desktop, (1600.0, 900.0), 100, None),
+            None
+        );
+        assert_eq!(zoom_box(None, 100), "width:100%");
+        // A deck has its own fit, not this one on top of it.
+        assert_eq!(fit_cap(Device::Desktop, (900.0, 700.0), true), None);
+        assert_eq!(frame_dims(Device::Desktop, (900.0, 700.0), 100, None), None);
+        // Not measured: nothing.
+        assert_eq!(fit_cap(Device::Desktop, (0.0, 0.0), false), None);
+        // A device keeps its own size whatever the fit.
+        assert_eq!(
+            frame_dims(Device::Phone, (900.0, 700.0), 70, Some(82)),
+            Some((390, 844))
+        );
+        assert_eq!(fit_cap(Device::Phone, (900.0, 700.0), true), Some(82));
+    }
+
+    /// #566: the file column starts closed for 3 files or fewer, and in a
+    /// window under 1100 px; the user's choice (a stored flag) comes first.
+    #[test]
+    fn the_file_column_opens_by_default_for_more_than_three_files_in_a_wide_window() {
+        assert!(!files_open_by_default(0, true));
+        assert!(!files_open_by_default(1, true));
+        assert!(!files_open_by_default(3, true));
+        assert!(files_open_by_default(4, true));
+        assert!(!files_open_by_default(4, false));
+        assert_eq!(files_open_key("p1"), "od.studio.files-open.p1");
     }
 }

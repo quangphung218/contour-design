@@ -506,7 +506,6 @@ pub fn ChatPane(ctx: StudioCtx) -> impl IntoView {
     view! {
         <section class="chat" aria-label=t(T::Chat)>
             <ConversationBar ctx=ctx/>
-            <super::agent_w3::ChatTools ctx=ctx/>
             <div
                 class="messages"
                 node_ref=list_ref
@@ -617,6 +616,7 @@ pub fn ChatPane(ctx: StudioCtx) -> impl IntoView {
                 on_retry=retry_upload
             />
             <DeliverableWarning ctx=ctx/>
+            <super::agent_w3::AskModeWarning/>
             <div class="composer">
                 <MentionArea
                     draft=draft
@@ -652,6 +652,8 @@ pub fn ChatPane(ctx: StudioCtx) -> impl IntoView {
                         <super::chat_ops::ContextFolders ctx=ctx/>
                         <super::chat_ops::SaveAsSkill ctx=ctx/>
                     </PlusMenu>
+                    // The mode of the next message, so beside Send (#566).
+                    <super::agent_w3::ModePicker ctx=ctx/>
                     <ModelPicker up=true/>
                     <super::chat_ops::DesignSystemSwitch ctx=ctx/>
                     <Show when=move || ctx.live_run.get().is_some()>
@@ -686,6 +688,7 @@ pub fn ChatPane(ctx: StudioCtx) -> impl IntoView {
 
 #[component]
 fn ConversationBar(ctx: StudioCtx) -> impl IntoView {
+    let memory_open = RwSignal::new(false);
     view! {
         <div class="pane-head conversation-bar">
             <span class="conversation-ico">{icon(Glyph::Chat)}</span>
@@ -732,18 +735,10 @@ fn ConversationBar(ctx: StudioCtx) -> impl IntoView {
             >
                 {icon(Glyph::Add)}
             </button>
-            <super::chat_ops::ConversationMenu ctx=ctx/>
-            <super::agent_w3::TranscriptMenu ctx=ctx/>
-            <button
-                class="icon-btn"
-                aria-label=t(T::CollapseChat)
-                data-tip=t(T::CollapseChat)
-                data-tip-pos="left"
-                data-testid="collapse-chat"
-                on:click=move |_| ctx.chat.collapsed.set(true)
-            >
-                {icon(Glyph::SidebarFold)}
-            </button>
+            // One ⋯ for the rest (#566); the memory it opens sits here, out
+            // of the menu, so closing the menu keeps what is typed in it.
+            <super::chat_ops::ConversationMenu ctx=ctx memory_open=memory_open/>
+            <super::agent_w3::MemoryPanel ctx=ctx open=memory_open/>
         </div>
     }
 }

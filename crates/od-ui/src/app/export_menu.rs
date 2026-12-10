@@ -546,10 +546,12 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
                 data-testid="export"
                 aria-haspopup="menu"
                 aria-expanded=move || open.get().to_string()
+                // The name stays when a narrow bar hides the word (#566).
+                aria-label=t(T::Export)
                 on:click=move |_| open.update(|o| *o = !*o)
             >
                 {icon(Glyph::Export)}
-                {t(T::Export)}
+                <span class="btn-label">{t(T::Export)}</span>
                 {icon(Glyph::ChevronDown)}
             </button>
             <Show when=move || open.get()>

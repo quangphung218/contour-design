@@ -22,6 +22,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { filesOpen } from './files-open.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -62,6 +63,7 @@ try {
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(filesOpen);
   const external = [];
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
@@ -296,6 +298,7 @@ try {
     viewport: { width: 1280, height: 800 },
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
   });
+  await app.addInitScript(filesOpen);
   await app.addInitScript(() => {
     if (window.top !== window) return;
     window.__TAURI_INTERNALS__ = { invoke: async () => null };

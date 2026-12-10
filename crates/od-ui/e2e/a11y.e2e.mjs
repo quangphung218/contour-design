@@ -267,7 +267,7 @@ async function tooltipChecks(page, engine) {
   // The tip of a disabled button says why it is off (ds_page Default,
   // onboarding Continue): a disabled button still gets the pointer's events.
   await check(`${engine}: a disabled button shows its tip`, async () => {
-    const btn = page.locator('.reload-preview');
+    const btn = page.getByTestId('history');
     await away();
     await btn.evaluate((b) => { b.disabled = true; });
     try {
@@ -281,6 +281,9 @@ async function tooltipChecks(page, engine) {
   });
   // At the preview's bottom right: below would leave the window, so above.
   await check(`${engine}: the side chat button's tip stays inside the window`, async () => {
+    // The button shows with the chat column hidden (#566).
+    await page.getByTestId('conversation-menu').click();
+    await page.getByTestId('collapse-chat').click();
     const fab = page.getByTestId('side-chat-fab');
     await fab.hover();
     await until(() => tipShown(page), 'side chat tip', 3000);
@@ -288,6 +291,9 @@ async function tooltipChecks(page, engine) {
     const f = await fab.boundingBox();
     assert.ok(inWindow(tip), `inside the window: ${JSON.stringify(tip)}`);
     assert.ok(tip.bottom <= f.y, `above the button: ${JSON.stringify(tip)} fab ${JSON.stringify(f)}`);
+    // `away` points at the composer: the chat shown again first.
+    await page.getByTestId('show-chat').click();
+    await fab.waitFor({ state: 'detached' });
     await away();
     await until(async () => !(await tipShown(page)), 'side chat tip gone', 3000);
   });
@@ -295,7 +301,7 @@ async function tooltipChecks(page, engine) {
   // WebKit on macOS skips buttons on Tab unless the system says otherwise:
   // the keyboard case runs in Chromium.
   await check(`${engine}: a keyboard focus shows its tip at once and keeps it`, async () => {
-    const btn = page.locator('.reload-preview');
+    const btn = page.getByTestId('history');
     await away();
     await btn.focus();
     await page.keyboard.press('Shift+Tab');
@@ -632,11 +638,14 @@ try {
     await until(() => trigger.evaluate((b) => b === document.activeElement), 'Esc gives the focus back to the button', 3000);
   };
   const menuOf = (testid) => page.getByTestId(testid).locator('xpath=..').locator('[role="menu"]');
+  // A project of three files or less opens with the file column closed (#566).
+  if ((await page.getByTestId('files-panel').count()) === 0) await page.getByTestId('show-files').click();
+  await page.getByTestId('file-tree').waitFor();
   for (const [name, trigger, menu] of [
     ['Export', () => page.getByTestId('export'), () => page.getByTestId('export-menu')],
     ['composer +', () => page.getByTestId('plus-menu'), () => menuOf('plus-menu')],
     ['conversation', () => page.getByTestId('conversation-menu'), () => menuOf('conversation-menu')],
-    ['export conversation', () => page.getByTestId('export-conversation'), () => menuOf('export-conversation')],
+    ['session mode', () => page.getByTestId('mode-picker'), () => menuOf('mode-picker')],
     ['file row', () => page.getByTestId('row-menu').first(), () => page.getByTestId('row-menu-list')],
     ['tab launcher', () => page.getByTestId('tab-launcher'), () => page.getByTestId('tab-launcher-menu')],
   ]) {
@@ -861,7 +870,12 @@ try {
     const swatch = page.getByTestId('inspect-background-color-picker');
     await until(async () => /transparent/.test(await swatch.getAttribute('class')), 'checker swatch', 5000);
     await shot(page, 'inspect-1440-light');
-    // The side chat button moves beside the tool panel, still on top.
+    // The side chat button (the chat hidden, #566) moves beside the tool
+    // panel, still on top.
+    await page.getByTestId('conversation-menu').click();
+    await page.getByTestId('collapse-chat').click();
+    await page.getByTestId('side-chat-fab').waitFor();
+    await sleep(400);
     const [fab, panel] = await Promise.all([page.getByTestId('side-chat-fab').boundingBox(), page.getByTestId('tool-panel').boundingBox()]);
     assert.ok(apart(fab, panel), `side chat button ${JSON.stringify(fab)} on the tool panel ${JSON.stringify(panel)}`);
     assert.ok(await onTop(page.getByTestId('side-chat-fab')), 'side chat button is covered');
@@ -884,6 +898,7 @@ try {
     assert.ok(apart(box, panel), `side chat button ${JSON.stringify(box)} on History ${JSON.stringify(panel)}`);
     assert.ok(await onTop(fab), 'side chat button is covered');
     await page.getByTestId('history').click();
+    await page.getByTestId('show-chat').click();
   });
   await page.context().close();
 
@@ -902,9 +917,14 @@ try {
     assert.ok(panel.y >= stage.y + stage.height - 1, `panel (top ${panel.y}) covers the page (bottom ${stage.y + stage.height})`);
     assert.ok(panel.height <= body.height * 0.45 + 1, `panel is ${Math.round((panel.height / body.height) * 100)}% high`);
     assert.ok(await onTop(page.getByTestId('preview')), 'preview frame is covered');
-    // The side chat button sits above the sheet, not on it.
+    // The side chat button (the chat hidden, #566) sits beside the panel,
+    // not on it.
+    await page.getByTestId('conversation-menu').click();
+    await page.getByTestId('collapse-chat').click();
+    await page.getByTestId('side-chat-fab').waitFor();
+    const sheet = await settledBox(page.getByTestId('tool-panel'));
     const fab = await page.getByTestId('side-chat-fab').boundingBox();
-    assert.ok(apart(fab, panel), `side chat button ${JSON.stringify(fab)} on the sheet ${JSON.stringify(panel)}`);
+    assert.ok(apart(fab, sheet), `side chat button ${JSON.stringify(fab)} on the sheet ${JSON.stringify(sheet)}`);
     assert.ok(await onTop(page.getByTestId('side-chat-fab')), 'side chat button is covered');
   });
   await page.context().close();
@@ -912,20 +932,20 @@ try {
   // 600: chat over preview; the side chat opens as a sheet over the window.
   page = await newPage(600, 800, 'light');
   await openStudio(page);
-  await check('600: side chat button leaves Send; its panel is a full sheet', async () => {
-    const fab = page.getByTestId('side-chat-fab');
-    const [box, send, composer] = await Promise.all([fab.boundingBox(), page.getByTestId('send').boundingBox(), page.getByTestId('composer').boundingBox()]);
-    assert.ok(apart(box, send) && apart(box, composer), `side chat button ${JSON.stringify(box)} on the composer ${JSON.stringify(composer)}`);
-    assert.ok(await onTop(fab), 'side chat button is covered');
-    await fab.click();
+  await check('600: no side chat button over the chat; its panel is a full sheet', async () => {
+    // The chat shows: the side chat opens from its ⋯ (#566).
+    assert.equal(await page.getByTestId('side-chat-fab').count(), 0, 'side chat button over the chat');
+    await page.getByTestId('conversation-menu').click();
+    await page.getByTestId('side-chat-open').click();
     const sheet = await settledBox(page.getByTestId('side-chat'));
     assert.deepEqual([sheet.x, sheet.y, sheet.width, sheet.height].map(Math.round), [0, 0, 600, 800], 'sheet over the whole window');
     assert.ok(await onTop(page.getByTestId('side-composer')), 'side composer is covered');
     assert.ok(await onTop(page.getByTestId('side-chat-close')), 'close is covered');
     await shot(page, 'studio-side-chat-600-light');
+    await until(() => page.getByTestId('side-composer').evaluate((b) => b === document.activeElement), 'focus in the side composer', 3000);
     await page.keyboard.press('Escape');
     await page.getByTestId('side-chat').waitFor({ state: 'detached' });
-    await until(() => fab.evaluate((b) => b === document.activeElement), 'focus back on the side chat button', 3000);
+    await until(() => page.getByTestId('conversation-menu').evaluate((b) => b === document.activeElement), 'focus back on the chat ⋯', 3000);
   });
   await page.context().close();
 

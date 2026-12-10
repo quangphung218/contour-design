@@ -23,6 +23,7 @@ import { mkdtempSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { filesOpen } from './files-open.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -187,6 +188,7 @@ try {
   await put('/api/app-config', { onboardingCompleted: true, agentId: 'claude' });
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(filesOpen);
   const external = [];
   await context.route('**/*', (route) => {
     const url = new URL(route.request().url());
@@ -349,6 +351,7 @@ try {
     external.push(url.href);
     return route.abort();
   });
+  await shell.addInitScript(filesOpen);
   await shell.addInitScript(desktopShell, { downloads: DOWNLOADS, good: GOOD_SIGNATURE });
   const app = await shell.newPage();
   app.on('pageerror', (e) => pageErrors.push(e.message));

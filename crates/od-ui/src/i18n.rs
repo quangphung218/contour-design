@@ -833,6 +833,8 @@ messages! {
     DeviceDesktop => "Desktop", "Desktop";
     DeviceTablet => "Tablet", "Tablet";
     DevicePhone => "Phone", "Điện thoại";
+    LaidOutAt => "Laid out at {0} × {1} · {2}%", "Dựng ở {0} × {1} · {2}%";
+    LaidOutFit => "Laid out at {0} × {1}, scaled to fit · {2}%", "Dựng ở {0} × {1}, thu cho vừa · {2}%";
     FirstSlide => "First slide", "Slide đầu";
     PrevSlide => "Previous slide", "Slide trước";
     NextSlide => "Next slide", "Slide sau";
