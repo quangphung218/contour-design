@@ -89,8 +89,11 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `../od-server/tests/checkpoints.rs`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
     - An old `<project>/.checkpoints/` is moved only through `checkpoints::Store::checkpoint_store` (start, undo, redo):
       each blob copied and checked, then the record, then the old entries Contour made. A move that stops writes
-      nothing for its turn and leaves the old store whole. A `GET` and start-up move nothing.
-      `src/checkpoint_tests.rs::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`
+      nothing for its turn and leaves the old store whole. A `GET` and start-up move nothing. An old blob is read under
+      the old limit (512 MB, not 25 MB); only one not there or not hashing to its name is left; any other read failure
+      stops the move.
+      `src/checkpoint_tests.rs::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
+      `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_stops_the_move`
 
 ## Traps
 - A `0444` manifest does not fail a temp + rename write; make the folder `0555` in tests.

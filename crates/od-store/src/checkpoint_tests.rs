@@ -1457,6 +1457,107 @@ fn an_old_store_left_again_is_merged_and_other_files_stay() {
     assert_eq!(unwrap(fs::read(legacy.join("notes.txt"))), b"mine");
 }
 
+/// A blob an app before #565 kept may be over 25 MB (it had no such
+/// limit): the move copies it whole, under the old store's limit, and the
+/// old turn still puts that file back. Never left behind, never deleted.
+#[test]
+fn an_old_blob_over_25_mb_moves_whole_and_still_undoes() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    c.put("v.bin", b"before");
+    let run = c.turn(|c| c.put("v.bin", b"after"));
+    // As an older app kept it: the file before the turn, past 25 MB.
+    let big = vec![7u8; usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX) + 1024 * 1024];
+    let digest = hex::encode(Sha256::digest(&big));
+    unwrap(fs::write(c.ck().dir().join(OBJECTS).join(&digest), &big));
+    let mut record = unwrap(read_record(&c.ck(), &run));
+    record.changes[0].before = Some(digest.clone());
+    unwrap(write_record(&c.ck(), &record));
+    c.make_legacy();
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    c.turn(|c| c.put("other.css", b"o{}"));
+    assert!(!legacy.exists(), "moved");
+    assert_eq!(
+        fs::metadata(c.ck().dir().join(OBJECTS).join(&digest))
+            .map(|m| m.len())
+            .ok(),
+        Some(big.len() as u64),
+        "the large blob is in the new store, whole"
+    );
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert!(
+        c.read("v.bin") == Some(big),
+        "v.bin is back as before the turn"
+    );
+}
+
+/// An old blob past the old store's limit is not read whole, so it is
+/// never told spoilt: the move stops and the old store stays whole.
+#[test]
+fn an_old_blob_past_the_old_limit_stops_the_move() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    let before = snapshot(&legacy);
+    // Every blob of the seeded turn is past a 1-byte limit.
+    OLD_BLOB_LIMIT.with(|l| l.set(Some(1)));
+    let cut = c.turn(|c| c.put("other.css", b"o{}"));
+    OLD_BLOB_LIMIT.with(|l| l.set(None));
+    assert_eq!(snapshot(&legacy), before, "the old store stays whole");
+    assert!(!holds_record(&c.ck(), &run));
+    assert!(!holds_record(&c.ck(), &cut));
+    unwrap(c.store.undo_turn(&run, None));
+    assert!(!legacy.exists());
+    assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{}"[..]));
+}
+
+/// An old blob, or its folder, that cannot be read (no permission, an I/O
+/// error) is not a spoilt one: the move stops, the old store stays whole,
+/// no record goes over without its bytes. Once it can be read, the move
+/// finishes and the turn undoes.
+#[cfg(unix)]
+#[test]
+fn an_old_blob_that_cannot_be_read_stops_the_move() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let run = c.seeded_turn();
+    let before = unwrap(read_record(&c.ck(), &run))
+        .changes
+        .iter()
+        .find(|ch| ch.path == "styles.css")
+        .and_then(|ch| ch.before.clone())
+        .unwrap_or_default();
+    c.make_legacy();
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    let objects = legacy.join(OBJECTS);
+    let blob = objects.join(&before);
+    let mode = |p: &Path, m: u32| unwrap(fs::set_permissions(p, fs::Permissions::from_mode(m)));
+    mode(&blob, 0);
+    let root = fs::File::open(&blob).is_ok();
+    mode(&blob, 0o644);
+    if root {
+        return; // root reads a 000 file: nothing to show
+    }
+    for (locked, open) in [(blob.clone(), 0o644), (objects.clone(), 0o755)] {
+        mode(&locked, 0);
+        let cut = c.turn(|c| c.put("other.css", b"o{}"));
+        mode(&locked, open);
+        assert!(blob.is_file(), "{}: the old blob stays", locked.display());
+        assert!(legacy.join("turns").join(format!("{run}.json")).is_file());
+        assert!(!holds_record(&c.ck(), &run), "no record without its bytes");
+        assert!(!holds_record(&c.ck(), &cut));
+    }
+    c.turn(|c| c.put("third.css", b"t{}"));
+    assert!(!legacy.exists());
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{}"[..]));
+}
+
 /// An old store that is a link is never read through or removed: the
 /// turn's store is the new one.
 #[cfg(unix)]

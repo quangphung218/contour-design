@@ -535,7 +535,7 @@ impl Objects {
         deadline: Instant,
     ) -> std::result::Result<Option<String>, NoCheckpoint> {
         let file = open_in(project, rel).map_err(|_| NoCheckpoint::Error)?;
-        let (tmp, copied) = self.copy_in(file, deadline);
+        let (tmp, copied) = self.copy_in(file, MAX_FILE_BYTES, deadline);
         let digest = match copied {
             Ok(Copy {
                 digest: Some(d), ..
@@ -556,11 +556,12 @@ impl Objects {
     /// Copies `src` into a new temp blob: a clone when the disk makes one,
     /// else its bytes. The digest is the clone's, read back from it (an
     /// agent writing the file meanwhile cannot make the two differ), or of
-    /// the bytes written. `digest: None` once past [`MAX_FILE_BYTES`].
+    /// the bytes written. `digest: None` once past `limit` bytes.
     /// Returns the temp name, to place or remove.
     fn copy_in(
         &self,
         src: fs::File,
+        limit: u64,
         deadline: Instant,
     ) -> (String, std::result::Result<Copy, NoCheckpoint>) {
         let tmp = format!(".tmp-{}", uuid::Uuid::new_v4().simple());
@@ -573,7 +574,7 @@ impl Objects {
             #[cfg(test)]
             CLONES.with(|n| n.set(n.get() + 1));
             let copied = match self.dir.open_read(name) {
-                Ok(clone) => hash_copy(clone, None, deadline).map(|digest| Copy {
+                Ok(clone) => hash_copy(clone, None, limit, deadline).map(|digest| Copy {
                     digest,
                     source: None,
                 }),
@@ -582,7 +583,7 @@ impl Objects {
             return (tmp, copied);
         }
         let copied = match self.dir.new_file(name) {
-            Ok(out) => hash_copy(src, Some(out), deadline).map(|digest| Copy {
+            Ok(out) => hash_copy(src, Some(out), limit, deadline).map(|digest| Copy {
                 source: digest.clone(),
                 digest,
             }),
@@ -591,7 +592,7 @@ impl Objects {
         // The bytes as they landed, read back: what the store holds.
         let copied = copied.and_then(|c| match (&c.digest, self.dir.open_read(name)) {
             (None, _) => Ok(c),
-            (Some(_), Ok(back)) => hash_copy(back, None, deadline).map(|digest| Copy {
+            (Some(_), Ok(back)) => hash_copy(back, None, limit, deadline).map(|digest| Copy {
                 digest,
                 source: c.source,
             }),
@@ -620,6 +621,14 @@ impl Objects {
     /// it is here whole already. The copy is read back and must hold the
     /// bytes read from the old blob: else the move stops (`Error`), the
     /// old store left as it is.
+    ///
+    /// An old blob is read under the old store's limit
+    /// ([`MAX_CHECKPOINT_BYTES`], as [`load`]), never [`MAX_FILE_BYTES`]:
+    /// a blob saved before #565 may be larger, and it may be the only copy
+    /// of a file before its turn. Only a blob not there, or read whole and
+    /// not hashing to its name, is left behind (`Spoilt`). Any other
+    /// failure to read it (no permission, an I/O error, past the limit)
+    /// stops the move: the old store then stays whole.
     fn adopt_blob(
         &self,
         old: &Ck,
@@ -634,10 +643,12 @@ impl Objects {
         }
         let from = Dir::open(&old.base, Path::new(&old.rel(OBJECTS)))
             .and_then(|d| d.open_read(OsStr::new(digest)));
-        let Ok(from) = from else {
-            return Ok(Adopted::Spoilt);
+        let from = match from {
+            Ok(from) => from,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Adopted::Spoilt),
+            Err(_) => return Err(NoCheckpoint::Error),
         };
-        let (tmp, copied) = self.copy_in(from, deadline);
+        let (tmp, copied) = self.copy_in(from, old_blob_limit(), deadline);
         #[cfg(test)]
         if !adopt_hook::fire(&self.dir.path().join(&tmp)) {
             // A crash here: what a stop leaves, nothing tidied.
@@ -655,8 +666,10 @@ impl Objects {
             }
             // Copied bytes that are not what was read: the copy is bad.
             Ok(Some((Some(source), now))) if source != now => Err(NoCheckpoint::Error),
-            // The old blob itself does not hash to its name.
-            Ok(_) => Ok(Adopted::Spoilt),
+            // Read whole, and the old blob itself does not hash to its name.
+            Ok(Some(_)) => Ok(Adopted::Spoilt),
+            // Past the old limit: not read whole, so never told spoilt.
+            Ok(None) => Err(NoCheckpoint::Error),
             Err(e) => Err(e),
         };
         let _ = self.dir.remove_file(OsStr::new(&tmp));
@@ -668,7 +681,11 @@ impl Objects {
         self.dir
             .open_read(OsStr::new(digest))
             .ok()
-            .and_then(|f| hash_copy(f, None, far_off()).ok().flatten())
+            .and_then(|f| {
+                hash_copy(f, None, MAX_CHECKPOINT_BYTES, far_off())
+                    .ok()
+                    .flatten()
+            })
             .is_some_and(|d| d == digest)
     }
 
@@ -702,6 +719,22 @@ thread_local! {
     static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The most read of one blob of an old store: the old store's own limit
+/// ([`MAX_CHECKPOINT_BYTES`]); a test can lower it.
+fn old_blob_limit() -> u64 {
+    #[cfg(test)]
+    if let Some(limit) = OLD_BLOB_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_CHECKPOINT_BYTES
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`old_blob_limit`] on this thread, when set.
+    static OLD_BLOB_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 /// What [`Objects::copy_in`] made.
 struct Copy {
     /// The digest of the bytes in the store; `None` past [`MAX_FILE_BYTES`].
@@ -717,10 +750,11 @@ fn far_off() -> Instant {
 }
 
 /// Hashes what `from` holds, writing it to `to` as it goes. `None` once
-/// past [`MAX_FILE_BYTES`] (the rest not read).
+/// past `limit` bytes (the rest not read).
 fn hash_copy(
     mut from: fs::File,
     mut to: Option<fs::File>,
+    limit: u64,
     deadline: Instant,
 ) -> std::result::Result<Option<String>, NoCheckpoint> {
     let mut hasher = Sha256::new();
@@ -735,7 +769,7 @@ fn hash_copy(
             break;
         }
         total += n as u64;
-        if total > MAX_FILE_BYTES {
+        if total > limit {
             return Ok(None);
         }
         hasher.update(&buf[..n]);
