@@ -1602,8 +1602,38 @@
     markBox.style.display = 'block';
   }
 
-  function mark(selector, scroll) {
+  // Whether `el` holds Find's match `text`, the bytes of the source it
+  // matched (#563): the selector Find takes from the source can name
+  // another element when the page's parser moved one. Its text holds the
+  // match (entities read as the page reads them), or its markup does (a
+  // match in a start tag: a class name). Case and runs of white space do
+  // not count, as Find's match ignores case.
+  function holdsMatch(el, text) {
+    var fold = function (s) {
+      return String(s).replace(/\s+/g, ' ').toLowerCase();
+    };
+    var want = fold(text).trim();
+    if (!want) return true;
+    var read = '';
+    try {
+      // A template's content is inert: no image loads, no script runs.
+      var t = document.createElement('template');
+      t.innerHTML = String(text);
+      read = fold(t.content.textContent || '').trim();
+    } catch (_) {}
+    if (read && fold(el.textContent || '').indexOf(read) !== -1) return true;
+    var html = '';
+    try {
+      html = el.outerHTML || '';
+    } catch (_) {}
+    return fold(html).indexOf(want) !== -1;
+  }
+
+  // `text`: Find's match, which the element must hold, else none is
+  // outlined (no outline rather than a wrong one).
+  function mark(selector, scroll, text) {
     marked = selector ? find(selector) : null;
+    if (marked && text != null && !holdsMatch(marked, text)) marked = null;
     if (!markBox) {
       markBox = document.createElement('div');
       markBox.setAttribute('data-od-bridge-ui', '');
@@ -2231,8 +2261,10 @@
     return (el.textContent || '').trim().length > 0;
   }
 
-  function inspectResult(selector) {
+  // `text`: Find's match, as for `mark`; an element without it is missing.
+  function inspectResult(selector, text) {
     var el = find(selector);
+    if (el && text != null && !holdsMatch(el, text)) el = null;
     if (!el) {
       postKeyed({ type: 'od:inspect-result', key: EDIT_KEY, selector: selector, missing: true });
       return;
@@ -2674,7 +2706,8 @@
         locate();
         break;
       case 'od:mark':
-        mark(data.selector ? String(data.selector) : null, !!data.scroll);
+        mark(data.selector ? String(data.selector) : null, !!data.scroll,
+          typeof data.text === 'string' ? data.text : null);
         break;
       case 'od:layers-request':
         layers();
@@ -2684,7 +2717,7 @@
         queueSize();
         break;
       case 'od:inspect':
-        inspectResult(String(data.selector || ''));
+        inspectResult(String(data.selector || ''), typeof data.text === 'string' ? data.text : null);
         break;
       case 'od:inspect-set':
         setOverride(String(data.selector || ''), data.prop, data.value);

@@ -671,6 +671,7 @@ A11yRuleLabel = ラベルのないフォーム欄
 A11yRuleLang = ページの言語が未指定
 A11yRuleHeading = 見出しレベルの飛び
 A11yRuleTarget = 24×24 px 未満のタップ領域
+A11yMore = {0} 件以上見つかりました。最初の {0} 件を表示しています。
 DrawPen = ペン
 DrawBox = 矩形
 DrawClear = クリア

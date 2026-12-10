@@ -5,7 +5,8 @@
 // which the app e2e in Chromium does not see. No daemon, about 10 s.
 // The press table itself runs first, in node (bridges/press.test.mjs).
 // The accessibility check (`od:a11y-check`, #527) and the snapshot
-// (#550, #551, #554) run here too, on both.
+// (#550, #551, #554) run here too, on both; so do Find's outline (#563) and
+// the target-size rule against its pairwise reference and its time (#564).
 // Usage: node bridge.e2e.mjs [bridge.js]   (OD_BRIDGE_ENGINES=chromium,webkit, OD_BRIDGE_CASES=NL,NB)
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -708,6 +709,191 @@ window.check = (id) => document.getElementById('f').contentWindow.postMessage({ 
   }
 }
 
+// #563: Find's outline. The host sends `od:mark` with the match: an
+// element that does not hold it is not outlined (the selectors here are
+// the ones the source counted before the parser moved an element), one
+// that does is; a mark with no text (an accessibility finding) is as
+// before. `od:inspect` with the match answers missing the same way.
+const markPage = `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
+<style>body{margin:0;font:16px sans-serif}</style></head><body><section><h2 class="plan">Pro plan</h2>
+<p class="lead"><div>New</div></p>
+<div>49 USD per month</div><p>Cancel any time.</p></section>
+<table><tbody><tr><td>a</td></tr><div>Moved</div></tbody></table><div>Price 49</div>
+<p><a href="#a">One <a href="#b">Two</a> more</a></p></body></html>`;
+const SECTION = 'html > body:nth-of-type(1) > section:nth-of-type(1)';
+// [selector, text, the element outlined (its own selector) or null]
+const markCases = [
+  [`${SECTION} > div:nth-of-type(1)`, '49 USD per month', null],
+  [`${SECTION} > div:nth-of-type(2)`, '49 USD per month', `${SECTION} > div:nth-of-type(2)`],
+  [`${SECTION} > div:nth-of-type(1)`, 'new', `${SECTION} > div:nth-of-type(1)`],
+  // A match in a start tag: a class name.
+  [`${SECTION} > h2:nth-of-type(1)`, 'class="plan"', `${SECTION} > h2:nth-of-type(1)`],
+  ['html > body:nth-of-type(1) > div:nth-of-type(1)', 'Price 49', null],
+  ['html > body:nth-of-type(1) > p:nth-of-type(1) > a:nth-of-type(1)', 'more', null],
+  ['html > body:nth-of-type(1) > p:nth-of-type(1) > a:nth-of-type(2)', 'Two', 'html > body:nth-of-type(1) > p:nth-of-type(1) > a:nth-of-type(2)'],
+  [`${SECTION} > div:nth-of-type(1)`, undefined, `${SECTION} > div:nth-of-type(1)`],
+];
+
+async function runMark(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 800, height: 450 } });
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.hostname !== 'mark.test') return route.abort();
+      if (url.pathname === '/page.html') return route.fulfill({ contentType: 'text/html', body: markPage });
+      return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="border:0;width:800px;height:450px" src="http://mark.test/page.html"></iframe>
+<script>window.msgs = []; addEventListener('message', (e) => { if (e.data && e.data.type) window.msgs.push(e.data); });
+window.send = (m) => document.getElementById('f').contentWindow.postMessage(m, '*');</script></body>` });
+    });
+    const page = await context.newPage();
+    await page.goto('http://mark.test/host.html');
+    await page.waitForFunction(() => window.msgs.some((m) => m.type === 'od:ready'), null, { timeout: 10000 });
+    const frame = page.frames().find((f) => f.url().endsWith('/page.html'));
+    const got = [];
+    for (const [selector, text] of markCases) {
+      await page.evaluate(([selector, text]) => window.send({ type: 'od:mark', selector, scroll: true, text }), [selector, text]);
+      // What the outline covers, once drawn: the element whose box it is.
+      const outlined = await frame.waitForFunction((cases) => {
+        const box = [...document.querySelectorAll('[data-od-bridge-ui]')].find((e) => e.style.zIndex === '2147483646');
+        if (!box) return false;
+        if (box.style.display === 'none') return { none: true };
+        const b = box.getBoundingClientRect();
+        const hit = cases.find((sel) => {
+          const el = sel && document.querySelector(sel);
+          const r = el && el.getBoundingClientRect();
+          return r && Math.abs(r.left - b.left) < 1 && Math.abs(r.top - b.top) < 1 && Math.abs(r.width - b.width) < 1 && Math.abs(r.height - b.height) < 1;
+        });
+        return { none: false, hit: hit || 'another box' };
+      }, markCases.map((c) => c[2]).filter(Boolean), { timeout: 5000 }).then((h) => h.jsonValue());
+      const since = await page.evaluate(() => window.msgs.length);
+      await page.evaluate(([selector, text]) => window.send({ type: 'od:inspect', selector, text }), [selector, text]);
+      const res = await page.waitForFunction((since) => window.msgs.slice(since).find((m) => m.type === 'od:inspect-result'), since, { timeout: 5000 }).then((h) => h.jsonValue());
+      got.push({ outlined: outlined.none ? null : outlined.hit, missing: !!res.missing });
+    }
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
+// #564: the target-size rule on a 24 px grid against the pairwise check it
+// replaced (`pairwiseSpacedApart`, the rule's code before #564, kept here
+// as the reference), on random pages: hundreds of targets laid over and
+// next to each other, on cell edges and above the scrolled view (negative
+// boxes), links in running text, labelled fields, controls at the
+// browser's size, a box over many cells. Then its time on long pages.
+const a11ySource = readFileSync(a11yPath, 'utf8');
+const pairwiseSpacedApart = `function (t, targets) {
+  var MIN_TARGET = 24;
+  function distanceTo(x, y, r) {
+    var dx = Math.max(r.left - x, 0, x - r.right);
+    var dy = Math.max(r.top - y, 0, y - r.bottom);
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+  function small(r) {
+    return r.width < MIN_TARGET || r.height < MIN_TARGET;
+  }
+  var x = t.r.left + t.r.width / 2;
+  var y = t.r.top + t.r.height / 2;
+  for (var i = 0; i < targets.length; i++) {
+    var o = targets[i];
+    if (o === t) continue;
+    if (distanceTo(x, y, o.r) < MIN_TARGET / 2) return false;
+    if (small(o.r)) {
+      var dx = o.r.left + o.r.width / 2 - x;
+      var dy = o.r.top + o.r.height / 2 - y;
+      if (Math.sqrt(dx * dx + dy * dy) < MIN_TARGET) return false;
+    }
+  }
+  return true;
+}`;
+
+function randomTargetsPage(seed) {
+  let n = seed >>> 0;
+  const rnd = () => ((n = (Math.imul(n, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  const parts = [];
+  const count = 250 + Math.floor(rnd() * 150);
+  for (let i = 0; i < count; i++) {
+    // Mostly on whole and half cells, so boxes meet cell edges.
+    const at = (max) => (rnd() < 0.4 ? Math.floor(rnd() * (max / 12)) * 12 : rnd() * max);
+    const x = at(760);
+    const y = at(1200);
+    const w = pick([8, 12, 16, 20, 23.5, 24, 30, 44, rnd() * 50 + 4]);
+    const h = pick([8, 12, 16, 20, 23.5, 24, 30, 44, rnd() * 50 + 4]);
+    const style = `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:${h}px;padding:0;margin:0;border:0;box-sizing:border-box`;
+    switch (pick(['a', 'a', 'button', 'button', 'role', 'check', 'labelled', 'for', 'native', 'select', 'hidden'])) {
+      case 'a': parts.push(`<a href="#${i}" style="${style};display:block">L${i}</a>`); break;
+      case 'button': parts.push(`<button style="${style}">B</button>`); break;
+      case 'role': parts.push(`<div role="button" tabindex="0" style="${style}">R</div>`); break;
+      case 'check': parts.push(`<input type="checkbox" aria-label="c${i}" style="${style}">`); break;
+      case 'for': parts.push(`<input type="checkbox" id="f${i}" style="${style}"><label for="f${i}" style="position:absolute;left:0;top:1300px">F</label>`); break;
+      case 'labelled': parts.push(`<label style="position:absolute;left:${x}px;top:${y}px"><input type="checkbox">L</label>`); break;
+      // At the browser's own size: no author size.
+      case 'native': parts.push(`<input type="radio" name="r${i}" aria-label="r" style="position:absolute;left:${x}px;top:${y}px">`); break;
+      case 'select': parts.push(`<select aria-label="s" style="${style}"><option>S</option></select>`); break;
+      default: parts.push(`<button aria-hidden="true" style="${style}">H</button>`);
+    }
+  }
+  // Links in running text, and one box over many cells.
+  parts.push('<p style="position:absolute;left:0;top:1250px;width:700px">Read <a href="#t1">the terms</a> and <a href="#t2">the policy</a>, or <a href="#t3">x</a>.</p>');
+  parts.push(`<a href="#big" style="position:absolute;left:${Math.floor(rnd() * 100)}px;top:${Math.floor(rnd() * 600)}px;width:600px;height:300px;display:block"></a>`);
+  return `<!doctype html><html lang="en"><head><style>body{margin:0;font:16px sans-serif;height:1600px;position:relative}</style></head><body>${parts.join('')}</body></html>`;
+}
+
+// 8,000 cards of the issue (16,000 targets), 16,000 links in one
+// paragraph (one parent's text for every link), and 16,000 fields (their
+// labels and their size at the browser's, read once).
+const longPages = {
+  cards: `<!doctype html><html lang="en"><body>${'<div><h3>Item</h3><p>Text</p><a href="#">Go</a><button>Buy</button></div>'.repeat(8000)}</body></html>`,
+  flat: `<!doctype html><html lang="en"><body><p>${Array.from({ length: 16000 }, (_, i) => `<a href="#${i}">${i}</a>`).join(' and ')}</p></body></html>`,
+  // 16,000 fields at the browser's size, half of them labelled.
+  fields: `<!doctype html><html lang="en"><body>${'<div><label>Qty <input type="number"></label><input aria-label="x"></div>'.repeat(8000)}</body></html>`,
+};
+
+async function runTargetGrid(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    const run = (opts) => page.evaluate((expr) => (0, eval)(expr), `(${a11ySource})(${opts})`);
+    const seeds = [];
+    for (let seed = 1; seed <= 12; seed++) {
+      await page.setContent(randomTargetsPage(seed));
+      // Scrolled: the top targets have negative boxes.
+      await page.evaluate(() => window.scrollTo(0, 300));
+      const grid = (await run('{ maxPerRule: 1e6 }')).findings;
+      const pairwise = (await run(`{ maxPerRule: 1e6, spacedApart: ${pairwiseSpacedApart} }`)).findings;
+      const capped = (await run('{}')).findings;
+      const cappedPairwise = (await run(`{ spacedApart: ${pairwiseSpacedApart} }`)).findings;
+      const small = grid.filter((f) => f.id === 'target-size').length;
+      seeds.push({ seed, small, same: JSON.stringify(grid) === JSON.stringify(pairwise), sameCapped: JSON.stringify(capped) === JSON.stringify(cappedPairwise), capped: capped.filter((f) => f.id === 'target-size').length, more: capped.filter((f) => f.more).map((f) => f.id) });
+    }
+    // A field with a label is left out; its twin with none, as crowded, is
+    // not. Controls at the browser's size, alike but for a size attribute
+    // or their text, each with a link right under it (too close for the
+    // spacing exception), are each measured as their own.
+    await page.setContent(`<!doctype html><html lang="en"><body style="margin:0">
+<input type="checkbox" id="a" style="position:absolute;left:0;top:0;width:16px;height:16px;margin:0"><button style="position:absolute;left:16px;top:0;width:40px;height:40px">X</button>
+<input type="checkbox" aria-label="b" style="position:absolute;left:0;top:100px;width:16px;height:16px;margin:0"><button style="position:absolute;left:16px;top:100px;width:40px;height:40px">Y</button>
+<label for="a" style="position:absolute;left:0;top:300px">A</label>
+<div style="position:absolute;left:0;top:400px;display:flex;flex-direction:column;align-items:flex-start"><input size="5" aria-label="s5"><a href="#" style="display:block;width:300px;height:30px">next</a><input size="30" aria-label="s30"><a href="#" style="display:block;width:300px;height:30px">next</a><button>Go</button><a href="#" style="display:block;width:300px;height:30px">next</a><button>Buy it now</button><a href="#" style="display:block;width:300px;height:30px">next</a><select aria-label="o1"><option>S</option></select><a href="#" style="display:block;width:300px;height:30px">next</a><select aria-label="o2"><option>Small</option><option>Extra large</option></select><a href="#" style="display:block;width:300px;height:30px">next</a></div></body></html>`);
+    const labelled = (await run('{}')).findings.filter((f) => f.id === 'target-size').map((f) => f.snippet);
+    const times = {};
+    for (const [kind, html] of Object.entries(longPages)) {
+      await page.setContent(html);
+      times[kind] = await page.evaluate((expr) => {
+        const t0 = performance.now();
+        const res = (0, eval)(expr);
+        return { ms: Math.round(performance.now() - t0), targets: res.findings.filter((f) => f.id === 'target-size').length };
+      }, `(${a11ySource})({})`);
+    }
+    return { seeds, labelled, times };
+  } finally {
+    await browser.close();
+  }
+}
+
 // #550, #551, #554: the snapshot (Screenshot: Copy, Send to chat, Save as
 // PNG) holds what the frame shows. The frame is served as the daemon serves
 // it: RAW_CSP (no connect-src), the app's sandbox (an opaque origin), its
@@ -983,6 +1169,8 @@ try {
     results[name].fonts = await runFonts(name);
     results[name].deckIdle = await runDeckIdle(name);
     results[name].a11y = await runA11y(name);
+    results[name].mark = await runMark(name);
+    results[name].targetGrid = await runTargetGrid(name);
     results[name].snapshot = await runSnapshot(name);
   }
   for (const name of engines) {
@@ -1022,6 +1210,23 @@ try {
     assert.equal(a11y['/deck.html'].codeInSnippet, false, `${name} deck snippets`);
     assert.deepEqual(a11y['/deck.html'].found, [['image-alt', 2, null, true]], `${name} a deck's finding names its slide`);
     checkSnapshot(name, results[name].snapshot);
+    assert.deepEqual(results[name].mark, markCases.map(([, , outlined]) => ({ outlined, missing: !outlined })), `${name} Find's outline holds the match`);
+    const grid = results[name].targetGrid;
+    for (const s of grid.seeds) {
+      assert.ok(s.same, `${name} seed ${s.seed}: the grid's findings are the pairwise check's (${s.small} small targets)`);
+      assert.ok(s.sameCapped, `${name} seed ${s.seed}: the same 25 and the same "more"`);
+    }
+    assert.ok(grid.seeds.some((s) => s.small > 25 && s.more.includes('target-size')), `${name} some page stops at 25+`);
+    assert.ok(grid.seeds.every((s) => s.capped === Math.min(s.small, 25)), `${name} 25 kept, no more`);
+    assert.equal(grid.labelled.length, 1, `${name} only the unlabelled field: ${JSON.stringify(grid.labelled)}`);
+    assert.match(grid.labelled[0], /aria-label="b"/, `${name} the unlabelled field`);
+    console.log(`[e2e:bridge] ${name} long pages: ${JSON.stringify(grid.times)}`);
+    // Budget: a long page's check in under a second on a laptop; CI
+    // runners are slower (OD_A11Y_LONG_MS, default 3 s there).
+    if (name === 'chromium') {
+      const budget = Number(process.env.OD_A11Y_LONG_MS || (process.env.CI ? 3000 : 1000));
+      for (const [kind, t] of Object.entries(grid.times)) assert.ok(t.ms < budget, `${name} ${kind} page: ${t.ms} ms, budget ${budget} ms`);
+    }
   }
   console.log(`[e2e:bridge] PASS ${JSON.stringify(results)}`);
 } catch (e) {

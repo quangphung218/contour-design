@@ -671,6 +671,7 @@ A11yRuleLabel = فیلد فرم بدون برچسب
 A11yRuleLang = زبان صفحه مشخص نشده
 A11yRuleHeading = پرش از سطح سرعنوان
 A11yRuleTarget = ناحیه لمس کوچک‌تر از 24×24 px
+A11yMore = {0}+ مورد پیدا شد: فقط {0} مورد اول نمایش داده می‌شود.
 DrawPen = قلم
 DrawBox = کادر
 DrawClear = پاک کردن
