@@ -10,15 +10,16 @@ Contour turns a description into a design: pages, prototypes, slide decks, docum
 
 ## Home
 
-- The output chips (Prototype, Slide deck, Document, Image, Video…) set what the agent makes. Media chips show ratio, duration and resolution.
+- The type tabs on top of the brief box (Prototype, Slide deck, Motion, Image; more under **⋯**) set what the agent makes. Media types show ratio, duration and resolution.
 - **+** attaches files, a plugin, a skill, an MCP server or assets from your media library. Type **@** to mention the same things inline, **/** for commands.
-- The tabs below open your designs, templates, design systems and image or video prompt templates.
+- **Start from** picks the design system, the template and the working folder.
+- Example cards under the box fill the brief with one click. **Continue where you left off** shows your recent projects, each with its state.
 
 ## Studio
 
 - Chat on the left, preview in the middle, files on the right. **Files** in the tab bar shows or hides the file column. It starts hidden for 3 files or fewer.
 - **Desktop** lays the page out at 1280 px and scales it down to fit a narrower preview. The line under the preview gives the size and the zoom.
-- The preview toolbar has Comment, Inspect, Edit text, Draw, Tweaks, Palette and Lint. Comments you add are attached to the next message.
+- The bar above the preview has Comment, Inspect, Edit text, Draw, Tweaks, Palette and Lint. Comments you add are attached to the next message.
 - **Export** saves HTML, ZIP, PDF, images, PowerPoint, MP4 or Markdown.
 - **Design Jury** scores a design over several rounds before it ships. Turn it on in the chat's ⋯ menu. Press **Interrupt** (or Esc) to stop it; the best round so far ships. **Replay** plays a finished jury back.
 - When the agent generates images, audio or video, a row in the chat shows each one as it is made.

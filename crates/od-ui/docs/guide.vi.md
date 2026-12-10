@@ -10,15 +10,16 @@ Contour biến một mô tả thành thiết kế: trang web, prototype, slide d
 
 ## Home
 
-- Các chip đầu ra (Prototype, Slide deck, Tài liệu, Ảnh, Video…) quyết định agent làm gì. Chip media có thêm tỉ lệ, thời lượng, độ phân giải.
+- Các tab loại trên ô brief (Prototype, Slide deck, Motion, Ảnh; thêm loại trong **⋯**) quyết định agent làm gì. Loại media có thêm tỉ lệ, thời lượng, độ phân giải.
 - **+** đính file, plugin, skill, MCP server hoặc tài nguyên trong thư viện media. Gõ **@** để nhắc tới các thứ đó ngay trong câu, **/** để gọi lệnh.
-- Các tab bên dưới mở thiết kế, template, design system và template prompt ảnh hoặc video.
+- **Bắt đầu từ** chọn design system, template và thư mục làm việc.
+- Bấm một thẻ ví dụ dưới ô để điền brief. **Làm tiếp việc đang dở** hiện các project gần đây, mỗi project kèm trạng thái.
 
 ## Studio
 
 - Chat bên trái, preview ở giữa, file bên phải. Nút **Files** trên thanh tab ẩn hoặc hiện cột file. Project có từ 3 file trở xuống thì cột này ẩn lúc mở.
 - **Desktop** dựng trang ở bề rộng 1280 px rồi thu nhỏ cho vừa preview hẹp hơn. Dòng dưới preview ghi kích thước và mức zoom.
-- Thanh preview có Bình luận, Soi phần tử, Sửa chữ, Vẽ, Tweaks, Bảng màu và Lint. Bình luận được đính vào tin nhắn kế tiếp.
+- Thanh trên preview có Bình luận, Soi phần tử, Sửa chữ, Vẽ, Tweaks, Bảng màu và Lint. Bình luận được đính vào tin nhắn kế tiếp.
 - **Export** lưu HTML, ZIP, PDF, ảnh, PowerPoint, MP4 hoặc Markdown.
 - **Design Jury** chấm thiết kế qua nhiều vòng trước khi giao. Bật trong menu ⋯ của chat. Bấm **Ngắt** (hoặc Esc) để dừng; vòng tốt nhất đến lúc đó được giao. **Xem lại** phát lại một lần chấm đã xong.
 - Khi agent tạo ảnh, âm thanh hay video, một dòng trong chat hiện từng mục khi nó được tạo.

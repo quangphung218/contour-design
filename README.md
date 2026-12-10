@@ -76,12 +76,12 @@ For the full walk-through, with what you see at each step, see [Getting started]
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/home.png" alt="Contour's Home screen: the sidebar with Create, Library and Automate groups, a brief box with output type chips, design system and template pickers, and the recent design below" width="100%"><br>
-      <sub><b>Home:</b> describe it in a sentence, pick the output type.</sub>
+      <img src="docs/images/home.png" alt="Contour's Home screen: the sidebar with Create, Library and Automate groups, a brief box with Prototype, Slide deck, Motion and Image tabs on top and a Start from picker, three example cards, and the tea shop project under Continue where you left off, marked Done" width="100%"><br>
+      <sub><b>Home:</b> pick the output type, describe it in a sentence.</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/studio.png" alt="The Contour studio in light mode: the chat with the agent on the left, the live preview of the tea shop page in the middle, the project files on the right" width="100%"><br>
-      <sub><b>Studio:</b> chat on the left, live preview in the middle, files on the right.</sub>
+      <img src="docs/images/studio.png" alt="The Contour studio in light mode: the chat with the agent on the left; on the right, one bar with the file tab, Files, Desktop 1280, the tools and Export above the live preview of the tea shop page, laid out at 1280 and scaled to fit" width="100%"><br>
+      <sub><b>Studio:</b> chat on the left, live preview on the right. The file column opens from Files.</sub>
     </td>
   </tr>
   <tr>

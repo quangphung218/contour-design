@@ -297,8 +297,8 @@ Contour downloads it with yt-dlp ([details](features.md#media)).
 
 **Ask the agent with a comment.**
 
-1. Press **Add comment** in the preview toolbar. The bar shows *Click an
-   element to comment*.
+1. Press **Add comment** in the bar above the preview. The bar shows
+   *Click an element to comment*.
 2. Click the element.
 3. Type what to change and press **Add comment**. Above the composer,
    *1 comment goes with your next message* shows.
@@ -306,7 +306,7 @@ Contour downloads it with yt-dlp ([details](features.md#media)).
 
 **You see:** the next turn of the agent. The preview loads again with the change.
 
-**Change it yourself.** Open **Edit** in the preview toolbar. It has two
+**Change it yourself.** Open **Edit** in the bar above the preview. It has two
 modes:
 
 - **Edit text**: click a text and type.

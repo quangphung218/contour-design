@@ -8,6 +8,13 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Highlights
+
+- **More room for the design.** One Studio bar holds the tabs and preview tools; Desktop lays the page out at 1280 and scales to fit (#571).
+- **A new brief box on Home.** Pick the type in tabs on the box and start from one picker; recent work shows its state (#576).
+- **A status on every project card.** Each card shows Done, Running, Needs you or Failed; one row of filter chips gives the counts (#575).
+- **Undo stays out of your project.** Undo data lives in Contour's data folder, not in your project folder; files over 25 MB are not copied (#572, #573).
+
 ### Changed
 
 - Home puts type tabs on the brief box, one Start from picker, whole example cards, and recent work with its state (#567).
@@ -18,7 +25,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Fixed
 
 - A card's ⋯ menu near the bottom of the window opens above its button again, not below the window (#568).
-- Esc in a dialog opened from a menu (file row, Files +, conversation, Home +, Export) puts the focus back on the menu button.
+- Esc in a dialog opened from a menu (file row, Files +, conversation, Home +, Export) puts the focus back on the menu button (#561).
 - Token export no longer reads a `:root:not(.dark)` block as dark mode (#541).
 - Set status no longer erases a design system's unreadable `metadata.json`; it says the file cannot be read (#541).
 - The accessibility check no longer reports browser-sized fields, buttons and selects, or well-spaced small controls, as small tap targets (#542).
@@ -30,7 +37,7 @@ All notable changes to Contour are recorded here. The format follows
 - Find in project lists files in natural order, as the Files tree, and each result row shows its match, also after the query changes (#569).
 - The Vietnamese UI says cuộc trò chuyện, bình luận and phiên bản where it still said conversation, comment or version (#569).
 - Figma Variables export keeps token references in shadows and other text values; import reads them back as references (#569).
-- Show in preview no longer outlines the wrong table row when a table leaves out its tbody or tr tags.
+- Show in preview no longer outlines the wrong table row when a table leaves out its tbody or tr tags (#574).
 - Undo of a turn with a file over 25 MB no longer locks the turn when the other files were edited since (#565).
 - An old `.checkpoints` folder with an unreadable saved file no longer turns off Undo for new turns (#565).
 - Find's Show in preview outlines only the element that holds the match, or none, when the page's parser moves tags (#563).
