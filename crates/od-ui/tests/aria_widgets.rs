@@ -512,7 +512,12 @@ fn the_menu_scan_sees_every_way_a_menu_is_written() {
 /// Menu items that close their menu and open something that is not a
 /// modal dialog, so the focus has nowhere to come back to through
 /// `focus::to_menu_button`: `(file, what the handler sets, why)`.
-const NOT_A_DIALOG: [(&str, &str, &str); 8] = [
+const NOT_A_DIALOG: [(&str, &str, &str); 9] = [
+    (
+        "app/projects.rs",
+        "selecting.set(true)",
+        "select mode, not a dialog: SelectFocus puts the focus on the card's box",
+    ),
     (
         "app/chat_view.rs",
         "export_open.set(true)",
