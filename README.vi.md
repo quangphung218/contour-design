@@ -76,12 +76,12 @@ Xem hướng dẫn đầy đủ, ghi rõ mỗi bước thấy gì, ở [Getting 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/home.png" alt="Màn Home của Contour: sidebar có các nhóm Create, Library, Automate; ô brief với các chip loại sản phẩm, chọn design system và template; design vừa làm nằm bên dưới" width="100%"><br>
-      <sub><b>Home:</b> mô tả bằng một câu, chọn loại sản phẩm.</sub>
+      <img src="docs/images/home.png" alt="Màn Home của Contour: sidebar có các nhóm Create, Library, Automate; ô brief có tab Prototype, Slide deck, Motion, Image ở trên và nút Start from; ba thẻ ví dụ; project tiệm trà nằm dưới Continue where you left off, trạng thái Done" width="100%"><br>
+      <sub><b>Home:</b> chọn loại sản phẩm, mô tả bằng một câu.</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/studio.png" alt="Studio của Contour ở chế độ sáng: khung chat với agent bên trái, bản xem trước trang tiệm trà ở giữa, danh sách file của project bên phải" width="100%"><br>
-      <sub><b>Studio:</b> chat bên trái, xem trước ở giữa, file bên phải.</sub>
+      <img src="docs/images/studio.png" alt="Studio của Contour ở chế độ sáng: khung chat với agent bên trái; bên phải là một thanh gồm tab file, Files, Desktop 1280, các công cụ và Export, dưới thanh là bản xem trước trang tiệm trà dựng ở 1280 rồi thu nhỏ cho vừa" width="100%"><br>
+      <sub><b>Studio:</b> chat bên trái, xem trước bên phải. Cột file mở bằng nút Files.</sub>
     </td>
   </tr>
   <tr>
