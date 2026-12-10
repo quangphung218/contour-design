@@ -39,10 +39,10 @@ Home has these controls:
 
 - **Output type** tabs on top of the brief box. The row shows Prototype, Slide deck, Motion, and Image.
   **⋯** shows Website clone, Wireframe, Mobile app, Document, Video, Audio, HyperFrames, and WebGL.
-- **Start from** picker. It holds the design system and the template, and suggests templates that fit the brief.
+- **Start from** picker. It holds the design system, the template, and the working folder.
+  It also suggests templates that fit the brief.
 - **"+" menu** and **@ search**. They attach files, plugins, skills, and MCP servers as context.
-- **Working directory** picker. It points a project at an existing folder.
-- Example briefs under the box.
+- Example cards under the box. Each card shows its output type. Click a card to put its brief in the box.
 - **Continue where you left off**: your recent projects, each with its state.
 
 The left sidebar groups the screens:
@@ -60,19 +60,24 @@ Contour shows the result of a run in these places:
 - On the project card. **Failed** stays on the card until the next run.
 - For automations, on the last run of the routine and in its history.
 
-**Projects** (left sidebar) shows every project as a grid or a list. Each card shows its run status.
-You can rename, duplicate, delete, filter, and sort projects. You can also delete several projects at once.
+**Projects** (left sidebar) shows every project as a grid or a list.
+Each card shows one status: Done, Running, Needs you, Failed, Stopped, or Not started.
+A project without a page shows its brief on the cover.
+One row of filter chips filters by type and by status. Each chip shows its count.
+You can rename, duplicate, delete, and sort projects. The **Last opened** sort puts the projects that you opened last first.
+To delete several projects at once, choose **Select** in the **⋯** menu of a card. Esc leaves select mode.
 **Cmd/Ctrl+K** searches projects and conversations. The search ignores accents and case: `cai dat` finds *Cài đặt*.
 
 - **Delete** moves a project and its folder to the system Trash (Recycle Bin on Windows). You can put it back from there.
   A project opened from a folder only leaves the list. Its folder stays.
   If there is no Trash (a network volume, some Linux desktops), Contour asks before it deletes permanently.
 - **Open a folder as a project**: use File ▸ Open Folder… (Cmd+O) in the desktop app.
-  You can also use the folder button on Projects.
+  You can also use **Import ▾** ▸ **Open folder…** on Projects.
   Contour does not write its undo data in the folder. It keeps the data in `<data folder>/checkpoints/<project id>/`.
   An older version kept it in `<folder>/.checkpoints/`. Contour moves that folder to the data folder on the next turn.
   If Contour cannot read a saved file in it, it keeps that folder and still saves undo data for new turns.
-- **Import ZIP**: a Claude Design export becomes a project. Contour detects its entry HTML file.
+- **Import ZIP** (**Import ▾** on Projects, or File ▸ Import ZIP…): a Claude Design export becomes a project.
+  Contour detects its entry HTML file.
 - **Project instructions**: extra rules that Contour sends with every turn of that project.
 
 ```bash
@@ -90,7 +95,8 @@ The left pane of a project talks to the agent. It has these features:
   The task shows its run time. The time counts up while the turn runs and stops when the turn is done.
   The reply and the files that the turn wrote stay outside the task.
 - Several **conversations** per project. You can **fork** from any message.
-- **Session modes** Ask, Plan, and Design, and a todo list with a *step N/M* pill.
+- **Session modes** Design, Ask, and Plan, in a menu in the composer, and a todo list with a *step N/M* pill.
+- The chat's **⋯** menu has rename, export, side chat, project memory, Design Jury, and collapse.
 - **Composer**. In the composer, you can do these things:
   - Attach or paste files.
   - Reference another project or local code.
@@ -120,10 +126,14 @@ od run cancel <run-id>
 
 ## Studio: preview and editing
 
-The right pane shows the design in a sandboxed iframe. The iframe reloads when a file changes.
+The middle pane shows the design in a sandboxed iframe. The iframe reloads when a file changes.
 
+- **One bar** on top of the pane holds the file tabs, the device switch, the view, the tools, zoom, History, and Export.
+  If the pane is too narrow, the bar wraps to a second row under the tabs.
 - **Preview / Code** toggle, with syntax highlighting.
 - Device sizes (Desktop, Tablet, Mobile), zoom, and reload.
+  **Desktop** lays the page out at 1280 px. In a narrower pane, Contour scales the page down to fit, never up.
+  The line under the preview gives the layout size and the zoom.
 - Screenshot to the clipboard or to the chat.
 - **Comment** mode: pin a comment on an element. Contour attaches it to the next turn.
   The Comments tab shows anchored, stale, and lost comments, with images.
@@ -150,7 +160,9 @@ od lint <project-id> [file] --fail-on p1    # exit 1 on findings at p1 or worse
 
 ## Files, tabs and terminal
 
-- **File panel**: tree, breadcrumb, upload, drag and drop, and paste as a file.
+- **File panel**: the column on the right. **Files** in the bar shows the file count and opens or closes the column.
+  The column starts closed for 3 files or fewer. Contour keeps your choice for each project.
+- The file panel has a tree, breadcrumb, upload, drag and drop, and paste as a file.
   It also has folders, move, download as ZIP, copy path, and delete (to the Trash, as for projects).
   You can group files by kind.
 - **New sketch** and **new document** (Markdown from a template).

@@ -176,7 +176,7 @@ folder. Contour then deletes nothing and asks **Delete permanently?**
 again. Deletes from `od` and MCP show the error and do not offer a
 permanent delete.
 
-A project opened from a folder (Open Folder, or the folder button) does
+A project opened from a folder (Open Folder, or Import ▾ on Projects) does
 not move that folder. Delete removes it from the list only.
 
 ### "Changed elsewhere since you opened it"
