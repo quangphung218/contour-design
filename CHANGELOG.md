@@ -23,6 +23,10 @@ All notable changes to Contour are recorded here. The format follows
 - Phone and Tablet previews keep 390×844 and 820×1180 at any window, zoom above 100%, show their size and clear the side-chat button (#559).
 - Undo data now lives in the data folder, not your project folder; files over 25 MB are not copied (#565).
 - A Redo that changes nothing because every file was edited since keeps the turn undone and says so (#569).
+- Find in project lists files in natural order, as the Files tree, and each result row shows its match, also after the query changes (#569).
+- The Vietnamese UI says cuộc trò chuyện, bình luận and phiên bản where it still said conversation, comment or version (#569).
+- Figma Variables export keeps token references in shadows and other text values; import reads them back as references (#569).
+- Show in preview no longer outlines the wrong table row when a table leaves out its tbody or tr tags.
 - Find's Show in preview outlines only the element that holds the match, or none, when the page's parser moves tags (#563).
 - The accessibility check no longer freezes the app on long pages: 16,000 tap targets take under a second; a rule stopping shows 25+ (#564).
 
