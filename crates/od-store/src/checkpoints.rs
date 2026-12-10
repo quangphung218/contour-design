@@ -622,16 +622,13 @@ impl Objects {
     /// bytes read from the old blob: else the move stops (`Error`), the
     /// old store left as it is.
     ///
-    /// An old blob is read under the old store's limit
-    /// ([`MAX_CHECKPOINT_BYTES`], as [`load`]), never [`MAX_FILE_BYTES`]:
-    /// a blob saved before #565 may be larger, and it may be the only copy
-    /// of a file before its turn. Only a blob not there, or read whole and
-    /// not hashing to its name, is left behind (`Spoilt`). Any other
-    /// failure to read it (no permission, an I/O error, past the limit)
-    /// stops the move: the old store then stays whole.
+    /// [`old_blob`] said first that it can be read: one the move may not
+    /// read whole waits with its record ([`Store::adopt`]), never comes
+    /// here. A blob that went meanwhile is left (`Spoilt`); any other
+    /// failure stops the move.
     fn adopt_blob(
         &self,
-        old: &Ck,
+        old: &Dir,
         digest: &str,
         deadline: Instant,
     ) -> std::result::Result<Adopted, NoCheckpoint> {
@@ -641,9 +638,7 @@ impl Objects {
         if self.size_of(digest).is_some() && self.holds(digest) {
             return Ok(Adopted::Kept);
         }
-        let from = Dir::open(&old.base, Path::new(&old.rel(OBJECTS)))
-            .and_then(|d| d.open_read(OsStr::new(digest)));
-        let from = match from {
+        let from = match old.open_read(OsStr::new(digest)) {
             Ok(from) => from,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Adopted::Spoilt),
             Err(_) => return Err(NoCheckpoint::Error),
@@ -668,7 +663,8 @@ impl Objects {
             Ok(Some((Some(source), now))) if source != now => Err(NoCheckpoint::Error),
             // Read whole, and the old blob itself does not hash to its name.
             Ok(Some(_)) => Ok(Adopted::Spoilt),
-            // Past the old limit: not read whole, so never told spoilt.
+            // Past the old limit (grown since `old_blob` looked): not read
+            // whole, so never told spoilt.
             Ok(None) => Err(NoCheckpoint::Error),
             Err(e) => Err(e),
         };
@@ -678,6 +674,8 @@ impl Objects {
 
     /// Whether the blob saved under `digest` still hashes to it.
     fn holds(&self, digest: &str) -> bool {
+        #[cfg(test)]
+        HOLDS.with(|n| n.set(n.get() + 1));
         self.dir
             .open_read(OsStr::new(digest))
             .ok()
@@ -733,6 +731,62 @@ fn old_blob_limit() -> u64 {
 thread_local! {
     /// [`old_blob_limit`] on this thread, when set.
     static OLD_BLOB_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// Blobs hashed by [`Objects::holds`], on this thread.
+    static HOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How a blob of an old store (#565) can be moved, told without reading
+/// its bytes.
+#[derive(Debug, PartialEq, Eq)]
+enum OldBlob {
+    /// A file under the old limit: it is read and copied.
+    Readable,
+    /// Nothing there, a link, a folder or no file at all (a FIFO): never
+    /// a blob [`load`] reads (it opens a file only, no link followed), so
+    /// no bytes to lose. Left behind.
+    Spoilt,
+    /// A file the move may not read whole now (no permission, an I/O
+    /// error, past the old limit): its record waits in the old store.
+    Waits,
+}
+
+/// The old store's `objects`: `None` when there is none, or it is a link
+/// or no folder (no blob in it was ever read, [`load`]); `Err` when it
+/// cannot be opened (no permission).
+fn old_objects(old: &Ck) -> std::result::Result<Option<Dir>, ()> {
+    match Dir::open(&old.base, Path::new(&old.rel(OBJECTS))) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // Told by what it is, not by the error (which differs by OS).
+        Err(_) => match Dir::open(&old.base, Path::new(&old.prefix))
+            .and_then(|d| d.kind_of(OsStr::new(OBJECTS)))
+        {
+            Ok(Some(Kind::Dir)) | Err(_) => Err(()),
+            Ok(_) => Ok(None),
+        },
+    }
+}
+
+/// What the old blob `digest` in `objects` is ([`OldBlob`]). Told by its
+/// kind first (the error opening a link or a folder differs by OS), then
+/// by opening it, no link followed.
+fn old_blob(objects: &Dir, digest: &str) -> OldBlob {
+    let name = OsStr::new(digest);
+    match objects.kind_of(name) {
+        Ok(None | Some(Kind::Link | Kind::Dir)) => return OldBlob::Spoilt,
+        Ok(Some(Kind::File)) => {}
+        Err(_) => return OldBlob::Waits,
+    }
+    match objects.open_read(name) {
+        Ok(file) => match file.metadata() {
+            Ok(meta) if meta.len() <= old_blob_limit() => OldBlob::Readable,
+            _ => OldBlob::Waits,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OldBlob::Spoilt,
+        // No regular file (a FIFO, a socket), as `open_read` says.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => OldBlob::Spoilt,
+        Err(_) => OldBlob::Waits,
+    }
 }
 
 /// What [`Objects::copy_in`] made.
@@ -1536,6 +1590,14 @@ impl Store {
                     _ => "error",
                 })
             })?;
+        // A record that waits in the old store (a blob not to be read
+        // whole, #565): as while no move was made.
+        if !holds_record(&ck, run_id)
+            && matches!(turns_folder(&Ck::legacy(&project)), Folder::Turns(_))
+            && holds_record(&Ck::legacy(&project), run_id)
+        {
+            return Err(StoreError::TurnNotUndoable("error"));
+        }
         let mut record = read_record(&ck, run_id)?;
         match (record.state, way) {
             (CheckpointState::Running, _) => return Err(StoreError::TurnNotUndoable("running")),
@@ -1587,10 +1649,16 @@ impl Store {
                 }),
             }
         }
-        // Nothing to put back, or every file changed since (#569): the
-        // turn stays as it was. Files left for other reasons are listed in
-        // an answer, as before.
-        let all_changed = skipped.iter().all(|s| s.reason == SkipReason::ChangedSince);
+        // Nothing to put back, every file changed since (#569), or only
+        // files never put back (over 25 MB, written by the app): the turn
+        // stays as it was. A file always left counts for neither: a turn
+        // with one is refused while its other files changed since, and
+        // undoes once they are back (#565). Files left for other reasons
+        // are listed in an answer, as before.
+        let all_changed = skipped
+            .iter()
+            .filter(|s| !matches!(s.reason, SkipReason::TooLarge | SkipReason::WrittenByApp))
+            .all(|s| s.reason == SkipReason::ChangedSince);
         if applied.is_empty() && (todo.is_empty() || all_changed) {
             return Err(self.nothing_applied(&ck, record, was, way, skipped));
         }
@@ -1615,8 +1683,8 @@ impl Store {
 
     /// An undo or redo that put no file back (#569): the turn stays as it
     /// was (Undo still offered, or Redo), and the answer says why: every
-    /// file changed since (`changed_since`), or nothing to put back
-    /// (`skipped`).
+    /// file that may change changed since (`changed_since`), or nothing
+    /// to put back, or only files never put back (`skipped`).
     fn nothing_applied(
         &self,
         ck: &Ck,
@@ -1632,10 +1700,10 @@ impl Store {
             (Way::Redo, CheckpointState::Redoing) => CheckpointState::Redoing,
             (Way::Redo, _) => CheckpointState::Undone,
         };
-        let why = if skipped.is_empty() {
-            "skipped"
-        } else {
+        let why = if skipped.iter().any(|s| s.reason == SkipReason::ChangedSince) {
             "changed_since"
+        } else {
+            "skipped"
         };
         record.skipped = skipped;
         if let Err(e) = write_record(ck, &record) {
@@ -1806,7 +1874,9 @@ impl Store {
     /// ([`Self::adopt`]): the one way a start, end, undo or redo reaches
     /// its store. While an old store is not moved (out of time, a copy
     /// that does not match), it is an error and nothing is written: the
-    /// old store stays whole until a later call moves it.
+    /// old store stays whole until a later call moves it. A record that
+    /// waits (a blob not to be read whole) stops nothing: the store is
+    /// used, the old one stays.
     fn checkpoint_store(
         &self,
         project_id: &str,
@@ -1835,10 +1905,13 @@ impl Store {
     /// data folder. Each record goes to the store of its project (two
     /// projects opened from one folder shared it), unless that store has
     /// one of the same run already; its blobs go first, each copy read
-    /// back and checked. Run again it carries on where it stopped. Only
+    /// back and checked. Run again it carries on where it stopped. A
+    /// record with a blob that cannot be read whole now (no permission,
+    /// past the old limit) waits: the others move, `Ok`. A blob that is a
+    /// link, a folder or no file is left, as no undo ever read it. Only
     /// once every record is in does the old folder go: the entries
     /// Contour made in it, then the folder if nothing else is left. An old
-    /// store that is a link is never read or removed.
+    /// store or `turns` that is a link is never read or removed.
     fn adopt(
         &self,
         project_id: &str,
@@ -1857,15 +1930,23 @@ impl Store {
         }
         let runs: Vec<String> = match turns_folder(&legacy) {
             Folder::Absent => Vec::new(),
-            Folder::Linked => return Err(NoCheckpoint::Error),
-            Folder::Turns(dir) => fs::read_dir(dir.path())
-                .map_err(|_| NoCheckpoint::Error)?
-                .flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter_map(|n| n.strip_suffix(".json").map(str::to_owned))
-                .filter(|run| is_safe_id(run))
-                .collect(),
+            // A `turns` that is a link (or cannot be opened, or listed):
+            // no record of it is read or moved, nothing of the old store
+            // goes, and new turns keep their own store (#565).
+            Folder::Linked => return Ok(()),
+            Folder::Turns(dir) => match fs::read_dir(dir.path()) {
+                Ok(entries) => entries
+                    .flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter_map(|n| n.strip_suffix(".json").map(str::to_owned))
+                    .filter(|run| is_safe_id(run))
+                    .collect(),
+                Err(_) => return Ok(()),
+            },
         };
+        // A record with a blob not to be read whole now waits in the old
+        // store, which then stays; the others move, and new turns go on.
+        let mut waiting = false;
         for run in runs {
             if Instant::now() > deadline {
                 return Err(NoCheckpoint::Slow);
@@ -1882,12 +1963,46 @@ impl Store {
             if holds_record(&ck, &run) {
                 continue;
             }
+            let digests = digests_of(&record);
+            let old = match old_objects(&legacy) {
+                Ok(old) => old,
+                Err(()) => {
+                    waiting = true;
+                    continue;
+                }
+            };
+            // Told before any blob is hashed: a record that waits costs
+            // each turn a look at its blobs, never a read of their bytes.
+            let mut readable = Vec::new();
+            let mut waits = false;
+            if let Some(old) = &old {
+                for digest in digests {
+                    match old_blob(old, &digest) {
+                        OldBlob::Readable => readable.push(digest),
+                        OldBlob::Spoilt => {}
+                        OldBlob::Waits => {
+                            waits = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if waits {
+                tracing::warn!(run = %run, "an old checkpoint cannot be read whole: it waits in the project folder");
+                waiting = true;
+                continue;
+            }
             let objects = Objects::open(&ck).map_err(|_| NoCheckpoint::Error)?;
-            for digest in digests_of(&record) {
-                objects.adopt_blob(&legacy, &digest, deadline)?;
+            if let Some(old) = &old {
+                for digest in &readable {
+                    objects.adopt_blob(old, digest, deadline)?;
+                }
             }
             objects.flush();
             write_record(&ck, &record).map_err(|_| NoCheckpoint::Error)?;
+        }
+        if waiting {
+            return Ok(());
         }
         // Every record is in: what Contour made in the old folder goes.
         let dir =
