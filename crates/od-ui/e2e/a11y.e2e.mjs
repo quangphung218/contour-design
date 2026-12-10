@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
+import { toggleHistory } from './studio-bar.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -892,12 +893,12 @@ try {
     await page.setViewportSize({ width: 1440, height: 900 });
     await pickTool(page, 'inspect-mode');
     await page.getByTestId('tool-panel').waitFor({ state: 'detached' });
-    await page.getByTestId('history').click();
+    await toggleHistory(page);
     await page.getByTestId('versions').waitFor();
     [panel, box] = [await settledBox(page.getByTestId('versions')), await fab.boundingBox()];
     assert.ok(apart(box, panel), `side chat button ${JSON.stringify(box)} on History ${JSON.stringify(panel)}`);
     assert.ok(await onTop(fab), 'side chat button is covered');
-    await page.getByTestId('history').click();
+    await toggleHistory(page);
     await page.getByTestId('show-chat').click();
   });
   await page.context().close();

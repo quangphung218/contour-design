@@ -1362,6 +1362,17 @@ pub fn ToolMore(ctx: StudioCtx) -> impl IntoView {
                         }>
                         {icon(Glyph::Refresh)}{t(T::ReloadPreview)}
                     </button>
+                    // A narrow pane's History (#566 review): the bar's
+                    // button goes there so Export stays on the first row;
+                    // app.css shows one or the other.
+                    <button class="menu-item tool-history" data-testid="tool-history"
+                        aria-pressed=move || ctx.history_open.get().to_string()
+                        on:click=move |_| {
+                            open.set(false);
+                            ctx.history_open.update(|o| *o = !*o);
+                        }>
+                        {icon(Glyph::History)}{t(T::History)}
+                    </button>
                     <Show when=move || tools.tweaks.with(|t| !t.is_empty())>
                         <button
                             class="menu-item"

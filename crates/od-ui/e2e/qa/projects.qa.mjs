@@ -8,6 +8,7 @@ import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync, realpathS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, run, createProject, listProjects, listFiles, until, zip, writeFile, sleep } from './lib.mjs';
+import { toggleHistory } from '../studio-bar.mjs';
 
 const card = (page, name) => page.getByTestId('project-card').filter({ has: page.locator('a.project-name', { hasText: name }) });
 const cardOf = (page, id) => page.locator(`[data-testid="project-card"][data-project="${id}"]`);
@@ -294,7 +295,7 @@ test('PRJ-17', 'Restoring a version in a project deleted from another tab says t
   await page.route(/\/api\/projects\/[^/]+\/events$/, () => {});
   await page.goto(`${d.base}/projects/${id}`);
   await page.getByTestId('composer').waitFor();
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   const v1 = page.locator('[data-testid="version"][data-version="1"]');
   await v1.waitFor();
   assert.equal((await api(`/api/projects/${id}`, { method: 'DELETE' })).status, 200);

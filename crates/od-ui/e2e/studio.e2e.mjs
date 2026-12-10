@@ -21,6 +21,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { toggleHistory } from './studio-bar.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -666,7 +667,7 @@ try {
   results.palette = 'ok';
 
   // 12. Version history: restore the first AI version of index.html.
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await page.locator('[data-testid="version"][data-version="1"]').waitFor();
   // The code view of a version on view is that version's source.
   await page.locator('[data-testid="version"][data-version="1"]').getByTestId('version-view').click();
@@ -680,7 +681,7 @@ try {
   await page.locator('[data-testid="version"][data-version="1"]').getByTestId('version-restore').click();
   await frame.locator('#title', { hasText: 'Mock page v1' }).waitFor();
   assert.match(readFileSync(join(data, 'projects', page.url().split('/').pop(), 'index.html'), 'utf8'), /Mock page v1/);
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   results.restoreVersion = 'ok';
 
   // 13. Fork from the first answer into a new conversation, then go back.

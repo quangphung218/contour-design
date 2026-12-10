@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test, run, createProject, writeFile, listFiles, until, pickTool, openTool, toolAttr } from './lib.mjs';
+import { toggleHistory } from '../studio-bar.mjs';
 
 const PAGE = '<!doctype html><html><body><h1 id="title">Hello leave</h1></body></html>';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
@@ -246,12 +247,12 @@ test('LV-06', 'History closed while its list is loading, then opened again, list
   await page.goto(`${d.base}/projects/${id}`);
   await frame(page).locator('h1', { hasText: 'Second' }).waitFor();
   const h = await hold(page, (u) => u.pathname.endsWith('/files/index.html/versions'));
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await until(() => h.held.length > 0, 'versions asked for');
   await page.getByTestId('versions').getByRole('button', { name: 'Close' }).click();
   await page.getByTestId('versions').waitFor({ state: 'detached' });
   await h.release();
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await page.getByTestId('versions').locator('.version-prompt', { hasText: 'First' }).waitFor();
 });
 
@@ -267,7 +268,7 @@ test('LV-07', 'History switched A → B → A quickly ends on the versions of A'
   await page.goto(`${d.base}/projects/${id}`);
   await page.getByTestId('file-tree').waitFor();
   await row(page, 'a.html').click();
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   const panel = page.getByTestId('versions');
   await panel.locator('.version-prompt', { hasText: 'A two' }).waitFor();
   // B's answer is slow: it comes back after A was picked again.

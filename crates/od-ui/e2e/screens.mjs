@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { filesOpen } from './files-open.mjs';
+import { toggleHistory } from './studio-bar.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -149,10 +150,10 @@ try {
     });
     await page.getByTestId('export').click();
     await shot('studio-history', async () => {
-      await page.getByTestId('history').click();
+      await toggleHistory(page);
       await page.getByTestId('version').first().waitFor();
     });
-    await page.getByTestId('history').click();
+    await toggleHistory(page);
     await shot('studio-inspect', async () => {
       await page.getByTestId('inspect-mode').click();
       await page.frameLocator('[data-testid="preview"]').locator('#title').click();

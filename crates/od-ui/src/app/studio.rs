@@ -474,6 +474,10 @@ pub struct StudioCtx {
     /// The largest zoom the device frame fits the preview at (`None` for
     /// Desktop, which follows the pane).
     zoom_cap: RwSignal<Option<u32>>,
+    /// The scale the page is drawn at (zoom, fit or a deck's slide fit):
+    /// a box laid over the page in its frame is scaled back by it, so its
+    /// text keeps its size (#566 review).
+    pub frame_scale: RwSignal<f64>,
     /// Zoomed in past the fit ([`zoom_move`]), from this zoom: the cap
     /// does not apply.
     past_fit: RwSignal<Option<u32>>,
@@ -2181,6 +2185,7 @@ pub fn Studio() -> impl IntoView {
         show_code: RwSignal::new(false),
         zoom: RwSignal::new(100),
         zoom_cap: RwSignal::new(None),
+        frame_scale: RwSignal::new(1.0),
         past_fit: RwSignal::new(None),
         chat: super::composer::ChatState::new(),
         tools: Tools::new(),
@@ -2574,9 +2579,19 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
         Some(scale) => slide_box(scale),
         None => zoom_box(dims.get(), zoom.get()),
     };
-    let frame_inner = move || match slide_scale.get() {
-        Some(scale) => slide_frame(scale),
-        None => zoomed(dims.get(), zoom.get()),
+    let scale = Memo::new(move |_| {
+        slide_scale
+            .get()
+            .unwrap_or_else(|| f64::from(zoom.get()) / 100.0)
+    });
+    Effect::new(move |_| ctx.frame_scale.set(scale.get()));
+    // `--frame-scale`: what a box over the page scales back by (app.css).
+    let frame_inner = move || {
+        let inner = match slide_scale.get() {
+            Some(scale) => slide_frame(scale),
+            None => zoomed(dims.get(), zoom.get()),
+        };
+        format!("{inner};--frame-scale:{:.4}", scale.get())
     };
     let still = super::visible::hidden_for(STILL_AFTER);
     let src = Memo::new(move |_| {

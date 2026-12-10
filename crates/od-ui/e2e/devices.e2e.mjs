@@ -382,6 +382,22 @@ async function run(engine, name, pid) {
       const title = page.frameLocator('[data-testid="preview"]').locator('#title');
       await title.click();
       await page.getByTestId('comment-note').waitFor();
+      // The note box keeps its own size on the page drawn smaller (#566
+      // review: 6 px text at 1024): drawn at its CSS width, text ≥ 12 px,
+      // buttons ≥ 24 px.
+      const box = await page.getByTestId('comment-draft').evaluate((d) => {
+        const r = d.getBoundingClientRect();
+        const scale = r.width / d.offsetWidth;
+        const note = d.querySelector('[data-testid=comment-note]');
+        return {
+          scale,
+          text: parseFloat(getComputedStyle(note).fontSize) * scale,
+          buttons: [...d.querySelectorAll('button')].filter((b) => b.offsetParent).map((b) => Math.round(b.getBoundingClientRect().height)),
+        };
+      });
+      assert.ok(Math.abs(box.scale - 1) < 0.02, `${name}: the note box is drawn at ${box.scale.toFixed(2)} of its size`);
+      assert.ok(box.text >= 12, `${name}: the note's text is ${box.text.toFixed(1)} px`);
+      assert.ok(box.buttons.every((h) => h >= 24), `${name}: note box buttons ${box.buttons} px high`);
       const [draft, heading] = [await page.getByTestId('comment-draft').boundingBox(), await title.boundingBox()];
       assert.ok(draft.y >= heading.y - 4 && draft.y <= heading.y + heading.height + 160,
         `${name}: the draft is off its element on Desktop scaled (draft ${JSON.stringify(draft)}, title ${JSON.stringify(heading)})`);
@@ -389,6 +405,82 @@ async function run(engine, name, pid) {
       await page.getByTestId('comment-note').waitFor({ state: 'detached' });
     }
     await page.getByTestId('comment-mode').click();
+
+    // --- #566 review: many tabs scroll in their list, never past the pane;
+    // "+" and Files stay in it; at 1024 the bar is one row, Export on it.
+    {
+      const names = Array.from({ length: 8 }, (_, i) => `tab-${i}-a-rather-long-page-name.html`);
+      for (const f of names) {
+        const r = await fetch(`${BASE}/api/projects/${pid}/files`, json({ name: f, content: `<h1>${f}</h1>`, overwrite: true }));
+        assert.ok(r.ok, `write ${f}`);
+      }
+      await openFiles(page);
+      for (const f of names) {
+        await page.locator(`[data-testid="file-row"][data-path="${f}"]`).click();
+        await page.locator('.tab.active', { hasText: f.slice(0, 6) }).waitFor();
+      }
+      await page.getByTestId('show-files').click();
+      await page.getByTestId('files-panel').waitFor({ state: 'detached' });
+      const bar = () => page.evaluate(() => {
+        const r = (s) => document.querySelector(s)?.getBoundingClientRect();
+        const list = r('.preview-top .tab-list');
+        const active = r('.preview-top .tab-list .tab.active');
+        return {
+          pane: r('[data-testid=preview-pane]').right,
+          tabs: r('.preview-top > .tabs').right,
+          add: r('[data-testid=tab-launcher]').right,
+          files: r('[data-testid=show-files]').right,
+          active: active.left >= list.left - 1 && active.right <= list.right + 1,
+          tabsTop: r('.preview-top > .tabs').top,
+          export: r('[data-testid=export]'),
+        };
+      });
+      for (const [w, h] of [[1440, 900], [1100, 800], [1024, 768]]) {
+        await page.setViewportSize({ width: w, height: h });
+        await until(async () => {
+          const b = await bar();
+          // The list scrolls to the tab opened (clicked at 1440); a window
+          // made narrower later does not scroll it again (as on main).
+          return (b.tabs <= b.pane + 1 && b.add <= b.pane + 1 && b.files <= b.pane + 1 && (b.active || w !== 1440)) || JSON.stringify(b);
+        }, `${name}: ten tabs inside the pane at ${w}`);
+        if (w === 1024) {
+          const b = await bar();
+          assert.ok(Math.abs(b.export.top - b.tabsTop) < 16, `${name}: Export left the first row at 1024 (${JSON.stringify(b)})`);
+          assert.ok(b.export.right <= b.pane + 1, `${name}: Export past the pane at 1024`);
+        }
+      }
+      // History of a narrow pane is in the tool ⋯ (#566 review).
+      await page.getByTestId('tool-more').click();
+      await page.getByTestId('tool-history').click();
+      await page.getByTestId('versions').waitFor();
+      await page.getByTestId('tool-more').click();
+      await page.getByTestId('tool-history').click();
+      await page.getByTestId('versions').waitFor({ state: 'detached' });
+      await page.locator('.tab', { hasText: 'index.html' }).locator('.tab-name').click();
+      await until(async () => (await inner(page)).vh > 0, 'the page again');
+      // A wide pane hides that History: the arrow keys pass over it, they
+      // do not stop on it (focus::menu_keys).
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await until(async () => (await page.getByTestId('history').isVisible()) || 'History on the bar', `${name}: History back on the bar`);
+      await page.getByTestId('tool-more').focus();
+      await page.keyboard.press('Enter');
+      await page.getByTestId('tool-more-panel').waitFor();
+      const shown = await page.getByTestId('tool-more-panel').evaluate((p) => [...p.querySelectorAll('button.menu-item, select')].filter((e) => e.offsetParent && !e.disabled).length);
+      await until(() => page.getByTestId('tool-more-panel').evaluate((p) => p.contains(document.activeElement)), `${name}: focus in the tool ⋯`);
+      const seen = new Set();
+      for (let i = 0; i < shown; i++) {
+        await page.keyboard.press('ArrowDown');
+        const at = await page.evaluate(() => {
+          const e = document.activeElement;
+          return e.offsetParent ? (e.dataset.testid || e.textContent.trim()) : null;
+        });
+        assert.ok(at, `${name}: an arrow key put the focus on a hidden item`);
+        seen.add(at);
+      }
+      assert.equal(seen.size, shown, `${name}: the arrow keys reached ${[...seen]} of ${shown} items`);
+      await page.keyboard.press('Escape');
+      await page.getByTestId('tool-more-panel').waitFor({ state: 'detached' });
+    }
 
     // --- A comment draft on a Phone keeps its text and its place when the
     // frame's scale changes (a hint bar, a smaller window).

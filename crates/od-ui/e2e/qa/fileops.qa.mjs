@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, run, createProject, until, listFiles, writeFile, waitTurn } from './lib.mjs';
+import { toggleHistory } from '../studio-bar.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 const CPAGE = (t) => `<!doctype html><html><body><p id="pick" style="font-size:24px">${t}</p><p id="next">Next one</p></body></html>`;
@@ -52,8 +53,7 @@ const bind = (d, api) => ({ base: d.base, call: api });
 
 /** The prompts of the versions the History panel lists for the file shown, newest first. */
 async function historyShown(page) {
-  const btn = page.getByTestId('history');
-  if ((await btn.getAttribute('aria-pressed')) !== 'true') await btn.click();
+  if ((await page.getByTestId('versions').count()) === 0) await toggleHistory(page);
   const panel = page.getByTestId('versions');
   await panel.waitFor();
   await until(async () => (await panel.getByTestId('version').count()) > 0, 'versions listed');

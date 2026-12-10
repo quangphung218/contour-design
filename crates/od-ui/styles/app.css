@@ -1095,7 +1095,10 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 /* The tab list scrolls by itself and its tabs shrink to an ellipsis, so the
    "+" launcher and the focus toggle after it stay in reach in a narrow
    window (UI-015). */
-.preview-top .tab-list { flex: 0 1 auto; min-width: 128px; overflow-x: auto; scrollbar-width: none; }
+/* Its width says what it needs at least (one tab), its basis what it
+   takes with room (every tab): many tabs scroll here, they never make the
+   bar wider than the pane (#566 review). */
+.preview-top .tab-list { flex: 0 1 content; width: 128px; min-width: 128px; overflow-x: auto; scrollbar-width: none; }
 .preview-top .tab-list::-webkit-scrollbar { display: none; }
 .preview-top .tab-list > .tab { flex: 0 1 auto; min-width: 112px; }
 .preview-top .tab-name { min-width: 0; flex: 1; }
@@ -1113,6 +1116,8 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .preview-top > .tabs > :not(.tab-list):not(.spacer) { flex: none; }
 .preview-actions { flex: none; display: flex; align-items: center; gap: var(--space-1); padding-right: var(--space-2); }
 .preview-actions:empty { display: none; }
+/* The tool ⋯'s History shows in a narrow pane only (container query below). */
+.tool-more .tool-history { display: none; }
 .tab-add { margin-left: var(--space-1); }
 .preview-head { gap: var(--space-1); padding-left: var(--space-1-5); }
 /* Grouped by job: view │ comment, Edit ▾, draw │ zoom ▾, ⋯. */
@@ -1153,6 +1158,10 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
   /* The file column open beside the chat (#566): Export is its icon, and
      the size under the preview stands for the one beside Desktop. */
   .preview-actions [data-testid="export"] .btn-label, .preview-head .device-width { display: none; }
+  /* With the tool ⋯ on the bar, History goes into it: Export stays on the
+     first row, at the right (#566 review). */
+  .preview-top:has(.tool-more) .preview-actions [data-testid="history"] { display: none; }
+  .preview .tool-more .tool-history { display: flex; }
   .preview-body > .versions { position: absolute; top: 0; right: 0; bottom: 0; z-index: var(--z-raised); width: min(316px, 100%); box-shadow: var(--shadow-lg); }
   /* Inspect and Edit element act on the page, so their panel must not cover
      it: it becomes a sheet under the page, at most 45% of the height. */
@@ -1167,6 +1176,8 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 @container preview (max-width: 680px) {
   .preview-head .head-divider, .preview-head .device-width { display: none; }
   .preview-top > .tabs .tab-list > .tab { min-width: 96px; }
+  /* One tab's room, so Export keeps the first row at 1024 (#566 review). */
+  .preview-top .tab-list { width: 96px; min-width: 96px; }
   /* A 1024 window (#566): the focus toggle goes; Collapse in the chat's ⋯
      makes the same room. */
   .preview-top [data-testid="focus-workspace"] { display: none; }
@@ -1390,6 +1401,14 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .pin-card { top: 28px; left: 0; }
 .pin-card p { margin: var(--space-1) 0 var(--space-2); white-space: pre-wrap; font-size: var(--text-sm); }
 .comment-draft { display: flex; flex-direction: column; gap: var(--space-2); }
+/* Over a page drawn smaller (a device or Desktop scaled to fit, a deck),
+   the boxes laid over it keep their own size: the frame says its scale in
+   `--frame-scale`, they scale back by it from the corner they are placed
+   by (#566 review: a 6 px note box at 1024). The note box's corner comes
+   with its place (`draft_style`). */
+.frame-wrap :is(.comment-draft, .pin-card, .draw-tools) { scale: calc(1 / var(--frame-scale, 1)); }
+.frame-wrap .pin-card { transform-origin: 0 0; }
+.frame-wrap .draw-tools { transform-origin: 0 100%; max-width: calc(100% * var(--frame-scale, 1) - var(--space-4)); }
 .draw-layer { position: absolute; inset: 0; z-index: var(--z-raised); }
 .draw-canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 /* At the foot of the page, so it never covers the page's title; wraps

@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { filesOpen } from './files-open.mjs';
+import { toggleHistory } from './studio-bar.mjs';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
@@ -1016,7 +1017,7 @@ paint();
   await keeps('text edit');
   await pickTool(page, 'edit-mode');
   // Restore the first version (the deck as written).
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await page.locator('[data-testid="version"][data-version="1"]').waitFor();
   await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
   await watchCounter();
@@ -1024,7 +1025,7 @@ paint();
   await until(async () => !(await fileText('five.html')).includes('Five 4 edited'), 'deck restored');
   await reloaded('restore');
   await keeps('restore');
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   // The presenter opens on the slide shown too, not on the deck's first paint.
   const presenting = page.waitForEvent('popup');
   await page.getByTestId('deck-present-menu').click();
@@ -1041,7 +1042,7 @@ paint();
   // History says what each manual version changed and on which slide; a
   // restore names the version it came from, and the banner the version the
   // restore wrote.
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   const versionNotes = page.getByTestId('version-note');
   await until(async () => (await versionNotes.allTextContents()).includes('Restore v1'), 'the restore names v1');
   const noteTexts = await versionNotes.allTextContents();
@@ -1051,7 +1052,7 @@ paint();
   assert.equal(await newest.getByTestId('version-note').textContent(), 'Restore v1');
   const newestN = await newest.getAttribute('data-version');
   await until(async () => (await page.getByTestId('tool-status').textContent()).includes(`Saved to five.html as v${newestN}`), `the banner names v${newestN}`);
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   results.versionLabels = `image and text versions name the change and slide; restore says "Restore v1", banner v${newestN}`;
 
   // Slides move without the agent: slide 4 dragged onto place 2 is one
@@ -1076,9 +1077,9 @@ paint();
   await page.getByTestId('tool-status').filter({ hasText: 'Page numbers inside the slides may now be wrong.' }).waitFor();
   assert.equal(await page.getByTestId('notice').count(), 0, 'no error toast for the warning');
   assert.ok((await fileText('five.html')).includes('<h1>Five 4</h1><img src="logo.png" alt="Logo" width="80" height="80"><p class="page-n">04 / 05</p>'), 'the numbers left as they were');
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await until(async () => (await page.getByTestId('version').first().getByTestId('version-note').textContent().catch(() => '')) === 'Move slide 4 → 2', 'History: Move slide 4 → 2');
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   // The menu, by keyboard: Shift+F10 on a thumbnail opens it on its first
   // item; Esc closes it and gives the focus back; Move up moves the slide.
   await movable();
@@ -1153,10 +1154,10 @@ paint();
     return (await page.getByTestId('comment-draft').count()) === 1;
   }, 'a draft on the footer of Six 4');
   await page.getByTestId('comment-note').fill('Footer of six 4');
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await page.locator(`[data-testid="version"][data-version="${firstSix}"]`).getByTestId('version-restore').click();
   await sixIs(['Six 1', 'Six 2', 'Six 3', 'Six 4', 'Six 5'], 'the page before restored');
-  await page.getByTestId('history').click();
+  await toggleHistory(page);
   await onSlide('Six 2', '2 / 5');
   await page.getByTestId('comment-draft').waitFor();
   assert.equal(await page.getByTestId('comment-note').inputValue(), 'Footer of six 4', 'the draft kept over the restore');
