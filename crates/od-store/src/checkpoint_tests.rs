@@ -1201,10 +1201,27 @@ fn a_turn_in_an_opened_folder_writes_nothing_there_and_keeps_no_video() {
     let mut c = Case::with(Some(folder.path()));
     c.put("index.html", b"<p>before</p>");
     c.put(".env", b"KEY=x");
+    let read = Arc::new(Mutex::new(Vec::new()));
     for i in 1..=4 {
-        sized(&c, &format!("media/clip-{i}.mp4"), 50_000_000);
+        let name = format!("media/clip-{i}.mp4");
+        sized(&c, &name, 50_000_000);
+        let (read, at) = (Arc::clone(&read), name.clone());
+        read_hook::arm(&c.dir.join(&name), move || {
+            read.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(at.clone());
+        });
     }
     let run = c.turn(|c| c.put("index.html", b"<p>after</p>"));
+    for i in 1..=4 {
+        read_hook::disarm(&c.dir.join(format!("media/clip-{i}.mp4")));
+    }
+    assert!(
+        read.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty(),
+        "a video was read"
+    );
     let names: Vec<String> = unwrap(fs::read_dir(folder.path()))
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -1415,12 +1432,21 @@ fn an_old_store_left_again_is_merged_and_other_files_stay() {
     let folder = unwrap(tempfile::tempdir());
     let mut c = Case::with(Some(folder.path()));
     let run = c.seeded_turn();
-    // As a stop after the copy leaves it: both hold the turn.
-    let legacy = folder.path().join(CHECKPOINT_ROOT);
-    copy_tree(&c.ck().dir(), &legacy);
-    unwrap(fs::write(legacy.join("notes.txt"), b"mine"));
+    // As a stop after the copy leaves it, or an older app run since:
+    // both hold the turn, the old store as it was before its undo.
+    let older = unwrap(tempfile::tempdir());
+    copy_tree(&c.ck().dir(), older.path());
     let undone = unwrap(c.store.undo_turn(&run, None));
     assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    copy_tree(older.path(), &legacy);
+    unwrap(fs::write(legacy.join("notes.txt"), b"mine"));
+    c.turn(|c| c.put("other.css", b"o{}"));
+    // The store's own record stays: the turn is undone, Redo offered.
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Undone
+    );
     assert_eq!(
         unwrap(fs::read_dir(&legacy))
             .flatten()
