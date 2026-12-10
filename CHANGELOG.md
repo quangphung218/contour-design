@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Studio puts tabs and preview controls in one bar, hides Files for three files or fewer, and scales Desktop from 1280 to fit (#566).
+
 ### Fixed
 
 - Esc in a dialog opened from a menu (file row, Files +, conversation, Home +, Export) puts the focus back on the menu button.
