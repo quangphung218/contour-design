@@ -469,6 +469,14 @@ impl PageMap {
             if table_part_moves(&el.tag, parent_tag) {
                 return None;
             }
+            // A table part before it that the parser wraps (a `<td>` right
+            // in a `<tbody>` gets a `<tr>`) adds an element to the DOM
+            // beside it, maybe of its kind (#570).
+            if (0..i)
+                .any(|s| self.parents[s] == parent && table_part_moves(&els[s].tag, parent_tag))
+            {
+                return None;
+            }
             let nth = (0..i)
                 .filter(|&s| els[s].tag == el.tag && self.parents[s] == parent)
                 .count()
@@ -660,6 +668,33 @@ mod tests {
                      <div>lorem</div></body>";
         assert_eq!(at(table, "lorem"), None, "div after a table that held one");
         assert_eq!(at(table, "moved"), None, "the fostered div");
+        // A part the parser wraps before the element (review of #570):
+        // the DOM has one more `<tr>`, or `<tbody>`, before it.
+        let cell_first =
+            "<body><table><tbody><td>a</td><tr><td>Buy</td></tr></tbody></table></body>";
+        assert_eq!(
+            at(cell_first, "Buy"),
+            None,
+            "a td right in a tbody gets a tr"
+        );
+        let row_first =
+            "<body><table><tr><td>a</td></tr><tbody><tr><td>Buy</td></tr></tbody></table></body>";
+        assert_eq!(
+            at(row_first, "Buy"),
+            None,
+            "a tr right in a table gets a tbody"
+        );
+        // What follows the table, or another table, is where the source says.
+        let after = "<body><table><tr><td>a</td></tr></table><p>lorem</p></body>";
+        assert_eq!(
+            at(after, "lorem").as_deref(),
+            Some("html > body:nth-of-type(1) > p:nth-of-type(1)")
+        );
+        let anchored = "<body><div data-od-id=\"x\"><table><tr><td>a</td></tr></table><p>lorem</p></div></body>";
+        assert_eq!(
+            at(anchored, "lorem").as_deref(),
+            Some("[data-od-id=\"x\"] > p:nth-of-type(1)")
+        );
         let text_in_row = "<body><table><tbody><tr>lorem<td>a</td></tr></tbody></table></body>";
         assert_eq!(
             at(text_in_row, "lorem"),

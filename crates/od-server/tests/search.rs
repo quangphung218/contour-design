@@ -114,6 +114,31 @@ async fn a_search_folds_as_the_global_search_and_says_where() {
     assert_eq!(v, json!({"hits": [], "truncated": false, "files": 0}));
 }
 
+/// #569: files in natural order, as the Files tree lists them, and that
+/// order decides which hits stay under `limit`: pages 1 and 2, not 1 and 10.
+#[tokio::test]
+async fn hits_come_in_natural_file_order_and_the_limit_keeps_the_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let names: Vec<String> = [11, 3, 10, 1, 2]
+        .iter()
+        .map(|n| format!("trang-con-so-{n}-dai.html"))
+        .collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "<p>Lorem</p>")).collect();
+    let id = project(&app, &files).await;
+    let paths = |v: &Value| -> Vec<String> { places(v).into_iter().map(|p| p.0).collect() };
+    let want = |ns: &[u8]| -> Vec<String> {
+        ns.iter()
+            .map(|n| format!("trang-con-so-{n}-dai.html"))
+            .collect()
+    };
+    let (_, v) = search(&app, &id, "q=lorem").await;
+    assert_eq!(paths(&v), want(&[1, 2, 3, 10, 11]));
+    let (_, v) = search(&app, &id, "q=lorem&limit=2").await;
+    assert_eq!(paths(&v), want(&[1, 2]));
+    assert_eq!(v["truncated"], true);
+}
+
 #[tokio::test]
 async fn an_invalid_regex_is_refused_with_its_own_code() {
     let tmp = tempfile::tempdir().unwrap();

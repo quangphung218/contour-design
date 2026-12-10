@@ -373,3 +373,74 @@ proptest! {
         prop_assert!(design_kit::tokens_from_css_vars(&css).is_some());
     }
 }
+
+/// A Figma payload's values by variable and mode.
+fn figma_values(v: &Value) -> BTreeMap<(String, String), Value> {
+    v["variableModeValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            let key = |k: &str| x[k].as_str().unwrap().to_owned();
+            ((key("variableId"), key("modeId")), x["value"].clone())
+        })
+        .collect()
+}
+
+/// Whether two Figma values are the same, a colour channel within the
+/// rounding of a hex byte (CSS `rgba()` and `hsl()` come back as hex).
+fn same_figma_value(a: &Value, b: &Value) -> bool {
+    match (a.as_object(), b.as_object()) {
+        (Some(x), Some(y)) if x.contains_key("r") => ["r", "g", "b", "a"].iter().all(|k| {
+            (x[*k].as_f64().unwrap() - y[*k].as_f64().unwrap()).abs() <= 1.0 / 255.0 + 1e-9
+        }),
+        _ => a == b,
+    }
+}
+
+/// #569: a Figma variables export and import keeps every value of every
+/// package (an export of the import is the first), and a string that names a token (a
+/// shadow on `--border`) keeps the reference, not the light colour.
+#[test]
+fn every_bundled_package_round_trips_through_figma_variables() {
+    for (id, css) in bundled() {
+        let before = parse_modes(&css);
+        let v: Value = serde_json::from_str(&export(&before, Format::FigmaVariables, &id)).unwrap();
+        let back = import_figma_variables(&v).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let again: Value =
+            serde_json::from_str(&export(&back, Format::FigmaVariables, &id)).unwrap();
+        let (was, now) = (figma_values(&v), figma_values(&again));
+        assert_eq!(
+            was.keys().collect::<Vec<_>>(),
+            now.keys().collect::<Vec<_>>(),
+            "{id}"
+        );
+        for (key, value) in &was {
+            assert!(
+                same_figma_value(value, &now[key]),
+                "{id}: {key:?}: {value} then {}",
+                now[key]
+            );
+        }
+    }
+    let apple = bundled()
+        .into_iter()
+        .find(|(id, _)| id == "apple")
+        .unwrap()
+        .1;
+    let before = parse_modes(&apple);
+    let v: Value = serde_json::from_str(&export(&before, Format::FigmaVariables, "Apple")).unwrap();
+    let ring = v["variableModeValues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["variableId"] == "var--elev-ring")
+        .unwrap();
+    assert_eq!(ring["value"], "0 0 0 1px {color.border}");
+    let back = import_figma_variables(&v).unwrap();
+    assert_eq!(
+        back.value("--elev-ring", false),
+        Some("0 0 0 1px var(--border)")
+    );
+    assert_eq!(back.value("--border", false), Some("#d2d2d7"));
+}

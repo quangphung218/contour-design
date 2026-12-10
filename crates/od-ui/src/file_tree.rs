@@ -2,7 +2,7 @@
 //! folders, the breadcrumb of the folder in view, search, groups by kind
 //! with a page size, and free names for new files. Pure, tested natively.
 
-use od_contracts::FileKind;
+use od_contracts::{FileKind, name_order};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Files shown per kind group before "Show more".
@@ -82,45 +82,7 @@ fn all_folders(files: &[String], folders: &[String]) -> BTreeSet<String> {
 }
 
 fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
-    natural(&base(a).to_lowercase(), &base(b).to_lowercase()).then_with(|| a.cmp(b))
-}
-
-/// Natural order, as Finder lists names: a run of digits compares by its
-/// value, so `page-2` comes before `page-10` (#452). Equal values with
-/// more leading zeros come after (`a1` < `a01`).
-fn natural(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let run = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-                    let mut s = String::new();
-                    while let Some(c) = it.next_if(char::is_ascii_digit) {
-                        s.push(c);
-                    }
-                    s
-                };
-                let (m, n) = (run(&mut x), run(&mut y));
-                let (mt, nt) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
-                let by_value = mt.len().cmp(&nt.len()).then_with(|| mt.cmp(nt));
-                let order = by_value.then_with(|| m.len().cmp(&n.len()));
-                if order != Ordering::Equal {
-                    return order;
-                }
-            }
-            (Some(c), Some(d)) => {
-                if c != d {
-                    return c.cmp(&d);
-                }
-                x.next();
-                y.next();
-            }
-        }
-    }
+    name_order::by_name(base(a), base(b)).then_with(|| a.cmp(b))
 }
 
 /// Tree rows under folder `scope` (`""` for the whole project): folders
@@ -141,7 +103,7 @@ pub fn tree_rows(
             .iter()
             .filter(|f| is_inside(f, scope) && od_contracts::text_fold::fold(f).contains(&query))
             .collect();
-        hits.sort_by(|a, b| natural(&a.to_lowercase(), &b.to_lowercase()).then_with(|| a.cmp(b)));
+        hits.sort_by(|a, b| name_order::by_name(a, b));
         return hits
             .into_iter()
             .map(|f| Row::File {
@@ -447,14 +409,6 @@ mod tests {
         assert_eq!(names(&rows), ["p1/a.html", "p2/a.html", "p10/a.html"]);
         let rows = tree_rows(&nested, &[], "", &BTreeSet::new(), "");
         assert_eq!(names(&rows), ["+p1/(1)", "+p2/(1)", "+p10/(1)"]);
-        assert_eq!(natural("a1", "a01"), std::cmp::Ordering::Less);
-        assert_eq!(natural("a01", "a1"), std::cmp::Ordering::Greater);
-        assert_eq!(natural("v1.9", "v1.10"), std::cmp::Ordering::Less);
-        assert_eq!(natural("b", "a10"), std::cmp::Ordering::Greater);
-        assert_eq!(
-            natural("x99999999999999999999999", "x100000000000000000000000"),
-            std::cmp::Ordering::Less
-        );
     }
 
     #[test]

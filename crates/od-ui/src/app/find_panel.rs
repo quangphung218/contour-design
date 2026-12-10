@@ -348,11 +348,10 @@ pub fn FindPanel(ctx: StudioCtx) -> impl IntoView {
         <ul class="find-groups" aria-label=t(T::FindResults) data-testid="find-results" hidden=move || groups.with(Vec::is_empty)>
             <For
                 each=move || groups.get()
-                key=|(path, hits)| {
-                    let shape: Vec<(usize, usize, String)> =
-                        hits.iter().map(|h| (h.line, h.col, h.preview.clone())).collect();
-                    (path.clone(), shape)
-                }
+                // Every field a row shows or acts on: a query that grows
+                // or shrinks within a line keeps line, column and preview
+                // (#569).
+                key=|(path, hits)| (path.clone(), hits.clone())
                 children=move |(path, hits)| view! { <FindGroup ctx=ctx path=path hits=hits/> }
             />
         </ul>

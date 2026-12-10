@@ -281,6 +281,56 @@ try {
   await frame.locator('h2', { hasText: 'Pro plan' }).waitFor();
   await until(() => outlined('h2'), 'the heading outlined');
 
+  // 12. #569: a hit row shows its match. With 40 characters kept before
+  // it, the row of a 300 px panel ended in the style attribute.
+  await page.locator('.workspace').evaluate((el) => { el.style.gridTemplateColumns = 'minmax(0, 1fr) 300px'; });
+  await write('price.html', '<!doctype html><html><body>\n<div class="price" style="font-size:28px;margin-top:8px;padding:0 24px;color:#1d1d1f">49 USD per month</div>\n</body></html>');
+  await page.getByTestId('find-input').fill('49 USD per month');
+  await until(async () => (await paths()).includes('price.html'), 'price.html found');
+  const priceRow = page.locator('[data-testid="find-group"][data-path="price.html"] .find-text');
+  const inView = await priceRow.evaluate((text) => {
+    const t = text.getBoundingClientRect();
+    const m = text.querySelector('mark').getBoundingClientRect();
+    return { text: [t.left, t.right], mark: [m.left, m.right], panel: text.closest('[data-testid=find-panel]').getBoundingClientRect().width };
+  });
+  log('price row', JSON.stringify(inView));
+  assert.ok(Math.abs(inView.panel - 300) < 2, `panel ${inView.panel} px`);
+  assert.ok(inView.mark[0] >= inView.text[0] && inView.mark[1] <= inView.text[1], `the match is in the row: ${JSON.stringify(inView)}`);
+  await page.locator('.workspace').evaluate((el) => { el.style.gridTemplateColumns = ''; });
+
+  // 13. Find's pick with Manual edit on (review of #570): an element that
+  // holds the match is picked; when the source named another element (the
+  // answer made to name one here), none is picked, and no "no longer on
+  // the page" shows.
+  await write('found.html', '<!doctype html><html><body><h2>Team plan</h2><p>Billed every year.</p></body></html>');
+  const manualPanel = page.getByTestId('manual-edit-panel');
+  if (!(await page.getByTestId('manual-edit-mode').isVisible().catch(() => false))) await page.getByTestId('edit-menu').click();
+  await page.getByTestId('manual-edit-mode').click();
+  await manualPanel.waitFor();
+  await until(async () => (await panel.count()) === 1, 'Find still open beside Manual edit');
+  await page.getByTestId('find-input').fill('Billed every year');
+  await until(async () => JSON.stringify(await paths()) === '["found.html"]', 'found.html found');
+  await groups.nth(0).getByTestId('find-show').click();
+  await until(async () => (await manualPanel.getByTestId('manual-element').getAttribute('data-tag').catch(() => null)) === 'p', 'the p picked');
+  const h2 = 'html > body:nth-of-type(1) > h2:nth-of-type(1)';
+  const searchUrl = (url) => /\/api\/projects\/[^/]+\/search$/.test(url.pathname);
+  await page.route(searchUrl, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const hit of body.hits || []) if (hit.selector) hit.selector = h2;
+    await route.fulfill({ response, json: body });
+  });
+  await page.getByTestId('find-input').fill('Billed every');
+  // A shorter query on the same line: the row marks the new match (its
+  // line, column and preview are the same).
+  await until(async () => (await groups.nth(0).locator('mark').innerText()) === 'Billed every', 'the row marks the new match');
+  await groups.nth(0).getByTestId('find-show').click();
+  await until(async () => (await manualPanel.getByTestId('manual-empty').count()) === 1, 'no element picked').catch(async (e) => {
+    throw new Error(`${e.message}; panel: ${await manualPanel.innerText()}`);
+  });
+  assert.equal(await manualPanel.getByTestId('manual-read-error').count(), 0, 'no "no longer on the page"');
+  await page.unroute(searchUrl);
+
   assert.deepEqual(pageErrors, [], 'page errors');
   log('PASS');
 } catch (e) {
