@@ -671,6 +671,7 @@ A11yRuleLabel = Поле формы без подписи
 A11yRuleLang = Не указан язык страницы
 A11yRuleHeading = Пропущен уровень заголовка
 A11yRuleTarget = Область нажатия меньше 24×24 px
+A11yMore = Найдено {0}+: показаны первые {0}.
 DrawPen = Ручка
 DrawBox = Рамка
 DrawClear = Очистить

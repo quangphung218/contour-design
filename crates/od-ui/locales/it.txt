@@ -671,6 +671,7 @@ A11yRuleLabel = Campo modulo senza etichetta
 A11yRuleLang = Lingua della pagina non indicata
 A11yRuleHeading = Livello di intestazione saltato
 A11yRuleTarget = Area di tocco inferiore a 24×24 px
+A11yMore = Trovati {0}+: sono elencati i primi {0}.
 DrawPen = Penna
 DrawBox = Riquadro
 DrawClear = Cancella

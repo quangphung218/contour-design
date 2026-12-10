@@ -671,6 +671,7 @@ A11yRuleLabel = Champ de formulaire sans libellé
 A11yRuleLang = Langue de la page non indiquée
 A11yRuleHeading = Niveau de titre sauté
 A11yRuleTarget = Zone tactile inférieure à 24×24 px
+A11yMore = {0}+ trouvés : les {0} premiers sont listés.
 DrawPen = Stylo
 DrawBox = Cadre
 DrawClear = Effacer

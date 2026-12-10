@@ -670,6 +670,7 @@ A11yRuleLabel = Etiketi olmayan form alanı
 A11yRuleLang = Sayfa dili belirtilmemiş
 A11yRuleHeading = Başlık düzeyi atlanmış
 A11yRuleTarget = 24×24 px'den küçük dokunma alanı
+A11yMore = {0}+ bulundu: ilk {0} tanesi listelendi.
 DrawPen = Kalem
 DrawBox = Kutu
 DrawClear = Temizle

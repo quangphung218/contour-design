@@ -671,6 +671,7 @@ A11yRuleLabel = 表单字段缺少标签
 A11yRuleLang = 未设置页面语言
 A11yRuleHeading = 标题级别跳级
 A11yRuleTarget = 点按区域小于 24×24 px
+A11yMore = 发现 {0}+ 处：仅列出前 {0} 处。
 DrawPen = 钢笔
 DrawBox = 方框
 DrawClear = 清除
