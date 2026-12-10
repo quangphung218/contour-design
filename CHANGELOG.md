@@ -8,6 +8,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta.90] - 2026-12-10
+
 ### Highlights
 
 - **More room for the design.** One Studio bar holds the tabs and preview tools; Desktop lays the page out at 1280 and scales to fit (#571).
@@ -1798,7 +1800,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.89...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.90...HEAD
+[0.2.0-beta.90]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.89...v0.2.0-beta.90
 [0.2.0-beta.89]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.88...v0.2.0-beta.89
 [0.2.0-beta.88]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.87...v0.2.0-beta.88
 [0.2.0-beta.87]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.86...v0.2.0-beta.87
