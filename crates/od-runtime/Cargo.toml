@@ -9,7 +9,6 @@ autotests = false
 
 [dependencies]
 od-contracts.workspace = true
-od-fs.workspace = true
 od-job.workspace = true
 od-runs.workspace = true
 od-store.workspace = true

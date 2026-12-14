@@ -22,7 +22,7 @@ APP_NAME := Contour
 BUNDLE_DIR = $(CARGO_TARGET_DIR)/$(1)/bundle
 
 .DEFAULT_GOAL := help
-.PHONY: help setup dev run quick check test e2e e2e-qa demo-gif lint fmt clippy clippy-wasm deny ui-dist ui-dist-stub ui-release \
+.PHONY: help setup dev run quick check test e2e e2e-qa demo-gif lint fmt clippy clippy-wasm deny machete ui-dist ui-dist-stub ui-release \
 	app-debug app-release dmg install clean version ci links commitlint test-scripts licenses hooks
 
 help: ## Show this help
@@ -82,6 +82,11 @@ licenses: ## Regenerate THIRD-PARTY-LICENSES and NOTICE "Modified files" (needs 
 
 deny: ## License and advisory check (cargo-deny, deny.toml)
 	cargo deny check licenses advisories bans sources
+
+# od-workspace-hack only turns features on: none of its dependencies is
+# used in code, so the check skips it (scripts/workspace-hack.py).
+machete: ## Unused dependencies (cargo-machete; reads the sources, builds nothing)
+	cargo machete --skip-target-dir --skip crates/od-workspace-hack
 
 links: ## Check that relative links in the docs resolve
 	@scripts/check-links.sh
