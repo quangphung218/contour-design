@@ -99,6 +99,9 @@ dbg_macro = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# No symbol table in `od` and `od-desktop` (#580): about 20% of the binary.
+# Panic messages keep their text but stack traces lose function names.
+strip = "symbols"
 
 # The UI WASM (crates/od-ui/index.html, data-cargo-profile-release): "z" is
 # half the size of level 3 and builds faster (#579). Native binaries keep
