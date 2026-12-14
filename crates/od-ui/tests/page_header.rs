@@ -18,20 +18,9 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAX_CHARS: usize = 80;
-
-fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rs_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// Every `T::Name` in `text`.
 fn keys_in(text: &str) -> Vec<String> {
@@ -66,19 +55,11 @@ fn texts(i18n: &str, key: &str) -> Option<(String, String)> {
 
 fn sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rs_files(&src, &mut files);
-    files.sort();
-    files
+    crate::ui_src::rust_files(&src)
         .into_iter()
         .map(|p| {
-            // `/` on every OS: names are compared the Unix way (Windows CI, #402).
-            let name = p
-                .strip_prefix(&src)
-                .unwrap()
-                .display()
-                .to_string()
-                .replace('\\', "/");
+            // `/` on every OS: KEPT names files the Unix way (Windows CI, #402).
+            let name = crate::ui_src::key(&src, &p);
             (name, std::fs::read_to_string(&p).unwrap())
         })
         .collect()

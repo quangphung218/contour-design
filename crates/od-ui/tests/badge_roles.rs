@@ -11,7 +11,7 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `(file under src, text on the line, why a badge stays)`.
 const KEPT: &[(&str, &str, &str)] = &[
@@ -41,17 +41,6 @@ const KIND_WORDS: [&str; 6] = [
     "kind",
     "Tag::",
 ];
-
-fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rs_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// Where an element with the class `badge` starts on `line`: `class="badge…"`,
 /// `class=format!("badge …")`, or a class string `"badge …"` returned for one.
@@ -110,19 +99,11 @@ fn kinds_in_badges(files: &[(String, String)]) -> Vec<String> {
 
 fn sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rs_files(&src, &mut files);
-    files.sort();
-    files
+    crate::ui_src::rust_files(&src)
         .into_iter()
         .map(|p| {
             // `/` on every OS: KEPT names files the Unix way (Windows CI, #402).
-            let name = p
-                .strip_prefix(&src)
-                .unwrap()
-                .display()
-                .to_string()
-                .replace('\\', "/");
+            let name = crate::ui_src::key(&src, &p);
             (name, std::fs::read_to_string(&p).unwrap())
         })
         .collect()

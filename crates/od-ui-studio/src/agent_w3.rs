@@ -3,7 +3,7 @@
 //! export, and the warning for agents that can hang in "Ask first" mode.
 
 use super::chat_view::{ChatItem, ItemKind, render_block};
-use super::export_menu::download;
+use super::downloads::download;
 use super::follow::{JumpToLatest, StickToBottom};
 use super::icons::{Glyph, icon};
 use super::sse::Sse;
@@ -689,7 +689,7 @@ pub struct SideChat {
 }
 
 impl SideChat {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             open: RwSignal::new(false),
             conversation_id: RwSignal::new(None),

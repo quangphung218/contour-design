@@ -40,8 +40,8 @@ live[-_ ]artifacts?
   crates/od-cli/src/tools_cmd.rs  # refuses `od tools live-artifacts`
   crates/od-content/src/*.rs      # retired atom and intent ids, skipped when read
   crates/od-store/src/paths.rs    # .live-artifacts: old data, reserved, never read
-  crates/od-ui/src/app/manage.rs  # an old live-artifact project still lists
-  crates/od-ui/src/app/studio.rs  # an old live artifact's tab is dropped
+  crates/od-ui-library/src/manage.rs  # an old live-artifact project still lists
+  crates/od-ui-studio/src/studio.rs  # an old live artifact's tab is dropped
   content/design-templates/social-media-dashboard/example.html  # sample posts about another product
   content/plugins/_official/scenarios/od-new-generation/examples/saas-landing.html  # sample landing copy
   content/skills/swiss-user-research-video-template/SKILL.md  # "live artifact": a page in general
@@ -127,4 +127,4 @@ MissingBrandFontsBanner
   content/**                      # vendored OpenDesign content: a design word there, not the feature
 export[-_ ]?jsx|jsx export|react \(jsx\)
   content/**                      # vendored OpenDesign content: a design word there, not the feature
-  crates/od-ui/src/app/export_menu.rs  # says why the menu has no JSX item
+  crates/od-ui-studio/src/export_menu.rs  # says why the menu has no JSX item

@@ -100,14 +100,14 @@ impl Source {
 
 /// Steps a generation job goes through, in order ([`step_index`] maps the
 /// job's `phase` onto them).
-pub(super) const STEPS: [T; 4] = [
+pub const STEPS: [T; 4] = [
     T::PhaseSources,
     T::PhaseDesign,
     T::PhaseTokens,
     T::PhaseChecking,
 ];
 
-pub(super) fn step_index(phase: &str) -> usize {
+pub fn step_index(phase: &str) -> usize {
     match phase {
         "sources" => 0,
         "design" => 1,

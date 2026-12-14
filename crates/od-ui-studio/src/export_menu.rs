@@ -2,6 +2,7 @@
 //! project folder, copy a prompt for a coding agent.
 
 use super::api;
+use super::downloads::{audio_note, download, mark_exported};
 use super::icons::{Glyph, icon};
 use super::lib_ui::{copy_text, menu_item};
 use super::menu_scrim::MenuScrim;
@@ -12,7 +13,6 @@ use crate::preview_bridge::ExportFit;
 use leptos::prelude::*;
 use od_contracts::{HandoffResponse, OkResponse};
 use serde_json::json;
-use wasm_bindgen::JsCast;
 
 /// How long an export or handoff result stays on screen.
 const TOAST_MS: u32 = 5_000;
@@ -310,27 +310,6 @@ impl Default for Exports {
     }
 }
 
-/// Saves `bytes` as `name` through a temporary object URL.
-pub(super) fn download(bytes: &[u8], name: &str, mime: &str) -> Option<()> {
-    let array = js_sys::Uint8Array::from(bytes);
-    let parts = js_sys::Array::of1(&array);
-    let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type(mime);
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).ok()?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).ok()?;
-    let a: web_sys::HtmlAnchorElement = web_sys::window()?
-        .document()?
-        .create_element("a")
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    a.set_href(&url);
-    a.set_download(name);
-    a.click();
-    let _ = web_sys::Url::revoke_object_url(&url);
-    Some(())
-}
-
 /// What the Export menu's toast shows next, `None` to leave it as is: the
 /// result of an export that `ended`, even nothing (a closed Save dialog
 /// closes "Exporting…"); else, with nothing `shown`, the export still
@@ -387,17 +366,6 @@ fn stem(path: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
-/// Settings ▸ About ▸ Your usage counts exported projects: call after a
-/// file left the project (Export menu, MP4, screenshot, ZIP). `base` is
-/// the project's `/api/projects/<id>`. A failure only logs, the file is
-/// already saved.
-pub async fn mark_exported(base: &str) {
-    let path = format!("{base}/exported");
-    if let Err(e) = api::post::<_, serde_json::Value>(&path, &json!({})).await {
-        leptos::logging::warn!("{path}: {e}");
-    }
-}
-
 #[component]
 pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
     let open = ctx.export_open;
@@ -406,7 +374,7 @@ pub fn ExportMenu(ctx: StudioCtx) -> impl IntoView {
     let handoff_open = RwSignal::new(false);
     let status = RwSignal::new(None::<Result<String, String>>);
     let tasks = Tasks::here();
-    let exports = ctx.shell.exports;
+    let exports = super::AppSlots::get().exports;
     let project_id = ctx.project_id.get_value();
     // An export of this project runs, maybe started before the Studio was
     // left and opened again.
@@ -789,17 +757,6 @@ fn finalize_label(ctx: StudioCtx) -> &'static str {
 /// coding agent starts from.
 fn finalize(ctx: StudioCtx) {
     ctx.send_prepared(t(T::FinalizePrompt).to_owned(), None, ctx.shell);
-}
-
-/// ` · no audio` or ` · N audio tracks` after an MP4 export, from its
-/// `x-od-audio-tracks` header (or `audioTracks`); empty when unknown.
-pub fn audio_note(tracks: Option<u64>) -> String {
-    match tracks {
-        None => String::new(),
-        Some(0) => format!(" · {}", t(T::ExportNoAudio)),
-        Some(1) => format!(" · {}", t(T::ExportAudioTrack)),
-        Some(n) => format!(" · {}", tf(T::ExportAudioTracks, &[&n.to_string()])),
-    }
 }
 
 /// What the export toast adds for a long page's image (#450): the

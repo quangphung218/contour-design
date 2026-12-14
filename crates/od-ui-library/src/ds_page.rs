@@ -5,8 +5,8 @@
 //! agent revision to accept or reject), published, set as the default for
 //! new chats, downloaded, copied, edited with an agent and deleted.
 
+use super::downloads::download;
 use super::ds_create::CreateFlow;
-use super::export_menu::download;
 use super::icons::{Glyph, icon};
 use super::lib_ui::{
     ChangedElsewhere, Modal, MoreMenu, PageHead, SearchBox, copy_text, danger_item, menu_item,

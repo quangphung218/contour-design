@@ -6,10 +6,11 @@
 //! and the panel's info toast. Tree logic lives in `crate::file_tree`.
 
 use super::api;
+use super::downloads::download;
 use super::drafts::Move;
-use super::export_menu::download;
 use super::file_state::Save;
 use super::icons::{Glyph, icon};
+use super::lib_ui::anchor_style;
 use super::lib_ui::{Modal, MoreMenu, copy_text, menu_item};
 use super::menu_scrim::MenuScrim;
 use super::studio::{StudioCtx, file_glyph};
@@ -250,40 +251,6 @@ pub fn replace_content(
         }
         Err(SaveError::Changed { kept_as })
     }
-}
-
-/// Inline style placing a menu under (or, near the bottom of the window,
-/// over) the control that opened it, aligned to its right edge unless
-/// `left`. Fixed, so scrolling lists and tab bars do not clip it.
-pub fn anchor_style(ev: &web_sys::MouseEvent, left: bool) -> String {
-    let Some(el) = ev
-        .current_target()
-        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-    else {
-        return String::new();
-    };
-    let r = el.get_bounding_client_rect();
-    let (w, h) = web_sys::window()
-        .map(|w| {
-            let num = |v: Result<wasm_bindgen::JsValue, _>| {
-                v.ok().and_then(|v| v.as_f64()).unwrap_or(0.0)
-            };
-            (num(w.inner_width()), num(w.inner_height()))
-        })
-        .unwrap_or((0.0, 0.0));
-    let vertical = if r.bottom() + 320.0 > h && r.top() > 320.0 {
-        // `top: auto` too: `.menu` sets a `top`, and with both the menu
-        // is stretched between them, off the bottom of the window.
-        format!("top:auto;bottom:{}px", h - r.top() + 6.0)
-    } else {
-        format!("top:{}px", r.bottom() + 6.0)
-    };
-    let horizontal = if left {
-        format!("left:{}px", r.left())
-    } else {
-        format!("right:{}px", w - r.right())
-    };
-    format!("position:fixed;{vertical};{horizontal}")
 }
 
 /// `/api/projects/<id>/raw/<path>`.
@@ -851,7 +818,7 @@ fn SelectionBar(ctx: StudioCtx, ui: FilesUi) -> impl IntoView {
                         selection_zip_name(p.as_ref().map(|p| p.name.as_str()))
                     });
                     download(&bytes, &name, "application/zip");
-                    super::export_menu::mark_exported(&ctx.base()).await;
+                    super::downloads::mark_exported(&ctx.base()).await;
                 }
                 Err(e) => ctx.notice.set(Some(ctx.failed_to(T::DownloadFailed, &e))),
             }
@@ -937,7 +904,7 @@ fn RowMenu(ctx: StudioCtx, ui: FilesUi, key: String) -> impl IntoView {
                             match api::get_bytes(&url).await {
                                 Ok(bytes) => {
                                     download(&bytes, &format!("{}.zip", ft::base(&dir)), "application/zip");
-                                    super::export_menu::mark_exported(&ctx.base()).await;
+                                    super::downloads::mark_exported(&ctx.base()).await;
                                 }
                                 Err(e) => ctx.notice.set(Some(ctx.failed_to(T::DownloadFailed, &e))),
                             }

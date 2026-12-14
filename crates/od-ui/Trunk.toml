@@ -7,9 +7,11 @@ filehash = true
 
 [watch]
 # `trunk serve` (make dev) watches only this crate by default. The pure UI
-# state moved to ../od-ui-model (#581): watch it too, or edits there do not
-# rebuild the page. An explicit list replaces the default, so "." stays.
-watch = [".", "../od-ui-model"]
+# state moved to ../od-ui-model, the shared shell to ../od-ui-core, the
+# Library screens to ../od-ui-library and the Studio to ../od-ui-studio
+# (#581): watch them too, or edits there do not rebuild the page. An
+# explicit list replaces the default, so "." stays.
+watch = [".", "../od-ui-model", "../od-ui-core", "../od-ui-library", "../od-ui-studio"]
 
 [serve]
 # `trunk serve` for UI work: API calls go to a daemon on the default port.

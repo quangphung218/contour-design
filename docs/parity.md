@@ -68,7 +68,7 @@ Quick read:
 | Studio-chat | Toast when memory is saved (`MemoryToast.tsx`) | 0 | 100 | `crates/od-ui/src/app/memory_settings.rs:391`, `crates/od-ui-model/src/memory_toast.rs`; e2e c2 step 5; `shots/c2-memory-toast-light.png` |
 | Agent runtimes | DeepSeek Harness setup dialog (`DeepSeekHarnessSetupDialog.tsx`) | 50 | removed | **Removed in beta.85** (decision #16) with DeepSeek Harness: tested only against a mock `dsh`. |
 | Settings | xAI OAuth sign-in (`XaiOAuthControl.tsx`) | 0 | N/A | xAI OAuth: N/A (settled decision); the key-based xAI preset is still there |
-| Studio | Project workspace recovery tip (`ProjectWorkspaceRecoveryTip.tsx`) | 0 | 100 | `crates/od-ui/src/app/recovery_tip.rs:31`; e2e preview step 5; `shots/c1/workspace-recovery-tip-light.png` |
+| Studio | Project workspace recovery tip (`ProjectWorkspaceRecoveryTip.tsx`) | 0 | 100 | `crates/od-ui-studio/src/recovery_tip.rs:31`; e2e preview step 5; `shots/c1/workspace-recovery-tip-light.png` |
 
 ## Wave C live run results
 
@@ -105,8 +105,8 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 4 | Home | Pick a design system at creation | 100 | 100 | 100 | `crates/od-ui/src/app/home.rs:353` |
 | 5 | Home | Pick a template + "Start from a template" gallery | 100 | 100 | 100 | `crates/od-ui/src/app/home.rs:382,975`; e2e studio step 2b |
 | 6 | Home | Rotating headline, placeholder carousel, prompt examples | 0 | 100 | 100 | Prompt examples under the composer (`crates/od-ui-model/src/intent.rs` `Chip::examples`, `home.rs` `Examples`); e2e chat step 3. The headline names the chip shown as picked (PO 28/11: a rotating kind said "slide decks" beside Prototype). The typed placeholder carousel was **removed in beta.87** (decision #17): one placeholder, no timer on Home; e2e chat step 2, ui-details step 6. Scored on the examples. |
-| 7 | Home | "+" menu to add context (attach file, plugin, connector, MCP) | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:1005` PlusMenu (attach file, plugin, skill, MCP, folder); connector N/A; e2e chat steps 4–6 |
-| 8 | Home | Context search with @ (file, plugin, skill, MCP) | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:717` @ palette, `crates/od-ui-model/src/mention.rs`; e2e chat step 5 |
+| 7 | Home | "+" menu to add context (attach file, plugin, connector, MCP) | 0 | 100 | 100 | `crates/od-ui-studio/src/composer.rs:1005` PlusMenu (attach file, plugin, skill, MCP, folder); connector N/A; e2e chat steps 4–6 |
+| 8 | Home | Context search with @ (file, plugin, skill, MCP) | 0 | 100 | 100 | `crates/od-ui-studio/src/composer.rs:717` @ palette, `crates/od-ui-model/src/mention.rs`; e2e chat step 5 |
 | 9 | Home | Media picker at the composer footer (Ratio, Duration, Resolution, Notes) | 0 | 100 | 100 | `crates/od-ui/src/app/home.rs:609` MediaBar (model, ratio, resolution, duration, notes `home.rs:647`); e2e chat step 3 |
 | 10 | Home | Working directory picker (choose, change, recent folders) | 0 | 100 | 100 | `crates/od-ui/src/app/home.rs:456,780-817` choose/change/recent/clear; e2e chat step 4 |
 | 11 | Home | "Recommended for you" card | 0 | 0 | N/A | Dropped in the global-beta UI polish: a second "start creating" next to the composer (designer review #11). Home keeps the composer, examples and entry tabs |
@@ -120,9 +120,9 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 19 | Home | GitHub Star, Discord, Get help, feature request | N/A | N/A | N/A | DROPPED (badge, community) |
 | 20 | Home | What's new, privacy consent, NPS survey, cloud sign-in, allowance, campaign | N/A | N/A | N/A | DROPPED (update/telemetry/cloud/billing) |
 | 21 | Projects | Project grid with cover images | 100 | 100 | 100 | `crates/od-ui/src/app/projects.rs:534,808`; `(audit run) shots/manage/shots/projects-grid-light.png` |
-| 22 | Projects | Rename, duplicate, delete with confirmation | 100 | 100 | 100 | `crates/od-ui/src/app/project_actions.rs:130-145` project menu (rename, duplicate), delete with confirmation |
+| 22 | Projects | Rename, duplicate, delete with confirmation | 100 | 100 | 100 | `crates/od-ui-studio/src/project_actions.rs:130-145` project menu (rename, duplicate), delete with confirmation |
 | 23 | Projects | Run status badge (Running, Needs input, Completed…) | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:638` StatusBadge (Running, Needs input, Completed…); e2e manage step 2 |
-| 24 | Projects | Project type tags | 50 | 100 | 100 | `crates/od-ui/src/app/manage.rs:114` 5 tags (Web clone, Slide, Media, Prototype, Other; Live artifact removed in beta.85, decision #15), `projects.rs:851` |
+| 24 | Projects | Project type tags | 50 | 100 | 100 | `crates/od-ui-library/src/manage.rs:114` 5 tags (Web clone, Slide, Media, Prototype, Other; Live artifact removed in beta.85, decision #15), `projects.rs:851` |
 | 25 | Projects | Board (kanban) by status | 0 | 100 | removed | **Removed in beta.87** (decision #17): a third view of the same cards with no drag and drop; each card's run status badge shows it in the grid and list. A browser that saved the board view opens the grid (`projects.rs` `View::parse`, e2e manage). |
 | 26 | Projects | Multi-select to delete | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:464-495` multi-select, delete with confirmation; e2e manage |
 | 27 | Projects | Filter, sort, list view | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:433` type filter, `:444` sort, `:529` list view; `(audit run) shots/manage/shots/projects-list-light.png` |
@@ -134,116 +134,116 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 33 | Projects | Live artifact badge on cards | 0 | 100 | removed | **Removed in beta.85** (decision #15): live artifacts removed; no connector, so they only refreshed from a project file. Old data stays on disk, unread. |
 | 34 | Projects | Recently viewed | 0 | 100 | 100 | `crates/od-ui/src/app/projects.rs:414` Recently viewed, recorded by the `mod.rs` ViewTracker |
 | 35 | Projects | Team space, invite, presence, device sync | N/A | N/A | N/A | Team/cloud: DROPPED |
-| 36 | Studio-chat | Assistant turn streaming: text, thinking, tool row, Markdown | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:568`; e2e studio step 3 |
-| 37 | Studio-chat | Stop | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:312` |
-| 38 | Studio-chat | Conversation list: create, rename, delete | 50 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:100-167` rename, delete with confirmation; `chat_view.rs:376` New; e2e chat step 15 |
-| 39 | Studio-chat | Fork from a message | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:593` |
-| 40 | Studio-chat | Session mode (Ask/Plan/Design) | 100 | 100 | 100 | `crates/od-ui/src/app/agent_w3.rs:151` |
-| 41 | Studio-chat | Attach files, upload in the composer | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:778-887`, `:978` attach button, paste, drag and drop; e2e chat step 7 |
-| 42 | Studio-chat | Reference another project, link local code | 0 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:470-611` Link local code, Reference project; e2e chat step 17 |
+| 36 | Studio-chat | Assistant turn streaming: text, thinking, tool row, Markdown | 100 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:568`; e2e studio step 3 |
+| 37 | Studio-chat | Stop | 100 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:312` |
+| 38 | Studio-chat | Conversation list: create, rename, delete | 50 | 100 | 100 | `crates/od-ui-studio/src/chat_ops.rs:100-167` rename, delete with confirmation; `chat_view.rs:376` New; e2e chat step 15 |
+| 39 | Studio-chat | Fork from a message | 100 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:593` |
+| 40 | Studio-chat | Session mode (Ask/Plan/Design) | 100 | 100 | 100 | `crates/od-ui-studio/src/agent_w3.rs:151` |
+| 41 | Studio-chat | Attach files, upload in the composer | 0 | 100 | 100 | `crates/od-ui-studio/src/composer.rs:778-887`, `:978` attach button, paste, drag and drop; e2e chat step 7 |
+| 42 | Studio-chat | Reference another project, link local code | 0 | 100 | 100 | `crates/od-ui-studio/src/chat_ops.rs:470-611` Link local code, Reference project; e2e chat step 17 |
 | 43 | Studio-chat | Figma import (.fig, URL) | 0 | 0 | N/A | Figma: N/A (settled decision) |
-| 44 | Studio-chat | Import from Library | 0 | 0 | 100 | `crates/od-ui/src/app/library_picker.rs:150-208` (search, type filter, import), Home `home.rs:295`, Studio `chat_view.rs:165`, @ in `mention.rs`; e2e c2 steps 3–4; `shots/c2-library-picker-light.png` |
-| 45 | Studio-chat | Switch design system right in the composer | 0 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:638`; e2e chat step 11 |
-| 46 | Studio-chat | @ mention palette | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:694-717`; e2e chat step 8 |
+| 44 | Studio-chat | Import from Library | 0 | 0 | 100 | `crates/od-ui-studio/src/library_picker.rs:150-208` (search, type filter, import), Home `home.rs:295`, Studio `chat_view.rs:165`, @ in `mention.rs`; e2e c2 steps 3–4; `shots/c2-library-picker-light.png` |
+| 45 | Studio-chat | Switch design system right in the composer | 0 | 100 | 100 | `crates/od-ui-studio/src/chat_ops.rs:638`; e2e chat step 11 |
+| 46 | Studio-chat | @ mention palette | 0 | 100 | 100 | `crates/od-ui-studio/src/composer.rs:694-717`; e2e chat step 8 |
 | 47 | Studio-chat | Slash commands (/mcp, /search) | 0 | 100 | 100 | `crates/od-ui-model/src/mention.rs` /mcp, /search; e2e chat step 9 |
-| 48 | Studio-chat | Inline model switcher (CLI/BYOK, agent, model) | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:1172-1253` agent, model, reasoning; e2e chat step 10 |
-| 49 | Studio-chat | Queue: edit, drag and drop, steer | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:435-487` |
-| 50 | Studio-chat | Quote to chat | 0 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:242` quote-selection; e2e chat step 13c |
-| 51 | Studio-chat | Run status (Working, Thinking) | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:632` |
-| 52 | Studio-chat | Todo list + plan pill "step N/M" | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:412` |
-| 53 | Studio-chat | Media generation row, audio player | 0 | 50 | 100 | `crates/od-ui/src/app/media_rows.rs:98-185` media generation row (tile, progress, error, Retry), mounted at `chat_view.rs:571`; audio player `chat_ops.rs:325`; e2e c2 step 6; `shots/c2-media-row-light.png` |
-| 54 | Studio-chat | "Files from this turn" (Open/Download) | 50 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:285-333` Open, Download, +N; e2e chat step 13 |
-| 55 | Studio-chat | Copy message | 0 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:349` |
-| 56 | Studio-chat | "Continue remaining tasks" | 0 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:379-381`; e2e chat step 12 |
-| 57 | Studio-chat | Question form | 100 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:850-865` |
+| 48 | Studio-chat | Inline model switcher (CLI/BYOK, agent, model) | 0 | 100 | 100 | `crates/od-ui-studio/src/composer.rs:1172-1253` agent, model, reasoning; e2e chat step 10 |
+| 49 | Studio-chat | Queue: edit, drag and drop, steer | 100 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:435-487` |
+| 50 | Studio-chat | Quote to chat | 0 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:242` quote-selection; e2e chat step 13c |
+| 51 | Studio-chat | Run status (Working, Thinking) | 100 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:632` |
+| 52 | Studio-chat | Todo list + plan pill "step N/M" | 100 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:412` |
+| 53 | Studio-chat | Media generation row, audio player | 0 | 50 | 100 | `crates/od-ui-studio/src/media_rows.rs:98-185` media generation row (tile, progress, error, Retry), mounted at `chat_view.rs:571`; audio player `chat_ops.rs:325`; e2e c2 step 6; `shots/c2-media-row-light.png` |
+| 54 | Studio-chat | "Files from this turn" (Open/Download) | 50 | 100 | 100 | `crates/od-ui-studio/src/chat_ops.rs:285-333` Open, Download, +N; e2e chat step 13 |
+| 55 | Studio-chat | Copy message | 0 | 100 | 100 | `crates/od-ui-studio/src/chat_ops.rs:349` |
+| 56 | Studio-chat | "Continue remaining tasks" | 0 | 100 | 100 | `crates/od-ui-studio/src/chat_ops.rs:379-381`; e2e chat step 12 |
+| 57 | Studio-chat | Question form | 100 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:850-865` |
 | 58 | Studio-chat | GenUI surface (Authorize, Accept all…) | 0 | 0 | removed | **Removed in beta.85** (decision #15): no bundled plugin declared a surface; `diff-review` asks with a `<question-form>`. Old data stays on disk, unread. |
-| 59 | Studio-chat | Next-step actions, suggested next steps | 0 | 100 | 100 | Re-checked 2026-11-19: until then the chips were a fixed list (Mobile, Variations) for any turn that wrote a page, so the 100 was overstated (50 at most). Now as the original (`chat-turn-host-protocol.ts` nextSteps, `next-step-marker.ts`): the turn prompt asks for three keyed `<od-next>` markers (`crates/od-content/src/prompt.rs` `next_steps_block`, key minted per run in `crates/od-server/src/routes/runs.rs`), the daemon reads them (wrong key, fenced, >3, >120 chars dropped: `crates/od-contracts/src/next_step.rs`) into a stored `next_steps` event before `end` (`crates/od-runtime/src/engine.rs` `finish_turn`) and strips them from the stored text; chips fill the composer (`crates/od-ui/src/app/chat_view.rs` `NextSteps`). Beyond the original: a lint fix chip comes first for P0/P1 findings on the page the turn wrote (`crates/od-ui-model/src/guide.rs` `next_steps`). e2e next-steps |
-| 60 | Studio-chat | Design toolbox follow-up (Match, Icons, Motion, Polish…) | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:1036-1050`, `chat_view.rs:713`; e2e chat step 13b |
-| 61 | Studio-chat | Design Jury (critique theater) | 50 | 50 | 100 | `crates/od-ui/src/app/agent_w3.rs:199,608-646` rounds/roles/scores; Interrupt `:535`, Replay `:543` + speed `:511`, `crates/od-ui-model/src/jury_replay.rs:46`; e2e c2 step 7; `shots/c2-jury-replay-light.png` |
-| 62 | Studio-chat | Run errors, reconnect, retry | 50 | 100 | 100 | `crates/od-ui/src/app/chat_ops.rs:405` Reconnect, Retry `chat_view.rs:196`; e2e chat step 14 |
-| 63 | Studio-chat | Export log/conversation | 100 | 100 | 100 | `crates/od-ui/src/app/agent_w3.rs:364-376` |
-| 64 | Studio-chat | Project memory (+ "Remember that…") | 100 | 100 | 100 | `crates/od-ui/src/app/agent_w3.rs:248-319` |
-| 65 | Studio-chat | Side chat | 100 | 100 | 100 | `crates/od-ui/src/app/agent_w3.rs:891-1075` |
-| 66 | Studio-chat | Collapse/resize the chat pane | 0 | 100 | 100 | `crates/od-ui/src/app/chat_view.rs:389` collapse, `chat_ops.rs:214` resize, `studio.rs:1120` Show chat; e2e chat step 16 |
-| 67 | Studio-chat | Post-run deliverable warning | 100 | 100 | 100 | `crates/od-ui/src/app/preview_tools.rs:1378` |
+| 59 | Studio-chat | Next-step actions, suggested next steps | 0 | 100 | 100 | Re-checked 2026-11-19: until then the chips were a fixed list (Mobile, Variations) for any turn that wrote a page, so the 100 was overstated (50 at most). Now as the original (`chat-turn-host-protocol.ts` nextSteps, `next-step-marker.ts`): the turn prompt asks for three keyed `<od-next>` markers (`crates/od-content/src/prompt.rs` `next_steps_block`, key minted per run in `crates/od-server/src/routes/runs.rs`), the daemon reads them (wrong key, fenced, >3, >120 chars dropped: `crates/od-contracts/src/next_step.rs`) into a stored `next_steps` event before `end` (`crates/od-runtime/src/engine.rs` `finish_turn`) and strips them from the stored text; chips fill the composer (`crates/od-ui-studio/src/chat_view.rs` `NextSteps`). Beyond the original: a lint fix chip comes first for P0/P1 findings on the page the turn wrote (`crates/od-ui-model/src/guide.rs` `next_steps`). e2e next-steps |
+| 60 | Studio-chat | Design toolbox follow-up (Match, Icons, Motion, Polish…) | 0 | 100 | 100 | `crates/od-ui-studio/src/composer.rs:1036-1050`, `chat_view.rs:713`; e2e chat step 13b |
+| 61 | Studio-chat | Design Jury (critique theater) | 50 | 50 | 100 | `crates/od-ui-studio/src/agent_w3.rs:199,608-646` rounds/roles/scores; Interrupt `:535`, Replay `:543` + speed `:511`, `crates/od-ui-model/src/jury_replay.rs:46`; e2e c2 step 7; `shots/c2-jury-replay-light.png` |
+| 62 | Studio-chat | Run errors, reconnect, retry | 50 | 100 | 100 | `crates/od-ui-studio/src/chat_ops.rs:405` Reconnect, Retry `chat_view.rs:196`; e2e chat step 14 |
+| 63 | Studio-chat | Export log/conversation | 100 | 100 | 100 | `crates/od-ui-studio/src/agent_w3.rs:364-376` |
+| 64 | Studio-chat | Project memory (+ "Remember that…") | 100 | 100 | 100 | `crates/od-ui-studio/src/agent_w3.rs:248-319` |
+| 65 | Studio-chat | Side chat | 100 | 100 | 100 | `crates/od-ui-studio/src/agent_w3.rs:891-1075` |
+| 66 | Studio-chat | Collapse/resize the chat pane | 0 | 100 | 100 | `crates/od-ui-studio/src/chat_view.rs:389` collapse, `chat_ops.rs:214` resize, `studio.rs:1120` Show chat; e2e chat step 16 |
+| 67 | Studio-chat | Post-run deliverable warning | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:1378` |
 | 68 | Studio-chat | Thumbs feedback, share to community, support dialog, balance gate | N/A | N/A | N/A | DROPPED (telemetry/share/community/billing) |
-| 69 | Studio-preview | Sandboxed HTML preview + live reload | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:1321-1334`; e2e studio steps 4–5 (reload 47 ms) |
-| 70 | Studio-preview | Preview / Code toggle | 0 | 50 | 100 | Toggle `crates/od-ui/src/app/studio.rs:1350-1360`; highlighting `studio.rs:1570`, `crates/od-ui-model/src/highlight.rs:84` (HTML+CSS+JS, CSS, JS, Markdown); e2e preview step 2; `shots/c1/code-view-light.png` |
-| 71 | Studio-preview | Device picker Desktop/Tablet/Mobile | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:48-57` Desktop/Tablet/Phone |
-| 72 | Studio-preview | Zoom in/out/reset | 0 | 100 | 100 | `crates/od-ui/src/app/studio.rs:1391-1397`, keys Cmd +/−/0 |
-| 73 | Studio-preview | Reload | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:295` reload_preview |
-| 74 | Studio-preview | Screenshot to clipboard | 0 | 100 | 100 | `crates/od-ui/src/app/capture.rs:140`; e2e files step 10 |
-| 75 | Studio-preview | Screenshot to chat | 50 | 100 | 100 | `crates/od-ui/src/app/capture.rs:143`; e2e files step 10 |
-| 76 | Studio-preview | Comment mode: pin, attach to the next turn | 100 | 100 | 100 | `crates/od-ui/src/app/preview_comments.rs:109-197` |
-| 77 | Studio-preview | Comments tab, board, stale/lost anchor status, attach images to comments | 50 | 50 | 100 | `crates/od-ui/src/app/comments_panel.rs:55-230` Comments tab (count, attach, resolve, delete), anchor stale `:175`/lost `:178`, images `:195,297`, `crates/od-ui-model/src/comment_board.rs`; e2e preview step 4; `shots/c1/comments-tab-light.png` |
-| 78 | Studio-preview | Draw/Mark (pen, box, text, undo/redo) | 50 | 100 | 100 | `crates/od-ui/src/app/preview_tools.rs:1282-1305` pen, box, text, undo, redo, clear; e2e files step 13 |
-| 79 | Studio-preview | Manual edit (layers, Content/Style/Attributes/Html, style controls, image upload, delete element) | 50 | 50 | 100 | `crates/od-ui/src/app/manual_edit.rs:498-731` layers, tabs Content/Style/Attributes/Html, image upload `:604`, delete element `:545`, undo/redo `:536,540`; opened from `preview_tools.rs:650`; e2e preview step 3; `shots/c1/manual-edit-attributes-light.png` |
-| 80 | Studio-preview | Inspect panel | 100 | 100 | 100 | `crates/od-ui/src/app/preview_tools.rs:717` |
-| 81 | Studio-preview | Tweaks | 100 | 100 | 100 | `crates/od-ui/src/app/preview_tools.rs:911` |
-| 82 | Studio-preview | Palette swap, 5 presets | 100 | 100 | 100 | `crates/od-ui/src/app/preview_tools.rs:662` |
-| 83 | Studio-preview | Anti-slop lint | 100 | 100 | 100 | `crates/od-ui/src/app/preview_tools.rs:625,942-969` |
-| 84 | Studio-preview | Version history: view, restore | 100 | 100 | 100 | `crates/od-ui/src/app/versions.rs:92-149` |
-| 85 | Studio-preview | Deck: navigation, thumbnail rail | 100 | 100 | 100 | `crates/od-ui/src/app/deck.rs:51-278` |
-| 86 | Studio-preview | Speaker notes: view, edit, save | 50 | 100 | 100 | `crates/od-ui/src/app/deck.rs:357-397` edit and save into the deck; e2e files step 11 |
-| 87 | Studio-preview | Present: in tab / fullscreen / new tab / presenter mode | 50 | 100 | 100 | `crates/od-ui/src/app/deck.rs:167-177` in tab, fullscreen, new tab, presenter (`presenter.rs:245-282`, synced); `(audit run) shots/b4/presenter-light.png` |
-| 88 | Studio-preview | Markdown viewer/editor (Editor/Split/Preview) | 0 | 100 | 100 | `crates/od-ui/src/app/doc_view.rs:25-271` Editor/Split/Preview, auto-save; `(audit run) shots/b4/markdown-split-light.png` |
+| 69 | Studio-preview | Sandboxed HTML preview + live reload | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:1321-1334`; e2e studio steps 4–5 (reload 47 ms) |
+| 70 | Studio-preview | Preview / Code toggle | 0 | 50 | 100 | Toggle `crates/od-ui-studio/src/studio.rs:1350-1360`; highlighting `studio.rs:1570`, `crates/od-ui-model/src/highlight.rs:84` (HTML+CSS+JS, CSS, JS, Markdown); e2e preview step 2; `shots/c1/code-view-light.png` |
+| 71 | Studio-preview | Device picker Desktop/Tablet/Mobile | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:48-57` Desktop/Tablet/Phone |
+| 72 | Studio-preview | Zoom in/out/reset | 0 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:1391-1397`, keys Cmd +/−/0 |
+| 73 | Studio-preview | Reload | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:295` reload_preview |
+| 74 | Studio-preview | Screenshot to clipboard | 0 | 100 | 100 | `crates/od-ui-studio/src/capture.rs:140`; e2e files step 10 |
+| 75 | Studio-preview | Screenshot to chat | 50 | 100 | 100 | `crates/od-ui-studio/src/capture.rs:143`; e2e files step 10 |
+| 76 | Studio-preview | Comment mode: pin, attach to the next turn | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_comments.rs:109-197` |
+| 77 | Studio-preview | Comments tab, board, stale/lost anchor status, attach images to comments | 50 | 50 | 100 | `crates/od-ui-studio/src/comments_panel.rs:55-230` Comments tab (count, attach, resolve, delete), anchor stale `:175`/lost `:178`, images `:195,297`, `crates/od-ui-model/src/comment_board.rs`; e2e preview step 4; `shots/c1/comments-tab-light.png` |
+| 78 | Studio-preview | Draw/Mark (pen, box, text, undo/redo) | 50 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:1282-1305` pen, box, text, undo, redo, clear; e2e files step 13 |
+| 79 | Studio-preview | Manual edit (layers, Content/Style/Attributes/Html, style controls, image upload, delete element) | 50 | 50 | 100 | `crates/od-ui-studio/src/manual_edit.rs:498-731` layers, tabs Content/Style/Attributes/Html, image upload `:604`, delete element `:545`, undo/redo `:536,540`; opened from `preview_tools.rs:650`; e2e preview step 3; `shots/c1/manual-edit-attributes-light.png` |
+| 80 | Studio-preview | Inspect panel | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:717` |
+| 81 | Studio-preview | Tweaks | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:911` |
+| 82 | Studio-preview | Palette swap, 5 presets | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:662` |
+| 83 | Studio-preview | Anti-slop lint | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:625,942-969` |
+| 84 | Studio-preview | Version history: view, restore | 100 | 100 | 100 | `crates/od-ui-studio/src/versions.rs:92-149` |
+| 85 | Studio-preview | Deck: navigation, thumbnail rail | 100 | 100 | 100 | `crates/od-ui-studio/src/deck.rs:51-278` |
+| 86 | Studio-preview | Speaker notes: view, edit, save | 50 | 100 | 100 | `crates/od-ui-studio/src/deck.rs:357-397` edit and save into the deck; e2e files step 11 |
+| 87 | Studio-preview | Present: in tab / fullscreen / new tab / presenter mode | 50 | 100 | 100 | `crates/od-ui-studio/src/deck.rs:167-177` in tab, fullscreen, new tab, presenter (`presenter.rs:245-282`, synced); `(audit run) shots/b4/presenter-light.png` |
+| 88 | Studio-preview | Markdown viewer/editor (Editor/Split/Preview) | 0 | 100 | 100 | `crates/od-ui-studio/src/doc_view.rs:25-271` Editor/Split/Preview, auto-save; `(audit run) shots/b4/markdown-split-light.png` |
 | 89 | Studio-preview | Live artifact viewer (Preview/Code/Data/Refresh history) | 0 | 100 | removed | **Removed in beta.85** (decision #15): live artifacts removed; no connector, so they only refreshed from a project file. Old data stays on disk, unread. |
-| 90 | Studio-preview | Image viewer | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:1304` |
-| 91 | Studio-preview | PDF/Office/video/audio viewer | 50 | 100 | 100 | `crates/od-ui/src/app/doc_view.rs:345-406` PDF, video, audio, Office with text extraction, Download/Open |
-| 92 | Studio-preview | Finalize design package (DESIGN.md) | 50 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs:343,387-418` Finalize/Re-finalize per DESIGN.md; e2e files step 12c |
-| 93 | Studio-preview | Hand off: pick editor, framework, copy prompt, Continue in CLI | 50 | 100 | 100 | `crates/od-ui/src/app/export_extra.rs:156-194` framework, target editor, prompt; Cmd+Shift+K `files_panel.rs:1379`; `(audit run) shots/b4/handoff-dialog-light.png` |
-| 94 | Studio-preview | Brand ready prompt | 0 | 100 | 100 | `crates/od-ui/src/app/project_actions.rs:182-209` brand progress/ready/use/dismiss; `(audit run) shots/b4/brand-ready-light.png` |
+| 90 | Studio-preview | Image viewer | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:1304` |
+| 91 | Studio-preview | PDF/Office/video/audio viewer | 50 | 100 | 100 | `crates/od-ui-studio/src/doc_view.rs:345-406` PDF, video, audio, Office with text extraction, Download/Open |
+| 92 | Studio-preview | Finalize design package (DESIGN.md) | 50 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs:343,387-418` Finalize/Re-finalize per DESIGN.md; e2e files step 12c |
+| 93 | Studio-preview | Hand off: pick editor, framework, copy prompt, Continue in CLI | 50 | 100 | 100 | `crates/od-ui-studio/src/export_extra.rs:156-194` framework, target editor, prompt; Cmd+Shift+K `files_panel.rs:1379`; `(audit run) shots/b4/handoff-dialog-light.png` |
+| 94 | Studio-preview | Brand ready prompt | 0 | 100 | 100 | `crates/od-ui-studio/src/project_actions.rs:182-209` brand progress/ready/use/dismiss; `(audit run) shots/b4/brand-ready-light.png` |
 | 95 | Studio-preview | Share link, visibility | N/A | N/A | N/A | Share/cloud: DROPPED |
-| 96 | Studio-files/tabs | File panel (tree, breadcrumb) | 50 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:576-682` tree, collapsible folders with counts, breadcrumb |
-| 97 | Studio-files/tabs | Upload, paste as text file, drag and drop | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:482-485,545` upload, paste as text, drag and drop; e2e files steps 2, 4 |
-| 98 | Studio-files/tabs | New sketch | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:495`, `sketch.rs:168`; `(audit run) shots/b4/sketch-light.png` |
-| 99 | Studio-files/tabs | New document (Markdown from a template) | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:489` |
-| 100 | Studio-files/tabs | Folders: create, move | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:498`, move `:909` |
-| 101 | Studio-files/tabs | Row menu: open in tab, download, copy path, delete | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:903-911` open, new tab, download, copy path, full path, rename, move, delete |
-| 102 | Studio-files/tabs | Multi-select: download ZIP, delete | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:804-809` ZIP, move, delete |
-| 103 | Studio-files/tabs | Group/filter by kind, pagination | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:528,734-767` by kind, filter, show more; `(audit run) shots/b4/files-by-kind-light.png` |
-| 104 | Studio-files/tabs | Create a design system from a project | 0 | 100 | 100 | `crates/od-ui/src/app/project_actions.rs:141`; e2e files step 12d |
-| 105 | Studio-files/tabs | File tab bar, close tab | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:1145-1168` |
-| 106 | Studio-files/tabs | "+" tab launcher (open file, create new) | 50 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:1268-1287` open file, document, page, terminal |
-| 107 | Studio-files/tabs | Terminal tab | 100 | 100 | 100 | `crates/od-ui/src/app/terminal.rs:294` |
+| 96 | Studio-files/tabs | File panel (tree, breadcrumb) | 50 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:576-682` tree, collapsible folders with counts, breadcrumb |
+| 97 | Studio-files/tabs | Upload, paste as text file, drag and drop | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:482-485,545` upload, paste as text, drag and drop; e2e files steps 2, 4 |
+| 98 | Studio-files/tabs | New sketch | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:495`, `sketch.rs:168`; `(audit run) shots/b4/sketch-light.png` |
+| 99 | Studio-files/tabs | New document (Markdown from a template) | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:489` |
+| 100 | Studio-files/tabs | Folders: create, move | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:498`, move `:909` |
+| 101 | Studio-files/tabs | Row menu: open in tab, download, copy path, delete | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:903-911` open, new tab, download, copy path, full path, rename, move, delete |
+| 102 | Studio-files/tabs | Multi-select: download ZIP, delete | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:804-809` ZIP, move, delete |
+| 103 | Studio-files/tabs | Group/filter by kind, pagination | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:528,734-767` by kind, filter, show more; `(audit run) shots/b4/files-by-kind-light.png` |
+| 104 | Studio-files/tabs | Create a design system from a project | 0 | 100 | 100 | `crates/od-ui-studio/src/project_actions.rs:141`; e2e files step 12d |
+| 105 | Studio-files/tabs | File tab bar, close tab | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:1145-1168` |
+| 106 | Studio-files/tabs | "+" tab launcher (open file, create new) | 50 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:1268-1287` open file, document, page, terminal |
+| 107 | Studio-files/tabs | Terminal tab | 100 | 100 | 100 | `crates/od-ui-studio/src/terminal.rs:294` |
 | 108 | Studio-files/tabs | Built-in browser tab | 0 | 0 | N/A | Browser tab: N/A (settled decision) |
-| 109 | Studio-files/tabs | Pages list, create page | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:361,492` Pages group, create page |
-| 110 | Studio-files/tabs | Focus workspace / Show chat | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:1329`, Show chat `studio.rs:1120`; `(audit run) shots/b4/focus-workspace-light.png` |
-| 111 | Studio-files/tabs | Quick switcher Cmd/Ctrl+P | 100 | 100 | 100 | `crates/od-ui/src/app/switcher.rs:72` |
-| 112 | Export | PDF | 100 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs:17-42` Pdf |
-| 113 | Export | Image PPTX | 100 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs` Pptx |
-| 114 | Export | Editable PPTX | 0 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs:49` export-pptx-editable (via local Chrome) |
-| 115 | Export | Project ZIP | 100 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs` Zip |
-| 116 | Export | Standalone HTML | 100 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs` Html |
-| 117 | Export | Export Markdown (file) | 0 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs` Markdown; e2e files step 12 |
-| 118 | Export | Image export with format choice | 50 | 100 | 100 | PNG, JPEG, WebP `crates/od-ui/src/app/export_menu.rs:21-23` |
+| 109 | Studio-files/tabs | Pages list, create page | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:361,492` Pages group, create page |
+| 110 | Studio-files/tabs | Focus workspace / Show chat | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:1329`, Show chat `studio.rs:1120`; `(audit run) shots/b4/focus-workspace-light.png` |
+| 111 | Studio-files/tabs | Quick switcher Cmd/Ctrl+P | 100 | 100 | 100 | `crates/od-ui-studio/src/switcher.rs:72` |
+| 112 | Export | PDF | 100 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs:17-42` Pdf |
+| 113 | Export | Image PPTX | 100 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs` Pptx |
+| 114 | Export | Editable PPTX | 0 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs:49` export-pptx-editable (via local Chrome) |
+| 115 | Export | Project ZIP | 100 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs` Zip |
+| 116 | Export | Standalone HTML | 100 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs` Html |
+| 117 | Export | Export Markdown (file) | 0 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs` Markdown; e2e files step 12 |
+| 118 | Export | Image export with format choice | 50 | 100 | 100 | PNG, JPEG, WebP `crates/od-ui-studio/src/export_menu.rs:21-23` |
 | 119 | Export | Export JSX / preview as HTML | 0 | 0 | removed | **Removed in beta.87** (decision #17): the two Export menu items (a component's source and a page rendering it); the source is already a file in the project folder and the ZIP. The preview still renders `.jsx/.tsx` through `GET /api/projects/:id/react/*path` (`crates/od-preview/src/react_component.rs`, React 18.3.1 + Sucrase inlined, no CDN; `crates/od-server/tests/c1_preview.rs`; e2e c2 step 8). |
-| 120 | Export | Save as template | 0 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs:329`, `export_extra.rs:74-100` |
-| 121 | Export | HyperFrames MP4 | 50 | 100 | 100 | MP4 in the Export menu `crates/od-ui/src/app/export_menu.rs:26` + Media page `media_page.rs:922` |
-| 122 | Export | Open in new tab, copy path, download file | 0 | 100 | 100 | `crates/od-ui/src/app/export_menu.rs:317-325` |
+| 120 | Export | Save as template | 0 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs:329`, `export_extra.rs:74-100` |
+| 121 | Export | HyperFrames MP4 | 50 | 100 | 100 | MP4 in the Export menu `crates/od-ui-studio/src/export_menu.rs:26` + Media page `media_page.rs:922` |
+| 122 | Export | Open in new tab, copy path, download file | 0 | 100 | 100 | `crates/od-ui-studio/src/export_menu.rs:317-325` |
 | 123 | Export | Deploy Vercel/Cloudflare, social share, quick share | N/A | N/A | N/A | Deploy/share: DROPPED |
-| 124 | Design systems | Design systems page (Your systems, presets, filter) | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:177-315`; e2e library PASS |
+| 124 | Design systems | Design systems page (Your systems, presets, filter) | 0 | 100 | 100 | `crates/od-ui-library/src/ds_page.rs:177-315`; e2e library PASS |
 | 125 | Design systems | Pick a design system when creating a project | 100 | 100 | 100 | `crates/od-ui/src/app/home.rs:353`, `new_project.rs:162` |
-| 126 | Design systems | Create a DS from a brand description | 100 | 100 | 100 | `crates/od-ui/src/app/ds_create.rs:141-187` |
-| 127 | Design systems | Create a DS from URL, GitHub, file, Figma, pasted DESIGN.md, copy of an existing DS | 0 | 100 | 100 | `crates/od-ui/src/app/ds_create.rs:519-584` website, GitHub, Figma via agent, file, DESIGN.md/CSS, copy of an existing set; e2e library fromWebsite, fromCss |
-| 128 | Design systems | "Start from a brand" picker | 0 | 100 | 100 | `crates/od-ui/src/app/ds_create.rs:519,628` brand picker |
-| 129 | Design systems | Phased generation progress | 50 | 100 | 100 | `crates/od-ui/src/app/ds_create.rs:569` 4 phases |
-| 130 | Design systems | Review (Looks good / Needs work), revision accept/reject | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:917-947,1054-1075` review, revision accept/reject |
-| 131 | Design systems | Kit view (Showcase, Tokens, DESIGN.md), brand detail, preview modal | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:997-1211` showcase, tokens, DESIGN.md, fullscreen |
-| 132 | Design systems | Edit/copy/save DESIGN.md, upload font/logo | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:1009-1022,1156` edit/copy DESIGN.md, upload asset |
-| 133 | Design systems | Default for new chats | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:878` |
-| 134 | Design systems | Download DS, Edit with agent | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:872,893` |
+| 126 | Design systems | Create a DS from a brand description | 100 | 100 | 100 | `crates/od-ui-library/src/ds_create.rs:141-187` |
+| 127 | Design systems | Create a DS from URL, GitHub, file, Figma, pasted DESIGN.md, copy of an existing DS | 0 | 100 | 100 | `crates/od-ui-library/src/ds_create.rs:519-584` website, GitHub, Figma via agent, file, DESIGN.md/CSS, copy of an existing set; e2e library fromWebsite, fromCss |
+| 128 | Design systems | "Start from a brand" picker | 0 | 100 | 100 | `crates/od-ui-library/src/ds_create.rs:519,628` brand picker |
+| 129 | Design systems | Phased generation progress | 50 | 100 | 100 | `crates/od-ui-library/src/ds_create.rs:569` 4 phases |
+| 130 | Design systems | Review (Looks good / Needs work), revision accept/reject | 0 | 100 | 100 | `crates/od-ui-library/src/ds_page.rs:917-947,1054-1075` review, revision accept/reject |
+| 131 | Design systems | Kit view (Showcase, Tokens, DESIGN.md), brand detail, preview modal | 0 | 100 | 100 | `crates/od-ui-library/src/ds_page.rs:997-1211` showcase, tokens, DESIGN.md, fullscreen |
+| 132 | Design systems | Edit/copy/save DESIGN.md, upload font/logo | 0 | 100 | 100 | `crates/od-ui-library/src/ds_page.rs:1009-1022,1156` edit/copy DESIGN.md, upload asset |
+| 133 | Design systems | Default for new chats | 0 | 100 | 100 | `crates/od-ui-library/src/ds_page.rs:878` |
+| 134 | Design systems | Download DS, Edit with agent | 0 | 100 | 100 | `crates/od-ui-library/src/ds_page.rs:872,893` |
 | 135 | Design systems | Import a DS from GitHub/shadcn in Settings | 0 | 100 | 100 | In the Create flow of the Design systems page (GitHub via agent, pasted shadcn theme); the shadcn registry is not fetched: you paste the theme |
-| 136 | Design systems | Rebuild token contract, quality score | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:1142-1150` score, rebuild |
+| 136 | Design systems | Rebuild token contract, quality score | 0 | 100 | 100 | `crates/od-ui-library/src/ds_page.rs:1142-1150` score, rebuild |
 | 137 | Design systems | Publish, share/sync to team | N/A | N/A | N/A | Publish/team: DROPPED |
-| 138 | Plugins/Skills | Plugin list, plugin detail | 50 | 100 | 100 | `crates/od-ui/src/app/plugins_page.rs:234-332,552` |
-| 139 | Plugins/Skills | Use a plugin (Use, Remix) | 50 | 100 | 100 | `crates/od-ui/src/app/plugins_page.rs:607-627`; e2e library pluginUse |
-| 140 | Plugins/Skills | Plugin input form | 0 | 100 | 100 | `crates/od-ui/src/app/plugins_page.rs:616` InputsForm |
-| 141 | Plugins/Skills | Add a plugin (from prompt, link, folder), install/uninstall | 0 | 100 | 100 | `crates/od-ui/src/app/plugins_page.rs:930-971` agent, link, folder; uninstall `:595` |
+| 138 | Plugins/Skills | Plugin list, plugin detail | 50 | 100 | 100 | `crates/od-ui-library/src/plugins_page.rs:234-332,552` |
+| 139 | Plugins/Skills | Use a plugin (Use, Remix) | 50 | 100 | 100 | `crates/od-ui-library/src/plugins_page.rs:607-627`; e2e library pluginUse |
+| 140 | Plugins/Skills | Plugin input form | 0 | 100 | 100 | `crates/od-ui-library/src/plugins_page.rs:616` InputsForm |
+| 141 | Plugins/Skills | Add a plugin (from prompt, link, folder), install/uninstall | 0 | 100 | 100 | `crates/od-ui-library/src/plugins_page.rs:930-971` agent, link, folder; uninstall `:595` |
 | 142 | Plugins/Skills | Registry sources, trust, marketplace | 0 | 0 | N/A | Marketplace/registry: N/A (settled decision) |
-| 143 | Plugins/Skills | Skill list, skill detail | 0 | 100 | 100 | `crates/od-ui/src/app/plugins_page.rs:251,705` |
-| 144 | Plugins/Skills | Edit skills (create, edit, delete, user override) | 0 | 100 | 100 | `crates/od-ui/src/app/plugins_page.rs:734-836` create, edit (override), delete |
-| 145 | Plugins/Skills | Plugin rail in the composer | 0 | 100 | 100 | Plugins reach the composer via the "+" menu and @ (`crates/od-ui/src/app/composer.rs:1091`), matching the original app's behaviour (rail off, `showRail={false}`) |
+| 143 | Plugins/Skills | Skill list, skill detail | 0 | 100 | 100 | `crates/od-ui-library/src/plugins_page.rs:251,705` |
+| 144 | Plugins/Skills | Edit skills (create, edit, delete, user override) | 0 | 100 | 100 | `crates/od-ui-library/src/plugins_page.rs:734-836` create, edit (override), delete |
+| 145 | Plugins/Skills | Plugin rail in the composer | 0 | 100 | 100 | Plugins reach the composer via the "+" menu and @ (`crates/od-ui-studio/src/composer.rs:1091`), matching the original app's behaviour (rail off, `showRail={false}`) |
 | 146 | Plugins/Skills | Publish/contribute plugin, share with team | N/A | N/A | N/A | Publish/community/team: DROPPED |
 | 147 | Templates/Examples | Gallery with filters (type, surface, industry) | 50 | 100 | 100 | `crates/od-ui/src/app/templates_page.rs:222-246` |
 | 148 | Templates/Examples | Template cards with live preview | 100 | 100 | 100 | `crates/od-ui/src/app/templates_page.rs:259,379`, `lazy_frame.rs` |
@@ -286,11 +286,11 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 185 | MCP | Connectors (Composio) | 0 | N/A | N/A | Composio connectors: N/A (settled decision) |
 | 186 | MCP | Use everywhere (CLI + MCP guide) | 0 | 100 | 100 | `crates/od-ui/src/app/integrations.rs:333-350`; `(audit run) shots/manage/shots/integrations-everywhere-light.png` |
 | 187 | Media | Media providers | 50 | 50 | 100 | `crates/od-media/src/provider.rs`: OpenAI, fal, ElevenLabs, MiniMax speech (+ local HyperFrames). Volcengine, Grok, Nano Banana, ImageRouter, OpenRouter, Custom Image, Leonardo, FishAudio, SenseAudio, AIHubMix and Tavily research: **removed in beta.85** (decision #16), tested only against mocks; MiniMax speech stays because the `audio-jingle` template uses `minimax-tts`. Old keys are skipped when read and kept in the file. e2e c3 steps 5–6; `shots/c3/shots/media-page-providers-light.png` |
-| 188 | Media | Image/video/audio projects in the UI (model, aspect, voice) | 0 | 100 | 100 | `crates/od-ui/src/app/media_page.rs:615-734` |
-| 189 | Media | Audio player in chat | 0 | 100 | 100 | Audio in chat `crates/od-ui/src/app/chat_ops.rs:325`, library `media_page.rs:437` |
-| 190 | Media | Library (filter, upload, Chat to design) | 0 | 100 | 100 | `crates/od-ui/src/app/media_page.rs:346-404` |
+| 188 | Media | Image/video/audio projects in the UI (model, aspect, voice) | 0 | 100 | 100 | `crates/od-ui-library/src/media_page.rs:615-734` |
+| 189 | Media | Audio player in chat | 0 | 100 | 100 | Audio in chat `crates/od-ui-studio/src/chat_ops.rs:325`, library `media_page.rs:437` |
+| 190 | Media | Library (filter, upload, Chat to design) | 0 | 100 | 100 | `crates/od-ui-library/src/media_page.rs:346-404` |
 | 191 | Media | Web Clipper | 0 | 0 | N/A | Web Clipper: N/A (settled decision) |
-| 192 | Media | HyperFrames → MP4 | 50 | 100 | 100 | `crates/od-ui/src/app/media_page.rs:922-944` |
+| 192 | Media | HyperFrames → MP4 | 50 | 100 | 100 | `crates/od-ui-library/src/media_page.rs:922-944` |
 | 193 | Automations | Automations page | 100 | 100 | 100 | `crates/od-ui/src/app/automations.rs:483` |
 | 194 | Automations | Create an automation (name, prompt, schedule, project) | 50 | 100 | 100 | `crates/od-ui/src/app/automations.rs:496-554,753-817` hourly/daily/weekly presets, timezone, new project per run |
 | 195 | Automations | Row actions: Run now, enable/disable, delete, open conversation, edit | 50 | 100 | 100 | `crates/od-ui/src/app/automations.rs:920-931` enable/disable, Run now, Edit, delete |
@@ -312,17 +312,17 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 211 | Shortcuts | Cmd/Ctrl+, opens Settings | 0 | 100 | 100 | `crates/od-ui/src/app/mod.rs:278` |
 | 212 | Shortcuts | Cmd/Ctrl+K search projects | 0 | 100 | 100 | `crates/od-ui/src/app/mod.rs:266` (palette) |
 | 213 | Shortcuts | Cmd/Ctrl+B collapse rail | 0 | 100 | 100 | `crates/od-ui/src/app/mod.rs:282-287`; in Studio it toggles the file panel `studio.rs:840` |
-| 214 | Shortcuts | Cmd/Ctrl+P quick switcher | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:836` |
-| 215 | Shortcuts | Cmd/Ctrl+T new tab | 50 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:1361` opens the tab launcher |
-| 216 | Shortcuts | Cmd/Ctrl+W close tab | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:856` |
-| 217 | Shortcuts | Ctrl+Tab / Ctrl+Shift+Tab | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:876` |
-| 218 | Shortcuts | Ctrl+PageUp/PageDown, Cmd+Opt+←/→ | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:1368-1375` |
-| 219 | Shortcuts | Cmd/Ctrl+1…9 | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:864` |
-| 220 | Shortcuts | Cmd/Ctrl+Shift+K Continue in CLI | 0 | 100 | 100 | `crates/od-ui/src/app/files_panel.rs:1379` |
-| 221 | Shortcuts | Enter / Shift+Enter send, new line | 100 | 100 | 100 | `crates/od-ui/src/app/composer.rs`, `chat_view.rs` |
-| 222 | Shortcuts | @ and / in the composer | 0 | 100 | 100 | `crates/od-ui/src/app/composer.rs:717`, `mention.rs` |
-| 223 | Shortcuts | Cmd/Ctrl+Enter submit comment | 50 | 100 | 100 | `crates/od-ui/src/app/preview_comments.rs:182` |
-| 224 | Shortcuts | Cmd/Ctrl+Z in draw | 0 | 100 | 100 | `crates/od-ui/src/app/preview_tools.rs:1211` |
-| 225 | Shortcuts | Deck: →, ←, PageUp/Down, Home, End, R | 50 | 100 | 100 | `crates/od-ui/src/app/studio.rs:898-901`, R in presenter `presenter.rs:211` |
-| 226 | Shortcuts | Esc closes modal, present, mode | 100 | 100 | 100 | `crates/od-ui/src/app/studio.rs:884` |
-| 227 | Shortcuts | Keys in the DS kit (E/C/U/R/⌫) | 0 | 100 | 100 | `crates/od-ui/src/app/ds_page.rs:661-666` (E/C/U/R/⌫) |
+| 214 | Shortcuts | Cmd/Ctrl+P quick switcher | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:836` |
+| 215 | Shortcuts | Cmd/Ctrl+T new tab | 50 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:1361` opens the tab launcher |
+| 216 | Shortcuts | Cmd/Ctrl+W close tab | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:856` |
+| 217 | Shortcuts | Ctrl+Tab / Ctrl+Shift+Tab | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:876` |
+| 218 | Shortcuts | Ctrl+PageUp/PageDown, Cmd+Opt+←/→ | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:1368-1375` |
+| 219 | Shortcuts | Cmd/Ctrl+1…9 | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:864` |
+| 220 | Shortcuts | Cmd/Ctrl+Shift+K Continue in CLI | 0 | 100 | 100 | `crates/od-ui-studio/src/files_panel.rs:1379` |
+| 221 | Shortcuts | Enter / Shift+Enter send, new line | 100 | 100 | 100 | `crates/od-ui-studio/src/composer.rs`, `chat_view.rs` |
+| 222 | Shortcuts | @ and / in the composer | 0 | 100 | 100 | `crates/od-ui-studio/src/composer.rs:717`, `mention.rs` |
+| 223 | Shortcuts | Cmd/Ctrl+Enter submit comment | 50 | 100 | 100 | `crates/od-ui-studio/src/preview_comments.rs:182` |
+| 224 | Shortcuts | Cmd/Ctrl+Z in draw | 0 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:1211` |
+| 225 | Shortcuts | Deck: →, ←, PageUp/Down, Home, End, R | 50 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:898-901`, R in presenter `presenter.rs:211` |
+| 226 | Shortcuts | Esc closes modal, present, mode | 100 | 100 | 100 | `crates/od-ui-studio/src/studio.rs:884` |
+| 227 | Shortcuts | Keys in the DS kit (E/C/U/R/⌫) | 0 | 100 | 100 | `crates/od-ui-library/src/ds_page.rs:661-666` (E/C/U/R/⌫) |

@@ -7,7 +7,8 @@
 use super::byok_form::{ByokForm, TestResultLine, TestState};
 use super::icons::{Glyph, icon};
 use super::lib_ui::PageHead;
-use super::onboarding::{AgentPicker, CheckAgainButton, RetiredAgentNotice};
+use super::lib_ui::RetiredAgentNotice;
+use super::onboarding::{AgentPicker, CheckAgainButton};
 use super::tasks::{Tasks, live};
 use super::{Shell, api, desktop};
 use crate::i18n::{Locale, T, t, tf};
@@ -1015,7 +1016,7 @@ fn About() -> impl IntoView {
                         d.get_minutes(),
                         d.get_seconds()
                     );
-                    let _ = super::export_menu::download(&bytes, &name, "application/zip");
+                    let _ = super::downloads::download(&bytes, &name, "application/zip");
                     Ok(tf(T::DiagnosticsSaved, &[&name]))
                 }
                 Err(e) => Err(api::failure(T::DownloadFailed, &e)),

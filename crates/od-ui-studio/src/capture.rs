@@ -2,7 +2,7 @@
 //! to the next chat message, or as a PNG download. The page is captured
 //! by the bridge (`od:snapshot`), so it works without Chrome.
 
-use super::export_menu::download;
+use super::downloads::download;
 use super::files_panel::FilesUi;
 use super::icons::{Glyph, icon};
 use super::preview_tools::{page_png, save_png};
@@ -117,7 +117,7 @@ fn save_file(ctx: StudioCtx, tasks: Tasks, busy: RwSignal<bool>) {
         match res.map(|png| data_url_bytes(&png)) {
             Ok(Some(bytes)) => {
                 download(&bytes, &format!("{stem}.png"), "image/png");
-                super::export_menu::mark_exported(&ctx.base()).await;
+                super::downloads::mark_exported(&ctx.base()).await;
             }
             Ok(None) => ctx.notice.set(Some(t(T::ScreenshotFailed).to_owned())),
             Err(e) => ctx.notice.set(Some(e)),

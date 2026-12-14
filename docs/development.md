@@ -149,6 +149,8 @@ The repository has these main parts:
 | `crates/od-server` | HTTP API (axum), origin/token middleware, SSE, WebSocket |
 | `crates/od-cli` | the `od` binary: daemon and client commands |
 | `crates/od-ui` | Leptos CSR UI compiled to WASM by `trunk`; xterm.js in `vendor/`; e2e in `e2e/` |
+| `crates/od-ui-core`, `crates/od-ui-studio`, `crates/od-ui-library` | the UI's shared shell, its Studio and its Library screens, split from `od-ui` so cargo builds them side by side |
+| `crates/od-ui-model` | the UI's state with no browser, tested natively |
 | `apps/desktop` (`od-desktop`) | Tauri 2 shell running `od-server` in process |
 | `content/` | bundled skills, templates, design systems, craft, plugins (licences in `NOTICE`) |
 | `bridges/od-bridge.js` | script injected into previews ([protocol](../bridges/README.md)) |

@@ -51,7 +51,10 @@ Guards between them:
 | `od-server` | axum HTTP API (`router`, `serve`) | all of the above except od-cli and od-job (transitive) |
 | `od-cli` | the `od` binary: daemon start and API client | server, runtime, store, … |
 | `od-ui-model` | UI state with no browser (chat turns, settings, i18n, mention); tested natively | contracts |
-| `od-ui` | Leptos CSR WASM app (built with trunk); re-exports `od-ui-model` | contracts, ui-model; talks HTTP |
+| `od-ui-core` | UI shell every screen uses: the `Shell` context, the daemon API and SSE, tasks, icons, menus, focus, leave guard | contracts, ui-model; talks HTTP |
+| `od-ui-library` | Library screens: plugins and skills, design systems, media, the manage lists | contracts, ui-model, ui-core |
+| `od-ui-studio` | the Studio: chat, composer, preview and its tools, files, comments, Manual edit | contracts, ui-model, ui-core |
+| `od-ui` | Leptos CSR WASM app (built with trunk): router, mount, Home, Settings; re-exports `od-ui-model` | contracts, ui-model, ui-core, ui-library, ui-studio |
 | `od-testkit` | tests only (a dev-dependency): proptest set-up, file names alike by case, folding, NFD; Windows reserved, 255 bytes | none |
 | `apps/desktop` | Tauri shell, in-process daemon, menus, dialogs, updater | cli, server, runtime, store, … |
 
@@ -74,7 +77,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 
 ### 2. Connect an agent
 
-- UI: `crates/od-ui/src/app/mod.rs:Shell::reload_agents` (`GET /api/agents`), `Shell::rescan_agents`;
+- UI: `crates/od-ui-core/src/shell.rs:Shell::reload_agents` (`GET /api/agents`), `Shell::rescan_agents`;
   picker `crates/od-ui/src/app/onboarding.rs:AgentPicker`; choice saved by `Shell::save_config`.
 - Server: `crates/od-server/src/routes/runs.rs:agents` → `crates/od-runtime/src/agent_cache.rs:AgentCache::detect_all`
   → `detect.rs:detect_in`
@@ -93,7 +96,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 
 ### 4. Stream a turn
 
-1. UI: `crates/od-ui/src/app/studio.rs:StudioCtx::send` → `send_at` → `POST /api/runs`.
+1. UI: `crates/od-ui-studio/src/studio.rs:StudioCtx::send` → `send_at` → `POST /api/runs`.
 2. `crates/od-server/src/routes/runs.rs:create` → `prepare_and_launch`.
 3. Prompt: `crates/od-content/src/prompt.rs:compose_instructions`, `compose_user_message`;
    skill staging `crates/od-runtime/src/stage.rs:stage_skill`; env `crates/od-runtime/src/env.rs:agent_env`.
@@ -104,9 +107,9 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 6. Events: `crates/od-runs/src/run.rs:Run::emit` (ring + `events.jsonl`; `write_state` on lifecycle).
 7. Chat rows: `crates/od-server/src/routes/runs.rs:persist_run` → `crates/od-store/src/chat.rs:append_event_batch`.
 8. SSE: `crates/od-server/src/routes/runs.rs:events` → `Run::subscribe` (resumes from `Last-Event-ID`).
-9. UI: `crates/od-ui/src/app/studio.rs:StudioCtx::attach` → `crates/od-ui/src/app/sse.rs:Sse::open`
+9. UI: `crates/od-ui-studio/src/studio.rs:StudioCtx::attach` → `crates/od-ui-core/src/sse.rs:Sse::open`
    → `crates/od-ui-model/src/events.rs:decode_frame` → `crates/od-ui-model/src/chat.rs:AssistantTurn::apply`.
-10. End of run: `crates/od-ui/src/app/preview_tools.rs:check_deliverable`
+10. End of run: `crates/od-ui-studio/src/preview_tools.rs:check_deliverable`
     → `crates/od-server/src/routes/preview_tools.rs:deliverable` (read only). When the run ends, `entryFile` follows the page it
     delivered (`persist_run` → `preview_tools.rs:pin_entry`; rules in `crates/od-server/CLAUDE.md` #20).
 
@@ -114,14 +117,14 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 
 - The agent writes files straight into the project folder.
 - Watch: `crates/od-server/src/routes/preview.rs:events` → `crates/od-preview/src/events.rs:ProjectEvents::subscribe`.
-- UI: `crates/od-ui/src/app/studio.rs:StudioCtx::watch_project` → `StudioCtx::reload_preview`.
-- The iframe (`crates/od-ui/src/app/studio.rs:PreviewPane`) loads `/api/projects/{id}/raw/<path>?bridge=1`.
+- UI: `crates/od-ui-studio/src/studio.rs:StudioCtx::watch_project` → `StudioCtx::reload_preview`.
+- The iframe (`crates/od-ui-studio/src/studio.rs:PreviewPane`) loads `/api/projects/{id}/raw/<path>?bridge=1`.
 - Serve: `crates/od-server/src/routes/raw.rs:raw`, wrapped by `crates/od-server/src/routes/preview.rs:raw_bridge`
   → `crates/od-preview/src/inject.rs:inject_bridge_keyed` (injects `bridges/od-bridge.js` before author scripts).
-- UI side of the bridge: `crates/od-ui/src/app/bridge.rs:post`, `decode`. Protocol: [`bridges/README.md`](../bridges/README.md).
+- UI side of the bridge: `crates/od-ui-core/src/bridge.rs:post`, `decode`. Protocol: [`bridges/README.md`](../bridges/README.md).
 - Manual writes (Manual edit, Edit text, a slide moved) go through `crates/od-store/src/edit.rs:Store::edit_html_tracked`
   as one manual version labelled with what changed (`crates/od-ui-model/src/manual_model.rs:version_label`).
-  Slide order: `crates/od-ui/src/app/deck.rs:ThumbRail` (drag, menu) → `move_slide`
+  Slide order: `crates/od-ui-studio/src/deck.rs:ThumbRail` (drag, menu) → `move_slide`
   → `POST /api/projects/{id}/slides/move` with the `If-Match` of `GET …/slides/<path>`
   (`crates/od-server/src/routes/preview_tools.rs:move_slide_route`) → `crates/od-preview/src/slide_order.rs:move_slide`.
   A comment on a slide keeps the page it was made on (`page_digest`, `crates/od-store/src/comment_pages.rs`).
@@ -130,7 +133,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 
 ### 6. Export
 
-- UI: `crates/od-ui/src/app/export_menu.rs:run_export` → `POST /api/projects/{id}/export/{kind}`.
+- UI: `crates/od-ui-studio/src/export_menu.rs:run_export` → `POST /api/projects/{id}/export/{kind}`.
 - Server: `crates/od-server/src/routes/export/mod.rs:routes` takes the daemon's one `CdpRenderer`
   (`crates/od-server/src/routes/platform/mod.rs:Platform::renderer`, shared with the media and PPTX routes).
   Handlers: `export_html`, `archive`, `export_pdf`, `export_image`, `export_pptx`.
@@ -153,7 +156,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 | File history | `<project>/.file-versions/<hash>/manifest.json` + snapshots | `crates/od-store/src/versions.rs:create_version`, via `Store` |
 | Turn checkpoints | `<data>/checkpoints/<project id>/` (`baseline.json`, `turns/<run>.json`, `objects/<sha256>`); an older `<project>/.checkpoints/` moves there on the next turn | `crates/od-store/src/checkpoints.rs:begin_checkpoint`, `end_checkpoint`, `undo_turn` |
 | Drafts ledger | tables `draft_uploads`, `draft_sessions_released` | `crates/od-store/src/drafts.rs:record_draft_upload`, `release_draft_session`, `sweep_draft_uploads` |
-| Unsent drafts in the UI | memory (`StudioCtx.comment_drafts`); chat composer text in `localStorage` | `crates/od-ui/src/app/preview_comments.rs`, `crates/od-ui/src/app/composer.rs:draft_key` |
+| Unsent drafts in the UI | memory (`StudioCtx.comment_drafts`); chat composer text in `localStorage` | `crates/od-ui-studio/src/preview_comments.rs`, `crates/od-ui-studio/src/composer.rs:draft_key` |
 | Run files | `<data>/runs/<id>/events.jsonl`, `state.json` | `od-runs` (`Run::emit`, `write_state`); read back by `Runs::load` (an `end` in the log wins over a `running` state: `LoadReport::ended_on_disk`, its turn recorded by `od-server` `open_runs`) |
 | Daemon lock | `<data>/daemon.lock` | `DaemonLock::acquire`, `record_url` (CLI daemon and app) |
 | App URL | `<data>/daemon-app.url` | desktop only, `apps/desktop/src/data_lock.rs:record_app_url` |
@@ -189,9 +192,9 @@ Nothing leaves the machine: the user copies or attaches what these give.
   - `crates/od-server/tests/request_id.rs::a_runs_lines_carry_its_run_id_and_the_request_that_started_it`
   - `crates/od-server/tests/request_id.rs::a_spawned_tasks_lines_carry_the_request_id`
   - `crates/od-server/tests/spawn_in_span.rs::every_task_spawned_in_src_keeps_the_callers_span`
-- UI: `crates/od-ui/src/app/api.rs:error_of` keeps the header in `HttpError.request_id`.
+- UI: `crates/od-ui-core/src/api.rs:error_of` keeps the header in `HttpError.request_id`.
   `failure_with_ref` adds "(Ref: …)" to export failures. A failed run's status line
-  shows its run id's first 8 characters (`crates/od-ui/src/app/chat_view.rs:run_ref`).
+  shows its run id's first 8 characters (`crates/od-ui-studio/src/chat_view.rs:run_ref`).
 - Report Issue `POST /api/diagnostics/summary` (`crates/od-server/src/routes/c2/help.rs:summary`)
   and Export diagnostics `POST /api/diagnostics/export`
   (`crates/od-server/src/routes/manage/diagnostics.rs:export`) take `?id=`.

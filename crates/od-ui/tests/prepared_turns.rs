@@ -13,7 +13,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `(file under src, enclosing fn, call, times, why it may take the draft)`.
 type Kept = (
@@ -79,17 +79,6 @@ const KEPT: &[Kept] = &[
     ),
 ];
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
 /// The name of a `fn` declared on `line`, if any.
 fn declared_fn(line: &str) -> Option<&str> {
     let rest = line.trim_start();
@@ -129,15 +118,10 @@ fn calls(line: &str) -> Vec<&'static str> {
 
 /// `(file, fn, call) → times` over every file under `src`.
 fn scan(src: &Path) -> BTreeMap<(String, String, String), usize> {
-    let mut files = Vec::new();
-    rust_files(src, &mut files);
+    let files = crate::ui_src::rust_files(src);
     let mut found = BTreeMap::new();
     for path in files {
-        let rel = path
-            .strip_prefix(src)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = crate::ui_src::key(src, &path);
         let mut current = String::from("(top)");
         for line in std::fs::read_to_string(&path).unwrap().lines() {
             if line.trim_start().starts_with("//") {

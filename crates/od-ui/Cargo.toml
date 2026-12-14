@@ -9,108 +9,21 @@ autotests = false
 
 [dependencies]
 od-contracts.workspace = true
+od-ui-core.workspace = true
+od-ui-library.workspace = true
+od-ui-studio.workspace = true
 od-ui-model.workspace = true
-hex.workspace = true
-sha2.workspace = true
 console_error_panic_hook = "0.1"
-gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
-gloo-timers = { version = "0.4", features = ["futures"] }
-js-sys = "0.3"
-# leptos_macro 0.8.19+ pins server_fn_macro 0.8.12 (syn 3) while
-# server_fn_macro_default 0.8.5 stays on syn 2; od-ui then fails on wasm32
-# (`syn::path::Path: ParseQuote`). .github/dependabot.yml ignores those releases.
-leptos = { version = "0.8", features = ["csr"] }
-leptos_router = "0.8"
-send_wrapper = "0.6"
+gloo-timers.workspace = true
+js-sys.workspace = true
+leptos.workspace = true
+leptos_router.workspace = true
+send_wrapper.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = [
-    "AudioContext",
-    "AudioContextState",
-    "AudioDestinationNode",
-    "AudioNode",
-    "AudioParam",
-    "BaseAudioContext",
-    "BinaryType",
-    "Blob",
-    "BlobPropertyBag",
-    "BroadcastChannel",
-    "CanvasRenderingContext2d",
-    "Clipboard",
-    "ClipboardEvent",
-    "Crypto",
-    "CssStyleDeclaration",
-    "DataTransfer",
-    "DataTransferItem",
-    "DataTransferItemList",
-    "Document",
-    "DomRect",
-    "DragEvent",
-    "Element",
-    "File",
-    "FocusEvent",
-    "FileList",
-    "FormData",
-    "EventSource",
-    "GainNode",
-    "FileSystemEntry",
-    "Headers",
-    "History",
-    "HtmlAnchorElement",
-    "HtmlBodyElement",
-    "HtmlCanvasElement",
-    "HtmlElement",
-    "HtmlIFrameElement",
-    "HtmlImageElement",
-    "HtmlInputElement",
-    "HtmlMediaElement",
-    "HtmlTextAreaElement",
-    "IntersectionObserver",
-    "IntersectionObserverEntry",
-    "IntersectionObserverInit",
-    "KeyboardEvent",
-    "Location",
-    "MediaQueryList",
-    "MessageEvent",
-    "MouseEvent",
-    "MutationObserver",
-    "MutationObserverInit",
-    "MutationRecord",
-    "Navigator",
-    "NodeList",
-    "Notification",
-    "NotificationOptions",
-    "NotificationPermission",
-    "OscillatorNode",
-    "OscillatorType",
-    "PointerEvent",
-    "Range",
-    "Request",
-    "RequestInit",
-    "Response",
-    "ResizeObserver",
-    "ResizeObserverEntry",
-    "DomRectReadOnly",
-    "Selection",
-    "Storage",
-    "Touch",
-    "TouchEvent",
-    "TouchList",
-    "Url",
-    "UrlSearchParams",
-    "WebSocket",
-    "WheelEvent",
-    "Window",
-] }
-
-[dev-dependencies]
-# Unicode's properties, to check the hidden-character table (native tests only).
-icu_properties = "2.1"
-# `od_testkit::config`: the proptest set-up (`plugins_page.rs` hidden characters, native tests only).
-od-testkit.workspace = true
-proptest.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 od-workspace-hack.workspace = true

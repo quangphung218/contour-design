@@ -213,6 +213,7 @@ fn filter(query: &str, all: Vec<Command>) -> Vec<Command> {
 #[component]
 pub fn CommandPalette() -> impl IntoView {
     let shell = Shell::get();
+    let slots = super::AppSlots::get();
     let navigate = super::leave_guard::use_leave();
     let query = RwSignal::new(String::new());
     let projects = LocalResource::new(|| async {
@@ -226,7 +227,7 @@ pub fn CommandPalette() -> impl IntoView {
     let results = Signal::derive(move || {
         let typed = query.with(|q| !q.trim().is_empty());
         let all =
-            projects.with(|p| commands(shell.studio.get(), p.as_deref().unwrap_or(&[]), typed));
+            projects.with(|p| commands(slots.studio.get(), p.as_deref().unwrap_or(&[]), typed));
         query.with(|q| filter(q, all))
     });
     // Closed on the next task: closing inside a click would drop the
@@ -240,7 +241,7 @@ pub fn CommandPalette() -> impl IntoView {
     };
     let run = move |action: Action| {
         close();
-        let studio = shell.studio.get_untracked();
+        let studio = slots.studio.get_untracked();
         match action {
             Action::Go(path) => navigate(path),
             Action::NewProject => {

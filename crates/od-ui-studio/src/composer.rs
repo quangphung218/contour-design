@@ -5,8 +5,8 @@
 //! [`crate::models`]; this module is the browser side.
 
 use super::icons::{Glyph, icon};
+use super::lib_ui::RetiredAgentNotice;
 use super::lib_ui::menu_item;
-use super::onboarding::RetiredAgentNotice;
 use super::tasks::{self, Tasks, live};
 use super::{Shell, api};
 use crate::i18n::{T, t, tf};
@@ -82,7 +82,7 @@ const CHAT_WIDTH_KEY: &str = "od.studio.chat-width";
 
 impl ChatState {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let width = web_sys::window()
             .and_then(|w| w.local_storage().ok().flatten())
             .and_then(|s| s.get_item(CHAT_WIDTH_KEY).ok().flatten())

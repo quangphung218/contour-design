@@ -15,7 +15,7 @@
 //!   `terminate_group`). The daemon holds no lock per project or folder:
 //!   two runs of one project run side by side, and the composer's queue,
 //!   which holds a message while a run goes, lives in the UI
-//!   (`od-ui/src/app/chat_view.rs`);
+//!   (`od-ui-studio/src/chat_view.rs`);
 //! - a deleted project has no run going, and its folder gets no file after
 //!   the delete: the copy in the Trash stays as it was, a folder deleted
 //!   for good never comes back (`RunContext::stop_project`).

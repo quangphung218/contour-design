@@ -1,252 +1,48 @@
 //! The browser app: routes, shared context and pages.
 
-mod agent_w3;
-mod api;
 mod automations;
-mod bridge;
 mod byok_form;
-mod capture;
-mod chat_ops;
-mod chat_view;
 mod commands;
-mod comments_panel;
-mod compare;
-mod composer;
-mod deck;
-mod desktop;
-mod doc_view;
 mod docs_page;
-mod drafts;
-mod ds_create;
-mod ds_page;
-mod export_extra;
-mod export_menu;
-mod file_state;
-mod files_panel;
-mod find_panel;
-mod focus;
-mod follow;
 mod home;
-mod icons;
 mod integrations;
-mod lazy_frame;
-mod leave_guard;
-mod lib_ui;
-mod library_picker;
-mod manage;
-mod manual_edit;
 mod mcp_settings;
-mod media_page;
-mod media_rows;
 mod memory_settings;
-mod menu_scrim;
-mod native_shell;
+
 mod new_project;
 mod notify;
 mod onboarding;
 mod onboarding_brand;
 mod palette;
-mod plugins_page;
-mod presenter;
-mod preview_comments;
-mod preview_tools;
-mod project_actions;
 mod projects;
 mod quick_menu;
-mod recovery_tip;
 mod settings_page;
-mod shortcuts;
-mod sketch;
-mod sse;
-mod studio;
-mod switcher;
-mod tasks;
 mod templates_page;
-mod terminal;
 mod tooltip;
-mod undo_turn;
 mod updates;
-mod versions;
-mod visible;
 
-use crate::events::{AgentInfo, AgentsResponse};
+// The shared shell (#581): `super::api::…` in the screens below keeps its path.
+pub use od_ui_core::Shell;
+use od_ui_core::{APP_NAME, ago, native_shell, store_flag, stored_flag};
+use od_ui_core::{
+    api, desktop, downloads, focus, icons, lazy_frame, leave_guard, lib_ui, menu_scrim, sse, tasks,
+    visible,
+};
+// The Studio and the Library screens (#581).
+use od_ui_library::{ds_create, ds_page, manage, media_page, plugins_page};
+use od_ui_studio::{
+    AppSlots, agent_w3, composer, export_menu, library_picker, presenter, shortcuts, studio,
+    switcher, terminal,
+};
+
 use crate::i18n::{self, Locale, T, t, tf};
-use crate::settings::{AppConfig, Theme};
-use crate::turns::{Turn, Turns};
+use crate::settings::Theme;
 use icons::{Glyph, icon};
 use leptos::prelude::*;
 use leptos_router::components::{A, Route, Router, Routes};
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_router::path;
-use std::sync::Arc;
 use tasks::Tasks;
-
-/// App-wide state shared through context.
-#[derive(Clone, Copy)]
-pub struct Shell {
-    /// `None` until `/api/app-config` answered.
-    pub config: RwSignal<Option<AppConfig>>,
-    /// Requests that read or write `config`, sent one at a time in call
-    /// order: an answer never replaces the copy after a later one did.
-    config_turns: StoredValue<Arc<Turns>>,
-    /// Detected agents; `Err` when detection is unavailable.
-    pub agents: RwSignal<Option<Result<Vec<AgentInfo>, String>>>,
-    /// UI language; the whole app re-renders when it changes.
-    pub locale: RwSignal<Locale>,
-    /// Command palette (Cmd/Ctrl+K) open.
-    pub palette: RwSignal<bool>,
-    /// Keyboard shortcuts help (`?`) open.
-    pub shortcuts: RwSignal<bool>,
-    /// The open Studio, whose commands the palette adds.
-    pub(crate) studio: RwSignal<Option<studio::StudioCtx>>,
-    /// Whether leaving the page would lose work (`leave_guard`).
-    unsaved: RwSignal<Option<Callback<(), Vec<String>>>>,
-    /// Where the user asked to go while work would be lost: the leave
-    /// question is open.
-    leaving: RwSignal<Option<leave_guard::Leave>>,
-    /// The page is about to unload on purpose: `beforeunload` stays quiet.
-    released: StoredValue<bool>,
-    /// Exports still running, whichever screen shows (QA-075).
-    pub(crate) exports: export_menu::Exports,
-    /// A failure of work that outlived the screen that started it (Home's
-    /// uploads once the user went on), shown whichever screen is up.
-    pub notice: RwSignal<Option<String>>,
-    /// Comments being sent, by draft session: a Studio left meanwhile
-    /// releases its drafts' images once they are saved (`drafts`).
-    pub(crate) draft_sends: StoredValue<drafts::Sends>,
-    /// Projects the daemon said do not exist (deleted, or a wrong link):
-    /// every call on one adds it (`api::watch_gone`), every screen reads
-    /// it from here.
-    pub gone: RwSignal<std::collections::HashSet<String>>,
-    /// New Design (⌘N, File ▸ New Design, the palette): Home focuses its
-    /// brief once it shows, after a leave question too (#451).
-    pub focus_brief: RwSignal<bool>,
-}
-
-impl Shell {
-    fn get() -> Self {
-        expect_context::<Self>()
-    }
-
-    /// Saves settings and updates the shared copy with what the daemon kept.
-    /// `next` is the shared copy with the caller's change; only the keys
-    /// that differ from that copy are sent, so a window opened before
-    /// another one saved does not put the other window's values back
-    /// (QA-108). The copy takes `next` before the answer: a second save
-    /// made meanwhile is built from it and diffs against it, else it would
-    /// send nothing; a failed save reads the daemon's values back. The
-    /// `PUT` waits for the requests on `config` made before it.
-    pub async fn save_config(self, next: AppConfig) -> Result<(), String> {
-        let turn = self.config_turn();
-        let patch = self.config.with_untracked(|base| {
-            next.patch_since(base.as_ref().unwrap_or(&AppConfig::default()))
-        });
-        self.config.set(Some(next));
-        turn.ready().await;
-        let saved: AppConfig = match api::put("/api/app-config", &patch).await {
-            Ok(saved) => saved,
-            Err(e) => {
-                drop(turn);
-                self.reload_config().await;
-                return Err(api::failure(T::MdSaveFailed, &e));
-            }
-        };
-        self.set_locale(locale_of(&saved));
-        self.keep_config(&turn, saved);
-        Ok(())
-    }
-
-    /// Re-reads settings after a route that writes them on its own (project
-    /// locations), so the next [`Shell::save_config`] does not send back
-    /// the old values. The `GET` waits for the requests on `config` made
-    /// before it, so it never answers with settings older than a save of
-    /// this window still on its way (QA-108).
-    pub async fn reload_config(self) {
-        let turn = self.config_turn();
-        turn.ready().await;
-        if let Ok(config) = api::get::<AppConfig>("/api/app-config").await {
-            self.keep_config(&turn, config);
-        }
-    }
-
-    /// Puts `dir` first among the recent working folders. The daemon adds
-    /// it under its config lock: a whole list sent from here would drop a
-    /// folder another window added meanwhile (QA-108).
-    pub async fn add_recent_dir(self, dir: &str) -> Result<(), String> {
-        let turn = self.config_turn();
-        turn.ready().await;
-        let body = serde_json::json!({ "path": dir });
-        let saved: AppConfig = api::post("/api/app-config/recent-dirs", &body)
-            .await
-            .map_err(|e| api::failure(T::MdSaveFailed, &e))?;
-        self.keep_config(&turn, saved);
-        Ok(())
-    }
-
-    /// A place in the queue of requests on `config`, taken when called.
-    fn config_turn(self) -> Turn {
-        self.config_turns.with_value(Turns::take)
-    }
-
-    /// The daemon's answer becomes the shared copy unless a request on it
-    /// was made after `turn`: that one's answer is newer, and until it
-    /// comes the copy holds the change it sends.
-    fn keep_config(self, turn: &Turn, config: AppConfig) {
-        if turn.is_last() {
-            self.config.set(Some(config));
-        }
-    }
-
-    /// Switches the language; a no-op (no re-render) when unchanged.
-    fn set_locale(self, locale: Locale) {
-        if self.locale.get_untracked() != locale {
-            self.locale.set(locale);
-        }
-    }
-
-    pub fn reload_agents(self) {
-        tasks::detached(async move {
-            let res = api::get::<AgentsResponse>("/api/agents")
-                .await
-                .map(|r| r.agents)
-                .map_err(|e| e.to_string());
-            self.agents.set(Some(res));
-        });
-    }
-
-    /// Onboarding ▸ Check again: the daemon reads the login shell's `PATH`
-    /// again first, so an agent installed while the app runs is found.
-    pub async fn rescan_agents(self) {
-        let res = api::post::<_, AgentsResponse>("/api/agents/rescan", &serde_json::json!({}))
-            .await
-            .map(|r| r.agents)
-            .map_err(|e| e.to_string());
-        self.agents.set(Some(res));
-    }
-
-    /// The agent runs use: the configured one, else the first available.
-    pub fn agent_id(self) -> Option<String> {
-        let configured = self
-            .config
-            .with_untracked(|c| c.as_ref().and_then(|c| c.agent_id.clone()));
-        configured.or_else(|| {
-            self.agents.with_untracked(|a| match a {
-                Some(Ok(list)) => list.iter().find(|a| a.available).map(|a| a.id.clone()),
-                _ => None,
-            })
-        })
-    }
-}
-
-/// The configured language, else the browser's.
-fn locale_of(config: &AppConfig) -> Locale {
-    config
-        .locale
-        .clone()
-        .or_else(|| web_sys::window().and_then(|w| w.navigator().language()))
-        .map(|tag| Locale::parse(&tag))
-        .unwrap_or_default()
-}
 
 /// Fetches `locales/<tag>.txt` (copied next to the bundle) and installs
 /// it. A failed fetch installs an empty table: the app shows English
@@ -283,38 +79,17 @@ fn apply_theme(theme: Theme) {
 
 #[component]
 pub fn App() -> impl IntoView {
-    let shell = Shell {
-        config: RwSignal::new(None),
-        config_turns: StoredValue::new(Arc::default()),
-        agents: RwSignal::new(None),
-        locale: RwSignal::new(locale_of(&AppConfig::default())),
-        palette: RwSignal::new(false),
-        shortcuts: RwSignal::new(false),
-        studio: RwSignal::new(None),
-        unsaved: RwSignal::new(None),
-        leaving: RwSignal::new(None),
-        released: StoredValue::new(false),
-        exports: export_menu::Exports::new(),
-        notice: RwSignal::new(None),
-        gone: RwSignal::new(std::collections::HashSet::new()),
-        draft_sends: StoredValue::new(drafts::Sends::default()),
-        focus_brief: RwSignal::new(false),
-    };
+    let shell = Shell::new();
     provide_context(shell);
+    provide_context(AppSlots {
+        studio: RwSignal::new(None),
+        exports: export_menu::Exports::new(),
+    });
     api::watch_gone(shell.gone);
     // Every `data-tip` shows in one box above the app (tooltip.rs).
     tooltip::install();
     let tasks = Tasks::here();
-    tasks::detached(async move {
-        let turn = shell.config_turn();
-        turn.ready().await;
-        // A daemon without settings yet still gets a usable UI.
-        let config = api::get::<AppConfig>("/api/app-config")
-            .await
-            .unwrap_or_default();
-        shell.set_locale(locale_of(&config));
-        shell.keep_config(&turn, config);
-    });
+    shell.load_config();
     shell.reload_agents();
     Effect::new(move |_| {
         if let Some(theme) = shell.config.with(|c| c.as_ref().map(|c| c.theme)) {
@@ -394,6 +169,7 @@ fn OldInbox() -> impl IntoView {
 fn Shelled() -> impl IntoView {
     let mac = is_mac_desktop();
     let shell = Shell::get();
+    let slots = AppSlots::get();
     forget_inbox();
     // App-wide keys: Cmd/Ctrl+K palette, `?` shortcuts help.
     let keys = window_event_listener(leptos::ev::keydown, move |ev| {
@@ -421,7 +197,7 @@ fn Shelled() -> impl IntoView {
             && !ev.alt_key()
             && !ev.shift_key()
             && ev.key().eq_ignore_ascii_case("b")
-            && shell.studio.with_untracked(Option::is_none)
+            && slots.studio.with_untracked(Option::is_none)
         {
             // In the Studio, Cmd/Ctrl+B shows or hides the files instead.
             ev.prevent_default();
@@ -584,10 +360,11 @@ const SHELL_NOTICE_MS: u32 = 8000;
 #[component]
 fn ShellNotice() -> impl IntoView {
     let shell = Shell::get();
+    let slots = AppSlots::get();
     Effect::new(move |_| {
         // A Studio open has a toast of its own in the same corner: the
         // text goes there, one toast region at a time.
-        if let Some(studio) = shell.studio.get()
+        if let Some(studio) = slots.studio.get()
             && let Some(text) = shell.notice.get()
         {
             studio.notice.try_set(Some(text));
@@ -625,17 +402,6 @@ fn window_is_narrow() -> bool {
 /// context's default (the Studio's, or a narrow window).
 fn rail_by_default(saved: Option<bool>, default: bool) -> bool {
     saved.unwrap_or(default)
-}
-
-pub(super) fn stored_flag(key: &str) -> Option<bool> {
-    let storage = web_sys::window()?.local_storage().ok()??;
-    storage.get_item(key).ok()?.map(|v| v == "1")
-}
-
-pub(super) fn store_flag(key: &str, on: bool) {
-    if let Some(Ok(Some(storage))) = web_sys::window().map(|w| w.local_storage()) {
-        let _ = storage.set_item(key, if on { "1" } else { "0" });
-    }
 }
 
 /// An address no page answers: say so, and the way back.
@@ -783,9 +549,6 @@ fn Sidebar() -> impl IntoView {
     }
 }
 
-/// Product name shown in the UI (docs/brand.md).
-pub(crate) const APP_NAME: &str = "Contour";
-
 /// The Contour mark (one stroke, `currentColor`) in a tile of class `class`.
 pub(crate) fn brand_mark(class: &'static str) -> impl IntoView {
     view! { <span class=class aria-hidden="true" inner_html=include_str!("../../assets/contour-mark.svg")></span> }
@@ -923,18 +686,6 @@ fn OnboardingGate() -> impl IntoView {
             navigate("/onboarding", Default::default());
         }
     });
-}
-
-/// Relative "x min ago" from epoch milliseconds.
-pub(crate) fn ago(ms: i64) -> String {
-    let now = js_sys::Date::now() as i64;
-    let mins = (now - ms).max(0) / 60_000;
-    match mins {
-        0 => t(T::JustNow).to_owned(),
-        1..=59 => tf(T::MinAgo, &[&mins.to_string()]),
-        60..=1439 => tf(T::HoursAgo, &[&(mins / 60).to_string()]),
-        _ => tf(T::DaysAgo, &[&(mins / 1440).to_string()]),
-    }
 }
 
 /// Mounts the app on `<body>`.

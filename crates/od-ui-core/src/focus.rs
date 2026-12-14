@@ -579,10 +579,12 @@ mod tests {
                 }
             }
         }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
-        rust_files(&root, &mut files);
-        assert!(files.len() > 20, "the sources were found");
+        for dir in crate::UI_SRC {
+            rust_files(&root.join(dir), &mut files);
+        }
+        assert!(files.len() > 50, "the sources were found");
         let found: Vec<String> = files
             .iter()
             .flat_map(|p| {

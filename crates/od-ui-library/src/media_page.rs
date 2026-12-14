@@ -4,7 +4,7 @@
 //! (`/api/media/tasks`) with a live queue; provider keys; and HyperFrames
 //! → MP4 for a project.
 
-use super::export_menu::download;
+use super::downloads::download;
 use super::icons::{Glyph, icon};
 use super::lib_ui::{CardCheck, Modal, PageHead, SearchBox, query_param, size_label, upload};
 use super::tasks::{self, Tasks, live};
@@ -1054,7 +1054,7 @@ fn Mp4View(on_saved: Callback<()>) -> impl IntoView {
             let base = format!("/api/projects/{}", api::seg(&pid));
             let res = api::post::<_, Value>(&format!("{base}/export/mp4"), &body).await;
             if res.is_ok() {
-                super::export_menu::mark_exported(&base).await;
+                super::downloads::mark_exported(&base).await;
             }
             res
         };
@@ -1067,7 +1067,7 @@ fn Mp4View(on_saved: Callback<()>) -> impl IntoView {
                             .as_str()
                             .unwrap_or("media/hyperframes.mp4")],
                     );
-                    let note = super::export_menu::audio_note(v["audioTracks"].as_u64());
+                    let note = super::downloads::audio_note(v["audioTracks"].as_u64());
                     // "Saved media/x.mp4 · 1 audio track."
                     // Keep the locale's own full stop ("." or "。").
                     let (head, stop) = match saved.chars().last() {

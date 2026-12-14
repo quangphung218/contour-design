@@ -1,4 +1,4 @@
-//! Icons: Remix Icon glyphs vendored in `vendor/remixicon` (Apache-2.0),
+//! Icons: Remix Icon glyphs vendored in `od-ui/vendor/remixicon` (Apache-2.0),
 //! compiled into the bundle. Each SVG fills with `currentColor` and is
 //! sized by CSS (`.ico`, 16px by default), so an icon takes the color and
 //! size of the text around it.
@@ -18,7 +18,7 @@ macro_rules! glyphs {
 
             fn svg(self) -> &'static str {
                 match self {
-                    $(Self::$name => include_str!(concat!("../../vendor/remixicon/icons/", $file, ".svg")),)*
+                    $(Self::$name => include_str!(concat!("../../od-ui/vendor/remixicon/icons/", $file, ".svg")),)*
                 }
             }
         }

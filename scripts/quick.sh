@@ -56,12 +56,20 @@ for f in files:
 # depending on none of the readers would miss it).
 readers = {
     "content/": ["od-content", "od-preview", "od-cli", "od-server", "od-export",
-                 "od-render-cdp", "od-ui", "od-ui-model"],
+                 "od-render-cdp", "od-ui-library", "od-ui-model"],
     "bridges/": ["od-preview", "od-render-cdp"],
     "crates/od-content/prompts/": ["od-render-cdp"],
     # od-ui-model: i18n and intent tests read the strings and the guide of od-ui.
-    "crates/od-ui/locales/": ["od-ui-model"],
+    # od-ui-studio: a chat_view test reads the strings too.
+    "crates/od-ui/locales/": ["od-ui-model", "od-ui-studio"],
     "crates/od-ui/docs/": ["od-ui-model"],
+    # The source scans of the UI read all four UI crates (#581): the scans in
+    # od-ui-core (tasks, focus) read the screens, the one in od-ui-model
+    # (skill_suggest) reads them all.
+    "crates/od-ui/src/": ["od-ui-core", "od-ui-model"],
+    "crates/od-ui-library/src/": ["od-ui-core", "od-ui-model"],
+    "crates/od-ui-studio/src/": ["od-ui-core", "od-ui-model"],
+    "crates/od-ui-core/src/": ["od-ui-model"],
     # od-runtime: the_readmes_count_every_built_in_agent.
     "README.md": ["od-runtime"],
     "README.vi.md": ["od-runtime"],
@@ -153,8 +161,9 @@ else
 fi
 
 cargo clippy "${args[@]}" --all-targets -- -D warnings
-if [ "${picked[0]}" = "*" ] || [[ " ${picked[*]} " == *" od-ui "* ]]; then
-  cargo clippy -p od-ui --target wasm32-unknown-unknown -- -D warnings
+# clippy lints only the crates named with -p: the four UI crates (#581).
+if [ "${picked[0]}" = "*" ] || [[ " ${picked[*]} " =~ \ od-ui(-core|-library|-studio)?\  ]]; then
+  cargo clippy -p od-ui -p od-ui-core -p od-ui-library -p od-ui-studio --target wasm32-unknown-unknown -- -D warnings
 fi
 if cargo nextest --version > /dev/null 2>&1; then
   cargo nextest run "${args[@]}"

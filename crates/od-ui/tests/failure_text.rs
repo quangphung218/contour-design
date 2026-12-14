@@ -13,7 +13,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `(file under src/app, trimmed line, times, why)`.
 const KEPT: &[(&str, &str, usize, &str)] = &[
@@ -86,7 +86,7 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
         "a file's source view load",
     ),
     (
-        "mod.rs",
+        "shell.rs",
         ".map_err(|e| e.to_string());",
         2,
         "agent list load and rescan, shown as the list",
@@ -168,17 +168,6 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
     ),
 ];
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|x| x == "rs") {
-            out.push(path);
-        }
-    }
-}
-
 /// How many times `line` turns an error named `e` into text as it is
 /// (`name.to_string()` is not one).
 fn bare_errors(line: &str) -> usize {
@@ -235,17 +224,12 @@ fn unlisted(sources: &[(String, String)], kept: &[(&str, &str, usize, &str)]) ->
 #[test]
 fn a_failure_shown_to_the_user_says_what_failed() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    let files = crate::ui_src::rust_files(&src);
     assert!(files.len() > 50, "scanned only {} files", files.len());
     let sources: Vec<(String, String)> = files
         .iter()
         .map(|path| {
-            let rel = path
-                .strip_prefix(&src)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = crate::ui_src::key(&src, path);
             (rel, std::fs::read_to_string(path).unwrap())
         })
         .collect();
