@@ -82,13 +82,17 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 19. The Projects poll scans no messages and reads no events: it reads indexes alone, and `messages.run_incomplete`.
     - `src/manage.rs::the_status_queries_read_an_index_alone`, `tests/run_status.rs`
 20. Each agent turn that changes a project file keeps a checkpoint in `<data>/checkpoints/<project id>/`, never in the
-    project folder, bounded (never a failed run); a file over 25 MB is stamped, not kept. A start's read stops at
-    `checkpoints::BUDGET`; its one flush (`files::flush_staged`, a sync of the whole disk) and record writes come on
-    top. Undo/redo put back only a file that holds what the other side left, are refused while a run goes, follow no
-    link, and record a Restore version or trash (invariants 6, 17). One that puts nothing back keeps the turn's state
-    (409): every file that may change changed since (`changed_since`), or only files never put back (over 25 MB,
-    written by the app: `skipped`).
-    - `src/checkpoint_tests.rs`, `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
+    project folder, bounded (never a failed run); a file over 25 MB is stamped, not kept. A start's read and the
+    sync of each blob it saves stop at `checkpoints::BUDGET`; never a sync of the whole disk. Each blob is synced before
+    it takes its name, `objects` once after (with each folder a new folder was made in), before a record names them; a
+    failed sync is logged and the checkpoint kept. That `objects` sync and the record writes come on top. Undo/redo
+    put back only a file that holds what the other side left, are refused while a run goes, follow no link, and record
+    a Restore version or trash (invariants 6, 17). One that puts nothing back keeps the turn's state (409): every file
+    that may change changed since (`changed_since`), or only files never put back (over 25 MB, written by the app:
+    `skipped`).
+    - `src/checkpoint_tests.rs` (syncs: `::a_start_syncs_each_new_blob_once_and_its_folders`,
+      `::a_blobs_sync_is_spent_from_the_budget`, `::a_sync_that_fails_keeps_the_checkpoint`),
+      `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
       `../od-server/tests/checkpoints.rs`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
     - An old `<project>/.checkpoints/` is moved only through `checkpoints::Store::checkpoint_store` (start, undo, redo):
       each blob copied and checked, then the record, then the old entries Contour made. A move that stops (out of time,

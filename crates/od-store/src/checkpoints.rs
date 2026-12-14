@@ -88,10 +88,12 @@ pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 /// The most a turn's start may spend reading the project before its run
 /// starts: past it the turn has no checkpoint, and the files read so far
 /// are saved as the baseline, so the next turn reads only the rest (a large
-/// project gets one in a few turns). Not in it: the wait for the project's
-/// lock, the one flush of what was read ([`files::flush_staged`], a sync of
-/// the whole disk) and the writes of the baseline and the record; on a disk
-/// another program keeps busy these can take seconds.
+/// project gets one in a few turns). In it: each saved blob's sync, its own
+/// bytes only (never the whole disk: another program writing much made that
+/// take seconds, 4.97 s on a CI runner, 14/12); checked between files, so a
+/// start may pass it by one file's read and sync. Not in it: the wait for
+/// the project's lock, the one sync of the `objects` folder
+/// ([`Objects::flush`]) and the writes of the baseline and the record.
 pub const BUDGET: Duration = Duration::from_secs(5);
 /// The most a turn's end may take before its turn is left with none.
 const END_BUDGET: Duration = Duration::from_secs(60);
@@ -510,9 +512,15 @@ enum Adopted {
 }
 
 impl Objects {
+    /// Opens `objects`, made where not there: each folder a new one was
+    /// made in is synced (its new name on the disk) before a blob in it is.
     fn open(ck: &Ck) -> std::io::Result<Self> {
+        let dir = Dir::open_made_each(&ck.base, Path::new(&ck.rel(OBJECTS)), |parent| {
+            sync_folder(parent, false);
+            Ok(())
+        })?;
         Ok(Self {
-            dir: Dir::open_made(&ck.base, Path::new(&ck.rel(OBJECTS)))?,
+            dir,
             wrote: std::cell::Cell::new(false),
         })
     }
@@ -530,8 +538,8 @@ impl Objects {
     /// FIFO waited on, and keeps its bytes under their digest: a clone
     /// where the disk makes one, else a copy. `None`: past
     /// [`MAX_FILE_BYTES`] (grown since the walk), nothing kept. Past
-    /// `deadline` it gives up (checked every [`CHUNK`]). Not synced one by
-    /// one: [`Self::flush`] once, before a record names them.
+    /// `deadline` it gives up (checked every [`CHUNK`]). Synced before it
+    /// takes its name ([`Self::place`]); [`Self::flush`] syncs the names.
     fn keep(
         &self,
         project: &Path,
@@ -605,12 +613,21 @@ impl Objects {
         (tmp, copied)
     }
 
-    /// Renames the temp blob `tmp` to `digest`. Always over the name: a
-    /// blob a crash left short (not synced) is replaced by whole bytes,
-    /// never kept for them; a link planted at the name is replaced, never
-    /// written through.
+    /// Syncs the temp blob `tmp` (its bytes alone, [`sync_blob`]), then
+    /// renames it to `digest`. Always over the name: a blob a crash left
+    /// short is replaced by whole bytes, never kept for them; a link
+    /// planted at the name is replaced, never written through. A sync that
+    /// fails is logged and the blob kept, as a flush that failed was: a
+    /// blob a crash leaves short is hashed again when read ([`load`]).
     fn place(&self, tmp: &str, digest: &str) -> std::result::Result<(), NoCheckpoint> {
         let tmp = OsStr::new(tmp);
+        match sync_blob(&self.dir, tmp) {
+            Ok(()) => {
+                #[cfg(test)]
+                SYNCED.with(|s| s.borrow_mut().push(self.dir.path().join(digest)));
+            }
+            Err(e) => tracing::warn!(error = %e, "a checkpoint's saved bytes cannot be synced"),
+        }
         self.dir
             .rename(tmp, &self.dir, OsStr::new(digest))
             .map_err(|_| {
@@ -691,20 +708,86 @@ impl Objects {
             .is_some_and(|d| d == digest)
     }
 
-    /// Puts the blobs written since it was opened on the disk, once (as a
-    /// staged project, `files::flush_staged`): before a record or the
-    /// baseline names them. A blob a crash left short anyway is hashed
-    /// again when read ([`load`]) and never restored.
+    /// Puts the names of the blobs placed since it was opened on the disk,
+    /// once: a sync of `objects` (on macOS with the drive's cache, which
+    /// holds the blobs synced one by one), before a record or the baseline
+    /// names them. Never a sync of the whole disk (`files::flush_staged`):
+    /// on a disk another program keeps busy that took seconds. A blob a
+    /// crash left short anyway is hashed again when read ([`load`]) and
+    /// never restored.
     fn flush(&self) {
         if !self.wrote.replace(false) {
             return;
         }
         #[cfg(test)]
         FLUSHES.with(|n| n.set(n.get() + 1));
-        if let Err(e) = files::flush_staged(self.dir.path()) {
-            tracing::warn!(error = %e, "the checkpoint's saved bytes cannot be flushed");
-        }
+        sync_folder(&self.dir, true);
     }
+}
+
+/// Puts the bytes of the blob `name` in `dir` on the drive: `fdatasync` on
+/// Linux, `fsync` elsewhere on unix (macOS: not the drive's cache, which
+/// [`Objects::flush`] empties once; `F_FULLFSYNC` per blob cost about 4 ms
+/// each). Windows syncs no file opened only to read: nothing is done there,
+/// as `files::flush_staged` does nothing there.
+fn sync_blob(dir: &Dir, name: &OsStr) -> std::io::Result<()> {
+    #[cfg(test)]
+    test_sync(false)?;
+    #[cfg(unix)]
+    {
+        let file = dir.open_read(name)?;
+        #[cfg(target_os = "linux")]
+        nix::unistd::fdatasync(&file)?;
+        #[cfg(not(target_os = "linux"))]
+        nix::unistd::fsync(&file)?;
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, name);
+    Ok(())
+}
+
+/// Syncs the folder `dir` (`full`: with the drive's cache on macOS,
+/// [`Dir::sync_all`]); a failure is logged, as a blob's is.
+fn sync_folder(dir: &Dir, full: bool) {
+    let sync = || {
+        #[cfg(test)]
+        test_sync(true)?;
+        if full { dir.sync_all() } else { dir.sync() }
+    };
+    match sync() {
+        Ok(()) => {
+            #[cfg(test)]
+            SYNCED.with(|s| s.borrow_mut().push(dir.path().to_path_buf()));
+        }
+        Err(e) => tracing::warn!(error = %e, "a checkpoint folder cannot be synced"),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Blobs (by their digest's path) and folders a checkpoint synced, on
+    /// this thread.
+    static SYNCED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Every sync of a blob on this thread fails.
+    static BLOB_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Every sync of a checkpoint folder on this thread fails.
+    static FOLDER_SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Every sync of a blob on this thread takes this long first.
+    static SYNC_TAKES: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+#[cfg(test)]
+fn test_sync(folder: bool) -> std::io::Result<()> {
+    let fails = if folder {
+        FOLDER_SYNC_FAILS.with(std::cell::Cell::get)
+    } else {
+        std::thread::sleep(SYNC_TAKES.with(std::cell::Cell::get));
+        BLOB_SYNC_FAILS.with(std::cell::Cell::get)
+    };
+    if fails {
+        return Err(std::io::Error::other("a sync that fails (test)"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1872,6 +1955,24 @@ impl Store {
 // ---------------------------------------------------------------------------
 // Where a project's store is, and the move of an old one (#565).
 
+/// Makes `<data>/checkpoints` (`base`) where it is not there, and syncs the
+/// data folder its name is in. One there already (a link a user made to
+/// keep it on another disk too) is taken as it is.
+fn make_store_root(base: &Path) -> std::io::Result<()> {
+    let Some(data) = base.parent() else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    fs::create_dir_all(data)?;
+    match fs::create_dir(base) {
+        Ok(()) => {
+            sync_folder(&Dir::open(data, Path::new(""))?, false);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Entries of an old store that Contour made: only these go once it moved.
 const LEGACY_ENTRIES: [&str; 4] = [OBJECTS, TURNS, BASELINE, ".gitignore"];
 
@@ -1899,8 +2000,9 @@ impl Store {
         deadline: Instant,
     ) -> std::result::Result<Ck, NoCheckpoint> {
         let ck = self.store_of(project_id).ok_or(NoCheckpoint::Error)?;
-        // The app's own folder, in the data folder.
-        fs::create_dir_all(&ck.base).map_err(|_| NoCheckpoint::Error)?;
+        // The app's own folder, in the data folder: made new, its name
+        // synced before a blob below it is.
+        make_store_root(&ck.base).map_err(|_| NoCheckpoint::Error)?;
         self.adopt(project_id, project, deadline)?;
         Ok(ck)
     }

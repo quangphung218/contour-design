@@ -270,11 +270,29 @@ fn sync_now(file: &fs::File, durability: Durability) -> std::io::Result<()> {
 /// Puts what was written into `dir` (a staged project) on the disk at
 /// once: Linux `syncfs` on its file system; macOS `sync` then one
 /// `F_FULLFSYNC` (the drive's cache); elsewhere the OS writes it out in its
-/// own time.
+/// own time. It syncs the whole disk, so it waits on what other programs
+/// wrote too (seconds, past 120 s on a busy CI runner): logged past
+/// [`SLOW_FLUSH`]. A checkpoint syncs its own files instead.
 ///
 /// # Errors
 /// The open's or the sync's.
 pub fn flush_staged(dir: &Path) -> Result<()> {
+    let started = std::time::Instant::now();
+    let flushed = flush_disk(dir);
+    let took = started.elapsed();
+    if took > SLOW_FLUSH {
+        tracing::warn!(
+            ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            "a copied project's flush to the disk was slow: another program is writing much"
+        );
+    }
+    flushed
+}
+
+/// A [`flush_staged`] past this is logged.
+const SLOW_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn flush_disk(dir: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let folder = fs::File::open(dir)?;

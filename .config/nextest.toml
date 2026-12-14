@@ -28,6 +28,13 @@ test-group = 'watcher'
 filter = 'package(od-preview) & binary(bridge_browser) & test(=bridge_in_headless_chrome)'
 slow-timeout = { period = "60s", terminate-after = 6 }
 
+# `od project duplicate` flushes the copy with a sync of the whole disk,
+# past 120 s on a busy runner (14/12); the CLI waits up to 600 s for it
+# (DUPLICATE_TIMEOUT in crates/od-cli/src/lib.rs). Eleven minutes.
+[[profile.default.overrides]]
+filter = 'package(od-cli) & binary(it) & test(=cli::project_and_files_commands_round_trip)'
+slow-timeout = { period = "60s", terminate-after = 11 }
+
 # crates/od-render-cdp/tests/deck_templates.rs (`deck_templates::…` in the
 # crate's test binary `it`) prints one deck per test (14 by default), each
 # starting Chrome twice. Two at a time leave the
