@@ -51,7 +51,7 @@ fn keys_in(text: &str) -> Vec<String> {
     out
 }
 
-/// The English and Vietnamese of `key` in `src/i18n.rs` (`Key => "en", "vi";`).
+/// The English and Vietnamese of `key` in `od-ui-model/src/i18n.rs` (`Key => "en", "vi";`).
 fn texts(i18n: &str, key: &str) -> Option<(String, String)> {
     let start = format!("{key} => ");
     let line = i18n.lines().find(|l| l.trim_start().starts_with(&start))?;
@@ -147,7 +147,11 @@ fn page_sub_keys(files: &[(String, String)]) -> (BTreeSet<String>, Vec<String>) 
 #[test]
 fn every_line_under_a_page_title_fits_one_line() {
     let files = sources();
-    let i18n = &files.iter().find(|(n, _)| n == "i18n.rs").unwrap().1;
+    // The strings live in od-ui-model (`od_ui::i18n` re-exports it).
+    let i18n = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../od-ui-model/src/i18n.rs"),
+    )
+    .unwrap();
     let (keys, unknown) = page_sub_keys(&files);
     assert!(
         unknown.is_empty(),
@@ -157,7 +161,7 @@ fn every_line_under_a_page_title_fits_one_line() {
     assert!(keys.len() >= 7, "too few page lines found: {keys:?}");
     let mut long = Vec::new();
     for key in &keys {
-        let Some((en, vi)) = texts(i18n, key) else {
+        let Some((en, vi)) = texts(&i18n, key) else {
             long.push(format!("{key}: not in i18n.rs"));
             continue;
         };

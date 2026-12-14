@@ -50,7 +50,8 @@ Guards between them:
 | `od-mcp` | `od mcp` stdio server, `od mcp install` | store |
 | `od-server` | axum HTTP API (`router`, `serve`) | all of the above except od-cli and od-job (transitive) |
 | `od-cli` | the `od` binary: daemon start and API client | server, runtime, store, … |
-| `od-ui` | Leptos CSR WASM app (built with trunk) | contracts only; talks HTTP |
+| `od-ui-model` | UI state with no browser (chat turns, settings, i18n, mention); tested natively | contracts |
+| `od-ui` | Leptos CSR WASM app (built with trunk); re-exports `od-ui-model` | contracts, ui-model; talks HTTP |
 | `od-testkit` | tests only (a dev-dependency): proptest set-up, file names alike by case, folding, NFD; Windows reserved, 255 bytes | none |
 | `apps/desktop` | Tauri shell, in-process daemon, menus, dialogs, updater | cli, server, runtime, store, … |
 
@@ -104,7 +105,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 7. Chat rows: `crates/od-server/src/routes/runs.rs:persist_run` → `crates/od-store/src/chat.rs:append_event_batch`.
 8. SSE: `crates/od-server/src/routes/runs.rs:events` → `Run::subscribe` (resumes from `Last-Event-ID`).
 9. UI: `crates/od-ui/src/app/studio.rs:StudioCtx::attach` → `crates/od-ui/src/app/sse.rs:Sse::open`
-   → `crates/od-ui/src/events.rs:decode_frame` → `crates/od-ui/src/chat.rs:AssistantTurn::apply`.
+   → `crates/od-ui-model/src/events.rs:decode_frame` → `crates/od-ui-model/src/chat.rs:AssistantTurn::apply`.
 10. End of run: `crates/od-ui/src/app/preview_tools.rs:check_deliverable`
     → `crates/od-server/src/routes/preview_tools.rs:deliverable` (read only). When the run ends, `entryFile` follows the page it
     delivered (`persist_run` → `preview_tools.rs:pin_entry`; rules in `crates/od-server/CLAUDE.md` #20).
@@ -119,7 +120,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
   → `crates/od-preview/src/inject.rs:inject_bridge_keyed` (injects `bridges/od-bridge.js` before author scripts).
 - UI side of the bridge: `crates/od-ui/src/app/bridge.rs:post`, `decode`. Protocol: [`bridges/README.md`](../bridges/README.md).
 - Manual writes (Manual edit, Edit text, a slide moved) go through `crates/od-store/src/edit.rs:Store::edit_html_tracked`
-  as one manual version labelled with what changed (`crates/od-ui/src/manual_model.rs:version_label`).
+  as one manual version labelled with what changed (`crates/od-ui-model/src/manual_model.rs:version_label`).
   Slide order: `crates/od-ui/src/app/deck.rs:ThumbRail` (drag, menu) → `move_slide`
   → `POST /api/projects/{id}/slides/move` with the `If-Match` of `GET …/slides/<path>`
   (`crates/od-server/src/routes/preview_tools.rs:move_slide_route`) → `crates/od-preview/src/slide_order.rs:move_slide`.

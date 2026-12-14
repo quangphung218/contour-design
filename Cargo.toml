@@ -28,6 +28,7 @@ od-term = { path = "crates/od-term" }
 od-automation = { path = "crates/od-automation" }
 od-mcp-client = { path = "crates/od-mcp-client" }
 od-cli = { path = "crates/od-cli" }
+od-ui-model = { path = "crates/od-ui-model" }
 # Tests only: take it as a dev-dependency.
 od-testkit = { path = "crates/od-testkit" }
 # Every crate's dev-dependency: one feature set per dependency in every test

@@ -70,7 +70,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 15. A project name has no control character and at most 160 characters (`src/store.rs:clean_name`).
     - `tests/duplicate.rs::a_project_name_has_no_control_characters_and_160_at_most`
 16. A finished message stores its text once (`chat::compact_events`); the run's own events keep every delta.
-    - `src/chat.rs::compacted_events_show_the_same_turn`, `../od-ui/src/chat.rs::a_turn_with_text_spans_shows_as_with_its_deltas`
+    - `src/chat.rs::compacted_events_show_the_same_turn`, `../od-ui-model/src/chat.rs::a_turn_with_text_spans_shows_as_with_its_deltas`
 17. A delete the user asks for goes to the system's trash (`od_fs::trash`); no trash is a 409 with nothing changed, and
     the app then asks before `?permanent=true`. What the app removes itself (unclaimed draft, half-made project) goes for good.
     - `tests/trash.rs`, `../od-fs/src/trash_tests.rs`, `src/race_tests.rs::a_folder_swapped_for_a_link_mid_trash_sends_nothing_outside_to_it`,

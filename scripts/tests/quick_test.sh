@@ -15,7 +15,7 @@ expect() {
 }
 
 expect "a crate and its direct dependents" "od-job od-mcp-client od-runtime od-term" crates/od-job/src/lib.rs
-expect "only direct dependents, not theirs" "od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui" crates/od-contracts/src/lib.rs
+expect "only direct dependents, not theirs" "od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-model" crates/od-contracts/src/lib.rs
 expect "a crate nothing depends on" "od-ui" crates/od-ui/src/app.rs
 expect "the desktop app" "od-desktop" apps/desktop/src/main.rs
 expect "two crates" "od-desktop od-media od-server" crates/od-media/src/lib.rs apps/desktop/build.rs
@@ -24,8 +24,9 @@ expect "the READMEs and STATUS select od-runtime, whose test counts the agents i
 expect "README.vi.md selects od-runtime" "od-runtime" README.vi.md
 expect "docs/STATUS.md selects od-runtime" "od-runtime" docs/STATUS.md
 expect "docs/getting-started.md selects od-runtime" "od-runtime" docs/getting-started.md
-expect "content selects the crates whose tests read it" "od-cli od-content od-export od-preview od-render-cdp od-server od-ui" content/skills/a/SKILL.md
-expect "od-content's prompts select od-render-cdp, whose deck test includes one" "od-cli od-content od-desktop od-render-cdp od-server od-ui" crates/od-content/prompts/legacy/DECK_FRAMEWORK_DIRECTIVE.md
+expect "content selects the crates whose tests read it" "od-cli od-content od-export od-preview od-render-cdp od-server od-ui od-ui-model" content/skills/a/SKILL.md
+expect "od-content's prompts select od-render-cdp, whose deck test includes one" "od-cli od-content od-desktop od-render-cdp od-server od-ui-model" crates/od-content/prompts/legacy/DECK_FRAMEWORK_DIRECTIVE.md
+expect "od-ui's strings and guide select od-ui-model, whose tests read them" "od-ui od-ui-model" crates/od-ui/locales/de.txt crates/od-ui/docs/guide.en.md
 expect "the nextest config selects every crate" "*" .config/nextest.toml
 expect "the preview bridge selects the crates that embed it" "od-preview od-render-cdp" bridges/od-bridge.js
 expect "Cargo.lock selects every crate" "*" Cargo.lock crates/od-ui/src/app.rs
@@ -45,13 +46,13 @@ guards="od-store:name_key od-server:it:cors_sites od-server:it:reference_downloa
 expect_ci "ci: od-ui alone pulls in no other crate, od-store neither" \
   "packages=od-ui | doc-packages=od-ui | guards=$guards | macos-packages=od-ui" crates/od-ui/src/app.rs
 expect_ci "ci: od-contracts pulls in every crate that depends on it, however far (od-desktop); macOS only the direct ones" \
-  "packages=od-cli od-content od-contracts od-desktop od-mcp od-preview od-runs od-runtime od-server od-store od-ui | doc-packages=od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui | guards= | macos-packages=od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui" \
+  "packages=od-cli od-content od-contracts od-desktop od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-model | doc-packages=od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-model | guards= | macos-packages=od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-model" \
   crates/od-contracts/src/lib.rs
 expect_ci "ci: od-store reaches od-desktop through od-server" \
   "packages=od-cli od-desktop od-mcp od-preview od-runtime od-server od-store | doc-packages=od-cli od-mcp od-preview od-runtime od-server od-store | guards= | macos-packages=od-cli od-desktop od-mcp od-preview od-runtime od-server od-store" \
   crates/od-store/src/lib.rs
 expect_ci "ci: content selects the crates whose tests read it, not their dependents; no guard (no .rs)" \
-  "packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui | doc-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui | guards= | macos-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui" \
+  "packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui od-ui-model | doc-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui od-ui-model | guards= | macos-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui od-ui-model" \
   content/skills/a/SKILL.md
 expect_ci "ci: the desktop app has no library: no doc tests; the source guards run" \
   "packages=od-desktop | doc-packages= | guards=$guards | macos-packages=od-desktop" apps/desktop/src/main.rs

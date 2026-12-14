@@ -239,13 +239,13 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "a URL scheme, not a file",
     ),
     (
-        "crates/od-ui/src/highlight.rs",
+        "crates/od-ui-model/src/highlight.rs",
         "hay[i..i + n.len()].eq_ignore_ascii_case(n)",
         Rule::FoldedCompare,
         "a word searched for in code text, not a file",
     ),
     (
-        "crates/od-ui/src/i18n.rs",
+        "crates/od-ui-model/src/i18n.rs",
         "l.tag().eq_ignore_ascii_case(tag)",
         Rule::FoldedCompare,
         "a language tag, not a file",

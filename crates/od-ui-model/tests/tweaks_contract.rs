@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use od_ui::preview_bridge::{TweakDef, TweakKind};
+use od_ui_model::preview_bridge::{TweakDef, TweakKind};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::Path;

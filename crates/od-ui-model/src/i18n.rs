@@ -2255,8 +2255,8 @@ mod tests {
     #[test]
     fn the_in_app_guide_uses_the_current_name() {
         for (tag, guide) in [
-            ("en", include_str!("../docs/guide.en.md")),
-            ("vi", include_str!("../docs/guide.vi.md")),
+            ("en", include_str!("../../od-ui/docs/guide.en.md")),
+            ("vi", include_str!("../../od-ui/docs/guide.vi.md")),
         ] {
             let hits: Vec<&str> = guide.lines().filter(|l| retired_name(l)).collect();
             assert!(
@@ -2381,7 +2381,7 @@ mod tests {
     /// than English that it breaks the layout built around it.
     #[test]
     fn every_language_file_is_complete_and_fits() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../od-ui/locales");
         let mut failures = Vec::new();
         for &locale in Locale::ALL.iter().filter(|l| l.is_loaded_on_demand()) {
             let path = dir.join(format!("{}.txt", locale.tag()));
@@ -2465,7 +2465,7 @@ mod tests {
         ];
         assert!(T::ProvidersHint.text(Locale::En).contains("again"));
         assert!(T::ProvidersHint.text(Locale::Vi).contains("nhập lại"));
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../od-ui/locales");
         let on_demand = Locale::ALL.iter().filter(|l| l.is_loaded_on_demand());
         assert_eq!(
             on_demand.count(),
@@ -2510,7 +2510,7 @@ mod tests {
         ];
         assert!(T::AboutHint.text(Locale::En).contains("updates"));
         assert!(T::AboutHint.text(Locale::Vi).contains("cập nhật"));
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../od-ui/locales");
         let on_demand = Locale::ALL.iter().filter(|l| l.is_loaded_on_demand());
         assert_eq!(
             on_demand.count(),

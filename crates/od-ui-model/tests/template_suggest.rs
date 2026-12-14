@@ -8,9 +8,9 @@
 
 use od_content::{ContentIndex, ContentRoots};
 use od_contracts::SkillSummary;
-use od_ui::i18n::{Locale, set_locale};
-use od_ui::intent::{Chip, templates_for};
-use od_ui::template_find::{Purpose, card_name, purposes_of, role_name, suggest};
+use od_ui_model::i18n::{Locale, set_locale};
+use od_ui_model::intent::{Chip, templates_for};
+use od_ui_model::template_find::{Purpose, card_name, purposes_of, role_name, suggest};
 use std::path::Path;
 
 /// The deck templates Home lists under the Slide deck chip.
