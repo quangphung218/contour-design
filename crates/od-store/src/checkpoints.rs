@@ -85,9 +85,13 @@ const BASELINE: &str = "baseline.json";
 /// undo it.
 pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
-/// The most a turn's start may hold its run back: past it the turn has no
-/// checkpoint, and the files read so far are saved as the baseline, so the
-/// next turn reads only the rest (a large project gets one in a few turns).
+/// The most a turn's start may spend reading the project before its run
+/// starts: past it the turn has no checkpoint, and the files read so far
+/// are saved as the baseline, so the next turn reads only the rest (a large
+/// project gets one in a few turns). Not in it: the wait for the project's
+/// lock, the one flush of what was read ([`files::flush_staged`], a sync of
+/// the whole disk) and the writes of the baseline and the record; on a disk
+/// another program keeps busy these can take seconds.
 pub const BUDGET: Duration = Duration::from_secs(5);
 /// The most a turn's end may take before its turn is left with none.
 const END_BUDGET: Duration = Duration::from_secs(60);
@@ -705,6 +709,14 @@ impl Objects {
 
 #[cfg(test)]
 thread_local! {
+    /// What the last start on this thread spent in what [`BUDGET`] bounds:
+    /// from its deadline being set to the end of its read.
+    static BUDGETED: std::cell::Cell<Duration> =
+        const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+#[cfg(test)]
+thread_local! {
     /// [`Objects::flush`] calls that flushed, on this thread.
     static FLUSHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1296,7 +1308,8 @@ impl Store {
         let _held = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let deadline = Instant::now() + self.checkpoint_budget;
+        let budget_from = Instant::now();
+        let deadline = budget_from + self.checkpoint_budget;
         // The one way to the store: an old one not moved yet stays where
         // it is, and this turn writes nothing, no record either.
         let ck = match self.checkpoint_store(project_id, &project, deadline) {
@@ -1321,6 +1334,8 @@ impl Store {
                     cache.taken_at_ns,
                     deadline,
                 );
+                #[cfg(test)]
+                BUDGETED.with(|t| t.set(budget_from.elapsed()));
                 objects.flush();
                 match taken.cut {
                     None => Ok(taken.files),

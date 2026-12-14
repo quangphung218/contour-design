@@ -7,8 +7,8 @@
 //! it acts in is the one it opened, whatever the path names meanwhile.
 //!
 //! Each test runs its call until a budget is spent or the folder outside
-//! changed, and asserts: nothing outside changed, the call did succeed
-//! some times (a fix that always fails would hold the first part), and
+//! changed, and asserts: nothing outside changed, the call succeeds with
+//! nothing moving (a fix that always fails would hold the first part), and
 //! each success did its work in the project.
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
@@ -26,9 +26,16 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// A thread that swaps `<proj>/<rel>` for a link to `out` and back, holding
 /// each for 20 ms. The real folder waits at `<rel>.aside` meanwhile. A
 /// test holds [`Swapper::hold`] to look at the project while nothing moves.
+///
+/// The swapper goes first at the gate: a test takes it again right after
+/// it let go, and a `Mutex` is not fair, so the swapper could wait seconds
+/// to put the folder back; every call then met the link and none succeeded
+/// (97% of calls on an idle Mac, all of them under `make check`).
 struct Swapper {
     stop: Arc<AtomicBool>,
     gate: Arc<Mutex<()>>,
+    /// The swapper waits for the gate: a test lets it in first.
+    waiting: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     at: PathBuf,
     aside: PathBuf,
@@ -40,10 +47,12 @@ impl Swapper {
         let aside = proj.join(format!("{rel}.aside"));
         let stop = Arc::new(AtomicBool::new(false));
         let gate = Arc::new(Mutex::new(()));
+        let waiting = Arc::new(AtomicBool::new(false));
         let thread = {
-            let (stop, gate, at, aside, out) = (
+            let (stop, gate, waiting, at, aside, out) = (
                 stop.clone(),
                 gate.clone(),
+                waiting.clone(),
                 at.clone(),
                 aside.clone(),
                 out.to_path_buf(),
@@ -51,13 +60,13 @@ impl Swapper {
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let swapped = {
-                        let _g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+                        let _g = Self::first(&gate, &waiting);
                         std::fs::rename(&at, &aside).is_ok()
                             && std::os::unix::fs::symlink(&out, &at).is_ok()
                     };
                     std::thread::sleep(Duration::from_millis(20));
                     if swapped {
-                        let _g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+                        let _g = Self::first(&gate, &waiting);
                         Self::put_back(&at, &aside);
                     }
                     std::thread::sleep(Duration::from_millis(20));
@@ -67,10 +76,19 @@ impl Swapper {
         Self {
             stop,
             gate,
+            waiting,
             thread: Some(thread),
             at,
             aside,
         }
+    }
+
+    /// The swapper's way through the gate: before any test's next hold.
+    fn first<'a>(gate: &'a Mutex<()>, waiting: &AtomicBool) -> MutexGuard<'a, ()> {
+        waiting.store(true, Ordering::SeqCst);
+        let g = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.store(false, Ordering::SeqCst);
+        g
     }
 
     fn put_back(at: &Path, aside: &Path) {
@@ -82,8 +100,12 @@ impl Swapper {
         }
     }
 
-    /// Nothing moves while the guard is held.
+    /// Nothing moves while the guard is held. A swapper waiting for the
+    /// gate takes it first.
     fn hold(&self) -> MutexGuard<'_, ()> {
+        while self.waiting.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
         self.gate.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -173,7 +195,9 @@ impl Case {
     /// then `call` until [`BUDGET`] is spent or the outside changed; after
     /// each success `done` (nothing moving, given the real folder) says
     /// whether the call did its work in the project. Asserts the outside
-    /// is as it was, that some calls succeeded, and that each did its work.
+    /// is as it was, that the call succeeds and does its work with nothing
+    /// moving (once, first: how many calls meet no swap depends on the
+    /// machine's load), and that each success in the race did its work.
     fn race(
         &self,
         swap: &str,
@@ -182,6 +206,13 @@ impl Case {
         mut done: impl FnMut(&Path) -> bool,
     ) {
         let before = snapshot(&self.outside);
+        let real = self.proj.join(swap);
+        set_up(&real);
+        assert!(call(), "the call failed with nothing moving");
+        assert!(
+            done(&real),
+            "the call did not do its work with nothing moving"
+        );
         let swapper = Swapper::start(&self.proj, swap, &self.outside);
         let start = Instant::now();
         let (mut tries, mut oks, mut undone) = (0u32, 0u32, 0u32);
@@ -216,10 +247,9 @@ impl Case {
             names(&before),
             names(&after)
         );
-        assert!(oks > 0, "no call succeeded in {tries} tries");
         assert_eq!(
             undone, 0,
-            "{undone} of {oks} successes did not do their work"
+            "{undone} of {oks} successes in {tries} tries did not do their work"
         );
     }
 }

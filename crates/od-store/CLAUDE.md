@@ -82,10 +82,12 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 19. The Projects poll scans no messages and reads no events: it reads indexes alone, and `messages.run_incomplete`.
     - `src/manage.rs::the_status_queries_read_an_index_alone`, `tests/run_status.rs`
 20. Each agent turn that changes a project file keeps a checkpoint in `<data>/checkpoints/<project id>/`, never in the
-    project folder, bounded (never a failed run); a file over 25 MB is stamped, not kept. Undo/redo put back only a file
-    that holds what the other side left, are refused while a run goes, follow no link, and record a Restore version or
-    trash (invariants 6, 17). One that puts nothing back keeps the turn's state (409): every file that may change changed
-    since (`changed_since`), or only files never put back (over 25 MB, written by the app: `skipped`).
+    project folder, bounded (never a failed run); a file over 25 MB is stamped, not kept. A start's read stops at
+    `checkpoints::BUDGET`; its one flush (`files::flush_staged`, a sync of the whole disk) and record writes come on
+    top. Undo/redo put back only a file that holds what the other side left, are refused while a run goes, follow no
+    link, and record a Restore version or trash (invariants 6, 17). One that puts nothing back keeps the turn's state
+    (409): every file that may change changed since (`changed_since`), or only files never put back (over 25 MB,
+    written by the app: `skipped`).
     - `src/checkpoint_tests.rs`, `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
       `../od-server/tests/checkpoints.rs`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
     - An old `<project>/.checkpoints/` is moved only through `checkpoints::Store::checkpoint_store` (start, undo, redo):
