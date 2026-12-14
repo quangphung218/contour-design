@@ -99,6 +99,19 @@ dbg_macro = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# No symbol table in `od` and `od-desktop` (#580): about 20% of the binary.
+# Panic messages keep their text but stack traces lose function names.
+strip = "symbols"
+
+# The UI WASM (crates/od-ui/index.html, data-cargo-profile-release): "z" is
+# half the size of level 3 and builds faster (#579). Native binaries keep
+# level 3. scripts/wasm-size.sh fails a release build over 9 MB.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+# Never "symbols": it also drops the `target_features` section,
+# and trunk's wasm-opt then rejects the saturating float conversions.
+strip = "debuginfo"
 
 [profile.dev]
 # Trim debuginfo: each worktree target drops from ~14 GB to a few GB, and builds get faster.

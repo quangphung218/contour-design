@@ -88,6 +88,11 @@ jobs:
           # Saved from main only: a pull request's cache serves no other ref
           # and pushed main's caches out of the 10 GB limit (ci.yml).
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # windows-2025 image 20261207 has no unzip; install-action needs it for trunk (14/12, #583).
+      - name: unzip for install-action
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: trunk
@@ -97,6 +102,9 @@ jobs:
       - name: UI bundle (release)
         working-directory: crates/od-ui
         run: trunk build --release
+      - name: UI WASM size
+        shell: bash
+        run: scripts/wasm-size.sh
       - name: Tauri bundle
         working-directory: apps/desktop
         shell: bash

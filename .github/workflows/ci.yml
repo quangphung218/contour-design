@@ -205,9 +205,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # cargo-machete pinned: a new version can report new findings.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: trunk
+          tool: trunk,cargo-machete@0.10.1
       # Downloaded .deb files (scripts/linux-deps.sh, APT_ARCHIVES): the
       # newest saved folder is restored every run; main saves it when apt
       # changed it, also after a failed try, so the next run goes on. A
@@ -244,6 +245,10 @@ jobs:
       # the tree twice. After a dependency change: scripts/workspace-hack.py.
       - name: Workspace hack
         run: scripts/workspace-hack.py --check
+      # A dependency that no source file of its crate uses (#582): reads
+      # the sources only, builds nothing (make machete).
+      - name: Unused dependencies
+        run: make machete
 
   # Linux on every code change; macOS in the full tier, and light on a
   # pull request that changes a crate: the tests of the changed crates and
@@ -460,6 +465,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # windows-2025 image 20261207 has no unzip; install-action needs it for trunk (14/12, #583).
+      - name: unzip for install-action
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: trunk
@@ -506,6 +516,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # windows-2025 image 20261207 has no unzip; install-action needs it for trunk (14/12, #583).
+      - name: unzip for install-action
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: trunk

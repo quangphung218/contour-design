@@ -247,12 +247,19 @@ jobs:
         with:
           key: release-ui
           save-if: ${{ github.event_name == 'workflow_dispatch' }}
+      # windows-2025 image 20261207 has no unzip; install-action needs it for trunk (14/12, #583).
+      - name: unzip for install-action
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: trunk
       - name: UI bundle (release)
         working-directory: crates/od-ui
         run: trunk build --release
+      - name: UI WASM size
+        run: scripts/wasm-size.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui-dist
