@@ -9,7 +9,7 @@ those tests' doc comments.
 - Client state: the shared config copy (`Shell.config`), unsent drafts, window turns.
 - Talks to the daemon over `/api/*` and SSE only (`src/app/api.rs`), and to Tauri via `src/app/desktop.rs`.
 - The state with no browser (chat turns, settings, i18n, mention, …) lives in `../od-ui-model/src`, a crate with no
-  Leptos; `src/lib.rs` re-exports its modules, so `crate::chat` in `src/app` still works. Its tests run natively:
+  Leptos. `src/lib.rs` re-exports its modules, so `crate::chat` in `src/app` still works. Its tests run natively:
   `cargo test -p od-ui-model`. The UI strings (`locales/`) and the guide (`docs/`) stay here.
 
 ## Entry points
