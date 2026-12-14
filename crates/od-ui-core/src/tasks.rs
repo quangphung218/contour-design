@@ -422,10 +422,12 @@ mod tests {
 
     #[test]
     fn every_handler_of_an_event_fired_as_a_field_goes_is_live() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
-        rust_files(&root, &mut files);
-        assert!(files.len() > 20, "the sources were found");
+        for dir in crate::UI_SRC {
+            rust_files(&root.join(dir), &mut files);
+        }
+        assert!(files.len() > 50, "the sources were found");
         let mut found = Vec::new();
         for path in files {
             let src = std::fs::read_to_string(&path).unwrap();
@@ -510,9 +512,12 @@ mod tests {
 
     #[test]
     fn no_effect_tracks_a_memo_without_reading_it() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
-        rust_files(&root, &mut files);
+        for dir in crate::UI_SRC {
+            rust_files(&root.join(dir), &mut files);
+        }
+        assert!(files.len() > 50, "the sources were found");
         let mut found = Vec::new();
         for path in files {
             let src = std::fs::read_to_string(&path).unwrap();

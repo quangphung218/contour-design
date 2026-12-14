@@ -4582,22 +4582,60 @@ name = "od-ui"
 version = "0.2.0-beta.90"
 dependencies = [
  "console_error_panic_hook",
+ "gloo-timers",
+ "js-sys",
+ "leptos",
+ "leptos_router",
+ "od-contracts",
+ "od-ui-core",
+ "od-ui-library",
+ "od-ui-model",
+ "od-ui-studio",
+ "od-workspace-hack",
+ "send_wrapper",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "od-ui-core"
+version = "0.2.0-beta.90"
+dependencies = [
  "gloo-net 0.8.0",
  "gloo-timers",
- "hex",
+ "js-sys",
+ "leptos",
+ "leptos_router",
+ "od-contracts",
+ "od-ui-model",
+ "od-workspace-hack",
+ "send_wrapper",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "od-ui-library"
+version = "0.2.0-beta.90"
+dependencies = [
  "icu_properties",
  "js-sys",
  "leptos",
  "leptos_router",
  "od-contracts",
  "od-testkit",
+ "od-ui-core",
  "od-ui-model",
  "od-workspace-hack",
  "proptest",
- "send_wrapper",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4613,6 +4651,28 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "od-ui-studio"
+version = "0.2.0-beta.90"
+dependencies = [
+ "gloo-timers",
+ "hex",
+ "js-sys",
+ "leptos",
+ "leptos_router",
+ "od-contracts",
+ "od-ui-core",
+ "od-ui-model",
+ "od-workspace-hack",
+ "send_wrapper",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

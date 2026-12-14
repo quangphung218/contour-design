@@ -322,7 +322,7 @@ fn turn(shown: bool) {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(target_arch = "wasm32")]
 mod timer {
     use leptos::prelude::{TimeoutHandle, set_timeout_with_handle};
     use std::time::Duration;
@@ -359,8 +359,9 @@ mod timer {
     }
 }
 
-/// A clock the tests move by hand.
-#[cfg(test)]
+/// A clock the tests move by hand. Native builds are tests only: the tests
+/// of `od-ui` (`notify.rs`) move it too, so it is not `cfg(test)` (#581).
+#[cfg(not(target_arch = "wasm32"))]
 mod timer {
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
@@ -393,6 +394,7 @@ mod timer {
     }
 
     /// From now on a cancelled timer still fires.
+    #[cfg(test)]
     pub fn leak_cancels() {
         LEAKY.with(|l| l.set(true));
     }
@@ -426,8 +428,8 @@ mod timer {
 }
 
 /// The test clock and window, for tests of other modules' paces.
-#[cfg(test)]
-pub(crate) mod clock {
+#[cfg(not(target_arch = "wasm32"))]
+pub mod clock {
     pub use super::timer::{advance, pending};
 
     /// The window turns shown (true) or hidden.

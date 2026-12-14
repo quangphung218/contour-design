@@ -153,6 +153,7 @@ pub(super) fn is_mac() -> bool {
 #[component]
 pub fn AppCommands() -> impl IntoView {
     let shell = Shell::get();
+    let slots = super::AppSlots::get();
     let open_page = use_open_after_click();
     let location = leptos_router::hooks::use_location();
     let last = StoredValue::new(None::<(Command, f64)>);
@@ -173,7 +174,7 @@ pub fn AppCommands() -> impl IntoView {
             Command::NewConversation => {
                 // Outside a Studio, or with a run going (the `+` is off
                 // then too): nothing.
-                if let Some(ctx) = shell.studio.get_untracked() {
+                if let Some(ctx) = slots.studio.get_untracked() {
                     ctx.new_conversation(None);
                 }
             }

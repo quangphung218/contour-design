@@ -1,0 +1,30 @@
+[package]
+name = "od-ui-studio"
+description = "Contour UI Studio: chat, composer, preview and its tools, files, comments and Manual edit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+od-contracts.workspace = true
+od-ui-core.workspace = true
+od-ui-model.workspace = true
+gloo-timers.workspace = true
+hex.workspace = true
+js-sys.workspace = true
+leptos.workspace = true
+leptos_router.workspace = true
+send_wrapper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+od-workspace-hack.workspace = true
+
+[lints]
+workspace = true

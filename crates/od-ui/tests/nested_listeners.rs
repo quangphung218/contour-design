@@ -22,7 +22,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `(file under src, fn the outer element is in, event, pairs, why)`.
 type Kept = (
@@ -146,17 +146,6 @@ const KEPT: &[Kept] = &[
         "a drop on the tree moves files inside the panel; the files panel around it stays",
     ),
 ];
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// The name of a `fn` declared at the start of `line`, if any.
 fn declared_fn(line: &str) -> Option<&str> {
@@ -508,17 +497,11 @@ fn scan_source(src: &str, known: &Components) -> (Vec<Nested>, Components) {
 
 /// `(file, nested pairs)` for every file under `src`.
 fn scan(src: &Path) -> (Vec<(String, Vec<Nested>)>, Components) {
-    let mut files = Vec::new();
-    rust_files(src, &mut files);
-    files.sort();
+    let files = crate::ui_src::rust_files(src);
     let sources: Vec<(String, String)> = files
         .iter()
         .map(|p| {
-            let rel = p
-                .strip_prefix(src)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = crate::ui_src::key(src, p);
             (rel, std::fs::read_to_string(p).unwrap())
         })
         .collect();
@@ -678,7 +661,7 @@ fn a_component_around_its_children_counts_as_its_listener() {
         vec![3]
     );
     // `Modal` wraps its children in the dialog's keydown, not a click.
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/lib_ui.rs");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../od-ui-core/src/lib_ui.rs");
     let (_, lib) = scan_source(
         &std::fs::read_to_string(src).unwrap(),
         &Components::default(),

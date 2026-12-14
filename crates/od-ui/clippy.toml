@@ -1,5 +1,6 @@
 # Clippy reads the nearest clippy.toml only, so this one repeats the
-# workspace's (../../clippy.toml): change both together.
+# workspace's (../../clippy.toml); od-ui-core, od-ui-library and
+# od-ui-studio have a copy: change all of them together.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 

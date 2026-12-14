@@ -2276,7 +2276,7 @@ mod tests {
             }
         }
         // The languages read from `locales/` at run time.
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../od-ui/locales");
         for file in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{e}")) {
             let text = std::fs::read_to_string(file.unwrap_or_else(|e| panic!("{e}")).path())
                 .unwrap_or_else(|e| panic!("{e}"));

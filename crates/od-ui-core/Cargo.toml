@@ -1,0 +1,28 @@
+[package]
+name = "od-ui-core"
+description = "Contour UI shell shared by every screen: the shell context, the daemon API, tasks, icons, menus and the leave guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+od-contracts.workspace = true
+od-ui-model.workspace = true
+gloo-net.workspace = true
+gloo-timers.workspace = true
+js-sys.workspace = true
+leptos.workspace = true
+leptos_router.workspace = true
+send_wrapper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+od-workspace-hack.workspace = true
+
+[lints]
+workspace = true

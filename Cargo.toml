@@ -29,6 +29,9 @@ od-automation = { path = "crates/od-automation" }
 od-mcp-client = { path = "crates/od-mcp-client" }
 od-cli = { path = "crates/od-cli" }
 od-ui-model = { path = "crates/od-ui-model" }
+od-ui-core = { path = "crates/od-ui-core" }
+od-ui-library = { path = "crates/od-ui-library" }
+od-ui-studio = { path = "crates/od-ui-studio" }
 # Tests only: take it as a dev-dependency.
 od-testkit = { path = "crates/od-testkit" }
 # Every crate's dev-dependency: one feature set per dependency in every test
@@ -87,6 +90,98 @@ unicode-normalization = "0.1.26"
 uuid = { version = "1", features = ["v4"] }
 xattr = { version = "1.6", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+# The UI crates (od-ui, od-ui-core, od-ui-library): one version and one
+# `web-sys` feature list for all of them.
+gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
+gloo-timers = { version = "0.4", features = ["futures"] }
+js-sys = "0.3"
+# leptos_macro 0.8.19+ pins server_fn_macro 0.8.12 (syn 3) while
+# server_fn_macro_default 0.8.5 stays on syn 2; od-ui then fails on wasm32
+# (`syn::path::Path: ParseQuote`). .github/dependabot.yml ignores those releases.
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = "0.8"
+send_wrapper = "0.6"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AudioContext",
+    "AudioContextState",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "BaseAudioContext",
+    "BinaryType",
+    "Blob",
+    "BlobPropertyBag",
+    "BroadcastChannel",
+    "CanvasRenderingContext2d",
+    "Clipboard",
+    "ClipboardEvent",
+    "Crypto",
+    "CssStyleDeclaration",
+    "DataTransfer",
+    "DataTransferItem",
+    "DataTransferItemList",
+    "Document",
+    "DomRect",
+    "DragEvent",
+    "Element",
+    "File",
+    "FocusEvent",
+    "FileList",
+    "FormData",
+    "EventSource",
+    "GainNode",
+    "FileSystemEntry",
+    "Headers",
+    "History",
+    "HtmlAnchorElement",
+    "HtmlBodyElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlIFrameElement",
+    "HtmlImageElement",
+    "HtmlInputElement",
+    "HtmlMediaElement",
+    "HtmlTextAreaElement",
+    "IntersectionObserver",
+    "IntersectionObserverEntry",
+    "IntersectionObserverInit",
+    "KeyboardEvent",
+    "Location",
+    "MediaQueryList",
+    "MessageEvent",
+    "MouseEvent",
+    "MutationObserver",
+    "MutationObserverInit",
+    "MutationRecord",
+    "Navigator",
+    "NodeList",
+    "Notification",
+    "NotificationOptions",
+    "NotificationPermission",
+    "OscillatorNode",
+    "OscillatorType",
+    "PointerEvent",
+    "Range",
+    "Request",
+    "RequestInit",
+    "Response",
+    "ResizeObserver",
+    "ResizeObserverEntry",
+    "DomRectReadOnly",
+    "Selection",
+    "Storage",
+    "Touch",
+    "TouchEvent",
+    "TouchList",
+    "Url",
+    "UrlSearchParams",
+    "WebSocket",
+    "WheelEvent",
+    "Window",
+] }
 
 # `apps/desktop/Cargo.toml` copies these lints (it denies `unsafe_code`
 # instead, decision 7): change both together.

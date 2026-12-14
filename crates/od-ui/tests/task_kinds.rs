@@ -23,7 +23,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `(file under src, the tasks that spawn it (`ctx.tasks`, `tasks`…), the
 /// late writes of the task joined by "+", times, why it may stay)`. The
@@ -117,17 +117,6 @@ const WRITES: &[&str] = &[
 
 /// The spawners whose task ends with its owner.
 const SPAWNERS: &[&str] = &[".spawn(", ".promise("];
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// `src` with comments and the inside of string and char literals blanked
 /// (newlines kept), so braces and names in them count for nothing.
@@ -508,17 +497,12 @@ fn unlisted(found: &[Site], kept: &[Kept]) -> Vec<String> {
 
 fn sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    let files = crate::ui_src::rust_files(&src);
     assert!(files.len() > 50, "scanned only {} files", files.len());
     files
         .iter()
         .map(|path| {
-            let rel = path
-                .strip_prefix(&src)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = crate::ui_src::key(&src, path);
             (rel, std::fs::read_to_string(path).unwrap())
         })
         .collect()

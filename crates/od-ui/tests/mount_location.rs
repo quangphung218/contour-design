@@ -72,21 +72,9 @@ const KEPT: &[(&str, usize, &str)] = &[
     ),
 ];
 
-fn scan(root: &Path, dir: &Path, found: &mut BTreeMap<String, usize>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            scan(root, &path, found);
-            continue;
-        }
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
-        let rel = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+fn scan(root: &Path, found: &mut BTreeMap<String, usize>) {
+    for path in crate::ui_src::rust_files(root) {
+        let rel = crate::ui_src::key(root, &path);
         let text: String = std::fs::read_to_string(&path)
             .unwrap()
             .chars()
@@ -103,7 +91,7 @@ fn scan(root: &Path, dir: &Path, found: &mut BTreeMap<String, usize>) {
 fn a_page_reads_its_address_from_the_router() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = BTreeMap::new();
-    scan(&src, &src, &mut found);
+    scan(&src, &mut found);
     let kept: BTreeMap<String, usize> = KEPT
         .iter()
         .map(|(file, n, _)| ((*file).to_owned(), *n))

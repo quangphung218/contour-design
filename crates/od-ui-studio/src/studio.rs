@@ -2050,7 +2050,7 @@ pub fn file_glyph(path: &str) -> Glyph {
 }
 
 /// Whether a key press belongs to a text field rather than the workspace.
-pub(super) fn is_editing(ev: &web_sys::KeyboardEvent) -> bool {
+pub fn is_editing(ev: &web_sys::KeyboardEvent) -> bool {
     is_editing_target(ev.target())
 }
 
@@ -2103,6 +2103,7 @@ fn fail(turn: RwSignal<AssistantTurn>, message: String) {
 #[component]
 pub fn Studio() -> impl IntoView {
     let shell = Shell::get();
+    let slots = super::AppSlots::get();
     let params = use_params_map();
     let project_id = params.with_untracked(|p| p.get("id").unwrap_or_default());
     let load = RwSignal::new(Load::Pending);
@@ -2223,7 +2224,7 @@ pub fn Studio() -> impl IntoView {
     });
     ctx.keep_held_queue();
     // The command palette offers this Studio's commands while it is open.
-    shell.studio.set(Some(ctx));
+    slots.studio.set(Some(ctx));
 
     // Wait for settings so the first turn uses the configured agent.
     let started = StoredValue::new(false);
@@ -2252,7 +2253,7 @@ pub fn Studio() -> impl IntoView {
         ctx.run_stream.set_value(None);
         ctx.project_stream.set_value(None);
         ctx.side.close_stream();
-        shell.studio.set(None);
+        slots.studio.set(None);
     });
 
     // Under 480 px (a phone browser) one pane shows at a time, picked here;

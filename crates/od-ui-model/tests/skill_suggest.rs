@@ -353,8 +353,8 @@ fn skills_without_triggers_are_suggested_by_their_id_and_never_on_chat() {
 
 /// Every skill row is built by `skill_row`, so a skill without `triggers`
 /// gets those of its id wherever the composer lists skills: a `SkillRow {`
-/// literal anywhere under `src` of od-ui-model or od-ui but `mention.rs`
-/// fails here.
+/// literal anywhere under `src` of od-ui-model or of the UI crates
+/// (od-ui, od-ui-core, od-ui-library, od-ui-studio) but `mention.rs` fails here.
 #[test]
 fn skill_rows_are_built_by_skill_row_only() {
     fn walk(dir: &Path, out: &mut Vec<String>) {
@@ -373,8 +373,15 @@ fn skill_rows_are_built_by_skill_row_only() {
         }
     }
     let mut found = Vec::new();
-    // This crate and the app (`od-ui/src`), which builds the composer's rows.
-    for dir in ["src", "../od-ui/src"] {
+    // This crate and the app, which builds the composer's rows; the app is
+    // four crates (#581).
+    for dir in [
+        "src",
+        "../od-ui/src",
+        "../od-ui-core/src",
+        "../od-ui-library/src",
+        "../od-ui-studio/src",
+    ] {
         walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut found);
     }
     assert!(

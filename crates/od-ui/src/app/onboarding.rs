@@ -450,21 +450,6 @@ pub fn AgentPicker(
     }
 }
 
-/// The chosen agent is one Contour no longer runs (a config an older build
-/// saved): says so by name and asks for another. Nothing is saved here;
-/// picking another agent saves as usual. Settings ▸ Agent and the composer.
-#[component]
-pub fn RetiredAgentNotice(#[prop(into)] agent: Signal<Option<String>>) -> impl IntoView {
-    move || {
-        let name = agent.with(|a| a.as_deref().and_then(od_contracts::retired_agent_name))?;
-        Some(view! {
-            <p class="warning-text small" role="status" data-testid="agent-retired">
-                {icon(Glyph::Warning)}{tf(T::AgentRetired, &[name])}
-            </p>
-        })
-    }
-}
-
 /// Detects the agents again (`POST /api/agents/rescan` through
 /// `on_click`); busy while `checking`. Onboarding and Settings ▸ Agent.
 #[component]

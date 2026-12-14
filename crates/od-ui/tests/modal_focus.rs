@@ -73,16 +73,8 @@ fn missing(text: &str) -> Vec<String> {
 }
 
 fn scan(dir: &Path, found: &mut BTreeMap<String, Vec<String>>, dialogs_seen: &mut usize) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            scan(&path, found, dialogs_seen);
-            continue;
-        }
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    for path in crate::ui_src::rust_files(dir) {
+        let name = crate::ui_src::key(dir, &path);
         let text = std::fs::read_to_string(&path).unwrap();
         *dialogs_seen += dialogs(&text);
         let problems = missing(&text);
@@ -161,7 +153,7 @@ fn the_shared_parts_keep_the_focus() {
     let src = |f: &str| {
         std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/app")
+                .join("../od-ui-core/src")
                 .join(f),
         )
         .unwrap()

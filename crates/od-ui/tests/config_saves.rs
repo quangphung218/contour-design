@@ -15,7 +15,7 @@
 //! choose do not hide a call. It does not follow a future kept in a
 //! variable and dropped later.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The saves that return the daemon's refusal.
 const SAVES: [&str; 2] = ["save_config", "add_recent_dir"];
@@ -210,32 +210,16 @@ fn dropped(src: &str) -> Vec<String> {
     found
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
 #[test]
 fn no_refused_settings_save_is_silent() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
+    let files = crate::ui_src::rust_files(&src);
     assert!(files.len() > 50, "scanned only {} files", files.len());
     let mut problems = Vec::new();
     let mut calls = 0;
     for path in files {
         let text = std::fs::read_to_string(&path).unwrap();
-        let rel = path
-            .strip_prefix(&src)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = crate::ui_src::key(&src, &path);
         calls += SAVES
             .iter()
             .map(|n| mask(&text).matches(&format!(".{n}(")).count())

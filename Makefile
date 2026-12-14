@@ -75,7 +75,7 @@ clippy: ui-dist
 	cargo clippy --workspace --all-targets -- -D warnings
 
 clippy-wasm:
-	cargo clippy -p od-ui --target $(WASM_TARGET) -- -D warnings
+	cargo clippy -p od-ui -p od-ui-core -p od-ui-library -p od-ui-studio --target $(WASM_TARGET) -- -D warnings
 
 licenses: ## Regenerate THIRD-PARTY-LICENSES and NOTICE "Modified files" (needs an open-design checkout, OPEN_DESIGN)
 	@scripts/licenses.py write

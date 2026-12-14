@@ -16,7 +16,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// `(file under src, enclosing fn, times, why it may stay)`.
 const KEPT: &[(&str, &str, usize, &str)] = &[
@@ -42,17 +42,6 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
 
 /// The raw timer waits.
 const WAITS: &[&str] = &["TimeoutFuture", "future::sleep"];
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).unwrap() {
-        let p = e.unwrap().path();
-        if p.is_dir() {
-            rust_files(&p, out);
-        } else if p.extension().is_some_and(|x| x == "rs") {
-            out.push(p);
-        }
-    }
-}
 
 /// `src` with comments and the insides of string and char literals
 /// blanked out (same length, newlines kept).
@@ -369,16 +358,10 @@ fn scan(files: &[(String, String)]) -> (BTreeMap<(String, String), usize>, Vec<S
 
 fn src_files() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut paths = Vec::new();
-    rust_files(&src, &mut paths);
-    paths
+    crate::ui_src::rust_files(&src)
         .iter()
         .map(|p| {
-            let rel = p
-                .strip_prefix(&src)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = crate::ui_src::key(&src, p);
             (rel, std::fs::read_to_string(p).unwrap())
         })
         .collect()

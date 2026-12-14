@@ -4,10 +4,10 @@
 //! Generate); and templates the user saved from a project.
 
 use super::api;
-use super::export_menu::download;
-use super::files_panel::anchor_style;
+use super::downloads::download;
 use super::icons::{Glyph, icon};
 use super::lazy_frame::LazyFrame;
+use super::lib_ui::anchor_style;
 use super::lib_ui::{KindLabel, Modal, PageHead, SearchBox, copy_text, query_param};
 use super::menu_scrim::MenuScrim;
 use super::tasks::{Tasks, live};

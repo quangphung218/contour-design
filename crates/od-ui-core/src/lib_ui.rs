@@ -3,7 +3,7 @@
 
 use super::icons::{Glyph, icon};
 use super::tasks::{Tasks, live};
-use crate::i18n::{T, t};
+use crate::i18n::{T, t, tf};
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use serde::de::DeserializeOwned;
@@ -275,7 +275,7 @@ pub fn MoreMenu(
     pressed: bool,
     #[prop(optional)] button_ref: Option<NodeRef<leptos::html::Button>>,
     /// Placed beside the button in window coordinates
-    /// ([`anchor_style`](super::files_panel::anchor_style)): a menu in a
+    /// ([`anchor_style`]): a menu in a
     /// box that scrolls or clips. Not in `.preview` (see `menu_class`).
     #[prop(optional)]
     anchored: bool,
@@ -291,7 +291,7 @@ pub fn MoreMenu(
                 aria-haspopup="menu" aria-expanded=move || open.get().to_string()
                 on:click=move |ev| {
                     if anchored {
-                        style.set(super::files_panel::anchor_style(&ev, false));
+                        style.set(anchor_style(&ev, false));
                     }
                     open.update(|o| *o = !*o);
                 }>
@@ -522,6 +522,55 @@ pub fn localized(v: &serde_json::Value) -> Option<String> {
         _ => None,
     }
     .filter(|s| !s.trim().is_empty())
+}
+
+/// Inline style placing a menu under (or, near the bottom of the window,
+/// over) the control that opened it, aligned to its right edge unless
+/// `left`. Fixed, so scrolling lists and tab bars do not clip it.
+pub fn anchor_style(ev: &web_sys::MouseEvent, left: bool) -> String {
+    let Some(el) = ev
+        .current_target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+    else {
+        return String::new();
+    };
+    let r = el.get_bounding_client_rect();
+    let (w, h) = web_sys::window()
+        .map(|w| {
+            let num = |v: Result<wasm_bindgen::JsValue, _>| {
+                v.ok().and_then(|v| v.as_f64()).unwrap_or(0.0)
+            };
+            (num(w.inner_width()), num(w.inner_height()))
+        })
+        .unwrap_or((0.0, 0.0));
+    let vertical = if r.bottom() + 320.0 > h && r.top() > 320.0 {
+        // `top: auto` too: `.menu` sets a `top`, and with both the menu
+        // is stretched between them, off the bottom of the window.
+        format!("top:auto;bottom:{}px", h - r.top() + 6.0)
+    } else {
+        format!("top:{}px", r.bottom() + 6.0)
+    };
+    let horizontal = if left {
+        format!("left:{}px", r.left())
+    } else {
+        format!("right:{}px", w - r.right())
+    };
+    format!("position:fixed;{vertical};{horizontal}")
+}
+
+/// The chosen agent is one Contour no longer runs (a config an older build
+/// saved): says so by name and asks for another. Nothing is saved here;
+/// picking another agent saves as usual. Settings ▸ Agent and the composer.
+#[component]
+pub fn RetiredAgentNotice(#[prop(into)] agent: Signal<Option<String>>) -> impl IntoView {
+    move || {
+        let name = agent.with(|a| a.as_deref().and_then(od_contracts::retired_agent_name))?;
+        Some(view! {
+            <p class="warning-text small" role="status" data-testid="agent-retired">
+                {icon(Glyph::Warning)}{tf(T::AgentRetired, &[name])}
+            </p>
+        })
+    }
 }
 
 #[cfg(test)]

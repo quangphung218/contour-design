@@ -233,7 +233,7 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "the text of a memory note, not a file",
     ),
     (
-        "crates/od-ui/src/app/native_shell.rs",
+        "crates/od-ui-core/src/native_shell.rs",
         "p.eq_ignore_ascii_case(s)",
         Rule::FoldedCompare,
         "a URL scheme, not a file",
@@ -315,7 +315,7 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "moves a file back to the name it had on disk a moment ago",
     ),
     (
-        "crates/od-ui/src/app/api.rs",
+        "crates/od-ui-core/src/api.rs",
         "self.message.to_lowercase().contains(&hint.to_lowercase())",
         Rule::LowercaseKey,
         "finds a hint in an error message, not a file",

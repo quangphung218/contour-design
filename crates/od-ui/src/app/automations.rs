@@ -5,8 +5,8 @@
 
 use super::icons::{Glyph, icon};
 use super::lib_ui::PageHead;
+use super::lib_ui::RetiredAgentNotice;
 use super::manage::local_time;
-use super::onboarding::RetiredAgentNotice;
 use super::tasks::{Tasks, live};
 use super::{Shell, api};
 use crate::i18n::{T, t, tf};
