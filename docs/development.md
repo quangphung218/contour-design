@@ -94,6 +94,16 @@ packages. `scripts/linux-deps.sh` installs the same packages that CI uses.
   script writes: a missing feature, or a feature that no crate asks for any
   more. A new crate takes `od-workspace-hack.workspace = true` under
   `[dev-dependencies]`.
+- **No unused dependencies.** The CI lint job runs `make machete`
+  (cargo-machete). It fails when no source file of a crate uses one of its
+  dependencies. It skips `od-workspace-hack`, which only turns on features.
+  For a dependency that only a macro uses, add it to `ignored` under
+  `[package.metadata.cargo-machete]` in the crate's Cargo.toml.
+- **Release profiles.** The release profile strips the symbol table from
+  `od` and `od-desktop`. The UI WASM uses the `wasm-release` profile
+  (`opt-level = "z"`, selected in `crates/od-ui/index.html`).
+  `scripts/wasm-size.sh` fails a release UI build over 9 MB. `make ui-release`
+  and every workflow that runs `trunk build --release` run it.
 - **One test binary per crate** for od-server, od-render-cdp, od-cli,
   od-ui, and od-runtime. Every test binary links the whole tree again. So
   `tests/it.rs` takes each file in `tests/` as a module (`autotests = false`).
@@ -107,7 +117,7 @@ packages. `scripts/linux-deps.sh` installs the same packages that CI uses.
 - `make ui-dist` builds the UI bundle `crates/od-ui/dist` once (debug,
   ~76 MB of WASM). Later builds reuse it. If the bundle is a CI stand-in from
   `make ui-dist-stub`, `make ui-dist` builds over it. Release bundles always
-  rebuild it with `trunk build --release` (~12 MB).
+  rebuild it with `trunk build --release` (~8 MB, profile `wasm-release`).
 
 When you run `cargo` directly, export the same target dir first. Then cargo
 shares the build with `make`:
