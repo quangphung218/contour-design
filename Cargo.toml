@@ -205,6 +205,9 @@ strip = "symbols"
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
+# Fat LTO merges the generic copies each UI crate keeps (#581): the
+# wasm is ~10% smaller than with thin LTO; the final link takes ~40 s more.
+lto = "fat"
 # Never "symbols": it also drops the `target_features` section,
 # and trunk's wasm-opt then rejects the saturating float conversions.
 strip = "debuginfo"
