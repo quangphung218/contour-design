@@ -503,7 +503,7 @@ you call `cargo` directly, export
 
 **Fix:** decrease the number of parallel jobs: `CARGO_BUILD_JOBS=2 make check`.
 
-### The release app is much larger than 130 MB
+### The release app is much larger than 110 MB
 
 **Cause:** the UI was built in debug mode (~76 MB of WASM instead of
 ~8 MB).
