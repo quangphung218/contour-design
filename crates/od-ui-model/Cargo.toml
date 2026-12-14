@@ -1,0 +1,28 @@
+[package]
+name = "od-ui-model"
+description = "Contour UI state with no browser: the od-ui modules that compile and test natively, without Leptos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+autotests = false
+
+[dependencies]
+od-contracts.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+od-content.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+od-workspace-hack.workspace = true
+
+# tests/it.rs holds every integration test file.
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[lints]
+workspace = true

@@ -4589,12 +4589,11 @@ dependencies = [
  "js-sys",
  "leptos",
  "leptos_router",
- "od-content",
  "od-contracts",
  "od-testkit",
+ "od-ui-model",
  "od-workspace-hack",
  "proptest",
- "pulldown-cmark",
  "send_wrapper",
  "serde",
  "serde_json",
@@ -4602,6 +4601,18 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "od-ui-model"
+version = "0.2.0-beta.90"
+dependencies = [
+ "od-content",
+ "od-contracts",
+ "od-workspace-hack",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4659,6 +4670,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rmcp",
  "rustix",
+ "scopeguard",
  "security-framework-sys",
  "semver",
  "serde",

@@ -56,9 +56,12 @@ for f in files:
 # depending on none of the readers would miss it).
 readers = {
     "content/": ["od-content", "od-preview", "od-cli", "od-server", "od-export",
-                 "od-render-cdp", "od-ui"],
+                 "od-render-cdp", "od-ui", "od-ui-model"],
     "bridges/": ["od-preview", "od-render-cdp"],
     "crates/od-content/prompts/": ["od-render-cdp"],
+    # od-ui-model: i18n and intent tests read the strings and the guide of od-ui.
+    "crates/od-ui/locales/": ["od-ui-model"],
+    "crates/od-ui/docs/": ["od-ui-model"],
     # od-runtime: the_readmes_count_every_built_in_agent.
     "README.md": ["od-runtime"],
     "README.vi.md": ["od-runtime"],

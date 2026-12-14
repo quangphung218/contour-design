@@ -3,8 +3,8 @@
 ## Start here
 
 - Map: `docs/architecture.md` (processes, crates, main flow, where state lives).
-- Before changing a subsystem, read its `CLAUDE.md`: `crates/od-ui`, `crates/od-server`, `crates/od-runtime`,
-  `crates/od-store`, `crates/od-render-cdp`, `apps/desktop`.
+- Before changing a subsystem, read its `CLAUDE.md`: `crates/od-ui` (also for `crates/od-ui-model`, its state with
+  no Leptos), `crates/od-server`, `crates/od-runtime`, `crates/od-store`, `crates/od-render-cdp`, `apps/desktop`.
 - In your plan, list which of its invariants your change touches and the guard tests you will run.
 
 ## Rules

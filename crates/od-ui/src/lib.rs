@@ -1,39 +1,13 @@
 //! Contour UI (spec 5.3): a Leptos CSR app compiled to WASM by trunk and
-//! served by the daemon. Pure state lives in the top-level modules and is
-//! tested natively; the browser-only parts live under [`app`].
+//! served by the daemon. Pure state lives in the crate `od-ui-model` and is
+//! tested natively there; the browser-only parts live under [`app`].
+//! The model's modules keep their old paths (`crate::fuzzy`, `od_ui::chat`).
 
-pub mod brand_step;
-pub mod byok;
-pub mod chat;
-pub mod comment_board;
-pub mod events;
-pub mod file_tree;
-pub mod fuzzy;
-pub mod guide;
-pub mod handoff;
-pub mod highlight;
-pub mod i18n;
-pub mod intent;
-pub mod jury_replay;
-pub mod manual_model;
-pub mod markdown;
-pub mod media_error;
-pub mod media_row;
-pub mod memory_toast;
-pub mod mention;
-pub mod models;
-pub mod preview_bridge;
-pub mod project_panel;
-pub mod question_form;
-pub mod schedule;
-pub mod scroll_follow;
-pub mod settings;
-pub mod sketch_model;
-pub mod speaker_notes;
-pub mod template_find;
-pub mod toolbox;
-pub mod turns;
-pub mod usage;
-pub mod workspace;
+pub use od_ui_model::{
+    brand_step, byok, chat, comment_board, events, file_tree, fuzzy, guide, handoff, highlight,
+    i18n, intent, jury_replay, manual_model, markdown, media_error, media_row, memory_toast,
+    mention, models, preview_bridge, project_panel, question_form, schedule, scroll_follow,
+    settings, sketch_model, speaker_notes, template_find, toolbox, turns, usage, workspace,
+};
 
 pub mod app;

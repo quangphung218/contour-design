@@ -9,6 +9,7 @@ autotests = false
 
 [dependencies]
 od-contracts.workspace = true
+od-ui-model.workspace = true
 hex.workspace = true
 sha2.workspace = true
 console_error_panic_hook = "0.1"
@@ -20,7 +21,6 @@ js-sys = "0.3"
 # (`syn::path::Path: ParseQuote`). .github/dependabot.yml ignores those releases.
 leptos = { version = "0.8", features = ["csr"] }
 leptos_router = "0.8"
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 send_wrapper = "0.6"
 serde.workspace = true
 serde_json.workspace = true
@@ -106,7 +106,6 @@ web-sys = { version = "0.3", features = [
 ] }
 
 [dev-dependencies]
-od-content.workspace = true
 # Unicode's properties, to check the hidden-character table (native tests only).
 icu_properties = "2.1"
 # `od_testkit::config`: the proptest set-up (`plugins_page.rs` hidden characters, native tests only).

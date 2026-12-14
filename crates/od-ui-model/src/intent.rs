@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(Chip::Deck.title_noun(), "slide deck");
         set_locale(Locale::En);
         // One entry per chip in every language, none empty.
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../od-ui/locales");
         let mut texts = vec![
             (
                 "en".to_owned(),

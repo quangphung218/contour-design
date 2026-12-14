@@ -8,6 +8,9 @@ those tests' doc comments.
 - Every screen: Home, Studio (chat, preview, files, comments, Manual edit), Settings, Library.
 - Client state: the shared config copy (`Shell.config`), unsent drafts, window turns.
 - Talks to the daemon over `/api/*` and SSE only (`src/app/api.rs`), and to Tauri via `src/app/desktop.rs`.
+- The state with no browser (chat turns, settings, i18n, mention, …) lives in `../od-ui-model/src`, a crate with no
+  Leptos; `src/lib.rs` re-exports its modules, so `crate::chat` in `src/app` still works. Its tests run natively:
+  `cargo test -p od-ui-model`. The UI strings (`locales/`) and the guide (`docs/`) stay here.
 
 ## Entry points
 - Shell and config: `src/app/mod.rs:Shell::save_config`, `Shell::reload_config`, `Shell::add_recent_dir`.
@@ -20,14 +23,14 @@ those tests' doc comments.
 1. Work the user asked for (send, save, upload, delete) runs to its end after the screen goes; only the UI part is
    guarded. Raw spawners are banned in `clippy.toml`.
    - `src/app/tasks.rs::work_runs_to_its_end_after_the_screen_went_and_ui_does_not`, `tests/task_kinds.rs` (scan)
-2. A config save sends only the changed leaves (`src/settings.rs:AppConfig::patch_since`), a dropped key as `null`;
-   never the whole copy.
-   - `src/settings.rs::patch_since_sends_only_changed_keys`, `::patch_since_clears_dropped_keys`
+2. A config save sends only the changed leaves (`../od-ui-model/src/settings.rs:AppConfig::patch_since`), a dropped
+   key as `null`; never the whole copy.
+   - `../od-ui-model/src/settings.rs::patch_since_sends_only_changed_keys`, `::patch_since_clears_dropped_keys`
 3. `next` is built from `shell.config` right before the call; a failed PUT reloads from the daemon. A write the user
    asked for is never silent: its failure is shown, and an unreadable settings file shows one notice on every page.
    - `tests/config_saves.rs` (scan), `tests/dropped_writes.rs` (scan), e2e `e2e/qa/settings.qa.mjs:"SET-15"`, `e2e/c2.e2e.mjs`
 4. Config requests take a turn when called and send in call order; only the last turn writes the copy.
-   - `src/turns.rs::a_reload_waits_for_the_save_before_it`, `::a_turn_dropped_before_it_came_is_skipped`
+   - `../od-ui-model/src/turns.rs::a_reload_waits_for_the_save_before_it`, `::a_turn_dropped_before_it_came_is_skipped`
 5. Every way out that would drop a draft asks the leave guard (`use_leave`, `leave_then` for a new exit: menu, toast,
    restart). A handler opens a page with `use_open_after_click`; no element listens for an event an element inside it
    listens for too; the menu and its key run once per press.
