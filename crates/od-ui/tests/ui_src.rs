@@ -76,3 +76,22 @@ fn the_split_crates_files_keep_their_app_names() {
     let core = split_roots()[0].join("tasks.rs");
     assert_eq!(key(&app, &core), "tasks.rs");
 }
+
+/// `split_roots` names every crate split from od-ui (`od-ui-*` in `crates/`
+/// but od-ui-model, which has no view): one left out would leave every scan
+/// here blind to it, with no failure.
+#[test]
+fn the_split_roots_are_every_split_crate() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut on_disk: Vec<PathBuf> = std::fs::read_dir(&crates)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("od-ui-") && n != "od-ui-model")
+        .map(|n| crates.join(n).join("src"))
+        .collect();
+    on_disk.sort();
+    let mut listed = split_roots().to_vec();
+    listed.sort();
+    assert_eq!(listed, on_disk);
+}

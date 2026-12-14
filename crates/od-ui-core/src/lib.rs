@@ -35,6 +35,26 @@ const UI_SRC: [&str; 4] = [
     "od-ui/src",
 ];
 
+/// `UI_SRC` names the `src` of every UI crate in `crates/` (`od-ui` and
+/// `od-ui-*` but od-ui-model, which has no view): a crate left out would
+/// leave the scans of `tasks` and `focus` blind to it, with no failure.
+#[cfg(test)]
+#[test]
+fn ui_src_names_every_ui_crate() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut on_disk: Vec<String> = std::fs::read_dir(&crates)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| (n == "od-ui" || n.starts_with("od-ui-")) && n != "od-ui-model")
+        .map(|n| format!("{n}/src"))
+        .collect();
+    on_disk.sort();
+    let mut listed = UI_SRC.map(String::from).to_vec();
+    listed.sort();
+    assert_eq!(listed, on_disk, "UI_SRC and the UI crates in crates/");
+}
+
 use i18n::{T, t, tf};
 
 /// Product name shown in the UI (docs/brand.md).
