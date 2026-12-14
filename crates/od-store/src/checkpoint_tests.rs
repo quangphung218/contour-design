@@ -879,9 +879,9 @@ fn a_project_deleted_while_its_checkpoint_is_taken_waits_for_it() {
 
 /// A project whose start does not fit in the budget gets a checkpoint in
 /// a few turns: what each start read stays the baseline, the next reads
-/// the rest; no start reads past the budget (#525 🔴 2). The flush and the
-/// record writes after the read are not timed: they sync the whole disk,
-/// which other programs keep busy (4.97 s on a CI runner, 14/12).
+/// the rest; no start reads past the budget (#525 🔴 2). Timed: the read
+/// and each blob's sync; not the one sync of the `objects` folder and the
+/// record writes after it.
 #[test]
 fn a_project_too_large_for_one_start_gets_its_checkpoint_in_a_few_turns() {
     let budget = Duration::from_millis(400);
@@ -933,9 +933,9 @@ fn a_project_too_large_for_one_start_gets_its_checkpoint_in_a_few_turns() {
     );
 }
 
-/// A start that reads new files syncs none one by one: it flushes them
-/// once, before its record names them (`F_FULLFSYNC` costs about 4 ms a
-/// file on a Mac: 1,200 files filled the budget).
+/// A start that reads new files flushes `objects` once, before its record
+/// names them; the files themselves are synced with no `F_FULLFSYNC` each
+/// (about 4 ms a file on a Mac: 1,200 files filled the budget).
 #[test]
 fn a_start_flushes_its_new_bytes_once() {
     let mut c = Case::new();
@@ -953,6 +953,191 @@ fn a_start_flushes_its_new_bytes_once() {
         0,
         "the end read nothing new: nothing to flush"
     );
+}
+
+/// What a checkpoint synced on this thread since `from`.
+fn synced_since(from: usize) -> Vec<PathBuf> {
+    SYNCED.with(|s| s.borrow()[from..].to_vec())
+}
+
+fn synced_now() -> usize {
+    SYNCED.with(|s| s.borrow().len())
+}
+
+/// The blobs in the store's `objects`, by path.
+fn blob_paths(c: &Case) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = unwrap(fs::read_dir(c.ck().dir().join(OBJECTS)))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A start syncs its own files, never the whole disk (a busy disk made
+/// that take seconds, 14/12): each new blob once, before it takes its
+/// name; then `objects` once, after the last blob (its names); and each
+/// folder a new folder was made in (`<data>`, `checkpoints`, the store).
+/// An end syncs only the blob it read new, and `objects`.
+#[test]
+fn a_start_syncs_each_new_blob_once_and_its_folders() {
+    let mut c = Case::new();
+    for i in 0..5 {
+        c.put(&format!("f{i}.css"), format!("{i}").as_bytes());
+        age(&c, &format!("f{i}.css"));
+    }
+    let from = synced_now();
+    let run = c.begin();
+    let synced = synced_since(from);
+    let blobs = blob_paths(&c);
+    assert_eq!(blobs.len(), 5);
+    for blob in &blobs {
+        let times = synced.iter().filter(|p| *p == blob).count();
+        assert_eq!(times, 1, "{blob:?} synced {times} times: {synced:?}");
+    }
+    let objects = c.ck().dir().join(OBJECTS);
+    let at = |p: &Path| synced.iter().position(|s| s == p);
+    let folder_at = at(&objects).unwrap_or_else(|| panic!("objects not synced: {synced:?}"));
+    assert!(
+        blobs.iter().all(|b| at(b) < Some(folder_at)),
+        "objects synced before a blob: {synced:?}"
+    );
+    let checkpoints = c.data.join(STORE_ROOT);
+    for made_in in [c.data.clone(), checkpoints.clone(), c.ck().dir()] {
+        let made_at = at(&made_in).unwrap_or_else(|| panic!("{made_in:?} not synced: {synced:?}"));
+        assert!(
+            blobs.iter().all(|b| at(b) > Some(made_at)),
+            "a blob synced before {made_in:?}: {synced:?}"
+        );
+    }
+    assert_eq!(synced.len(), 5 + 1 + 3, "{synced:?}");
+
+    c.put("f9.css", b"new");
+    let from = synced_now();
+    c.end(&run);
+    let synced = synced_since(from);
+    let new = c
+        .ck()
+        .dir()
+        .join(OBJECTS)
+        .join(hex::encode(Sha256::digest(b"new")));
+    assert_eq!(synced, [new, objects], "the end synced only what it wrote");
+}
+
+/// A move of an old store (#565) syncs each blob it copies, then
+/// `objects`, before the record that names them is written and the old
+/// store goes.
+#[test]
+fn a_move_syncs_each_blob_it_copies_before_the_old_store_goes() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    c.seeded_turn();
+    c.make_legacy();
+    let old: Vec<String> = unwrap(fs::read_dir(
+        folder.path().join(CHECKPOINT_ROOT).join(OBJECTS),
+    ))
+    .flatten()
+    .map(|e| e.file_name().to_string_lossy().into_owned())
+    .collect();
+    assert!(!old.is_empty());
+    let from = synced_now();
+    c.turn(|c| c.put("other.css", b"o{}"));
+    assert!(!folder.path().join(CHECKPOINT_ROOT).exists(), "not moved");
+    let synced = synced_since(from);
+    let objects = c.ck().dir().join(OBJECTS);
+    let first_folder = synced
+        .iter()
+        .position(|p| *p == objects)
+        .unwrap_or_else(|| panic!("objects not synced: {synced:?}"));
+    for digest in &old {
+        let blob = objects.join(digest);
+        let at = synced.iter().position(|p| *p == blob);
+        assert!(
+            at.is_some_and(|at| at < first_folder),
+            "{digest} not synced before objects: {synced:?}"
+        );
+    }
+}
+
+/// A sync that fails (a blob's, a folder's) is logged and the checkpoint
+/// kept, as a flush that failed was: the turn still undoes.
+#[test]
+fn a_sync_that_fails_keeps_the_checkpoint() {
+    for folder in [false, true] {
+        let mut c = Case::new();
+        c.put("a.css", b"a{}");
+        age(&c, "a.css");
+        let fails = if folder {
+            &FOLDER_SYNC_FAILS
+        } else {
+            &BLOB_SYNC_FAILS
+        };
+        fails.with(|f| f.set(true));
+        let from = synced_now();
+        let run = c.turn(|c| c.put("a.css", b"b{}"));
+        let synced = synced_since(from);
+        fails.with(|f| f.set(false));
+        let cp = unwrap(c.store.turn_checkpoint(&run));
+        assert_eq!(cp.state, CheckpointState::Done, "folder {folder}");
+        if folder {
+            assert!(
+                synced
+                    .iter()
+                    .all(|p| p.parent() == Some(&*c.ck().dir().join(OBJECTS))),
+                "a folder synced: {synced:?}"
+            );
+        } else {
+            assert!(
+                synced.iter().all(|p| p.is_dir()),
+                "a blob synced: {synced:?}"
+            );
+        }
+        let undone = unwrap(c.store.undo_turn(&run, None));
+        assert!(
+            undone.skipped.is_empty(),
+            "folder {folder}: {:?}",
+            undone.skipped
+        );
+        assert_eq!(
+            c.read("a.css").as_deref(),
+            Some(&b"a{}"[..]),
+            "folder {folder}"
+        );
+    }
+}
+
+/// Each blob's sync is spent from the budget: a start whose syncs are slow
+/// reads fewer files, and the next turns read the rest, as with a slow read.
+#[test]
+fn a_blobs_sync_is_spent_from_the_budget() {
+    let budget = Duration::from_millis(400);
+    let mut c = Case::new();
+    c.store = c.store.with_checkpoint_budget(budget);
+    for i in 0..20 {
+        c.put(&format!("f{i:02}.css"), format!("{i}").as_bytes());
+        age(&c, &format!("f{i:02}.css"));
+    }
+    SYNC_TAKES.with(|t| t.set(Duration::from_millis(100)));
+    BUDGETED.with(|t| t.set(Duration::ZERO));
+    let run = c.begin();
+    let spent = BUDGETED.with(std::cell::Cell::get);
+    SYNC_TAKES.with(|t| t.set(Duration::ZERO));
+    c.end(&run);
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(
+        cp.state,
+        CheckpointState::None,
+        "20 syncs of 100 ms fit in 400 ms"
+    );
+    assert_eq!(cp.reason.as_deref(), Some(NoCheckpoint::Slow.as_str()));
+    let read = read_baseline(&c.ck()).files.len();
+    assert!((1..20).contains(&read), "{read} files read");
+    assert!(spent >= budget, "the syncs were not timed: {spent:?}");
+    assert!(spent < budget + Duration::from_secs(2), "{spent:?}");
 }
 
 /// A blob a crash left short (not synced one by one) under its digest's
