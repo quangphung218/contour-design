@@ -13,6 +13,7 @@ All notable changes to Contour are recorded here. The format follows
 - The app's UI code is half the size (15.7 MB to 7.6 MB), so updates download less (#579, #583).
 - The desktop app binary has no symbol table, about 20% smaller on disk; crash traces lose function names (#580, #583).
 - Two unused Rust dependencies are gone, and CI now fails on a new unused dependency (#582, #583).
+- The UI's state code is its own crate, so a release UI build takes about 12% less time and its tests build without Leptos (#581, #584).
 
 ## [0.2.0-beta.90] - 2026-12-10
 
