@@ -30,6 +30,12 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
+
+/// How long `od project duplicate` waits for the daemon: the copy's flush
+/// syncs the whole disk (`od_store::files::flush_staged`), past 120 s on a
+/// busy runner. As long as an export (`Client::post_download`).
+const DUPLICATE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Parser)]
 #[command(
@@ -576,10 +582,11 @@ fn project(client: &Client, cmd: ProjectCommand, json: bool) -> anyhow::Result<(
             println!("deleted {id}");
         }
         ProjectCommand::Duplicate { id, name } => {
-            let res: DuplicateProjectResponse = client.send_json(
+            let res: DuplicateProjectResponse = client.send_json_for(
                 "POST",
                 &["api", "projects", &id, "duplicate"],
                 &DuplicateProjectRequest { name },
+                DUPLICATE_TIMEOUT,
             )?;
             if json {
                 return print_json(&res);
