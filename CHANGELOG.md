@@ -14,6 +14,7 @@ All notable changes to Contour are recorded here. The format follows
 - The desktop app binary has no symbol table, about 20% smaller on disk; crash traces lose function names (#580, #583).
 - Two unused Rust dependencies are gone, and CI now fails on a new unused dependency (#582, #583).
 - The UI's state code is its own crate, so a release UI build takes about 12% less time and its tests build without Leptos (#581, #584).
+- The UI is four crates built side by side, so a release UI build takes about 29% less time (#581, #586).
 
 ## [0.2.0-beta.90] - 2026-12-10
 
