@@ -5,6 +5,12 @@ dist = "dist"
 public_url = "/"
 filehash = true
 
+[watch]
+# `trunk serve` (make dev) watches only this crate by default. The pure UI
+# state moved to ../od-ui-model (#581): watch it too, or edits there do not
+# rebuild the page. An explicit list replaces the default, so "." stays.
+watch = [".", "../od-ui-model"]
+
 [serve]
 # `trunk serve` for UI work: API calls go to a daemon on the default port.
 port = 8080
