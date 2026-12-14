@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- An agent turn starts without waiting for the whole disk to sync; `od project duplicate` waits for a slow copy (#588).
+
 ### Changed
 
 - The app's UI code is half the size (15.7 MB to 7.6 MB), so updates download less (#579, #583).
