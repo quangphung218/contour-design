@@ -85,8 +85,22 @@ impl Dir {
     /// # Errors
     /// As [`Dir::open`], and the `mkdir`'s (`base` must be there).
     pub fn open_made(base: &Path, dirs: &Path) -> std::io::Result<Self> {
+        Self::open_made_each(base, dirs, |_| Ok(()))
+    }
+
+    /// [`Dir::open_made`], calling `made` with the folder each new one was
+    /// made in, right after it was made (a caller syncs it: the new name
+    /// is on the disk). Not for a folder another writer made meanwhile.
+    ///
+    /// # Errors
+    /// As [`Dir::open_made`], and `made`'s.
+    pub fn open_made_each(
+        base: &Path,
+        dirs: &Path,
+        made: impl FnMut(&Self) -> std::io::Result<()>,
+    ) -> std::io::Result<Self> {
         let names = folders(dirs)?;
-        Self::open_made_names(base, &names)
+        Self::open_made_names(base, &names, made)
     }
 
     /// The folder holding `rel` under `base`, and `rel`'s last name.
@@ -129,15 +143,20 @@ impl Dir {
 
     /// [`Dir::open_names`], making each folder not there through the one
     /// above it ([`Dir::make_dir`]).
-    fn open_made_names(base: &Path, names: &[&OsStr]) -> std::io::Result<Self> {
+    fn open_made_names(
+        base: &Path,
+        names: &[&OsStr],
+        mut made: impl FnMut(&Self) -> std::io::Result<()>,
+    ) -> std::io::Result<Self> {
         let mut dir = Self::open_names(base, &[])?;
         for name in names {
             dir = match dir.child(name) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     match dir.make_dir(name) {
+                        Ok(()) => made(&dir)?,
                         // Made meanwhile by another writer: open it.
-                        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
-                        _ => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e),
                     }
                     dir.child(name)?
                 }
@@ -145,6 +164,35 @@ impl Dir {
             };
         }
         Ok(dir)
+    }
+
+    /// Puts its entries (names made, renamed or removed in it) on the
+    /// disk: `fsync` of the folder. On macOS this reaches the drive, not
+    /// its cache (`F_FULLFSYNC` does that). Windows cannot sync a folder:
+    /// nothing is done there.
+    ///
+    /// # Errors
+    /// The `fsync`'s.
+    pub fn sync(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        nix::unistd::fsync(&self.fd)?;
+        Ok(())
+    }
+
+    /// [`Dir::sync`], and on macOS the drive's cache too (`F_FULLFSYNC`,
+    /// as `File::sync_all`): everything synced before it on that drive is
+    /// then on the disk.
+    ///
+    /// # Errors
+    /// The sync's.
+    pub fn sync_all(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            nix::fcntl::fcntl(&self.fd, nix::fcntl::FcntlArg::F_FULLFSYNC)?;
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.sync()
     }
 
     /// Where it was opened.
@@ -745,6 +793,28 @@ mod tests {
             make_dirs(&base, Path::new("a/b/f/x")).is_err(),
             "a file on the way"
         );
+    }
+
+    /// `made` is told each folder a new one was made in, once, and none
+    /// for folders already there.
+    #[test]
+    fn open_made_each_tells_the_folders_it_made_in() {
+        let (_t, base, _) = setup();
+        let mut told = Vec::new();
+        let dir = Dir::open_made_each(&base, Path::new("a/b/c/d"), |parent| {
+            told.push(parent.path().to_path_buf());
+            parent.sync().and_then(|()| parent.sync_all())
+        })
+        .unwrap();
+        assert_eq!(dir.path(), base.join("a/b/c/d"));
+        assert_eq!(told, [base.join("a/b"), base.join("a/b/c")]);
+        told.clear();
+        Dir::open_made_each(&base, Path::new("a/b/c/d"), |parent| {
+            told.push(parent.path().to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert!(told.is_empty(), "{told:?}");
     }
 
     #[test]
