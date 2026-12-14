@@ -97,6 +97,9 @@ jobs:
       - name: UI bundle (release)
         working-directory: crates/od-ui
         run: trunk build --release
+      - name: UI WASM size
+        shell: bash
+        run: scripts/wasm-size.sh
       - name: Tauri bundle
         working-directory: apps/desktop
         shell: bash

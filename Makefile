@@ -107,9 +107,11 @@ ui-dist-stub:
 	  printf '%s\n' '<!doctype html><title>Contour</title><p>UI bundle stand-in (make ui-dist-stub). Run make ui-dist.</p>' > $(UI)/dist/index.html; \
 	fi
 
-# Release bundles always rebuild the UI optimised (~12 MB WASM, not ~76 MB).
+# Release bundles always rebuild the UI optimised for size (profile
+# wasm-release, ~8 MB WASM, not ~76 MB), then check the size limit.
 ui-release:
 	cd $(UI) && trunk build --release
+	scripts/wasm-size.sh $(UI)/dist
 
 app-debug: ## Debug desktop bundle (Contour.app) with devtools
 	cd $(UI) && trunk build

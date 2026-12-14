@@ -88,6 +88,8 @@ jobs:
       - name: UI bundle (release)
         working-directory: crates/od-ui
         run: trunk build --release
+      - name: UI WASM size
+        run: scripts/wasm-size.sh
       - name: Tauri bundle
         working-directory: apps/desktop
         run: npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles appimage,deb

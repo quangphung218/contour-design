@@ -94,6 +94,11 @@ jobs:
         env:
           BENCH_OUT: ${{ runner.temp }}/bench
         run: scripts/bench/run.sh
+      # run.sh built the release UI: its size limit (#579), also when a
+      # metric was slow.
+      - name: UI WASM size
+        if: ${{ !cancelled() }}
+        run: scripts/wasm-size.sh
       - name: Summary and artifact
         if: ${{ !cancelled() }}
         env:

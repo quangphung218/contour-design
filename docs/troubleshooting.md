@@ -506,7 +506,7 @@ you call `cargo` directly, export
 ### The release app is much larger than 130 MB
 
 **Cause:** the UI was built in debug mode (~76 MB of WASM instead of
-~12 MB).
+~8 MB).
 
 **Fix:** use `make app-release`, which always runs
 `trunk build --release`. Do not call the Tauri CLI on an existing

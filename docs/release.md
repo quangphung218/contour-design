@@ -66,7 +66,7 @@ You need these items:
 4. **Build locally once.** This finds bundling problems before CI does:
 
    ```bash
-   make app-release      # Contour.app, about 130 MB (UI WASM about 12 MB)
+   make app-release      # Contour.app, about 130 MB (UI WASM about 8 MB)
    make dmg              # Contour_0.2.0_aarch64.dmg (no Finder window layout locally)
    ```
 

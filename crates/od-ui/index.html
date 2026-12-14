@@ -22,7 +22,9 @@
          served at /xterm/ and loaded on the first terminal opened (src/app/terminal.rs). -->
     <link data-trunk rel="copy-dir" href="vendor/xterm" />
     <!-- Trunk.toml drops the wasm preload trunk adds: WebKit downloaded the wasm twice. -->
-    <link data-trunk rel="rust" data-bin="od-ui" data-wasm-opt="z" />
+    <!-- Release builds use the wasm-release profile (Cargo.toml, opt-level "z"): half
+         the size of level 3 (#579). Dev builds keep the dev profile. -->
+    <link data-trunk rel="rust" data-bin="od-ui" data-wasm-opt="z" data-cargo-profile-release="wasm-release" />
   </head>
   <body></body>
 </html>
