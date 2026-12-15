@@ -48,7 +48,8 @@ EOF
 chmod +x "$work/bin/cargo"
 
 repo="$work/repo"
-mkdir -p "$repo/crates/demo/src" "$repo/crates/demo/tests" "$repo/crates/od-testkit/src"
+mkdir -p "$repo/crates/demo/src" "$repo/crates/demo/tests" "$repo/crates/od-testkit/src" \
+  "$repo/crates/od-ui-core/src" "$repo/crates/od-ui-model/src"
 git -C "$repo" init -q -b main
 git -C "$repo" config user.email test@example.com
 git -C "$repo" config user.name test
@@ -73,15 +74,18 @@ echo '// more' >> "$repo/README.md"
 printf '#[test]\nfn t() {}\n' > "$repo/crates/demo/tests/it.rs"
 printf 'pub fn helper() {}\n' > "$repo/crates/od-testkit/src/lib.rs"
 printf '#[test]\nfn t() {}\n' > "$repo/crates/demo/src/kept_tests.rs"
-commit "tests and docs only"
+printf 'pub fn ago() {}\n' > "$repo/crates/od-ui-core/src/lib.rs"
+commit "tests, docs and browser UI only"
 run main
-check "changes to tests, od-testkit and docs only are no changed lines" '[ "$(rc)" = 0 ] && grep -q "no changed lines" "$work/out" && [ ! -f "$work/args" ]'
+check "changes to tests, od-testkit, the browser UI and docs only are no changed lines" '[ "$(rc)" = 0 ] && grep -q "no changed lines" "$work/out" && [ ! -f "$work/args" ]'
 
 printf 'pub fn guard(n: u32) -> bool {\n    if n == 0 { return false; }\n    n > 1\n}\n' > "$repo/crates/demo/src/lib.rs"
+printf 'pub fn model() {}\n' > "$repo/crates/od-ui-model/src/lib.rs"
 commit "a guard"
 run main
 check "a change runs cargo mutants on the diff with the brief's flags" '[ "$(rc)" = 0 ] && grep -qx -- "--in-diff" "$work/args" && grep -qx -- "--no-shuffle" "$work/args" && grep -qx -- "--timeout-multiplier" "$work/args" && grep -A1 -x -- "-j" "$work/args" | grep -qx 2'
-check "the diff holds the source file only, not the tests" 'grep -q "^+++ b/crates/demo/src/lib.rs" "$work/args.diff" && ! grep -qE "tests/it.rs|kept_tests.rs|od-testkit" "$work/args.diff"'
+check "the diff holds the source file only, not the tests" 'grep -q "^+++ b/crates/demo/src/lib.rs" "$work/args.diff" && ! grep -qE "tests/it.rs|kept_tests.rs|od-testkit|od-ui-core" "$work/args.diff"'
+check "od-ui-model (natively tested) stays in the diff" 'grep -q "^+++ b/crates/od-ui-model/src/lib.rs" "$work/args.diff"'
 check "CARGO_TARGET_DIR is not passed on (one target dir per copy)" 'grep -qx "CARGO_TARGET_DIR=unset" "$work/args"'
 check "no missed mutant prints 0 missed" 'grep -q "0 missed, 1 caught" "$work/out"'
 

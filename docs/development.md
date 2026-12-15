@@ -337,7 +337,10 @@ test fails on is "missed": the tests do not hold that line.
 `make mutants-diff` runs [cargo-mutants](https://mutants.rs/) on the Rust
 lines that changed since `origin/main` only. It leaves out test code
 (`tests/`, `benches/`, `examples/`, `*_tests.rs`, `tests.rs`, `od-testkit`).
-Commit your changes first, because the diff is to `HEAD`.
+It also leaves out the browser UI crates (`od-ui`, `od-ui-core`,
+`od-ui-library`, `od-ui-studio`), because e2e tests hold their code.
+`od-ui-model` stays in. Commit your changes first, because the diff is to
+`HEAD`.
 
 ```bash
 brew install cargo-mutants                 # or: cargo install cargo-mutants
@@ -352,6 +355,12 @@ mutants do not fail the command. A failure means that the run could not
 start, for example the tests fail before any change. Each mutant builds and
 tests its crate, so one mutant takes 1 to 3 minutes. Two build at the same
 time (`MUTANTS_JOBS`), each in its own copy of the tree and target dir.
+
+A mutant runs the tests of its own crate only. If only the tests of another
+crate hold the line, the mutant shows as missed. To add those tests, give
+`--test-package`, for example
+`scripts/mutants-diff.sh origin/main -p od-fs --test-package od-fs,od-store --minimum-test-timeout 400`.
+The baseline runs the tests of `od-fs` only, so set a longer minimum timeout.
 
 ### End-to-end
 

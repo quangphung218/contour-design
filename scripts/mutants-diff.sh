@@ -16,7 +16,13 @@
 #
 # The diff takes crates/**/*.rs without the test code: tests/, benches/,
 # examples/, *_tests.rs, tests.rs, od-testkit and od-workspace-hack.
-# cargo-mutants itself skips #[cfg(test)] code.
+# cargo-mutants itself skips #[cfg(test)] code. It leaves out the browser
+# UI crates too (od-ui, od-ui-core, od-ui-library, od-ui-studio): the e2e
+# tests hold their code, and cargo-mutants runs cargo tests only (on #586,
+# 49 of its 52 missed mutants were there). od-ui-model stays in.
+# Each mutant runs the tests of its own crate only: a line that only the
+# tests of another crate hold shows as missed (add `--test-package` and
+# `--minimum-test-timeout`: the timeout comes from the own crate's tests).
 #
 # Prints each missed mutant as `file:line: description`.
 # Exit status: 0 when the run finished or reached MUTANTS_TIME_LIMIT,
@@ -49,6 +55,10 @@ paths=(
   ':(exclude,glob)crates/**/tests.rs'
   ':(exclude,glob)crates/od-testkit/**'
   ':(exclude,glob)crates/od-workspace-hack/**'
+  ':(exclude,glob)crates/od-ui/**'
+  ':(exclude,glob)crates/od-ui-core/**'
+  ':(exclude,glob)crates/od-ui-library/**'
+  ':(exclude,glob)crates/od-ui-studio/**'
 )
 
 # cargo-mutants mutates the working tree: its text must be HEAD's, or the
