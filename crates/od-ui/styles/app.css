@@ -470,6 +470,7 @@ a.project-name:hover { color: var(--color-accent-text); }
 .agent-card:hover:not(:disabled) { border-color: var(--color-border-strong); box-shadow: var(--shadow-sm); }
 .agent-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .agent-card.active { border-color: var(--color-accent); background: var(--color-accent-soft); box-shadow: inset 0 0 0 1px var(--color-accent); }
+.agent-card.active:focus-visible { box-shadow: inset 0 0 0 1px var(--color-accent), 0 0 0 3px var(--color-focus-ring); }
 .agent-icon {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   width: 36px; height: 36px;
@@ -693,9 +694,13 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .settings-nav-link:hover { background: var(--color-fill); color: var(--color-text); }
 .settings-nav-link:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .settings-nav-link[aria-current] { background: var(--color-surface-raised); color: var(--color-text); font-weight: var(--weight-medium); box-shadow: var(--shadow-xs), inset 0 0 0 1px var(--color-border-subtle); }
+.settings-nav-link[aria-current]:focus-visible { box-shadow: inset 0 0 0 1px var(--color-border-subtle), 0 0 0 3px var(--color-focus-ring); }
 .settings-nav-link.out { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1-5); }
 .settings-nav-link.out .ico { width: var(--icon-sm); height: var(--icon-sm); color: var(--color-text-tertiary); }
-.elsewhere-row { margin: 0; align-items: center; }
+.elsewhere-row { margin: 0; align-items: center; flex-wrap: wrap; }
+/* The label keeps its width; the link goes under it when both do not fit
+   (German at 390 px: "Medienanbieter" spilled out of a squeezed column). */
+.elsewhere-row > .grow { flex-basis: auto; }
 .elsewhere-row + .elsewhere-row { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border-subtle); }
 .elsewhere-row .ico { width: var(--icon-sm); height: var(--icon-sm); vertical-align: -3px; }
 .elsewhere-row a { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-accent-text); font-weight: var(--weight-medium); }
@@ -728,6 +733,8 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .memory-list, .location-list { list-style: none; margin: 0 0 var(--space-3); padding: 0; display: flex; flex-direction: column; gap: var(--space-1-5); }
 .memory-item, .location-item { display: flex; align-items: center; gap: var(--space-2-5); padding: var(--space-2) var(--space-2-5); border-radius: var(--radius-md); background: var(--color-surface-sunken); }
 .location-item > .ico { color: var(--color-text-tertiary); }
+/* A path has no spaces: it breaks anywhere instead of running under the badge. */
+.location-item .mono { overflow-wrap: anywhere; }
 .media-providers { display: flex; flex-direction: column; gap: var(--space-3); }
 .media-provider .field { margin-top: var(--space-2); min-width: 180px; }
 .about-grid { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1-5) var(--space-5); margin: 0 0 var(--space-4); font-size: var(--text-sm); }
@@ -1658,9 +1665,9 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
   .studio-switch { display: flex; margin: var(--space-2); }
   .studio-switch .seg { flex: 1; }
   .studio > .chat, .studio > .workspace { grid-area: 2 / 1; border-bottom: 0; }
-  /* The switch replaces collapsing: a collapse here would do nothing and
+  /* The switch replaces collapsing and resizing: a collapse here would do nothing and
      leave the chat folded once the window grows. */
-  .studio > .show-chat, .studio [data-testid="collapse-chat"] { display: none; }
+  .studio > .show-chat, .studio [data-testid="collapse-chat"], .studio .chat-resizer { display: none; }
   .studio[data-pane="chat"] > .workspace, .studio:not([data-pane="chat"]) > .chat { display: none; }
   .studio[data-pane="chat"] > .chat { display: flex; }
   .studio .workspace, .studio .workspace.files-closed { grid-template-columns: minmax(0, 1fr); }

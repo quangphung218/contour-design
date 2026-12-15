@@ -44,6 +44,10 @@
 .ds-detail-head { display: flex; align-items: flex-start; gap: var(--space-4); flex-wrap: wrap; }
 .ds-detail-head h2 { font-size: var(--text-xl); letter-spacing: var(--tracking-tight); margin-bottom: var(--space-1-5); }
 .ds-detail-head .muted { margin: var(--space-2) 0 0; max-width: 62ch; }
+/* The title column wraps above the actions before it gets narrow: with
+   `flex: 1` (basis 0) it shrank instead, the name cut to "Air" and the note
+   one word a line at 1024 in Vietnamese (clip-sweep.e2e.mjs). */
+.ds-detail-head > .grow { flex: 1 1 20rem; }
 .ds-actions { justify-content: flex-end; }
 .ds-review, .ds-revision, .ds-feedback { display: flex; flex-direction: column; gap: var(--space-3); }
 .ds-review { flex-direction: row; align-items: center; flex-wrap: wrap; border-color: var(--color-accent); background: var(--color-accent-soft); }
