@@ -280,7 +280,7 @@ pub fn flush_staged(dir: &Path) -> Result<()> {
     let started = std::time::Instant::now();
     let flushed = flush_disk(dir);
     let took = started.elapsed();
-    if took > SLOW_FLUSH {
+    if is_slow_flush(took) {
         tracing::warn!(
             ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
             "a copied project's flush to the disk was slow: another program is writing much"
@@ -291,6 +291,10 @@ pub fn flush_staged(dir: &Path) -> Result<()> {
 
 /// A [`flush_staged`] past this is logged.
 const SLOW_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn is_slow_flush(took: std::time::Duration) -> bool {
+    took > SLOW_FLUSH
+}
 
 fn flush_disk(dir: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
@@ -1310,6 +1314,27 @@ mod place_hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The flush opens the folder it is given and returns the error: one
+    /// not there fails it. Elsewhere it does nothing.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_flush_of_a_folder_not_there_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = flush_staged(&tmp.path().join("none")).unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_flush_is_slow_only_past_the_limit() {
+        let step = std::time::Duration::from_nanos(1);
+        assert!(!is_slow_flush(SLOW_FLUSH - step));
+        assert!(!is_slow_flush(SLOW_FLUSH));
+        assert!(is_slow_flush(SLOW_FLUSH + step));
+    }
 
     /// The writer `write_atomic_is_found_old_or_new_whole` kills (does nothing unless asked).
     #[cfg(unix)]
