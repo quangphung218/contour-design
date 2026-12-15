@@ -20,6 +20,10 @@ dist-release/
 .claude/settings.local.json
 .claude/worktrees/
 
+# cargo-mutants results (make mutants-diff)
+/mutants.out*
+/mutants-diff.patch
+
 # Python bytecode (scripts/*.py)
 __pycache__/
 *.pyc
