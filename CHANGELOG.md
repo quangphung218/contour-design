@@ -11,6 +11,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Fixed
 
 - Primary, ghost and selected buttons and cards show a focus ring again when reached with Tab.
+- The Queue button, Uninstall and Delete buttons and the deck bar while presenting also show a focus ring on Tab.
 - At phone width, Tab no longer stops on the hidden chat resizer; on Media, it no longer stops on a hidden file input.
 - A design system's name, a long folder path and German Settings labels no longer get cut in narrow windows.
 - At phone width, Tab no longer leaves an onboarding field hidden under the buttons at the bottom.
