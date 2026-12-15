@@ -1084,6 +1084,9 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
    on the row (#566). */
 .chat .composer-actions .send-btn:not(.is-queue) .btn-label { display: none; }
 .send-btn.is-queue { --btn-bg: var(--color-fill); --btn-border: transparent; box-shadow: none; }
+/* After it, and the deck bar's below: a rule that sets box-shadow wins over
+   .btn:focus-visible when it is later or more specific (tests/focus_rings.rs). */
+.send-btn.is-queue:focus-visible { box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .qform { padding: var(--space-3-5); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface-raised); box-shadow: var(--shadow-xs); }
 .qform h2 { margin-bottom: var(--space-3); font-size: var(--text-base); letter-spacing: inherit; line-height: inherit; }
 .qfield { border: 0; padding: 0; margin: 0 0 var(--space-3-5); }
@@ -1487,6 +1490,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .preview.presenting .preview-frame { border-radius: 0; box-shadow: none; }
 .preview.presenting .deck-bar { border: 0; background: rgb(0 0 0 / 0.6); color: #fff; }
 .preview.presenting .deck-bar .btn, .preview.presenting .deck-bar .icon-btn { --btn-bg: transparent; --btn-fg: #eee; --btn-border: rgb(255 255 255 / 0.3); --btn-bg-hover: rgb(255 255 255 / 0.12); color: #eee; box-shadow: none; }
+.preview.presenting .deck-bar .btn:focus-visible, .preview.presenting .deck-bar .icon-btn:focus-visible { box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .preview.presenting .deck-bar .btn.active { --btn-bg: rgb(255 255 255 / 0.16); }
 .preview.presenting .deck-counter { color: #ddd; }
 .preview.presenting .notes-panel { background: #111; color: #eee; border-color: #333; }
