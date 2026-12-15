@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- `od export --look` outside an agent turn fails at once, before any render, so a failed render cannot hide why.
 - An agent turn starts without waiting for the whole disk to sync; `od project duplicate` waits for a slow copy (#588).
 
 ### Changed
