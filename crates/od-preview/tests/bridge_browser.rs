@@ -45,6 +45,13 @@ const HOST: &str = r#"<!doctype html><html><head><style>body{margin:0}</style></
 <script>
   window.__msgs = [];
   const frame = document.getElementById('f');
+  // Mouse presses and keys the host page itself received (a press meant
+  // for the frame that lands here names `f` or `BODY`).
+  window.__hostDowns = [];
+  document.addEventListener('mousedown', (e) => window.__hostDowns.push(e.target.id || e.target.tagName), true);
+  window.__hostKeys = [];
+  document.addEventListener('keydown', (e) => window.__hostKeys.push(e.key), true);
+  document.addEventListener('beforeinput', (e) => window.__hostKeys.push('input:' + e.data), true);
   // Test hook: the next message of a type named here is recorded that many
   // ms late, as when a CDP call runs ahead of a message still queued.
   window.__late = {};
@@ -55,10 +62,15 @@ const HOST: &str = r#"<!doctype html><html><head><style>body{margin:0}</style></
     delete window.__late[e.data.type];
     setTimeout(() => window.__msgs.push(e.data), late);
   });
-  window.__load = (html) => { window.__msgs = []; frame.srcdoc = html; return true; };
+  // The frame's `load` events since the last `__load`: a wait that times
+  // out says whether the document loaded at all.
+  window.__frameLoads = 0;
+  frame.addEventListener('load', () => window.__frameLoads++);
+  window.__load = (html) => { window.__msgs = []; window.__frameLoads = 0; frame.srcdoc = html; return true; };
   // As bytes from a URL, like the daemon serves it (BOM, quirks mode).
   window.__loadUrl = (html) => {
     window.__msgs = [];
+    window.__frameLoads = 0;
     frame.removeAttribute('srcdoc');
     frame.src = 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
     return true;
@@ -89,7 +101,7 @@ const HOST: &str = r#"<!doctype html><html><head><style>body{margin:0}</style></
       if (now - t0 > ms) {
         return reject(new Error('timeout waiting for ' + type + ' in ' + ms + ' ms; seen: ' +
           JSON.stringify(window.__seen(since).slice(-20)) + '; longest gap between polls ' +
-          gap + ' ms'));
+          gap + ' ms; frame loads since the last load call: ' + window.__frameLoads));
       }
       setTimeout(tick, 10);
     })();
@@ -788,7 +800,7 @@ async fn selection_snapshot_and_size(h: &Harness) {
       <body><div class="card" data-od-id="hero"><h1>Title <em>here</em></h1></div>
       <p>untagged paragraph</p></body></html>"#;
     h.load(html).await;
-    h.wait("od:ready", "null", 5_000).await;
+    h.wait("od:ready", "null", LOAD_MS).await;
     let size = h.wait("od:size", "null", 5_000).await;
     assert!(size["width"].as_f64().unwrap() > 0.0 && size["height"].as_f64().unwrap() > 0.0);
 
@@ -832,7 +844,7 @@ async fn pins_follow_their_elements(h: &Harness) {
       <body><div id="spacer"></div><div id="target" data-od-id="t">x</div>
       <div style="height:3000px"></div></body></html>"#;
     h.load(html).await;
-    h.wait("od:ready", "null", 5_000).await;
+    h.wait("od:ready", "null", LOAD_MS).await;
     let since = h.msg_count().await;
     h.eval(
         "window.__send({ type: 'od:locate', items: [\
@@ -889,7 +901,7 @@ async fn inspect_prints_survive_scripts(h: &Harness) {
       <div id="a">A<script>var z = 1;</script></div><div id="b">B</div>
       <script>document.body.prepend(document.createElement('div'))</script></body></html>"#;
     h.load(html).await;
-    h.wait("od:ready", "null", 5_000).await;
+    h.wait("od:ready", "null", LOAD_MS).await;
     let div2 = "html > body:nth-of-type(1) > div:nth-of-type(2)";
     let inspect = |extra: &str| {
         format!(
@@ -939,7 +951,7 @@ async fn inspect_prints_survive_scripts(h: &Harness) {
         <script>document.querySelector('h1').textContent = 'Welcome'</script></body></html>"#,
     )
     .await;
-    h.wait("od:ready", "null", 5_000).await;
+    h.wait("od:ready", "null", LOAD_MS).await;
     let x = r#"[data-od-id="x"]"#;
     let anchored = h
         .eval(&format!(
@@ -1007,7 +1019,7 @@ async fn find_names_the_element_that_holds_the_match(h: &Harness) {
     let mut named = 0;
     for (html, needles) in pages {
         h.load(html).await;
-        h.wait("od:ready", "null", 5_000).await;
+        h.wait("od:ready", "null", LOAD_MS).await;
         for needle in needles {
             let at = html.find(needle).unwrap();
             let Some(selector) = od_preview::text_at::selector_at(html, at) else {
@@ -1029,7 +1041,7 @@ async fn find_names_the_element_that_holds_the_match(h: &Harness) {
     // The second layer: the selector the source counts before #563, sent
     // with the match, finds nothing; with the text it holds, it is there.
     h.load(pricing).await;
-    h.wait("od:ready", "null", 5_000).await;
+    h.wait("od:ready", "null", LOAD_MS).await;
     let first_div = "html > body:nth-of-type(1) > section:nth-of-type(1) > div:nth-of-type(1)";
     let wrong = h.eval(&inspect(first_div, Some("49 USD per month"))).await;
     assert_eq!(wrong["missing"], json!(true), "{wrong}");
@@ -1195,10 +1207,10 @@ async fn host_reloads_are_not_a_loop(h: &Harness) {
         let page = format!("<!doctype html><html><body><p>v{i}</p></body></html>");
         h.load_keyed(&page, Some(&format!("key{i}"))).await;
         let seen = h
-            .eval(
-                "window.__after('od:ready', 0, null, 5000).then(() => 'ready', \
-                 () => JSON.stringify(window.__msgs.map((m) => m.type)))",
-            )
+            .eval(&format!(
+                "window.__after('od:ready', 0, null, {LOAD_MS}).then(() => 'ready', \
+                 () => JSON.stringify(window.__msgs.map((m) => m.type)))"
+            ))
             .await;
         assert_eq!(seen, json!("ready"), "load {i}");
     }
@@ -1245,6 +1257,14 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
           set(v) { grab(this); Object.defineProperty(this, p, { value: v, writable: true, enumerable: true, configurable: true }); },
         });
       }
+      window.__downs = [];
+      document.addEventListener('mousedown', (e) => window.__downs.push(e.target.tagName), true);
+      // The test types once the edit has begun, and presses Enter once the
+      // text is in.
+      new MutationObserver(() => {
+        if (document.querySelector('h1[contenteditable]')) parent.postMessage({ type: 'test:editing' }, '*');
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ['contenteditable'] });
+      document.addEventListener('input', (e) => parent.postMessage({ type: 'test:typed', now: e.target.textContent }, '*'), true);
       window.addEventListener('message', (e) => {
         grab(e.data);
         if (e.data && e.data.type === 'test:forge') {
@@ -1256,6 +1276,13 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
           h1.blur();
           parent.postMessage({ type: 'test:forged' }, '*');
         }
+        if (e.data && e.data.type === 'test:state') {
+          const h1 = document.querySelector('h1');
+          const active = document.activeElement;
+          parent.postMessage({ type: 'test:state', active: active && active.tagName,
+            editable: h1.getAttribute('contenteditable'), now: h1.textContent,
+            focused: document.hasFocus(), downs: window.__downs }, '*');
+        }
         if (e.data && e.data.type === 'test:loot') {
           grab(document.documentElement.outerHTML);
           parent.postMessage({ type: 'test:loot', loot: loot.join('\n') }, '*');
@@ -1263,7 +1290,7 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
       }, true);
     </script></head><body><h1 style="margin:40px;font:32px sans-serif">Hello</h1></body></html>"#;
     h.load_keyed(html, Some(KEY)).await;
-    h.wait("od:ready", "null", 5_000).await;
+    h.wait("od:ready", "null", LOAD_MS).await;
     h.eval("window.__send({ type: 'od:edit-mode', enabled: true, doc: 'index.html' })")
         .await;
     h.eval("window.__send({ type: 'test:forge' })").await;
@@ -1280,11 +1307,18 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
         json!([[null, "forged"]])
     );
 
-    // A real click on the heading, real typing, a real Enter.
+    // A real click on the heading, real typing, a real Enter. Each waits
+    // for the frame to have taken the one before: a key sent while Chrome
+    // has not yet moved the focus into the frame goes to the host page
+    // (ubuntu CI, runs 47269317759 and 47719667054: no od:text-edit).
     let since = h.msg_count().await;
     h.click(Point { x: 80.0, y: 60.0 }).await;
+    edit_step(h, "test:editing", since, "null").await;
+    let since = h.msg_count().await;
     h.execute(chromiumoxide::cdp::browser_protocol::input::InsertTextParams::new("Hi there"))
         .await;
+    edit_step(h, "test:typed", since, "(m) => m.now === 'Hi there'").await;
+    let since = h.msg_count().await;
     for ty in [
         DispatchKeyEventType::RawKeyDown,
         DispatchKeyEventType::KeyUp,
@@ -1298,11 +1332,7 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
             .unwrap();
         h.execute(cmd).await;
     }
-    let edit = h
-        .eval(&format!(
-            "window.__after('od:text-edit', {since}, (m) => m.key, 5000)"
-        ))
-        .await;
+    let edit = edit_step(h, "od:text-edit", since, "(m) => m.key").await;
     assert_eq!(edit["key"], KEY, "{edit}");
     assert_eq!(edit["text"], "Hi there", "{edit}");
     assert_eq!(edit["doc"], "index.html");
@@ -1327,8 +1357,47 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
         .await;
 }
 
+/// The first `ty` from index `since` that passes `pred`, in
+/// [`edit_key_stays_with_the_bridge`]. If none comes in 5 s, fails with
+/// where the input went: the presses, keys and focus of the host page, and
+/// of the frame (through the page's script).
+async fn edit_step(h: &Harness, ty: &str, since: u64, pred: &str) -> Value {
+    let got = h
+        .eval(&format!(
+            "window.__after({ty:?}, {since}, {pred}, 5000)\
+             .catch((e) => ({{ missed: String(e && e.message) }}))"
+        ))
+        .await;
+    let Some(missed) = got.get("missed") else {
+        return got;
+    };
+    let host = h
+        .eval(
+            "JSON.stringify({ downs: window.__hostDowns, keys: window.__hostKeys, \
+             active: document.activeElement.id || document.activeElement.tagName, \
+             focused: document.hasFocus() })",
+        )
+        .await;
+    let since = h.msg_count().await;
+    h.eval("window.__send({ type: 'test:state' })").await;
+    let frame = h
+        .eval(&format!(
+            "window.__after('test:state', {since}, null, 5000).catch((e) => String(e))"
+        ))
+        .await;
+    panic!("no {ty}: {missed}; host: {host}; frame: {frame}");
+}
+
 /// Misses in a row after which [`bundled_decks_stay_decks`] stops.
 const MISSES_IN_A_ROW: usize = 5;
+
+/// How long a step waits for a loaded document to start (`od:ready`),
+/// apart from the time it gives the bridge for what it checks. In
+/// [`bundled_decks_stay_decks`] one wait of 8 s for both missed a static
+/// deck (no script, nothing from the network) on windows-2025 twice (runs
+/// 47462655715, 47671510172): the frame posted nothing, so the deck was
+/// never looked at. Under [`STEP_LIMIT`], as the wait is one step.
+const LOAD_MS: u64 = 20_000;
 
 /// Every bundled example with slide markup (`.slide`, `data-od-slide`) is
 /// still announced as a deck once the bridge tells decks from carousels
@@ -1355,10 +1424,11 @@ async fn bundled_decks_stay_decks() {
     decks.sort();
     assert!(decks.len() > 40, "only {} decks found", decks.len());
     let mut missed = Vec::new();
-    // Each miss waits the full 8 s: when the bridge is broken for all, stop
-    // after a few in a row and list them, before nextest's limit (4 min)
-    // ends the test with no list.
+    // Each miss waits up to [`LOAD_MS`] and 8 s: when the bridge is broken
+    // for all, stop after a few in a row and list them, before nextest's
+    // limit (4 min) ends the test with no list.
     let mut in_a_row = 0;
+    let mut slowest = (0.0_f64, 0);
     for (i, (path, html)) in decks.iter().enumerate() {
         if in_a_row == MISSES_IN_A_ROW {
             eprintln!("{MISSES_IN_A_ROW} decks in a row missed; not trying the rest");
@@ -1368,21 +1438,31 @@ async fn bundled_decks_stay_decks() {
         eprintln!("deck {i}: {}", path.display());
         // A fresh key per load, like the app: quick loads are not a loop.
         h.load_keyed(html, Some(&format!("deck{i}"))).await;
-        // Null once announced, else why not (what came, the longest gap).
+        // The ms the document took to start once announced, else why not
+        // (what came, the longest gap, whether the frame loaded).
         let why = h
-            .eval(
-                "window.__after('od:deck-ready', 0, null, 8000)\
-                 .then(() => null, (e) => String(e && e.message))",
-            )
+            .eval(&format!(
+                "(async () => {{ const t0 = performance.now(); \
+                   try {{ await window.__after('od:ready', 0, null, {LOAD_MS}); }} \
+                   catch (e) {{ return 'not started: ' + String(e && e.message); }} \
+                   const load = performance.now() - t0; \
+                   try {{ await window.__after('od:deck-ready', 0, null, 8000); }} \
+                   catch (e) {{ return 'started in ' + Math.round(load) + ' ms, then ' + String(e && e.message); }} \
+                   return load; }})()"
+            ))
             .await;
-        if why.is_null() {
+        if let Some(load) = why.as_f64() {
             in_a_row = 0;
+            if load > slowest.0 {
+                slowest = (load, i);
+            }
         } else {
             in_a_row += 1;
             missed.push(format!("{}: {why}", path.display()));
         }
     }
     h.close().await;
+    eprintln!("slowest start: deck {} in {:.0} ms", slowest.1, slowest.0);
     assert!(missed.is_empty(), "not announced as decks: {missed:#?}");
 }
 
