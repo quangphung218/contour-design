@@ -1,0 +1,112 @@
+// Text that does not fit, on every main screen (sweep-screens.mjs), at
+// 1440, 1024 and 390 px wide, in English, Vietnamese and German (the
+// longest words of the 18 languages), in Chromium and WebKit. Fails on
+//   - a page that scrolls sideways (the root's scrollWidth past its
+//     clientWidth);
+//   - an element with text of its own whose scrollWidth is past its
+//     clientWidth + 1: the text is cut or spills out. Text cut on purpose
+//     (text-overflow: ellipsis), a box that scrolls (overflow auto or
+//     scroll), screen-reader-only text and hidden elements are left out.
+// Design reviews 20/11-14/12 found 23 overflow and cut-text issues by hand;
+// c4-depth.e2e.mjs compares the other languages with English, and only
+// buttons, links, chips and rows.
+//
+// A finding the app keeps on purpose goes in ALLOW with its reason.
+// Port: OD_E2E_PORT + 30 (or OD_E2E_CLIP_PORT). Run through ./run.sh.
+
+import { chromium, webkit } from 'playwright';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+import { newContext, open, screens, seed, settled, startDaemon, until } from './sweep-screens.mjs';
+
+const PORT = Number(process.env.OD_E2E_CLIP_PORT || Number(process.env.OD_E2E_PORT || 17461) + 30);
+const OUT = new URL('./test-results/', import.meta.url).pathname;
+const WIDTHS = [[1440, 900], [1024, 768], [390, 844]];
+const LANGS = ['en', 'vi', 'de'];
+const log = (...a) => console.log('[e2e:clip]', ...a);
+
+// `screen|element` → why the app keeps it. At most 8 entries.
+const ALLOW = new Map([
+]);
+
+// In the page: what does not fit, as [element, px past its box].
+function cutText() {
+  const out = [];
+  const root = document.documentElement;
+  if (root.scrollWidth > root.clientWidth) out.push(['page scrolls sideways', root.scrollWidth - root.clientWidth]);
+  const name = (e) => {
+    const t = e.getAttribute('data-testid');
+    const cls = [...e.classList].slice(0, 2).map((c) => `.${c}`).join('');
+    const own = [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join(' ').trim().replace(/\s+/g, ' ').slice(0, 30);
+    const up = e.parentElement?.closest('[data-testid]')?.getAttribute('data-testid');
+    return `${e.tagName.toLowerCase()}${t ? `[data-testid=${t}]` : cls}${!t && up ? ` in [data-testid=${up}]` : ''} "${own}"`;
+  };
+  const skip = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'SCRIPT', 'STYLE', 'IFRAME', 'CANVAS', 'VIDEO', 'IMG']);
+  for (const el of document.body.querySelectorAll('*')) {
+    if (skip.has(el.tagName) || el.closest('svg')) continue;
+    if (![...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) continue;
+    if (el.clientWidth === 0) continue; // inline, or not drawn
+    if (el.closest('.sr-only, .visually-hidden')) continue;
+    if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const s = getComputedStyle(el);
+    if (s.textOverflow === 'ellipsis' || s.overflowX === 'auto' || s.overflowX === 'scroll') continue;
+    const px = el.scrollWidth - el.clientWidth;
+    if (px > 1) out.push([name(el), px]);
+  }
+  return out;
+}
+
+const daemon = await startDaemon(PORT, 'clip');
+const results = { checks: 0, ms: 0 };
+const findings = new Map(); // `screen|element` → [variants]
+const browsers = [];
+try {
+  const started = Date.now();
+  const chrome = await chromium.launch({ headless: true });
+  browsers.push(chrome);
+  const project = await seed(daemon.base, chrome);
+  const list = screens(project);
+  for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
+    const browser = engine === 'chromium' ? chrome : await launcher.launch({ headless: true });
+    if (browser !== chrome) browsers.push(browser);
+    for (const lang of LANGS) {
+      const context = await newContext(browser, { width: WIDTHS[0][0], height: WIDTHS[0][1], lang });
+      const page = await context.newPage();
+      page.on('pageerror', (e) => log(engine, lang, 'page error:', e.message));
+      for (const [i, screen] of list.entries()) {
+        await page.setViewportSize({ width: WIDTHS[0][0], height: WIDTHS[0][1] });
+        await open(page, daemon.base, screen, i === 0);
+        if (i === 0) await until(async () => (await page.locator('html').getAttribute('lang')) === lang, `lang=${lang}`);
+        for (const [width, height] of WIDTHS) {
+          await page.setViewportSize({ width, height });
+          await settled(page);
+          results.checks++;
+          for (const [element, px] of await page.evaluate(cutText)) {
+            const k = `${screen[0]}|${element}`;
+            if (!findings.has(k)) findings.set(k, []);
+            findings.get(k).push(`${width} ${lang} ${engine} +${Math.round(px)}px`);
+          }
+        }
+      }
+      await context.close();
+    }
+    log(`${engine}: ${Math.round((Date.now() - started) / 1000)}s so far`);
+  }
+  results.ms = Date.now() - started;
+  const allowed = [...findings.keys()].filter((k) => ALLOW.has(k));
+  const unused = [...ALLOW.keys()].filter((k) => !findings.has(k));
+  const problems = [...findings].filter(([k]) => !ALLOW.has(k)).map(([k, v]) => `${k.replace('|', ' · ')} (${v.join(', ')})`);
+  mkdirSync(OUT, { recursive: true });
+  writeFileSync(join(OUT, 'clip-sweep.json'), JSON.stringify({ ...results, allowed, problems }, null, 2));
+  log(`${results.checks} checks, ${Math.round(results.ms / 1000)}s; ${allowed.length} allowed`);
+  assert.deepEqual(problems, [], `text that does not fit:\n${problems.join('\n')}`);
+  assert.deepEqual(unused, [], 'ALLOW entries that no longer match: remove them');
+  log('PASS');
+} catch (e) {
+  log('FAIL', e.stack || e);
+  process.exitCode = 1;
+} finally {
+  for (const b of browsers) await b.close().catch(() => {});
+  await daemon.stop();
+}
