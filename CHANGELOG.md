@@ -10,6 +10,9 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Primary, ghost and selected buttons and cards show a focus ring again when reached with Tab.
+- At phone width, Tab no longer stops on the hidden chat resizer; on Media, it no longer stops on a hidden file input.
+- A design system's name, a long folder path and German Settings labels no longer get cut in narrow windows.
 - An agent turn starts without waiting for the whole disk to sync; `od project duplicate` waits for a slow copy (#588).
 
 ### Changed
