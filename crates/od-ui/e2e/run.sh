@@ -99,6 +99,8 @@ specs=(
   "OD_E2E_PORT studio.e2e.mjs"               # + 0
   "OD_E2E_PREVIEW_PORT preview.e2e.mjs"      # + 6 (track C1)
   "OD_E2E_A11Y_PORT a11y.e2e.mjs"            # + 10; axe-core, narrow windows
+  "OD_E2E_FOCUS_PORT focus-walk.e2e.mjs"     # + 29; Tab through every screen (Chromium and WebKit)
+  "OD_E2E_CLIP_PORT clip-sweep.e2e.mjs"      # + 30; cut text on every screen (Chromium and WebKit)
   "OD_E2E_UPDATES_PORT updates.e2e.mjs"      # + 11; stub GitHub Releases
   "OD_E2E_C3_PORT c3-runtimes.e2e.mjs"       # + 8
   "OD_E2E_C2_PORT c2.e2e.mjs"                # + 7
