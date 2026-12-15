@@ -86,8 +86,11 @@ jobs:
         run: APT_ARCHIVES="$HOME/.cache/apt-archives" scripts/linux-deps.sh ffmpeg
       # The commit on main 24 hours ago (the nightly before), or the input.
       # 40 minutes of mutants leave time for the steps around it.
+      # shell: bash is `bash -eo pipefail`; without it a step runs `bash -e`,
+      # and `… | tee` would end with tee's status: a failed script green.
       - name: Mutants
         id: mutants
+        shell: bash
         env:
           BASE: ${{ inputs.base }}
           MUTANTS_OUT: ${{ runner.temp }}/mutants
