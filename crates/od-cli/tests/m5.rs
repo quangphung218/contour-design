@@ -1144,3 +1144,33 @@ fn a_look_lands_in_the_turns_folder_never_in_the_project() {
     assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
     assert_eq!(names(&d), before, "nothing new in the project");
 }
+
+/// `--look` outside a turn is refused before the export is asked for: with
+/// no daemon at all the error still names `OD_LOOK_DIR`. When the check came
+/// after the render, a render that failed (Windows CI, run 47225680902:
+/// "the browser gave no answer within 30 s") hid the refusal.
+#[test]
+fn a_look_outside_a_turn_is_refused_before_the_export() {
+    // A port with nothing listening: any request fails.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let cwd = tempfile::tempdir().unwrap();
+    for look in [None, Some("")] {
+        let mut cmd = Command::new(OD);
+        cmd.current_dir(cwd.path())
+            .args(["--daemon-url", &format!("http://127.0.0.1:{port}")])
+            .args(["export", "p", "index.html", "--format", "image", "--look"])
+            .env_remove("OD_LOOK_DIR");
+        if let Some(dir) = look {
+            cmd.env("OD_LOOK_DIR", dir);
+        }
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{look:?}");
+        assert!(stderr.contains("OD_LOOK_DIR"), "{look:?}: {stderr}");
+        assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0);
+    }
+}

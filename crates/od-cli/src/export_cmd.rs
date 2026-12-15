@@ -70,6 +70,16 @@ pub struct ExportArgs {
 }
 
 pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> {
+    // Before the export: outside a turn, `--look` is refused without a
+    // render, and a render that fails cannot hide the refusal.
+    let look_dir = if args.look {
+        let dir = std::env::var_os(LOOK_DIR_ENV).filter(|d| !d.is_empty());
+        Some(dir.ok_or_else(|| {
+            anyhow::anyhow!("--look writes into ${LOOK_DIR_ENV}, which only an agent turn sets")
+        })?)
+    } else {
+        None
+    };
     let download = if args.format == Format::Zip {
         let mut query = Vec::new();
         if let Some(root) = &args.root {
@@ -117,12 +127,8 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
         eprintln!("note: {}", fit.describe());
     }
     let target = match args.out {
-        _ if args.look => {
-            let dir = std::env::var_os(LOOK_DIR_ENV).filter(|d| !d.is_empty());
-            let dir = dir.ok_or_else(|| {
-                anyhow::anyhow!("--look writes into ${LOOK_DIR_ENV}, which only an agent turn sets")
-            })?;
-            write_look(std::path::Path::new(&dir), name.as_deref(), &bytes)?
+        _ if let Some(dir) = &look_dir => {
+            write_look(std::path::Path::new(dir), name.as_deref(), &bytes)?
         }
         Some(p) if p.as_os_str() == "-" => {
             std::io::stdout().write_all(&bytes)?;
