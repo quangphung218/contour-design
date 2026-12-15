@@ -152,6 +152,8 @@ impl Dir {
         for name in names {
             dir = match dir.child(name) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    #[cfg(all(test, unix))]
+                    tests::before_make(&dir, name);
                     match dir.make_dir(name) {
                         Ok(()) => made(&dir)?,
                         // Made meanwhile by another writer: open it.
@@ -725,7 +727,20 @@ pub(crate) fn folder(
 #[cfg(unix)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    thread_local! {
+        /// This thread's next [`Dir::open_made_names`] that found a folder
+        /// not there meets another writer who makes it first.
+        static MADE_MEANWHILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Between the look for `name` in `dir` and its `mkdir`.
+    pub(super) fn before_make(dir: &Dir, name: &OsStr) {
+        if MADE_MEANWHILE.take() {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+    }
 
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
@@ -815,6 +830,54 @@ mod tests {
         })
         .unwrap();
         assert!(told.is_empty(), "{told:?}");
+    }
+
+    /// A folder another writer made between the look and the `mkdir` is
+    /// opened, and not told as made here; the ones below it are made.
+    #[test]
+    fn open_made_each_takes_a_folder_made_meanwhile() {
+        let (_t, base, _) = setup();
+        let mut told = Vec::new();
+        MADE_MEANWHILE.set(true);
+        let dir = Dir::open_made_each(&base, Path::new("a/new/c"), |parent| {
+            told.push(parent.path().to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!MADE_MEANWHILE.get(), "no writer came in between");
+        assert_eq!(dir.path(), base.join("a/new/c"));
+        assert!(base.join("a/new/c").is_dir());
+        assert_eq!(told, [base.join("a/new")]);
+    }
+
+    /// A `mkdir` that fails is the error returned, not the `NotFound` of
+    /// the folder it did not make.
+    #[test]
+    fn open_made_returns_the_error_of_a_mkdir_that_fails() {
+        let (_t, base, _) = setup();
+        let mode = |m| {
+            std::fs::set_permissions(base.join("a"), std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(0o555);
+        let res = Dir::open_made(&base, Path::new("a/new"));
+        mode(0o755);
+        assert_eq!(
+            res.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    /// Both syncs reach the descriptor and return what it answers: a
+    /// socket cannot be synced, so a sync that does nothing shows here.
+    #[test]
+    fn a_sync_returns_the_error_of_its_descriptor() {
+        let (socket, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let dir = Dir {
+            fd: socket.into(),
+            path: PathBuf::from("a socket"),
+        };
+        assert!(dir.sync().is_err());
+        assert!(dir.sync_all().is_err());
     }
 
     #[test]

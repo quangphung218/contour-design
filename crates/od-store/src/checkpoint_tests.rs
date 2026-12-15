@@ -1028,6 +1028,29 @@ fn a_start_syncs_each_new_blob_once_and_its_folders() {
     assert_eq!(synced, [new, objects], "the end synced only what it wrote");
 }
 
+/// `<data>/checkpoints`: made where not there, taken as it is where it is;
+/// one that cannot be made is an error, not a store taken as there.
+#[cfg(unix)]
+#[test]
+fn a_store_root_that_cannot_be_made_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = unwrap(tempfile::tempdir());
+    let data = tmp.path().join("data");
+    unwrap(fs::create_dir(&data));
+    let base = data.join(STORE_ROOT);
+    let mode = |m| unwrap(fs::set_permissions(&data, fs::Permissions::from_mode(m)));
+    mode(0o555);
+    let res = make_store_root(&base);
+    mode(0o755);
+    assert_eq!(
+        res.map_err(|e| e.kind()),
+        Err(std::io::ErrorKind::PermissionDenied)
+    );
+    unwrap(make_store_root(&base));
+    assert!(base.is_dir());
+    unwrap(make_store_root(&base));
+}
+
 /// A move of an old store (#565) syncs each blob it copies, then
 /// `objects`, before the record that names them is written and the old
 /// store goes.
