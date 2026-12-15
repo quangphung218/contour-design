@@ -326,6 +326,7 @@ button.nav-link { width: 100%; border: 0; background: transparent; font: inherit
 .template-card:active { transform: translateY(0) scale(0.99); }
 .template-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .template-card.selected { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent), var(--shadow-md); }
+.template-card.selected:focus-visible { box-shadow: 0 0 0 1px var(--color-accent), 0 0 0 4px var(--color-focus-ring); }
 .cover {
   position: relative;
   display: flex; align-items: center; justify-content: center;

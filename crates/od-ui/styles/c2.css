@@ -39,6 +39,7 @@
 .libpick-card:active { transform: scale(0.985); }
 .libpick-card:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .libpick-card[aria-selected="true"] { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
+.libpick-card[aria-selected="true"]:focus-visible { box-shadow: 0 0 0 1px var(--color-accent), 0 0 0 4px var(--color-focus-ring); }
 .libpick-thumb { display: flex; align-items: center; justify-content: center; aspect-ratio: 4 / 3; border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text-tertiary); overflow: hidden; }
 .libpick-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .libpick-card .badge { position: absolute; top: var(--space-2-5); left: var(--space-2-5); }
