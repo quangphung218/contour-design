@@ -189,7 +189,7 @@ grep -nE '^[[:space:]]*incremental[[:space:]]*=' "$repo_root/Cargo.toml" "$repo_
 check "no cargo profile or config sets incremental (cargo's defaults: dev on, release off)" '[ ! -s "$work/out" ]'
 : > "$work/out"
 for wf in "$workflows"/*.yml; do
-  # Workflows that run cargo or trunk; nightly.yml only calls ci.yml, docs.yml only make test-scripts.
+  # Workflows that run cargo or trunk; docs.yml only runs make test-scripts.
   grep -vE '^[[:space:]]*#' "$wf" | grep -qE '\b(cargo|trunk)\b' || continue
   ruby -ryaml -e 'v = (YAML.load_file(ARGV[0])["env"] || {})["CARGO_INCREMENTAL"]; puts "#{File.basename(ARGV[0])}: CARGO_INCREMENTAL=#{v.inspect}" unless v == "0"' "$wf" >> "$work/out" 2>&1
 done
@@ -202,12 +202,22 @@ ruby -ryaml -e '
   ci = wf["jobs"]["ci"]
   puts "nightly: #{ci["uses"]} only=#{ci["with"]["only"]} cron=#{on["schedule"].map { |c| c["cron"] }.join(",")}"
   puts "permissions: #{wf["permissions"]}"
-  puts "report needs ci always: #{Array(wf["jobs"]["report"]["needs"]) == ["ci"] && wf["jobs"]["report"]["if"] == "always()"}"
+  puts "report needs ci always: #{Array(wf["jobs"]["report"]["needs"]).include?("ci") && wf["jobs"]["report"]["if"] == "always()"}"
+  m = wf["jobs"]["mutants"]
+  puts "mutants: needs=#{m["needs"].inspect} timeout=#{m["timeout-minutes"]} report-needs=#{Array(wf["jobs"]["report"]["needs"]).include?("mutants")}"
+  run = m["steps"].find { |st| st["id"] == "mutants" }
+  puts "mutants run: limit=#{run["env"]["MUTANTS_TIME_LIMIT"]} script=#{run["run"].include?("scripts/mutants-diff.sh")}"
+  puts "mutants artifact: #{m["steps"].any? { |st| st["uses"].to_s.start_with?("actions/upload-artifact@") && st["with"]["path"].include?("mutants.out") }}"
 ' "$workflows/nightly.yml" > "$work/out" 2>&1
 check "nightly runs ci.yml with only=full on a schedule" 'grep -qE "^nightly: ./.github/workflows/ci.yml only=full cron=.+" "$work/out"'
 check "nightly reads only (no issue, no comment)" 'grep -qx "permissions: {\"contents\"=>\"read\"}" "$work/out" || grep -qx "permissions: {\"contents\" => \"read\"}" "$work/out"'
 check "nightly reports even when CI failed" 'grep -qx "report needs ci always: true" "$work/out"'
 check "nightly opens no issue" '! grep -qiE "gh issue|issues:" "$workflows/nightly.yml"'
+check "nightly runs mutants beside CI, at most 60 minutes, and the report waits for it" 'grep -qx "mutants: needs=nil timeout=60 report-needs=true" "$work/out"'
+check "the mutants run stops itself well inside the job limit (40 of 60 minutes)" 'grep -qx "mutants run: limit=2400 script=true" "$work/out"'
+check "nightly uploads mutants.out" 'grep -qx "mutants artifact: true" "$work/out"'
+# Missed mutants are a report: only a failed script turns the night red.
+check "nightly result fails for a failed mutants job only, not a missed mutant" 'grep -q "if \[ \"\$MUTANTS\" = failure \]; then" "$workflows/nightly.yml"'
 
 # A workflow that calls ci.yml grants every permission ci.yml or one of
 # its jobs asks for: else GitHub refuses to load the caller (every job,

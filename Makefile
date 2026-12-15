@@ -23,7 +23,7 @@ BUNDLE_DIR = $(CARGO_TARGET_DIR)/$(1)/bundle
 
 .DEFAULT_GOAL := help
 .PHONY: help setup dev run quick check test e2e e2e-qa demo-gif lint fmt clippy clippy-wasm deny machete ui-dist ui-dist-stub ui-release \
-	app-debug app-release dmg install clean version ci links commitlint test-scripts licenses hooks
+	app-debug app-release dmg install clean version ci links commitlint test-scripts licenses hooks mutants-diff
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "; printf "Usage: make <target>\n\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[1m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -55,6 +55,12 @@ test: ui-dist test-scripts ## Run the workspace tests and the script tests
 
 test-scripts: ## Tests for the release scripts (scripts/tests)
 	@for t in scripts/tests/*_test.sh; do $$t || exit 1; done
+
+# Slow (each mutant rebuilds and tests its crate), so not in quick or the
+# pre-push hook: run it before pushing a guard. The nightly runs it on the
+# last day of main. Needs cargo-mutants (`cargo install cargo-mutants`).
+mutants-diff: ## Mutation tests on the Rust lines changed since BASE (origin/main); P=crate for one crate
+	@scripts/mutants-diff.sh $(or $(BASE),origin/main) $(if $(P),-p $(P))
 
 e2e: ## Playwright e2e against a real daemon and a mock agent
 	$(UI)/e2e/run.sh

@@ -5,6 +5,10 @@
 # files ci-changes.sh watches, a test that fails on macOS only).
 # A red night shows on the Actions tab and in the run's summary (the `CI
 # result` table names each job); nothing is opened or posted anywhere else.
+#
+# Beside it, `mutants` runs mutation tests on the Rust lines main changed in
+# the last day (scripts/mutants-diff.sh). A missed mutant is a report in the
+# summary, never a red night; only a failed run of the script is.
 name: Nightly
 
 on:
@@ -12,6 +16,11 @@ on:
     # 19:00 UTC, 02:00 in Vietnam: no pull request is waiting for runners.
     - cron: "0 19 * * *"
   workflow_dispatch:
+    inputs:
+      base:
+        description: "mutants: test the changes since this commit (default: main 24 hours ago)"
+        type: string
+        default: ""
 
 concurrency:
   group: nightly
@@ -19,6 +28,12 @@ concurrency:
 
 permissions:
   contents: read
+
+# For the mutants job; ci.yml sets its own (a caller's env does not reach it).
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "4"
 
 jobs:
   ci:
@@ -31,9 +46,101 @@ jobs:
     with:
       only: full
 
+  # Mutation tests (cargo-mutants) on the lines the last day changed in
+  # crates/, test code left out. Each missed mutant is a changed line that
+  # can be deleted or inverted with every test green: a guard no test holds.
+  # Reviewers found 41 of those by hand from 20/11 to 14/12.
+  mutants:
+    name: mutants on the day's changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the base is a day back on main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: 1.100.0  # as ci.yml
+      # cargo-mutants pinned: a new version can make new mutants.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest
+      # Two copies of the tree build side by side (-j 2), each in a target
+      # dir of its own: no rust-cache, which saves ./target only.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+      # ffmpeg for the export tests, as in ci.yml's test job; its .deb files
+      # come from that job's cache (main saves it), this job saves none.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-test-${{ github.run_id }}
+          restore-keys: apt-test-
+      - name: Linux packages and ffmpeg
+        env:
+          APT_BUDGET_SECONDS: "600"
+        run: APT_ARCHIVES="$HOME/.cache/apt-archives" scripts/linux-deps.sh ffmpeg
+      # The commit on main 24 hours ago (the nightly before), or the input.
+      # 40 minutes of mutants leave time for the steps around it.
+      - name: Mutants
+        id: mutants
+        env:
+          BASE: ${{ inputs.base }}
+          MUTANTS_OUT: ${{ runner.temp }}/mutants
+          MUTANTS_TIME_LIMIT: "2400"
+        run: |
+          if [ -z "$BASE" ]; then
+            BASE="$(git rev-list -1 --first-parent --before='24 hours ago' HEAD)"
+          fi
+          if [ -z "$BASE" ]; then
+            echo "::error::no commit on main from 24 hours ago"
+            exit 1
+          fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          scripts/mutants-diff.sh "$BASE" 2>&1 | tee "$RUNNER_TEMP/mutants.txt"
+          df -h / | tee -a "$RUNNER_TEMP/mutants.txt"
+      - name: Summary
+        if: ${{ !cancelled() && steps.mutants.outputs.base }}
+        env:
+          BASE: ${{ steps.mutants.outputs.base }}
+          OUTCOME: ${{ steps.mutants.outcome }}
+          RESULTS: ${{ runner.temp }}/mutants
+        run: |
+          missed="$RESULTS/mutants.out/missed.txt"
+          n=0
+          if [ -f "$missed" ]; then n="$(wc -l < "$missed" | tr -d ' ')"; fi
+          {
+            echo "## Mutants on the day's changes: $n missed"
+            echo
+            echo "Changes $BASE...$GITHUB_SHA in crates/, test code left out. The run: $OUTCOME."
+            echo "A missed mutant is a changed line that no test holds (scripts/mutants-diff.sh)."
+            echo
+            grep '^mutants-diff:' "$RUNNER_TEMP/mutants.txt" | sed 's/^/- /' || true
+            echo "- disk at the end: $(df -h --output=avail / | tail -n1 | tr -d ' ') free"
+            if [ "$n" -gt 0 ]; then
+              echo
+              echo '```'
+              sed -E 's/^([^:]+):([0-9]+):[0-9]+: /\1:\2: /' "$missed" | head -n 100
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: mutants.out
+          path: |
+            ${{ runner.temp }}/mutants/mutants.out
+            ${{ runner.temp }}/mutants/mutants-diff.patch
+          if-no-files-found: ignore
+          retention-days: 14
+
   report:
     name: nightly result
-    needs: ci
+    needs: [ci, mutants]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -41,14 +148,21 @@ jobs:
       - name: Result
         env:
           RESULT: ${{ needs.ci.result }}
+          MUTANTS: ${{ needs.mutants.result }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
             echo "## Nightly on main: $RESULT"
             echo
             echo "Commit $GITHUB_SHA. Each job's result is in the \"CI result\" table above."
+            echo "Mutants on the day's changes: $MUTANTS (missed mutants do not fail it)."
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$RESULT" != success ]; then
             echo "::error::nightly CI on main is $RESULT ($RUN): see the CI result table in the summary"
+            exit 1
+          fi
+          # Red only when scripts/mutants-diff.sh failed, not for a missed mutant.
+          if [ "$MUTANTS" = failure ]; then
+            echo "::error::the mutants job failed ($RUN): see its log"
             exit 1
           fi

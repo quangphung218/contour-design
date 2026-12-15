@@ -47,6 +47,7 @@ packages. `scripts/linux-deps.sh` installs the same packages that CI uses.
 | `make deny` | cargo-deny: licences, advisories, bans, sources |
 | `make links` | relative links and anchors in Markdown |
 | `make commitlint` | commit messages since `main` |
+| `make mutants-diff` | mutation tests on the Rust lines changed since `origin/main` ([Mutation tests](#mutation-tests-on-changed-lines)) |
 | `make ci` | everything CI runs, in the same order |
 | `make app-debug` | debug `Contour.app` with devtools |
 | `make app-release` | release `Contour.app` with the optimised UI |
@@ -288,6 +289,7 @@ Use this table to select a check:
 | `make check` | before you ask for review, and before every push | every crate: fmt, clippy, all tests, script tests, licences |
 | `make e2e` | you changed the UI (`crates/od-ui`), the daemon's HTTP API, the preview bridge or content the UI shows | Playwright, about 13 minutes |
 | `make ci` | before review on macOS, where pull request CI runs only a light test job | everything CI runs, in its order |
+| `make mutants-diff` | before you push a new guard (a lock, a check, a flag), optional | cargo-mutants on your changed lines; slow, so not in the pre-push hook |
 
 `make quick` compares with `origin/main`, so run `git fetch` first. For
 another base, set `QUICK_BASE=<ref>`. `make quick` also counts uncommitted
@@ -325,6 +327,31 @@ input as an example test. `od_testkit` builds file names that one disk takes
 as one name and another disk takes as two (case, full case folding, NFD). It
 also builds Windows reserved names and 255-byte names. For a longer run, use
 `PROPTEST_CASES=5000 cargo test -p od-store --test name_key_prop`.
+
+### Mutation tests on changed lines
+
+A mutation test changes one place in the code, for example it deletes a
+guard or replaces `>` with `>=`. Then it runs the tests. A mutant that no
+test fails on is "missed": the tests do not hold that line.
+
+`make mutants-diff` runs [cargo-mutants](https://mutants.rs/) on the Rust
+lines that changed since `origin/main` only. It leaves out test code
+(`tests/`, `benches/`, `examples/`, `*_tests.rs`, `tests.rs`, `od-testkit`).
+Commit your changes first, because the diff is to `HEAD`.
+
+```bash
+brew install cargo-mutants                 # or: cargo install cargo-mutants
+make mutants-diff                          # since origin/main
+make mutants-diff P=od-store               # one crate only
+make mutants-diff BASE=HEAD~1              # the last commit only
+```
+
+The script prints each missed mutant as `file:line: description`. The full
+results are in `mutants.out/` (`missed.txt`, one log per mutant). Missed
+mutants do not fail the command. A failure means that the run could not
+start, for example the tests fail before any change. Each mutant builds and
+tests its crate, so one mutant takes 1 to 3 minutes. Two build at the same
+time (`MUTANTS_JOBS`), each in its own copy of the tree and target dir.
 
 ### End-to-end
 
@@ -580,7 +607,13 @@ an edition, another file, or `apps/desktop/tauri.conf.json`, which
 can also start it from the Actions tab. It runs fmt + clippy, test on Ubuntu,
 macOS, and Windows, e2e, cargo-deny, Chrome on macOS, and the Windows build.
 A red nightly run shows on the Actions tab. The `CI result` table of the run
-summary names each job. Nothing is opened or posted elsewhere. A manual
+summary names each job. Nothing is opened or posted elsewhere.
+
+The nightly job `mutants` runs `scripts/mutants-diff.sh` on the changes of
+the last 24 hours on `main`, for at most 40 minutes. The run summary lists the
+missed mutants, and the `mutants.out` artifact keeps the logs for 14 days.
+Missed mutants do not make the nightly red. Only a failed script run does. To
+test from another commit, start the workflow by hand with the `base` input. A manual
 **Run workflow** of CI runs the same set.
 
 `release.yml` calls `ci.yml` twice on the tagged commit:
