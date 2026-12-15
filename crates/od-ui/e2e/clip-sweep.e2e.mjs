@@ -3,10 +3,12 @@
 // longest words of the 18 languages), in Chromium and WebKit. Fails on
 //   - a page that scrolls sideways (the root's scrollWidth past its
 //     clientWidth);
-//   - an element with text of its own whose scrollWidth is past its
-//     clientWidth + 1: the text is cut or spills out. Text cut on purpose
-//     (text-overflow: ellipsis), a box that scrolls (overflow auto or
-//     scroll), screen-reader-only text and hidden elements are left out.
+//   - a box with text of its own, or with an inline child that holds text
+//     (`<div><a>word</a></div>`, `<button><span>…</span></button>`), whose
+//     scrollWidth is past its clientWidth + 1: the text is cut or spills
+//     out. Text cut on purpose (text-overflow: ellipsis), a box that
+//     scrolls (overflow auto or scroll), screen-reader-only text and hidden
+//     elements are left out. selfTest checks the rule on static pages.
 // Design reviews 20/11-14/12 found 23 overflow and cut-text issues by hand;
 // c4-depth.e2e.mjs compares the other languages with English, and only
 // buttons, links, chips and rows.
@@ -38,23 +40,56 @@ function cutText() {
   const name = (e) => {
     const t = e.getAttribute('data-testid');
     const cls = [...e.classList].slice(0, 2).map((c) => `.${c}`).join('');
-    const own = [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join(' ').trim().replace(/\s+/g, ' ').slice(0, 30);
+    const own = ([...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data).join(' ').trim() || e.textContent).trim().replace(/\s+/g, ' ').slice(0, 30);
     const up = e.parentElement?.closest('[data-testid]')?.getAttribute('data-testid');
     return `${e.tagName.toLowerCase()}${t ? `[data-testid=${t}]` : cls}${!t && up ? ` in [data-testid=${up}]` : ''} "${own}"`;
   };
   const skip = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'SCRIPT', 'STYLE', 'IFRAME', 'CANVAS', 'VIDEO', 'IMG']);
   for (const el of document.body.querySelectorAll('*')) {
     if (skip.has(el.tagName) || el.closest('svg')) continue;
-    if (![...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) continue;
-    if (el.clientWidth === 0) continue; // inline, or not drawn
+    if (el.clientWidth === 0) continue; // inline (its box checks it), or not drawn
     if (el.closest('.sr-only, .visually-hidden')) continue;
     if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const s = getComputedStyle(el);
+    // Text in the box itself, or in an inline child: an inline element has
+    // no clientWidth, so the box around it is what cuts its text.
+    const text = [...el.childNodes].some((n) => (n.nodeType === 3 && n.data.trim())
+      || (n.nodeType === 1 && !skip.has(n.tagName) && n.textContent.trim() && getComputedStyle(n).display === 'inline'));
+    if (!text) continue;
     if (s.textOverflow === 'ellipsis' || s.overflowX === 'auto' || s.overflowX === 'scroll') continue;
     const px = el.scrollWidth - el.clientWidth;
     if (px > 1) out.push([name(el), px]);
   }
   return out;
+}
+
+// The check itself, on static pages: each text that does not fit is found
+// (the inline ones were missed before), and text cut on purpose is not.
+async function selfTest(browser, engine) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const word = 'Gestaltungsrichtlinienverwaltung';
+    const cut = [
+      `<div style="width:100px;overflow:hidden">${word}</div>`,
+      `<div style="width:100px;overflow:hidden"><a href="#">${word}</a></div>`,
+      `<button style="width:80px;overflow:hidden;white-space:nowrap"><span>${word}</span></button>`,
+      `<div style="width:100px"><strong>${word}</strong></div>`,
+      `<div style="width:100px"><span>a <code>${word}</code></span></div>`,
+    ];
+    const kept = [
+      `<div style="width:100px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${word}</div>`,
+      `<div style="width:100px;overflow-x:auto"><a href="#">${word}</a></div>`,
+      `<div style="width:300px"><a href="#">short</a></div>`,
+    ];
+    for (const [html, want] of [...cut.map((h) => [h, true]), ...kept.map((h) => [h, false])]) {
+      await page.setContent(`<body style="margin:0;font:16px sans-serif">${html}</body>`);
+      const got = (await page.evaluate(cutText)).length > 0;
+      assert.equal(got, want, `${engine}: ${want ? 'missed' : 'found'} ${html}`);
+    }
+  } finally {
+    await context.close();
+  }
 }
 
 const daemon = await startDaemon(PORT, 'clip');
@@ -70,6 +105,7 @@ try {
   for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     const browser = engine === 'chromium' ? chrome : await launcher.launch({ headless: true });
     if (browser !== chrome) browsers.push(browser);
+    await selfTest(browser, engine);
     for (const lang of LANGS) {
       const context = await newContext(browser, { width: WIDTHS[0][0], height: WIDTHS[0][1], lang });
       const page = await context.newPage();
