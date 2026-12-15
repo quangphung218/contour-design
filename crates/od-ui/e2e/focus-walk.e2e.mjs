@@ -47,9 +47,25 @@ function takeBase() {
     ].join('|');
   };
   const base = new WeakMap();
-  for (const el of document.querySelectorAll('*')) {
-    base.set(el, [look(el), look(el, '::before'), look(el, '::after')]);
-  }
+  const add = (el) => {
+    if (!base.has(el)) base.set(el, [look(el), look(el, '::before'), look(el, '::after')]);
+  };
+  for (const el of document.querySelectorAll('*')) add(el);
+  // An element drawn after this (the Studio's next-step row, rebuilt when
+  // the preview's lint lands late on a loaded machine) gets its look when
+  // it is added: compared through its parents instead, a button with a ring
+  // read as "no visible focus" (CI, 390 light chromium).
+  window.__fwWatch?.disconnect();
+  window.__fwWatch = new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        add(n);
+        for (const el of n.querySelectorAll('*')) add(el);
+      }
+    }
+  });
+  window.__fwWatch.observe(document.documentElement, { childList: true, subtree: true });
   window.__fwLook = look;
   window.__fwBase = base;
   window.__fwIds ??= new WeakMap();
@@ -73,12 +89,13 @@ async function inspectFocus() {
   const base = window.__fwBase;
   // Which box shows the focus: the element, or one that draws its ring.
   const near = [el, el.nextElementSibling, el.parentElement, el.parentElement?.parentElement, el.parentElement?.parentElement?.parentElement].filter(Boolean);
+  // With no look of its own (the observer missed it), its parents say
+  // nothing about it: counted as unknown, never compared through them.
+  if (!base.has(el)) return { id, name: name(el), fails: [], unknown: true };
   let ring = null;
-  let known = false;
   for (const n of near) {
     const before = base.get(n);
     if (!before) continue;
-    known = true;
     const now = [look(n), look(n, '::before'), look(n, '::after')];
     if (now.some((v, i) => v !== before[i])) {
       ring = n;
@@ -86,7 +103,6 @@ async function inspectFocus() {
     }
   }
   const fails = [];
-  if (!known) return { id, name: name(el), fails, unknown: true };
   if (!ring) fails.push('no visible focus');
   // An input hidden under its own drawn box (a card's checkbox) is seen
   // through the box that draws its ring.
@@ -150,27 +166,40 @@ async function walk(page, key) {
   await page.evaluate(takeBase);
   const seen = new Set();
   const found = [];
+  const unknown = [];
   let first = 0;
   let empty = 0;
+  let capped = true;
   for (let i = 0; i < MAX_TABS; i++) {
     await page.keyboard.press(key);
     const f = await page.evaluate(inspectFocus);
     if (!f.id) {
       // Past the last control focus leaves the page once; never twice.
-      if (++empty > 2) break;
+      if (++empty > 2) {
+        capped = false;
+        break;
+      }
       continue;
     }
-    if (f.id === first) break;
+    if (f.id === first) {
+      capped = false;
+      break;
+    }
     first ||= f.id;
     if (seen.has(f.id)) continue;
     seen.add(f.id);
+    if (f.unknown) unknown.push(f.name);
     for (const fail of f.fails ?? []) found.push([f.name, fail]);
   }
-  return { found, count: seen.size };
+  await page.evaluate(() => window.__fwWatch?.disconnect());
+  return { found, count: seen.size, unknown, capped };
 }
 
 const daemon = await startDaemon(PORT, 'focus');
-const results = { walks: 0, focused: 0, ms: 0 };
+// `unknown`: elements with no look to compare with (not checked);
+// `capped`: walks that reached MAX_TABS before focus came back (the
+// elements past it are not checked). Both are in focus-walk.json.
+const results = { walks: 0, focused: 0, ms: 0, unknown: [], capped: [] };
 const findings = new Map(); // `screen|element|check` → [variants]
 const browsers = [];
 try {
@@ -195,10 +224,13 @@ try {
           await open(page, daemon.base, screen, !loaded);
           loaded = true;
           await settled(page);
-          const { found, count } = await walk(page, key);
-          assert.ok(count > 0, `${screen[0]} ${width} ${scheme} ${engine}: Tab reaches no control`);
+          const { found, count, unknown, capped } = await walk(page, key);
+          const variant = `${screen[0]} ${width} ${scheme} ${engine}`;
+          assert.ok(count > 0, `${variant}: Tab reaches no control`);
           results.walks++;
           results.focused += count;
+          for (const u of unknown) results.unknown.push(`${variant}: ${u}`);
+          if (capped) results.capped.push(variant);
           for (const [element, check] of found) {
             const k = `${screen[0]}|${element}|${check}`;
             if (!findings.has(k)) findings.set(k, []);
@@ -216,7 +248,10 @@ try {
   const problems = [...findings].filter(([k]) => !ALLOW.has(k)).map(([k, v]) => `${k.replaceAll('|', ' · ')} (${v.join(', ')})`);
   mkdirSync(OUT, { recursive: true });
   writeFileSync(join(OUT, 'focus-walk.json'), JSON.stringify({ ...results, allowed, problems }, null, 2));
-  log(`${results.walks} walks, ${results.focused} focus stops, ${Math.round(results.ms / 1000)}s; ${allowed.length} allowed`);
+  log(`${results.walks} walks, ${results.focused} focus stops, ${Math.round(results.ms / 1000)}s; ${allowed.length} allowed;`
+    + ` ${results.unknown.length} unknown, ${results.capped.length} walks at ${MAX_TABS} Tabs`);
+  for (const u of results.unknown) log('unknown (not checked):', u);
+  for (const c of results.capped) log(`at ${MAX_TABS} Tabs (the rest not checked):`, c);
   assert.deepEqual(problems, [], `focus problems:\n${problems.join('\n')}`);
   assert.deepEqual(unused, [], 'ALLOW entries that no longer match: remove them');
   log('PASS');
