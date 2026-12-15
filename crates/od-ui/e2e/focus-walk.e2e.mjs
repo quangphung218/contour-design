@@ -9,7 +9,8 @@
 //       without focus;
 //   (b) not be covered: the element under the middle of its box is itself
 //       or inside it;
-//   (c) be in the window once the browser has scrolled to it.
+//   (c) be in the window once the browser has scrolled to it (24 px of it
+//       at least, for a field taller than the window shows only in part).
 // Design reviews 20/11-14/12 found 53 focus issues by hand, one fix round
 // each; this walk finds the class in the pull request.
 //
@@ -93,22 +94,30 @@ async function inspectFocus() {
   const s = getComputedStyle(el);
   const hidden = r.width <= 1 || r.height <= 1 || s.opacity === '0';
   const target = hidden && ring && ring !== el ? ring : el;
+  // The part of the box inside the window must show (24 px each way, or
+  // all of a smaller box), and its middle must not be covered: WebKit
+  // scrolls a tall field only until part of it shows, so the middle of the
+  // whole box can be below the window.
   const place = () => {
     const b = target.getBoundingClientRect();
     if (b.width < 1 || b.height < 1) return 'no box';
-    const x = b.left + b.width / 2;
-    const y = b.top + b.height / 2;
-    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return `outside the window (${Math.round(x)},${Math.round(y)})`;
-    const hit = document.elementFromPoint(x, y);
+    const left = Math.max(b.left, 0);
+    const top = Math.max(b.top, 0);
+    const right = Math.min(b.right, innerWidth);
+    const bottom = Math.min(b.bottom, innerHeight);
+    if (right - left < Math.min(b.width, 24) || bottom - top < Math.min(b.height, 24)) {
+      return `outside the window (${Math.round(b.left)},${Math.round(b.top)} ${Math.round(b.width)}×${Math.round(b.height)})`;
+    }
+    const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     if (hit && hit !== target && !target.contains(hit) && !(hidden && hit === el)) return `covered by ${name(hit)}`;
     return null;
   };
   // WebKit scrolls to the focused element on a later frame: a place that
-  // fails is read again two frames on (waiting after every Tab tripled
-  // the walk's time).
+  // fails is read again on each of the next 20 frames (waiting after every
+  // Tab tripled the walk's time).
   let wrong = place();
-  if (wrong) {
-    for (let i = 0; i < 2; i++) await new Promise((f) => requestAnimationFrame(f));
+  for (let i = 0; wrong && i < 20; i++) {
+    await new Promise((f) => requestAnimationFrame(f));
     wrong = place();
   }
   if (wrong) fails.push(wrong);
