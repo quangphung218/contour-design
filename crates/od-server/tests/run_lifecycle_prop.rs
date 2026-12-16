@@ -32,6 +32,7 @@ use axum::http::{Request, header};
 use common::{Daemon, PARENT_ALIVE, PROBES, write_mock};
 use od_contracts::RunStatus;
 use proptest::prelude::*;
+use rusqlite::OptionalExtension;
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
@@ -173,6 +174,73 @@ async fn create_until_registered(
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     panic!("the run was never registered");
+}
+
+/// Waits until the daemon has no store write still to come for any run it
+/// has: a run going has every event it streamed stored
+/// (`persist_run` writes a batch at most 250 ms after an event), and a run
+/// that ended has its turn settled (`persist_run` ends with that write).
+///
+/// The Stop-before-launch step holds a write lock on the whole database.
+/// A store write that meets the lock keeps the store's one connection for
+/// up to its busy timeout (5 s), and every read waits behind it, the new
+/// run's own reads before its registration too. Several such writes added
+/// up past `WAIT` on a busy macOS runner (CI 10/12 and 16/12).
+async fn writes_settled(d: &Daemon, db: &rusqlite::Connection) -> Result<(), TestCaseError> {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let mut waiting = Vec::new();
+        for run in d.state.runs.registry.list() {
+            let Some(msg) = run.meta().assistant_message_id.as_deref() else {
+                continue;
+            };
+            let row: Option<(Option<String>, Option<i64>)> = db
+                .query_row(
+                    "SELECT run_status, last_run_event_id FROM messages WHERE id = ?1",
+                    [msg],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .unwrap();
+            let settled = match &row {
+                // Not recorded (yet, or no more: its project is gone).
+                None => run.status().is_terminal(),
+                Some((status, _)) if run.status().is_terminal() => {
+                    status.as_deref() != Some("running")
+                }
+                Some((_, stored)) => {
+                    let streamed = agent_last_id(&run);
+                    streamed == 0 || stored.and_then(|l| u64::try_from(l).ok()) >= Some(streamed)
+                }
+            };
+            if !settled {
+                waiting.push((run.id().to_owned(), run.status(), row));
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        prop_assert!(
+            tokio::time::Instant::now() < deadline,
+            "store writes still to come: {:?}",
+            waiting
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The id of the last `agent` event `run` streamed so far (0: none), the
+/// kind `persist_run` stores.
+fn agent_last_id(run: &std::sync::Arc<od_runs::Run>) -> u64 {
+    use futures_util::FutureExt;
+    let mut sub = run.subscribe(0);
+    let mut last = 0;
+    while let Some(Some(ev)) = sub.next().now_or_never() {
+        if ev.event == "agent" {
+            last = ev.id;
+        }
+    }
+    last
 }
 
 async fn status_of(d: &Daemon, run: &str) -> RunStatus {
@@ -322,9 +390,11 @@ async fn step(
         Op::StartStopped(p) => {
             // The launch runs in a task of its own, whoever polls the
             // request: a write lock on the store holds it at its first
-            // write (`begin_turn`) until the Stop is in. Reads go on (WAL).
+            // write (`begin_turn`) until the Stop is in. Reads go on (WAL)
+            // only while no store write waits on it (`writes_settled`).
             let db = rusqlite::Connection::open(d.state.store.data_dir().root().join("app.sqlite"))
                 .unwrap();
+            writes_settled(d, &db).await?;
             db.execute_batch("BEGIN EXCLUSIVE").unwrap();
             // Every run the daemon has, earlier cases' too.
             let known: HashSet<String> = d
