@@ -158,6 +158,38 @@ try {
   await dialog.getByTestId('undo-turn-cancel').click();
   await dialog.waitFor({ state: 'detached' });
 
+  // 4a. A focused button turned off while its work runs (Confirm, busy)
+  // leaves focus in the dialog (`focus::KeepFocus`), not on <body>: Esc
+  // still closes it, and the undo finishes.
+  log('4a. focus stays in a dialog whose button turns off');
+  let heldOne;
+  const heldConfirm = new Promise((r) => { heldOne = r; });
+  await page.route('**/api/runs/*/undo', (route) => heldOne(route));
+  await turn.getByTestId('undo-turn').click();
+  await dialog.waitFor();
+  const confirmTurn = dialog.getByTestId('undo-turn-confirm');
+  await confirmTurn.focus();
+  await page.keyboard.press('Enter');
+  const confirmRoute = await heldConfirm;
+  await until(async () => confirmTurn.isDisabled(), 'Confirm off while it runs');
+  // The browser drops focus from a disabled control at its next frame.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await page.evaluate(() => !!document.activeElement?.closest('[data-testid=undo-turn-dialog]')), true,
+    `focus in the dialog, not on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  await confirmRoute.continue();
+  await turn.getByTestId('redo-turn').waitFor();
+  await page.unroute('**/api/runs/*/undo');
+  assert.deepEqual(await raw('index.html'), v1);
+  await turn.getByTestId('redo-turn').click();
+  await dialog.waitFor();
+  await dialog.getByTestId('undo-turn-confirm').click();
+  await dialog.getByTestId('undo-turn-done').waitFor();
+  await dialog.getByTestId('undo-turn-cancel').click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(await raw('index.html'), v2);
+
   // 4b. Compare (#599): before and after side by side, read from the
   // checkpoint. Opening it writes nothing; Keep B on a done turn closes it
   // with no request that writes.

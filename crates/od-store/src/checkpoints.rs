@@ -2328,7 +2328,9 @@ fn acted_order(record: &Record, way: Way) -> Vec<(usize, bool)> {
 /// What a keep finds for a file it only reads ([`acted_order`]): one that
 /// does not hold the side it goes to is left, as changed since when it
 /// holds the side it comes from (nothing writes it).
-fn read_only(res: std::result::Result<Found, SkipReason>) -> std::result::Result<Found, SkipReason> {
+fn read_only(
+    res: std::result::Result<Found, SkipReason>,
+) -> std::result::Result<Found, SkipReason> {
     match res {
         Ok(f) if !f.done => Err(SkipReason::ChangedSince),
         res => res,
