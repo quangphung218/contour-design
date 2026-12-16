@@ -437,8 +437,11 @@ a.project-name:hover { color: var(--color-accent-text); }
 .project-path .ico { width: 12px; height: 12px; }
 .project-actions { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1-5) var(--space-2) var(--space-2); }
 .project-actions .btn.ghost { padding: 0 var(--space-2); }
-/* The card's one menu: at the end of the meta line, always shown. */
-.project-more { margin-left: auto; margin-right: calc(-1 * var(--space-1-5)); }
+/* The card's one menu: at the end of the meta line, always shown. Its
+   icon lines up with the card's edge: the line reaches into the padding,
+   so the ⋯ stays inside the line's box (clip-sweep.e2e.mjs). */
+.project-more { margin-left: auto; }
+.project-meta:has(> .project-more) { margin-right: calc(-1 * var(--space-1-5)); }
 .confirm { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--color-danger); padding-left: var(--space-1-5); }
 .card-skeleton { height: 232px; border-radius: var(--radius-lg); }
 .folder-field { display: flex; gap: var(--space-3); align-items: flex-end; margin-bottom: var(--space-6); animation: rise-in var(--duration-base) var(--ease-emphasized); }
@@ -717,6 +720,10 @@ details.agent-missing[open] > summary .ico:last-child, details.advanced-env[open
 .settings-main .section-intro p { max-width: 64ch; }
 .settings-main > .settings-section:first-child { border-top: 0; padding-top: 0; }
 .settings-section > .segmented { justify-self: start; align-self: start; margin-bottom: var(--space-3); }
+/* Narrow: a mode switch wraps its options inside the card, and a form row
+   wraps with its field kept usable (clip-sweep.e2e.mjs, 390 px). */
+.settings-section > .segmented, .settings-inline > .segmented { flex-wrap: wrap; max-width: 100%; }
+.settings-section .row.wrap > .input.grow { flex: 1 1 10rem; }
 /* The intro spans the mode switch and the card under it, so a tall intro
    leaves no gap between them (UI-018). */
 .settings-section > .section-intro:has(+ .segmented) { grid-row: span 2; }
@@ -994,7 +1001,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .run-status .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* One result line per turn: the status, then the one file's Open and
    Download right after it. A failed line keeps its full-width box. */
-.turn-result { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.turn-result { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
 .turn-result > .run-status { flex: 0 1 auto; min-width: 0; }
 .turn-result > .run-status.failed, .turn-result > .run-status.stopped { flex: 1 1 auto; }
 .turn-result:has(> .run-status.quiet:only-child) { display: contents; }
@@ -2058,6 +2065,8 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .notification-settings .switch.grow { flex: 1 0 auto; }
 .notification-settings .switch > span { display: inline-flex; align-items: center; gap: var(--space-1-5); white-space: nowrap; }
 .notification-settings .sound-pick { display: inline-flex; align-items: center; gap: var(--space-1-5); white-space: nowrap; }
+/* Narrow: the select goes under its label, inside the same group. */
+.notification-settings .sound-pick { flex-wrap: wrap; max-width: 100%; }
 
 /* Phone: every control in the rail, menus, the Settings nav, the studio
    switch, the Next chips and the small actions under a turn, the Settings and empty-state buttons and Home's

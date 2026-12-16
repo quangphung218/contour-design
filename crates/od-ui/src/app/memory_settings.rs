@@ -127,7 +127,7 @@ pub fn MemoryAdvanced() -> impl IntoView {
     let toggle = move |p: Panel| panel.update(|cur| *cur = if *cur == p { Panel::None } else { p });
     view! {
         <div class="memory-advanced">
-            <div class="row">
+            <div class="row wrap">
                 <button class="btn ghost small" data-testid="memory-import-open"
                     aria-expanded=move || (panel.get() == Panel::Import).to_string()
                     on:click=move |_| toggle(Panel::Import)>

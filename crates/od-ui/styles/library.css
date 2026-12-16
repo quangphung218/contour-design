@@ -57,6 +57,8 @@
 .ds-proposal summary { cursor: pointer; font-size: var(--text-sm); color: var(--color-accent-text); }
 .ds-proposal .strong { font-weight: var(--weight-semibold); margin: var(--space-2) 0 var(--space-1); }
 .kit-tabs { margin: 0; align-items: center; }
+/* Narrow: the four tabs wrap inside their bar (clip-sweep.e2e.mjs, 390 px). */
+.kit-tabs > .segmented { flex-wrap: wrap; max-width: 100%; }
 .kit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3-5); }
 .kit-module { display: flex; flex-direction: column; gap: var(--space-2-5); min-width: 0; }
 .kit-module.wide { grid-column: 1 / -1; }
@@ -216,7 +218,9 @@
 .seg-label .ico { width: var(--icon-sm); height: var(--icon-sm); }
 .ds-summary { margin: calc(-1 * var(--space-2)) 0 0; max-width: 72ch; }
 .media-grid > .empty-state, .lib-template-grid > .empty, .lib-template-grid > .empty-state, .prompt-grid > .empty-state { grid-column: 1 / -1; }
-.lib-page .page-title { flex: 1; }
+/* As wide as its longest word, so a long title (German) puts the action
+   under it instead of running past it. */
+.lib-page .page-title { flex: 1; min-width: min-content; }
 .confirm-bar { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; border-color: var(--color-danger); background: var(--color-danger-soft); }
 .confirm-bar .confirm { padding-left: 0; }
 /* Create dialog modes: five tabs; on a narrow window they wrap into a
