@@ -655,9 +655,12 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # A prebuilt cargo-deny, not the Docker action: Docker Hub answered the
+      # action's image pull with 429 on every try (#612, 17/12).
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          command: check licenses advisories bans sources
+          tool: cargo-deny
+      - run: cargo deny check licenses advisories bans sources
 
   # The oldest Rust the workspace says it builds with (`rust-version` in
   # Cargo.toml): a check, no tests, Linux only. An `if let` guard on 1.89
