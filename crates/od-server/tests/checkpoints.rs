@@ -672,3 +672,78 @@ async fn a_media_task_that_names_a_run_in_its_body_is_the_apps() {
     assert!(forged.is_file(), "the app's image stays after Undo");
     assert!(!dir.join("img/hero.png").exists(), "the agent's goes");
 }
+
+/// Compare (#599) over HTTP: each side of a file the turn changed, a page
+/// with the compare script, an image's bytes, no file where there was
+/// none; `changed=1` marks a file edited since. Only reads.
+#[tokio::test]
+async fn compare_reads_each_side_of_a_turn() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let run = run_turn(&d, &project, &conversation).await;
+    std::fs::write(dir.join("styles.css"), "body{color:blue}").unwrap();
+    let side = |path: &str, side: &str, extra: &str| {
+        format!("/api/runs/{run}/checkpoint/file?path={path}&side={side}{extra}")
+    };
+    let status = |path: String| {
+        let url = format!("{}{path}", d.base);
+        let http = d.http.clone();
+        async move { http.get(url).send().await.unwrap() }
+    };
+
+    let before = d.get_json(&side("index.html", "before", "")).await;
+    assert_eq!(before["status"], "present", "{before}");
+    assert_eq!(before["content"], "<p>before</p>");
+    assert_eq!(before["bridged"], false);
+    let after = d.get_json(&side("index.html", "after", "&compare=1")).await;
+    assert_eq!(after["bridged"], true, "{after}");
+    assert!(after["content"].as_str().unwrap().contains("<p>after</p>"));
+    let added = d.get_json(&side("img/hero.png", "before", "")).await;
+    assert_eq!(added["status"], "absent", "{added}");
+    let deleted = d.get_json(&side("old.html", "after", "")).await;
+    assert_eq!(deleted["status"], "absent", "{deleted}");
+
+    let hero = status(side("img/hero.png", "after", "&raw=1")).await;
+    assert_eq!(hero.status().as_u16(), 200);
+    assert_eq!(hero.headers()["content-type"], "image/png");
+    assert_eq!(hero.headers()["x-content-type-options"], "nosniff");
+    assert!(hero.headers().contains_key("content-security-policy"));
+    assert_eq!(&hero.bytes().await.unwrap()[..], HERO);
+    let none = status(side("img/hero.png", "before", "&raw=1")).await;
+    assert_eq!(none.status().as_u16(), 404);
+    let other = status(side("other.html", "after", "")).await;
+    assert_eq!(other.status().as_u16(), 404);
+
+    let plain = d.get_json(&format!("/api/runs/{run}/checkpoint")).await;
+    assert!(
+        plain["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["changedSince"] == false),
+        "{plain}"
+    );
+    let cp = d
+        .get_json(&format!("/api/runs/{run}/checkpoint?changed=1"))
+        .await;
+    let marked: Vec<&str> = cp["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["changedSince"] == true)
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(marked, ["styles.css"], "{cp}");
+    // Reading changed nothing.
+    assert_eq!(
+        std::fs::read(dir.join("styles.css")).unwrap(),
+        b"body{color:blue}"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("index.html")).unwrap(),
+        b"<p>after</p>"
+    );
+}

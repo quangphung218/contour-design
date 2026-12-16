@@ -2185,3 +2185,209 @@ fn large_files_count_for_nothing_toward_the_store_limit() {
     unwrap(c.store.undo_turn(&run, None));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
 }
+
+/// Every file below `root` with its size and mtime, links not followed.
+fn tree(root: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                todo.push(path.clone());
+            }
+            out.push((path, meta.len(), meta.modified().ok()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Compare (#599) reads each side of a file the turn changed from the
+/// saved bytes: before and after, no file on the side where there was
+/// none.
+#[test]
+fn each_side_of_a_changed_file_is_read_from_its_saved_bytes() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let side = |path: &str, after: bool| unwrap(c.store.turn_side_file(&run, path, after));
+    assert_eq!(
+        side("index.html", false),
+        SideBytes::Present(b"<p>before</p>".to_vec())
+    );
+    assert_eq!(
+        side("index.html", true),
+        SideBytes::Present(b"<p>after</p>".to_vec())
+    );
+    assert_eq!(side("img/hero.png", false), SideBytes::Absent);
+    assert_eq!(
+        side("img/hero.png", true),
+        SideBytes::Present(HERO.to_vec())
+    );
+    assert_eq!(
+        side("old.html", false),
+        SideBytes::Present(b"<p>old</p>".to_vec())
+    );
+    assert_eq!(side("old.html", true), SideBytes::Absent);
+    // Asked by another case of its name, as the record spells it.
+    assert_eq!(
+        side("INDEX.html", true),
+        SideBytes::Present(b"<p>after</p>".to_vec())
+    );
+    // A file the turn did not change is not served.
+    assert!(matches!(
+        c.store.turn_side_file(&run, "other.html", true),
+        Err(StoreError::FileNotFound)
+    ));
+    assert!(matches!(
+        c.store.turn_side_file("run-none", "index.html", true),
+        Err(StoreError::CheckpointNotFound)
+    ));
+}
+
+/// A blob changed on disk, gone, or a FIFO or link is unavailable, never
+/// served and never waited on; the other side still reads.
+#[cfg(unix)]
+#[test]
+fn a_side_whose_blob_cannot_be_trusted_is_unavailable() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let record = unwrap(read_record(&c.ck(), &run));
+    let blob = |path: &str, after: bool| {
+        let ch = record
+            .changes
+            .iter()
+            .find(|ch| ch.path == path)
+            .unwrap_or_else(|| panic!("no {path}"));
+        let d = if after { &ch.after } else { &ch.before };
+        c.ck()
+            .dir()
+            .join(OBJECTS)
+            .join(d.clone().unwrap_or_default())
+    };
+    // Changed on disk: hashed again, not what was saved.
+    unwrap(fs::write(blob("styles.css", false), b"evil"));
+    // A FIFO: not waited on.
+    let fifo = blob("index.html", false);
+    unwrap(fs::remove_file(&fifo));
+    unwrap(nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU));
+    // A link to the right bytes: not followed.
+    let hero = blob("img/hero.png", true);
+    let elsewhere = c.data.join("hero-elsewhere");
+    unwrap(fs::rename(&hero, &elsewhere));
+    unwrap(std::os::unix::fs::symlink(&elsewhere, &hero));
+    // Gone.
+    unwrap(fs::remove_file(blob("old.html", false)));
+    let side = |path: &str, after: bool| unwrap(c.store.turn_side_file(&run, path, after));
+    assert_eq!(side("styles.css", false), SideBytes::Unavailable);
+    assert_eq!(side("index.html", false), SideBytes::Unavailable);
+    assert_eq!(side("img/hero.png", true), SideBytes::Unavailable);
+    assert_eq!(side("old.html", false), SideBytes::Unavailable);
+    // The other sides still read.
+    assert_eq!(
+        side("styles.css", true),
+        SideBytes::Present(b"body{color:red}".to_vec())
+    );
+    assert_eq!(
+        side("index.html", true),
+        SideBytes::Present(b"<p>after</p>".to_vec())
+    );
+}
+
+/// A file over 25 MB has no bytes kept: its side is unavailable, the side
+/// with no file absent.
+#[test]
+fn a_side_over_25_mb_is_unavailable() {
+    let mut c = Case::new();
+    c.put("index.html", b"<p>before</p>");
+    let run = c.turn(|c| {
+        c.put("index.html", b"<p>after</p>");
+        sized(c, "big.mov", MAX_FILE_BYTES + 1);
+    });
+    assert_eq!(
+        unwrap(c.store.turn_side_file(&run, "big.mov", true)),
+        SideBytes::Unavailable
+    );
+    assert_eq!(
+        unwrap(c.store.turn_side_file(&run, "big.mov", false)),
+        SideBytes::Absent
+    );
+    let cp = unwrap(c.store.turn_checkpoint_changed(&run));
+    assert!(cp.changes.iter().all(|ch| !ch.changed_since), "{cp:?}");
+}
+
+/// `changed_since` marks each file that no longer holds what the turn
+/// left (#599): edited, gone, made again, or no file that can be read;
+/// once undone, what the undo left.
+#[cfg(unix)]
+#[test]
+fn changed_since_marks_each_file_that_no_longer_holds_the_turns_side() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let marked = |c: &Case| -> Vec<String> {
+        unwrap(c.store.turn_checkpoint_changed(&run))
+            .changes
+            .into_iter()
+            .filter(|ch| ch.changed_since)
+            .map(|ch| ch.path)
+            .collect()
+    };
+    assert!(marked(&c).is_empty());
+    // The plain read sets no mark, and reads no file.
+    assert!(
+        unwrap(c.store.turn_checkpoint(&run))
+            .changes
+            .iter()
+            .all(|ch| !ch.changed_since)
+    );
+    c.put("styles.css", b"body{color:blue}");
+    c.put("old.html", b"<p>made again</p>");
+    unwrap(fs::remove_file(c.dir.join("index.html")));
+    unwrap(nix::unistd::mkfifo(
+        &c.dir.join("index.html"),
+        nix::sys::stat::Mode::S_IRWXU,
+    ));
+    assert_eq!(marked(&c), vec!["index.html", "old.html", "styles.css"]);
+    // Once undone, the side is before: hero gone and old.html as it was
+    // make no mark.
+    unwrap(fs::remove_file(c.dir.join("index.html")));
+    c.put("index.html", b"<p>after</p>");
+    c.put("styles.css", b"body{color:red}");
+    unwrap(fs::remove_file(c.dir.join("old.html")));
+    unwrap(c.store.undo_turn(&run, None));
+    assert!(marked(&c).is_empty());
+    c.put("img/hero.png", b"mine");
+    assert_eq!(marked(&c), vec!["img/hero.png"]);
+}
+
+/// Opening Compare writes nothing (#599): reading each side and the
+/// `changed_since` marks leaves the project and the store as they were,
+/// an old store included (a read moves nothing).
+#[test]
+fn compare_reads_write_nothing() {
+    for legacy in [false, true] {
+        let mut c = Case::new();
+        let run = c.seeded_turn();
+        c.put("styles.css", b"body{color:blue}");
+        if legacy {
+            c.make_legacy();
+        }
+        let project = tree(&c.dir);
+        let store = tree(&c.data.join(STORE_ROOT));
+        for path in ["index.html", "styles.css", "img/hero.png", "old.html"] {
+            for after in [false, true] {
+                unwrap(c.store.turn_side_file(&run, path, after));
+            }
+        }
+        let cp = unwrap(c.store.turn_checkpoint_changed(&run));
+        assert!(cp.changes.iter().any(|ch| ch.changed_since));
+        assert_eq!(tree(&c.dir), project, "legacy: {legacy}");
+        assert_eq!(tree(&c.data.join(STORE_ROOT)), store, "legacy: {legacy}");
+    }
+}
