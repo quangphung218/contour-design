@@ -849,7 +849,7 @@ fn GlobalMemory() -> impl IntoView {
                     }).collect_view().into_any()
                 }}
             </ul>
-            <div class="row">
+            <div class="row wrap">
                 <select class="small select-auto" aria-label=t(T::MemoryKind) data-testid="global-memory-kind" on:change=live(move |ev| kind.set(event_target_value(&ev)))>
                     {["user", "feedback", "project", "reference", "profile", "rule"].into_iter().map(|k| view! {
                         <option value=k selected=move || kind.get() == k>{memory_kind_label(k)}</option>
@@ -974,7 +974,7 @@ fn ProjectLocations() -> impl IntoView {
                     }
                 }).collect_view()}
             </ul>
-            <div class="row">
+            <div class="row wrap">
                 {(!desktop::is_desktop()).then(|| view! {
                     <input class="input small mono grow" data-testid="location-path" placeholder=t(T::FolderPathPlaceholder)
                         prop:value=move || path.get()

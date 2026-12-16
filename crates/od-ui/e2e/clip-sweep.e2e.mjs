@@ -3,8 +3,9 @@
 // longest words of the 18 languages), in Chromium and WebKit. Fails on
 //   - a page that scrolls sideways (the root's scrollWidth past its
 //     clientWidth);
-//   - a box with text of its own, or with an inline child that holds text
-//     (`<div><a>word</a></div>`, `<button><span>…</span></button>`), whose
+//   - a box with text of its own, with an inline or inline-block child that
+//     holds text (`<div><a>word</a></div>`), or a flex or grid box with a
+//     child that holds text (`<button class="icon-btn"><span>…</span>`), whose
 //     scrollWidth is past its clientWidth + 1: the text is cut or spills
 //     out. Text cut on purpose (text-overflow: ellipsis), a box that
 //     scrolls (overflow auto or scroll), screen-reader-only text and hidden
@@ -28,8 +29,14 @@ const WIDTHS = [[1440, 900], [1024, 768], [390, 844]];
 const LANGS = ['en', 'vi', 'de'];
 const log = (...a) => console.log('[e2e:clip]', ...a);
 
-// `screen|element` → why the app keeps it. At most 8 entries.
+// `screen|element` → why the app keeps it. At most 5 entries.
+// The chat's resize handle (`.chat-resizer`, 8 px, no text) sits across the
+// chat's right edge on purpose, so a drag can start on either side of it;
+// the chat holds text in its children, so the flex rule measures it.
+const resizer = 'the resize handle sits across the chat\'s edge on purpose; it holds no text';
 const ALLOW = new Map([
+  ['studio|section.chat "A landing page for a tea shopC"', resizer],
+  ['studio|section.chat "A landing page for a tea shopK"', resizer],
 ]);
 
 // In the page: what does not fit, as [element, px past its box].
@@ -51,10 +58,15 @@ function cutText() {
     if (el.closest('.sr-only, .visually-hidden')) continue;
     if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const s = getComputedStyle(el);
-    // Text in the box itself, or in an inline child: an inline element has
-    // no clientWidth, so the box around it is what cuts its text.
+    // Text in the box itself, in an inline child, or in any child of a flex
+    // or grid box. An inline element has no clientWidth, and an inline-block
+    // one or a flex or grid item grows to fit its text (min-width: auto) and
+    // so never overflows itself: in each case the box around it is what
+    // cuts its text or lets it spill out.
+    const flow = /^(inline-)?(flex|grid)$/.test(s.display);
     const text = [...el.childNodes].some((n) => (n.nodeType === 3 && n.data.trim())
-      || (n.nodeType === 1 && !skip.has(n.tagName) && n.textContent.trim() && getComputedStyle(n).display === 'inline'));
+      || (n.nodeType === 1 && !skip.has(n.tagName) && n.textContent.trim()
+        && (flow || getComputedStyle(n).display.startsWith('inline'))));
     if (!text) continue;
     if (s.textOverflow === 'ellipsis' || s.overflowX === 'auto' || s.overflowX === 'scroll') continue;
     const px = el.scrollWidth - el.clientWidth;
@@ -76,11 +88,18 @@ async function selfTest(browser, engine) {
       `<button style="width:80px;overflow:hidden;white-space:nowrap"><span>${word}</span></button>`,
       `<div style="width:100px"><strong>${word}</strong></div>`,
       `<div style="width:100px"><span>a <code>${word}</code></span></div>`,
+      `<div style="width:100px"><span style="display:inline-block">${word}</span></div>`,
+      // A span in an `.icon-btn` (sidebar-toggle): a flex item that does not shrink.
+      `<button style="display:inline-flex;justify-content:center;width:28px;height:28px;padding:0;border:0"><span>${word}</span></button>`,
+      `<div style="display:flex;width:80px;gap:8px"><span>Prototype</span><span>just now</span></div>`,
+      `<div style="display:grid;grid-template-columns:auto auto;width:80px"><span>Prototype</span><span>just now</span></div>`,
     ];
     const kept = [
       `<div style="width:100px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${word}</div>`,
       `<div style="width:100px;overflow-x:auto"><a href="#">${word}</a></div>`,
       `<div style="width:300px"><a href="#">short</a></div>`,
+      `<div style="display:flex;width:100px"><span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${word}</span></div>`,
+      `<div style="display:flex;flex-wrap:wrap;width:100px;gap:8px"><span>Prototype</span><span>just now</span></div>`,
     ];
     for (const [html, want] of [...cut.map((h) => [h, true]), ...kept.map((h) => [h, false])]) {
       await page.setContent(`<body style="margin:0;font:16px sans-serif">${html}</body>`);
