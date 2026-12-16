@@ -225,6 +225,10 @@ try {
   await turn.getByTestId('compare-turn').click();
   await compare.waitFor();
   await compare.getByTestId('turn-compare-changed-since').waitFor();
+  // Done: changed since what B left, so the label is on B.
+  const badgeOn = (side) => compare.locator(`.turn-compare-side[data-side=${side}] [data-testid=turn-compare-changed-since]`).count();
+  assert.equal(await badgeOn('b'), 1);
+  assert.equal(await badgeOn('a'), 0);
   await files.locator('li[data-path="styles.css"] [data-testid=turn-compare-file-changed]').waitFor();
   writes.length = 0;
   await compare.getByTestId('turn-compare-keep-a').click();
@@ -285,6 +289,11 @@ try {
   await assistant.last().getByTestId('compare-turn').click();
   await compare.waitFor();
   await compare.getByTestId('turn-compare-unavailable').waitFor();
+  // Undone: changed since what A left (the files written in step 7), so
+  // the label is on A.
+  await compare.getByTestId('turn-compare-changed-since').waitFor();
+  assert.equal(await badgeOn('a'), 1);
+  assert.equal(await badgeOn('b'), 0);
   assert.equal(await compare.getByTestId('turn-compare-keep-a').isDisabled(), true);
   await until(async () => /Mock page/.test(await frameText('b')), 'frame B still shows');
   await until(async () => (await files.locator('li').count()) === 4, 'the list still shows');

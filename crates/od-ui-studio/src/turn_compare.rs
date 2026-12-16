@@ -13,6 +13,7 @@ use super::icons::Glyph;
 use super::lib_ui::Modal;
 use super::studio::StudioCtx;
 use super::tasks::{Tasks, live};
+use super::undo_turn::{Way, refusal};
 use crate::i18n::{T, t};
 use crate::preview_bridge::BridgeMsg;
 use leptos::prelude::*;
@@ -68,6 +69,12 @@ pub fn standing(state: CheckpointState) -> Option<usize> {
         CheckpointState::Undone => Some(0),
         _ => None,
     }
+}
+
+/// What a refused keep says: the turn's Undo (A) or Redo (B) refused, in
+/// the words of the Undo dialog's own (#596: a redo says redo).
+fn keep_refusal(side: usize, e: &api::HttpError) -> String {
+    refusal(if side == 0 { Way::Undo } else { Way::Redo }, e)
 }
 
 type Side = Option<Result<TurnSideFile, String>>;
@@ -130,11 +137,15 @@ pub fn TurnCompare(
                     api::seg(&run.get_value()),
                     api::seg(&p)
                 );
+                let asked = p.clone();
                 tasks.spawn(async move {
                     let res = api::get::<TurnSideFile>(&u)
                         .await
                         .map_err(|e| ctx.failed(&e));
-                    sides[i].try_set(Some(res));
+                    // Another page picked meanwhile: its own answer shows.
+                    if page.get_untracked().as_deref() == Some(asked.as_str()) {
+                        sides[i].try_set(Some(res));
+                    }
                 });
             }
         });
@@ -194,14 +205,7 @@ pub fn TurnCompare(
                 Err(e) => error.set(Some(if e.project_missing() {
                     ctx.failed(&e)
                 } else {
-                    api::failure(
-                        if i == 0 {
-                            T::UndoTurnFailed
-                        } else {
-                            T::RedoTurnFailed
-                        },
-                        &e,
-                    )
+                    keep_refusal(i, &e)
                 })),
             }
         });
@@ -225,7 +229,9 @@ pub fn TurnCompare(
                 <div class="compare-side-head">
                     <span class="badge outline">{if i == 0 { "A" } else { "B" }}</span>
                     <strong>{label}</strong>
-                    {move || (i == 1 && !changed_since().is_empty()).then(|| view! {
+                    // `changed_since` is against the side the turn stands on.
+                    {move || (marked.with(|m| m.as_ref().and_then(|m| standing(m.state))) == Some(i)
+                        && !changed_since().is_empty()).then(|| view! {
                         <span class="badge" data-testid="turn-compare-changed-since">{t(T::ChangedSinceTurn)}</span>
                     })}
                     <span class="spacer"></span>
@@ -412,6 +418,30 @@ mod tests {
             CheckpointState::None,
         ] {
             assert_eq!(standing(s), None);
+        }
+    }
+
+    /// A refused Keep B is a refused redo, said as one for every reason.
+    #[test]
+    fn a_refused_keep_names_its_own_way() {
+        for reason in ["skipped", "linked", "state"] {
+            let e = api::HttpError {
+                status: 409,
+                code: Some(od_contracts::ErrorCode::TurnNotUndoable),
+                message: String::new(),
+                request_id: None,
+                params: [("reason".to_owned(), reason.to_owned())].into(),
+            };
+            assert_eq!(
+                keep_refusal(1, &e),
+                crate::i18n::tf(T::RedoTurnFailed, &[t(T::ErrTurnNotRedoable)]),
+                "{reason}"
+            );
+            assert_eq!(
+                keep_refusal(0, &e),
+                crate::i18n::tf(T::UndoTurnFailed, &[t(T::ErrTurnNotUndoable)]),
+                "{reason}"
+            );
         }
     }
 

@@ -24,7 +24,7 @@ const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Which way a click goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Way {
+pub(crate) enum Way {
     Undo,
     Redo,
 }
@@ -66,7 +66,7 @@ fn reason_text(reason: SkipReason) -> &'static str {
 /// What a refused undo or redo says, named by its own way (#596). The
 /// daemon gives one set of reasons for both; the general one ("can no
 /// longer be undone") is said as a redo's for a redo.
-fn refusal(w: Way, e: &api::HttpError) -> String {
+pub(crate) fn refusal(w: Way, e: &api::HttpError) -> String {
     match w {
         Way::Undo => api::failure(T::UndoTurnFailed, e),
         Way::Redo
@@ -166,7 +166,11 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
                     {move || icon(if way.get() == Some(Way::Redo) { Glyph::Redo } else { Glyph::Restore })}
                     {move || t(if way.get() == Some(Way::Redo) { T::RedoTurn } else { T::UndoTurn })}
                 </button>
-                // Compare (#599): reads only, so open while a run goes.
+            </span>
+            // Compare (#599): reads only, so open while a run goes. Its own
+            // box, so `.turn-result` wraps it to the next line when the two
+            // do not fit (long words: German).
+            <span class="result-file">
                 <button class="btn ghost small" data-testid="compare-turn"
                     on:click=move |_| comparing.set(true)>
                     {icon(Glyph::History)}{t(T::CompareTurn)}

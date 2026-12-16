@@ -2391,3 +2391,41 @@ fn compare_reads_write_nothing() {
         assert_eq!(tree(&c.data.join(STORE_ROOT)), store, "legacy: {legacy}");
     }
 }
+
+/// A record path that names no plain project path (an agent can edit the
+/// record) is never read for `changed_since`, and is marked: the undo leaves
+/// it (`BadPath`), so Compare names it before Keep writes (#599).
+#[test]
+fn a_record_path_never_acted_on_is_marked_changed_since() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let path = c.ck().base.join(record_rel(&c.ck(), &run));
+    let mut record: Record = unwrap(serde_json::from_slice(&unwrap(fs::read(&path))));
+    // The file is there with the very bytes the record says the turn left:
+    // read through the hidden path, it would look unchanged.
+    let index = record
+        .changes
+        .iter()
+        .position(|ch| ch.path == "index.html")
+        .unwrap_or_else(|| panic!("no index.html"));
+    record.changes[index].path = ".x/a.html".to_owned();
+    unwrap(fs::write(&path, unwrap(serde_json::to_vec(&record))));
+    c.put(".x/a.html", b"<p>after</p>");
+    let cp = unwrap(c.store.turn_checkpoint_changed(&run));
+    let marked: Vec<&str> = cp
+        .changes
+        .iter()
+        .filter(|ch| ch.changed_since)
+        .map(|ch| ch.path.as_str())
+        .collect();
+    assert_eq!(marked, vec![".x/a.html"], "{cp:?}");
+    let undone = c.undo_listed(&run);
+    assert!(
+        undone
+            .skipped
+            .iter()
+            .any(|s| s.path == ".x/a.html" && s.reason == SkipReason::BadPath),
+        "{:?}",
+        undone.skipped
+    );
+}

@@ -1646,7 +1646,9 @@ impl Store {
     /// the file no longer holds the bytes of the side the turn stands on
     /// (#599): after for a turn done, before for one undone. Its file is
     /// read with no link followed and hashed; one that cannot be read
-    /// counts as changed. A file never acted on (over 25 MB, written by
+    /// counts as changed, and so does a path the record names that is no
+    /// plain path of the project (a hidden folder, out of it): an undo
+    /// leaves it (`BadPath`), so Keep names it before any write. A file never acted on (over 25 MB, written by
     /// the app) is not read. Only reads: an old store is read where it is.
     ///
     /// # Errors
