@@ -209,13 +209,7 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::OfficeUnreadable => t(Msg::ErrOfficeUnreadable).to_owned(),
         ErrorCode::FileTypeRefused => tf(Msg::ErrFileTypeRefused, &[p("name")?]),
         ErrorCode::TrashUnavailable => t(Msg::ErrTrashUnavailable).to_owned(),
-        ErrorCode::TurnNotUndoable => t(match p("reason") {
-            Some("running") => Msg::ErrTurnRunning,
-            Some("overlapped") => Msg::ErrTurnOverlapped,
-            Some("changed_since") => Msg::ErrTurnChangedSince,
-            _ => Msg::ErrTurnNotUndoable,
-        })
-        .to_owned(),
+        ErrorCode::TurnNotUndoable => t(turn_refusal(p("reason"))).to_owned(),
         ErrorCode::NoTokens => t(Msg::ErrNoTokens).to_owned(),
         ErrorCode::TokensUnreadable => match p("name") {
             Some(name) => tf(Msg::ErrTokensUnreadableNamed, &[name]),
@@ -227,6 +221,19 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::FileUnreadable => tf(Msg::ErrFileUnreadable, &[p("name")?]),
         _ => return None,
     })
+}
+
+/// The words for a refused undo or redo of a turn (`TurnNotUndoable`),
+/// by the daemon's `reason`; any other reason is the general one, which
+/// names an undo (a redo says its own, #596).
+#[must_use]
+pub fn turn_refusal(reason: Option<&str>) -> Msg {
+    match reason {
+        Some("running") => Msg::ErrTurnRunning,
+        Some("overlapped") => Msg::ErrTurnOverlapped,
+        Some("changed_since") => Msg::ErrTurnChangedSince,
+        _ => Msg::ErrTurnNotUndoable,
+    }
 }
 
 /// Codes whose message already says what to do (QA-029).

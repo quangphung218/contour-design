@@ -13,9 +13,9 @@ use super::studio::StudioCtx;
 use super::tasks::Tasks;
 use super::visible;
 use crate::chat::AssistantTurn;
-use crate::i18n::{T, t};
+use crate::i18n::{T, t, tf};
 use leptos::prelude::*;
-use od_contracts::{ChangeKind, CheckpointState, SkipReason, TurnCheckpoint};
+use od_contracts::{ChangeKind, CheckpointState, ErrorCode, SkipReason, TurnCheckpoint};
 
 /// Times a checkpoint still `running` is asked again, `CLOSE_WAIT` apart.
 const CLOSE_TRIES: usize = 10;
@@ -60,6 +60,23 @@ fn reason_text(reason: SkipReason) -> &'static str {
         SkipReason::TooLarge => T::SkipTooLarge,
         _ => T::SkipFailed,
     })
+}
+
+/// What a refused undo or redo says, named by its own way (#596). The
+/// daemon gives one set of reasons for both; the general one ("can no
+/// longer be undone") is said as a redo's for a redo.
+fn refusal(w: Way, e: &api::HttpError) -> String {
+    match w {
+        Way::Undo => api::failure(T::UndoTurnFailed, e),
+        Way::Redo
+            if e.code == Some(ErrorCode::TurnNotUndoable)
+                && api::turn_refusal(e.params.get("reason").map(String::as_str))
+                    == T::ErrTurnNotUndoable =>
+        {
+            tf(T::RedoTurnFailed, &[t(T::ErrTurnNotRedoable)])
+        }
+        Way::Redo => api::failure(T::RedoTurnFailed, e),
+    }
 }
 
 /// The Undo (or Redo) button of a finished turn, and its dialog.
@@ -123,7 +140,11 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
                         let _ = b.focus();
                     }
                 }
-                Err(e) => error.set(Some(ctx.failed_to(T::UndoTurnFailed, &e))),
+                Err(e) => error.set(Some(if e.project_missing() {
+                    ctx.failed(&e)
+                } else {
+                    refusal(w, &e)
+                })),
             }
         });
     };
@@ -256,5 +277,48 @@ mod tests {
         let mut empty = cp(S::Undone, 1, false);
         empty.undone.clear();
         assert!(way_of(&empty).is_none());
+    }
+
+    fn refused(reason: &str) -> api::HttpError {
+        api::HttpError {
+            status: 409,
+            code: Some(ErrorCode::TurnNotUndoable),
+            message: format!("this turn cannot be undone now ({reason})"),
+            request_id: None,
+            params: [("reason".to_owned(), reason.to_owned())].into(),
+        }
+    }
+
+    /// #596: a refused Redo says it could not redo the turn, never undo,
+    /// for every reason the daemon gives; an Undo still says undo.
+    #[test]
+    fn a_refusal_names_the_way_that_was_refused() {
+        let changed = t(T::ErrTurnChangedSince);
+        assert_eq!(
+            refusal(Way::Redo, &refused("changed_since")),
+            tf(T::RedoTurnFailed, &[changed])
+        );
+        assert_eq!(
+            refusal(Way::Undo, &refused("changed_since")),
+            tf(T::UndoTurnFailed, &[changed])
+        );
+        assert_eq!(
+            refusal(Way::Redo, &refused("running")),
+            tf(T::RedoTurnFailed, &[t(T::ErrTurnRunning)])
+        );
+        // The general reason names the way too.
+        for reason in ["state", "skipped", "linked", "error", "none"] {
+            assert_eq!(
+                refusal(Way::Redo, &refused(reason)),
+                tf(T::RedoTurnFailed, &[t(T::ErrTurnNotRedoable)]),
+                "{reason}"
+            );
+            assert_eq!(
+                refusal(Way::Undo, &refused(reason)),
+                tf(T::UndoTurnFailed, &[t(T::ErrTurnNotUndoable)]),
+                "{reason}"
+            );
+        }
+        assert!(t(T::RedoTurnFailed).starts_with("Could not redo"));
     }
 }

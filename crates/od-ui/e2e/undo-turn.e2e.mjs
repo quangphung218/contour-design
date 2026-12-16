@@ -163,6 +163,25 @@ try {
   await composer.waitFor({ timeout: 60_000 });
   await assistant.last().getByTestId('redo-turn').waitFor();
 
+  // 7. A Redo refused (every file it would put back changed since) says
+  // it could not redo the turn, not undo (#596); nothing is written.
+  log('7. a refused redo says redo');
+  await write('index.html', '<p>later</p>\n');
+  await write('logo.png', 'not an image\n');
+  await write('notes.md', '# Later notes\n');
+  await assistant.last().getByTestId('redo-turn').click();
+  await dialog.waitFor();
+  await dialog.getByTestId('undo-turn-confirm').click();
+  const alert = dialog.getByRole('alert');
+  await alert.waitFor();
+  assert.equal((await alert.textContent()).trim(),
+    'Could not redo the turn: These files changed after this turn, so nothing was put back.');
+  assert.equal((await raw('index.html')).toString(), '<p>later</p>\n');
+  assert.equal((await raw('notes.md')).toString(), '# Later notes\n');
+  await page.screenshot({ path: join(OUT, 'undo-turn-redo-refused.png') });
+  await dialog.getByTestId('undo-turn-cancel').click();
+  await dialog.waitFor({ state: 'detached' });
+
   assert.deepEqual(pageErrors, [], 'no page error');
   assert.deepEqual(external, [], 'no request left loopback');
   log('ok');
