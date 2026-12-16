@@ -95,9 +95,13 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
 20. `GET /api/runs/{id}/deliverable` only reads; the entry is pinned when the run ends, and an entry set otherwise stays.
     - `tests/preview_tools.rs::the_entry_follows_the_page_each_run_wrote`, `src/routes/preview_tools.rs::keeping_the_entry_changes_nothing_set_meanwhile`
 21. A sandboxed page (`Origin: null`) reads a project file cross-origin only as the app's preview frame of that
-    project (decision #11, `src/routes/raw.rs:frame_may_read`); no other code grants CORS.
+    project (decision #11, `src/routes/raw.rs:frame_may_read`); no other code grants CORS. A turn's Compare frame
+    (#602) reads through its scope the same way (`src/routes/checkpoints.rs:compare_file`), and no path of it leaves
+    the project.
     - `tests/cors_sites.rs` (scan), `tests/preview.rs::only_the_frames_scope_lets_a_null_origin_read`, `tests/origin_prop.rs`;
       e2e `../od-ui/e2e/frames.e2e.mjs`
+    - `tests/checkpoints.rs::compare_frames_load_their_files_as_each_side_has_them`,
+      `::a_compare_frame_reads_nothing_outside_the_project`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
 22. A `GET` only reads (an `<img>` on any site sends one): it starts no process, probes no agent, writes nothing.
     Exceptions are in `KEPT` with why.
     - `tests/get_is_safe.rs` (scan), `tests/c2.rs::diagnostics_run_only_on_a_post_from_the_app`

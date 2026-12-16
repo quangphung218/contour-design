@@ -901,6 +901,32 @@ async fn compare_frames_load_their_files_as_each_side_has_them() {
         std::fs::read(dir.join("styles.css")).unwrap(),
         b"body{color:blue}"
     );
+
+    // A side whose saved bytes changed (#573) is a 404 too, never the
+    // project's `styles.css` now.
+    let store = d.data.join("checkpoints").join(&project);
+    let blob = store
+        .join("objects")
+        .join(hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+            b"body{}",
+        )));
+    std::fs::write(&blob, "evil").unwrap();
+    assert_eq!(
+        raw_get(&d, &file("before", "styles.css"), None).await.0,
+        404
+    );
+    assert_eq!(raw_get(&d, &file("after", "styles.css"), None).await.0, 200);
+
+    // The scope is checked before the checkpoint is read: a record that
+    // cannot be read (a link) is the same 404 as any without a scope.
+    let record = store.join("turns").join(format!("{run}.json"));
+    let copy = store.join("record-copy.json");
+    std::fs::rename(&record, &copy).unwrap();
+    std::os::unix::fs::symlink(&copy, &record).unwrap();
+    let wrong = format!("/api/runs/{run}/checkpoint/after/0123456789abcdef/styles.css");
+    assert_eq!(raw_get(&d, &wrong, Some("null")).await.0, 404);
+    assert_eq!(raw_get(&d, &wrong, None).await.0, 404);
+    assert_eq!(raw_get(&d, &file("after", "styles.css"), None).await.0, 409);
 }
 
 /// #602: no path of a Compare frame reads outside the project: `..`
@@ -954,4 +980,82 @@ async fn a_compare_frame_reads_nothing_outside_the_project() {
     )
     .await;
     assert_eq!((status, body.as_slice()), (200, &b"body{color:red}"[..]));
+}
+
+/// #602: a turn that changed only the stylesheet a page loads. Compare
+/// shows the page it left (the project's now) on both sides, each with the
+/// compare script and its own side of `styles.css`.
+#[tokio::test]
+async fn a_turn_of_only_styles_compares_the_page_it_left() {
+    let d = daemon().await;
+    let script = format!(
+        r#"{PROBES}
+IFS= read -r line
+printf 'body{{background:green}}' > styles.css
+printf '{{"type":"system","subtype":"init","session_id":"s","model":"mock"}}\n'
+printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1}}}}\n'
+cat >/dev/null
+"#
+    );
+    write_mock(&d.mocks, "claude", &script);
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let run = run_turn(&d, &project, &conversation).await;
+    let side = |path: &str, s: &str, extra: &str| {
+        format!("/api/runs/{run}/checkpoint/file?path={path}&side={s}{extra}")
+    };
+    for (s, want) in [
+        ("before", &b"body{}"[..]),
+        ("after", b"body{background:green}"),
+    ] {
+        let json = d.get_json(&side("index.html", s, "&compare=1")).await;
+        assert_eq!(json["status"], "present", "{json}");
+        assert_eq!(json["bridged"], true, "{json}");
+        assert!(json.get("content").is_none(), "{json}");
+        let url = json["frameUrl"].as_str().unwrap().to_owned();
+        let (status, headers, body) = raw_get(&d, &url, None).await;
+        assert_eq!(status, 200, "{url}");
+        let page = String::from_utf8(body).unwrap();
+        assert!(
+            page.contains("<p>before</p>") && page.contains("data-od-compare"),
+            "{page}"
+        );
+        assert_eq!(headers["content-security-policy"], od_preview::PREVIEW_CSP);
+        assert_eq!(headers["cache-control"], "no-store");
+        let css = url.replace("index.html?compare=1", "styles.css");
+        assert_eq!(raw_get(&d, &css, None).await.2, want, "{s}");
+    }
+    // Outside Compare, a path the turn did not change is still a 404.
+    for extra in ["", "&raw=1"] {
+        let res = d
+            .http
+            .get(format!("{}{}", d.base, side("index.html", "after", extra)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 404, "{extra}");
+    }
+    let none = d
+        .http
+        .get(format!(
+            "{}{}",
+            d.base,
+            side("nope.html", "after", "&compare=1")
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(none.status().as_u16(), 404);
+    let up = d
+        .http
+        .get(format!(
+            "{}{}",
+            d.base,
+            side("../x.html", "after", "&compare=1")
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up.status().as_u16(), 404);
 }

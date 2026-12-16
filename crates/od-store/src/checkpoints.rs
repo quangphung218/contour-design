@@ -1373,7 +1373,7 @@ pub enum CompareFile {
     /// The turn changed it: that side.
     Side(SideBytes),
     /// The turn left it: the project's file now, and where it is.
-    Current(od_contracts::ProjectFile, std::path::PathBuf),
+    Current(Box<od_contracts::ProjectFile>, std::path::PathBuf),
 }
 
 /// Which way a turn is applied.
@@ -1759,7 +1759,7 @@ impl Store {
             Err(StoreError::FileNotFound) => {
                 let root = self.root_for(&project_id)?;
                 let (file, full) = files::stat_file(&root, path).map_err(outside)?;
-                CompareFile::Current(file, full)
+                CompareFile::Current(Box::new(file), full)
             }
             Err(e) => return Err(e),
         };

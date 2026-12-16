@@ -263,6 +263,20 @@ case "$req" in *turnfiles*)
   end_turn
 ;; esac
 
+# `csspage`: a page that takes its look from a relative `style.css`
+# (#602); `cssonly`: a turn that changes only that stylesheet.
+case "$req" in *csspage*)
+  printf '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><h1>Styled page</h1></body></html>\n' > index.html
+  printf 'body { background: rgb(200, 0, 0); }\n' > style.css
+  say "Wrote a styled page."
+  end_turn
+;; esac
+case "$req" in *cssonly*)
+  printf 'body { background: rgb(0, 120, 0); }\n' > style.css
+  say "Changed the stylesheet."
+  end_turn
+;; esac
+
 # `inflight`: the page's Write streams its arguments first, as Claude does
 # with partial messages: the path, a 2 s pause, then 6 KB of content in
 # 1.1 KB fragments. The chat names the file before the call is whole.

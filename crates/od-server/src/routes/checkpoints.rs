@@ -86,9 +86,12 @@ pub struct SideQuery {
 /// `GET /api/runs/{id}/checkpoint/file`: one side of a file the turn
 /// changed (#599: Compare), from the bytes its checkpoint saved, read with
 /// no link followed and hashed again. Only reads. JSON by default
-/// ([`TurnSideFile`]; a page with `compare=1` holds the compare script);
-/// `raw=1` sends the bytes (an image's thumbnail), 404 for a side with
-/// none to send. 404 for a path the turn did not change.
+/// ([`TurnSideFile`]; a page with `compare=1` holds the compare script
+/// and its `frameUrl`, #602); `raw=1` sends the bytes (an image's
+/// thumbnail), 404 for a side with none to send. 404 for a path the turn
+/// did not change, but a page with `compare=1`: the project's page now, on
+/// both sides (a turn that changed only what the page loads), with no
+/// `content` (its frame reads it).
 pub async fn side_file(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -97,18 +100,28 @@ pub async fn side_file(
     let path = q.path.clone();
     let after = q.side == TurnSide::After;
     let run = id.clone();
-    let (bytes, project) = state
+    let compare = q.compare.as_deref() == Some("1");
+    let page = od_store::paths::is_html_name(&q.path);
+    let framed = compare && page;
+    let (shown, project) = state
         .blocking(move |s| {
-            let bytes = s.turn_side_file(&id, &path, after)?;
-            let project = match bytes {
-                SideBytes::Present(_) => Some(s.project_of_run(&id)?),
-                _ => None,
-            };
-            Ok((bytes, project))
+            if framed {
+                // A page the turn did not change is the project's on both
+                // sides (#602): a turn that changed only its stylesheet.
+                let (project, file) = s.turn_compare_file(&id, &path, after)?;
+                return Ok(match file {
+                    CompareFile::Side(bytes) => {
+                        let project = matches!(bytes, SideBytes::Present(_)).then_some(project);
+                        (Shown::Side(bytes), project)
+                    }
+                    CompareFile::Current(file, _) => (Shown::Unchanged(file.size), Some(project)),
+                });
+            }
+            Ok((Shown::Side(s.turn_side_file(&id, &path, after)?), None))
         })
         .await?;
     if q.raw.as_deref() == Some("1") {
-        let SideBytes::Present(bytes) = bytes else {
+        let Shown::Side(SideBytes::Present(bytes)) = shown else {
             return Err(crate::error::ApiErr::new(
                 axum::http::StatusCode::NOT_FOUND,
                 od_contracts::ErrorCode::FileNotFound,
@@ -133,26 +146,24 @@ pub async fn side_file(
         );
         return Ok(res);
     }
-    let compare = q.compare.as_deref() == Some("1");
     // A page's frame loads it from the compare route, its own files
     // beside it (#602), under a scope of its own: a scope's full hour.
-    let frame_url = project
-        .filter(|_| compare && od_store::paths::is_html_name(&q.path))
-        .map(|project| {
-            let scope = state.preview.scopes.mint(&project);
-            format!(
-                "/api/runs/{}/checkpoint/{}/{}/{}?compare=1",
-                encode_segment(&run),
-                side_name(q.side),
-                scope.token,
-                encode_path(&q.path)
-            )
-        });
-    let (status, content, bridged) = match bytes {
-        SideBytes::Absent => (SideStatus::Absent, None, false),
-        SideBytes::Unavailable => (SideStatus::Unavailable, None, false),
-        SideBytes::Present(bytes) => {
-            let page = od_store::paths::is_html_name(&q.path);
+    let frame_url = project.map(|project| {
+        let scope = state.preview.scopes.mint(&project);
+        format!(
+            "/api/runs/{}/checkpoint/{}/{}/{}?compare=1",
+            encode_segment(&run),
+            side_name(q.side),
+            scope.token,
+            encode_path(&q.path)
+        )
+    });
+    let (status, content, bridged) = match shown {
+        // The frame reads it; the compare script goes in as in any page.
+        Shown::Unchanged(size) => (SideStatus::Present, None, fits_compare(size)),
+        Shown::Side(SideBytes::Absent) => (SideStatus::Absent, None, false),
+        Shown::Side(SideBytes::Unavailable) => (SideStatus::Unavailable, None, false),
+        Shown::Side(SideBytes::Present(bytes)) => {
             let (bytes, bridged) = if page && compare {
                 match od_preview::inject_compare(&bytes) {
                     Ok(injected) => (injected, true),
@@ -176,6 +187,19 @@ pub async fn side_file(
         }),
     )
         .into_response())
+}
+
+/// What [`side_file`] read: a side of a file the turn changed, or (a page
+/// for Compare) the project's page now, of this size, which it left.
+enum Shown {
+    Side(SideBytes),
+    Unchanged(u64),
+}
+
+/// Whether a page of `size` bytes takes the compare script
+/// ([`od_preview::inject_compare`] refuses only a larger one).
+fn fits_compare(size: u64) -> bool {
+    usize::try_from(size).is_ok_and(|size| size <= od_preview::MAX_INJECT_BYTES)
 }
 
 fn side_name(side: TurnSide) -> &'static str {
@@ -226,18 +250,23 @@ async fn serve_compare(
         "after" => true,
         _ => return Err(not_found()),
     };
-    let name = path.clone();
-    let (project, file) = state
-        .blocking(move |s| s.turn_compare_file(&id, &name, after))
-        .await?;
+    // The scope first, as the preview's route: a request without one reads
+    // no checkpoint, and learns nothing of it.
+    let run = id.clone();
+    let project = state.blocking(move |s| s.project_of_run(&run)).await?;
     if !state.preview.scopes.resolve(&project, &scope) {
         return Err(not_found());
     }
+    let name = path.clone();
+    let (_, file) = state
+        .blocking(move |s| s.turn_compare_file(&id, &name, after))
+        .await?;
     let cors = raw::frame_may_read(&state, headers, &project, raw::Via::Scope);
+    let compare = query.is_some_and(|q| q.split('&').any(|kv| kv == "compare=1"))
+        && od_store::paths::is_html_name(&path);
     let mut res = match file {
         CompareFile::Side(SideBytes::Present(bytes)) => {
-            let compare = query.is_some_and(|q| q.split('&').any(|kv| kv == "compare=1"));
-            let bytes = if compare && od_store::paths::is_html_name(&path) {
+            let bytes = if compare {
                 od_preview::inject_compare(&bytes).unwrap_or(bytes)
             } else {
                 bytes
@@ -245,6 +274,17 @@ async fn serve_compare(
             raw::send_bytes(&path, bytes, cors)?
         }
         CompareFile::Side(_) => return Err(not_found()),
+        // The page itself, which the turn did not change (#602).
+        CompareFile::Current(file, full) if compare && fits_compare(file.size) => {
+            let bytes = tokio::fs::read(&full)
+                .await
+                .map_err(|e| ApiErr::from(od_store::StoreError::from_read_io(e)))?;
+            raw::send_bytes(
+                &path,
+                od_preview::inject_compare(&bytes).unwrap_or(bytes),
+                cors,
+            )?
+        }
         CompareFile::Current(file, full) => {
             // Validators and ranges are the file's; the frame reads it whole.
             let mut plain = headers.clone();
@@ -256,7 +296,7 @@ async fn serve_compare(
             ] {
                 plain.remove(name);
             }
-            raw::send(file, &full, &raw::RawQuery::default(), &plain, cors).await?
+            raw::send(*file, &full, &raw::RawQuery::default(), &plain, cors).await?
         }
     };
     let headers = res.headers_mut();
