@@ -49,7 +49,13 @@ fn is_image(path: &str) -> bool {
 pub fn default_page(changes: &[CheckpointChange], shown: Option<&str>) -> Option<String> {
     let pages = changed_pages(changes);
     shown
-        .and_then(|s| pages.iter().find(|p| p.eq_ignore_ascii_case(s)).cloned())
+        .and_then(|s| {
+            let key = od_contracts::name_key(s);
+            pages
+                .iter()
+                .find(|p| od_contracts::name_key(p) == key)
+                .cloned()
+        })
         .or_else(|| pages.into_iter().next())
 }
 
