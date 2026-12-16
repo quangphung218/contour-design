@@ -102,7 +102,8 @@ export async function seed(base, browser) {
 }
 
 // Every main screen: [name, path, ready(page)]. `ready` waits for what the
-// screen is made of, at any width.
+// screen is made of, at any width. A dialog is a screen of its own path:
+// `ready` opens it, and the next screen's route closes it.
 export function screens(project) {
   const testId = (id) => (p) => p.getByTestId(id).first().waitFor();
   return [
@@ -114,6 +115,13 @@ export function screens(project) {
       if (!(await p.getByTestId('studio-switch').isVisible())) {
         await p.frameLocator('[data-testid="preview"]').locator('#title').waitFor();
       }
+    }],
+    // The Compare dialog of the seeded turn (#599), open over the Studio.
+    ['turn-compare', project, async (p) => {
+      await p.getByTestId('assistant-msg').first().waitFor();
+      if (!(await p.getByTestId('turn-compare').isVisible())) await p.getByTestId('compare-turn').first().click();
+      await p.getByTestId('turn-compare').waitFor();
+      await p.frameLocator('[data-testid="turn-compare-frame-b"]').locator('#title').waitFor();
     }],
     ['design-systems', '/design-systems?id=airbnb', testId('kit-palette')],
     ['plugins', '/plugins', testId('plugin-row')],

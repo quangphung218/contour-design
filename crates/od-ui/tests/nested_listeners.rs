@@ -62,15 +62,17 @@ const KEPT: &[Kept] = &[
         "app/compare.rs",
         "CompareView",
         "keydown",
-        2,
-        "the view and overlay radio groups' arrows move the focus inside the `Modal`; nothing closes",
+        1,
+        "the view and overlay radio groups' arrows (`compare_frames::ModeBar`) move the focus inside \
+         the `Modal`; nothing closes",
     ),
     (
         "app/turn_compare.rs",
         "TurnCompare",
         "keydown",
-        1,
-        "the A/B radio group's arrows move the focus inside the `Modal`; nothing closes",
+        2,
+        "the view and overlay radio groups' arrows (`compare_frames::ModeBar`) and the A/B radio \
+         group's move the focus inside the `Modal`; nothing closes",
     ),
     (
         "app/chat_ops.rs",

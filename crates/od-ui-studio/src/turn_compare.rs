@@ -2,7 +2,9 @@
 //! turn, side by side, and keep one. Read from the turn's checkpoint
 //! (`GET /api/runs/{id}/checkpoint/file`), so opening it writes nothing.
 //! Each frame loads its page from `frameUrl` (#602), with the files the
-//! page loads as that side has them.
+//! page loads as that side has them. Tabs, frames, overlay, linked
+//! scrolling and the Source tab (`…/checkpoint/diff`) are Version
+//! compare's (`compare_frames`).
 //!
 //! Keeping the side the project stands on writes nothing either; keeping
 //! the other one is the turn's own Undo (A) or Redo (B), with every rule
@@ -10,18 +12,19 @@
 //! before the write.
 
 use super::api;
-use super::bridge;
+use super::compare_frames::{
+    CompareFrame, Fit, LineDiff, Linked, ModeBar, Modes, SlideNav, SourceDiff, View,
+};
 use super::icons::Glyph;
 use super::lib_ui::Modal;
 use super::studio::StudioCtx;
 use super::tasks::{Tasks, live};
 use super::undo_turn::{Way, reason_text, refusal};
 use crate::i18n::{T, t};
-use crate::preview_bridge::BridgeMsg;
 use leptos::prelude::*;
 use od_contracts::{
     ChangeKind, CheckpointChange, CheckpointState, SideStatus, SkippedFile, TurnCheckpoint,
-    TurnSideFile,
+    TurnDiffResponse, TurnSideFile,
 };
 
 /// The pages a turn changed: its HTML files with bytes kept.
@@ -90,13 +93,6 @@ fn keep_refusal(side: usize, e: &api::HttpError) -> String {
 
 type Side = Option<Result<TurnSideFile, String>>;
 
-fn frame_of(node: NodeRef<leptos::html::Iframe>) -> Option<web_sys::HtmlIFrameElement> {
-    node.get_untracked().map(|f| {
-        let el: &web_sys::HtmlIFrameElement = &f;
-        el.clone()
-    })
-}
-
 /// Whether keeping side `i` is off for want of its bytes (#599): the
 /// side the project is not on, with a file whose bytes on it are not there
 /// (`missing_blob`), so the undo or redo would leave that file.
@@ -122,6 +118,13 @@ pub fn TurnCompare(
     let marked = RwSignal::new(None::<TurnCheckpoint>);
     let page = RwSignal::new(None::<String>);
     let sides: [RwSignal<Side>; 2] = [RwSignal::new(None), RwSignal::new(None)];
+    // The page's line diff (the Source tab, and the slides `[` `]` visit).
+    let diff = RwSignal::new(None::<Result<LineDiff, String>>);
+    let modes = Modes::new();
+    // Frames, bar, linked scrolling and slides, overlay: Version
+    // compare's (#526), at the Studio's device width.
+    let linked = Linked::new(diff, on_close);
+    let fit = Fit::new(ctx);
     let shown = RwSignal::new(1usize);
     let confirming = RwSignal::new(None::<usize>);
     // The Keep buttons: Cancel of the question gives focus back to its own,
@@ -168,6 +171,25 @@ pub fn TurnCompare(
     {
         Effect::new(move |_| {
             let Some(p) = page.get() else { return };
+            linked.reset();
+            diff.set(None);
+            {
+                let u = format!(
+                    "/api/runs/{}/checkpoint/diff?path={}",
+                    api::seg(&run.get_value()),
+                    api::seg(&p)
+                );
+                let asked = p.clone();
+                tasks.spawn(async move {
+                    let res = api::get::<TurnDiffResponse>(&u)
+                        .await
+                        .map(LineDiff::from)
+                        .map_err(|e| ctx.failed(&e));
+                    if page.get_untracked().as_deref() == Some(asked.as_str()) {
+                        diff.try_set(Some(res));
+                    }
+                });
+            }
             for (i, side) in ["before", "after"].into_iter().enumerate() {
                 sides[i].set(None);
                 let u = format!(
@@ -188,30 +210,6 @@ pub fn TurnCompare(
             }
         });
     }
-
-    // Linked scrolling, as Version compare's (#526).
-    let frames = [NodeRef::<leptos::html::Iframe>::new(), NodeRef::new()];
-    let messages = window_event_listener(leptos::ev::message, move |ev| {
-        let Some((side, msg)) = (0..2).find_map(|side| {
-            let frame = frame_of(frames[side])?;
-            bridge::decode_from(&ev, &[frame]).map(|(_, msg)| (side, msg))
-        }) else {
-            return;
-        };
-        match msg {
-            BridgeMsg::Scroll { x, y } => {
-                if let Some(f) = frame_of(frames[1 - side]) {
-                    bridge::post(
-                        &f,
-                        &serde_json::json!({ "type": "od:scroll-to", "x": x, "y": y }),
-                    );
-                }
-            }
-            BridgeMsg::Esc => on_close.run(()),
-            _ => {}
-        }
-    });
-    on_cleanup(move || messages.remove());
 
     let changed_since = move || {
         marked.with(|m| {
@@ -285,11 +283,13 @@ pub fn TurnCompare(
             None => {}
         }
     };
+    // A narrow dialog shows one side and A/B to switch, but on Overlay
+    // (both, B over A).
     let side_view = move |i: usize| {
         let label = t(if i == 0 { T::TurnBefore } else { T::TurnAfter });
         view! {
             <div class="compare-side turn-compare-side" data-side=if i == 0 { "a" } else { "b" }
-                class:narrow-hidden=move || shown.get() != i>
+                class:narrow-hidden=move || shown.get() != i && modes.view.get() != View::Overlay>
                 <div class="compare-side-head">
                     <span class="badge outline">{if i == 0 { "A" } else { "B" }}</span>
                     <strong>{label}</strong>
@@ -307,7 +307,7 @@ pub fn TurnCompare(
                         {t(T::KeepThisOne)}
                     </button>
                 </div>
-                <div class="compare-box">
+                <div class="compare-box" node_ref=fit.node_for(i)>
                     {move || sides[i].with(|s| match s {
                         None if page.with(Option::is_none) => ().into_any(),
                         None => view! { <p class="empty small compare-wait">{t(T::Loading)}</p> }.into_any(),
@@ -321,15 +321,14 @@ pub fn TurnCompare(
                                     {t(if i == 0 { T::TurnPageAdded } else { T::TurnPageDeleted })}
                                 </p>
                             }.into_any(),
+                            // From the compare route (#602), never
+                            // `srcdoc`: its CSS, images and fonts load
+                            // beside it, under the preview CSP.
                             SideStatus::Present => view! {
-                                <iframe class="compare-frame"
-                                    data-testid=if i == 0 { "turn-compare-frame-a" } else { "turn-compare-frame-b" }
-                                    title=label sandbox="allow-scripts"
-                                    // From the compare route (#602), never
-                                    // `srcdoc`: its CSS, images and fonts
-                                    // load beside it, under the preview CSP.
-                                    src=f.frame_url.clone().unwrap_or_default()
-                                    node_ref=frames[i]></iframe>
+                                <CompareFrame side=i modes=modes fit=fit linked=linked
+                                    title=label.to_owned()
+                                    testid=if i == 0 { "turn-compare-frame-a" } else { "turn-compare-frame-b" }
+                                    src=f.frame_url.clone().unwrap_or_default()/>
                             }.into_any(),
                         },
                     })}
@@ -390,26 +389,36 @@ pub fn TurnCompare(
                         </select>
                     </label>
                 })}
+                <ModeBar modes=modes/>
                 <span class="spacer"></span>
-                <div class="segmented small turn-compare-switch" role="radiogroup" aria-label=t(T::ShowSide)
-                    on:keydown=move |ev| super::focus::group_keys(&ev, true)>
-                    {seg(0)}{seg(1)}
-                </div>
+                <SlideNav modes=modes linked=linked/>
+                <Show when=move || modes.view.get() != View::Overlay>
+                    <div class="segmented small turn-compare-switch" role="radiogroup" aria-label=t(T::ShowSide)
+                        on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                        {seg(0)}{seg(1)}
+                    </div>
+                </Show>
             </div>
             <Show when=move || ctx.live_run.with(Option::is_some)>
                 <p class="subtle small compare-note" data-testid="turn-compare-wait">{t(T::WaitForAgent)}</p>
             </Show>
-            <Show when=move || sides.iter().any(|s| s.with(|s| matches!(s, Some(Ok(f)) if f.status == SideStatus::Present && !f.bridged)))>
+            <Show when=move || modes.view.get() != View::Source
+                && sides.iter().any(|s| s.with(|s| matches!(s, Some(Ok(f)) if f.status == SideStatus::Present && !f.bridged)))>
                 <p class="subtle small compare-note">{t(T::CompareUnlinked)}</p>
             </Show>
             {move || (marked.with(Option::is_some) && page.with(Option::is_none)).then(|| view! {
                 <p class="subtle small compare-note" data-testid="turn-compare-no-page">{t(T::TurnNoPage)}</p>
             })}
             <Show when=move || page.with(Option::is_some)>
-                <div class="compare-stage turn-compare-stage">
+                <div class="compare-stage turn-compare-stage"
+                    class:overlaid=move || modes.view.get() == View::Overlay
+                    class:sourced=move || modes.sourced()>
                     {side_view(0)}
                     {side_view(1)}
                 </div>
+                <Show when=move || modes.view.get() == View::Source>
+                    <SourceDiff diff=diff/>
+                </Show>
             </Show>
             {move || confirming.get().map(|i| view! {
                 <div class="turn-compare-confirm" role="alert" data-testid="turn-compare-confirm">

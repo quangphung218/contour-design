@@ -47,6 +47,9 @@ const resizer = 'the resize handle sits across the chat\'s edge on purpose; it h
 const ALLOW = new Map([
   ['studio|section.chat "A landing page for a tea shopC"', resizer],
   ['studio|section.chat "A landing page for a tea shopK"', resizer],
+  // The turn's Compare dialog is open over the same Studio.
+  ['turn-compare|section.chat "A landing page for a tea shopC"', resizer],
+  ['turn-compare|section.chat "A landing page for a tea shopK"', resizer],
 ]);
 
 // In the page: what does not fit, as [element, px past its box].

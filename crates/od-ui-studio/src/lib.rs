@@ -20,6 +20,7 @@ mod chat_ops;
 mod chat_view;
 mod comments_panel;
 mod compare;
+mod compare_frames;
 pub mod composer;
 mod deck;
 mod doc_view;
