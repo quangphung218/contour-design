@@ -143,10 +143,16 @@ pub struct TurnSideFile {
     pub side: TurnSide,
     pub status: SideStatus,
     /// The text, when `present` and UTF-8; a page with `compare=1` holds
-    /// the compare script (linked scrolling).
+    /// the compare script (linked scrolling). None for a page the turn did
+    /// not change (#602): its frame reads it from `frame_url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
     /// The compare script went in (`compare=1` on a page).
     #[serde(default)]
     pub bridged: bool,
+    /// Where Compare's frame loads the page from (`compare=1` on a page
+    /// `present`, #602): under a preview scope, so its CSS, images, fonts
+    /// and scripts load as the turn left them (or had them) beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_url: Option<String>,
 }

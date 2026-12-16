@@ -1,6 +1,8 @@
 //! Compare a turn (#599): the page before (A) and after (B) one agent
 //! turn, side by side, and keep one. Read from the turn's checkpoint
 //! (`GET /api/runs/{id}/checkpoint/file`), so opening it writes nothing.
+//! Each frame loads its page from `frameUrl` (#602), with the files the
+//! page loads as that side has them.
 //!
 //! Keeping the side the project stands on writes nothing either; keeping
 //! the other one is the turn's own Undo (A) or Redo (B), with every rule
@@ -44,10 +46,15 @@ fn is_image(path: &str) -> bool {
 }
 
 /// The page Compare opens on (#599 c2): the one shown in the preview when
-/// the turn changed it, else the first page it changed; none for a turn
-/// that changed no page.
+/// the turn changed it, else the first page it changed. A turn that
+/// changed no page but what pages load (a stylesheet, an image) opens on
+/// the page shown (#602), each side with the files as that side has them;
+/// none when no page is shown.
 #[must_use]
 pub fn default_page(changes: &[CheckpointChange], shown: Option<&str>) -> Option<String> {
+    if !changes.iter().any(|c| is_page(&c.path)) {
+        return shown.filter(|s| is_page(s)).map(str::to_owned);
+    }
     let pages = changed_pages(changes);
     shown
         .and_then(|s| {
@@ -261,7 +268,10 @@ pub fn TurnCompare(
                                 <iframe class="compare-frame"
                                     data-testid=if i == 0 { "turn-compare-frame-a" } else { "turn-compare-frame-b" }
                                     title=label sandbox="allow-scripts"
-                                    srcdoc=f.content.clone().unwrap_or_default()
+                                    // From the compare route (#602), never
+                                    // `srcdoc`: its CSS, images and fonts
+                                    // load beside it, under the preview CSP.
+                                    src=f.frame_url.clone().unwrap_or_default()
                                     node_ref=frames[i]></iframe>
                             }.into_any(),
                         },
@@ -404,7 +414,25 @@ mod tests {
         );
         let mut big = change("big.html");
         big.too_large = true;
-        assert_eq!(default_page(&[big], None), None);
+        assert_eq!(default_page(&[big.clone()], None), None);
+        // A page changed too large to compare is not left for another.
+        assert_eq!(
+            default_page(&[big, change("a.css")], Some("other.html")),
+            None
+        );
+    }
+
+    /// #602: a turn that changed only what a page loads opens on the page
+    /// shown, if a page is shown.
+    #[test]
+    fn a_turn_of_only_styles_opens_on_the_page_shown() {
+        let styles = [change("style.css"), change("img/logo.png")];
+        assert_eq!(
+            default_page(&styles, Some("deck/Index.html")).as_deref(),
+            Some("deck/Index.html")
+        );
+        assert_eq!(default_page(&styles, Some("notes.md")), None);
+        assert_eq!(default_page(&styles, None), None);
     }
 
     #[test]

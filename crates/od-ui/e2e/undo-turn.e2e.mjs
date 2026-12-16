@@ -188,6 +188,7 @@ try {
   await compare.waitFor();
   const frameText = (side) => page.frameLocator(`[data-testid=turn-compare-frame-${side}]`).locator('body').textContent();
   await until(async () => /Mock page v1/.test(await frameText('a')), 'frame A shows the page before');
+  await until(async () => /turnfiles/.test(await frameText('b')), 'frame B shows the page after');
   assert.notEqual(await frameText('a'), await frameText('b'), 'A and B differ');
   const files = compare.getByTestId('turn-compare-files');
   await until(async () => (await files.locator('li').count()) === 4, 'four files listed');
@@ -319,6 +320,28 @@ try {
     await page.keyboard.press('Escape');
     await compare.waitFor({ state: 'detached' });
   }
+
+  // 10. A turn that changes only the stylesheet the page loads (#602):
+  // Compare opens on the page shown, and each side loads its own
+  // `style.css` (red before, green after), with the compare script in.
+  log('10. a turn of only styles');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await send('csspage please', 3);
+  await send('cssonly please', 4);
+  await assistant.last().getByTestId('compare-turn').click();
+  await compare.waitFor();
+  const frameIn = (side) => page.frameLocator(`[data-testid=turn-compare-frame-${side}]`);
+  const background = (side) => frameIn(side).locator('body').evaluate((b) => getComputedStyle(b).backgroundColor);
+  await until(async () => (await background('a')) === 'rgb(200, 0, 0)', 'A has the stylesheet before');
+  await until(async () => (await background('b')) === 'rgb(0, 120, 0)', 'B has the stylesheet after');
+  assert.equal(await compare.getByTestId('turn-compare-no-page').count(), 0);
+  for (const side of ['a', 'b']) {
+    assert.equal(await frameIn(side).locator('script[data-od-compare]').count(), 1, `compare script in ${side}`);
+    assert.equal(await compare.getByTestId(`turn-compare-frame-${side}`).getAttribute('sandbox'), 'allow-scripts');
+  }
+  await page.screenshot({ path: join(OUT, 'turn-compare-styles.png') });
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
 
   assert.deepEqual(pageErrors, [], 'no page error');
   assert.deepEqual(external, [], 'no request left loopback');

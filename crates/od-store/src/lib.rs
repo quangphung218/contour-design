@@ -36,7 +36,7 @@ pub mod usage;
 pub mod versions;
 
 pub use chat::{AgentSession, NewTurn};
-pub use checkpoints::SideBytes;
+pub use checkpoints::{CompareFile, SideBytes};
 pub use comment_pages::{Rebase, Rebased, SlideFollow};
 pub use data_dir::{
     DATA_DIR_ENV, DATA_DIR_NAME, DataDir, LEGACY_DATA_DIR_NAME, migrate_legacy_root,
