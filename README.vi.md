@@ -131,7 +131,7 @@ macOS 13.3 đến 14: Control-click vào app rồi chọn **Open**
 
 ### Build từ source
 
-Cần Rust 1.89+, Node.js 20+ và `trunk`. Chạy `make setup`, rồi chạy `make app-release`.
+Cần Rust 1.92+, Node.js 20+ và `trunk`. Chạy `make setup`, rồi chạy `make app-release`.
 Xem các bước đầy đủ ở [Getting started](docs/getting-started.md#build-from-source) và
 [Development](docs/development.md).
 

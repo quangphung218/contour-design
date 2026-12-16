@@ -13,7 +13,7 @@ Contour needs these tools:
 
 | Tool | Used for | Install |
 |---|---|---|
-| Rust 1.89+ (edition 2024) with `rustfmt`, `clippy` | everything | [rustup.rs](https://rustup.rs) |
+| Rust 1.92+ (edition 2024) with `rustfmt`, `clippy` | everything | [rustup.rs](https://rustup.rs) |
 | target `wasm32-unknown-unknown` | the UI | `rustup target add wasm32-unknown-unknown` |
 | `trunk` | bundles the UI (Leptos → WASM) | `cargo install trunk --locked` or `brew install trunk` |
 | Node.js 20+ | e2e tests, Tauri CLI (`npx`), commitlint | `brew install node` |
@@ -542,12 +542,16 @@ and why.
 
 | Change | Jobs |
 |---|---|
-| code (anything below does not match) | fmt + clippy, test (ubuntu-24.04), e2e, cargo-deny; plus the three below when they apply |
+| code (anything below does not match) | fmt + clippy, MSRV, test (ubuntu-24.04), e2e, cargo-deny; plus the three below when they apply |
 | … on a pull request, that changes a crate (not the build) | + test (macos-15), light |
 | … that reaches Windows | + test (windows-2025) |
 | … that reaches Chrome on macOS | + Chrome on macOS (LaunchServices) |
 | version bump only | none: `changed paths` itself checks the diff is only what `make version` writes |
 | docs only | none (docs.yml checks the links) |
+
+The MSRV job checks the workspace with the Rust version that `rust-version`
+in `Cargo.toml` names. It runs on Linux only. If a dependency or the code
+needs a newer Rust, raise `rust-version` and the versions in the docs.
 
 `CI result`, the last job, passes when every job that ran passed. A skipped
 job counts as passed. It is the check to require for merging, so a
@@ -613,7 +617,7 @@ an edition, another file, or `apps/desktop/tauri.conf.json`, which
 ### Full tier: nightly and release
 
 `nightly.yml` runs `ci.yml` with `only: full` at 19:00 UTC on `main`. You
-can also start it from the Actions tab. It runs fmt + clippy, test on Ubuntu,
+can also start it from the Actions tab. It runs fmt + clippy, MSRV, test on Ubuntu,
 macOS, and Windows, e2e, cargo-deny, Chrome on macOS, and the Windows build.
 A red nightly run shows on the Actions tab. The `CI result` table of the run
 summary names each job. Nothing is opened or posted elsewhere.

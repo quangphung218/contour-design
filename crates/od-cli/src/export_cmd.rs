@@ -126,19 +126,19 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
     if let Some(fit) = page_fit {
         eprintln!("note: {}", fit.describe());
     }
-    let target = match args.out {
-        _ if let Some(dir) = &look_dir => {
-            write_look(std::path::Path::new(dir), name.as_deref(), &bytes)?
-        }
-        Some(p) if p.as_os_str() == "-" => {
+    // `--look` wins over `--out`. No `if let` guard in this `match`: the
+    // workspace's `rust-version` does not have them (the `msrv` CI job).
+    let target = match (look_dir.as_deref(), args.out) {
+        (Some(dir), _) => write_look(std::path::Path::new(dir), name.as_deref(), &bytes)?,
+        (None, Some(p)) if p.as_os_str() == "-" => {
             std::io::stdout().write_all(&bytes)?;
             return Ok(());
         }
-        Some(p) => {
+        (None, Some(p)) => {
             std::fs::write(&p, &bytes)?;
             p
         }
-        None => {
+        (None, None) => {
             let p = PathBuf::from(name.unwrap_or_else(|| "export".to_owned()));
             std::fs::write(&p, &bytes)?;
             p
