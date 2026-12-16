@@ -1830,7 +1830,7 @@ body:has(.side-fab) .brand-ready { bottom: calc(var(--space-5) + 64px + 56px); }
 .model-btn { max-width: 260px; }
 .model-btn .model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-pop { min-width: 260px; padding: var(--space-3); gap: var(--space-2-5); }
-.ds-switch select { max-width: 150px; }
+.ds-switch .picker-shown { max-width: 150px; }
 .composer-actions { flex-wrap: wrap; }
 /* On a phone, Stop and Queue keep to the one row as icons (aria-label names them). */
 @media (max-width: 480px) { .composer-actions:has([data-testid=stop]) .btn-label { display: none; } }

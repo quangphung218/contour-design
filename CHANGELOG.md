@@ -16,6 +16,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- In a narrow Studio window, a long design system name no longer pushes Send onto a row of its own.
 - After an undo that left files you changed, Redo and Keep B in Compare list those files instead of looking complete.
 - Esc closes a dialog while its button is busy: focus no longer drops out of the dialog when that button turns off.
 
