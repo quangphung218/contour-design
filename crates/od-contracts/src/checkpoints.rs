@@ -162,3 +162,22 @@ pub struct TurnSideFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_url: Option<String>,
 }
+
+/// `GET /api/runs/{id}/checkpoint/diff?path=`: the line diff of a page
+/// from before (A) to after (B) one turn, as Compare's Source tab shows it
+/// (the fields of [`crate::VersionDiffResponse`] but the versions). A side
+/// with no file is empty; a page the turn left is the same on both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnDiffResponse {
+    pub rows: Vec<crate::DiffRow>,
+    pub added: u32,
+    pub removed: u32,
+    /// As [`crate::VersionDiffResponse::changed_slides`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_slides: Option<Vec<u32>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}

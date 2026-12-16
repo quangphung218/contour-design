@@ -737,6 +737,27 @@ async fn compare_reads_each_side_of_a_turn() {
         .map(|c| c["path"].as_str().unwrap())
         .collect();
     assert_eq!(marked, ["styles.css"], "{cp}");
+    // The Source tab: the page's line diff from before to after; a page
+    // deleted is all removed; a path the turn never touched and no file
+    // is a 404.
+    let diff = |path: &str| format!("/api/runs/{run}/checkpoint/diff?path={path}");
+    let page = d.get_json(&diff("index.html")).await;
+    assert_eq!(
+        (page["added"].as_u64(), page["removed"].as_u64()),
+        (Some(1), Some(1)),
+        "{page}"
+    );
+    let kinds: Vec<&str> = page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["removed", "added"], "{page}");
+    let gone = d.get_json(&diff("old.html")).await;
+    assert_eq!(gone["added"], 0, "{gone}");
+    assert!(gone["removed"].as_u64().unwrap() >= 1, "{gone}");
+    assert_eq!(status(diff("other.html")).await.status().as_u16(), 404);
     // Reading changed nothing.
     assert_eq!(
         std::fs::read(dir.join("styles.css")).unwrap(),
@@ -1045,6 +1066,15 @@ cat >/dev/null
         let css = url.replace("index.html?compare=1", "styles.css");
         assert_eq!(raw_get(&d, &css, None).await.2, want, "{s}");
     }
+    // The Source tab of a page the turn left: no line changed.
+    let same = d
+        .get_json(&format!("/api/runs/{run}/checkpoint/diff?path=index.html"))
+        .await;
+    assert_eq!(
+        (same["added"].as_u64(), same["removed"].as_u64()),
+        (Some(0), Some(0)),
+        "{same}"
+    );
     // A page the turn did not change, too large for the compare script:
     // not linked, so the UI says its frames do not scroll together.
     std::fs::write(

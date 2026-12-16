@@ -9,7 +9,7 @@ use crate::state::AppState;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
-use od_contracts::{SideStatus, TurnCheckpoint, TurnSide, TurnSideFile};
+use od_contracts::{SideStatus, TurnCheckpoint, TurnDiffResponse, TurnSide, TurnSideFile};
 use od_preview::{encode_path, encode_segment};
 use od_store::{CompareFile, SideBytes};
 use serde::Deserialize;
@@ -187,6 +187,55 @@ pub async fn side_file(
         }),
     )
         .into_response())
+}
+
+/// `GET …/checkpoint/diff?path=`.
+#[derive(Debug, Deserialize)]
+pub struct DiffQuery {
+    path: String,
+}
+
+/// `GET /api/runs/{id}/checkpoint/diff?path=`: the line diff of a page
+/// from before to after the turn (Compare's Source tab), as the version
+/// diff makes it (`crate::version_diff`). Reads both sides as
+/// [`side_file`] reads them for a frame: a side with no file is empty, a
+/// page the turn left is the same on both sides (no row changed). 404 for
+/// a side whose bytes are not there to read. Only reads.
+pub async fn side_diff(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<DiffQuery>,
+) -> ApiResult<Response> {
+    let body = state
+        .blocking(move |s| {
+            let mut text = [String::new(), String::new()];
+            for (i, after) in [false, true].into_iter().enumerate() {
+                let (_, file) = s.turn_compare_file(&id, &q.path, after)?;
+                match file {
+                    CompareFile::Side(SideBytes::Present(bytes)) => {
+                        text[i] = String::from_utf8_lossy(&bytes).into_owned();
+                    }
+                    CompareFile::Side(SideBytes::Absent) => {}
+                    CompareFile::Side(SideBytes::Unavailable) => {
+                        return Err(od_store::StoreError::FileNotFound);
+                    }
+                    // The turn left it: no line to compare.
+                    CompareFile::Current(..) => {}
+                }
+            }
+            let (d, changed_slides) =
+                crate::version_diff::compare(&text[0], &text[1], crate::version_diff::DIFF_BUDGET);
+            Ok(TurnDiffResponse {
+                rows: d.rows,
+                added: d.added,
+                removed: d.removed,
+                changed_slides,
+                approximate: d.approximate,
+                truncated: d.truncated,
+            })
+        })
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], ApiJson(body)).into_response())
 }
 
 /// What [`side_file`] read: a side of a file the turn changed, or (a page
