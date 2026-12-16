@@ -17,6 +17,8 @@
 .memory-advanced { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-3); }
 .memory-tool { display: flex; flex-direction: column; gap: var(--space-2-5); }
 .memory-tool p { margin: 0; }
+/* The memory folder's path: one line, cut at the end (its title has it whole). */
+.memory-tool .row > .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .memory-tool textarea { resize: vertical; font-size: var(--text-xs); }
 .memory-suggestions { display: flex; flex-direction: column; gap: var(--space-2); }
 .memory-toast-region { right: var(--space-5); bottom: var(--space-5); }

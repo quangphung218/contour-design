@@ -239,7 +239,7 @@ fn ImportPanel(rev: MemoryRev, advanced: Tasks) -> impl IntoView {
                 placeholder=t(T::MemoryImportPlaceholder)
                 prop:value=move || text.get()
                 on:input=live(move |ev| text.set(event_target_value(&ev)))></textarea>
-            <div class="row">
+            <div class="row wrap">
                 <label class="btn ghost small">
                     {icon(Glyph::Attachment)}{t(T::MemoryImportFile)}
                     <input type="file" hidden=true accept=".md,.markdown,.txt" data-testid="memory-import-file" on:change=live(on_file)/>
@@ -267,7 +267,7 @@ fn ImportPanel(rev: MemoryRev, advanced: Tasks) -> impl IntoView {
                             </li>
                         }).collect_view()}
                     </ul>
-                    <div class="row">
+                    <div class="row wrap">
                         <span class="spacer"></span>
                         <button class="btn ghost small" on:click=move |_| found.set(None)>{t(T::MemoryDiscard)}</button>
                         <button class="btn primary small" data-testid="memory-import-save"
@@ -398,7 +398,7 @@ fn IndexPanel(rev: MemoryRev) -> impl IntoView {
     };
     view! {
         <div class="memory-tool card padded" data-testid="memory-index">
-            <div class="row">
+            <div class="row wrap">
                 <strong class="grow">{t(T::MemoryIndexTitle)}</strong>
                 <span class="muted small mono" title=move || root.get()>{move || root.get()}</span>
             </div>
@@ -428,7 +428,7 @@ fn IndexPanel(rev: MemoryRev) -> impl IntoView {
                     on_reload=Callback::new(move |()| reload())
                     on_save_anyway=Callback::new(move |()| save(true))/>
             })}
-            <div class="row">
+            <div class="row wrap">
                 {move || draft.with(Option::is_some).then(|| view! {
                     <span class="badge warning" data-testid="memory-index-dirty">{t(T::MemoryUnsaved)}</span>
                 })}
