@@ -12,7 +12,7 @@ use super::bridge;
 use super::icons::Glyph;
 use super::lib_ui::Modal;
 use super::studio::StudioCtx;
-use super::tasks::Tasks;
+use super::tasks::{Tasks, live};
 use crate::i18n::{T, t};
 use crate::preview_bridge::BridgeMsg;
 use leptos::prelude::*;
@@ -308,7 +308,7 @@ pub fn TurnCompare(
                 {move || marked.with(|m| m.as_ref().map(|m| changed_pages(&m.changes))).filter(|p| p.len() > 1).map(|pages| view! {
                     <label class="small">{t(T::TurnPage)}" "
                         <select data-testid="turn-compare-page"
-                            on:change=move |ev| page.set(Some(event_target_value(&ev)))>
+                            on:change=live(move |ev| page.set(Some(event_target_value(&ev))))>
                             {pages.into_iter().map(|p| {
                                 let selected = page.with_untracked(|s| s.as_deref() == Some(p.as_str()));
                                 view! { <option value=p.clone() selected=selected>{p.clone()}</option> }

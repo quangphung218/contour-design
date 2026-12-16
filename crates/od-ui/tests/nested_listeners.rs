@@ -66,6 +66,13 @@ const KEPT: &[Kept] = &[
         "the view and overlay radio groups' arrows move the focus inside the `Modal`; nothing closes",
     ),
     (
+        "app/turn_compare.rs",
+        "TurnCompare",
+        "keydown",
+        1,
+        "the A/B radio group's arrows move the focus inside the `Modal`; nothing closes",
+    ),
+    (
         "app/chat_ops.rs",
         "FolderDialogView",
         "keydown",
