@@ -261,9 +261,18 @@ fn a_file_changed_since_is_skipped_and_the_rest_undone() {
     assert_eq!(c.read("old.html").as_deref(), Some(&b"<p>new old</p>"[..]));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
     assert_eq!(undone.undone, vec!["index.html".to_owned()]);
-    // Redo puts back only what the undo took.
+    // Redo puts back only what the undo took, and lists what it left.
     let redone = unwrap(c.store.redo_turn(&run, None));
-    assert!(redone.skipped.is_empty());
+    assert_eq!(
+        c.skipped(&redone),
+        vec![
+            ("img/hero.png".to_owned(), SkipReason::ChangedSince),
+            ("old.html".to_owned(), SkipReason::ChangedSince),
+            ("styles.css".to_owned(), SkipReason::ChangedSince),
+        ]
+    );
+    assert_eq!(c.read("img/hero.png").as_deref(), Some(&b"mine"[..]));
+    assert_eq!(c.read("old.html").as_deref(), Some(&b"<p>new old</p>"[..]));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>after</p>"[..]));
     assert_eq!(
         c.read("styles.css").as_deref(),
@@ -2122,8 +2131,10 @@ fn an_undo_that_puts_nothing_back_beside_a_large_file_keeps_the_turn() {
         CheckpointState::Undone
     );
     c.put("a.css", b"a{}");
-    unwrap(c.store.redo_turn(&run, None));
+    let redone = unwrap(c.store.redo_turn(&run, None));
     assert_eq!(c.read("a.css").as_deref(), Some(&b"a{color:red}"[..]));
+    // A file never put back is not one the redo leaves: not listed.
+    assert!(redone.skipped.is_empty(), "{:?}", redone.skipped);
 }
 
 /// The same beside a file the app wrote during the turn: Undo is refused
@@ -2151,6 +2162,16 @@ fn an_undo_beside_a_file_the_app_wrote_puts_back_or_keeps_the_turn() {
         unwrap(c.store.turn_checkpoint(&run)).state,
         CheckpointState::Done
     );
+    // Back as the turn left it: undone, the app's file listed by the undo
+    // alone, never by the redo (it writes no file the app wrote).
+    c.put("a.css", b"a{color:red}");
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(
+        c.skipped(&undone),
+        vec![("notes.md".to_owned(), SkipReason::WrittenByApp)]
+    );
+    let redone = unwrap(c.store.redo_turn(&run, None));
+    assert!(redone.skipped.is_empty(), "{:?}", redone.skipped);
     let only = c.turn(|c| {
         unwrap(
             c.store
@@ -2443,14 +2464,16 @@ fn marked_since(c: &Case, run: &str) -> Vec<String> {
 }
 
 /// `changed_since` is the undo's own rule (#599, one read for both): for a
-/// turn done (undo) and one undone (redo), with `styles.css` holding the
-/// side it comes from, the side it goes to, other bytes or no file that can
-/// be read, the files marked are exactly the files the keep then leaves.
+/// turn done (undo), one undone (redo) and one undone in part (redo after
+/// an undo that left `styles.css`, changed since), with `styles.css`
+/// holding the side it comes from, the side it goes to, other bytes or no
+/// file that can be read, the files marked are exactly the files the keep
+/// then leaves.
 #[cfg(unix)]
 #[test]
 fn changed_since_marks_exactly_what_the_keep_then_leaves() {
     // (state, what styles.css holds, marked)
-    let cases: [(&str, Option<&[u8]>, bool); 8] = [
+    let cases: [(&str, Option<&[u8]>, bool); 12] = [
         ("done", Some(b"body{color:red}"), false),
         ("done", Some(b"body{}"), false),
         ("done", Some(b"body{color:blue}"), true),
@@ -2459,12 +2482,26 @@ fn changed_since_marks_exactly_what_the_keep_then_leaves() {
         ("undone", Some(b"body{color:red}"), false),
         ("undone", Some(b"body{color:blue}"), true),
         ("undone", None, true),
+        // The redo never writes styles.css: it is left unless it holds
+        // what the turn left.
+        ("partial", Some(b"body{color:blue}"), true),
+        ("partial", Some(b"body{}"), true),
+        ("partial", Some(b"body{color:red}"), false),
+        ("partial", None, true),
     ];
     for (state, holds, expect) in cases {
         let mut c = Case::new();
         let run = c.seeded_turn();
         if state == "undone" {
             unwrap(c.store.undo_turn(&run, None));
+        }
+        if state == "partial" {
+            c.put("styles.css", b"body{color:green}");
+            let undone = unwrap(c.store.undo_turn(&run, None));
+            assert_eq!(
+                c.skipped(&undone),
+                vec![("styles.css".to_owned(), SkipReason::ChangedSince)]
+            );
         }
         let styles = c.dir.join("styles.css");
         unwrap(fs::remove_file(&styles));
@@ -2488,6 +2525,67 @@ fn changed_since_marks_exactly_what_the_keep_then_leaves() {
         left.sort();
         assert_eq!(marked, left, "{state} {holds:?}");
     }
+}
+
+/// A file the redo only reads (the undo left it, changed since) is read by
+/// its digest alone (#599): its after side's bytes gone mark it changed
+/// since, not `missing_blob`, so Compare keeps Keep B on, and the redo
+/// lists it as changed since.
+#[test]
+fn a_file_only_read_needs_no_saved_bytes() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.put("styles.css", b"body{color:green}");
+    unwrap(c.store.undo_turn(&run, None));
+    let record = unwrap(read_record(&c.ck(), &run));
+    let after = record
+        .changes
+        .iter()
+        .find(|ch| ch.path == "styles.css")
+        .and_then(|ch| ch.after.clone())
+        .unwrap_or_else(|| panic!("no after"));
+    unwrap(fs::write(c.ck().dir().join(OBJECTS).join(after), b"evil"));
+    let cp = unwrap(c.store.turn_checkpoint_changed(&run));
+    let styles = cp
+        .changes
+        .iter()
+        .find(|ch| ch.path == "styles.css")
+        .unwrap_or_else(|| panic!("no styles.css"));
+    assert!(!styles.missing_blob, "{cp:?}");
+    assert!(styles.changed_since, "{cp:?}");
+    let redone = unwrap(c.store.redo_turn(&run, None));
+    assert_eq!(
+        c.skipped(&redone),
+        vec![("styles.css".to_owned(), SkipReason::ChangedSince)]
+    );
+}
+
+/// A redo whose every file to put back changed since puts nothing back
+/// (#569) whatever the files it only reads hold: one that cannot be read
+/// (`Unreadable`) beside them still gets 409 `changed_since`, and the turn
+/// stays undone.
+#[cfg(unix)]
+#[test]
+fn a_file_only_read_counts_for_no_rule_of_a_redo() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.put("styles.css", b"body{color:green}");
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(undone.undone.len(), 3, "{:?}", undone.undone);
+    for name in ["index.html", "img/hero.png", "old.html"] {
+        c.put(name, b"later");
+    }
+    let styles = c.dir.join("styles.css");
+    unwrap(fs::remove_file(&styles));
+    unwrap(nix::unistd::mkfifo(&styles, nix::sys::stat::Mode::S_IRWXU));
+    assert!(matches!(
+        c.store.redo_turn(&run, None),
+        Err(StoreError::TurnNotUndoable("changed_since"))
+    ));
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Undone
+    );
 }
 
 /// A turn that renamed a page in case only (`A.html` → `a.html`) changed

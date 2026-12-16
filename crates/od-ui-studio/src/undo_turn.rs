@@ -95,6 +95,10 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     // The answer of the last undo or redo, shown in the dialog.
     let done = RwSignal::new(None::<(Way, TurnCheckpoint)>);
+    // Taken anew each time the dialog closes: an answer that lands after
+    // its dialog closed (Esc while it ran) updates the turn, never the
+    // dialog opened next (its Confirm would be gone).
+    let shown = StoredValue::new(0u32);
     // The run of a turn that ended; asked once it has.
     let ended =
         Memo::new(move |_| turn.with(|tn| tn.run_id.clone().filter(|_| !tn.state.is_live())));
@@ -123,6 +127,7 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
         };
         busy.set(true);
         error.set(None);
+        let at = shown.get_value();
         let path = format!(
             "/api/runs/{}/{}",
             api::seg(&run),
@@ -131,26 +136,32 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
         let work = async move { api::post::<_, TurnCheckpoint>(&path, &()).await };
         tasks.spawn_then(work, move |res| {
             busy.set(false);
+            let here = shown.get_value() == at;
             match res {
                 Ok(c) => {
                     checkpoint.set(Some(c.clone()));
-                    done.set(Some((w, c)));
                     ctx.refresh_files();
+                    if !here {
+                        return;
+                    }
+                    done.set(Some((w, c)));
                     // Confirm went with the answer: focus stays in the
                     // dialog, on Close.
                     if let Some(b) = close_button.get_untracked() {
                         let _ = b.focus();
                     }
                 }
-                Err(e) => error.set(Some(if e.project_missing() {
+                Err(e) if here => error.set(Some(if e.project_missing() {
                     ctx.failed(&e)
                 } else {
                     refusal(w, &e)
                 })),
+                Err(_) => {}
             }
         });
     };
     let close = move || {
+        shown.update_value(|n| *n = n.wrapping_add(1));
         open.set(None);
         done.set(None);
         error.set(None);

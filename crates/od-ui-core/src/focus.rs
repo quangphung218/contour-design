@@ -349,12 +349,20 @@ pub fn roving(picked: bool) -> &'static str {
 /// takes the focus). Pair it with [`modal_keys`] on the dialog: the WAI-ARIA
 /// modal dialog pattern of `lib_ui::Modal`, the command palette, the quick
 /// switcher and the composer's image preview.
+///
+/// Focus stays in the dialog when the control that has it is turned off
+/// (`disabled` while its work runs) or taken away: the dialog takes it,
+/// so Esc still reaches it ([`KeepFocus`]).
 pub fn modal_while_open(dialog: NodeRef<leptos::html::Div>) -> ModalHandle {
     let opener = opener_now();
     return_focus_to(opener.clone());
     let opener = SendWrapper::new(opener);
     let shown = StoredValue::new(None::<SendWrapper<web_sys::Element>>);
+    let keep = StoredValue::new(None::<SendWrapper<KeepFocus>>);
     on_cleanup(move || {
+        if let Some(k) = keep.try_update_value(Option::take).flatten() {
+            k.observer.disconnect();
+        }
         if let Some(overlay) = shown.try_get_value().flatten() {
             ModalStack::close(&overlay);
             LAYER_OPENERS.with(|l| l.borrow_mut().retain(|(o, _)| *o != *overlay));
@@ -367,10 +375,65 @@ pub fn modal_while_open(dialog: NodeRef<leptos::html::Div>) -> ModalHandle {
         {
             ModalStack::open(&overlay);
             LAYER_OPENERS.with(|l| l.borrow_mut().push((overlay.clone(), (*opener).clone())));
+            keep.set_value(KeepFocus::new(&el, &overlay).map(SendWrapper::new));
             shown.set_value(Some(SendWrapper::new(overlay)));
         }
     });
     ModalHandle { shown }
+}
+
+/// Keeps focus in an open modal dialog (#7 of the review table, Compare
+/// #608): a focused button turned `disabled` (its work runs), or one taken
+/// out of the dialog, drops focus to `<body>`, where no key reaches the
+/// dialog and Esc closes nothing. On each such change in the dialog, while
+/// it is the modal on top, the dialog takes the focus (`tabindex="-1"`).
+/// It runs as a microtask, before [`return_focus_to`] (a task later, only
+/// from `<body>`): a menu or popover inside a dialog that closes leaves
+/// focus on the dialog, not on its opener. None sits so today.
+struct KeepFocus {
+    observer: web_sys::MutationObserver,
+    _changed: wasm_bindgen::closure::Closure<dyn FnMut(js_sys::Array)>,
+}
+
+impl KeepFocus {
+    fn new(dialog: &web_sys::HtmlDivElement, overlay: &web_sys::Element) -> Option<Self> {
+        let changed = wasm_bindgen::closure::Closure::<dyn FnMut(js_sys::Array)>::new({
+            let (dialog, overlay) = (dialog.clone(), overlay.clone());
+            move |_: js_sys::Array| {
+                let on_top = OPEN_MODALS
+                    .with(|m| m.borrow().iter().rev().find(|o| o.is_connected()).cloned())
+                    .is_some_and(|top| top == overlay);
+                if on_top && focus_lost(&dialog) {
+                    let _ = dialog.focus();
+                }
+            }
+        });
+        let observer = web_sys::MutationObserver::new(changed.as_ref().unchecked_ref()).ok()?;
+        let init = web_sys::MutationObserverInit::new();
+        init.set_subtree(true);
+        init.set_child_list(true);
+        init.set_attribute_filter(&js_sys::Array::of1(&"disabled".into()));
+        observer.observe_with_options(dialog, &init).ok()?;
+        Some(Self {
+            observer,
+            _changed: changed,
+        })
+    }
+}
+
+/// Whether focus left `dialog` for nothing: on no element or `<body>`
+/// (what had it was taken away), or on a control inside it that is now
+/// `disabled` (the browser moves it to `<body>` at the next frame).
+fn focus_lost(dialog: &web_sys::Element) -> bool {
+    let doc = document();
+    match doc.active_element() {
+        None => true,
+        Some(a) => {
+            doc.body()
+                .is_some_and(|b| a == *b.unchecked_ref::<web_sys::Element>())
+                || (dialog.contains(Some(&a)) && a.matches(":disabled").unwrap_or(false))
+        }
+    }
 }
 
 /// The modal [`modal_while_open`] keeps.

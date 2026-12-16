@@ -14,6 +14,11 @@ All notable changes to Contour are recorded here. The format follows
 - Compare loads the stylesheets, images, fonts and scripts a page uses, as they were before and after the turn.
 - Keep in Compare lists the files it could not put back, and is off when a side's saved copy cannot be read.
 
+### Fixed
+
+- After an undo that left files you changed, Redo and Keep B in Compare list those files instead of looking complete.
+- Esc closes a dialog while its button is busy: focus no longer drops out of the dialog when that button turns off.
+
 ## [0.2.0-beta.91] - 2026-12-16
 
 ### Fixed
