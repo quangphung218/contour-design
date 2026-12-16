@@ -11,6 +11,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Added
 
 - Compare under a finished turn shows the page before and after it side by side; keep either one.
+## [0.2.0-beta.91] - 2026-12-16
 
 ### Fixed
 
@@ -1825,7 +1826,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.90...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.91...HEAD
+[0.2.0-beta.91]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.90...v0.2.0-beta.91
 [0.2.0-beta.90]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.89...v0.2.0-beta.90
 [0.2.0-beta.89]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.88...v0.2.0-beta.89
 [0.2.0-beta.88]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.87...v0.2.0-beta.88
