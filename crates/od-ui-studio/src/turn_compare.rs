@@ -232,6 +232,16 @@ pub fn TurnCompare(
     let write = move |i: usize| {
         let way = if i == 0 { "undo" } else { "redo" };
         let path = format!("/api/runs/{}/{way}", api::seg(&run.get_value()));
+        // The Keep pressed (or the question's) goes off while it runs, and a
+        // focused button turned off drops focus to the page: Esc, caught on
+        // the dialog, would then close nothing. Focus stays in the dialog.
+        if let Some(d) = keeps[i]
+            .get_untracked()
+            .and_then(|b| b.closest("[role=dialog]").ok().flatten())
+            .and_then(|d| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(d).ok())
+        {
+            let _ = d.focus();
+        }
         busy.set(true);
         error.set(None);
         left.set(Vec::new());

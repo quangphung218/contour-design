@@ -241,6 +241,10 @@ try {
   await until(async () => (await files.locator('li').count()) === 4, 'four files listed');
   await compare.getByTestId('turn-compare-keep-a').click();
   const undoRoute = await heldUndo;
+  // Keep is off while it runs; focus stays in the dialog, so Esc closes it.
+  await until(async () => compare.getByTestId('turn-compare-keep-a').isDisabled(), 'Keep off while it runs');
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await page.evaluate(() => !!document.activeElement?.closest('[data-testid=turn-compare]')), true, 'focus in the dialog');
   await page.keyboard.press('Escape');
   await compare.waitFor({ state: 'detached' });
   await undoRoute.continue();
