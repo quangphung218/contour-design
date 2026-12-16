@@ -110,7 +110,7 @@ async fn write_reaches_subscriber_within_300ms() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn burst_of_writes_settles_into_one_event() {
+async fn burst_of_writes_reaches_subscriber() {
     let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let hub = native();
@@ -118,32 +118,17 @@ async fn burst_of_writes_settles_into_one_event() {
     std::fs::write(dir.path().join("a.css"), "x").unwrap();
     quiet(&mut sub).await;
 
-    // Why three tries: under heavy I/O, FSEvents can hand over a write after
-    // the debouncer already flushed, which splits one burst in two. That is
-    // the OS, not the debouncer (the pre-merge check saw it once at 740f0b5; it
-    // never reproduced in 93 runs, idle or at load 24). Without debouncing
-    // every try yields several events, so the test still fails: a 25 ms
-    // DEBOUNCE splits all three. The trade-off: a debouncer that splits
-    // only some bursts (fewer than 2 in 3) would slip through.
-    let mut extras = Vec::new();
-    for attempt in 0..3 {
-        for i in 0..5 {
-            let css = format!("body{{order:{attempt}{i}}}");
-            std::fs::write(dir.path().join("a.css"), css).unwrap();
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-        let (path, _) = next_change(&mut sub, EVENT_WAIT).await;
-        assert_eq!(path, "a.css");
-        match tokio::time::timeout(Duration::from_millis(400), sub.recv()).await {
-            Err(_) => return,
-            Ok(extra) => extras.push(extra),
-        }
-        quiet(&mut sub).await;
+    // Only that the burst arrives: whether it settles into one event is
+    // the settle thread's job, checked without an OS watcher in
+    // `events::tests::the_settle_thread_sends_a_burst_once`. FSEvents hands
+    // writes over late under load, which split every burst on the macOS
+    // runner (#471, #605).
+    for i in 0..5 {
+        std::fs::write(dir.path().join("a.css"), format!("body{{order:{i}}}")).unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    // FSEvents splits a burst only when it hands writes over late.
-    over_budget(&format!(
-        "a burst must settle into a single event, got extra {extras:?}"
-    ));
+    let (path, _) = next_change(&mut sub, EVENT_WAIT).await;
+    assert_eq!(path, "a.css");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
