@@ -220,6 +220,36 @@ try {
   const composerDs = await pickerShown('composer-design-system');
   assert.equal(composerDs.text, composerDs.option, `the composer picker shows its pick ${JSON.stringify(composerDs)}`);
   assert.ok(composerDs.ellipsis && composerDs.unseen && composerDs.covers, `the composer select lies over its name ${JSON.stringify(composerDs)}`);
+  // At 900 px with the longest name picked, the name stays at most 150 px
+  // and Send keeps to its row; the name is cut, whole in the select's title
+  // (#595 made it 200 px: Send went to a row of its own, the chat lost 34 px).
+  await page.setViewportSize({ width: 900, height: 600 });
+  await until(async () => (await page.getByTestId('composer-design-system').isEnabled()), 'composer design systems loaded');
+  const before = await page.getByTestId('composer-design-system').inputValue();
+  const longest = await page.getByTestId('composer-design-system').evaluate((s) => {
+    const o = [...s.options].filter((o) => o.value).sort((a, b) => b.text.length - a.text.length)[0];
+    return { value: o.value, text: o.text };
+  });
+  await page.getByTestId('composer-design-system').selectOption(longest.value);
+  await until(async () => (await page.getByTestId('composer-design-system-shown').textContent()) === longest.text, 'the composer shows the long pick');
+  const longPick = await page.getByTestId('composer-design-system').evaluate((select) => {
+    const pill = select.closest('.ds-switch').getBoundingClientRect();
+    const send = document.querySelector('[data-testid=send]').getBoundingClientRect();
+    const span = select.parentElement.querySelector('.picker-shown');
+    return {
+      shown: span.getBoundingClientRect().width,
+      pill: pill.width,
+      sameRow: send.top < pill.bottom && send.bottom > pill.top,
+      cut: span.scrollWidth > span.clientWidth,
+      title: select.title,
+    };
+  });
+  assert.ok(longPick.shown <= 150, `the composer picker's name at most 150 px ${JSON.stringify(longPick)}`);
+  assert.ok(longPick.sameRow, `Send on the picker's row at 900 px ${JSON.stringify(longPick)}`);
+  assert.ok(longPick.cut && longPick.title === longest.text, `a long name is cut and whole in the title ${JSON.stringify({ ...longPick, longest })}`);
+  await page.getByTestId('composer-design-system').selectOption(before);
+  await until(async () => (await page.getByTestId('composer-design-system-shown').textContent()) === composerDs.option, 'the composer pick back');
+  await page.setViewportSize({ width: 1360, height: 860 });
 
   log('4. Vietnamese labels: the design-system picker, Settings Model and Reasoning');
   await page.goto(BASE + '/');
