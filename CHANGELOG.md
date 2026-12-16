@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Compare under a finished turn shows the page before and after it side by side; keep either one.
+
 ### Fixed
 
 - Primary, ghost and selected buttons and cards show a focus ring again when reached with Tab.

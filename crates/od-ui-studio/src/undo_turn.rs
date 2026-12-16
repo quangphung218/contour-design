@@ -11,6 +11,7 @@ use super::icons::{Glyph, icon};
 use super::lib_ui::Modal;
 use super::studio::StudioCtx;
 use super::tasks::Tasks;
+use super::turn_compare::TurnCompare;
 use super::visible;
 use crate::chat::AssistantTurn;
 use crate::i18n::{T, t, tf};
@@ -45,7 +46,7 @@ fn way_of(c: &TurnCheckpoint) -> Option<Way> {
     }
 }
 
-fn kind_text(kind: ChangeKind) -> &'static str {
+pub(crate) fn kind_text(kind: ChangeKind) -> &'static str {
     t(match kind {
         ChangeKind::Added => T::TurnAdded,
         ChangeKind::Modified => T::TurnModified,
@@ -90,6 +91,7 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
     let open = RwSignal::new(None::<Way>);
     let close_button = NodeRef::<leptos::html::Button>::new();
     let busy = RwSignal::new(false);
+    let comparing = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     // The answer of the last undo or redo, shown in the dialog.
     let done = RwSignal::new(None::<(Way, TurnCheckpoint)>);
@@ -164,8 +166,17 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
                     {move || icon(if way.get() == Some(Way::Redo) { Glyph::Redo } else { Glyph::Restore })}
                     {move || t(if way.get() == Some(Way::Redo) { T::RedoTurn } else { T::UndoTurn })}
                 </button>
+                // Compare (#599): reads only, so open while a run goes.
+                <button class="btn ghost small" data-testid="compare-turn"
+                    on:click=move |_| comparing.set(true)>
+                    {icon(Glyph::History)}{t(T::CompareTurn)}
+                </button>
             </span>
         </Show>
+        {move || comparing.get().then(|| ended.get_untracked().map(|run| view! {
+            <TurnCompare run=run checkpoint=checkpoint
+                on_close=Callback::new(move |()| comparing.set(false))/>
+        }))}
         {move || open.get().map(|w| {
                 let title = t(if w == Way::Undo { T::UndoTurn } else { T::RedoTurn }).to_owned();
                 let body = t(if w == Way::Undo { T::UndoTurnBody } else { T::RedoTurnBody }).to_owned();
@@ -238,6 +249,7 @@ mod tests {
                     kind: ChangeKind::Modified,
                     app_written: false,
                     too_large: false,
+                    changed_since: false,
                 })
                 .collect(),
             undone: (0..changes).map(|i| format!("f{i}")).collect(),

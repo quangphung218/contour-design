@@ -1434,6 +1434,21 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .compare-stage.overlaid .compare-side:last-child .compare-frame { pointer-events: auto; }
 .compare-source { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3) var(--space-5) var(--space-5); }
 .compare-source > p { margin: 0; }
+.dialog.turn-compare h3 { margin: 0; padding: 0 var(--space-5); font-size: var(--text-sm); }
+.turn-compare .undo-turn-files { flex: none; list-style: none; max-height: 28vh; overflow: auto; margin: var(--space-1) 0 var(--space-4); padding: 0 var(--space-5); }
+.turn-compare-thumbs { display: inline-flex; gap: var(--space-1); margin-left: var(--space-2); vertical-align: middle; }
+.turn-compare-thumbs img { width: 48px; height: 48px; object-fit: contain; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: #fff; }
+.turn-compare-confirm { margin: var(--space-2) var(--space-5) 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.turn-compare-confirm p { margin: 0 0 var(--space-1); }
+.turn-compare-switch { display: none; }
+/* #599: under 720 px one frame at a time, A/B to switch; the other stays laid out (its scroll kept). */
+@media (max-width: 719px) {
+  .turn-compare-switch { display: inline-flex; }
+  .turn-compare-stage { grid-template-columns: 1fr; padding-left: var(--space-3); padding-right: var(--space-3); }
+  .turn-compare-stage .turn-compare-side { grid-area: 1 / 1; }
+  .turn-compare-stage .turn-compare-side.narrow-hidden { visibility: hidden; }
+  .turn-compare-side-head .btn { white-space: nowrap; }
+}
 .diff-scroll { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 .diff { width: 100%; border-collapse: collapse; font-size: var(--text-xs); line-height: 1.5; }
 .diff td { padding: 0 var(--space-2); vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }

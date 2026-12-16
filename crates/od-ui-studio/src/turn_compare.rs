@@ -1,0 +1,417 @@
+//! Compare a turn (#599): the page before (A) and after (B) one agent
+//! turn, side by side, and keep one. Read from the turn's checkpoint
+//! (`GET /api/runs/{id}/checkpoint/file`), so opening it writes nothing.
+//!
+//! Keeping the side the project stands on writes nothing either; keeping
+//! the other one is the turn's own Undo (A) or Redo (B), with every rule
+//! of #525: a file changed since is never written over, and is named
+//! before the write.
+
+use super::api;
+use super::bridge;
+use super::icons::Glyph;
+use super::lib_ui::Modal;
+use super::studio::StudioCtx;
+use super::tasks::Tasks;
+use crate::i18n::{T, t};
+use crate::preview_bridge::BridgeMsg;
+use leptos::prelude::*;
+use od_contracts::{
+    ChangeKind, CheckpointChange, CheckpointState, SideStatus, TurnCheckpoint, TurnSideFile,
+};
+
+/// The pages a turn changed: its HTML files with bytes kept.
+#[must_use]
+pub fn changed_pages(changes: &[CheckpointChange]) -> Vec<String> {
+    changes
+        .iter()
+        .filter(|c| !c.too_large && is_page(&c.path))
+        .map(|c| c.path.clone())
+        .collect()
+}
+
+fn is_page(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
+fn is_image(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
+/// The page Compare opens on (#599 c2): the one shown in the preview when
+/// the turn changed it, else the first page it changed; none for a turn
+/// that changed no page.
+#[must_use]
+pub fn default_page(changes: &[CheckpointChange], shown: Option<&str>) -> Option<String> {
+    let pages = changed_pages(changes);
+    shown
+        .and_then(|s| pages.iter().find(|p| p.eq_ignore_ascii_case(s)).cloned())
+        .or_else(|| pages.into_iter().next())
+}
+
+/// Which side a project stands on: B once the turn is done, A once undone.
+/// `None` while it goes either way (or has no checkpoint): nothing to keep.
+#[must_use]
+pub fn standing(state: CheckpointState) -> Option<usize> {
+    match state {
+        CheckpointState::Done => Some(1),
+        CheckpointState::Undone => Some(0),
+        _ => None,
+    }
+}
+
+type Side = Option<Result<TurnSideFile, String>>;
+
+fn frame_of(node: NodeRef<leptos::html::Iframe>) -> Option<web_sys::HtmlIFrameElement> {
+    node.get_untracked().map(|f| {
+        let el: &web_sys::HtmlIFrameElement = &f;
+        el.clone()
+    })
+}
+
+/// The Compare dialog of `run`'s turn. `checkpoint` is the turn row's:
+/// a keep that writes sets it, so the row turns to Undo or Redo.
+#[component]
+pub fn TurnCompare(
+    run: String,
+    checkpoint: RwSignal<Option<TurnCheckpoint>>,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let ctx = expect_context::<StudioCtx>();
+    let tasks = Tasks::here();
+    let run = StoredValue::new(run);
+    // The checkpoint with `changed_since`, read once when it opens.
+    let marked = RwSignal::new(None::<TurnCheckpoint>);
+    let page = RwSignal::new(None::<String>);
+    let sides: [RwSignal<Side>; 2] = [RwSignal::new(None), RwSignal::new(None)];
+    let shown = RwSignal::new(1usize);
+    let confirming = RwSignal::new(None::<usize>);
+    // The Keep buttons: Cancel of the question gives focus back to its own,
+    // never to the page under the dialog.
+    let keeps = [NodeRef::<leptos::html::Button>::new(), NodeRef::new()];
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    {
+        let path = format!(
+            "/api/runs/{}/checkpoint?changed=1",
+            api::seg(&run.get_value())
+        );
+        let active = ctx.active();
+        tasks.spawn(async move {
+            match api::get::<Option<TurnCheckpoint>>(&path).await {
+                Ok(Some(c)) => {
+                    page.try_set(default_page(&c.changes, active.as_deref()));
+                    marked.try_set(Some(c));
+                }
+                Ok(None) => on_close.run(()),
+                Err(e) => {
+                    error.try_set(Some(ctx.failed(&e)));
+                }
+            }
+        });
+    }
+    {
+        Effect::new(move |_| {
+            let Some(p) = page.get() else { return };
+            for (i, side) in ["before", "after"].into_iter().enumerate() {
+                sides[i].set(None);
+                let u = format!(
+                    "/api/runs/{}/checkpoint/file?path={}&side={side}&compare=1",
+                    api::seg(&run.get_value()),
+                    api::seg(&p)
+                );
+                tasks.spawn(async move {
+                    let res = api::get::<TurnSideFile>(&u)
+                        .await
+                        .map_err(|e| ctx.failed(&e));
+                    sides[i].try_set(Some(res));
+                });
+            }
+        });
+    }
+
+    // Linked scrolling, as Version compare's (#526).
+    let frames = [NodeRef::<leptos::html::Iframe>::new(), NodeRef::new()];
+    let messages = window_event_listener(leptos::ev::message, move |ev| {
+        let Some((side, msg)) = (0..2).find_map(|side| {
+            let frame = frame_of(frames[side])?;
+            bridge::decode_from(&ev, &[frame]).map(|(_, msg)| (side, msg))
+        }) else {
+            return;
+        };
+        match msg {
+            BridgeMsg::Scroll { x, y } => {
+                if let Some(f) = frame_of(frames[1 - side]) {
+                    bridge::post(
+                        &f,
+                        &serde_json::json!({ "type": "od:scroll-to", "x": x, "y": y }),
+                    );
+                }
+            }
+            BridgeMsg::Esc => on_close.run(()),
+            _ => {}
+        }
+    });
+    on_cleanup(move || messages.remove());
+
+    let changed_since = move || {
+        marked.with(|m| {
+            m.iter()
+                .flat_map(|m| m.changes.iter())
+                .filter(|c| c.changed_since)
+                .map(|c| c.path.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let state = move || checkpoint.with(|c| c.as_ref().map(|c| c.state));
+    let unavailable = move |i: usize| {
+        sides[i].with(|s| matches!(s, Some(Ok(f)) if f.status == SideStatus::Unavailable))
+    };
+    let write = move |i: usize| {
+        let way = if i == 0 { "undo" } else { "redo" };
+        let path = format!("/api/runs/{}/{way}", api::seg(&run.get_value()));
+        busy.set(true);
+        error.set(None);
+        let work = async move { api::post::<_, TurnCheckpoint>(&path, &()).await };
+        tasks.spawn_then(work, move |res| {
+            busy.set(false);
+            match res {
+                Ok(c) => {
+                    checkpoint.set(Some(c));
+                    ctx.refresh_files();
+                    on_close.run(());
+                }
+                Err(e) => error.set(Some(if e.project_missing() {
+                    ctx.failed(&e)
+                } else {
+                    api::failure(
+                        if i == 0 {
+                            T::UndoTurnFailed
+                        } else {
+                            T::RedoTurnFailed
+                        },
+                        &e,
+                    )
+                })),
+            }
+        });
+    };
+    let keep = move |i: usize| {
+        match state().and_then(standing) {
+            // The project is that side already: nothing to write.
+            Some(s) if s == i => on_close.run(()),
+            Some(_) if confirming.get_untracked() != Some(i) && !changed_since().is_empty() => {
+                confirming.set(Some(i));
+            }
+            Some(_) => write(i),
+            None => {}
+        }
+    };
+    let side_view = move |i: usize| {
+        let label = t(if i == 0 { T::TurnBefore } else { T::TurnAfter });
+        view! {
+            <div class="compare-side turn-compare-side" data-side=if i == 0 { "a" } else { "b" }
+                class:narrow-hidden=move || shown.get() != i>
+                <div class="compare-side-head">
+                    <span class="badge outline">{if i == 0 { "A" } else { "B" }}</span>
+                    <strong>{label}</strong>
+                    {move || (i == 1 && !changed_since().is_empty()).then(|| view! {
+                        <span class="badge" data-testid="turn-compare-changed-since">{t(T::ChangedSinceTurn)}</span>
+                    })}
+                    <span class="spacer"></span>
+                    <button class="btn small" node_ref=keeps[i]
+                        data-testid=if i == 0 { "turn-compare-keep-a" } else { "turn-compare-keep-b" }
+                        disabled=move || busy.get() || ctx.live_run.with(Option::is_some)
+                            || unavailable(i) || state().and_then(standing).is_none()
+                        on:click=move |_| keep(i)>
+                        {t(T::KeepThisOne)}
+                    </button>
+                </div>
+                <div class="compare-box">
+                    {move || sides[i].with(|s| match s {
+                        None if page.with(Option::is_none) => ().into_any(),
+                        None => view! { <p class="empty small compare-wait">{t(T::Loading)}</p> }.into_any(),
+                        Some(Err(e)) => view! { <p class="error-text small" role="alert">{e.clone()}</p> }.into_any(),
+                        Some(Ok(f)) => match f.status {
+                            SideStatus::Unavailable => view! {
+                                <p class="empty small" data-testid="turn-compare-unavailable">{t(T::SideUnavailable)}</p>
+                            }.into_any(),
+                            SideStatus::Absent => view! {
+                                <p class="empty small" data-testid="turn-compare-absent">
+                                    {t(if i == 0 { T::TurnPageAdded } else { T::TurnPageDeleted })}
+                                </p>
+                            }.into_any(),
+                            SideStatus::Present => view! {
+                                <iframe class="compare-frame"
+                                    data-testid=if i == 0 { "turn-compare-frame-a" } else { "turn-compare-frame-b" }
+                                    title=label sandbox="allow-scripts"
+                                    srcdoc=f.content.clone().unwrap_or_default()
+                                    node_ref=frames[i]></iframe>
+                            }.into_any(),
+                        },
+                    })}
+                </div>
+            </div>
+        }
+    };
+    let file_row = move |c: CheckpointChange| {
+        let run = run.get_value();
+        let thumbs = (is_image(&c.path) && !c.too_large).then(|| {
+            let src = |side: &str| {
+                format!(
+                    "/api/runs/{}/checkpoint/file?path={}&side={side}&raw=1",
+                    api::seg(&run),
+                    api::seg(&c.path)
+                )
+            };
+            view! {
+                <span class="turn-compare-thumbs">
+                    {(c.kind != ChangeKind::Added).then(|| view! { <img src=src("before") alt="A" loading="lazy"/> })}
+                    {(c.kind != ChangeKind::Deleted).then(|| view! { <img src=src("after") alt="B" loading="lazy"/> })}
+                </span>
+            }
+        });
+        view! {
+            <li data-path=c.path.clone()>
+                <span class="muted">{super::undo_turn::kind_text(c.kind)}</span>" "<code>{c.path.clone()}</code>
+                {c.too_large.then(|| view! { " "<span class="muted" data-testid="undo-turn-too-large">{t(T::SkipTooLarge)}</span> })}
+                {c.changed_since.then(|| view! { " "<span class="muted" data-testid="turn-compare-file-changed">{t(T::ChangedSinceTurn)}</span> })}
+                {thumbs}
+            </li>
+        }
+    };
+    let seg = move |i: usize| {
+        view! {
+            <button class="seg" role="radio" data-testid=if i == 0 { "turn-compare-show-a" } else { "turn-compare-show-b" }
+                aria-checked=move || (shown.get() == i).to_string()
+                tabindex=move || super::focus::roving(shown.get() == i)
+                class:active=move || shown.get() == i
+                on:click=move |_| shown.set(i)>
+                {if i == 0 { "A" } else { "B" }}" "{t(if i == 0 { T::TurnBefore } else { T::TurnAfter })}
+            </button>
+        }
+    };
+    view! {
+        <Modal title=t(T::CompareTurnTitle).to_owned() glyph=Glyph::History class="compare turn-compare"
+            testid="turn-compare" on_close=on_close>
+            <div class="compare-bar">
+                {move || marked.with(|m| m.as_ref().map(|m| changed_pages(&m.changes))).filter(|p| p.len() > 1).map(|pages| view! {
+                    <label class="small">{t(T::TurnPage)}" "
+                        <select data-testid="turn-compare-page"
+                            on:change=move |ev| page.set(Some(event_target_value(&ev)))>
+                            {pages.into_iter().map(|p| {
+                                let selected = page.with_untracked(|s| s.as_deref() == Some(p.as_str()));
+                                view! { <option value=p.clone() selected=selected>{p.clone()}</option> }
+                            }).collect_view()}
+                        </select>
+                    </label>
+                })}
+                <span class="spacer"></span>
+                <div class="segmented small turn-compare-switch" role="radiogroup" aria-label=t(T::ShowSide)
+                    on:keydown=move |ev| super::focus::group_keys(&ev, true)>
+                    {seg(0)}{seg(1)}
+                </div>
+            </div>
+            <Show when=move || ctx.live_run.with(Option::is_some)>
+                <p class="subtle small compare-note" data-testid="turn-compare-wait">{t(T::WaitForAgent)}</p>
+            </Show>
+            <Show when=move || sides.iter().any(|s| s.with(|s| matches!(s, Some(Ok(f)) if f.status == SideStatus::Present && !f.bridged)))>
+                <p class="subtle small compare-note">{t(T::CompareUnlinked)}</p>
+            </Show>
+            {move || (marked.with(Option::is_some) && page.with(Option::is_none)).then(|| view! {
+                <p class="subtle small compare-note" data-testid="turn-compare-no-page">{t(T::TurnNoPage)}</p>
+            })}
+            <Show when=move || page.with(Option::is_some)>
+                <div class="compare-stage turn-compare-stage">
+                    {side_view(0)}
+                    {side_view(1)}
+                </div>
+            </Show>
+            {move || confirming.get().map(|i| view! {
+                <div class="turn-compare-confirm" role="alert" data-testid="turn-compare-confirm">
+                    <p>{t(T::KeepLeaveTitle)}</p>
+                    <ul>{changed_since().into_iter().map(|p| view! { <li><code>{p}</code></li> }).collect_view()}</ul>
+                    <div class="row">
+                        <button class="btn ghost small" data-testid="turn-compare-confirm-cancel"
+                            on:click=move |_| {
+                                confirming.set(None);
+                                if let Some(b) = keeps[i].get_untracked() {
+                                    let _ = b.focus();
+                                }
+                            }>{t(T::Cancel)}</button>
+                        <button class="btn primary small" data-testid="turn-compare-confirm-keep"
+                            disabled=move || busy.get() || ctx.live_run.with(Option::is_some)
+                            on:click=move |_| keep(i)>{t(T::KeepLeaveFiles)}</button>
+                    </div>
+                </div>
+            })}
+            {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
+            <h3 class="small">{t(T::TurnFilesChanged)}</h3>
+            <ul class="undo-turn-files" data-testid="turn-compare-files">
+                {move || marked.with(|m| m.iter().flat_map(|m| m.changes.clone()).map(file_row).collect_view())}
+            </ul>
+        </Modal>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(path: &str) -> CheckpointChange {
+        CheckpointChange {
+            path: path.into(),
+            kind: ChangeKind::Modified,
+            app_written: false,
+            too_large: false,
+            changed_since: false,
+        }
+    }
+
+    /// #599 c2: the page shown when the turn changed it, else the first
+    /// page changed; none when only CSS or images changed.
+    #[test]
+    fn compare_opens_on_the_page_shown_or_the_first_changed() {
+        let changes = [change("a.css"), change("index.html"), change("about.HTML")];
+        assert_eq!(
+            default_page(&changes, Some("about.html")).as_deref(),
+            Some("about.HTML")
+        );
+        assert_eq!(
+            default_page(&changes, Some("other.html")).as_deref(),
+            Some("index.html")
+        );
+        assert_eq!(default_page(&changes, None).as_deref(), Some("index.html"));
+        assert_eq!(
+            default_page(&[change("a.css"), change("logo.png")], None),
+            None
+        );
+        let mut big = change("big.html");
+        big.too_large = true;
+        assert_eq!(default_page(&[big], None), None);
+    }
+
+    #[test]
+    fn keeping_writes_only_the_side_the_project_is_not_on() {
+        assert_eq!(standing(CheckpointState::Done), Some(1));
+        assert_eq!(standing(CheckpointState::Undone), Some(0));
+        for s in [
+            CheckpointState::Running,
+            CheckpointState::Undoing,
+            CheckpointState::Redoing,
+            CheckpointState::None,
+        ] {
+            assert_eq!(standing(s), None);
+        }
+    }
+
+    #[test]
+    fn images_get_thumbnails_and_pages_frames() {
+        assert!(is_image("img/Hero.PNG") && is_image("a.svg") && !is_image("a.css"));
+        assert!(is_page("x/Index.HTM") && !is_page("a.css"));
+    }
+}
