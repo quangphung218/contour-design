@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Compare under a finished turn shows the page before and after it side by side; keep either one.
+
 ## [0.2.0-beta.91] - 2026-12-16
 
 ### Fixed

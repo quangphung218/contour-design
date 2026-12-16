@@ -71,6 +71,11 @@ pub struct CheckpointChange {
     /// leave it (#565).
     #[serde(default)]
     pub too_large: bool,
+    /// The file no longer holds the bytes of the side the turn stands on
+    /// (after for `done`, before for `undone`): an undo or redo leaves it
+    /// (#599). Set only when asked (`GET …/checkpoint?changed=1`).
+    #[serde(default)]
+    pub changed_since: bool,
 }
 
 /// A file an undo or redo left as it was.
@@ -103,4 +108,45 @@ pub struct TurnCheckpoint {
     /// The files the last undo or redo left as they were.
     #[serde(default)]
     pub skipped: Vec<SkippedFile>,
+}
+
+/// One side of a file a turn changed (#599: Compare).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnSide {
+    /// The file before the turn (Keep A: Undo).
+    Before,
+    /// The file after the turn (Keep B).
+    After,
+}
+
+/// What one side of a changed file is, as `GET
+/// /api/runs/{id}/checkpoint/file` reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SideStatus {
+    /// Its saved bytes, read and hashed again.
+    Present,
+    /// No file on that side (added: no before; deleted: no after).
+    Absent,
+    /// Its bytes are not there to read: never saved (over 25 MB), gone,
+    /// a link or no file, or no longer what was saved.
+    Unavailable,
+}
+
+/// `GET /api/runs/{id}/checkpoint/file?path=&side=`: one side of a file a
+/// turn changed. Only reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnSideFile {
+    pub path: String,
+    pub side: TurnSide,
+    pub status: SideStatus,
+    /// The text, when `present` and UTF-8; a page with `compare=1` holds
+    /// the compare script (linked scrolling).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// The compare script went in (`compare=1` on a page).
+    #[serde(default)]
+    pub bridged: bool,
 }

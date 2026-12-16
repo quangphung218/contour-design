@@ -293,6 +293,7 @@ impl Record {
                     kind: c.kind(),
                     app_written: c.app_written,
                     too_large: c.too_large,
+                    changed_since: false,
                 })
                 .collect(),
             undone: self.undone.clone(),
@@ -1355,6 +1356,17 @@ fn acted_name(project: &Path, path: &str) -> Option<String> {
     Some(as_on_disk(project, &valid))
 }
 
+/// One side of a file a turn changed ([`Store::turn_side_file`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SideBytes {
+    /// The bytes saved, read and hashed again.
+    Present(Vec<u8>),
+    /// No file on that side.
+    Absent,
+    /// Not kept (over 25 MB), gone, not a file, or not what was saved.
+    Unavailable,
+}
+
 /// Which way a turn is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -1628,6 +1640,80 @@ impl Store {
         // Only reads: an old store not moved yet is read where it is.
         let ck = self.located(&project_id, &root.dir, run_id);
         Ok(read_record(&ck, run_id)?.shown())
+    }
+
+    /// [`Self::turn_checkpoint`], each change marked `changed_since` when
+    /// the file no longer holds the bytes of the side the turn stands on
+    /// (#599): after for a turn done, before for one undone. Its file is
+    /// read with no link followed and hashed; one that cannot be read
+    /// counts as changed, and so does a path the record names that is no
+    /// plain path of the project (a hidden folder, out of it): an undo
+    /// leaves it (`BadPath`), so Keep names it before any write. A file never acted on (over 25 MB, written by
+    /// the app) is not read. Only reads: an old store is read where it is.
+    ///
+    /// # Errors
+    /// As [`Self::turn_checkpoint`].
+    pub fn turn_checkpoint_changed(&self, run_id: &str) -> Result<TurnCheckpoint> {
+        if !is_safe_id(run_id) {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let project_id = self.project_of_run(run_id)?;
+        let root = self.root_for(&project_id)?;
+        let ck = self.located(&project_id, &root.dir, run_id);
+        let record = read_record(&ck, run_id)?;
+        let mut shown = record.shown();
+        let stands_after = match record.state {
+            CheckpointState::Done => true,
+            CheckpointState::Undone => false,
+            _ => return Ok(shown),
+        };
+        for (change, out) in record.changes.iter().zip(shown.changes.iter_mut()) {
+            if change.app_written || change.too_large {
+                continue;
+            }
+            let expected = if stands_after {
+                &change.after
+            } else {
+                &change.before
+            };
+            out.changed_since = match acted_name(&root.dir, &change.path) {
+                None => true,
+                Some(name) => match now_of(&root.dir, &name) {
+                    Ok(now) => digest_of(now.as_deref()) != *expected,
+                    Err(_) => true,
+                },
+            };
+        }
+        Ok(shown)
+    }
+
+    /// One side of `path` as `run_id`'s turn changed it (#599: Compare):
+    /// its saved bytes, read with no link followed below the store and
+    /// hashed again ([`load`]). Only reads; an old store is read where it
+    /// is, and nothing is moved.
+    ///
+    /// # Errors
+    /// [`StoreError::CheckpointNotFound`] (no such turn), `FileNotFound`
+    /// (the turn did not change `path`), `TurnNotUndoable("linked")`.
+    pub fn turn_side_file(&self, run_id: &str, path: &str, after: bool) -> Result<SideBytes> {
+        if !is_safe_id(run_id) {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let project_id = self.project_of_run(run_id)?;
+        let root = self.root_for(&project_id)?;
+        let ck = self.located(&project_id, &root.dir, run_id);
+        let record = read_record(&ck, run_id)?;
+        let key = name_key(path);
+        let change = record
+            .changes
+            .iter()
+            .find(|c| name_key(&c.path) == key)
+            .ok_or(StoreError::FileNotFound)?;
+        let digest = if after { &change.after } else { &change.before };
+        Ok(match digest {
+            None => SideBytes::Absent,
+            Some(d) => load(&ck, d).map_or(SideBytes::Unavailable, SideBytes::Present),
+        })
     }
 
     /// Takes back every file `run_id`'s turn changed that still holds what

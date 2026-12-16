@@ -8,7 +8,9 @@
 
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -18,12 +20,28 @@ const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
 const PORT = Number(process.env.OD_E2E_UNDO_PORT || Number(process.env.OD_E2E_PORT || 17461) + 27);
 const BASE = `http://127.0.0.1:${PORT}`;
 const OUT = new URL('./test-results/', import.meta.url).pathname;
+const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 assert.ok(BIN, 'OD_E2E_BIN must point at the built `od` binary');
 assert.ok(MOCK_AGENTS, 'OD_MOCK_AGENTS must point at the mock agent folder');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log('[e2e:undo-turn]', ...a);
 const json = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+// axe on the open Compare dialog (names from visible text, #599).
+async function axeOn(page, what) {
+  await page.addScriptTag({ path: AXE });
+  const found = await page.evaluate(() => window.axe.run(document.querySelector('[data-testid="turn-compare"]'), {
+    runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
+    rules: { 'label-content-name-mismatch': { enabled: true } },
+    iframes: false,
+    resultTypes: ['violations'],
+  }));
+  const bad = found.violations
+    .filter((v) => v.impact === 'critical' || v.impact === 'serious' || v.id === 'label-content-name-mismatch')
+    .map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`);
+  assert.deepEqual(bad, [], `axe on Compare: ${what}`);
+}
 
 async function until(fn, label, timeout = 30_000) {
   const start = Date.now();
@@ -140,10 +158,90 @@ try {
   await dialog.getByTestId('undo-turn-cancel').click();
   await dialog.waitFor({ state: 'detached' });
 
+  // 4b. Compare (#599): before and after side by side, read from the
+  // checkpoint. Opening it writes nothing; Keep B on a done turn closes it
+  // with no request that writes.
+  log('4b. compare');
+  const listing = (root) => {
+    const out = [];
+    const walk = (dir) => {
+      for (const name of readdirSync(dir)) {
+        const p = join(dir, name);
+        const st = statSync(p);
+        out.push(`${p}:${st.size}:${st.mtimeMs}`);
+        if (st.isDirectory()) walk(p);
+      }
+    };
+    walk(root);
+    return out.sort();
+  };
+  const disk = () => [...listing(join(data, 'checkpoints')), ...listing(join(data, 'projects', project.id))];
+  const writes = [];
+  page.on('request', (r) => {
+    // A turn's undo or redo, or a file write (the preview's edit keys are
+    // the frame's own, not the project's).
+    if (r.method() !== 'GET' && /\/api\/runs\/|\/files|\/raw\//.test(r.url())) writes.push(`${r.method()} ${r.url()}`);
+  });
+  const diskBefore = disk();
+  await turn.getByTestId('compare-turn').click();
+  const compare = page.getByTestId('turn-compare');
+  await compare.waitFor();
+  const frameText = (side) => page.frameLocator(`[data-testid=turn-compare-frame-${side}]`).locator('body').textContent();
+  await until(async () => /Mock page v1/.test(await frameText('a')), 'frame A shows the page before');
+  assert.notEqual(await frameText('a'), await frameText('b'), 'A and B differ');
+  const files = compare.getByTestId('turn-compare-files');
+  await until(async () => (await files.locator('li').count()) === 4, 'four files listed');
+  assert.equal(await files.locator('li[data-path="logo.png"] img').count(), 1, 'an added image has its after thumbnail');
+  assert.equal(await compare.getByTestId('turn-compare-changed-since').count(), 0);
+  await page.screenshot({ path: join(OUT, 'turn-compare-1280.png') });
+  await axeOn(page, 'both sides');
+  // 390 px: one frame and A/B to switch.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await compare.getByTestId('turn-compare-show-a').waitFor({ state: 'visible' });
+  const hidden = (side) => compare.locator(`.turn-compare-side[data-side=${side}]`).evaluate((e) => getComputedStyle(e).visibility === 'hidden');
+  assert.equal(await hidden('a'), true);
+  assert.equal(await hidden('b'), false);
+  await compare.getByTestId('turn-compare-show-a').click();
+  assert.equal(await hidden('a'), false);
+  assert.equal(await hidden('b'), true);
+  await page.screenshot({ path: join(OUT, 'turn-compare-390.png') });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  assert.equal(await compare.getByTestId('turn-compare-show-a').isVisible(), false, 'two frames at 1024');
+  assert.equal(await compare.locator('.dialog').evaluate((d) => d.scrollWidth <= d.clientWidth).catch(() => true), true, 'no sideways scroll');
+  await page.screenshot({ path: join(OUT, 'turn-compare-1024.png') });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await compare.getByTestId('turn-compare-keep-b').click();
+  await compare.waitFor({ state: 'detached' });
+  assert.deepEqual(writes, [], 'Keep B on a done turn sends no write');
+  assert.deepEqual(disk(), diskBefore, 'Compare wrote nothing in the project or the checkpoints');
+  assert.deepEqual(await raw('index.html'), v2);
+
   // 5. A file changed after the turn is left and named with why; the rest
   // is undone.
   log('5. a file changed since is left');
   await write('styles.css', 'body { color: red; }\n');
+  // Compare marks it, and Keep A names it before any write; Cancel writes
+  // nothing.
+  await turn.getByTestId('compare-turn').click();
+  await compare.waitFor();
+  await compare.getByTestId('turn-compare-changed-since').waitFor();
+  // Done: changed since what B left, so the label is on B.
+  const badgeOn = (side) => compare.locator(`.turn-compare-side[data-side=${side}] [data-testid=turn-compare-changed-since]`).count();
+  assert.equal(await badgeOn('b'), 1);
+  assert.equal(await badgeOn('a'), 0);
+  await files.locator('li[data-path="styles.css"] [data-testid=turn-compare-file-changed]').waitFor();
+  writes.length = 0;
+  await compare.getByTestId('turn-compare-keep-a').click();
+  const confirm = compare.getByTestId('turn-compare-confirm');
+  await confirm.waitFor();
+  assert.deepEqual(await confirm.locator('li').allTextContents(), ['styles.css']);
+  await page.screenshot({ path: join(OUT, 'turn-compare-changed-since.png') });
+  await confirm.getByTestId('turn-compare-confirm-cancel').click();
+  await confirm.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'turn-compare-keep-a', 'focus back on Keep');
+  assert.deepEqual(writes, [], 'asking writes nothing');
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
   await turn.getByTestId('undo-turn').click();
   await dialog.waitFor();
   await dialog.getByTestId('undo-turn-confirm').click();
@@ -181,6 +279,46 @@ try {
   await page.screenshot({ path: join(OUT, 'undo-turn-redo-refused.png') });
   await dialog.getByTestId('undo-turn-cancel').click();
   await dialog.waitFor({ state: 'detached' });
+
+  // 8. A saved blob changed on disk (#573): its side says it is not
+  // available and cannot be kept; the other side and the list still show.
+  log('8. a side whose blob is not available');
+  const objects = join(data, 'checkpoints', project.id, 'objects');
+  const v1Blob = join(objects, createHash('sha256').update(v1).digest('hex'));
+  writeFileSync(v1Blob, 'evil');
+  await assistant.last().getByTestId('compare-turn').click();
+  await compare.waitFor();
+  await compare.getByTestId('turn-compare-unavailable').waitFor();
+  // Undone: changed since what A left (the files written in step 7), so
+  // the label is on A.
+  await compare.getByTestId('turn-compare-changed-since').waitFor();
+  assert.equal(await badgeOn('a'), 1);
+  assert.equal(await badgeOn('b'), 0);
+  assert.equal(await compare.getByTestId('turn-compare-keep-a').isDisabled(), true);
+  await until(async () => /Mock page/.test(await frameText('b')), 'frame B still shows');
+  await until(async () => (await files.locator('li').count()) === 4, 'the list still shows');
+  await page.screenshot({ path: join(OUT, 'turn-compare-unavailable.png') });
+  await axeOn(page, 'a side not available');
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+
+  // 9. In Vietnamese, at 1440 and 390.
+  log('9. vi');
+  await fetch(`${BASE}/api/app-config`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'vi' }),
+  });
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await assistant.last().getByTestId('compare-turn').click();
+    await compare.waitFor();
+    await until(async () => (await files.locator('li').count()) === 4, 'vi list');
+    assert.match(await compare.textContent(), /Giữ bản này/);
+    await page.screenshot({ path: join(OUT, `turn-compare-vi-${width}.png`) });
+    await page.keyboard.press('Escape');
+    await compare.waitFor({ state: 'detached' });
+  }
 
   assert.deepEqual(pageErrors, [], 'no page error');
   assert.deepEqual(external, [], 'no request left loopback');

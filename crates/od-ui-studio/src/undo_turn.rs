@@ -11,6 +11,7 @@ use super::icons::{Glyph, icon};
 use super::lib_ui::Modal;
 use super::studio::StudioCtx;
 use super::tasks::Tasks;
+use super::turn_compare::TurnCompare;
 use super::visible;
 use crate::chat::AssistantTurn;
 use crate::i18n::{T, t, tf};
@@ -23,7 +24,7 @@ const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Which way a click goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Way {
+pub(crate) enum Way {
     Undo,
     Redo,
 }
@@ -45,7 +46,7 @@ fn way_of(c: &TurnCheckpoint) -> Option<Way> {
     }
 }
 
-fn kind_text(kind: ChangeKind) -> &'static str {
+pub(crate) fn kind_text(kind: ChangeKind) -> &'static str {
     t(match kind {
         ChangeKind::Added => T::TurnAdded,
         ChangeKind::Modified => T::TurnModified,
@@ -65,7 +66,7 @@ fn reason_text(reason: SkipReason) -> &'static str {
 /// What a refused undo or redo says, named by its own way (#596). The
 /// daemon gives one set of reasons for both; the general one ("can no
 /// longer be undone") is said as a redo's for a redo.
-fn refusal(w: Way, e: &api::HttpError) -> String {
+pub(crate) fn refusal(w: Way, e: &api::HttpError) -> String {
     match w {
         Way::Undo => api::failure(T::UndoTurnFailed, e),
         Way::Redo
@@ -90,6 +91,7 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
     let open = RwSignal::new(None::<Way>);
     let close_button = NodeRef::<leptos::html::Button>::new();
     let busy = RwSignal::new(false);
+    let comparing = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     // The answer of the last undo or redo, shown in the dialog.
     let done = RwSignal::new(None::<(Way, TurnCheckpoint)>);
@@ -165,7 +167,20 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
                     {move || t(if way.get() == Some(Way::Redo) { T::RedoTurn } else { T::UndoTurn })}
                 </button>
             </span>
+            // Compare (#599): reads only, so open while a run goes. Its own
+            // box, so `.turn-result` wraps it to the next line when the two
+            // do not fit (long words: German).
+            <span class="result-file">
+                <button class="btn ghost small" data-testid="compare-turn"
+                    on:click=move |_| comparing.set(true)>
+                    {icon(Glyph::History)}{t(T::CompareTurn)}
+                </button>
+            </span>
         </Show>
+        {move || comparing.get().then(|| ended.get_untracked().map(|run| view! {
+            <TurnCompare run=run checkpoint=checkpoint
+                on_close=Callback::new(move |()| comparing.set(false))/>
+        }))}
         {move || open.get().map(|w| {
                 let title = t(if w == Way::Undo { T::UndoTurn } else { T::RedoTurn }).to_owned();
                 let body = t(if w == Way::Undo { T::UndoTurnBody } else { T::RedoTurnBody }).to_owned();
@@ -238,6 +253,7 @@ mod tests {
                     kind: ChangeKind::Modified,
                     app_written: false,
                     too_large: false,
+                    changed_since: false,
                 })
                 .collect(),
             undone: (0..changes).map(|i| format!("f{i}")).collect(),
