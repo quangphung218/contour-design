@@ -22,7 +22,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Changed
 
-- Building from source now needs Rust 1.92, which the dependencies need; CI checks that version on every code change.
+- The declared Rust floor is now 1.92, because a test dependency needs it; CI checks that version on every code change.
 
 ## [0.2.0-beta.91] - 2026-12-16
 
