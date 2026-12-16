@@ -1683,9 +1683,12 @@ impl Store {
             _ => return Ok(shown),
         };
         let mut gone = HashSet::new();
-        for i in acted_order(&record, way) {
+        for (i, writes) in acted_order(&record, way) {
             let change = &record.changes[i];
-            let res = found(&root.dir, &ck, change, way, &gone);
+            let mut res = found(&root.dir, &ck, change, way, &gone);
+            if !writes {
+                res = read_only(res);
+            }
             if let Ok(f) = &res
                 && f.to_bytes.is_none()
             {
@@ -1787,7 +1790,8 @@ impl Store {
     }
 
     /// Puts again what the last undo of `run_id`'s turn took back, for each
-    /// file still as the undo left it.
+    /// file still as the undo left it. The turn's other files that undo
+    /// left are never written; each one not as the turn left it is listed.
     ///
     /// # Errors
     /// As [`Self::undo_turn`].
@@ -1850,9 +1854,9 @@ impl Store {
             return Err(StoreError::TurnNotUndoable("linked"));
         }
         let was = record.state;
-        let todo: Vec<Change> = acted_order(&record, way)
+        let todo: Vec<(Change, bool)> = acted_order(&record, way)
             .into_iter()
-            .map(|i| record.changes[i].clone())
+            .map(|(i, writes)| (record.changes[i].clone(), writes))
             .collect();
         record.state = match way {
             Way::Undo => CheckpointState::Undoing,
@@ -1862,7 +1866,20 @@ impl Store {
         write_record(&ck, &record)?;
         let mut applied = Vec::new();
         let mut skipped = Vec::new();
-        for change in &todo {
+        // Files only read (a redo's, that the last undo left): listed, and
+        // counted for neither rule below.
+        let mut left = Vec::new();
+        for (change, writes) in &todo {
+            if !*writes {
+                let res = found(&project, &ck, change, way, &HashSet::new());
+                if let Err(reason) = read_only(res) {
+                    left.push(SkippedFile {
+                        path: change.path.clone(),
+                        reason,
+                    });
+                }
+                continue;
+            }
             match self.apply_one(&root, &ck, &project_id, change, way, follow) {
                 Ok(()) => applied.push(change.path.clone()),
                 Err(reason) => skipped.push(SkippedFile {
@@ -1871,6 +1888,7 @@ impl Store {
                 }),
             }
         }
+        let written = todo.iter().filter(|(_, writes)| *writes).count();
         // Nothing to put back, every file changed since (#569), or only
         // files never put back (over 25 MB, written by the app): the turn
         // stays as it was. A file always left counts for neither: a turn
@@ -1881,7 +1899,8 @@ impl Store {
             .iter()
             .filter(|s| !matches!(s.reason, SkipReason::TooLarge | SkipReason::WrittenByApp))
             .all(|s| s.reason == SkipReason::ChangedSince);
-        if applied.is_empty() && (todo.is_empty() || all_changed) {
+        skipped.extend(left);
+        if applied.is_empty() && (written == 0 || all_changed) {
             return Err(self.nothing_applied(&ck, record, was, way, skipped));
         }
         match way {
@@ -2281,12 +2300,22 @@ impl Store {
 /// in the order it acts: files go first, then are written over, then made,
 /// so a page the turn renamed in case only (`A.html` → `a.html`) is taken
 /// away before it is made again. A redo acts on what the last undo took.
-fn acted_order(record: &Record, way: Way) -> Vec<usize> {
+///
+/// Each index comes with whether the keep writes it. A redo writes only
+/// what the last undo took; the turn's other files it may act on (not over
+/// 25 MB, not the app's), which that undo left, it only reads, to list each
+/// one not as the turn left it ([`read_only`]): Keep B would leave them
+/// (#599, after an undo that skipped a file).
+fn acted_order(record: &Record, way: Way) -> Vec<(usize, bool)> {
     let undone: HashSet<String> = record.undone.iter().map(|p| path_key(p)).collect();
-    let mut todo: Vec<usize> = (0..record.changes.len())
-        .filter(|&i| way == Way::Undo || undone.contains(&path_key(&record.changes[i].path)))
+    let mut todo: Vec<(usize, bool)> = (0..record.changes.len())
+        .filter_map(|i| {
+            let change = &record.changes[i];
+            let writes = way == Way::Undo || undone.contains(&path_key(&change.path));
+            (writes || !(change.app_written || change.too_large)).then_some((i, writes))
+        })
         .collect();
-    todo.sort_by_key(|&i| {
+    todo.sort_by_key(|&(i, _)| {
         let (from, to) = sides(&record.changes[i], way);
         match (from.is_some(), to.is_some()) {
             (true, false) => 0,
@@ -2295,6 +2324,16 @@ fn acted_order(record: &Record, way: Way) -> Vec<usize> {
         }
     });
     todo
+}
+
+/// What a keep finds for a file it only reads ([`acted_order`]): one that
+/// does not hold the side it goes to is left, as changed since when it
+/// holds the side it comes from (nothing writes it).
+fn read_only(res: std::result::Result<Found, SkipReason>) -> std::result::Result<Found, SkipReason> {
+    match res {
+        Ok(f) if !f.done => Err(SkipReason::ChangedSince),
+        res => res,
+    }
 }
 
 /// What an undo or redo finds for one change before it writes.

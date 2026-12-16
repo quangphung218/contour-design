@@ -261,9 +261,18 @@ fn a_file_changed_since_is_skipped_and_the_rest_undone() {
     assert_eq!(c.read("old.html").as_deref(), Some(&b"<p>new old</p>"[..]));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
     assert_eq!(undone.undone, vec!["index.html".to_owned()]);
-    // Redo puts back only what the undo took.
+    // Redo puts back only what the undo took, and lists what it left.
     let redone = unwrap(c.store.redo_turn(&run, None));
-    assert!(redone.skipped.is_empty());
+    assert_eq!(
+        c.skipped(&redone),
+        vec![
+            ("img/hero.png".to_owned(), SkipReason::ChangedSince),
+            ("old.html".to_owned(), SkipReason::ChangedSince),
+            ("styles.css".to_owned(), SkipReason::ChangedSince),
+        ]
+    );
+    assert_eq!(c.read("img/hero.png").as_deref(), Some(&b"mine"[..]));
+    assert_eq!(c.read("old.html").as_deref(), Some(&b"<p>new old</p>"[..]));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>after</p>"[..]));
     assert_eq!(
         c.read("styles.css").as_deref(),
@@ -2443,14 +2452,16 @@ fn marked_since(c: &Case, run: &str) -> Vec<String> {
 }
 
 /// `changed_since` is the undo's own rule (#599, one read for both): for a
-/// turn done (undo) and one undone (redo), with `styles.css` holding the
-/// side it comes from, the side it goes to, other bytes or no file that can
-/// be read, the files marked are exactly the files the keep then leaves.
+/// turn done (undo), one undone (redo) and one undone in part (redo after
+/// an undo that left `styles.css`, changed since), with `styles.css`
+/// holding the side it comes from, the side it goes to, other bytes or no
+/// file that can be read, the files marked are exactly the files the keep
+/// then leaves.
 #[cfg(unix)]
 #[test]
 fn changed_since_marks_exactly_what_the_keep_then_leaves() {
     // (state, what styles.css holds, marked)
-    let cases: [(&str, Option<&[u8]>, bool); 8] = [
+    let cases: [(&str, Option<&[u8]>, bool); 12] = [
         ("done", Some(b"body{color:red}"), false),
         ("done", Some(b"body{}"), false),
         ("done", Some(b"body{color:blue}"), true),
@@ -2459,12 +2470,26 @@ fn changed_since_marks_exactly_what_the_keep_then_leaves() {
         ("undone", Some(b"body{color:red}"), false),
         ("undone", Some(b"body{color:blue}"), true),
         ("undone", None, true),
+        // The redo never writes styles.css: it is left unless it holds
+        // what the turn left.
+        ("partial", Some(b"body{color:blue}"), true),
+        ("partial", Some(b"body{}"), true),
+        ("partial", Some(b"body{color:red}"), false),
+        ("partial", None, true),
     ];
     for (state, holds, expect) in cases {
         let mut c = Case::new();
         let run = c.seeded_turn();
         if state == "undone" {
             unwrap(c.store.undo_turn(&run, None));
+        }
+        if state == "partial" {
+            c.put("styles.css", b"body{color:green}");
+            let undone = unwrap(c.store.undo_turn(&run, None));
+            assert_eq!(
+                c.skipped(&undone),
+                vec![("styles.css".to_owned(), SkipReason::ChangedSince)]
+            );
         }
         let styles = c.dir.join("styles.css");
         unwrap(fs::remove_file(&styles));
