@@ -54,7 +54,7 @@ pub(crate) fn kind_text(kind: ChangeKind) -> &'static str {
     })
 }
 
-fn reason_text(reason: SkipReason) -> &'static str {
+pub(crate) fn reason_text(reason: SkipReason) -> &'static str {
     t(match reason {
         SkipReason::ChangedSince => T::SkipChangedSince,
         SkipReason::WrittenByApp => T::SkipWrittenByApp,
@@ -178,7 +178,7 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
             </span>
         </Show>
         {move || comparing.get().then(|| ended.get_untracked().map(|run| view! {
-            <TurnCompare run=run checkpoint=checkpoint
+            <TurnCompare run=run checkpoint=checkpoint row=tasks
                 on_close=Callback::new(move |()| comparing.set(false))/>
         }))}
         {move || open.get().map(|w| {
