@@ -1,6 +1,8 @@
 //! Compare a turn (#599): the page before (A) and after (B) one agent
 //! turn, side by side, and keep one. Read from the turn's checkpoint
 //! (`GET /api/runs/{id}/checkpoint/file`), so opening it writes nothing.
+//! Each frame loads its page from `frameUrl` (#602), with the files the
+//! page loads as that side has them.
 //!
 //! Keeping the side the project stands on writes nothing either; keeping
 //! the other one is the turn's own Undo (A) or Redo (B), with every rule
@@ -261,7 +263,10 @@ pub fn TurnCompare(
                                 <iframe class="compare-frame"
                                     data-testid=if i == 0 { "turn-compare-frame-a" } else { "turn-compare-frame-b" }
                                     title=label sandbox="allow-scripts"
-                                    srcdoc=f.content.clone().unwrap_or_default()
+                                    // From the compare route (#602), never
+                                    // `srcdoc`: its CSS, images and fonts
+                                    // load beside it, under the preview CSP.
+                                    src=f.frame_url.clone().unwrap_or_default()
                                     node_ref=frames[i]></iframe>
                             }.into_any(),
                         },

@@ -747,3 +747,211 @@ async fn compare_reads_each_side_of_a_turn() {
         b"<p>after</p>"
     );
 }
+
+/// One request to the daemon's router with `uri` exactly as written (no
+/// client folds `..` or `%2e`), and an `Origin` header when given.
+async fn raw_get(
+    d: &Daemon,
+    uri: &str,
+    origin: Option<&str>,
+) -> (u16, axum::http::HeaderMap, Vec<u8>) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::get(uri);
+    if let Some(origin) = origin {
+        req = req.header("origin", origin);
+    }
+    let res = od_server::router(d.state.clone())
+        .oneshot(req.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    let headers = res.headers().clone();
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, headers, body)
+}
+
+/// #602: Compare's frame loads its page from `frameUrl`, and the files the
+/// page loads beside it as that side has them: a file the turn changed
+/// from its checkpoint (not the project's now), any other from the
+/// project; a side with none is a 404. Every answer has the preview CSP,
+/// `nosniff` and `no-store`, and only the frame's null origin may read it
+/// through its scope.
+#[tokio::test]
+async fn compare_frames_load_their_files_as_each_side_has_them() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    std::fs::write(dir.join("logo.svg"), "<svg/>").unwrap();
+    let run = run_turn(&d, &project, &conversation).await;
+    // Changed after the turn: the frames still show the turn's sides.
+    std::fs::write(dir.join("styles.css"), "body{color:blue}").unwrap();
+
+    let side =
+        |s: &str| format!("/api/runs/{run}/checkpoint/file?path=index.html&side={s}&compare=1");
+    let after = d.get_json(&side("after")).await;
+    let url = after["frameUrl"].as_str().unwrap().to_owned();
+    let prefix = format!("/api/runs/{run}/checkpoint/after/");
+    assert!(
+        url.starts_with(&prefix) && url.ends_with("/index.html?compare=1"),
+        "{url}"
+    );
+    let scope = url[prefix.len()..].split('/').next().unwrap().to_owned();
+    let before = d.get_json(&side("before")).await;
+    let before_url = before["frameUrl"].as_str().unwrap().to_owned();
+    // Only a page's compare read gets one.
+    let plain = d
+        .get_json(&format!(
+            "/api/runs/{run}/checkpoint/file?path=index.html&side=after"
+        ))
+        .await;
+    assert!(plain.get("frameUrl").is_none(), "{plain}");
+    let gone = d
+        .get_json(&format!(
+            "/api/runs/{run}/checkpoint/file?path=old.html&side=after&compare=1"
+        ))
+        .await;
+    assert!(gone.get("frameUrl").is_none(), "{gone}");
+
+    let (status, headers, body) = raw_get(&d, &url, None).await;
+    assert_eq!(status, 200);
+    let page = String::from_utf8(body).unwrap();
+    assert!(
+        page.contains("<p>after</p>") && page.contains("data-od-compare"),
+        "{page}"
+    );
+    assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+    assert_eq!(headers["content-security-policy"], od_preview::PREVIEW_CSP);
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["cache-control"], "no-store");
+    let (_, _, body) = raw_get(&d, &before_url, None).await;
+    assert!(String::from_utf8(body).unwrap().contains("<p>before</p>"));
+
+    let file = |s: &str, path: &str| format!("/api/runs/{run}/checkpoint/{s}/{scope}/{path}");
+    for (s, path, want) in [
+        ("before", "styles.css", &b"body{}"[..]),
+        ("after", "styles.css", b"body{color:red}"),
+        ("after", "img/hero.png", HERO),
+        // Not changed by the turn: the project's file, on both sides.
+        ("before", "logo.svg", b"<svg/>"),
+        ("after", "logo.svg", b"<svg/>"),
+    ] {
+        let (status, headers, body) = raw_get(&d, &file(s, path), None).await;
+        assert_eq!(status, 200, "{s} {path}");
+        assert_eq!(body, want, "{s} {path}");
+        assert_eq!(
+            headers["content-security-policy"],
+            od_preview::PREVIEW_CSP,
+            "{s} {path}"
+        );
+        assert_eq!(headers["x-content-type-options"], "nosniff", "{s} {path}");
+        assert_eq!(headers["cache-control"], "no-store", "{s} {path}");
+        assert!(
+            !headers.contains_key("access-control-allow-origin"),
+            "{s} {path}"
+        );
+        assert!(!headers.contains_key("etag"), "{s} {path}");
+    }
+    assert_eq!(
+        raw_get(&d, &file("after", "styles.css"), None).await.1["content-type"],
+        "text/css; charset=utf-8"
+    );
+    // A side with no file: added by the turn, deleted by it, never there.
+    for (s, path) in [
+        ("before", "img/hero.png"),
+        ("after", "old.html"),
+        ("after", "nope.css"),
+    ] {
+        assert_eq!(raw_get(&d, &file(s, path), None).await.0, 404, "{s} {path}");
+    }
+    // The frame (null origin) reads through its scope, a changed file or not.
+    for path in ["styles.css", "logo.svg"] {
+        let (status, headers, _) = raw_get(&d, &file("after", path), Some("null")).await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(headers["access-control-allow-origin"], "*", "{path}");
+    }
+    // The JSON routes stay the app's own.
+    assert_eq!(raw_get(&d, &side("after"), Some("null")).await.0, 403);
+
+    // A scope that is not this project's, or not one at all.
+    let other = d.state.preview.scopes.mint("another-project").token;
+    for bad in [other.as_str(), "0123456789abcdef", "bad!"] {
+        let uri = format!("/api/runs/{run}/checkpoint/after/{bad}/styles.css");
+        assert_eq!(raw_get(&d, &uri, None).await.0, 404, "{bad}");
+        assert_eq!(raw_get(&d, &uri, Some("null")).await.0, 404, "{bad}");
+    }
+    assert_eq!(
+        raw_get(&d, &file("sideways", "styles.css"), None).await.0,
+        404
+    );
+    assert_eq!(
+        raw_get(
+            &d,
+            &format!("/api/runs/nope/checkpoint/after/{scope}/styles.css"),
+            None
+        )
+        .await
+        .0,
+        404
+    );
+    // Reading changed nothing.
+    assert_eq!(
+        std::fs::read(dir.join("styles.css")).unwrap(),
+        b"body{color:blue}"
+    );
+}
+
+/// #602: no path of a Compare frame reads outside the project: `..`
+/// (plain, encoded, inside a folder), an absolute path, a link to a file
+/// outside, a reserved folder. Each is a 404, the frame's too.
+#[tokio::test]
+async fn a_compare_frame_reads_nothing_outside_the_project() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let secret = d.tmp.path().join("secret.css");
+    std::fs::write(&secret, "secret").unwrap();
+    std::os::unix::fs::symlink(&secret, dir.join("link.css")).unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::os::unix::fs::symlink(d.tmp.path(), dir.join("sub/out")).unwrap();
+    let run = run_turn(&d, &project, &conversation).await;
+    let scope = d.state.preview.scopes.mint(&project).token;
+    let outside = secret.display().to_string();
+    for s in ["before", "after"] {
+        for path in [
+            "../secret.css".to_owned(),
+            "%2e%2e/secret.css".to_owned(),
+            "%2E%2E%2Fsecret.css".to_owned(),
+            "sub/../../secret.css".to_owned(),
+            "img/%2e%2e/%2e%2e/secret.css".to_owned(),
+            format!("/{outside}"),
+            format!("%2F{}", outside.trim_start_matches('/').replace('/', "%2F")),
+            "link.css".to_owned(),
+            "sub/out/secret.css".to_owned(),
+            ".file-versions/anything".to_owned(),
+        ] {
+            let uri = format!("/api/runs/{run}/checkpoint/{s}/{scope}/{path}");
+            for origin in [None, Some("null")] {
+                let (status, _, body) = raw_get(&d, &uri, origin).await;
+                assert_eq!(status, 404, "{uri} {origin:?}");
+                assert!(
+                    !String::from_utf8_lossy(&body).contains("secret\""),
+                    "{uri}"
+                );
+                assert_ne!(body, b"secret", "{uri}");
+            }
+        }
+    }
+    // The same files inside the project are read.
+    let (status, _, body) = raw_get(
+        &d,
+        &format!("/api/runs/{run}/checkpoint/after/{scope}/styles.css"),
+        None,
+    )
+    .await;
+    assert_eq!((status, body.as_slice()), (200, &b"body{color:red}"[..]));
+}

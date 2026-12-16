@@ -2,14 +2,16 @@
 //! through the store (`od_store::checkpoints`). The UI, `od project
 //! undo-turn` and the MCP tool `undo_turn` all go through these routes.
 
-use crate::error::{ApiJson, ApiResult};
+use crate::error::{ApiErr, ApiJson, ApiResult};
+use crate::routes::raw;
 use crate::slide_follow::follow_slides;
 use crate::state::AppState;
-use axum::extract::{Path, Query, State};
-use axum::http::header;
+use axum::extract::{Path, Query, RawQuery, State};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use od_contracts::{SideStatus, TurnCheckpoint, TurnSide, TurnSideFile};
-use od_store::SideBytes;
+use od_preview::{encode_path, encode_segment};
+use od_store::{CompareFile, SideBytes};
 use serde::Deserialize;
 
 /// `GET …/checkpoint?changed=1`: each change marked `changed_since`.
@@ -94,8 +96,16 @@ pub async fn side_file(
 ) -> ApiResult<Response> {
     let path = q.path.clone();
     let after = q.side == TurnSide::After;
-    let bytes = state
-        .blocking(move |s| s.turn_side_file(&id, &path, after))
+    let run = id.clone();
+    let (bytes, project) = state
+        .blocking(move |s| {
+            let bytes = s.turn_side_file(&id, &path, after)?;
+            let project = match bytes {
+                SideBytes::Present(_) => Some(s.project_of_run(&id)?),
+                _ => None,
+            };
+            Ok((bytes, project))
+        })
         .await?;
     if q.raw.as_deref() == Some("1") {
         let SideBytes::Present(bytes) = bytes else {
@@ -123,12 +133,27 @@ pub async fn side_file(
         );
         return Ok(res);
     }
+    let compare = q.compare.as_deref() == Some("1");
+    // A page's frame loads it from the compare route, its own files
+    // beside it (#602), under a scope of its own: a scope's full hour.
+    let frame_url = project
+        .filter(|_| compare && od_store::paths::is_html_name(&q.path))
+        .map(|project| {
+            let scope = state.preview.scopes.mint(&project);
+            format!(
+                "/api/runs/{}/checkpoint/{}/{}/{}?compare=1",
+                encode_segment(&run),
+                side_name(q.side),
+                scope.token,
+                encode_path(&q.path)
+            )
+        });
     let (status, content, bridged) = match bytes {
         SideBytes::Absent => (SideStatus::Absent, None, false),
         SideBytes::Unavailable => (SideStatus::Unavailable, None, false),
         SideBytes::Present(bytes) => {
             let page = od_store::paths::is_html_name(&q.path);
-            let (bytes, bridged) = if page && q.compare.as_deref() == Some("1") {
+            let (bytes, bridged) = if page && compare {
                 match od_preview::inject_compare(&bytes) {
                     Ok(injected) => (injected, true),
                     Err(_) => (bytes, false),
@@ -147,7 +172,105 @@ pub async fn side_file(
             status,
             content,
             bridged,
+            frame_url,
         }),
     )
         .into_response())
+}
+
+fn side_name(side: TurnSide) -> &'static str {
+    match side {
+        TurnSide::Before => "before",
+        TurnSide::After => "after",
+    }
+}
+
+/// `GET /api/runs/{id}/checkpoint/{side}/{scope}/{*path}` (#602): a file
+/// the page in a turn's Compare frame loads, as that side of the turn
+/// shows it: the side its checkpoint saved for a file the turn changed
+/// (404 for a side with no bytes), else the project's file now. The page
+/// itself with `?compare=1` holds the compare script.
+///
+/// As the preview scope's route: `scope` must be a live one of the run's
+/// project, the answer has the preview CSP, `nosniff` and `no-store`, and
+/// a sandboxed frame (`Origin: null`) may read it cross-origin through
+/// the scope (decision #11). Every path that is not a plain project path
+/// or leaves the project (`..`, absolute, a link out) is a 404. A frame's
+/// load that fails gets an error page. Only reads.
+pub async fn compare_file(
+    State(state): State<AppState>,
+    Path((id, side, scope, path)): Path<(String, String, String, String)>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let navigation = crate::routes::preview::is_navigation(&headers);
+    let res = serve_compare(state, (id, side, scope, path), query.as_deref(), &headers)
+        .await
+        .unwrap_or_else(IntoResponse::into_response);
+    if navigation {
+        crate::routes::preview::as_error_page(res).await
+    } else {
+        res
+    }
+}
+
+async fn serve_compare(
+    state: AppState,
+    (id, side, scope, path): (String, String, String, String),
+    query: Option<&str>,
+    headers: &HeaderMap,
+) -> ApiResult<Response> {
+    let not_found = || ApiErr::not_found("no such file in this compare");
+    let after = match side.as_str() {
+        "before" => false,
+        "after" => true,
+        _ => return Err(not_found()),
+    };
+    let name = path.clone();
+    let (project, file) = state
+        .blocking(move |s| s.turn_compare_file(&id, &name, after))
+        .await?;
+    if !state.preview.scopes.resolve(&project, &scope) {
+        return Err(not_found());
+    }
+    let cors = raw::frame_may_read(&state, headers, &project, raw::Via::Scope);
+    let mut res = match file {
+        CompareFile::Side(SideBytes::Present(bytes)) => {
+            let compare = query.is_some_and(|q| q.split('&').any(|kv| kv == "compare=1"));
+            let bytes = if compare && od_store::paths::is_html_name(&path) {
+                od_preview::inject_compare(&bytes).unwrap_or(bytes)
+            } else {
+                bytes
+            };
+            raw::send_bytes(&path, bytes, cors)?
+        }
+        CompareFile::Side(_) => return Err(not_found()),
+        CompareFile::Current(file, full) => {
+            // Validators and ranges are the file's; the frame reads it whole.
+            let mut plain = headers.clone();
+            for name in [
+                header::IF_NONE_MATCH,
+                header::IF_MODIFIED_SINCE,
+                header::RANGE,
+                header::IF_RANGE,
+            ] {
+                plain.remove(name);
+            }
+            raw::send(file, &full, &raw::RawQuery::default(), &plain, cors).await?
+        }
+    };
+    let headers = res.headers_mut();
+    for name in [header::ETAG, header::LAST_MODIFIED, header::ACCEPT_RANGES] {
+        headers.remove(name);
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(od_preview::PREVIEW_CSP),
+    );
+    Ok(res)
 }

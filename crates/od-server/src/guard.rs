@@ -5,8 +5,9 @@
 //!   is absent or names a loopback/LAN address, the bind host, a host from
 //!   `OD_ALLOWED_ORIGINS`, or the request carries the API token. This stops
 //!   DNS rebinding (`Host: evil.example`) from reading the API.
-//! - `Origin: null` (sandboxed preview iframes): only `GET .../raw/...` and
-//!   `GET .../preview/<scope>/...`. Their answer lets such a page read it
+//! - `Origin: null` (sandboxed preview iframes): only `GET .../raw/...`,
+//!   `GET .../preview/<scope>/...` and a turn's Compare frame's
+//!   `GET /api/runs/<id>/checkpoint/<side>/<scope>/...`. Their answer lets such a page read it
 //!   cross-origin only when it is the app's frame of that project
 //!   (`routes/raw.rs:frame_may_read`, [`is_project_page_referer`]).
 //! - Any other origin must be loopback or private LAN on the daemon's port,
@@ -170,6 +171,17 @@ fn is_raw_path(path: &str) -> bool {
     matches!(
         (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
         (Some("api"), Some("projects"), Some(id), Some("raw" | "preview"), Some(rest)) if !id.is_empty() && !rest.is_empty()
+    ) || is_compare_path(path)
+}
+
+/// `/api/runs/<id>/checkpoint/<before|after>/<scope>/<path>`: a file of a
+/// turn's Compare frame (#602), under its scope. Not `…/checkpoint/file`.
+fn is_compare_path(path: &str) -> bool {
+    let mut parts = path.trim_start_matches('/').splitn(7, '/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some("api"), Some("runs"), Some(id), Some("checkpoint"), Some("before" | "after"), Some(scope), Some(rest))
+            if !id.is_empty() && !scope.is_empty() && !rest.is_empty()
     )
 }
 
@@ -385,6 +397,25 @@ mod tests {
         assert!(!is_raw_path("/api/projects/p1/raw/"));
         assert!(is_raw_path("/api/projects/p1/preview/scope1234/index.html"));
         assert!(!is_raw_path("/api/projects/p1/preview-url"));
+        // A turn's Compare frame (#602): its files, never the JSON routes.
+        assert!(is_raw_path(
+            "/api/runs/r1/checkpoint/after/scope1234/index.html"
+        ));
+        assert!(is_raw_path(
+            "/api/runs/r1/checkpoint/before/scope1234/a/b.css"
+        ));
+        for no in [
+            "/api/runs/r1/checkpoint/file",
+            "/api/runs/r1/checkpoint",
+            "/api/runs/r1/checkpoint/after/scope1234/",
+            "/api/runs/r1/checkpoint/after/scope1234",
+            "/api/runs/r1/checkpoint/sideways/scope1234/a.css",
+            "/api/runs//checkpoint/after/scope1234/a.css",
+            "/api/runs/r1/undo",
+            "/api/runs/r1/checkpoint/after//a.css",
+        ] {
+            assert!(!is_raw_path(no), "{no}");
+        }
     }
 
     #[test]

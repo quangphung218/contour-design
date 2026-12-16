@@ -1367,6 +1367,15 @@ pub enum SideBytes {
     Unavailable,
 }
 
+/// A file a turn's Compare frame loads ([`Store::turn_compare_file`]).
+#[derive(Debug, Clone)]
+pub enum CompareFile {
+    /// The turn changed it: that side.
+    Side(SideBytes),
+    /// The turn left it: the project's file now, and where it is.
+    Current(od_contracts::ProjectFile, std::path::PathBuf),
+}
+
 /// Which way a turn is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -1610,7 +1619,10 @@ impl Store {
     }
 
     /// The project a run belongs to (its message's conversation).
-    fn project_of_run(&self, run_id: &str) -> Result<String> {
+    ///
+    /// # Errors
+    /// [`StoreError::CheckpointNotFound`] for a run of no message.
+    pub fn project_of_run(&self, run_id: &str) -> Result<String> {
         self.with_conn(|conn| {
             let found = conn.query_row(
                 "SELECT c.project_id FROM messages m JOIN conversations c ON c.id = m.conversation_id \
@@ -1714,6 +1726,44 @@ impl Store {
             None => SideBytes::Absent,
             Some(d) => load(&ck, d).map_or(SideBytes::Unavailable, SideBytes::Present),
         })
+    }
+
+    /// A file the page in a turn's Compare frame loads (#602): its `after`
+    /// or before side from the checkpoint when the turn changed `path`
+    /// ([`Self::turn_side_file`]), else the file the project holds now. With
+    /// the project the run is in. Only reads.
+    ///
+    /// # Errors
+    /// [`StoreError::CheckpointNotFound`] (no such turn), `FileNotFound`
+    /// for a path that is not a plain project path, or that leaves the
+    /// project (`..`, absolute, a link out), or no such file;
+    /// `TurnNotUndoable("linked")`.
+    pub fn turn_compare_file(
+        &self,
+        run_id: &str,
+        path: &str,
+        after: bool,
+    ) -> Result<(String, CompareFile)> {
+        if !is_safe_id(run_id) {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let outside = |e: StoreError| match e {
+            StoreError::InvalidPath | StoreError::ReservedPath | StoreError::PathEscape => {
+                StoreError::FileNotFound
+            }
+            e => e,
+        };
+        let project_id = self.project_of_run(run_id)?;
+        let file = match self.turn_side_file(run_id, path, after) {
+            Ok(side) => CompareFile::Side(side),
+            Err(StoreError::FileNotFound) => {
+                let root = self.root_for(&project_id)?;
+                let (file, full) = files::stat_file(&root, path).map_err(outside)?;
+                CompareFile::Current(file, full)
+            }
+            Err(e) => return Err(e),
+        };
+        Ok((project_id, file))
     }
 
     /// Takes back every file `run_id`'s turn changed that still holds what

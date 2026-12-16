@@ -122,8 +122,10 @@ fn is_html(mime: &str) -> bool {
 pub(crate) enum Via {
     /// `GET /api/projects/:id/raw/<path>`.
     Raw,
-    /// `GET /api/projects/:id/preview/<scope>/<path>`, its scope checked
-    /// to be one the daemon gave out for this project.
+    /// `GET /api/projects/:id/preview/<scope>/<path>`, or a turn's Compare
+    /// frame's `GET /api/runs/:id/checkpoint/<side>/<scope>/<path>`
+    /// (#602), its scope checked to be one the daemon gave out for this
+    /// project.
     Scope,
 }
 
@@ -134,9 +136,37 @@ pub(crate) enum Via {
 /// `Referer` is that page on the app's origin (WebKit sends one; Chromium
 /// sends no `Referer` from an opaque origin). Any other page with a null
 /// origin (a sandboxed frame elsewhere, `file://`) is not let read.
-fn frame_may_read(state: &AppState, headers: &HeaderMap, id: &str, via: Via) -> bool {
+pub(crate) fn frame_may_read(state: &AppState, headers: &HeaderMap, id: &str, via: Via) -> bool {
     headers.get(header::ORIGIN).map(HeaderValue::as_bytes) == Some(b"null")
         && (via == Via::Scope || crate::guard::is_project_page_referer(headers, id, &state.config))
+}
+
+/// The one place an answer lets a page read it cross-origin: the app's
+/// preview frame, when `cors` ([`frame_may_read`]) says it is one.
+fn frame_cors(builder: axum::http::response::Builder, cors: bool) -> axum::http::response::Builder {
+    if cors {
+        builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+    } else {
+        builder
+    }
+}
+
+/// `bytes` named `name` that are not in the project folder (a side of a
+/// turn's checkpoint, #602), as [`send`] answers a file: its type,
+/// `nosniff`, the preview frame's CORS. No validators: the caller sets
+/// `no-store`.
+pub(crate) fn send_bytes(name: &str, bytes: Vec<u8>, cors: bool) -> ApiResult<Response> {
+    let mime = od_store::paths::mime_for(name);
+    let mut builder = Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if is_document(mime) {
+        builder = builder.header(header::CONTENT_SECURITY_POLICY, od_preview::RAW_CSP);
+    }
+    frame_cors(builder.header(header::VARY, "Origin, Referer"), cors)
+        .body(Body::from(bytes))
+        .map_err(|e| ApiErr::internal(e.to_string()))
 }
 
 pub async fn raw(
@@ -159,8 +189,20 @@ pub(crate) async fn serve(
 ) -> ApiResult<Response> {
     let cors = frame_may_read(&state, headers, &id, via);
     let (file, full) = state.blocking(move |s| s.stat_file(&id, &rest)).await?;
+    send(file, &full, query, headers, cors).await
+}
+
+/// The project file `file` at `full`, found by [`serve`] or by a turn's
+/// Compare frame (#602); `cors` is [`frame_may_read`]'s answer.
+pub(crate) async fn send(
+    file: od_contracts::ProjectFile,
+    full: &std::path::Path,
+    query: &RawQuery,
+    headers: &HeaderMap,
+    cors: bool,
+) -> ApiResult<Response> {
     if query.still() && is_html(&file.mime) {
-        return still_page(&full, &file.mime).await;
+        return still_page(full, &file.mime).await;
     }
     let size = file.size;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -181,10 +223,7 @@ pub(crate) async fn serve(
     // The preview frame is sandboxed (`Origin: null`): its fonts and
     // module scripts load in CORS mode. Set before the 304 below, which
     // a revalidation of a CORS load needs too.
-    builder = builder.header(header::VARY, "Origin, Referer");
-    if cors {
-        builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
-    }
+    builder = frame_cors(builder.header(header::VARY, "Origin, Referer"), cors);
 
     let fresh = none_match(headers, &etag).unwrap_or_else(|| not_modified_since(headers, mtime));
     if fresh {
@@ -213,7 +252,7 @@ pub(crate) async fn serve(
         None => (StatusCode::OK, 0, size),
     };
 
-    let mut handle = tokio::fs::File::open(&full)
+    let mut handle = tokio::fs::File::open(full)
         .await
         .map_err(|e| ApiErr::from(od_store::StoreError::from_read_io(e)))?;
     if start > 0 {

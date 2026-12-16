@@ -84,7 +84,7 @@ pub(crate) fn host_frame_load(headers: &HeaderMap) -> bool {
 /// Whether the request is a page load (the preview frame navigating), not
 /// a fetch or a subresource: `Sec-Fetch-Dest` says so when sent, else an
 /// `Accept` that asks for HTML.
-fn is_navigation(headers: &HeaderMap) -> bool {
+pub(crate) fn is_navigation(headers: &HeaderMap) -> bool {
     match headers.get("sec-fetch-dest") {
         Some(dest) => matches!(dest.as_bytes(), b"iframe" | b"frame" | b"document"),
         None => headers
@@ -115,7 +115,7 @@ fn error_page_text(code: Option<ErrorCode>) -> &'static str {
 /// QA-086: the frame shows whatever a navigation gets, so an API error
 /// (JSON, for fetches) becomes a short page in plain words. The status
 /// stays for tools; the page names neither it nor the code.
-async fn as_error_page(res: Response) -> Response {
+pub(crate) async fn as_error_page(res: Response) -> Response {
     let status = res.status();
     let json = res
         .headers()
