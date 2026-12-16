@@ -13,6 +13,12 @@
 //     is not left out: its text is a flex or grid item, cut mid-letter
 //     with no "…" (#595; tests/ellipsis_boxes.rs bans it in one rule).
 //     selfTest checks the rule on static pages.
+//   - a project card whose kind label, folder path or "Instructions active"
+//     is cut with no real "…" (#595). The sweep above sees such a label
+//     only when the app cuts it, so the check narrows the card of a project
+//     imported from a folder with a long path until each label is cut,
+//     then wants the element whose own text it is to be a block box with
+//     text-overflow: ellipsis (cardLabels).
 // Design reviews 20/11-14/12 found 23 overflow and cut-text issues by hand;
 // c4-depth.e2e.mjs compares the other languages with English, and only
 // buttons, links, chips and rows.
@@ -21,7 +27,8 @@
 // Port: OD_E2E_PORT + 30 (or OD_E2E_CLIP_PORT). Run through ./run.sh.
 
 import { chromium, webkit } from 'playwright';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { newContext, open, screens, seed, settled, startDaemon, until } from './sweep-screens.mjs';
@@ -79,6 +86,35 @@ function cutText() {
   return out;
 }
 
+// In the page: the card of project `id`, made narrower 4 px at a time until
+// each label is cut, as { label → what holds its text, and how it cuts }.
+// A flex box draws no "…" for its own text, so the text must be in a child
+// with its own ellipsis (`.kind-text`, `.truncate`).
+function cardLabels(id) {
+  const card = document.querySelector(`[data-testid="project-card"][data-project="${id}"]`);
+  if (!card) return { card: 'not found' };
+  const labels = { kind: '[data-testid="project-tag"]', path: '.project-path.mono', instructions: '[data-testid="instructions-active"]' };
+  const out = {};
+  for (const [label, sel] of Object.entries(labels)) {
+    const box = card.querySelector(sel);
+    const walk = document.createTreeWalker(box ?? card, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.data.trim() ? 1 : 3) });
+    const el = box && walk.nextNode()?.parentElement;
+    if (!el) { out[label] = 'no text'; continue; }
+    let w = card.getBoundingClientRect().width;
+    while (el.scrollWidth <= el.clientWidth + 1 && w > 60) card.style.width = `${(w -= 4)}px`;
+    const s = getComputedStyle(el);
+    out[label] = {
+      el: `${el.tagName.toLowerCase()}${[...el.classList].map((c) => `.${c}`).join('')}`,
+      cardWidth: Math.round(w),
+      cut: el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0,
+      block: !/flex|grid|^inline$|contents/.test(s.display),
+      ellipsis: s.textOverflow === 'ellipsis' && s.overflowX === 'hidden' && s.whiteSpace === 'nowrap',
+    };
+    card.style.width = '';
+  }
+  return out;
+}
+
 // The check itself, on static pages: each text that does not fit is found
 // (the inline ones were missed before), and text cut on purpose is not.
 async function selfTest(browser, engine) {
@@ -125,6 +161,10 @@ async function selfTest(browser, engine) {
 const daemon = await startDaemon(PORT, 'clip');
 const results = { checks: 0, ms: 0 };
 const findings = new Map(); // `screen|element` → [variants]
+const labels = []; // project card labels with no real "…"
+const cards = {}; // `engine lang` → what cardLabels measured
+const folderRoot = mkdtempSync(join(tmpdir(), 'od-e2e-clip-folder-'));
+const folder = join(folderRoot, 'a-folder-whose-name-is-far-too-long-for-any-card', 'and-a-second-one-just-as-long-as-the-first');
 const browsers = [];
 try {
   const started = Date.now();
@@ -132,6 +172,15 @@ try {
   browsers.push(chrome);
   const project = await seed(daemon.base, chrome);
   const list = screens(project);
+  // A project imported from a folder with a long path, with instructions:
+  // its card has all three labels cardLabels checks.
+  mkdirSync(folder, { recursive: true });
+  const json = { 'content-type': 'application/json' };
+  const made = await fetch(`${daemon.base}/api/import/folder`, { method: 'POST', headers: json, body: JSON.stringify({ baseDir: folder }) });
+  assert.ok(made.ok, `import folder: ${made.status} ${await made.clone().text()}`);
+  const imported = (await made.json()).project.id;
+  const patched = await fetch(`${daemon.base}/api/projects/${imported}`, { method: 'PATCH', headers: json, body: JSON.stringify({ customInstructions: 'Always use green.' }) });
+  assert.ok(patched.ok, `project instructions: ${patched.status}`);
   for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
     const browser = engine === 'chromium' ? chrome : await launcher.launch({ headless: true });
     if (browser !== chrome) browsers.push(browser);
@@ -144,6 +193,13 @@ try {
         await page.setViewportSize({ width: WIDTHS[0][0], height: WIDTHS[0][1] });
         await open(page, daemon.base, screen, i === 0);
         if (i === 0) await until(async () => (await page.locator('html').getAttribute('lang')) === lang, `lang=${lang}`);
+        if (screen[0] === 'projects') {
+          const measured = await page.evaluate(cardLabels, imported);
+          cards[`${engine} ${lang}`] = measured;
+          for (const [label, got] of Object.entries(measured)) {
+            if (!(got.cut && got.block && got.ellipsis)) labels.push(`${label} ${lang} ${engine}: ${JSON.stringify(got)}`);
+          }
+        }
         for (const [width, height] of WIDTHS) {
           await page.setViewportSize({ width, height });
           await settled(page);
@@ -164,8 +220,9 @@ try {
   const unused = [...ALLOW.keys()].filter((k) => !findings.has(k));
   const problems = [...findings].filter(([k]) => !ALLOW.has(k)).map(([k, v]) => `${k.replace('|', ' · ')} (${v.join(', ')})`);
   mkdirSync(OUT, { recursive: true });
-  writeFileSync(join(OUT, 'clip-sweep.json'), JSON.stringify({ ...results, allowed, problems }, null, 2));
+  writeFileSync(join(OUT, 'clip-sweep.json'), JSON.stringify({ ...results, allowed, problems, cards }, null, 2));
   log(`${results.checks} checks, ${Math.round(results.ms / 1000)}s; ${allowed.length} allowed`);
+  assert.deepEqual(labels, [], `card labels cut with no "…":\n${labels.join('\n')}`);
   assert.deepEqual(problems, [], `text that does not fit:\n${problems.join('\n')}`);
   assert.deepEqual(unused, [], 'ALLOW entries that no longer match: remove them');
   log('PASS');
@@ -175,4 +232,5 @@ try {
 } finally {
   for (const b of browsers) await b.close().catch(() => {});
   await daemon.stop();
+  rmSync(folderRoot, { recursive: true, force: true });
 }
