@@ -254,6 +254,7 @@ mod tests {
                     app_written: false,
                     too_large: false,
                     changed_since: false,
+                    missing_blob: false,
                 })
                 .collect(),
             undone: (0..changes).map(|i| format!("f{i}")).collect(),
