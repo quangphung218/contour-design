@@ -655,15 +655,60 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      # A prebuilt cargo-deny, not the Docker action: Docker Hub answered the
+      # action's image pull with 429 on every try (#612, 17/12).
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          command: check licenses advisories bans sources
+          tool: cargo-deny
+      - run: cargo deny check licenses advisories bans sources
+
+  # The oldest Rust the workspace says it builds with (`rust-version` in
+  # Cargo.toml): a check, no tests, Linux only. An `if let` guard on 1.89
+  # went unseen while every other job used a newer toolchain.
+  msrv:
+    name: MSRV (rust-version)
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      # The default toolchain, so that rust-cache keys on it.
+      - name: Toolchain from rust-version
+        shell: bash
+        run: |
+          v="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          if [ -z "$v" ]; then echo "::error::no rust-version in Cargo.toml"; exit 1; fi
+          rustup toolchain install "$v" --profile minimal
+          rustup default "$v"
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The lint job's .deb files, read only (it saves them).
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-lint-${{ github.run_id }}
+          restore-keys: apt-lint-
+      - name: Linux packages
+        env:
+          APT_BUDGET_SECONDS: "600"
+        run: APT_ARCHIVES="$HOME/.cache/apt-archives" scripts/linux-deps.sh
+      # od-desktop's build script needs the UI folder, not a real bundle.
+      - run: make ui-dist-stub
+      - run: cargo check --workspace --all-targets --locked
 
   # Passes when every job that ran passed (a skipped job counts as passed):
   # a version-only or docs-only pull request passes here too.
   result:
     name: CI result
-    needs: [changes, lint, test, chrome-macos, test-windows, build-windows, e2e, deny]
+    needs: [changes, lint, msrv, test, chrome-macos, test-windows, build-windows, e2e, deny]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

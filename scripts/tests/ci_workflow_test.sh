@@ -275,6 +275,27 @@ check "nightly.yml and release.yml call ci.yml (the check above reads them)" 'gr
 # gets those packages from linux-deps.sh --playwright instead.
 check "no Playwright --with-deps in any workflow" '! grep -n -- "--with-deps" "$workflows"/*.yml | grep -vE "^[^:]+:[0-9]+: *#"'
 
+# The msrv job: its toolchain is Cargo.toml's rust-version, the default
+# (rust-cache keys on it) before the check; no rust-version fails the job.
+ruby -ryaml -e '
+  steps = YAML.load_file(ARGV[0])["jobs"]["msrv"]["steps"]
+  print steps.find { |s| s["name"] == "Toolchain from rust-version" }["run"]
+  File.write(ARGV[1], steps.map { |s| s["run"] || s["uses"].to_s.sub(/@.*/, "") }.compact.join("\n"))
+' "$ci" "$work/msrv-steps" > "$work/msrv-step.sh"
+msrv_dir="$work/msrv"
+mkdir -p "$msrv_dir/bin"
+printf '#!/bin/sh\necho "$(basename "$0") $*" >> "$STEP_LOG"\n' > "$msrv_dir/bin/rustup"
+cp "$msrv_dir/bin/rustup" "$msrv_dir/bin/rustc"
+chmod +x "$msrv_dir/bin/rustup" "$msrv_dir/bin/rustc"
+cp "$here/../../Cargo.toml" "$msrv_dir/Cargo.toml"
+want_v="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$here/../../Cargo.toml")"
+: > "$work/msrv-log"
+(cd "$msrv_dir" && env PATH="$msrv_dir/bin:$PATH" STEP_LOG="$work/msrv-log" bash -eo pipefail "$work/msrv-step.sh" > /dev/null)
+check "the msrv job installs Cargo.toml's rust-version ($want_v) and makes it the default" '[ -n "$want_v" ] && grep -qx "rustup toolchain install $want_v --profile minimal" "$work/msrv-log" && grep -qx "rustup default $want_v" "$work/msrv-log"'
+sed -i.bak '/^rust-version/d' "$msrv_dir/Cargo.toml"
+check "the msrv job fails with no rust-version" '! (cd "$msrv_dir" && env PATH="$msrv_dir/bin:$PATH" STEP_LOG=/dev/null bash -eo pipefail "$work/msrv-step.sh" > /dev/null 2>&1)'
+check "the msrv job sets the toolchain before rust-cache, and checks every target with the lock file" 'awk "/rustup default/{d=NR} /Swatinem\/rust-cache/{c=NR} /^cargo check --workspace --all-targets --locked\$/{k=NR} END{exit !(d && c > d && k > c)}" "$work/msrv-steps"'
+
 # Every action is pinned to a full commit SHA.
 grep -hE '^\s*-?\s*uses:' "$workflows"/*.yml | grep -vE 'uses: \./' | grep -vE '@[0-9a-f]{40}( |$)' > "$work/out"
 check "every action is pinned to a commit SHA" '[ ! -s "$work/out" ]'

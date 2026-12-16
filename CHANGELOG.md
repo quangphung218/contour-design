@@ -20,6 +20,10 @@ All notable changes to Contour are recorded here. The format follows
 - After an undo that left files you changed, Redo and Keep B in Compare list those files instead of looking complete.
 - Esc closes a dialog while its button is busy: focus no longer drops out of the dialog when that button turns off.
 
+### Changed
+
+- The declared Rust floor is now 1.92, because a test dependency needs it; CI checks that version on every code change.
+
 ## [0.2.0-beta.91] - 2026-12-16
 
 ### Fixed

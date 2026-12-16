@@ -179,7 +179,7 @@ Windows has, or Chrome.
 
 #### Before you begin
 
-You need Rust 1.89+, Node.js 20+, and `trunk`. `make setup` checks them.
+You need Rust 1.92+, Node.js 20+, and `trunk`. `make setup` checks them.
 It prints the command for each tool that is missing.
 
 Run these commands:

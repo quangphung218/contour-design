@@ -131,7 +131,7 @@ On macOS 13.3 to 14, Control-click the app and choose **Open**
 
 ### Build from source
 
-You need Rust 1.89+, Node.js 20+, and `trunk`. Run `make setup`, then `make app-release`.
+You need Rust 1.92+, Node.js 20+, and `trunk`. Run `make setup`, then `make app-release`.
 For the full steps, see [Getting started](docs/getting-started.md#build-from-source) and
 [Development](docs/development.md).
 
