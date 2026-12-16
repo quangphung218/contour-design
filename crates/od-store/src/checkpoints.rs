@@ -1888,7 +1888,6 @@ impl Store {
                 }),
             }
         }
-        let written = todo.iter().filter(|(_, writes)| *writes).count();
         // Nothing to put back, every file changed since (#569), or only
         // files never put back (over 25 MB, written by the app): the turn
         // stays as it was. A file always left counts for neither: a turn
@@ -1900,7 +1899,7 @@ impl Store {
             .filter(|s| !matches!(s.reason, SkipReason::TooLarge | SkipReason::WrittenByApp))
             .all(|s| s.reason == SkipReason::ChangedSince);
         skipped.extend(left);
-        if applied.is_empty() && (written == 0 || all_changed) {
+        if applied.is_empty() && (todo.is_empty() || all_changed) {
             return Err(self.nothing_applied(&ck, record, was, way, skipped));
         }
         match way {

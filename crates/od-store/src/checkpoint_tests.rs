@@ -2131,8 +2131,10 @@ fn an_undo_that_puts_nothing_back_beside_a_large_file_keeps_the_turn() {
         CheckpointState::Undone
     );
     c.put("a.css", b"a{}");
-    unwrap(c.store.redo_turn(&run, None));
+    let redone = unwrap(c.store.redo_turn(&run, None));
     assert_eq!(c.read("a.css").as_deref(), Some(&b"a{color:red}"[..]));
+    // A file never put back is not one the redo leaves: not listed.
+    assert!(redone.skipped.is_empty(), "{:?}", redone.skipped);
 }
 
 /// The same beside a file the app wrote during the turn: Undo is refused
@@ -2160,6 +2162,16 @@ fn an_undo_beside_a_file_the_app_wrote_puts_back_or_keeps_the_turn() {
         unwrap(c.store.turn_checkpoint(&run)).state,
         CheckpointState::Done
     );
+    // Back as the turn left it: undone, the app's file listed by the undo
+    // alone, never by the redo (it writes no file the app wrote).
+    c.put("a.css", b"a{color:red}");
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(
+        c.skipped(&undone),
+        vec![("notes.md".to_owned(), SkipReason::WrittenByApp)]
+    );
+    let redone = unwrap(c.store.redo_turn(&run, None));
+    assert!(redone.skipped.is_empty(), "{:?}", redone.skipped);
     let only = c.turn(|c| {
         unwrap(
             c.store
