@@ -946,7 +946,8 @@ fn CommentChips(ctx: StudioCtx, send: Callback<()>) -> impl IntoView {
                                 // The colon stays with the label: the chip's gap
                                 // would put a space before it ("h1 :").
                                 <strong>{format!("{}:", comment_label(&c))}</strong>
-                                {c.note.clone()}
+                                // Its own span: a flex box draws no ellipsis (#595).
+                                <span class="truncate">{c.note.clone()}</span>
                                 <button
                                     class="chip-x"
                                     title=t(T::Detach)

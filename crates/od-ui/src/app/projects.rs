@@ -1258,11 +1258,11 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                     </MoreMenu>
                 </div>
                 {move || instructions.with(|i| !i.trim().is_empty()).then(|| view! {
-                    <span class="project-path" data-testid="instructions-active">{icon(Glyph::Notes)}{t(T::InstructionsActive)}</span>
+                    <span class="project-path" data-testid="instructions-active">{icon(Glyph::Notes)}<span class="truncate" title=t(T::InstructionsActive)>{t(T::InstructionsActive)}</span></span>
                 })}
                 {imported.map(|d| {
                     let full = d.clone();
-                    view! { <span class="project-path mono" title=full>{icon(Glyph::FolderOpen)}{d}</span> }
+                    view! { <span class="project-path mono" title=full>{icon(Glyph::FolderOpen)}<span class="truncate">{d}</span></span> }
                 })}
             </div>
             // Only while renaming or asking before a delete.

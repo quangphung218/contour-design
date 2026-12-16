@@ -360,7 +360,7 @@ fn DsRow(
             {stripe(&system)}
             <span class="lib-row-text">
                 <span class="lib-row-title">
-                    {system.title.clone()}
+                    <span class="truncate" title=system.title.clone()>{system.title.clone()}</span>
                     <Show when={
                         let id = id_default.clone();
                         move || default_id.get().as_deref() == Some(id.as_str())

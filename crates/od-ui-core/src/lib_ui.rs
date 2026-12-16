@@ -19,7 +19,10 @@ pub fn KindLabel(
     #[prop(into)] text: String,
     #[prop(optional)] testid: Option<&'static str>,
 ) -> impl IntoView {
-    view! { <span class="kind-label" data-testid=testid>{glyph.map(icon)}{text}</span> }
+    // The text in its own span, cut with an ellipsis there: a flex box
+    // draws none for its own text (#595). In full on hover.
+    let full = text.clone();
+    view! { <span class="kind-label" data-testid=testid>{glyph.map(icon)}<span class="kind-text" title=full>{text}</span></span> }
 }
 
 /// A modal dialog: Esc and a click on the backdrop close it.

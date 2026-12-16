@@ -753,7 +753,7 @@ fn PluginRow(plugin: Value, mono: String, open: RwSignal<Option<Open>>) -> impl 
             <button class="plugin-row-main" on:click=move |_| open.set(Some(Open::Plugin(id_open.clone())))>
                 // What it does for the user; kind, atoms and inputs are
                 // under Developer details on the plugin page.
-                <span class="lib-row-title">{title.clone()}</span>
+                <span class="lib-row-title"><span class="truncate" title=title.clone()>{title.clone()}</span></span>
                 <span class="lib-row-sub">{crate::i18n::rebrand(&s(&plugin, "description")).into_owned()}</span>
             </button>
             <button class="btn small" data-testid="plugin-try" on:click=move |_| open.set(Some(Open::Plugin(id_use.clone())))>{t(T::TryIt)}</button>
@@ -771,7 +771,7 @@ fn SkillRow(skill: SkillSummary, open: RwSignal<Option<Open>>) -> impl IntoView 
         <li class="plugin-row" data-testid="skill-row" data-id=id.clone()>
             {tile(&id, initials(&name))}
             <button class="plugin-row-main" on:click=move |_| open.set(Some(Open::Skill(id_open.clone())))>
-                <span class="lib-row-title">{name.clone()}<span class="badge outline">{category_label(&skill_category(&skill))}</span></span>
+                <span class="lib-row-title"><span class="truncate" title=name.clone()>{name.clone()}</span><span class="badge outline">{category_label(&skill_category(&skill))}</span></span>
                 <span class="lib-row-sub">{skill_description(&skill)}</span>
             </button>
             <button class="btn small" on:click=move |_| open.set(Some(Open::Skill(id_use.clone())))>{t(T::TryIt)}</button>

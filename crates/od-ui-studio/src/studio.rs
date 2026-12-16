@@ -2432,7 +2432,7 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
                                 <button class="tab-name" role="tab" aria-selected=active.to_string() aria-keyshortcuts="Delete Backspace"
                                     on:click=move |_| ctx.open_file(&open)
                                     on:keydown=move |ev| if is_delete_key(&ev) { ev.prevent_default(); ctx.tabs.update(|t| t.close(&close_key)); }
-                                >{icon(file_glyph(&name))}<span class="tab-label"><span class="tab-head">{parts.head}</span><span class="tab-keep">{parts.keep}</span><span class="tab-mid">{parts.mid}</span><span class="tab-end">{parts.end}</span></span></button>
+                                >{icon(file_glyph(&name))}<span class="tab-label"><span class="tab-head">{parts.head}</span><span class="tab-keep">{parts.keep}</span><span class="tab-mid">{parts.mid}</span><span class="tab-end"><bdi>{parts.end}</bdi></span></span></button>
                                 <button
                                     class="tab-close"
                                     tabindex="-1"

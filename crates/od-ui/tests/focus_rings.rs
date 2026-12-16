@@ -25,7 +25,7 @@ const KEPT: &[(&str, &str)] = &[(
 
 /// The rules of `css` in order as (selector, body); comments left out, the
 /// rules inside `@media` and `@supports` kept, at-rules themselves left out.
-fn rules(css: &str) -> Vec<(String, String)> {
+pub(super) fn rules(css: &str) -> Vec<(String, String)> {
     let mut text = String::new();
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
@@ -298,7 +298,7 @@ fn rings_lost(css: &[(String, String)], source: &[String]) -> Vec<(String, Strin
 }
 
 /// The stylesheets in the order `index.html` loads them.
-fn stylesheets() -> Vec<(String, String)> {
+pub(super) fn stylesheets() -> Vec<(String, String)> {
     let ui = Path::new(env!("CARGO_MANIFEST_DIR"));
     let html = fs::read_to_string(ui.join("index.html")).expect("index.html");
     html.lines()

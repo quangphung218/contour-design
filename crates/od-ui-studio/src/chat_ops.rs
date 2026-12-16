@@ -963,12 +963,30 @@ pub fn DesignSystemSwitch(ctx: StudioCtx) -> impl IntoView {
             .with(|p| p.as_ref().and_then(|p| p.design_system_id.clone()))
             .unwrap_or_default()
     };
+    // The pick's name as shown: WKWebView cuts a select's own text
+    // mid-letter (#452, #595), so the name is cut with an ellipsis in
+    // `.picker-shown` and the select lies over it, unseen (as on Home).
+    let shown = move || {
+        let id = current();
+        if id.is_empty() {
+            return t(T::NoneOption).to_owned();
+        }
+        systems.with(|l| match l {
+            None => t(T::Loading).to_owned(),
+            Some(l) => l.iter().find(|s| s.id == id).map_or_else(
+                || t(T::NoneOption).to_owned(),
+                |s| crate::i18n::rebrand(&s.title).into_owned(),
+            ),
+        })
+    };
     view! {
         <label class="picker ds-switch" data-tip=t(T::DesignSystem) data-tip-pos="top">
             {icon(Glyph::DesignSystem)}
+            <span class="picker-shown" aria-hidden="true" data-testid="composer-design-system-shown">{shown}</span>
             <select
                 data-testid="composer-design-system"
                 aria-label=t(T::DesignSystem)
+                title=shown
                 prop:value=move || {
                     systems.track();
                     current()
