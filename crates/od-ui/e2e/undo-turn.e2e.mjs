@@ -251,17 +251,68 @@ try {
   assert.equal(await hidden('a'), false);
   assert.equal(await hidden('b'), true);
   await page.screenshot({ path: join(OUT, 'turn-compare-390.png') });
+  // Overlay at 390: both sides, B over A, and no A/B to switch.
+  await compare.getByTestId('compare-tab-overlay').click();
+  await until(async () => !(await hidden('a')) && !(await hidden('b')), 'both sides on Overlay at 390');
+  assert.equal(await compare.getByTestId('turn-compare-show-a').count(), 0);
+  await compare.getByTestId('compare-tab-side').click();
+  await compare.getByTestId('turn-compare-show-a').waitFor({ state: 'visible' });
   await page.setViewportSize({ width: 1024, height: 768 });
   assert.equal(await compare.getByTestId('turn-compare-show-a').isVisible(), false, 'two frames at 1024');
   // The test id is on the `.dialog` itself.
   assert.equal(await compare.evaluate((d) => d.classList.contains('dialog') && d.scrollWidth <= d.clientWidth), true, 'no sideways scroll');
   await page.screenshot({ path: join(OUT, 'turn-compare-1024.png') });
   await page.setViewportSize({ width: 1280, height: 800 });
+  // v1.1: Version compare's frames, tabs and overlay (#526). Desktop lays
+  // both pages out at 1280 px at least, drawn at one scale.
+  const laidOut = (side) => inFrame(side).evaluate(() => window.innerWidth);
+  const drawn = (side) => compare.getByTestId(`turn-compare-frame-${side}`).evaluate((f) => [Math.round(f.getBoundingClientRect().width), getComputedStyle(f).transform]);
+  await until(async () => (await laidOut('a')) === 1280 && (await laidOut('b')) === 1280, 'both frames laid out at 1280');
+  // Read after the resize to 1280 lands in both (a ResizeObserver).
+  const sameDraw = async () => JSON.stringify(await drawn('a')) === JSON.stringify(await drawn('b'));
+  await until(sameDraw, 'one size and scale');
+  const fits = () => compare.locator('.turn-compare-side[data-side=a] .compare-box').evaluate((b) => {
+    const f = b.querySelector('iframe');
+    return [b.clientWidth, Math.round(f.getBoundingClientRect().width)];
+  });
+  await until(async () => { const [b, f] = await fits(); return Math.abs(b - f) <= 1; }, 'as wide as its box');
+  assert.notEqual((await drawn('a'))[1], 'none', 'scaled down to its box');
+  await compare.getByTestId('compare-tab-overlay').click();
+  await until(async () => compare.locator('.compare-stage.overlaid').count().then((n) => n === 1), 'B over A');
+  assert.match(await compare.getByTestId('turn-compare-frame-b').getAttribute('style'), /clip-path: inset\(0 0 0 50%\)/);
+  await compare.getByTestId('compare-fade').click();
+  assert.match(await compare.getByTestId('turn-compare-frame-b').getAttribute('style'), /opacity: 0.5/);
+  await compare.getByTestId('compare-tab-source').click();
+  const source = compare.getByTestId('compare-source');
+  await source.waitFor();
+  assert.ok((await source.getByTestId('diff-add').count()) > 0, 'the source diff shows the lines the turn added');
+  assert.match(await source.getByTestId('diff-stats').textContent(), /added/);
+  assert.equal(await compare.locator('.compare-box').first().isVisible(), false, 'no frames on the Source tab');
+  assert.equal(await compare.getByTestId('turn-compare-keep-a').isVisible(), true, 'Keep stays on the Source tab');
+  await page.screenshot({ path: join(OUT, 'turn-compare-source.png') });
+  await compare.getByTestId('compare-tab-side').click();
+  await compare.locator('.compare-box').first().waitFor({ state: 'visible' });
+  // Each frame loads its page from the compare route (#602), never srcdoc.
+  for (const side of ['a', 'b']) {
+    const f = compare.getByTestId(`turn-compare-frame-${side}`);
+    assert.match(await f.getAttribute('src'), /\/checkpoint\/(before|after)\//);
+    assert.equal(await f.getAttribute('srcdoc'), null);
+  }
   await compare.getByTestId('turn-compare-keep-b').click();
   await compare.waitFor({ state: 'detached' });
   assert.deepEqual(writes, [], 'Keep B on a done turn sends no write');
   assert.deepEqual(disk(), diskBefore, 'Compare wrote nothing in the project or the checkpoints');
   assert.deepEqual(await raw('index.html'), v2);
+  // The Studio's Phone: both frames lay the page out at 390 px.
+  const deviceRadio = (name) => page.getByRole('radiogroup', { name: 'Device' }).getByRole('radio', { name });
+  await deviceRadio(/^Phone/).click();
+  await turn.getByTestId('compare-turn').click();
+  await compare.waitFor();
+  await until(async () => (await laidOut('a')) === 390 && (await laidOut('b')) === 390, 'both frames laid out at 390 on Phone');
+  await until(sameDraw, 'one size and scale on Phone');
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+  await deviceRadio(/^Desktop/).click();
 
   // 4c. A keep closed before its answer (#599): the undo still finishes,
   // and the row turns to Redo, then Keep B through Compare redoes it.
@@ -355,6 +406,14 @@ try {
   await confirm.getByTestId('turn-compare-confirm-cancel').click();
   await confirm.waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'turn-compare-keep-a', 'focus back on Keep');
+  // Cancel from the Source tab: Keep is still there to take the focus.
+  await compare.getByTestId('turn-compare-keep-a').click();
+  await confirm.waitFor();
+  await compare.getByTestId('compare-tab-source').click();
+  await compare.getByTestId('compare-source').waitFor();
+  await confirm.getByTestId('turn-compare-confirm-cancel').click();
+  await confirm.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'turn-compare-keep-a', 'focus back on Keep on the Source tab');
   assert.deepEqual(writes, [], 'asking writes nothing');
   await page.keyboard.press('Escape');
   await compare.waitFor({ state: 'detached' });

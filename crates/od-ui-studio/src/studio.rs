@@ -108,7 +108,7 @@ impl Device {
 /// The narrowest width Desktop lays a page out at, CSS px: a narrower
 /// stage shows it scaled down, so a desktop design keeps its desktop
 /// layout beside the chat (#566).
-const DESKTOP_WIDTH: u32 = 1280;
+pub(crate) const DESKTOP_WIDTH: u32 = 1280;
 
 /// Zoom levels of the preview, percent.
 pub const ZOOM_STEPS: [u32; 7] = [50, 67, 75, 100, 125, 150, 200];
@@ -478,6 +478,10 @@ pub struct StudioCtx {
     /// a box laid over the page in its frame is scaled back by it, so its
     /// text keeps its size (#566 review).
     pub frame_scale: RwSignal<f64>,
+    /// The width the preview's device lays a page out at, CSS px; `None`
+    /// for Desktop (the pane, at least [`DESKTOP_WIDTH`]). The compare
+    /// dialogs lay their frames out at it too (#599).
+    pub device_width: RwSignal<Option<u32>>,
     /// Zoomed in past the fit ([`zoom_move`]), from this zoom: the cap
     /// does not apply.
     past_fit: RwSignal<Option<u32>>,
@@ -2187,6 +2191,7 @@ pub fn Studio() -> impl IntoView {
         zoom: RwSignal::new(100),
         zoom_cap: RwSignal::new(None),
         frame_scale: RwSignal::new(1.0),
+        device_width: RwSignal::new(None),
         past_fit: RwSignal::new(None),
         chat: super::composer::ChatState::new(),
         tools: Tools::new(),
@@ -2530,6 +2535,7 @@ fn reveal_active_tab(list: &web_sys::HtmlDivElement) {
 fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
     let tasks = Tasks::here();
     let device = RwSignal::new(Device::Desktop);
+    Effect::new(move |_| ctx.device_width.set(device.get().size().map(|(w, _)| w)));
     let stage = NodeRef::<leptos::html::Div>::new();
     let stage_size = observe_size(stage);
     // A deck lays out at its design size and is scaled to the stage, so a
@@ -3139,7 +3145,7 @@ fn frame_dims(
 /// Follows the content size of `node`, (width, height) (a
 /// `ResizeObserver`); 0 until it has been measured or where the observer
 /// is missing.
-fn observe_size(node: NodeRef<leptos::html::Div>) -> RwSignal<(f64, f64)> {
+pub(crate) fn observe_size(node: NodeRef<leptos::html::Div>) -> RwSignal<(f64, f64)> {
     use wasm_bindgen::JsCast;
     type SizeCallback = wasm_bindgen::closure::Closure<dyn FnMut(js_sys::Array)>;
     let size = RwSignal::new((0.0, 0.0));

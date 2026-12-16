@@ -13,6 +13,7 @@ All notable changes to Contour are recorded here. The format follows
 - Compare under a finished turn shows the page before and after it side by side; keep either one.
 - Compare loads the stylesheets, images, fonts and scripts a page uses, as they were before and after the turn.
 - Keep in Compare lists the files it could not put back, and is off when a side's saved copy cannot be read.
+- Compare under a turn has Side, Overlay and Source tabs, and lays both pages out at the Studio's device width.
 
 ### Fixed
 
@@ -22,6 +23,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Changed
 
+- Version compare lays both versions out at the Studio's device width, scaled to fit, as Compare under a turn does.
 - The declared Rust floor is now 1.92, because a test dependency needs it; CI checks that version on every code change.
 
 ## [0.2.0-beta.91] - 2026-12-16

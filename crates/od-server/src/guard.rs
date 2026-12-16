@@ -406,6 +406,7 @@ mod tests {
         ));
         for no in [
             "/api/runs/r1/checkpoint/file",
+            "/api/runs/r1/checkpoint/diff",
             "/api/runs/r1/checkpoint",
             "/api/runs/r1/checkpoint/after/scope1234/",
             "/api/runs/r1/checkpoint/after/scope1234",

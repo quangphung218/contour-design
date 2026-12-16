@@ -131,6 +131,10 @@ pub fn router(state: AppState) -> Router {
             get(routes::checkpoints::side_file),
         )
         .route(
+            "/api/runs/{id}/checkpoint/diff",
+            get(routes::checkpoints::side_diff),
+        )
+        .route(
             "/api/runs/{id}/checkpoint/{side}/{scope}/{*path}",
             get(routes::checkpoints::compare_file),
         )
