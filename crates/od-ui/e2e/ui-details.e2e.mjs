@@ -142,6 +142,23 @@ try {
   assert.ok(sides.chatRight <= sides.previewLeft + 1, `chat and preview side by side ${JSON.stringify(sides)}`);
   assert.ok(sides.previewH > 300, `preview ${sides.previewH}px tall`);
 
+  // The pick shows in a span over which the select lies unseen: the name
+  // whole, or cut with an ellipsis (WKWebView cuts a select's own text
+  // mid-letter, #452).
+  const pickerShown = (id) => page.getByTestId(`${id}-shown`).evaluate((span, id) => {
+    const cs = getComputedStyle(span);
+    const select = document.querySelector(`[data-testid="${id}"]`);
+    const s = select.getBoundingClientRect();
+    const r = span.getBoundingClientRect();
+    return {
+      text: span.textContent,
+      option: select.options[select.selectedIndex].text,
+      whole: span.scrollWidth <= span.clientWidth,
+      ellipsis: cs.textOverflow === 'ellipsis' && cs.overflow === 'hidden' && cs.whiteSpace === 'nowrap',
+      unseen: getComputedStyle(select).opacity === '0',
+      covers: s.left <= r.left + 1 && s.right >= r.right - 1 && s.top <= r.top + 1 && s.bottom >= r.bottom - 1,
+    };
+  }, id);
   log('3. fourteen tabs with a long shared start and end');
   await page.setViewportSize({ width: 1360, height: 860 });
   const names = Array.from({ length: 14 }, (_, i) => `trang-con-so-${i + 1}-voi-ten-file-kha-dai.html`);
@@ -176,26 +193,36 @@ try {
     const c = await list.getAttribute('class');
     return /more-left/.test(c) && !/more-right/.test(c);
   }, 'the fade moves to the left edge');
+  // A tab too narrow for the part that differs and the end: the end gives
+  // way with an ellipsis at its start, then the part that differs; no
+  // letter is cut in half (#595: "long.html" showed as "long.l").
+  const narrow = await page.getByTestId('tab').first().evaluate(async (t) => {
+    t.style.minWidth = '0'; t.style.width = '84px'; t.style.flex = 'none';
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const part = (c) => {
+      const e = t.querySelector(c);
+      const cs = getComputedStyle(e);
+      return { w: e.clientWidth, cut: e.scrollWidth > e.clientWidth + 1, ellipsis: cs.textOverflow === 'ellipsis' && cs.overflow === 'hidden', dir: cs.direction };
+    };
+    const label = t.querySelector('.tab-label');
+    const out = { label: label.scrollWidth - label.clientWidth, head: part('.tab-head'), keep: part('.tab-keep'), mid: part('.tab-mid'), end: part('.tab-end') };
+    t.style.minWidth = ''; t.style.width = ''; t.style.flex = '';
+    return out;
+  });
+  assert.ok(narrow.label <= 1, `a narrow tab's label cuts no letter ${JSON.stringify(narrow)}`);
+  assert.equal(narrow.head.w + narrow.mid.w, 0, `the shared parts give way first ${JSON.stringify(narrow)}`);
+  assert.ok(['keep', 'end'].every((k) => !narrow[k].cut || narrow[k].ellipsis), `a cut part ends with "…" ${JSON.stringify(narrow)}`);
+  assert.ok(narrow.end.cut && narrow.end.dir === 'rtl', `the end is cut at its start ${JSON.stringify(narrow)}`);
+  assert.ok(!narrow.keep.cut && narrow.keep.w > 0, `the part that differs gives way last ${JSON.stringify(narrow)}`);
+  // The composer's design system picker: its pick in a span with an
+  // ellipsis, the select over it (#595, as Home's since #452).
+  await page.getByTestId('composer-design-system').waitFor({ state: 'attached' });
+  const composerDs = await pickerShown('composer-design-system');
+  assert.equal(composerDs.text, composerDs.option, `the composer picker shows its pick ${JSON.stringify(composerDs)}`);
+  assert.ok(composerDs.ellipsis && composerDs.unseen && composerDs.covers, `the composer select lies over its name ${JSON.stringify(composerDs)}`);
 
   log('4. Vietnamese labels: the design-system picker, Settings Model and Reasoning');
   await page.goto(BASE + '/');
-  // The pick shows in a span over which the select lies unseen: the name
-  // whole, or cut with an ellipsis (WKWebView cuts a select's own text
-  // mid-letter, #452).
-  const pickerShown = (id) => page.getByTestId(`${id}-shown`).evaluate((span, id) => {
-    const cs = getComputedStyle(span);
-    const select = document.querySelector(`[data-testid="${id}"]`);
-    const s = select.getBoundingClientRect();
-    const r = span.getBoundingClientRect();
-    return {
-      text: span.textContent,
-      option: select.options[select.selectedIndex].text,
-      whole: span.scrollWidth <= span.clientWidth,
-      ellipsis: cs.textOverflow === 'ellipsis' && cs.overflow === 'hidden' && cs.whiteSpace === 'nowrap',
-      unseen: getComputedStyle(select).opacity === '0',
-      covers: s.left <= r.left + 1 && s.right >= r.right - 1 && s.top <= r.top + 1 && s.bottom >= r.bottom - 1,
-    };
-  }, id);
   const barRows = () => page.locator('.composer-bar > :visible').evaluateAll((els) => new Set(els.map((e) => { const r = e.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 16); })).size);
   await page.getByTestId('design-system').waitFor({ state: 'attached' });
   await until(async () => (await page.getByTestId('design-system').isEnabled()), 'design systems loaded');

@@ -955,7 +955,8 @@ fn SkillSuggestions(
                                         }
                                     >
                                         {icon(Glyph::Magic)}
-                                        {tf(T::UseSkillNamed, &[&label])}
+                                        // Its own span: a flex box draws no ellipsis (#595).
+                                        <span class="truncate">{tf(T::UseSkillNamed, &[&label])}</span>
                                     </button>
                                     <button
                                         type="button"
@@ -1068,7 +1069,7 @@ pub fn ContextChips(context: RwSignal<Vec<Candidate>>, draft: RwSignal<String>) 
                             view! {
                                 <span class="chip comment-chip" data-testid="context-chip" data-kind=kind_key(kind) title=c.detail.clone()>
                                     {icon(kind_glyph(kind))}
-                                    {c.label.clone()}
+                                    <span class="truncate">{c.label.clone()}</span>
                                     <button
                                         type="button"
                                         class="chip-x"

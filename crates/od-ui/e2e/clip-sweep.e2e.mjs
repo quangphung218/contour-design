@@ -7,9 +7,12 @@
 //     holds text (`<div><a>word</a></div>`), or a flex or grid box with a
 //     child that holds text (`<button class="icon-btn"><span>…</span>`), whose
 //     scrollWidth is past its clientWidth + 1: the text is cut or spills
-//     out. Text cut on purpose (text-overflow: ellipsis), a box that
-//     scrolls (overflow auto or scroll), screen-reader-only text and hidden
-//     elements are left out. selfTest checks the rule on static pages.
+//     out. Text cut on purpose (text-overflow: ellipsis on a block box), a
+//     box that scrolls (overflow auto or scroll), screen-reader-only text
+//     and hidden elements are left out. An ellipsis on a flex or grid box
+//     is not left out: its text is a flex or grid item, cut mid-letter
+//     with no "…" (#595; tests/ellipsis_boxes.rs bans it in one rule).
+//     selfTest checks the rule on static pages.
 // Design reviews 20/11-14/12 found 23 overflow and cut-text issues by hand;
 // c4-depth.e2e.mjs compares the other languages with English, and only
 // buttons, links, chips and rows.
@@ -68,7 +71,8 @@ function cutText() {
       || (n.nodeType === 1 && !skip.has(n.tagName) && n.textContent.trim()
         && (flow || getComputedStyle(n).display.startsWith('inline'))));
     if (!text) continue;
-    if (s.textOverflow === 'ellipsis' || s.overflowX === 'auto' || s.overflowX === 'scroll') continue;
+    // An ellipsis shows in a block box only (#595).
+    if ((s.textOverflow === 'ellipsis' && !flow) || s.overflowX === 'auto' || s.overflowX === 'scroll') continue;
     const px = el.scrollWidth - el.clientWidth;
     if (px > 1) out.push([name(el), px]);
   }
@@ -93,6 +97,11 @@ async function selfTest(browser, engine) {
       `<button style="display:inline-flex;justify-content:center;width:28px;height:28px;padding:0;border:0"><span>${word}</span></button>`,
       `<div style="display:flex;width:80px;gap:8px"><span>Prototype</span><span>just now</span></div>`,
       `<div style="display:grid;grid-template-columns:auto auto;width:80px"><span>Prototype</span><span>just now</span></div>`,
+      // An ellipsis on a flex or grid box draws no "…" (#595: the card's
+      // kind label, its folder path).
+      `<div style="display:flex;width:60px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${word}</div>`,
+      `<span style="display:inline-flex;width:60px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><b>i</b>${word}</span>`,
+      `<div style="display:grid;width:60px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><span>${word}</span></div>`,
     ];
     const kept = [
       `<div style="width:100px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${word}</div>`,
@@ -100,6 +109,8 @@ async function selfTest(browser, engine) {
       `<div style="width:300px"><a href="#">short</a></div>`,
       `<div style="display:flex;width:100px"><span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${word}</span></div>`,
       `<div style="display:flex;flex-wrap:wrap;width:100px;gap:8px"><span>Prototype</span><span>just now</span></div>`,
+      // The fix: the flex box's text in its own block with the ellipsis.
+      `<span style="display:inline-flex;width:60px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"><b>i</b><span style="min-width:0;overflow:hidden;text-overflow:ellipsis">${word}</span></span>`,
     ];
     for (const [html, want] of [...cut.map((h) => [h, true]), ...kept.map((h) => [h, false])]) {
       await page.setContent(`<body style="margin:0;font:16px sans-serif">${html}</body>`);

@@ -11,6 +11,7 @@ mod badge_roles;
 mod click_navigate;
 mod config_saves;
 mod dropped_writes;
+mod ellipsis_boxes;
 mod failure_text;
 mod focus_rings;
 mod min_window;

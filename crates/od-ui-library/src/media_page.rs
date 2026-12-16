@@ -469,7 +469,7 @@ fn LibraryView(
                                     shown=Signal::derive(move || selected.with(|s| !s.is_empty()))
                                     on_toggle=Callback::new(move |()| toggle(key.clone()))/>
                                 <figcaption>
-                                    <span class="media-name">{icon(kind_glyph(&a.kind))}{a.file_name()}</span>
+                                    <span class="media-name">{icon(kind_glyph(&a.kind))}<span class="truncate" title=a.file_name()>{a.file_name()}</span></span>
                                     <span class="subtle small">{a.origin()}" · "{size_label(a.size)}</span>
                                 </figcaption>
                             </figure>
