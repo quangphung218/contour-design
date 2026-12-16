@@ -176,6 +176,7 @@ try {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   assert.equal(await page.evaluate(() => !!document.activeElement?.closest('[data-testid=undo-turn-dialog]')), true,
     `focus in the dialog, not on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  assert.equal(await page.evaluate(() => document.activeElement?.matches(':disabled')), false, 'not on the button turned off');
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
   await confirmRoute.continue();

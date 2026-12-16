@@ -387,6 +387,9 @@ pub fn modal_while_open(dialog: NodeRef<leptos::html::Div>) -> ModalHandle {
 /// out of the dialog, drops focus to `<body>`, where no key reaches the
 /// dialog and Esc closes nothing. On each such change in the dialog, while
 /// it is the modal on top, the dialog takes the focus (`tabindex="-1"`).
+/// It runs as a microtask, before [`return_focus_to`] (a task later, only
+/// from `<body>`): a menu or popover inside a dialog that closes leaves
+/// focus on the dialog, not on its opener. None sits so today.
 struct KeepFocus {
     observer: web_sys::MutationObserver,
     _changed: wasm_bindgen::closure::Closure<dyn FnMut(js_sys::Array)>,

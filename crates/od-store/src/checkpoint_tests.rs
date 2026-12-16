@@ -2527,6 +2527,67 @@ fn changed_since_marks_exactly_what_the_keep_then_leaves() {
     }
 }
 
+/// A file the redo only reads (the undo left it, changed since) is read by
+/// its digest alone (#599): its after side's bytes gone mark it changed
+/// since, not `missing_blob`, so Compare keeps Keep B on, and the redo
+/// lists it as changed since.
+#[test]
+fn a_file_only_read_needs_no_saved_bytes() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.put("styles.css", b"body{color:green}");
+    unwrap(c.store.undo_turn(&run, None));
+    let record = unwrap(read_record(&c.ck(), &run));
+    let after = record
+        .changes
+        .iter()
+        .find(|ch| ch.path == "styles.css")
+        .and_then(|ch| ch.after.clone())
+        .unwrap_or_else(|| panic!("no after"));
+    unwrap(fs::write(c.ck().dir().join(OBJECTS).join(after), b"evil"));
+    let cp = unwrap(c.store.turn_checkpoint_changed(&run));
+    let styles = cp
+        .changes
+        .iter()
+        .find(|ch| ch.path == "styles.css")
+        .unwrap_or_else(|| panic!("no styles.css"));
+    assert!(!styles.missing_blob, "{cp:?}");
+    assert!(styles.changed_since, "{cp:?}");
+    let redone = unwrap(c.store.redo_turn(&run, None));
+    assert_eq!(
+        c.skipped(&redone),
+        vec![("styles.css".to_owned(), SkipReason::ChangedSince)]
+    );
+}
+
+/// A redo whose every file to put back changed since puts nothing back
+/// (#569) whatever the files it only reads hold: one that cannot be read
+/// (`Unreadable`) beside them still gets 409 `changed_since`, and the turn
+/// stays undone.
+#[cfg(unix)]
+#[test]
+fn a_file_only_read_counts_for_no_rule_of_a_redo() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.put("styles.css", b"body{color:green}");
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(undone.undone.len(), 3, "{:?}", undone.undone);
+    for name in ["index.html", "img/hero.png", "old.html"] {
+        c.put(name, b"later");
+    }
+    let styles = c.dir.join("styles.css");
+    unwrap(fs::remove_file(&styles));
+    unwrap(nix::unistd::mkfifo(&styles, nix::sys::stat::Mode::S_IRWXU));
+    assert!(matches!(
+        c.store.redo_turn(&run, None),
+        Err(StoreError::TurnNotUndoable("changed_since"))
+    ));
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Undone
+    );
+}
+
 /// A turn that renamed a page in case only (`A.html` → `a.html`) changed
 /// two names (#599): each side of each name is its own, and nothing is
 /// marked changed since, as the undo leaves nothing: it takes `a.html`

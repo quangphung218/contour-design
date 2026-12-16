@@ -1685,15 +1685,15 @@ impl Store {
         let mut gone = HashSet::new();
         for (i, writes) in acted_order(&record, way) {
             let change = &record.changes[i];
-            let mut res = found(&root.dir, &ck, change, way, &gone);
-            if !writes {
-                res = read_only(res);
-            }
-            if let Ok(f) = &res
-                && f.to_bytes.is_none()
-            {
-                gone.insert(path_key(&f.name));
-            }
+            let res = if writes {
+                found(&root.dir, &ck, change, way, &gone).map(|f| {
+                    if f.to_bytes.is_none() {
+                        gone.insert(path_key(&f.name));
+                    }
+                })
+            } else {
+                read_only(&root.dir, change, way, &gone)
+            };
             let out = &mut shown.changes[i];
             out.changed_since = matches!(
                 res,
@@ -1871,8 +1871,7 @@ impl Store {
         let mut left = Vec::new();
         for (change, writes) in &todo {
             if !*writes {
-                let res = found(&project, &ck, change, way, &HashSet::new());
-                if let Err(reason) = read_only(res) {
+                if let Err(reason) = read_only(&project, change, way, &HashSet::new()) {
                     left.push(SkippedFile {
                         path: change.path.clone(),
                         reason,
@@ -2325,15 +2324,34 @@ fn acted_order(record: &Record, way: Way) -> Vec<(usize, bool)> {
     todo
 }
 
-/// What a keep finds for a file it only reads ([`acted_order`]): one that
-/// does not hold the side it goes to is left, as changed since when it
-/// holds the side it comes from (nothing writes it).
+/// Whether a file a keep only reads ([`acted_order`]) holds the side it
+/// goes to: `Ok` when it does, else why it is left (`ChangedSince`, a file
+/// that cannot be read, `BadPath`). No saved bytes are read: nothing is
+/// written, so a side's blob gone does not turn the keep off. `gone` as in
+/// [`found`].
 fn read_only(
-    res: std::result::Result<Found, SkipReason>,
-) -> std::result::Result<Found, SkipReason> {
-    match res {
-        Ok(f) if !f.done => Err(SkipReason::ChangedSince),
-        res => res,
+    project: &Path,
+    change: &Change,
+    way: Way,
+    gone: &HashSet<String>,
+) -> std::result::Result<(), SkipReason> {
+    if change.app_written {
+        return Err(SkipReason::WrittenByApp);
+    }
+    if change.too_large {
+        return Err(SkipReason::TooLarge);
+    }
+    let name = acted_name(project, &change.path).ok_or(SkipReason::BadPath)?;
+    let (_, to) = sides(change, way);
+    let now = if gone.contains(&path_key(&name)) {
+        None
+    } else {
+        now_in(project, &name)?.0
+    };
+    if digest_of(now.as_deref()).as_deref() == to {
+        Ok(())
+    } else {
+        Err(SkipReason::ChangedSince)
     }
 }
 
