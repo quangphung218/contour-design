@@ -14,6 +14,7 @@ All notable changes to Contour are recorded here. The format follows
 - The Queue button, Uninstall and Delete buttons and the deck bar while presenting also show a focus ring on Tab.
 - At phone width, Tab no longer stops on the hidden chat resizer; on Media, it no longer stops on a hidden file input.
 - A design system's name, a long folder path and German Settings labels no longer get cut in narrow windows.
+- In narrow windows, Settings rows, Design system tabs and a turn's Done line wrap instead of running out of their box.
 - At phone width, Tab no longer leaves an onboarding field hidden under the buttons at the bottom.
 - `od export --look` outside an agent turn fails at once, before any render, so a failed render cannot hide why.
 - An agent turn starts without waiting for the whole disk to sync; `od project duplicate` waits for a slow copy (#588).
