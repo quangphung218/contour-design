@@ -858,6 +858,25 @@ async fn compare_frames_load_their_files_as_each_side_has_them() {
         raw_get(&d, &file("after", "styles.css"), None).await.1["content-type"],
         "text/css; charset=utf-8"
     );
+    // A file the turn did not change is read whole, whatever validators or
+    // range the request sends: the frame has no cache of its own.
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let req = axum::http::Request::get(file("after", "logo.svg"))
+        .header("if-none-match", "*")
+        .header("if-modified-since", "Thu, 01 Jan 2099 00:00:00 GMT")
+        .header("range", "bytes=0-1")
+        .header("if-range", "*")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = od_server::router(d.state.clone())
+        .oneshot(req)
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert!(!res.headers().contains_key("content-range"));
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&body[..], b"<svg/>");
     // A side with no file: added by the turn, deleted by it, never there.
     for (s, path) in [
         ("before", "img/hero.png"),
@@ -1026,6 +1045,20 @@ cat >/dev/null
         let css = url.replace("index.html?compare=1", "styles.css");
         assert_eq!(raw_get(&d, &css, None).await.2, want, "{s}");
     }
+    // A page the turn did not change, too large for the compare script:
+    // not linked, so the UI says its frames do not scroll together.
+    std::fs::write(
+        dir.join("big.html"),
+        "x".repeat(od_preview::MAX_INJECT_BYTES + 1),
+    )
+    .unwrap();
+    let big = d.get_json(&side("big.html", "after", "&compare=1")).await;
+    assert_eq!(big["status"], "present", "{big}");
+    assert_eq!(big["bridged"], false, "{big}");
+    let url = big["frameUrl"].as_str().unwrap().to_owned();
+    let (status, _, body) = raw_get(&d, &url, None).await;
+    assert_eq!(status, 200);
+    assert!(!String::from_utf8_lossy(&body).contains("data-od-compare"));
     // Outside Compare, a path the turn did not change is still a 404.
     for extra in ["", "&raw=1"] {
         let res = d
