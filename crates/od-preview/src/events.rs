@@ -632,4 +632,55 @@ mod tests {
             json!({"type": "reload-all"})
         );
     }
+
+    /// The settle thread end to end, fed raw events by hand so no OS watcher
+    /// timing is involved (FSEvents split bursts on the macOS runner: #605).
+    /// A burst of five writes 30 ms apart goes out as one event, and not
+    /// before its last write has been quiet for `DEBOUNCE`.
+    #[tokio::test]
+    async fn the_settle_thread_sends_a_burst_once() {
+        use notify::event::{CreateKind, DataChange, ModifyKind};
+        let root = tempfile::tempdir().unwrap();
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        std::fs::write(root_path.join("a.css"), "x").unwrap();
+        let (tx, mut rx) = broadcast::channel(8);
+        let batches = spawn_settle(root_path.clone(), tx, DEBOUNCE).unwrap();
+        let ms = Duration::from_millis;
+        let at = |t: Instant, i: u64| {
+            let kind = if i == 0 {
+                EventKind::Create(CreateKind::File)
+            } else {
+                EventKind::Modify(ModifyKind::Data(DataChange::Any))
+            };
+            DebouncedEvent::new(
+                notify::Event::new(kind).add_path(root_path.join("a.css")),
+                t + ms(30 * i),
+            )
+        };
+        // Each write is its own batch, stamped as if 30 ms apart. The first
+        // is stamped now, so without a window it is due at once and goes
+        // out alone; with it, the burst is due only 320 ms on.
+        let t0 = Instant::now();
+        for i in 0..5 {
+            batches.send(vec![at(t0, i)]).unwrap();
+        }
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a file-changed within 5 s")
+            .unwrap();
+        assert!(
+            t0.elapsed() >= ms(120) + DEBOUNCE,
+            "went out {:?} after the burst began, before it was quiet",
+            t0.elapsed()
+        );
+        assert_eq!(
+            event,
+            ProjectEvent::FileChanged {
+                path: "a.css".into(),
+                kind: ChangeKind::Add
+            }
+        );
+        let extra = tokio::time::timeout(DEBOUNCE * 2, rx.recv()).await;
+        assert!(extra.is_err(), "one burst, a second event: {extra:?}");
+    }
 }
