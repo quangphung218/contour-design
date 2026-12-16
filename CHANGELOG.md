@@ -12,6 +12,7 @@ All notable changes to Contour are recorded here. The format follows
 
 - Compare under a finished turn shows the page before and after it side by side; keep either one.
 - Compare loads the stylesheets, images, fonts and scripts a page uses, as they were before and after the turn.
+- Keep in Compare lists the files it could not put back, and is off when a side's saved copy cannot be read.
 
 ## [0.2.0-beta.91] - 2026-12-16
 
