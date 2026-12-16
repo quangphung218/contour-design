@@ -196,6 +196,18 @@ try {
   assert.equal(await compare.getByTestId('turn-compare-changed-since').count(), 0);
   await page.screenshot({ path: join(OUT, 'turn-compare-1280.png') });
   await axeOn(page, 'both sides');
+  // Linked scrolling: frame A scrolled to its end takes frame B to its end.
+  const inFrame = (side) => page.frameLocator(`[data-testid=turn-compare-frame-${side}]`).locator('body');
+  for (const side of ['a', 'b']) await inFrame(side).evaluate((b) => { b.style.minHeight = '4000px'; });
+  const scrolledTo = (side) => inFrame(side).evaluate(() => {
+    const el = document.scrollingElement;
+    return Math.round((100 * el.scrollTop) / Math.max(1, el.scrollHeight - el.clientHeight));
+  });
+  assert.equal(await scrolledTo('b'), 0);
+  await inFrame('a').evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
+  await until(async () => (await scrolledTo('b')) === 100, 'frame B follows frame A to its end');
+  await inFrame('b').evaluate(() => window.scrollTo(0, 0));
+  await until(async () => (await scrolledTo('a')) === 0, 'frame A follows frame B back to the top');
   // 390 px: one frame and A/B to switch.
   await page.setViewportSize({ width: 390, height: 844 });
   await compare.getByTestId('turn-compare-show-a').waitFor({ state: 'visible' });
@@ -208,7 +220,8 @@ try {
   await page.screenshot({ path: join(OUT, 'turn-compare-390.png') });
   await page.setViewportSize({ width: 1024, height: 768 });
   assert.equal(await compare.getByTestId('turn-compare-show-a').isVisible(), false, 'two frames at 1024');
-  assert.equal(await compare.locator('.dialog').evaluate((d) => d.scrollWidth <= d.clientWidth).catch(() => true), true, 'no sideways scroll');
+  // The test id is on the `.dialog` itself.
+  assert.equal(await compare.evaluate((d) => d.classList.contains('dialog') && d.scrollWidth <= d.clientWidth), true, 'no sideways scroll');
   await page.screenshot({ path: join(OUT, 'turn-compare-1024.png') });
   await page.setViewportSize({ width: 1280, height: 800 });
   await compare.getByTestId('turn-compare-keep-b').click();
@@ -216,6 +229,75 @@ try {
   assert.deepEqual(writes, [], 'Keep B on a done turn sends no write');
   assert.deepEqual(disk(), diskBefore, 'Compare wrote nothing in the project or the checkpoints');
   assert.deepEqual(await raw('index.html'), v2);
+
+  // 4c. A keep closed before its answer (#599): the undo still finishes,
+  // and the row turns to Redo, then Keep B through Compare redoes it.
+  log('4c. a keep closed before its answer');
+  let held;
+  const heldUndo = new Promise((r) => { held = r; });
+  await page.route('**/api/runs/*/undo', (route) => held(route));
+  await turn.getByTestId('compare-turn').click();
+  await compare.waitFor();
+  await until(async () => (await files.locator('li').count()) === 4, 'four files listed');
+  await compare.getByTestId('turn-compare-keep-a').click();
+  const undoRoute = await heldUndo;
+  // Keep is off while it runs; focus stays in the dialog, so Esc closes it.
+  await until(async () => compare.getByTestId('turn-compare-keep-a').isDisabled(), 'Keep off while it runs');
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await page.evaluate(() => !!document.activeElement?.closest('[data-testid=turn-compare]')), true, 'focus in the dialog');
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+  await undoRoute.continue();
+  await turn.getByTestId('redo-turn').waitFor();
+  await page.unroute('**/api/runs/*/undo');
+  assert.deepEqual(await raw('index.html'), v1);
+  await turn.getByTestId('compare-turn').click();
+  await compare.waitFor();
+  await until(async () => (await files.locator('li').count()) === 4, 'four files listed');
+  await compare.getByTestId('turn-compare-keep-b').click();
+  await compare.waitFor({ state: 'detached' });
+  await turn.getByTestId('undo-turn').waitFor();
+  assert.deepEqual(await raw('index.html'), v2);
+  assert.deepEqual(await raw('logo.png'), logo);
+  assert.equal(await raw('notes.md'), null);
+
+  // 4d. A keep that leaves a file (its bytes went after Compare opened)
+  // names it and stays open; one opened after turns that keep off.
+  log('4d. a keep that leaves a file names it');
+  const notesBlob = join(data, 'checkpoints', project.id, 'objects', createHash('sha256').update('# Notes\n').digest('hex'));
+  await turn.getByTestId('compare-turn').click();
+  await compare.waitFor();
+  await until(async () => (await files.locator('li').count()) === 4, 'four files listed');
+  assert.equal(await compare.getByTestId('turn-compare-keep-a').isDisabled(), false);
+  writeFileSync(notesBlob, 'evil');
+  await compare.getByTestId('turn-compare-keep-a').click();
+  const left = compare.getByTestId('turn-compare-left');
+  await left.waitFor();
+  assert.deepEqual(await left.locator('li').evaluateAll((els) => els.map((e) => [e.dataset.path, e.querySelector('.muted').textContent.trim()])),
+    [['notes.md', 'could not be restored']]);
+  assert.deepEqual(await raw('index.html'), v1, 'the other files are kept');
+  assert.equal(await raw('notes.md'), null);
+  await page.screenshot({ path: join(OUT, 'turn-compare-left.png') });
+  await until(async () => (await page.evaluate(() => document.activeElement?.dataset.testid)) === 'turn-compare-left', 'focus on the files left');
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+  await turn.getByTestId('redo-turn').click();
+  await dialog.waitFor();
+  await dialog.getByTestId('undo-turn-confirm').click();
+  await dialog.getByTestId('undo-turn-done').waitFor();
+  await dialog.getByTestId('undo-turn-cancel').click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(await raw('index.html'), v2);
+  await turn.getByTestId('compare-turn').click();
+  await compare.waitFor();
+  await files.locator('li[data-path="notes.md"] [data-testid=turn-compare-file-missing]').waitFor();
+  // The page shown has both sides: Keep A is off for the note alone.
+  await until(async () => /Mock page v1/.test(await frameText('a')), 'frame A shows the page before');
+  assert.equal(await compare.getByTestId('turn-compare-keep-a').isDisabled(), true);
+  assert.equal(await compare.getByTestId('turn-compare-keep-b').isDisabled(), false);
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+  writeFileSync(notesBlob, '# Notes\n');
 
   // 5. A file changed after the turn is left and named with why; the rest
   // is undone.

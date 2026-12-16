@@ -2429,3 +2429,129 @@ fn a_record_path_never_acted_on_is_marked_changed_since() {
         undone.skipped
     );
 }
+
+/// The paths `changed_since` marks, sorted.
+fn marked_since(c: &Case, run: &str) -> Vec<String> {
+    let mut out: Vec<String> = unwrap(c.store.turn_checkpoint_changed(run))
+        .changes
+        .into_iter()
+        .filter(|ch| ch.changed_since)
+        .map(|ch| ch.path)
+        .collect();
+    out.sort();
+    out
+}
+
+/// `changed_since` is the undo's own rule (#599, one read for both): for a
+/// turn done (undo) and one undone (redo), with `styles.css` holding the
+/// side it comes from, the side it goes to, other bytes or no file that can
+/// be read, the files marked are exactly the files the keep then leaves.
+#[cfg(unix)]
+#[test]
+fn changed_since_marks_exactly_what_the_keep_then_leaves() {
+    // (state, what styles.css holds, marked)
+    let cases: [(&str, Option<&[u8]>, bool); 8] = [
+        ("done", Some(b"body{color:red}"), false),
+        ("done", Some(b"body{}"), false),
+        ("done", Some(b"body{color:blue}"), true),
+        ("done", None, true),
+        ("undone", Some(b"body{}"), false),
+        ("undone", Some(b"body{color:red}"), false),
+        ("undone", Some(b"body{color:blue}"), true),
+        ("undone", None, true),
+    ];
+    for (state, holds, expect) in cases {
+        let mut c = Case::new();
+        let run = c.seeded_turn();
+        if state == "undone" {
+            unwrap(c.store.undo_turn(&run, None));
+        }
+        let styles = c.dir.join("styles.css");
+        unwrap(fs::remove_file(&styles));
+        match holds {
+            Some(bytes) => c.put("styles.css", bytes),
+            // A FIFO: no file that can be read.
+            None => unwrap(nix::unistd::mkfifo(&styles, nix::sys::stat::Mode::S_IRWXU)),
+        }
+        let marked = marked_since(&c, &run);
+        assert_eq!(
+            marked.contains(&"styles.css".to_owned()),
+            expect,
+            "{state} {holds:?}: {marked:?}"
+        );
+        let kept = if state == "done" {
+            c.store.undo_turn(&run, None)
+        } else {
+            c.store.redo_turn(&run, None)
+        };
+        let mut left: Vec<String> = unwrap(kept).skipped.into_iter().map(|s| s.path).collect();
+        left.sort();
+        assert_eq!(marked, left, "{state} {holds:?}");
+    }
+}
+
+/// A turn that renamed a page in case only (`A.html` → `a.html`) changed
+/// two names (#599): each side of each name is its own, and nothing is
+/// marked changed since, as the undo leaves nothing: it takes `a.html`
+/// away before it makes `A.html`, with the page renamed alone or edited too.
+#[test]
+fn a_case_only_rename_compares_each_name_as_the_turn_left_it() {
+    for edited in [&b"<p>page</p>"[..], b"<p>edited</p>"] {
+        let mut c = Case::new();
+        c.put("A.html", b"<p>page</p>");
+        let run = c.turn(|c| {
+            unwrap(fs::rename(c.dir.join("A.html"), c.dir.join("a.html")));
+            c.put("a.html", edited);
+        });
+        let side = |path: &str, after: bool| unwrap(c.store.turn_side_file(&run, path, after));
+        assert_eq!(
+            side("A.html", false),
+            SideBytes::Present(b"<p>page</p>".to_vec())
+        );
+        assert_eq!(side("A.html", true), SideBytes::Absent);
+        assert_eq!(side("a.html", false), SideBytes::Absent);
+        assert_eq!(side("a.html", true), SideBytes::Present(edited.to_vec()));
+        assert!(marked_since(&c, &run).is_empty());
+        let undone = unwrap(c.store.undo_turn(&run, None));
+        assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+        assert!(marked_since(&c, &run).is_empty());
+    }
+}
+
+/// A file whose bytes on the side the other keep goes to are not there is
+/// marked `missing_blob`, not changed since (#599): Compare turns that
+/// keep off, and the undo leaves just that file (`MissingBlob`).
+#[test]
+fn a_side_with_no_bytes_to_put_back_is_marked_missing_blob() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let record = unwrap(read_record(&c.ck(), &run));
+    let before = record
+        .changes
+        .iter()
+        .find(|ch| ch.path == "styles.css")
+        .and_then(|ch| ch.before.clone())
+        .unwrap_or_else(|| panic!("no before"));
+    unwrap(fs::write(c.ck().dir().join(OBJECTS).join(before), b"evil"));
+    let cp = unwrap(c.store.turn_checkpoint_changed(&run));
+    let missing: Vec<&str> = cp
+        .changes
+        .iter()
+        .filter(|ch| ch.missing_blob)
+        .map(|ch| ch.path.as_str())
+        .collect();
+    assert_eq!(missing, vec!["styles.css"]);
+    assert!(cp.changes.iter().all(|ch| !ch.changed_since), "{cp:?}");
+    // The plain read sets no mark.
+    assert!(
+        unwrap(c.store.turn_checkpoint(&run))
+            .changes
+            .iter()
+            .all(|ch| !ch.missing_blob)
+    );
+    let undone = unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(
+        c.skipped(&undone),
+        vec![("styles.css".to_owned(), SkipReason::MissingBlob)]
+    );
+}

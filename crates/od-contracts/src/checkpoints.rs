@@ -76,6 +76,12 @@ pub struct CheckpointChange {
     /// (#599). Set only when asked (`GET …/checkpoint?changed=1`).
     #[serde(default)]
     pub changed_since: bool,
+    /// The bytes of the side the other keep goes to are not there to
+    /// read (before for `done`, after for `undone`): that undo or redo
+    /// would leave the file, so Compare offers no such keep (#599). Set
+    /// only when asked (`GET …/checkpoint?changed=1`).
+    #[serde(default)]
+    pub missing_blob: bool,
 }
 
 /// A file an undo or redo left as it was.

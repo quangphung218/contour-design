@@ -294,6 +294,7 @@ impl Record {
                     app_written: c.app_written,
                     too_large: c.too_large,
                     changed_since: false,
+                    missing_blob: false,
                 })
                 .collect(),
             undone: self.undone.clone(),
@@ -1654,14 +1655,14 @@ impl Store {
         Ok(read_record(&ck, run_id)?.shown())
     }
 
-    /// [`Self::turn_checkpoint`], each change marked `changed_since` when
-    /// the file no longer holds the bytes of the side the turn stands on
-    /// (#599): after for a turn done, before for one undone. Its file is
-    /// read with no link followed and hashed; one that cannot be read
-    /// counts as changed, and so does a path the record names that is no
-    /// plain path of the project (a hidden folder, out of it): an undo
-    /// leaves it (`BadPath`), so Keep names it before any write. A file never acted on (over 25 MB, written by
-    /// the app) is not read. Only reads: an old store is read where it is.
+    /// [`Self::turn_checkpoint`], each change marked as the keep that
+    /// writes (the undo of a turn done, the redo of one undone) would find
+    /// it, by its own rule ([`found`], #599): `changed_since` when it would
+    /// leave the file changed since, a file that cannot be read, or a path
+    /// that is no plain path of the project (`BadPath`), so Keep names it
+    /// before any write; `missing_blob` when the bytes it would put back are
+    /// not there. A file never acted on (over 25 MB, written by the app) is
+    /// not read. Only reads: an old store is read where it is.
     ///
     /// # Errors
     /// As [`Self::turn_checkpoint`].
@@ -1674,27 +1675,28 @@ impl Store {
         let ck = self.located(&project_id, &root.dir, run_id);
         let record = read_record(&ck, run_id)?;
         let mut shown = record.shown();
-        let stands_after = match record.state {
-            CheckpointState::Done => true,
-            CheckpointState::Undone => false,
+        // The keep that writes: the undo of a turn done, the redo of one
+        // undone, read with the rule it acts by (`found`), in its order.
+        let way = match record.state {
+            CheckpointState::Done => Way::Undo,
+            CheckpointState::Undone => Way::Redo,
             _ => return Ok(shown),
         };
-        for (change, out) in record.changes.iter().zip(shown.changes.iter_mut()) {
-            if change.app_written || change.too_large {
-                continue;
+        let mut gone = HashSet::new();
+        for i in acted_order(&record, way) {
+            let change = &record.changes[i];
+            let res = found(&root.dir, &ck, change, way, &gone);
+            if let Ok(f) = &res
+                && f.to_bytes.is_none()
+            {
+                gone.insert(path_key(&f.name));
             }
-            let expected = if stands_after {
-                &change.after
-            } else {
-                &change.before
-            };
-            out.changed_since = match acted_name(&root.dir, &change.path) {
-                None => true,
-                Some(name) => match now_of(&root.dir, &name) {
-                    Ok(now) => digest_of(now.as_deref()) != *expected,
-                    Err(_) => true,
-                },
-            };
+            let out = &mut shown.changes[i];
+            out.changed_since = matches!(
+                res,
+                Err(SkipReason::ChangedSince | SkipReason::Unreadable | SkipReason::BadPath)
+            );
+            out.missing_blob = matches!(res, Err(SkipReason::MissingBlob));
         }
         Ok(shown)
     }
@@ -1715,11 +1717,14 @@ impl Store {
         let root = self.root_for(&project_id)?;
         let ck = self.located(&project_id, &root.dir, run_id);
         let record = read_record(&ck, run_id)?;
+        // The path as asked first: a turn that renamed a page in case only
+        // (`A.html` → `a.html`) changed both names.
         let key = name_key(path);
         let change = record
             .changes
             .iter()
-            .find(|c| name_key(&c.path) == key)
+            .find(|c| c.path == path)
+            .or_else(|| record.changes.iter().find(|c| name_key(&c.path) == key))
             .ok_or(StoreError::FileNotFound)?;
         let digest = if after { &change.after } else { &change.before };
         Ok(match digest {
@@ -1845,27 +1850,10 @@ impl Store {
             return Err(StoreError::TurnNotUndoable("linked"));
         }
         let was = record.state;
-        let undone: HashSet<String> = record.undone.iter().map(|p| path_key(p)).collect();
-        let mut todo: Vec<Change> = match way {
-            Way::Undo => record.changes.clone(),
-            Way::Redo => record
-                .changes
-                .iter()
-                .filter(|c| undone.contains(&path_key(&c.path)))
-                .cloned()
-                .collect(),
-        };
-        // Files go first, then are written over, then made: a page the turn
-        // renamed in case only (`A.html` → `a.html`) is taken away before
-        // it is made again.
-        todo.sort_by_key(|c| {
-            let (from, to) = sides(c, way);
-            match (from.is_some(), to.is_some()) {
-                (true, false) => 0,
-                (true, true) => 1,
-                _ => 2,
-            }
-        });
+        let todo: Vec<Change> = acted_order(&record, way)
+            .into_iter()
+            .map(|i| record.changes[i].clone())
+            .collect();
         record.state = match way {
             Way::Undo => CheckpointState::Undoing,
             Way::Redo => CheckpointState::Redoing,
@@ -1957,32 +1945,15 @@ impl Store {
         way: Way,
         follow: Option<&SlideFollow<'_>>,
     ) -> std::result::Result<(), SkipReason> {
-        if change.app_written {
-            return Err(SkipReason::WrittenByApp);
-        }
-        if change.too_large {
-            return Err(SkipReason::TooLarge);
-        }
         let project = &root.dir;
-        let name = acted_name(project, &change.path).ok_or(SkipReason::BadPath)?;
-        let (from, to) = sides(change, way);
-        let to_bytes = match to {
-            Some(d) => Some(load(ck, d).ok_or(SkipReason::MissingBlob)?),
-            None => None,
-        };
-        let (now, folder_there) = now_in(project, &name)?;
-        let now_digest = digest_of(now.as_deref());
-        if now_digest.as_deref() == to {
-            // Its folder gone too (moved away, maybe to come back): not
-            // where the turn left it, so not taken for done.
-            return if to.is_none() && !folder_there && from.is_some() {
-                Err(SkipReason::ChangedSince)
-            } else {
-                Ok(())
-            };
-        }
-        if now_digest.as_deref() != from {
-            return Err(SkipReason::ChangedSince);
+        let Found {
+            name,
+            to_bytes,
+            now,
+            done,
+        } = found(project, ck, change, way, &HashSet::new())?;
+        if done {
+            return Ok(());
         }
         let page = is_html_name(&name);
         match (now, to_bytes) {
@@ -2304,6 +2275,87 @@ impl Store {
             _ => {}
         }
     }
+}
+
+/// The changes an undo or redo acts on, as indexes into `record.changes`,
+/// in the order it acts: files go first, then are written over, then made,
+/// so a page the turn renamed in case only (`A.html` → `a.html`) is taken
+/// away before it is made again. A redo acts on what the last undo took.
+fn acted_order(record: &Record, way: Way) -> Vec<usize> {
+    let undone: HashSet<String> = record.undone.iter().map(|p| path_key(p)).collect();
+    let mut todo: Vec<usize> = (0..record.changes.len())
+        .filter(|&i| way == Way::Undo || undone.contains(&path_key(&record.changes[i].path)))
+        .collect();
+    todo.sort_by_key(|&i| {
+        let (from, to) = sides(&record.changes[i], way);
+        match (from.is_some(), to.is_some()) {
+            (true, false) => 0,
+            (true, true) => 1,
+            _ => 2,
+        }
+    });
+    todo
+}
+
+/// What an undo or redo finds for one change before it writes.
+struct Found {
+    /// The name it acts on, spelled as on disk.
+    name: String,
+    /// The bytes it puts there; `None`: the file goes.
+    to_bytes: Option<Vec<u8>>,
+    /// What the file holds now.
+    now: Option<Vec<u8>>,
+    /// It holds the side it goes to already: nothing to write.
+    done: bool,
+}
+
+/// One change applied `way`, read and not acted on: what [`Store::apply_one`]
+/// would write, or why it leaves the file. The one rule of the undo and of
+/// Compare's question (`changed_since`, #599). `gone` holds the path keys
+/// of files the same undo took away before this one (read as no file).
+fn found(
+    project: &Path,
+    ck: &Ck,
+    change: &Change,
+    way: Way,
+    gone: &HashSet<String>,
+) -> std::result::Result<Found, SkipReason> {
+    if change.app_written {
+        return Err(SkipReason::WrittenByApp);
+    }
+    if change.too_large {
+        return Err(SkipReason::TooLarge);
+    }
+    let name = acted_name(project, &change.path).ok_or(SkipReason::BadPath)?;
+    let (from, to) = sides(change, way);
+    let to_bytes = match to {
+        Some(d) => Some(load(ck, d).ok_or(SkipReason::MissingBlob)?),
+        None => None,
+    };
+    let (now, folder_there) = if gone.contains(&path_key(&name)) {
+        (None, true)
+    } else {
+        now_in(project, &name)?
+    };
+    let now_digest = digest_of(now.as_deref());
+    let done = if now_digest.as_deref() == to {
+        // Its folder gone too (moved away, maybe to come back): not
+        // where the turn left it, so not taken for done.
+        if to.is_none() && !folder_there && from.is_some() {
+            return Err(SkipReason::ChangedSince);
+        }
+        true
+    } else if now_digest.as_deref() == from {
+        false
+    } else {
+        return Err(SkipReason::ChangedSince);
+    };
+    Ok(Found {
+        name,
+        to_bytes,
+        now,
+        done,
+    })
 }
 
 /// The digests a change goes from and to, `way`.

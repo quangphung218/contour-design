@@ -15,12 +15,13 @@ use super::icons::Glyph;
 use super::lib_ui::Modal;
 use super::studio::StudioCtx;
 use super::tasks::{Tasks, live};
-use super::undo_turn::{Way, refusal};
+use super::undo_turn::{Way, reason_text, refusal};
 use crate::i18n::{T, t};
 use crate::preview_bridge::BridgeMsg;
 use leptos::prelude::*;
 use od_contracts::{
-    ChangeKind, CheckpointChange, CheckpointState, SideStatus, TurnCheckpoint, TurnSideFile,
+    ChangeKind, CheckpointChange, CheckpointState, SideStatus, SkippedFile, TurnCheckpoint,
+    TurnSideFile,
 };
 
 /// The pages a turn changed: its HTML files with bytes kept.
@@ -56,12 +57,15 @@ pub fn default_page(changes: &[CheckpointChange], shown: Option<&str>) -> Option
         return shown.filter(|s| is_page(s)).map(str::to_owned);
     }
     let pages = changed_pages(changes);
+    // The name as shown first: a turn that renamed a page in case only
+    // (`A.html` → `a.html`) changed both names.
     shown
         .and_then(|s| {
             let key = od_contracts::name_key(s);
             pages
                 .iter()
-                .find(|p| od_contracts::name_key(p) == key)
+                .find(|p| p.as_str() == s)
+                .or_else(|| pages.iter().find(|p| od_contracts::name_key(p) == key))
                 .cloned()
         })
         .or_else(|| pages.into_iter().next())
@@ -93,12 +97,22 @@ fn frame_of(node: NodeRef<leptos::html::Iframe>) -> Option<web_sys::HtmlIFrameEl
     })
 }
 
+/// Whether keeping side `i` is off for want of its bytes (#599): the
+/// side the project is not on, with a file whose bytes on it are not there
+/// (`missing_blob`), so the undo or redo would leave that file.
+#[must_use]
+pub fn keep_lacks_bytes(marked: &TurnCheckpoint, i: usize) -> bool {
+    standing(marked.state).is_some_and(|s| s != i) && marked.changes.iter().any(|c| c.missing_blob)
+}
+
 /// The Compare dialog of `run`'s turn. `checkpoint` is the turn row's:
-/// a keep that writes sets it, so the row turns to Undo or Redo.
+/// a keep that writes sets it, so the row turns to Undo or Redo. `row` is
+/// the row's tasks: a keep closed before its answer still sets the row.
 #[component]
 pub fn TurnCompare(
     run: String,
     checkpoint: RwSignal<Option<TurnCheckpoint>>,
+    row: Tasks,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let ctx = expect_context::<StudioCtx>();
@@ -115,7 +129,20 @@ pub fn TurnCompare(
     let keeps = [NodeRef::<leptos::html::Button>::new(), NodeRef::new()];
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    {
+    // The files a keep that wrote left: the dialog stays open on them.
+    let left = RwSignal::new(Vec::<SkippedFile>::new());
+    // Focus goes to that list once it shows: the Keep pressed was off
+    // while it ran, so focus left the dialog (Esc then closes nothing).
+    let left_box = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if !left.with(Vec::is_empty)
+            && let Some(b) = left_box.get()
+        {
+            let _ = b.focus();
+        }
+    });
+    // Reads the marks again; `first` also picks the page to open on.
+    let read_marks = move |first: bool| {
         let path = format!(
             "/api/runs/{}/checkpoint?changed=1",
             api::seg(&run.get_value())
@@ -124,16 +151,20 @@ pub fn TurnCompare(
         tasks.spawn(async move {
             match api::get::<Option<TurnCheckpoint>>(&path).await {
                 Ok(Some(c)) => {
-                    page.try_set(default_page(&c.changes, active.as_deref()));
+                    if first {
+                        page.try_set(default_page(&c.changes, active.as_deref()));
+                    }
                     marked.try_set(Some(c));
                 }
-                Ok(None) => on_close.run(()),
+                Ok(None) if first => on_close.run(()),
+                Ok(None) => {}
                 Err(e) => {
                     error.try_set(Some(ctx.failed(&e)));
                 }
             }
         });
-    }
+    };
+    read_marks(true);
     {
         Effect::new(move |_| {
             let Some(p) = page.get() else { return };
@@ -192,22 +223,48 @@ pub fn TurnCompare(
         })
     };
     let state = move || checkpoint.with(|c| c.as_ref().map(|c| c.state));
+    // The page shown has no bytes on that side, or another file the keep
+    // would put back has none (the keep would leave it).
     let unavailable = move |i: usize| {
         sides[i].with(|s| matches!(s, Some(Ok(f)) if f.status == SideStatus::Unavailable))
+            || marked.with(|m| m.as_ref().is_some_and(|m| keep_lacks_bytes(m, i)))
     };
     let write = move |i: usize| {
         let way = if i == 0 { "undo" } else { "redo" };
         let path = format!("/api/runs/{}/{way}", api::seg(&run.get_value()));
+        // The Keep pressed (or the question's) goes off while it runs, and a
+        // focused button turned off drops focus to the page: Esc, caught on
+        // the dialog, would then close nothing. Focus stays in the dialog.
+        if let Some(d) = keeps[i]
+            .get_untracked()
+            .and_then(|b| b.closest("[role=dialog]").ok().flatten())
+            .and_then(|d| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(d).ok())
+        {
+            let _ = d.focus();
+        }
         busy.set(true);
         error.set(None);
+        left.set(Vec::new());
         let work = async move { api::post::<_, TurnCheckpoint>(&path, &()).await };
-        tasks.spawn_then(work, move |res| {
+        // The row's tasks: the dialog closed meanwhile, the row still
+        // turns to Undo or Redo and the files are read again.
+        row.spawn_then(work, move |res| {
+            if let Ok(c) = &res {
+                checkpoint.set(Some(c.clone()));
+                ctx.refresh_files();
+            }
+            if !tasks.alive() {
+                return;
+            }
             busy.set(false);
             match res {
+                // Every file kept: done.
+                Ok(c) if c.skipped.is_empty() => on_close.run(()),
+                // Some left: named, as the Undo dialog does.
                 Ok(c) => {
-                    checkpoint.set(Some(c));
-                    ctx.refresh_files();
-                    on_close.run(());
+                    confirming.set(None);
+                    left.set(c.skipped);
+                    read_marks(false);
                 }
                 Err(e) => error.set(Some(if e.project_missing() {
                     ctx.failed(&e)
@@ -302,6 +359,7 @@ pub fn TurnCompare(
                 <span class="muted">{super::undo_turn::kind_text(c.kind)}</span>" "<code>{c.path.clone()}</code>
                 {c.too_large.then(|| view! { " "<span class="muted" data-testid="undo-turn-too-large">{t(T::SkipTooLarge)}</span> })}
                 {c.changed_since.then(|| view! { " "<span class="muted" data-testid="turn-compare-file-changed">{t(T::ChangedSinceTurn)}</span> })}
+                {c.missing_blob.then(|| view! { " "<span class="muted" data-testid="turn-compare-file-missing">{t(T::SkipFailed)}</span> })}
                 {thumbs}
             </li>
         }
@@ -371,6 +429,15 @@ pub fn TurnCompare(
                     </div>
                 </div>
             })}
+            {move || (!left.with(Vec::is_empty)).then(|| view! {
+                <div class="turn-compare-confirm" role="status" data-testid="turn-compare-left"
+                    tabindex="-1" node_ref=left_box>
+                    <p>{t(T::TurnFilesLeft)}</p>
+                    <ul>{left.get().into_iter().map(|s| view! {
+                        <li data-path=s.path.clone()><code>{s.path.clone()}</code>" "<span class="muted">{reason_text(s.reason)}</span></li>
+                    }).collect_view()}</ul>
+                </div>
+            })}
             {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
             <h3 class="small">{t(T::TurnFilesChanged)}</h3>
             <ul class="undo-turn-files" data-testid="turn-compare-files">
@@ -391,6 +458,7 @@ mod tests {
             app_written: false,
             too_large: false,
             changed_since: false,
+            missing_blob: false,
         }
     }
 
@@ -419,6 +487,21 @@ mod tests {
         assert_eq!(
             default_page(&[big, change("a.css")], Some("other.html")),
             None
+        );
+    }
+
+    /// A turn that renamed the page shown in case only opens on the name
+    /// shown, not the one it took away.
+    #[test]
+    fn a_case_only_rename_opens_on_the_name_shown() {
+        let changes = [change("A.html"), change("a.html")];
+        assert_eq!(
+            default_page(&changes, Some("a.html")).as_deref(),
+            Some("a.html")
+        );
+        assert_eq!(
+            default_page(&changes, Some("A.html")).as_deref(),
+            Some("A.html")
         );
     }
 
@@ -471,6 +554,38 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    /// #599: a file with no bytes on the side the project is not on turns
+    /// that side's keep off, whatever page is shown; the side the project
+    /// stands on writes nothing, so its keep stays.
+    #[test]
+    fn a_missing_blob_turns_off_the_keep_that_writes() {
+        let mut broken = change("styles.css");
+        broken.missing_blob = true;
+        let cp = |state, changes: Vec<CheckpointChange>| TurnCheckpoint {
+            run_id: "r".into(),
+            project_id: "p".into(),
+            state,
+            reason: None,
+            overlapped: false,
+            changes,
+            undone: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let done = cp(
+            CheckpointState::Done,
+            vec![change("index.html"), broken.clone()],
+        );
+        assert!(keep_lacks_bytes(&done, 0));
+        assert!(!keep_lacks_bytes(&done, 1));
+        let undone = cp(CheckpointState::Undone, vec![broken]);
+        assert!(keep_lacks_bytes(&undone, 1));
+        assert!(!keep_lacks_bytes(&undone, 0));
+        let fine = cp(CheckpointState::Done, vec![change("index.html")]);
+        assert!(!keep_lacks_bytes(&fine, 0));
+        let going = cp(CheckpointState::Undoing, vec![change("a.css")]);
+        assert!(!keep_lacks_bytes(&going, 0));
     }
 
     #[test]
