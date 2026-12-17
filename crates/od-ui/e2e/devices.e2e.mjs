@@ -17,7 +17,11 @@
 // - a comment on Desktop scaled to fit lands on the element clicked (#566);
 // - a comment draft on a Phone frame keeps its text and its place when the
 //   frame's scale changes under it;
-// - axe finds no critical or serious violation on the Studio with the size.
+// - axe finds no critical or serious violation on the Studio with the size;
+// - at 900, 1000, 1100 and 1360 px a file tab shows its whole name while
+//   the tab bar has room; a name is cut only with none left (#619: WebKit
+//   kept the tab list one tab wide, `index.html` read "…tml"). The bar at
+//   900 and 1000 px goes to test-results/devices-tabs-*.png.
 //
 // Run through ./run.sh (builds the bundle and `od` first).
 
@@ -33,6 +37,7 @@ const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
 const PORT = Number(process.env.OD_E2E_DEVICES_PORT || Number(process.env.OD_E2E_PORT || 17461) + 28);
 const BASE = `http://127.0.0.1:${PORT}`;
+const OUT = new URL('./test-results/', import.meta.url).pathname;
 const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 assert.ok(BIN, 'OD_E2E_BIN must point at the built `od` binary');
 assert.ok(MOCK_AGENTS, 'OD_MOCK_AGENTS must point at the mock agent folder');
@@ -160,6 +165,36 @@ async function axe(page) {
     .map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`);
 }
 
+/** The Studio's file tabs as drawn: each part of a name that is cut or gone
+ *  reads "…". `room` is the free width left in the tab bar after its last
+ *  control: a tab may cut its name only when it is 0 (#619). */
+const tabsDrawn = (page) => page.getByTestId('tabs').evaluate((bar) => {
+  const cs = getComputedStyle(bar);
+  const inner = bar.getBoundingClientRect().right - parseFloat(cs.paddingRight);
+  const shown = [...bar.children].filter((c) => c.getBoundingClientRect().width > 0);
+  // A spacer's width past its own minimum is room too.
+  const spare = shown
+    .filter((c) => c.classList.contains('spacer'))
+    .reduce((n, c) => n + c.getBoundingClientRect().width - (parseFloat(getComputedStyle(c).minWidth) || 0), 0);
+  const list = bar.querySelector('[data-testid="tab-list"]');
+  return {
+    room: Math.round(inner - Math.max(...shown.map((c) => c.getBoundingClientRect().right)) + spare),
+    list: Math.round(list.getBoundingClientRect().width),
+    tabs: [...list.querySelectorAll('[data-testid="tab"]')].map((t) => {
+      const label = t.querySelector('.tab-label');
+      const shown = [...label.children]
+        .map((p) => {
+          if (!p.textContent) return '';
+          if (p.getBoundingClientRect().width < 1 || p.scrollWidth > p.clientWidth + 1) return '…';
+          return p.textContent;
+        })
+        .join('')
+        .replace(/…+/g, '…');
+      return { name: label.textContent, shown, w: Math.round(t.getBoundingClientRect().width) };
+    }),
+  };
+});
+
 const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
 
 async function run(engine, name, pid) {
@@ -175,6 +210,27 @@ async function run(engine, name, pid) {
     await page.goto(`${BASE}/projects/${pid}`);
     await page.getByTestId('preview').waitFor();
     await until(async () => (await inner(page)).vh > 0, 'the page in the frame');
+
+    // --- #619: with room in the tab bar, a tab shows its whole name, down
+    // to the narrowest window. WebKit read the list's `flex-basis: content`
+    // as its width, one tab's room: `index.html` read "…tml" at 1000 px.
+    await page.getByTestId('tab').first().waitFor();
+    const cut = [];
+    for (const [ww, wh] of [[900, 600], [1000, 700], [1100, 800], [1360, 860]]) {
+      await page.setViewportSize({ width: ww, height: wh });
+      let bar;
+      const whole = await until(async () => {
+        bar = await tabsDrawn(page);
+        return (bar.tabs.length > 0 && bar.tabs.every((t) => t.shown === t.name)) || JSON.stringify(bar);
+      }, 'whole names', 3000).then(() => true, () => false);
+      log(name, `${ww}×${wh}`, JSON.stringify(bar));
+      if (ww <= 1000) await page.getByTestId('tabs').screenshot({ path: `${OUT}devices-tabs-${name}-${ww}.png` });
+      // A name may be cut only with no room left in the bar.
+      if (!whole && bar.room > 1) cut.push(`${ww}×${wh}: a name cut with ${bar.room} px free ${JSON.stringify(bar)}`);
+      if (!bar.tabs.some((t) => t.name === 'index.html')) cut.push(`${ww}×${wh}: no index.html tab ${JSON.stringify(bar)}`);
+    }
+    assert.deepEqual(cut, [], `${name}: tabs cut with room in the bar`);
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // --- #566: 2 files, the file column closed; Files says how many.
     if (name === 'chromium') {

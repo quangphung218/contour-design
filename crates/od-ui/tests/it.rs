@@ -13,6 +13,7 @@ mod config_saves;
 mod dropped_writes;
 mod ellipsis_boxes;
 mod failure_text;
+mod flex_basis;
 mod focus_rings;
 mod min_window;
 mod modal_focus;

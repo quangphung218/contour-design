@@ -1228,8 +1228,10 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
    window (UI-015). */
 /* Its width says what it needs at least (one tab), its basis what it
    takes with room (every tab): many tabs scroll here, they never make the
-   bar wider than the pane (#566 review). */
-.preview-top .tab-list { flex: 0 1 content; width: 128px; min-width: 128px; overflow-x: auto; scrollbar-width: none; }
+   bar wider than the pane (#566 review). The basis is `max-content`:
+   WebKit reads `content` as `auto`, the width, and kept the list one
+   tab's room, `index.html` cut to "…tml" with room beside it (#619). */
+.preview-top .tab-list { flex: 0 1 max-content; width: 128px; min-width: 128px; overflow-x: auto; scrollbar-width: none; }
 .preview-top .tab-list::-webkit-scrollbar { display: none; }
 .preview-top .tab-list > .tab { flex: 0 1 auto; min-width: 112px; }
 .preview-top .tab-name { min-width: 0; flex: 1; }
