@@ -2403,10 +2403,15 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
             more.try_set((left > 1, left + width < all - 1));
         }
     };
+    // The list takes the room its tabs need, so it gets narrower when the
+    // bar's other controls take more (the file column closed, the pane past
+    // a breakpoint): the active tab is kept in view then too (#619).
+    let list_size = observe_size(list);
     Effect::new(move |_| {
         ctx.tabs.with(|t| (t.active.clone(), t.open.len()));
         ctx.active_term.track();
         ctx.terms.with(Vec::len);
+        list_size.track();
         if let Some(el) = list.get() {
             request_animation_frame(move || {
                 reveal_active_tab(&el);
