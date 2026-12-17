@@ -11,6 +11,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Changed
 
 - Each finished turn is one card with a page preview, Compare, Undo and a menu; mark two turns to compare them (#620).
+
 ### Fixed
 
 - In the desktop app, a Studio file tab shows its whole name when the tab bar has room, also at 1000 px and less (#619).
