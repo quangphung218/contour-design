@@ -554,6 +554,25 @@ pub struct ConversationResponse {
 pub enum MessageRole {
     User,
     Assistant,
+    /// A keep turn's row (#602): the project put at a point of its turns
+    /// ([`MessageKeep`]). Never sent to an agent; no agent wrote it.
+    Keep,
+}
+
+/// What a keep turn's message records (#602): the point it put the project
+/// at and what it did there, as the keep answered. Its run is the keep's
+/// own (`keep-<uuid>`), undone and redone as any turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageKeep {
+    /// The run of the turn the point is of.
+    pub run_id: String,
+    /// Before or after that turn.
+    pub side: crate::TurnSide,
+    /// Files the keep wrote, made or sent to the trash.
+    pub written: usize,
+    /// Files it left as they were (changed by hand, over 25 MB, no bytes).
+    pub left: usize,
 }
 
 /// A stored message's stand-in for the text it shows: the next `bytes` of
@@ -597,6 +616,9 @@ pub struct Message {
     /// agent got them. Empty for a turn recorded before skills were kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<TurnSkill>,
+    /// A keep turn's message ([`MessageRole::Keep`]): what it kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<MessageKeep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

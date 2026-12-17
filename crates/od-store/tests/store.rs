@@ -586,9 +586,9 @@ fn a_database_from_before_turn_skills_opens_with_none() {
     conn.execute_batch(&format!(
         "DROP INDEX idx_messages_runs; DROP INDEX idx_messages_newest; \
          ALTER TABLE messages DROP COLUMN run_incomplete; \
-         ALTER TABLE messages DROP COLUMN skills_json; \
+         ALTER TABLE messages DROP COLUMN skills_json; ALTER TABLE messages DROP COLUMN keep_json; \
          ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
-        db::schema_version() - 4
+        db::schema_version() - 5
     ))
     .unwrap();
     drop(conn);
@@ -640,9 +640,9 @@ fn a_database_from_before_page_digest_keeps_its_comments() {
     let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
     conn.execute_batch(&format!(
         "DROP INDEX idx_messages_runs; DROP INDEX idx_messages_newest; \
-         ALTER TABLE messages DROP COLUMN run_incomplete; \
+         ALTER TABLE messages DROP COLUMN run_incomplete; ALTER TABLE messages DROP COLUMN keep_json; \
          ALTER TABLE preview_comments DROP COLUMN page_digest; PRAGMA user_version = {};",
-        db::schema_version() - 3
+        db::schema_version() - 4
     ))
     .unwrap();
     drop(conn);
@@ -675,6 +675,62 @@ fn a_database_from_before_page_digest_keeps_its_comments() {
     );
 }
 
+/// A database from before keep rows (#602, `messages.keep_json`) opens:
+/// its turns list as they were, with no keep, and a keep row is added
+/// after them.
+#[test]
+fn a_database_from_before_keep_rows_lists_its_turns_and_takes_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let (_, conversation) = store
+        .create_project(CreateProjectRequest {
+            name: "Old".to_owned(),
+            ..CreateProjectRequest::default()
+        })
+        .unwrap();
+    store
+        .begin_turn(&NewTurn {
+            conversation_id: &conversation,
+            user_message_id: "u1",
+            assistant_message_id: "a1",
+            content: "go",
+            prepared_message: None,
+            attachments: &[],
+            agent_id: "claude",
+            run_id: "r1",
+            skills: &[],
+        })
+        .unwrap();
+    drop(store);
+    let conn = rusqlite::Connection::open(tmp.path().join("app.sqlite")).unwrap();
+    conn.execute_batch(&format!(
+        "ALTER TABLE messages DROP COLUMN keep_json; PRAGMA user_version = {};",
+        db::schema_version() - 1
+    ))
+    .unwrap();
+    drop(conn);
+
+    let store = open(tmp.path());
+    let listed = store.list_messages(&conversation).unwrap();
+    assert_eq!(
+        listed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["u1", "a1"]
+    );
+    assert!(listed.iter().all(|m| m.keep.is_none()));
+    let kept = od_contracts::MessageKeep {
+        run_id: "r1".into(),
+        side: od_contracts::TurnSide::After,
+        written: 1,
+        left: 0,
+    };
+    store
+        .add_keep_message(&conversation, "keep-1", "Kept", &kept)
+        .unwrap();
+    let listed = store.list_messages(&conversation).unwrap();
+    assert_eq!(listed.len(), 3);
+    assert_eq!(listed[2].keep, Some(kept));
+}
+
 /// A database from before the index on running turns gets it on open.
 #[test]
 fn a_database_from_before_the_running_index_gets_it() {
@@ -684,8 +740,9 @@ fn a_database_from_before_the_running_index_gets_it() {
     conn.execute_batch(&format!(
         "DROP INDEX idx_messages_runs; DROP INDEX idx_messages_newest; \
          ALTER TABLE messages DROP COLUMN run_incomplete; \
+         ALTER TABLE messages DROP COLUMN keep_json; \
          DROP INDEX idx_messages_running; PRAGMA user_version = {};",
-        db::schema_version() - 2
+        db::schema_version() - 3
     ))
     .unwrap();
     drop(conn);

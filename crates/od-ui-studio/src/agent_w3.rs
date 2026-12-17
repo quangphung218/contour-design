@@ -722,15 +722,17 @@ impl SideChat {
             let Ok(res) = api::get::<MessagesResponse>(&path).await else {
                 return;
             };
+            // A keep turn's row (#602) belongs to the main chat's undo.
             let items = res
                 .messages
                 .iter()
-                .map(|m| match m.role {
-                    MessageRole::User => ChatItem::user(m.id.clone(), m.content.clone()),
-                    MessageRole::Assistant => ChatItem::assistant(
+                .filter_map(|m| match m.role {
+                    MessageRole::User => Some(ChatItem::user(m.id.clone(), m.content.clone())),
+                    MessageRole::Assistant => Some(ChatItem::assistant(
                         m.id.clone(),
                         RwSignal::new(AssistantTurn::from_stored(m)),
-                    ),
+                    )),
+                    MessageRole::Keep => None,
                 })
                 .collect();
             self.items.set(items);

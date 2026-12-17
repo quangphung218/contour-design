@@ -347,3 +347,72 @@ async fn a_data_folder_from_before_the_removal_still_opens() {
         assert_eq!(&sha256(path), sum, "{}", path.display());
     }
 }
+
+/// A data folder from before keep rows (#602 PR 7a: `messages.keep_json`,
+/// schema one version back): this build opens it, its chat lists as it
+/// was, and a keep of a point of its old turn adds a row there.
+#[tokio::test]
+async fn a_chat_from_before_keep_rows_opens_and_takes_one() {
+    let keep = tempfile::tempdir().unwrap();
+    let data = keep.path().join("data");
+    let writes_page = format!(
+        r#"{PROBES}
+IFS= read -r line
+printf '<h1>New page</h1>' > index.html
+printf '{{"type":"system","subtype":"init","session_id":"s","model":"mock"}}\n'
+printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1}}}}\n'
+cat >/dev/null
+"#
+    );
+    let mut d = daemon_with(Options {
+        data: Some(data.clone()),
+        ..Options::default()
+    })
+    .await;
+    write_mock(&d.mocks, "claude", &writes_page);
+    let (project, conversation) = d.project().await;
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files"),
+            &json!({ "name": "index.html", "content": "<h1>Old page</h1>" }),
+        )
+        .await;
+    assert_eq!(res.status(), 200);
+    let run = d
+        .start(json!({ "agentId": "claude", "projectId": project,
+            "conversationId": conversation, "message": "go" }))
+        .await
+        .run_id;
+    assert_eq!(end_of(&d.events(&run, None).await)["status"], "succeeded");
+    let before = d.settled_messages(&project, &conversation).await;
+    d.stop_serving().await.unwrap();
+    drop(d);
+    let db = rusqlite::Connection::open(data.join("app.sqlite")).unwrap();
+    db.execute_batch(&format!(
+        "ALTER TABLE messages DROP COLUMN keep_json; PRAGMA user_version = {};",
+        od_store::db::schema_version() - 1
+    ))
+    .unwrap();
+    drop(db);
+
+    let d = daemon_with(Options {
+        data: Some(data.clone()),
+        ..Options::default()
+    })
+    .await;
+    assert_eq!(d.settled_messages(&project, &conversation).await, before);
+    let res = d
+        .post(
+            &format!("/api/runs/{run}/keep?point={run}:before"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(res.status(), 200);
+    let page = data.join("projects").join(&project).join("index.html");
+    assert_eq!(std::fs::read_to_string(page).unwrap(), "<h1>Old page</h1>");
+    let after = d.settled_messages(&project, &conversation).await;
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after[..before.len()], before[..]);
+    assert_eq!(after[before.len()]["role"], "keep");
+    assert_eq!(after[before.len()]["keep"]["runId"], run.as_str());
+}

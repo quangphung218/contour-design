@@ -1540,7 +1540,8 @@ impl StudioCtx {
                 MessageRole::User => ChatItem::user(m.id.clone(), m.content.clone())
                     .with_attachments(m.attachments.clone())
                     .with_sent(m.prepared_message.clone()),
-                MessageRole::Assistant => {
+                // A keep turn's row (#602) is a finished turn of its own.
+                MessageRole::Assistant | MessageRole::Keep => {
                     let turn = RwSignal::new(AssistantTurn::from_stored(m));
                     if turn.with_untracked(|t| t.state.is_live()) {
                         resume = m.run_id.clone().map(|r| (r, turn, m.id.clone()));

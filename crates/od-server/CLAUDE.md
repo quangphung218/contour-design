@@ -114,6 +114,14 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
 23. A run that ended never changes again and its stream holds one `end`, last. A Stop before launch means the agent
     never starts; a run has at most one agent process. Deleting a project ends its runs first.
     - `tests/run_create_drop.rs::cancel_before_launch_is_not_lost`, `tests/project_delete_runs.rs`, `tests/run_lifecycle_prop.rs`
+24. A keep that writes adds one row to its chat (`src/routes/checkpoints.rs:keep`, od-store invariant 21) and
+    answers it; a refused keep adds none. A chat named that is not the project's, or none named for a run a fork
+    holds too, is refused before any write. A keep cut short that a keep finishes gets its row first. The row is
+    never sent to an agent: the transcript leaves it out and the next turn still resumes the session.
+    - `tests/checkpoints.rs::a_keep_is_one_row_in_its_chat_that_undoes_it`,
+      `::a_keep_cut_short_gets_its_row_when_another_keep_finishes_it`,
+      `tests/runs.rs::a_keep_row_tells_the_agent_nothing_and_keeps_its_session`,
+      `tests/old_data_dir.rs::a_chat_from_before_keep_rows_opens_and_takes_one`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
 
 ## Traps
 - A refusal the user reads gets its own `ErrorCode` and `params` (`ApiErr::with`); the UI words it. A plain

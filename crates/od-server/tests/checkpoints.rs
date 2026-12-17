@@ -2059,6 +2059,149 @@ async fn a_point_is_kept_over_http_and_undone() {
     assert_eq!(keep_records(&d, &project).len(), 1);
 }
 
+/// The keep turns' rows of a conversation (#602 PR 7a).
+async fn keep_rows(d: &Daemon, project: &str, conversation: &str) -> Vec<Value> {
+    d.settled_messages(project, conversation)
+        .await
+        .into_iter()
+        .filter(|m| m["role"] == "keep")
+        .collect()
+}
+
+/// #602 PR 7a: a keep that writes adds exactly one row to its chat: role
+/// `keep`, its own run, the point and what it wrote and left, and a text
+/// naming the point by its turn's number. The row's run undoes and
+/// redoes the keep, with no second row. A refused keep (409, a chat of
+/// another project or none: 404 before anything is written) adds none.
+/// With no `conversation` the row goes in the chat of the keep's run.
+#[tokio::test]
+async fn a_keep_is_one_row_in_its_chat_that_undoes_it() {
+    let d = daemon().await;
+    let (project, dir, [r1, _, r3]) = three_turns(&d).await;
+    let conversation = d.state.store.conversations_of_run(&r1).unwrap()[0].clone();
+    std::fs::write(dir.join("styles.css"), "p{color:blue}").unwrap();
+    let was = project_files(&dir);
+    let messages = d.settled_messages(&project, &conversation).await.len();
+
+    // Refused: nothing to write (the project is r3's end but the file
+    // changed by hand), a chat of another project, a chat of none.
+    let (status, body) = post(&d, &format!("/api/runs/{r3}/keep?point={r3}:after")).await;
+    assert_eq!(status, 409, "{body}");
+    let (_, other) = d.project().await;
+    for cid in [other.as_str(), "nope"] {
+        let (status, body) = post(
+            &d,
+            &format!("/api/runs/{r3}/keep?point={r1}:before&conversation={cid}"),
+        )
+        .await;
+        assert_eq!(status, 404, "{cid}: {body}");
+        assert_eq!(body["error"]["code"], "CONVERSATION_NOT_FOUND", "{body}");
+    }
+    assert_eq!(project_files(&dir), was);
+    assert!(keep_records(&d, &project).is_empty());
+    assert_eq!(
+        d.settled_messages(&project, &conversation).await.len(),
+        messages,
+        "a refused keep adds no row"
+    );
+
+    let (status, kept) = post(
+        &d,
+        &format!("/api/runs/{r3}/keep?point={r1}:before&conversation={conversation}"),
+    )
+    .await;
+    assert_eq!(status, 200, "{kept}");
+    let keep = kept["runId"].as_str().unwrap().to_owned();
+    let all = d.settled_messages(&project, &conversation).await;
+    assert_eq!(all.len(), messages + 1);
+    let row = &all[messages];
+    assert_eq!(row["role"], "keep", "{row}");
+    assert_eq!(row["runId"], keep.as_str());
+    assert!(row.get("runStatus").is_none_or(Value::is_null), "{row}");
+    assert_eq!(
+        row["keep"],
+        json!({"runId": r1, "side": "before", "written": 4, "left": 1})
+    );
+    assert_eq!(
+        row["content"],
+        "Kept the project as it was before turn 1. Files written: 4. Left as they were: 1."
+    );
+
+    // Its run undoes and redoes the keep; no second row.
+    let (status, undone) = post(&d, &format!("/api/runs/{keep}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(project_files(&dir), was, "undo from the keep's row");
+    let (status, _) = post(&d, &format!("/api/runs/{keep}/redo")).await;
+    assert_eq!(status, 200);
+    assert_eq!(project_files(&dir), at_first_start(b"p{color:blue}"));
+    assert_eq!(keep_rows(&d, &project, &conversation).await.len(), 1);
+
+    // No chat named: the chat of the run the keep was asked from.
+    let (status, again) = post(&d, &format!("/api/runs/{r3}/keep?point={r1}:after")).await;
+    assert_eq!(status, 200, "{again}");
+    let rows = keep_rows(&d, &project, &conversation).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[1]["runId"], again["runId"]);
+    assert_eq!(rows[1]["keep"]["side"], "after");
+    assert!(
+        rows[1]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Kept the project as it was after turn 1."),
+        "{}",
+        rows[1]
+    );
+    // The answer carries the row, for the chat to show it at once.
+    assert_eq!(again["message"], rows[1], "{again}");
+    // The transcript export says what the row kept.
+    let md = d
+        .http
+        .get(format!(
+            "{}/api/projects/{project}/conversations/{conversation}/transcript",
+            d.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        md.contains("\n## Keep\n\nKept the project as it was before turn 1."),
+        "{md}"
+    );
+
+    // A fork holds the runs too: with no chat named, which one is not
+    // guessed (400, nothing written); named, the row goes in it alone.
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/conversations"),
+            &json!({ "seedFromConversationId": conversation }),
+        )
+        .await;
+    assert_eq!(res.status(), 200);
+    let fork = res.json::<Value>().await.unwrap()["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let now = project_files(&dir);
+    let (status, body) = post(&d, &format!("/api/runs/{r3}/keep?point={r1}:before")).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(project_files(&dir), now);
+    let (status, body) = post(
+        &d,
+        &format!("/api/runs/{r3}/keep?point={r1}:before&conversation={fork}"),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        keep_rows(&d, &project, &fork).await.len(),
+        3,
+        "2 copied, 1 new"
+    );
+    assert_eq!(keep_rows(&d, &project, &conversation).await.len(), 2);
+}
+
 /// I6 (#602): a keep while a run of the project goes is refused (409
 /// `running`), with nothing changed and no keep turn made, as an undo
 /// is; once the run ends the same keep goes.
@@ -2151,11 +2294,58 @@ async fn a_keep_cut_short_finishes_on_keep_again() {
     assert_eq!(kept["runId"], cut.as_str(), "a second keep turn was made");
     assert_eq!(kept["state"], "done", "{kept}");
     assert_eq!(keep_records(&d, &project).len(), 1);
+    // The keep cut short had no row (it never answered); finished, it has
+    // one (#602 PR 7a).
+    let conversation = d.state.store.conversations_of_run(&r3).unwrap()[0].clone();
+    let rows = keep_rows(&d, &project, &conversation).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["runId"], cut.as_str());
+    assert_eq!(kept["message"], rows[0]);
     assert_eq!(project_files(&dir), at_first_start(b"body{}"));
 
     let (status, undone) = post(&d, &format!("/api/runs/{cut}/undo")).await;
     assert_eq!(status, 200, "{undone}");
     assert_eq!(project_files(&dir), was, "undo of the keep cut short");
+}
+
+/// #602 PR 7a: a keep cut short gets its row when another keep finishes
+/// it, before that keep's own; refused after finishing it (409: the
+/// project is the point already), the other keep has none.
+#[tokio::test]
+async fn a_keep_cut_short_gets_its_row_when_another_keep_finishes_it() {
+    for refused in [false, true] {
+        let d = daemon().await;
+        let (project, dir, [r1, _, r3]) = three_turns(&d).await;
+        let conversation = d.state.store.conversations_of_run(&r3).unwrap()[0].clone();
+        let page = dir.join("index.html");
+        od_store::files::agent_hook::arm(&page, 1, || panic!("the app stops (test)"));
+        let (status, _) = post(&d, &format!("/api/runs/{r3}/keep?point={r1}:before")).await;
+        assert_eq!(status, 500);
+        let cut = keep_records(&d, &project)[0]["runId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(keep_rows(&d, &project, &conversation).await.is_empty());
+
+        let point = if refused {
+            format!("{cut}:after")
+        } else {
+            format!("{r1}:after")
+        };
+        let (status, body) = post(&d, &format!("/api/runs/{r3}/keep?point={point}")).await;
+        let rows = keep_rows(&d, &project, &conversation).await;
+        assert_eq!(rows[0]["runId"], cut.as_str(), "{rows:?}");
+        assert_eq!(rows[0]["keep"]["side"], "before");
+        if refused {
+            assert_eq!(status, 409, "{body}");
+            assert_eq!(body["error"]["params"]["reason"], "same", "{body}");
+            assert_eq!(rows.len(), 1, "{rows:?}");
+        } else {
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert_eq!(rows[1]["runId"], body["runId"]);
+        }
+    }
 }
 
 /// #602 PR 6: a keep and its plan act only in the run's project, and only

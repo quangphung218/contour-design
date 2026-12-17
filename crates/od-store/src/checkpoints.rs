@@ -525,7 +525,7 @@ fn now_ns() -> i64 {
 /// The run ids of keep turns ([`Store::keep_point`]) start so.
 const KEEP_PREFIX: &str = "keep-";
 
-fn is_keep_id(run_id: &str) -> bool {
+pub(crate) fn is_keep_id(run_id: &str) -> bool {
     run_id.starts_with(KEEP_PREFIX)
 }
 
@@ -2774,6 +2774,36 @@ impl Store {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The keep turns of `run_id`'s project cut short (the app stopped as
+    /// one wrote: `redoing`, never ended), each with its point: the next
+    /// keep finishes them ([`Self::keep_point`]). Only reads; none for a
+    /// run of no project or a project with no store.
+    ///
+    /// # Errors
+    /// DB errors.
+    pub fn keeps_cut_short(&self, run_id: &str) -> Result<Vec<(String, Point)>> {
+        if !is_safe_id(run_id) {
+            return Ok(Vec::new());
+        }
+        let project_id = match self.project_of_run(run_id) {
+            Ok(id) => id,
+            Err(StoreError::CheckpointNotFound) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let Some(ck) = self.store_of(&project_id) else {
+            return Ok(Vec::new());
+        };
+        let Folder::Turns(turns) = turns_folder(&ck) else {
+            return Ok(Vec::new());
+        };
+        Ok(records_in(&ck, &turns)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, r)| r.ended_at.is_none() && r.state == CheckpointState::Redoing)
+            .filter_map(|(run, r)| r.kept_from.map(|point| (run, point)))
+            .collect())
     }
 
     /// What [`Self::keep_point`] would write and leave now, for Keep to

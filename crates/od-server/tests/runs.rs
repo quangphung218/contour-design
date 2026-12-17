@@ -139,6 +139,64 @@ async fn second_turn_resumes_and_a_model_change_does_not() {
     );
 }
 
+/// A keep turn's row (#602 PR 7a) tells the agent nothing: the next turn
+/// still resumes the agent's session (the row is not the resume key), and
+/// a turn that starts afresh gets a transcript without it.
+#[cfg(unix)] // the mock agent is a `sh` script
+#[tokio::test]
+async fn a_keep_row_tells_the_agent_nothing_and_keeps_its_session() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &claude_hello(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let body = |msg: &str, model: &str| {
+        json!({"agentId": "claude", "projectId": project, "conversationId": conversation,
+               "message": msg, "model": model})
+    };
+    let first = d.start(body("make a landing page", "sonnet")).await;
+    d.events(&first.run_id, None).await;
+    d.settled_messages(&project, &conversation).await;
+    let kept = od_contracts::MessageKeep {
+        run_id: first.run_id.clone(),
+        side: od_contracts::TurnSide::Before,
+        written: 1,
+        left: 0,
+    };
+    d.state
+        .store
+        .add_keep_message(&conversation, "keep-1", "Kept the project as it was", &kept)
+        .unwrap();
+
+    let second = d.start(body("make it blue", "sonnet")).await;
+    assert!(second.resumed, "the keep row broke the agent's session");
+    d.events(&second.run_id, None).await;
+    d.settled_messages(&project, &conversation).await;
+    let third = d.start(body("now in opus", "opus")).await;
+    assert!(!third.resumed);
+    d.events(&third.run_id, None).await;
+
+    let prompts: Vec<Value> = std::fs::read_to_string(d.mocks.join("prompts.log"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let text = |i: usize| {
+        prompts[i]["message"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for i in [1, 2] {
+        assert!(!text(i).contains("Kept the project"), "{}", text(i));
+    }
+    assert!(
+        text(2).contains(
+            "# Conversation so far\n\n## user\nmake a landing page\n\n## assistant\nhello\n\n## user\nmake it blue"
+        ),
+        "{}",
+        text(2)
+    );
+}
+
 #[cfg(unix)] // the mock agent is a `sh` script
 #[tokio::test]
 async fn sse_reconnect_with_last_event_id_has_no_gap_or_duplicate() {

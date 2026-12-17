@@ -402,8 +402,9 @@ fn a_database_from_before_run_incomplete_reads_its_events_once() {
     let conn = Connection::open(tmp.path().join("app.sqlite")).unwrap();
     conn.execute_batch(&format!(
         "DROP INDEX idx_messages_runs; DROP INDEX idx_messages_newest; \
-         ALTER TABLE messages DROP COLUMN run_incomplete; PRAGMA user_version = {};",
-        db::schema_version() - 1
+         ALTER TABLE messages DROP COLUMN run_incomplete; ALTER TABLE messages DROP COLUMN keep_json; \
+         PRAGMA user_version = {};",
+        db::schema_version() - 2
     ))
     .unwrap();
     drop(conn);
@@ -684,8 +685,9 @@ fn status_poll_over_a_heavy_data_folder() {
     let conn = Connection::open(tmp.path().join("app.sqlite")).unwrap();
     conn.execute_batch(&format!(
         "DROP INDEX idx_messages_runs; DROP INDEX idx_messages_newest; \
-         ALTER TABLE messages DROP COLUMN run_incomplete; PRAGMA user_version = {};",
-        db::schema_version() - 1
+         ALTER TABLE messages DROP COLUMN run_incomplete; ALTER TABLE messages DROP COLUMN keep_json; \
+         PRAGMA user_version = {};",
+        db::schema_version() - 2
     ))
     .unwrap();
     drop(conn);

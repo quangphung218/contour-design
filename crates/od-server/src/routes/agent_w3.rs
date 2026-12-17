@@ -143,6 +143,8 @@ pub fn transcript_markdown(
                     None => format!("Assistant ({agent})"),
                 }
             }
+            // A keep turn (#602): its text says what it kept.
+            MessageRole::Keep => "Keep".to_owned(),
         };
         out.push_str(&format!("\n## {heading}\n\n"));
         let body = m.content.trim();
