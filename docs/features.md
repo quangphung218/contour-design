@@ -110,13 +110,34 @@ The left pane of a project talks to the agent. It has these features:
 - **Project memory**: "Remember that…" saves facts that the agent sees next time. A toast confirms each save.
 - After a run, a warning shows if the agent produced no deliverable.
 - **Undo this turn**: the summary of the run puts back every file that the turn added, changed, or deleted.
-  This includes binary files. **Redo** applies the turn again.
+  This includes binary files. After an undo, the button changes to **Redo this turn**, which applies the turn again.
   If a file was edited after the turn, Contour keeps it and lists it as skipped.
   If every file was edited after the turn, Contour changes nothing and tells you so.
   Files that Contour cannot undo (larger than 25 MB, or saved in Contour) do not count for this rule.
   Contour keeps the bytes in `<data folder>/checkpoints/<project id>/`, not in the project folder.
   Where the disk supports it (APFS, Btrfs, XFS), the saved copy is a clone and uses no extra space.
   Contour does not save files larger than 25 MB. The dialog marks such a file as one that it cannot undo.
+- **Compare** a turn: the button next to **Undo this turn** shows a page before the turn (A) and after it (B).
+  Compare reads the saved copies and writes nothing, so you can open it while an agent runs.
+  - Compare opens on the page in the preview if the turn changed it. If not, it opens on the first page that the turn changed.
+  - If the turn changed more than one page, select a page in **Page**.
+  - If the turn changed only files that a page loads, such as a stylesheet or an image, Compare shows the page in the preview.
+    Each side loads those files as they were on that side.
+  - The tabs are the same as in version **Compare**: **Side by side**, **Overlay** (B on top of A), and **Source** (a line diff).
+    The two sides use the device width of the Studio. They scroll together, unless the page is too large.
+  - If the window is narrow, Compare shows one side. Use **A Before** and **B After** to change the side. **Overlay** shows both.
+  - Under the sides, Compare lists the files that the turn changed. Each image file shows small A and B previews.
+- **Keep this one** in Compare keeps one side. After the turn, the project is on B. After an undo, it is on A.
+  - If the project is already on that side, Contour writes nothing and closes Compare.
+  - **Keep this one** on A does the same as **Undo this turn**. On B, it does the same as **Redo this turn**.
+  - If a file changed after the turn, Contour lists the file before it writes. That file stays as it is.
+    To continue, click **Keep, leave these files**.
+  - If Contour leaves some files as they are, Compare stays open. It lists them under **Left as they are:** with the reason.
+- **Keep this one** is off in these cases:
+  - An agent runs in the project. Compare shows "Wait for the agent to finish."
+  - A keep, an undo, or a redo of the turn is in progress.
+  - Contour has no saved copy of a file on that side.
+    The side shows "This version is not available.", or the file list marks the file "could not be restored".
 
 ```bash
 od run start --project <project-id> --agent claude --message "Landing page for a tea shop" --watch
