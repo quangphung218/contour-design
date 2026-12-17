@@ -852,6 +852,51 @@ try {
   await until(async () => (await assistant.last().getByTestId('turn-thumb').getAttribute('data-shown')) === 'plain', 'a plain box');
   assert.equal(await assistant.last().getByTestId('turn-thumb').locator('iframe').count(), 0);
   await page.unroute(isSideFile);
+  // An undone turn's card: dimmed, with Redo, and its words still read
+  // (axe colour contrast, #620). Turn 1 read as undone.
+  const isFirstCheckpoint = (url) => url.pathname === `/api/runs/${runs[0]}/checkpoint` && !url.search;
+  await page.route(isFirstCheckpoint, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.state = 'undone';
+    body.undone = body.changes.map((c) => c.path);
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  const undoneCard = assistant.first().locator('.turn-card');
+  await undoneCard.getByTestId('redo-turn').waitFor();
+  assert.equal(await undoneCard.getByTestId('compare-turn').isVisible(), true, 'Compare on an undone turn');
+  assert.equal(await undoneCard.evaluate((e) => getComputedStyle(e).borderTopStyle), 'dashed');
+  // axe leaves text under an ancestor's opacity as "incomplete": the
+  // words' contrast is measured here, the opacity up to the card counted.
+  const undoneContrast = () => undoneCard.evaluate((card) => {
+    const rgb = (c) => (c.match(/[\d.]+/g) || []).map(Number);
+    const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+      .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const bg = rgb(getComputedStyle(card).backgroundColor);
+    const out = [];
+    for (const el of card.querySelectorAll('.run-status strong, .turn-card-num, .turn-card-sub .subtle, .turn-card-file')) {
+      if (!el.textContent.trim() || el.getBoundingClientRect().width < 2) continue;
+      let alpha = rgb(getComputedStyle(el).color)[3] ?? 1;
+      for (let e = el; e && e !== card; e = e.parentElement) alpha *= Number(getComputedStyle(e).opacity);
+      const fg = rgb(getComputedStyle(el).color).slice(0, 3).map((v, i) => v * alpha + bg[i] * (1 - alpha));
+      const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+      out.push([el.className || el.tagName, Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100]);
+    }
+    return out;
+  });
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const ratios = await undoneContrast();
+    assert.ok(ratios.length >= 2 && ratios.every(([, r]) => r >= 4.5), `undone card words, ${scheme}: ${JSON.stringify(ratios)}`);
+    await axeOn(page, `an undone turn card, ${scheme}`, '.turn-card:has([data-testid="redo-turn"])');
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.unroute(isFirstCheckpoint);
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  await until(async () => (await cards.count()) === runs.length, 'the cards after the reload');
   // ⋯ by keyboard: Enter opens it on its first item, Esc closes it and
   // gives focus back.
   const more = assistant.last().getByTestId('turn-more');

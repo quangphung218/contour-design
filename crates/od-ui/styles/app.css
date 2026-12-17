@@ -1042,7 +1042,13 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
   .turn-card > .turn-card-num:not(:empty)::before { content: none; }
   .turn-card > .btn.small { padding-inline: var(--space-1-5); }
 }
-.turn-card:has([data-testid="redo-turn"]) > :is(.turn-thumb, .run-status, .turn-card-num, .turn-card-sub) { opacity: 0.55; }
+/* Undone: the preview dimmed, a dashed edge, the words in the tertiary
+   colour (4.9:1 and more on the card, light and dark; opacity on the text
+   would drop it under 3:1). */
+.turn-card:has([data-testid="redo-turn"]) { border-style: dashed; }
+.turn-card:has([data-testid="redo-turn"]) > .turn-thumb { opacity: 0.5; }
+.turn-card:has([data-testid="redo-turn"]) > :is(.run-status, .turn-card-num) :is(strong, .ico),
+.turn-card:has([data-testid="redo-turn"]) > .turn-card-num { color: var(--color-text-tertiary); }
 .turn-thumb { position: relative; width: 60px; height: 40px; overflow: hidden; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-sm); background: var(--color-stage); }
 .turn-thumb-frame { position: absolute; top: 0; left: 0; width: 1600%; height: 1600%; border: 0; transform: scale(0.0625); transform-origin: 0 0; background: var(--color-paper); pointer-events: none; }
 .turn-thumb-pick { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
