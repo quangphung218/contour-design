@@ -186,7 +186,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   | File | `GET/POST .../files`, `GET .../files/<path>`, `POST .../files/rename`, `DELETE .../files/<path>`, `POST .../upload` |
   | Preview | `GET .../raw/<path>` (Range, ETag; `?still=1`: HTML without scripts, for covers), `GET .../preview-url`, `GET .../preview/<scope>/<path>` |
   | Version | `GET/POST .../files/<path>/versions`, `POST .../versions/:vid/restore`, `GET .../versions/diff?a=&b=` (line diff, #526), `GET .../versions/:vid?compare=1` (with the bridge and `bridges/od-compare.js`) |
-  | Turn | `GET /api/runs/:id/checkpoint`, `POST .../undo`, `POST .../redo` (#525); Compare (#599): `GET .../checkpoint/file?path=&side=`, `GET .../checkpoint/diff?path=` (line diff) |
+  | Turn | `GET /api/runs/:id/checkpoint`, `POST .../undo`, `POST .../redo` (#525); Compare (#599): `GET .../checkpoint/file?path=&side=`, `GET .../checkpoint/diff?path=` (line diff); points (#602): `GET .../checkpoint/points`, `GET .../checkpoint/compare?from=&to=`, `GET .../checkpoint/file?path=&point=`, `GET .../checkpoint/at/<point>/<scope>/<path>` (frame) |
   | Conversation | `GET/POST .../conversations`, `GET .../conversations/:cid/messages`, `PUT .../messages/:mid` |
   | Run | `POST /api/runs` → 202 `{runId…, skills}` (idempotent on `clientRequestId`; Contour: `skills` as kept on the turn); `POST /api/chat` (creates a run and streams in the response); `GET /api/runs/:id/events` (SSE); `POST /api/runs/:id/cancel`; `POST /api/runs/:id/steer` |
   | Project events | `GET /api/projects/:id/events` (SSE: `ready`, `file-changed {path, kind: add/change/unlink}`, `reload-all`, `conversation-created`) |

@@ -9,9 +9,12 @@ use crate::state::AppState;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
-use od_contracts::{SideStatus, TurnCheckpoint, TurnDiffResponse, TurnSide, TurnSideFile};
+use od_contracts::{
+    PointChangeInfo, PointUnavailable, PointsCompare, SideStatus, TurnCheckpoint, TurnDiffResponse,
+    TurnPointInfo, TurnPoints, TurnSide, TurnSideFile,
+};
 use od_preview::{encode_path, encode_segment};
-use od_store::{CompareFile, SideBytes};
+use od_store::{CompareFile, NoPoint, Point, PointSide, SideBytes};
 use serde::Deserialize;
 
 /// `GET …/checkpoint?changed=1`: each change marked `changed_since`.
@@ -74,11 +77,14 @@ pub async fn redo(
     Ok(ApiJson(checkpoint))
 }
 
-/// `GET …/checkpoint/file?path=&side=before|after[&compare=1][&raw=1]`.
+/// `GET …/checkpoint/file?path=&side=before|after[&compare=1][&raw=1]`,
+/// or `?path=&point=<run>:before|after[…]` (#602): one of `side` and
+/// `point`.
 #[derive(Debug, Deserialize)]
 pub struct SideQuery {
     path: String,
-    side: TurnSide,
+    side: Option<TurnSide>,
+    point: Option<String>,
     compare: Option<String>,
     raw: Option<String>,
 }
@@ -92,13 +98,25 @@ pub struct SideQuery {
 /// did not change, but a page with `compare=1`: the project's page now, on
 /// both sides (a turn that changed only what the page loads), with no
 /// `content` (its frame reads it).
+///
+/// With `point=` instead of `side=` (#602): the file at that point of the
+/// project's turns ([`point_file`]). 400 for both or neither.
 pub async fn side_file(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<SideQuery>,
 ) -> ApiResult<Response> {
+    let side = match (q.side, q.point.as_deref()) {
+        (Some(side), None) => side,
+        (None, Some(point)) => {
+            let point = parse_point(point)
+                .ok_or_else(|| ApiErr::bad_request("point must be <run>:before or <run>:after"))?;
+            return point_file(state, id, point, q).await;
+        }
+        _ => return Err(ApiErr::bad_request("give one of side and point")),
+    };
     let path = q.path.clone();
-    let after = q.side == TurnSide::After;
+    let after = side == TurnSide::After;
     let run = id.clone();
     let compare = q.compare.as_deref() == Some("1");
     let page = od_store::paths::is_html_name(&q.path);
@@ -122,29 +140,9 @@ pub async fn side_file(
         .await?;
     if q.raw.as_deref() == Some("1") {
         let Shown::Side(SideBytes::Present(bytes)) = shown else {
-            return Err(crate::error::ApiErr::new(
-                axum::http::StatusCode::NOT_FOUND,
-                od_contracts::ErrorCode::FileNotFound,
-                "no bytes on this side",
-            ));
+            return Err(no_bytes());
         };
-        let mime = od_store::paths::mime_for(&q.path);
-        let mut res = ([(header::CONTENT_TYPE, mime)], bytes).into_response();
-        let headers = res.headers_mut();
-        headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            header::HeaderValue::from_static("nosniff"),
-        );
-        // Shown as an image only; a page or an SVG never runs as the app.
-        headers.insert(
-            header::CONTENT_SECURITY_POLICY,
-            header::HeaderValue::from_static(od_preview::RAW_CSP),
-        );
-        headers.insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("no-store"),
-        );
-        return Ok(res);
+        return Ok(raw_side(&q.path, bytes));
     }
     // A page's frame loads it from the compare route, its own files
     // beside it (#602), under a scope of its own: a scope's full hour.
@@ -153,7 +151,7 @@ pub async fn side_file(
         format!(
             "/api/runs/{}/checkpoint/{}/{}/{}?compare=1",
             encode_segment(&run),
-            side_name(q.side),
+            side_name(side),
             scope.token,
             encode_path(&q.path)
         )
@@ -179,11 +177,249 @@ pub async fn side_file(
         [(header::CACHE_CONTROL, "no-store")],
         ApiJson(TurnSideFile {
             path: q.path,
-            side: q.side,
+            side,
             status,
             content,
             bridged,
             frame_url,
+            point: None,
+        }),
+    )
+        .into_response())
+}
+
+/// 404 for a side or point with no bytes to send (`raw=1`).
+fn no_bytes() -> ApiErr {
+    ApiErr::new(
+        axum::http::StatusCode::NOT_FOUND,
+        od_contracts::ErrorCode::FileNotFound,
+        "no bytes on this side",
+    )
+}
+
+/// The bytes of a side or point (`raw=1`): shown as an image only, a page
+/// or an SVG never runs as the app.
+fn raw_side(path: &str, bytes: Vec<u8>) -> Response {
+    let mime = od_store::paths::mime_for(path);
+    let mut res = ([(header::CONTENT_TYPE, mime)], bytes).into_response();
+    let headers = res.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(od_preview::RAW_CSP),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+/// The point a query names ([`od_contracts::parse_point_id`]).
+fn parse_point(name: &str) -> Option<Point> {
+    let (run, side) = od_contracts::parse_point_id(name)?;
+    Some(Point {
+        run_id: run.to_owned(),
+        side: match side {
+            TurnSide::Before => PointSide::Before,
+            TurnSide::After => PointSide::After,
+        },
+    })
+}
+
+fn turn_side(side: PointSide) -> TurnSide {
+    match side {
+        PointSide::Before => TurnSide::Before,
+        PointSide::After => TurnSide::After,
+    }
+}
+
+/// The name of `point` on the wire ([`od_contracts::point_id`]).
+fn point_name(point: &Point) -> String {
+    od_contracts::point_id(&point.run_id, turn_side(point.side))
+}
+
+fn unavailable(why: NoPoint) -> PointUnavailable {
+    match why {
+        NoPoint::Running => PointUnavailable::Running,
+        NoPoint::Slow => PointUnavailable::Slow,
+        NoPoint::TooLarge => PointUnavailable::TooLarge,
+        NoPoint::TooMany => PointUnavailable::TooMany,
+        NoPoint::Interrupted => PointUnavailable::Interrupted,
+        NoPoint::Error => PointUnavailable::Error,
+        NoPoint::NoManifest => PointUnavailable::NoManifest,
+        NoPoint::Gone => PointUnavailable::Gone,
+    }
+}
+
+/// `path` when it is a plain project path, else the 404 a path the turn
+/// never had gets: none that leaves the project (`..`, absolute) or names
+/// a reserved folder is looked up.
+fn project_path(path: &str) -> ApiResult<()> {
+    od_store::paths::validate_project_path(path)
+        .map(drop)
+        .map_err(|_| ApiErr::from(od_store::StoreError::FileNotFound))
+}
+
+/// `GET /api/runs/{id}/checkpoint/file?point=&path=` (#602): `path` at a
+/// point of the turns kept in the run's project, from the bytes its saved
+/// list names, read with no link followed and hashed again
+/// (`Store::point_side_file`): `unavailable` when the point cannot be
+/// shown, the file was over 25 MB there or its bytes are not what was
+/// saved; `absent` when the point has no file of that name, spelled as
+/// there. `compare=1` and `raw=1` as for a side; a page's `frameUrl` is
+/// [`point_frame_file`]'s, and a page absent at the point has none. 404
+/// for a path that is not a plain project path, a point of a turn not kept
+/// in the run's project, or an unknown run. Only reads.
+async fn point_file(
+    state: AppState,
+    id: String,
+    point: Point,
+    q: SideQuery,
+) -> ApiResult<Response> {
+    project_path(&q.path)?;
+    let framed = q.compare.as_deref() == Some("1") && od_store::paths::is_html_name(&q.path);
+    let run = id.clone();
+    let (path, at) = (q.path.clone(), point.clone());
+    let (bytes, project) = state
+        .blocking(move |s| {
+            let bytes = s.point_side_file(&id, &at, &path)?;
+            let project = match &bytes {
+                SideBytes::Present(_) if framed => Some(s.project_of_run(&id)?),
+                _ => None,
+            };
+            Ok((bytes, project))
+        })
+        .await?;
+    if q.raw.as_deref() == Some("1") {
+        let SideBytes::Present(bytes) = bytes else {
+            return Err(no_bytes());
+        };
+        return Ok(raw_side(&q.path, bytes));
+    }
+    let name = point_name(&point);
+    let frame_url = project.map(|project| {
+        let scope = state.preview.scopes.mint(&project);
+        format!(
+            "/api/runs/{}/checkpoint/at/{}/{}/{}?compare=1",
+            encode_segment(&run),
+            encode_segment(&name),
+            scope.token,
+            encode_path(&q.path)
+        )
+    });
+    let (status, content, bridged) = match bytes {
+        SideBytes::Absent => (SideStatus::Absent, None, false),
+        SideBytes::Unavailable => (SideStatus::Unavailable, None, false),
+        SideBytes::Present(bytes) => {
+            let (bytes, bridged) = if framed {
+                match od_preview::inject_compare(&bytes) {
+                    Ok(injected) => (injected, true),
+                    Err(_) => (bytes, false),
+                }
+            } else {
+                (bytes, false)
+            };
+            (SideStatus::Present, String::from_utf8(bytes).ok(), bridged)
+        }
+    };
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        ApiJson(TurnSideFile {
+            path: q.path,
+            side: turn_side(point.side),
+            status,
+            content,
+            bridged,
+            frame_url,
+            point: Some(name),
+        }),
+    )
+        .into_response())
+}
+
+/// `GET /api/runs/{id}/checkpoint/points` (#602): every point of the turns
+/// kept in the run's project (`Store::turn_points`), the newest turn
+/// first, each with why it cannot be shown. 404 for an unknown run; 409
+/// `TURN_NOT_UNDOABLE` (`linked`) for a store whose `turns` is a link.
+/// Only reads.
+pub async fn points(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let points = state.blocking(move |s| s.turn_points(&id)).await?;
+    let points = points
+        .into_iter()
+        .map(|p| TurnPointInfo {
+            id: point_name(&p.point),
+            run_id: p.point.run_id,
+            side: turn_side(p.point.side),
+            started_at: p.started_at,
+            overlapped: p.overlapped,
+            unavailable: p.unavailable.map(unavailable),
+            same_as_older: p.same_as_older,
+        })
+        .collect();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        ApiJson(TurnPoints { points }),
+    )
+        .into_response())
+}
+
+/// `GET …/checkpoint/compare?from=&to=`.
+#[derive(Debug, Deserialize)]
+pub struct PointsQuery {
+    from: String,
+    to: String,
+}
+
+/// `GET /api/runs/{id}/checkpoint/compare?from=&to=` (#602): the files two
+/// points of the run's project differ by, from their saved lists
+/// (`Store::points_diff`): no project file and no blob is read. A point
+/// that cannot be shown answers its reason, with no change listed. An image
+/// of a comment not sent yet is not listed. 400 for
+/// a name that is not a point's, 404 for a point of a turn not kept in the
+/// run's project or an unknown run. Only reads.
+pub async fn points_compare(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<PointsQuery>,
+) -> ApiResult<Response> {
+    let bad = || ApiErr::bad_request("a point is <run>:before or <run>:after");
+    let from = parse_point(&q.from).ok_or_else(bad)?;
+    let to = parse_point(&q.to).ok_or_else(bad)?;
+    let (from_name, to_name) = (point_name(&from), point_name(&to));
+    let diff = state
+        .blocking(move |s| {
+            let mut diff = s.points_diff(&id, &from, &to)?;
+            // Images of comments not sent yet are no part of the project,
+            // as in its file list (invariant 6).
+            if let Ok(changes) = &mut diff {
+                let drafts = s.unclaimed_draft_uploads(&s.project_of_run(&id)?)?;
+                changes.retain(|c| !drafts.contains(&c.path));
+            }
+            Ok(diff)
+        })
+        .await?;
+    let (changes, unavailable) = match diff {
+        Ok(changes) => (
+            changes
+                .into_iter()
+                .map(|c| PointChangeInfo {
+                    path: c.path,
+                    kind: c.kind,
+                    too_large: c.too_large,
+                })
+                .collect(),
+            None,
+        ),
+        Err(why) => (Vec::new(), Some(unavailable(why))),
+    };
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        ApiJson(PointsCompare {
+            from: from_name,
+            to: to_name,
+            changes,
+            unavailable,
         }),
     )
         .into_response())
@@ -313,7 +549,7 @@ async fn serve_compare(
     let cors = raw::frame_may_read(&state, headers, &project, raw::Via::Scope);
     let compare = query.is_some_and(|q| q.split('&').any(|kv| kv == "compare=1"))
         && od_store::paths::is_html_name(&path);
-    let mut res = match file {
+    let res = match file {
         CompareFile::Side(SideBytes::Present(bytes)) => {
             let bytes = if compare {
                 od_preview::inject_compare(&bytes).unwrap_or(bytes)
@@ -348,6 +584,12 @@ async fn serve_compare(
             raw::send(*file, &full, &raw::RawQuery::default(), &plain, cors).await?
         }
     };
+    Ok(as_frame_file(res))
+}
+
+/// A Compare frame's file as the preview's: no validators, `no-store`,
+/// `nosniff` and the preview CSP.
+fn as_frame_file(mut res: Response) -> Response {
     let headers = res.headers_mut();
     for name in [header::ETAG, header::LAST_MODIFIED, header::ACCEPT_RANGES] {
         headers.remove(name);
@@ -361,5 +603,73 @@ async fn serve_compare(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(od_preview::PREVIEW_CSP),
     );
-    Ok(res)
+    res
+}
+
+/// `GET /api/runs/{id}/checkpoint/at/{point}/{scope}/{*path}` (#602): a
+/// file the page in Compare's frame of a point loads, as the project had
+/// it at that point (`Store::point_frame_file`: a name found as the disk
+/// finds it, `Logo.png` for `logo.png`): its page and every file
+/// beside it (CSS, images, fonts, scripts) from the bytes the point's
+/// list names, hashed again. A file the point has no bytes of (none
+/// there, over 25 MB, not what was saved) is a 404, never the project's
+/// file now. The page with `?compare=1` holds the compare script.
+///
+/// As [`compare_file`]: `scope` must be a live one of the run's project
+/// and is checked first; preview CSP, `nosniff`, `no-store`; a sandboxed
+/// frame reads it cross-origin only through the scope; every path that is
+/// not a plain project path is a 404; a frame's load that fails gets an
+/// error page. A point's own segment `at` keeps it apart from a turn's
+/// `before|after`, and a page's relative URLs stay under the same point
+/// and scope. Only reads.
+pub async fn point_frame_file(
+    State(state): State<AppState>,
+    Path((id, point, scope, path)): Path<(String, String, String, String)>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let navigation = crate::routes::preview::is_navigation(&headers);
+    let res = serve_point_frame(state, (id, point, scope, path), query.as_deref(), &headers)
+        .await
+        .unwrap_or_else(IntoResponse::into_response);
+    if navigation {
+        crate::routes::preview::as_error_page(res).await
+    } else {
+        res
+    }
+}
+
+async fn serve_point_frame(
+    state: AppState,
+    (id, point, scope, path): (String, String, String, String),
+    query: Option<&str>,
+    headers: &HeaderMap,
+) -> ApiResult<Response> {
+    let not_found = || ApiErr::not_found("no such file in this compare");
+    let point = parse_point(&point).ok_or_else(not_found)?;
+    // The scope first: a request without one reads no checkpoint.
+    let run = id.clone();
+    let project = state.blocking(move |s| s.project_of_run(&run)).await?;
+    if !state.preview.scopes.resolve(&project, &scope) {
+        return Err(not_found());
+    }
+    // A point's list holds project paths only, looked up as spelled: a
+    // path that is no plain project path (`..`, absolute, reserved, a link
+    // the list does not name) is none of them, a 404.
+    let name = path.clone();
+    let bytes = state
+        .blocking(move |s| s.point_frame_file(&id, &point, &name))
+        .await?;
+    let SideBytes::Present(bytes) = bytes else {
+        return Err(not_found());
+    };
+    let cors = raw::frame_may_read(&state, headers, &project, raw::Via::Scope);
+    let compare = query.is_some_and(|q| q.split('&').any(|kv| kv == "compare=1"))
+        && od_store::paths::is_html_name(&path);
+    let bytes = if compare {
+        od_preview::inject_compare(&bytes).unwrap_or(bytes)
+    } else {
+        bytes
+    };
+    Ok(as_frame_file(raw::send_bytes(&path, bytes, cors)?))
 }

@@ -122,10 +122,10 @@ fn is_html(mime: &str) -> bool {
 pub(crate) enum Via {
     /// `GET /api/projects/:id/raw/<path>`.
     Raw,
-    /// `GET /api/projects/:id/preview/<scope>/<path>`, or a turn's Compare
-    /// frame's `GET /api/runs/:id/checkpoint/<side>/<scope>/<path>`
-    /// (#602), its scope checked to be one the daemon gave out for this
-    /// project.
+    /// `GET /api/projects/:id/preview/<scope>/<path>`, or a Compare frame's
+    /// `GET /api/runs/:id/checkpoint/<side>/<scope>/<path>` (a turn's side,
+    /// #602) or `…/checkpoint/at/<point>/<scope>/<path>` (a point's), its
+    /// scope checked to be one the daemon gave out for this project.
     Scope,
 }
 

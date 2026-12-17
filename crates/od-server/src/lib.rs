@@ -135,8 +135,20 @@ pub fn router(state: AppState) -> Router {
             get(routes::checkpoints::side_diff),
         )
         .route(
+            "/api/runs/{id}/checkpoint/points",
+            get(routes::checkpoints::points),
+        )
+        .route(
+            "/api/runs/{id}/checkpoint/compare",
+            get(routes::checkpoints::points_compare),
+        )
+        .route(
             "/api/runs/{id}/checkpoint/{side}/{scope}/{*path}",
             get(routes::checkpoints::compare_file),
+        )
+        .route(
+            "/api/runs/{id}/checkpoint/at/{point}/{scope}/{*path}",
+            get(routes::checkpoints::point_frame_file),
         )
         .route("/api/runs/{id}/undo", post(routes::checkpoints::undo))
         .route("/api/runs/{id}/redo", post(routes::checkpoints::redo))
