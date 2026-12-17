@@ -2267,13 +2267,42 @@ impl Store {
     /// # Errors
     /// As [`Self::points_diff`].
     pub fn point_side_file(&self, run_id: &str, point: &Point, path: &str) -> Result<SideBytes> {
+        self.point_file(run_id, point, path, false)
+    }
+
+    /// The bytes of `path` at `point` as the page in Compare's frame of
+    /// that point loads it (#602): the name spelled as the point holds it,
+    /// else the one name there equal by [`name_key`] (a page's `Logo.png`
+    /// for its `logo.png`, an NFD spelling), as the project's disk finds
+    /// it (invariant 12). Two such names and none spelled so: `Absent`.
+    /// Else as [`Self::point_side_file`]. Only reads.
+    ///
+    /// # Errors
+    /// As [`Self::points_diff`].
+    pub fn point_frame_file(&self, run_id: &str, point: &Point, path: &str) -> Result<SideBytes> {
+        self.point_file(run_id, point, path, true)
+    }
+
+    fn point_file(
+        &self,
+        run_id: &str,
+        point: &Point,
+        path: &str,
+        any_case: bool,
+    ) -> Result<SideBytes> {
         let Ok((ck, files)) = self.point_at(run_id, point)? else {
             return Ok(SideBytes::Unavailable);
         };
         // The path as `points_diff` lists it, spelled as the point holds
         // it: a name changed in case only between two points is deleted
         // at one and added at the other, never the other name's bytes.
-        let Some(file) = files.iter().find(|f| f.path == path) else {
+        let mut file = files.iter().find(|f| f.path == path);
+        if file.is_none() && any_case {
+            let key = name_key(path);
+            let mut alike = files.iter().filter(|f| name_key(&f.path) == key);
+            file = alike.next().filter(|_| alike.next().is_none());
+        }
+        let Some(file) = file else {
             return Ok(SideBytes::Absent);
         };
         // A file over 25 MB names no blob (an empty digest): not loaded.

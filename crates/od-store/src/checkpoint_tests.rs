@@ -3254,6 +3254,41 @@ fn a_point_whose_blob_changed_shows_not_available() {
     );
 }
 
+/// #602 PR 3: the page in a point's Compare frame finds a file as the
+/// project's disk does (invariant 12): `img/Logo.png` for the
+/// `img/logo.png` the point holds, an NFD spelling for an NFC name. The
+/// compare list's read keeps the exact name. On a disk that holds two
+/// names alike in case, the one spelled so is read, and a third spelling
+/// reads neither.
+#[test]
+fn a_points_frame_finds_a_name_as_the_disk_does() {
+    let mut c = Case::new();
+    c.put("img/logo.png", b"L");
+    c.put("caf\u{e9}.css", b"C");
+    c.put("A.css", b"upper");
+    // A case-sensitive disk (Linux; `TMPDIR` on such a volume) holds both.
+    c.put("a.css", b"lower");
+    let both = unwrap(fs::read(c.dir.join("A.css"))) == b"upper";
+    let run = c.turn(|c| c.put("index.html", b"<p>1</p>"));
+    let frame = |path: &str| unwrap(c.store.point_frame_file(&run, &after(&run), path));
+    let exact = |path: &str| unwrap(c.store.point_side_file(&run, &after(&run), path));
+    assert_eq!(frame("img/Logo.png"), SideBytes::Present(b"L".to_vec()));
+    assert_eq!(frame("IMG/LOGO.PNG"), SideBytes::Present(b"L".to_vec()));
+    assert_eq!(frame("cafe\u{301}.css"), SideBytes::Present(b"C".to_vec()));
+    assert_eq!(exact("img/Logo.png"), SideBytes::Absent);
+    assert_eq!(exact("cafe\u{301}.css"), SideBytes::Absent);
+    assert_eq!(frame("img/logo.png"), SideBytes::Present(b"L".to_vec()));
+    assert_eq!(frame("img/nope.png"), SideBytes::Absent);
+    assert_eq!(frame("../img/logo.png"), SideBytes::Absent);
+    if both {
+        assert_eq!(frame("A.css"), SideBytes::Present(b"upper".to_vec()));
+        assert_eq!(frame("a.css"), SideBytes::Present(b"lower".to_vec()));
+        assert_eq!(frame("A.CSS"), SideBytes::Absent);
+    } else {
+        assert_eq!(frame("A.CSS"), SideBytes::Present(b"lower".to_vec()));
+    }
+}
+
 /// I7: a turn with no checkpoint (its start out of time) has no "after"
 /// point and no "before", each with why; the next turn's "before" is the
 /// project as that turn left it, and compares with any point kept.
