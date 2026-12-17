@@ -2160,8 +2160,9 @@ impl Store {
     /// listed); nothing is moved. Only reads.
     ///
     /// # Errors
-    /// [`StoreError::CheckpointNotFound`] (no such run), project and DB
-    /// errors.
+    /// [`StoreError::CheckpointNotFound`] (no such run),
+    /// `TurnNotUndoable("linked")` when the project's `turns` is a link or
+    /// cannot be listed, project and DB errors.
     pub fn turn_points(&self, run_id: &str) -> Result<Vec<TurnPoint>> {
         if !is_safe_id(run_id) {
             return Err(StoreError::CheckpointNotFound);
@@ -2178,10 +2179,21 @@ impl Store {
             .into_iter()
             .chain([Ck::legacy(&root.dir)])
         {
-            let Folder::Turns(dir) = turns_folder(&ck) else {
-                continue;
+            // The project's own `turns` a link, or not to be listed: said
+            // so, never taken for no turn. An old one is never read then
+            // (as its move does not).
+            let listed = match turns_folder(&ck) {
+                Folder::Absent => continue,
+                Folder::Turns(dir) => records_in(&ck, &dir),
+                Folder::Linked => None,
             };
-            for (run, record) in records_in(&ck, &dir).unwrap_or_default() {
+            let Some(listed) = listed else {
+                if ck.is_legacy() {
+                    continue;
+                }
+                return Err(StoreError::TurnNotUndoable("linked"));
+            };
+            for (run, record) in listed {
                 // An old store two projects shared holds the other's too.
                 let theirs = ck.is_legacy() && record.project_id != project_id;
                 if !theirs && seen.insert(run.clone()) {
@@ -2249,7 +2261,8 @@ impl Store {
     /// link followed below the store and hashed again ([`load`]).
     /// `Unavailable` when the point cannot be shown, the file is over 25 MB
     /// there, or its blob is gone or not what was saved: never other bytes.
-    /// `Absent` when the point has no such file. Only reads.
+    /// `Absent` when the point has no file of that name, spelled as there
+    /// (as [`Self::points_diff`] lists it). Only reads.
     ///
     /// # Errors
     /// As [`Self::points_diff`].
@@ -2257,14 +2270,10 @@ impl Store {
         let Ok((ck, files)) = self.point_at(run_id, point)? else {
             return Ok(SideBytes::Unavailable);
         };
-        // The path as asked first: a point may hold two names alike in
-        // case only (`A.html` and `a.html` on a case-sensitive disk).
-        let key = name_key(path);
-        let Some(file) = files
-            .iter()
-            .find(|f| f.path == path)
-            .or_else(|| files.iter().find(|f| name_key(&f.path) == key))
-        else {
+        // The path as `points_diff` lists it, spelled as the point holds
+        // it: a name changed in case only between two points is deleted
+        // at one and added at the other, never the other name's bytes.
+        let Some(file) = files.iter().find(|f| f.path == path) else {
             return Ok(SideBytes::Absent);
         };
         // A file over 25 MB names no blob (an empty digest): not loaded.

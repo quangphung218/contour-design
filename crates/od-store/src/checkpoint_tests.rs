@@ -3147,6 +3147,14 @@ fn a_turn_whose_manifests_do_not_fit_still_undoes() {
         "{:?}",
         manifests_listed(&c)
     );
+    // The record still names them: its points are gone, said so.
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (run.clone(), PointSide::After, Some(NoPoint::Gone), false),
+            (run.clone(), PointSide::Before, Some(NoPoint::Gone), false),
+        ]
+    );
     unwrap(c.store.undo_turn(&run, None));
     assert_eq!(c.read("a.css").as_deref(), Some(&b"v0"[..]));
 }
@@ -3219,7 +3227,7 @@ fn a_point_whose_blob_changed_shows_not_available() {
         SideBytes::Present(b"v1".to_vec())
     );
     assert_eq!(
-        side("A.CSS", &before(&run)),
+        side("a.css", &before(&run)),
         SideBytes::Present(b"v0".to_vec())
     );
     assert_eq!(side("big.bin", &after(&run)), SideBytes::Unavailable);
@@ -3530,4 +3538,86 @@ fn a_turn_in_both_stores_is_listed_once_from_its_own() {
             (run.clone(), PointSide::Before, None, false),
         ]
     );
+}
+
+/// A turn undone, and done again, keeps both its points: they are the
+/// project as the turn found it and left it, whatever was done since.
+#[test]
+fn an_undone_turn_keeps_its_points() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Undone
+    );
+    let shown = vec![
+        (run.clone(), PointSide::After, None, false),
+        (run.clone(), PointSide::Before, None, false),
+    ];
+    assert_eq!(points(&c, &run), shown);
+    assert_eq!(
+        unwrap(c.store.point_side_file(&run, &after(&run), "index.html")),
+        SideBytes::Present(b"<p>after</p>".to_vec())
+    );
+    unwrap(c.store.redo_turn(&run, None));
+    assert_eq!(points(&c, &run), shown);
+}
+
+/// A name changed in case only between two points is deleted at one and
+/// added at the other; each point reads only the name it holds, never the
+/// other's bytes.
+#[test]
+fn a_name_changed_in_case_between_points_reads_only_as_each_holds_it() {
+    let mut c = Case::new();
+    c.put("A.html", b"<p>a</p>");
+    let run = c.turn(|c| {
+        unwrap(fs::rename(c.dir.join("A.html"), c.dir.join("a.html")));
+        c.put("a.html", b"<p>b</p>");
+    });
+    let changes = unwrap(c.store.points_diff(&run, &before(&run), &after(&run)));
+    assert_eq!(
+        changes,
+        Ok(vec![
+            PointChange {
+                path: "A.html".into(),
+                kind: ChangeKind::Deleted,
+                too_large: false,
+            },
+            PointChange {
+                path: "a.html".into(),
+                kind: ChangeKind::Added,
+                too_large: false,
+            },
+        ])
+    );
+    let side = |point: &Point, path: &str| unwrap(c.store.point_side_file(&run, point, path));
+    assert_eq!(side(&after(&run), "A.html"), SideBytes::Absent);
+    assert_eq!(side(&before(&run), "a.html"), SideBytes::Absent);
+    assert_eq!(
+        side(&after(&run), "a.html"),
+        SideBytes::Present(b"<p>b</p>".to_vec())
+    );
+    assert_eq!(
+        side(&before(&run), "A.html"),
+        SideBytes::Present(b"<p>a</p>".to_vec())
+    );
+}
+
+/// The project's `turns` made a link: the points are refused as linked,
+/// never listed as none; nothing it points to is read.
+#[cfg(unix)]
+#[test]
+fn a_turns_folder_that_is_a_link_lists_no_points_and_says_so() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let run = c.turn(|c| c.put("a.css", b"v1"));
+    let turns = c.ck().dir().join(TURNS);
+    let moved = c.ck().dir().join("turns-elsewhere");
+    unwrap(fs::rename(&turns, &moved));
+    unwrap(std::os::unix::fs::symlink(&moved, &turns));
+    assert!(matches!(
+        c.store.turn_points(&run),
+        Err(StoreError::TurnNotUndoable("linked"))
+    ));
 }

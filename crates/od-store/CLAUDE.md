@@ -96,7 +96,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     A turn whose manifests do not fit loses them and keeps its undo. A record from before #602 names none and acts
     as before. The points (`turn_points`, `points_diff`, `point_side_file`) only read. Each manifest and blob is
     hashed again: one that does not match is "not available", never other bytes. A point with no manifest is listed
-    with why (running, not saved, from before #602, gone), never an error.
+    with why (running, not saved, from before #602, gone), never an error. A `turns` that is a link is refused.
     - `src/checkpoint_tests.rs::a_sweep_keeps_every_blob_a_kept_manifest_names`, `::manifest_bytes_count_toward_the_limit`,
       `::a_record_from_before_602_has_no_points` (fixture `tests/fixtures/checkpoints-before-602`),
       `::each_point_is_the_project_as_it_was` (property), `::a_turn_whose_manifests_do_not_fit_still_undoes`,
