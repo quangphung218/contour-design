@@ -1537,8 +1537,11 @@ async fn a_decks_diff_names_the_slides_changed() {
 /// 328 ms for "every line" against 60 ms on a Mac): it is held to
 /// [`DIFF_BUDGET`] plus three times the slowest work that is not the
 /// search, as measured in the same run ("every line": both versions read,
-/// 5,000 rows built and sent). Without its deadline the last shape takes
-/// ten times its budget.
+/// 5,000 rows built and sent). That mark is timed again right before each
+/// try of each shape, so a load that comes or goes between them slows
+/// both (the gate's `make check` once took "shuffled" to 389 ms against a
+/// mark taken earlier, with a limit of 386 ms). Without its deadline the
+/// last shape takes ten times its budget.
 ///
 /// [`DIFF_BUDGET`]: od_server::version_diff::DIFF_BUDGET
 #[tokio::test]
@@ -1587,7 +1590,8 @@ async fn a_two_megabyte_page_diffs_within_its_budget() {
             .collect::<String>()
     };
     let (shuffled_a, shuffled_b) = (shuffled(1), shuffled(2));
-    let mut mark = None;
+    // The "every line" request, timed before each try of every shape.
+    let mut mark_req: Option<(axum::Router, String)> = None;
     for (name, first, second, deck) in [
         ("every line", &first, every, false),
         ("a few lines", &first, few, false),
@@ -1605,15 +1609,38 @@ async fn a_two_megabyte_page_diffs_within_its_budget() {
             app.clone().oneshot(get()).await.unwrap().status(),
             StatusCode::OK
         );
-        // The fastest of three: a pause of the runner's own is not the diff's.
+        let (mark_app, mark_url) = mark_req
+            .get_or_insert_with(|| (app.clone(), url.clone()))
+            .clone();
+        let time_mark = || async {
+            let started = std::time::Instant::now();
+            let res = mark_app
+                .clone()
+                .oneshot(Request::get(mark_url.as_str()).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let _ = res.into_body().collect().await.unwrap();
+            started.elapsed()
+        };
+        // The fastest of three, each against the mark timed just before
+        // it: a pause of the runner's own is not the diff's.
         let mut took = std::time::Duration::MAX;
+        let mut limit = std::time::Duration::MAX;
+        let mut over = std::time::Duration::MAX;
         let mut d = None;
         for _ in 0..3 {
+            let mark = time_mark().await;
             let started = std::time::Instant::now();
             let res = app.clone().oneshot(get()).await.unwrap();
             let status = res.status();
             let body = res.into_body().collect().await.unwrap().to_bytes();
-            took = took.min(started.elapsed());
+            let this = started.elapsed();
+            let this_limit = od_server::version_diff::DIFF_BUDGET + mark * 3;
+            // The try nearest its own limit (or furthest under it).
+            let this_over = this.saturating_sub(this_limit);
+            if this_over < over || (this_over == over && this < took) {
+                (took, limit, over) = (this, this_limit, this_over);
+            }
             assert_eq!(status, StatusCode::OK);
             d = Some(serde_json::from_slice::<od_contracts::VersionDiffResponse>(&body).unwrap());
         }
@@ -1626,8 +1653,6 @@ async fn a_two_megabyte_page_diffs_within_its_budget() {
             d.rows.len() <= od_server::version_diff::MAX_ROWS + 1,
             "{name}"
         );
-        let mark = *mark.get_or_insert(took);
-        let limit = od_server::version_diff::DIFF_BUDGET + mark * 3;
         eprintln!(
             "{name}: {} rows in {took:?} (limit {limit:?})",
             d.rows.len()
