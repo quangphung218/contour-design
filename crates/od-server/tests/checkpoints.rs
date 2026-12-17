@@ -1904,3 +1904,381 @@ async fn a_running_turns_points_read_nothing_until_it_ends() {
     }
     assert_eq!(raw_get(&d, &frame("after", &scope), None).await.0, 409);
 }
+
+/// Every file of the project folder by its path, with its bytes: the
+/// project's own record (`.open-design`), the pages' histories
+/// (`.file-versions`, a Restore version each undo writes) and a temp file
+/// a write stopped by a crash leaves (`.od-tmp-*`) are the app's, not the
+/// project's.
+fn project_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if [".open-design", ".file-versions"].contains(&name.as_str())
+                || name.starts_with(".od-tmp-")
+            {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let rel = path.strip_prefix(root).unwrap().to_string_lossy();
+                out.push((rel.replace('\\', "/"), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// `files` as [`project_files`] lists them.
+fn listed(files: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<_> = files
+        .iter()
+        .map(|(p, b)| ((*p).to_owned(), b.to_vec()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The project after [`three_turns`] kept at the first turn's start, but
+/// `styles.css` changed by hand (`styles`).
+fn at_first_start(styles: &[u8]) -> Vec<(String, Vec<u8>)> {
+    listed(&[
+        ("index.html", b"<p>before</p>"),
+        ("old.html", b"<p>old</p>"),
+        ("styles.css", styles),
+    ])
+}
+
+/// The keep turns' records in the project's checkpoint store.
+fn keep_records(d: &Daemon, project: &str) -> Vec<Value> {
+    let turns = d.data.join("checkpoints").join(project).join("turns");
+    let mut out: Vec<Value> = std::fs::read_dir(&turns)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("keep-"))
+        .map(|e| serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap())
+        .collect();
+    out.sort_by_key(|r| r["runId"].as_str().unwrap().to_owned());
+    out
+}
+
+/// #602 PR 6: Keep at a point over HTTP. The plan lists what the keep
+/// writes and the file it leaves (changed by hand since the last turn),
+/// and changes nothing; the keep is a new turn, `keep-<uuid>`, that writes
+/// the plan, leaves that file and lists it; its Undo through `…/undo`
+/// (found by its record, with no message) puts back the project byte for
+/// byte as it was before the keep, and Redo the point again.
+#[tokio::test]
+async fn a_point_is_kept_over_http_and_undone() {
+    let d = daemon().await;
+    let (project, dir, [r1, _, r3]) = three_turns(&d).await;
+    std::fs::write(dir.join("styles.css"), "p{color:blue}").unwrap();
+    let was = project_files(&dir);
+    let point = format!("{r1}:before");
+
+    let plan_url = format!("/api/runs/{r3}/checkpoint/keep?point={point}");
+    let (_, headers, _) = raw_get(&d, &plan_url, None).await;
+    assert_eq!(headers["cache-control"], "no-store");
+    let plan = d.get_json(&plan_url).await;
+    assert_eq!(plan["point"], point.as_str(), "{plan}");
+    let mut writes: Vec<(String, String)> = plan["writes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            assert_eq!(c["tooLarge"], false, "{c}");
+            (
+                c["path"].as_str().unwrap().to_owned(),
+                c["kind"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    writes.sort();
+    let want: Vec<(String, String)> = [
+        ("hand.css", "deleted"),
+        ("img/hero.png", "deleted"),
+        ("index.html", "modified"),
+        ("old.html", "added"),
+    ]
+    .iter()
+    .map(|(p, k)| ((*p).to_owned(), (*k).to_owned()))
+    .collect();
+    assert_eq!(writes, want, "{plan}");
+    assert_eq!(
+        plan["left"],
+        json!([{"path": "styles.css", "reason": "changed_since"}])
+    );
+    assert_eq!(project_files(&dir), was, "the plan changed the project");
+    assert!(keep_records(&d, &project).is_empty());
+
+    let (status, kept) = post(&d, &format!("/api/runs/{r3}/keep?point={point}")).await;
+    assert_eq!(status, 200, "{kept}");
+    let keep = kept["runId"].as_str().unwrap().to_owned();
+    assert!(keep.starts_with("keep-"), "{kept}");
+    assert_eq!(kept["projectId"], project.as_str());
+    assert_eq!(kept["state"], "done", "{kept}");
+    assert_eq!(
+        kept["skipped"],
+        json!([{"path": "styles.css", "reason": "changed_since"}])
+    );
+    assert_eq!(project_files(&dir), at_first_start(b"p{color:blue}"));
+    assert!(
+        trashed(&d).iter().any(|b| b == HERO),
+        "hero.png in the trash"
+    );
+    let cp = d.get_json(&format!("/api/runs/{keep}/checkpoint")).await;
+    assert_eq!(cp["state"], "done", "{cp}");
+
+    let (status, undone) = post(&d, &format!("/api/runs/{keep}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(undone["state"], "undone", "{undone}");
+    assert_eq!(project_files(&dir), was, "undo of the keep");
+    let (status, redone) = post(&d, &format!("/api/runs/{keep}/redo")).await;
+    assert_eq!(status, 200, "{redone}");
+    assert_eq!(project_files(&dir), at_first_start(b"p{color:blue}"));
+
+    // A keep with nothing to write is refused, why said, no turn made:
+    // only the file changed by hand differs, then nothing.
+    let again = format!("/api/runs/{r3}/keep?point={point}");
+    for (styles, why) in [(None, "changed_since"), (Some("body{}"), "same")] {
+        if let Some(styles) = styles {
+            std::fs::write(dir.join("styles.css"), styles).unwrap();
+        }
+        let before = project_files(&dir);
+        let (status, body) = post(&d, &again).await;
+        assert_eq!(status, 409, "{why}: {body}");
+        assert_eq!(body["error"]["code"], "TURN_NOT_UNDOABLE");
+        assert_eq!(body["error"]["params"]["reason"], why, "{body}");
+        assert_eq!(project_files(&dir), before, "{why}");
+    }
+    assert_eq!(keep_records(&d, &project).len(), 1);
+}
+
+/// I6 (#602): a keep while a run of the project goes is refused (409
+/// `running`), with nothing changed and no keep turn made, as an undo
+/// is; once the run ends the same keep goes.
+#[tokio::test]
+async fn keep_while_a_run_goes_is_refused() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, true));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    // The first turn does not wait.
+    std::fs::write(d.mocks.join("go"), "").unwrap();
+    let r1 = run_turn(&d, &project, &conversation).await;
+    std::fs::remove_file(d.mocks.join("go")).unwrap();
+    std::fs::remove_file(d.mocks.join("wrote")).unwrap();
+    let point = format!("{r1}:before");
+    let keep = format!("/api/runs/{r1}/keep?point={point}");
+
+    let r2 = d
+        .start(json!({"agentId": "claude", "projectId": project,
+                      "conversationId": conversation, "message": "again"}))
+        .await
+        .run_id;
+    let wrote = d.mocks.join("wrote");
+    until("the agent wrote", || wrote.exists()).await;
+    let was = project_files(&dir);
+    let (status, body) = post(&d, &keep).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "TURN_NOT_UNDOABLE");
+    assert_eq!(body["error"]["params"]["reason"], "running");
+    assert_eq!(project_files(&dir), was);
+    assert!(keep_records(&d, &project).is_empty());
+
+    std::fs::write(d.mocks.join("go"), "").unwrap();
+    d.events(&r2, None).await;
+    d.settled_messages(&project, &conversation).await;
+    let (status, kept) = post(&d, &keep).await;
+    assert_eq!(status, 200, "{kept}");
+    assert_eq!(
+        project_files(&dir),
+        listed(&[
+            ("index.html", b"<p>before</p>"),
+            ("old.html", b"<p>old</p>"),
+            ("styles.css", b"body{}"),
+        ])
+    );
+}
+
+/// I6 (#602): a keep cut short (the app stopped as it wrote `index.html`,
+/// here a panic in its worker) loses nothing: its record waits
+/// (`redoing`), the next keep of the same point finishes it as the same
+/// turn, and its Undo puts back the project as it was before the first
+/// keep.
+#[tokio::test]
+async fn a_keep_cut_short_finishes_on_keep_again() {
+    let d = daemon().await;
+    let (project, dir, [r1, _, r3]) = three_turns(&d).await;
+    let was = project_files(&dir);
+    let keep = format!("/api/runs/{r3}/keep?point={r1}:before");
+    let page = dir.join("index.html");
+    od_store::files::agent_hook::arm(&page, 1, || panic!("the app stops (test)"));
+    let (status, body) = post(&d, &keep).await;
+    assert!(
+        !od_store::files::agent_hook::armed(&page),
+        "the keep never wrote index.html"
+    );
+    assert_eq!(status, 500, "{body}");
+    let records = keep_records(&d, &project);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let cut = records[0]["runId"].as_str().unwrap().to_owned();
+    assert_eq!(records[0]["state"], "redoing", "{records:?}");
+    assert_eq!(
+        std::fs::read(&page).unwrap(),
+        b"<p>two</p>",
+        "index.html written"
+    );
+    // A point not kept in the project finishes nothing.
+    let cut_short = project_files(&dir);
+    let (status, body) = post(&d, &format!("/api/runs/{r3}/keep?point=nope:before")).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(
+        project_files(&dir),
+        cut_short,
+        "the keep cut short was finished"
+    );
+    assert_eq!(keep_records(&d, &project)[0]["state"], "redoing");
+
+    let (status, kept) = post(&d, &keep).await;
+    assert_eq!(status, 200, "{kept}");
+    assert_eq!(kept["runId"], cut.as_str(), "a second keep turn was made");
+    assert_eq!(kept["state"], "done", "{kept}");
+    assert_eq!(keep_records(&d, &project).len(), 1);
+    assert_eq!(project_files(&dir), at_first_start(b"body{}"));
+
+    let (status, undone) = post(&d, &format!("/api/runs/{cut}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(project_files(&dir), was, "undo of the keep cut short");
+}
+
+/// #602 PR 6: a keep and its plan act only in the run's project, and only
+/// for the app. A point of another project's turn, of no turn, or a run
+/// that is none is a 404; a name that is not a point's a 400; a `POST`
+/// from another page or a sandboxed frame (`Origin: null`) is refused
+/// before it, as an undo's; a plan reads nothing for a sandboxed frame.
+/// None changes a file of either project.
+#[tokio::test]
+async fn a_keep_of_another_projects_point_or_from_another_page_changes_nothing() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (mine, conversation) = d.project().await;
+    let dir = project_dir(&d, &mine);
+    seed(&dir);
+    let run = run_turn(&d, &mine, &conversation).await;
+    let (theirs, their_conversation) = d.project().await;
+    let their_dir = project_dir(&d, &theirs);
+    seed(&their_dir);
+    let other = run_turn(&d, &theirs, &their_conversation).await;
+    let (was, their_was) = (project_files(&dir), project_files(&their_dir));
+
+    for (run, point, want) in [
+        (run.as_str(), format!("{other}:before"), 404),
+        (other.as_str(), format!("{run}:before"), 404),
+        (run.as_str(), "nope:before".to_owned(), 404),
+        (run.as_str(), "..:before".to_owned(), 404),
+        ("nope", format!("{run}:before"), 404),
+        (run.as_str(), format!("{run}:sideways"), 400),
+        (run.as_str(), run.clone(), 400),
+        (run.as_str(), "abc".to_owned(), 400),
+    ] {
+        let (status, body) = post(&d, &format!("/api/runs/{run}/keep?point={point}")).await;
+        assert_eq!(status, want, "keep {run} {point} {body}");
+        let (status, body) = get_status(
+            &d,
+            &format!("/api/runs/{run}/checkpoint/keep?point={point}"),
+        )
+        .await;
+        assert_eq!(status, want, "plan {run} {point} {body}");
+    }
+    // No point at all: axum's own 400 (plain text), as for a compare.
+    assert_eq!(post(&d, &format!("/api/runs/{run}/keep")).await.0, 400);
+    let (status, _) = get_status(&d, &format!("/api/runs/{run}/checkpoint/keep")).await;
+    assert_eq!(status, 400);
+    let point = format!("{run}:before");
+    let keep = format!("/api/runs/{run}/keep?point={point}");
+    for origin in ["http://evil.example", "null"] {
+        let res = d
+            .http
+            .post(format!("{}{keep}", d.base))
+            .header("origin", origin)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 403, "keep from Origin {origin}");
+    }
+    let plan = format!("/api/runs/{run}/checkpoint/keep?point={point}");
+    assert_eq!(raw_get(&d, &plan, Some("null")).await.0, 403);
+    assert_eq!(project_files(&dir), was);
+    assert_eq!(project_files(&their_dir), their_was);
+    assert!(keep_records(&d, &mine).is_empty());
+    assert!(keep_records(&d, &theirs).is_empty());
+    // The same keep from the app goes.
+    let (status, kept) = post(&d, &keep).await;
+    assert_eq!(status, 200, "{kept}");
+    assert_eq!(project_files(&their_dir), their_was);
+}
+
+/// #602 PR 6, invariant 6: a keep never touches the image of a comment not
+/// sent yet, nor lists it. Uploaded after the first turn, it is in the
+/// baseline once the second ends: the keep of the first turn's start
+/// leaves it where it is, its plan names it nowhere, and the keep's Undo
+/// leaves it too. An image uploaded with no draft (a comment sent) is a
+/// project file: the keep sends it to the trash, as the plan says.
+#[tokio::test]
+async fn a_keep_never_touches_or_lists_an_image_of_a_comment_not_sent() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turns_claude(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let r1 = run_turn(&d, &project, &conversation).await;
+    let draft = upload_comment_image(&d, &project, "pin.png", Some("s1")).await;
+    let sent = upload_comment_image(&d, &project, "sent.png", None).await;
+    let plan_url = format!("/api/runs/{r1}/checkpoint/keep?point={r1}:before");
+    let named = |plan: &Value| -> Vec<String> {
+        ["writes", "left"]
+            .iter()
+            .flat_map(|list| plan[*list].as_array().unwrap().iter())
+            .map(|c| c["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Not in the baseline yet: it would be left as changed by hand.
+    let plan = d.get_json(&plan_url).await;
+    assert!(!named(&plan).contains(&draft), "{plan}");
+    let r2 = run_turn(&d, &project, &conversation).await;
+    // In the baseline now: it would go to the trash.
+    let plan = d.get_json(&plan_url).await;
+    assert!(!named(&plan).contains(&draft), "{plan}");
+    assert!(
+        plan["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["path"] == sent.as_str() && c["kind"] == "deleted"),
+        "{plan}"
+    );
+
+    let (status, kept) = post(&d, &format!("/api/runs/{r2}/keep?point={r1}:before")).await;
+    assert_eq!(status, 200, "{kept}");
+    let touched: Vec<&str> = ["changes", "skipped"]
+        .iter()
+        .flat_map(|list| kept[*list].as_array().unwrap().iter())
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert!(!touched.contains(&draft.as_str()), "{kept}");
+    assert_eq!(std::fs::read(dir.join(&draft)).unwrap(), b"PNGDATA");
+    assert!(!dir.join(&sent).exists(), "{kept}");
+    let keep = kept["runId"].as_str().unwrap().to_owned();
+    let (status, undone) = post(&d, &format!("/api/runs/{keep}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(std::fs::read(dir.join(&draft)).unwrap(), b"PNGDATA");
+    assert_eq!(std::fs::read(dir.join(&sent)).unwrap(), b"PNGDATA");
+}

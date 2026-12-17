@@ -10,8 +10,8 @@ use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use od_contracts::{
-    PointChangeInfo, PointUnavailable, PointsCompare, SideStatus, TurnCheckpoint, TurnDiffResponse,
-    TurnPointInfo, TurnPoints, TurnSide, TurnSideFile,
+    KeepPointPlan, PointChangeInfo, PointUnavailable, PointsCompare, SideStatus, TurnCheckpoint,
+    TurnDiffResponse, TurnPointInfo, TurnPoints, TurnSide, TurnSideFile,
 };
 use od_preview::{encode_path, encode_segment};
 use od_store::{CompareFile, NoPoint, Point, PointSide, SideBytes};
@@ -75,6 +75,83 @@ pub async fn redo(
         .blocking(move |s| s.redo_turn(&id, Some(&follow_slides(None))))
         .await?;
     Ok(ApiJson(checkpoint))
+}
+
+/// `…/keep?point=` and `…/checkpoint/keep?point=` (#602).
+#[derive(Debug, Deserialize)]
+pub struct KeepQuery {
+    point: String,
+}
+
+/// The point a keep goes to: 400 for a name that is not a point's.
+fn keep_point_of(q: &KeepQuery) -> ApiResult<Point> {
+    parse_point(&q.point)
+        .ok_or_else(|| ApiErr::bad_request("point must be <run>:before or <run>:after"))
+}
+
+/// `POST /api/runs/{id}/keep?point=` (#602): puts the project at `point`
+/// of its turns as a new turn, a keep turn (`Store::keep_point`), and
+/// answers its record: run id `keep-<uuid>`, undone and redone through
+/// `…/undo` and `…/redo` as any turn. `id` is any run of the project. A
+/// file changed by hand since Contour last took the project, over 25 MB,
+/// or with no saved bytes at the point is left and listed in `skipped`. A
+/// keep cut short (the app stopped) is finished first, by the next keep of
+/// any point of the project. 404 for a run or point not kept in the
+/// project and 409 `TURN_NOT_UNDOABLE` `running` (a run of the project
+/// goes) change nothing. Any other 409 (`params.reason`: `same`,
+/// `changed_since`, `skipped`, `point`, …) makes no new turn; a keep cut
+/// short it finished stays finished. 400 for a name that is not a
+/// point's.
+pub async fn keep(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<KeepQuery>,
+) -> ApiResult<ApiJson<TurnCheckpoint>> {
+    let point = keep_point_of(&q)?;
+    // The comments on a page's slides follow it, as an undo's do.
+    let checkpoint = state
+        .blocking(move |s| s.keep_point(&id, &point, Some(&follow_slides(None))))
+        .await?;
+    Ok(ApiJson(checkpoint))
+}
+
+/// `GET /api/runs/{id}/checkpoint/keep?point=` (#602): what [`keep`]
+/// would write and leave now (`Store::keep_point_plan`), for Keep to list
+/// the files it leaves before it writes. A plan that writes nothing is a
+/// plan too (the project is the point already, or every file is left).
+/// An image of a comment not sent yet is in neither list (invariant 6):
+/// the keep never touches it.
+/// It reads the project as it is: a keep cut short is not finished first,
+/// as [`keep`] finishes it. Errors as [`keep`]'s, but `running` (a plan is
+/// not refused while a run goes). Only reads: the project is hashed, never
+/// saved.
+pub async fn keep_plan(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<KeepQuery>,
+) -> ApiResult<Response> {
+    let point = keep_point_of(&q)?;
+    let name = point_name(&point);
+    let plan = state
+        .blocking(move |s| s.keep_point_plan(&id, &point))
+        .await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        ApiJson(KeepPointPlan {
+            point: name,
+            writes: plan
+                .writes
+                .into_iter()
+                .map(|c| PointChangeInfo {
+                    path: c.path,
+                    kind: c.kind,
+                    too_large: c.too_large,
+                })
+                .collect(),
+            left: plan.left,
+        }),
+    )
+        .into_response())
 }
 
 /// `GET …/checkpoint/file?path=&side=before|after[&compare=1][&raw=1]`,

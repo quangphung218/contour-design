@@ -213,6 +213,41 @@ fn a_keep_cut_short_finishes_on_keep_again() {
     assert_eq!(disk(&c), was);
 }
 
+/// A keep of a point not kept in the project (no such turn) is refused
+/// before a keep cut short is finished: nothing is written, the cut keep
+/// still waits (`redoing`), and its own keep finishes it.
+#[test]
+fn a_keep_of_an_unknown_point_finishes_no_keep_cut_short() {
+    let mut c = Case::new();
+    let run = turned(&mut c);
+    APPLY_STOPS_AFTER.with(|n| n.set(Some(1)));
+    let cut = c.store.keep_point(&run, &before(&run), None);
+    APPLY_STOPS_AFTER.with(|n| n.set(None));
+    assert!(cut.is_err(), "{cut:?}");
+    let cut_short = disk(&c);
+    let refused = c.store.keep_point(&run, &before("nope"), None);
+    assert!(
+        matches!(refused, Err(StoreError::CheckpointNotFound)),
+        "{refused:?}"
+    );
+    assert_eq!(disk(&c), cut_short, "the keep cut short was finished");
+    let Folder::Turns(turns) = turns_folder(&c.ck()) else {
+        panic!("no turns");
+    };
+    let records = records_in(&c.ck(), &turns).unwrap_or_else(|| panic!("not listed"));
+    assert!(
+        records
+            .iter()
+            .any(|(_, r)| r.kept_from.is_some() && r.state == CheckpointState::Redoing),
+        "the keep cut short no longer waits"
+    );
+    unwrap(c.store.keep_point(&run, &before(&run), None));
+    assert_eq!(
+        disk(&c),
+        files(&[("a.css", b"v0"), ("b.css", b"v0"), ("c.css", b"v0")])
+    );
+}
+
 /// The bytes a keep writes over are saved again before its first write:
 /// a saved blob spoilt on disk since (same size) is made whole, and the
 /// keep's Undo puts the file back.
@@ -270,6 +305,34 @@ fn a_keep_while_a_run_goes_is_refused() {
         c.store.keep_point(&run, &before(&run), None),
         Err(StoreError::TurnNotUndoable("running"))
     ));
+    assert_eq!(disk(&c), was);
+    c.end(&next);
+}
+
+/// A turn that begins while a keep waits for the project's lock (past
+/// its first check) refuses the keep once it holds the lock, nothing
+/// changed.
+#[test]
+fn a_turn_begun_while_a_keep_waits_for_the_lock_refuses_it() {
+    let mut c = Case::new();
+    let run = turned(&mut c);
+    let was = disk(&c);
+    let next = c.message();
+    let (project, begun) = (c.project.clone(), next.clone());
+    BEFORE_KEEP_LOCK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |store: &Store| {
+            store.begin_checkpoint(&project, &begun);
+        }));
+    });
+    let kept = c.store.keep_point(&run, &before(&run), None);
+    assert!(
+        BEFORE_KEEP_LOCK.with(|h| h.borrow().is_none()),
+        "the keep never got to its lock"
+    );
+    assert!(
+        matches!(kept, Err(StoreError::TurnNotUndoable("running"))),
+        "{kept:?}"
+    );
     assert_eq!(disk(&c), was);
     c.end(&next);
 }

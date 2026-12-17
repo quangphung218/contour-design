@@ -102,17 +102,22 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     A keep (`keep_point`) puts the project at a point as a new turn, `keep-<uuid>`. Its record names the point
     (`keptFrom`) and its project: Undo and Redo need no message (`project_of_run` reads the record). It writes a
     file only where the project holds what the baseline holds; else the file changed by hand. It leaves and lists
-    that file, a file over 25 MB, a point's blob gone or not what was saved, and a name two files share. Before
-    its first write it saves every file (`take`), its start manifest and its record (`redoing`). A project not
-    read whole is refused. It writes as a redo does (no link, Restore version, trash). The next keep finishes one
-    cut short, or ends it as it stands when no file it has left is as it found it; meanwhile sweep keeps it and its
-    points are `Running`. Undo puts back the project byte for byte, Redo the point. An undo, redo or keep puts in
-    the baseline only the files it wrote. A removal refused while the file's folder is away is not done.
+    that file, a file over 25 MB, a point's blob gone or not what was saved, and a name two files share. It
+    never writes, trashes or lists an image of a comment not sent yet (a draft upload). Before its first write it
+    saves every file (`take`), its start manifest and its record (`redoing`). A project not read whole is refused.
+    It writes as a redo does (no link, Restore version, trash). The next keep finishes one cut short, or ends it as
+    it stands when no file it has left is as it found it; meanwhile sweep keeps it and its points are `Running`.
+    Undo puts back the project byte for byte, Redo the point. An undo, redo or keep puts in the baseline only the
+    files it wrote. A removal refused while the file's folder is away is not done.
     - `src/keep_point_tests.rs` (`::a_keep_leaves_files_changed_by_hand`, `::a_keep_cut_short_finishes_on_keep_again`,
       `::a_keep_cut_short_then_changed_by_hand_lets_the_next_keep_run`, `::the_plan_acts_by_each_cell_of_now_last_and_point`,
       `::keep_then_undo_puts_back_the_project_byte_for_byte` (property)),
       `src/race_tests.rs::a_folder_swapped_for_a_link_mid_keep_writes_nothing_in_it`,
-      `src/checkpoint_tests.rs::a_removal_refused_while_its_folder_is_away_is_not_done`
+      `src/checkpoint_tests.rs::a_removal_refused_while_its_folder_is_away_is_not_done`,
+      `src/keep_point_tests.rs::a_turn_begun_while_a_keep_waits_for_the_lock_refuses_it`,
+      `::a_keep_of_an_unknown_point_finishes_no_keep_cut_short`,
+      `../od-server/tests/checkpoints.rs::keep_while_a_run_goes_is_refused`, `::a_keep_cut_short_finishes_on_keep_again`,
+      `::a_point_is_kept_over_http_and_undone`, `::a_keep_never_touches_or_lists_an_image_of_a_comment_not_sent`
     - `src/checkpoint_tests.rs::a_sweep_keeps_every_blob_a_kept_manifest_names`, `::manifest_bytes_count_toward_the_limit`,
       `::a_record_from_before_602_has_no_points` (fixture `tests/fixtures/checkpoints-before-602`),
       `::each_point_is_the_project_as_it_was` (property), `::a_turn_whose_manifests_do_not_fit_still_undoes`,

@@ -38,6 +38,8 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
    `unclaimed_draft_uploads`.
    - `tests/drafts.rs::a_draft_image_ships_only_once_a_comment_takes_it`, `::the_handoff_prompt_leaves_draft_images_out`,
      `tests/search.rs::a_draft_image_is_not_searched`
+   - A keep (#602) neither writes, trashes nor lists one (`../od-store/src/checkpoints.rs:Store::without_drafts`):
+     `tests/checkpoints.rs::a_keep_never_touches_or_lists_an_image_of_a_comment_not_sent`
 7. A Manual write claims its draft image in the same step, marked `written` before the page is written; no page is
    written when the mark fails (od-store invariant 11).
    - `tests/drafts.rs::a_manual_write_takes_its_draft_image_in_the_same_step`, `::a_manual_write_whose_images_cannot_be_marked_writes_no_page`

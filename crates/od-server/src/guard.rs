@@ -455,6 +455,8 @@ mod tests {
             "/api/runs/r1/checkpoint/sideways/scope1234/a.css",
             "/api/runs//checkpoint/after/scope1234/a.css",
             "/api/runs/r1/undo",
+            "/api/runs/r1/keep",
+            "/api/runs/r1/checkpoint/keep",
             "/api/runs/r1/checkpoint/after//a.css",
         ] {
             assert!(!is_raw_path(no), "{no}");
