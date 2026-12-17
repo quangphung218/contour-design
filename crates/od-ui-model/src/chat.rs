@@ -248,6 +248,9 @@ pub struct AssistantTurn {
     /// The skills the turn asked for (from the run's answer, or the stored
     /// message), in the order the agent got them.
     pub skills: Vec<od_contracts::TurnSkill>,
+    /// A keep turn's row (#602): what it kept. No agent ran it: it has no
+    /// blocks, and its run (`keep-<uuid>`) undoes it.
+    pub keep: Option<od_contracts::MessageKeep>,
 }
 
 impl Default for AssistantTurn {
@@ -275,6 +278,7 @@ impl AssistantTurn {
             started_at: None,
             ended_at: None,
             skills: Vec::new(),
+            keep: None,
         }
     }
 
@@ -285,6 +289,12 @@ impl AssistantTurn {
         turn.run_id.clone_from(&msg.run_id);
         turn.started_at = msg.started_at;
         turn.ended_at = msg.ended_at;
+        if msg.role == od_contracts::MessageRole::Keep {
+            // Its text is worded by the UI from `keep`, not its `content`.
+            turn.keep.clone_from(&msg.keep);
+            turn.state = TurnState::Succeeded;
+            return turn;
+        }
         turn.skills.clone_from(&msg.skills);
         // Where the next text span starts in `content` (#444).
         let mut at = 0usize;

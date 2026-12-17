@@ -5,8 +5,8 @@ use crate::error::{Result, StoreError};
 use crate::paths::is_safe_id;
 use crate::store::Store;
 use od_contracts::{
-    Conversation, CreateConversationRequest, Message, MessageRole, RunStatus, SessionMode,
-    TurnSkill,
+    Conversation, CreateConversationRequest, Message, MessageKeep, MessageRole, RunStatus,
+    SessionMode, TurnSkill,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
@@ -87,7 +87,7 @@ const INTERRUPTED_MESSAGES: &str = "SELECT id, content, last_run_event_id, run_i
 const CONVERSATION_COLUMNS: &str = "id, project_id, title, session_mode, created_at, updated_at";
 const MESSAGE_COLUMNS: &str = "id, conversation_id, role, content, agent_id, run_id, run_status, \
      last_run_event_id, position, events_json, attachments_json, started_at, ended_at, created_at, \
-     prepared_message, skills_json";
+     prepared_message, skills_json, keep_json";
 
 fn json_list<T: serde::de::DeserializeOwned>(raw: Option<String>) -> Vec<T> {
     raw.and_then(|s| serde_json::from_str(&s).ok())
@@ -228,11 +228,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         id: row.get(0)?,
         conversation_id: row.get(1)?,
-        role: if role == "assistant" {
-            MessageRole::Assistant
-        } else {
-            MessageRole::User
-        },
+        role: role_of(&role),
         content,
         agent_id: row.get(4)?,
         run_id: row.get(5)?,
@@ -246,7 +242,20 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
         created_at: row.get(13)?,
         prepared_message: row.get(14)?,
         skills: json_list(row.get(15)?),
+        keep: row
+            .get::<_, Option<String>>(16)?
+            .and_then(|raw| serde_json::from_str(&raw).ok()),
     })
+}
+
+/// A stored role. Anything but `assistant` and `keep` is a user's, as
+/// before #602.
+fn role_of(raw: &str) -> MessageRole {
+    match raw {
+        "assistant" => MessageRole::Assistant,
+        "keep" => MessageRole::Keep,
+        _ => MessageRole::User,
+    }
 }
 
 fn get_conversation(conn: &Connection, id: &str) -> Result<Option<Conversation>> {
@@ -278,12 +287,12 @@ fn copy_messages(conn: &Connection, from: &str, to: &str, upto: i64) -> Result<(
         "INSERT INTO messages (id, conversation_id, role, content, agent_id, run_id, run_status, \
            last_run_event_id, position, events_json, attachments_json, comment_attachments_json, \
            produced_files_json, feedback_json, started_at, ended_at, created_at, prepared_message, \
-           skills_json, run_incomplete) \
+           skills_json, run_incomplete, keep_json) \
          SELECT lower(hex(randomblob(16))), ?2, role, content, agent_id, run_id, \
            CASE WHEN run_status = 'running' THEN 'canceled' ELSE run_status END, \
            last_run_event_id, position, events_json, attachments_json, comment_attachments_json, \
            produced_files_json, feedback_json, started_at, ended_at, created_at, prepared_message, \
-           skills_json, run_incomplete \
+           skills_json, run_incomplete, keep_json \
          FROM messages WHERE conversation_id = ?1 AND position <= ?3",
         params![from, to, upto],
     )?;
@@ -478,8 +487,9 @@ impl Store {
     /// Creates or replaces a client-authored message's content.
     ///
     /// # Errors
-    /// [`StoreError::BadRequest`] for an unsafe id or a message of another
-    /// conversation; SQLite errors.
+    /// [`StoreError::BadRequest`] for an unsafe id, a message of another
+    /// conversation, or a keep turn's role (only a keep makes one,
+    /// [`Self::add_keep_message`]); SQLite errors.
     pub fn upsert_message(
         &self,
         conversation_id: &str,
@@ -490,6 +500,11 @@ impl Store {
     ) -> Result<Message> {
         if !is_safe_id(id) {
             return Err(StoreError::BadRequest("invalid message id".into()));
+        }
+        if role == MessageRole::Keep {
+            return Err(StoreError::BadRequest(
+                "a keep turn's message is made by its keep".into(),
+            ));
         }
         let now = crate::now_ms();
         self.with_conn(|conn| {
@@ -531,6 +546,95 @@ impl Store {
         })?;
         self.get_message(id)?
             .ok_or_else(|| StoreError::BadRequest("message vanished".into()))
+    }
+
+    /// The row of the keep turn `run_id` (#602) at the end of
+    /// `conversation_id`: role `keep`, `keep` saying what it kept, no run
+    /// status (it never runs, never resumes an agent, and the Projects
+    /// poll does not read it). One per keep in a conversation: asked again,
+    /// the row there is answered as it is.
+    ///
+    /// # Errors
+    /// [`StoreError::BadRequest`] for an id that is not a keep's;
+    /// [`StoreError::ConversationNotFound`]; SQLite errors.
+    pub fn add_keep_message(
+        &self,
+        conversation_id: &str,
+        run_id: &str,
+        content: &str,
+        keep: &MessageKeep,
+    ) -> Result<Message> {
+        if !crate::checkpoints::is_keep_id(run_id) || !is_safe_id(run_id) {
+            return Err(StoreError::BadRequest("not a keep turn".into()));
+        }
+        let now = crate::now_ms();
+        let keep_json = serde_json::to_string(keep)?;
+        let id = self.with_conn(|conn| {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let result =
+                (|| {
+                    let there: Option<String> = conn
+                        .query_row(
+                            "SELECT id FROM conversations WHERE id = ?1",
+                            [conversation_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if there.is_none() {
+                        return Err(StoreError::ConversationNotFound);
+                    }
+                    let made: Option<String> = conn
+                        .query_row(
+                            "SELECT id FROM messages WHERE conversation_id = ?1 AND run_id = ?2 \
+                         AND role = 'keep'",
+                            params![conversation_id, run_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(id) = made {
+                        return Ok(id);
+                    }
+                    let id = uuid::Uuid::new_v4().simple().to_string();
+                    let position = next_position(conn, conversation_id)?;
+                    conn.execute(
+                    "INSERT INTO messages (id, conversation_id, role, content, run_id, position, \
+                     started_at, ended_at, created_at, keep_json) \
+                     VALUES (?1, ?2, 'keep', ?3, ?4, ?5, ?6, ?6, ?6, ?7)",
+                    params![id, conversation_id, content, run_id, position, now, keep_json],
+                )?;
+                    touch_conversation(conn, conversation_id, now)?;
+                    Ok(id)
+                })();
+            match result {
+                Ok(id) => {
+                    conn.execute_batch("COMMIT")?;
+                    Ok(id)
+                }
+                Err(err) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(err)
+                }
+            }
+        })?;
+        self.get_message(&id)?
+            .ok_or_else(|| StoreError::BadRequest("message vanished".into()))
+    }
+
+    /// The conversations a run's message is in: one, or more when a fork
+    /// copied it (oldest first); none for a run of no message.
+    ///
+    /// # Errors
+    /// SQLite errors.
+    pub fn conversations_of_run(&self, run_id: &str) -> Result<Vec<String>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT m.conversation_id, c.created_at FROM messages m \
+                 JOIN conversations c ON c.id = m.conversation_id \
+                 WHERE m.run_id = ?1 ORDER BY c.created_at, m.conversation_id",
+            )?;
+            let rows = stmt.query_map([run_id], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
     }
 
     /// Inserts the user message and the running assistant placeholder in
@@ -1401,5 +1505,102 @@ mod tests {
         assert_eq!(shown(&listed[1].events, &content), shown(&old, &content));
         let one = store.get_message("a1").unwrap_or_default();
         assert_eq!(one.map(|m| m.events), Some(listed[1].events.clone()));
+    }
+
+    /// A keep turn's row (#602): one per keep in a conversation, read back
+    /// with what it kept and no run status; asked again it answers the row
+    /// there. It is never the resume key (`latest_completed_assistant_id`),
+    /// a fork copies it, and no client makes one through `upsert_message`
+    /// nor for a run that is not a keep's.
+    #[test]
+    fn a_keep_row_is_one_per_keep_and_never_an_agents_turn() {
+        let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(DataDir::new(tmp.path())).unwrap_or_else(|e| panic!("{e}"));
+        let (project, conv) = store
+            .create_project(CreateProjectRequest {
+                name: "p".into(),
+                ..CreateProjectRequest::default()
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        store
+            .begin_turn(&NewTurn {
+                prepared_message: None,
+                conversation_id: &conv,
+                user_message_id: "u1",
+                assistant_message_id: "a1",
+                content: "go",
+                attachments: &[],
+                agent_id: "claude",
+                run_id: "r1",
+                skills: &[],
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        store
+            .finish_assistant_message("a1", "done", RunStatus::Succeeded, 1)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let kept = MessageKeep {
+            run_id: "r1".into(),
+            side: od_contracts::TurnSide::Before,
+            written: 2,
+            left: 1,
+        };
+        let row = store
+            .add_keep_message(&conv, "keep-abc", "Kept", &kept)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let again = store
+            .add_keep_message(&conv, "keep-abc", "Kept again", &kept)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(again, row, "asked again: the same row");
+        let listed = store.list_messages(&conv).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(listed.len(), 3);
+        let last = &listed[2];
+        assert_eq!(*last, row);
+        assert_eq!(last.role, MessageRole::Keep);
+        assert_eq!(last.run_id.as_deref(), Some("keep-abc"));
+        assert_eq!(last.run_status, None);
+        assert_eq!(last.content, "Kept");
+        assert_eq!(last.keep.as_ref(), Some(&kept));
+        assert!(listed[..2].iter().all(|m| m.keep.is_none()));
+        assert_eq!(
+            store.latest_completed_assistant_id(&conv).ok().flatten(),
+            Some("a1".to_owned()),
+            "the agent's session still resumes from its own turn"
+        );
+        assert_eq!(
+            store.conversations_of_run("keep-abc").ok(),
+            Some(vec![conv.clone()])
+        );
+        let fork = store
+            .create_conversation(
+                &project.id,
+                CreateConversationRequest {
+                    seed_from_conversation_id: Some(conv.clone()),
+                    ..CreateConversationRequest::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let copied = store
+            .list_messages(&fork.id)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(copied[2].role, MessageRole::Keep);
+        assert_eq!(copied[2].keep.as_ref(), Some(&kept), "a fork copies it");
+        assert_eq!(
+            store.conversations_of_run("keep-abc").ok(),
+            Some(vec![conv.clone(), fork.id.clone()]),
+            "both hold it"
+        );
+        assert!(matches!(
+            store.upsert_message(&conv, "k2", MessageRole::Keep, "x", None),
+            Err(StoreError::BadRequest(_))
+        ));
+        assert!(matches!(
+            store.add_keep_message(&conv, "r1", "x", &kept),
+            Err(StoreError::BadRequest(_))
+        ));
+        assert!(matches!(
+            store.add_keep_message("nope", "keep-abc", "x", &kept),
+            Err(StoreError::ConversationNotFound)
+        ));
+        assert_eq!(store.list_messages(&conv).map(|m| m.len()).ok(), Some(3));
     }
 }

@@ -137,6 +137,11 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `src/checkpoint_tests.rs::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
       `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on`,
       `::an_old_blob_that_is_a_link_or_a_fifo_is_left_and_the_move_finishes`, `::an_old_objects_or_turns_that_is_a_link_stops_no_turn`
+21. A keep turn's row (#602) is a message of role `keep` (`keep_json`: the point, files written and left), made
+    only by `Store::add_keep_message`, one per keep in a conversation. It has no run status and is not `assistant`:
+    never the resume key (`latest_completed_assistant_id`) nor read by the Projects poll. A fork copies it.
+    - `src/chat.rs::a_keep_row_is_one_per_keep_and_never_an_agents_turn`,
+      `tests/store.rs::a_database_from_before_keep_rows_lists_its_turns_and_takes_one`
 
 ## Traps
 - A `0444` manifest does not fail a temp + rename write; make the folder `0555` in tests.

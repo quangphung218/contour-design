@@ -29,19 +29,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log('[e2e:undo-turn]', ...a);
 const json = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-// axe on the open Compare dialog (names from visible text, #599).
-async function axeOn(page, what) {
+// axe on the open Compare dialog (names from visible text, #599), or on
+// `within`.
+async function axeOn(page, what, within = '[data-testid="turn-compare"]') {
   await page.addScriptTag({ path: AXE });
-  const found = await page.evaluate(() => window.axe.run(document.querySelector('[data-testid="turn-compare"]'), {
+  const found = await page.evaluate((sel) => window.axe.run(document.querySelector(sel), {
     runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
     rules: { 'label-content-name-mismatch': { enabled: true } },
     iframes: false,
     resultTypes: ['violations'],
-  }));
+  }), within);
   const bad = found.violations
     .filter((v) => v.impact === 'critical' || v.impact === 'serious' || v.id === 'label-content-name-mismatch')
     .map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`);
-  assert.deepEqual(bad, [], `axe on Compare: ${what}`);
+  assert.deepEqual(bad, [], `axe: ${what}`);
 }
 
 async function until(fn, label, timeout = 30_000) {
@@ -741,6 +742,9 @@ try {
   assert.equal(plan.point, firstEnd, 'the plan is of A\'s point');
   const kept = await (await keepRes).json();
   assert.match(kept.runId, /^keep-/, 'a new turn');
+  // Its row shows in the chat at once, with no reload (#602 PR 7a).
+  assert.equal(kept.message?.runId, kept.runId, 'the answer carries the row');
+  await until(async () => (await page.getByTestId('keep-msg').count()) === 1, 'the keep row shows');
   // The file it left is named after the keep too, and the points are read
   // again; Esc closes.
   const pointsAgain = page.waitForResponse((r) => r.url().endsWith('/checkpoint/points'));
@@ -772,6 +776,36 @@ try {
   const undone = await fetch(`${BASE}/api/runs/${encodeURIComponent(kept.runId)}/undo`, json({}));
   assert.ok(undone.ok, `undo of the keep: ${undone.status}`);
   assert.deepEqual(await projectFiles(), before13, 'the undo puts back every file byte for byte');
+
+  // 14. A keep of a point (#602 PR 7a) is one row in the chat: it names
+  // the point by its turn's number and what it wrote and left, and its
+  // Undo puts the project back as it was before the keep.
+  log('14. a keep row');
+  const conv = (await (await fetch(`${BASE}/api/projects/${project.id}/conversations`)).json()).conversations[0].id;
+  const runs = (await (await fetch(`${BASE}/api/projects/${project.id}/conversations/${conv}/messages`)).json())
+    .messages.filter((m) => m.role === 'assistant').map((m) => m.runId);
+  const beforeKeep = await raw('index.html');
+  const keptRow = await fetch(`${BASE}/api/runs/${runs.at(-1)}/keep?point=${runs[0]}:after&conversation=${conv}`, json({}));
+  assert.equal(keptRow.status, 200, await keptRow.clone().text());
+  assert.match((await raw('index.html')).toString(), /Mock page v1/);
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  // Step 13's keep has its row too.
+  await until(async () => (await page.getByTestId('keep-msg').count()) === 2, 'both keep rows');
+  const keepRow = page.getByTestId('keep-msg').last();
+  assert.equal(await assistant.count(), runs.length, 'the keep row is no agent turn');
+  assert.equal(await keepRow.getByTestId('keep-text').textContent(), 'Kept the project as it was after turn 1');
+  assert.match(await keepRow.getByTestId('keep-counts').textContent(), /^Files written: [1-9]\d*\. Left as they were: \d+\.$/);
+  await page.screenshot({ path: join(OUT, 'keep-row.png') });
+  await axeOn(page, 'a keep row', '[data-testid="keep-msg"]');
+  await keepRow.getByTestId('undo-turn').click();
+  await dialog.waitFor();
+  await dialog.getByTestId('undo-turn-confirm').click();
+  await dialog.getByTestId('undo-turn-done').waitFor();
+  assert.deepEqual(await raw('index.html'), beforeKeep, 'the keep undone from its row');
+  await dialog.getByTestId('undo-turn-cancel').click();
+  await dialog.waitFor({ state: 'detached' });
+  await keepRow.getByTestId('redo-turn').waitFor();
 
   assert.deepEqual(pageErrors, [], 'no page error');
   assert.deepEqual(external, [], 'no request left loopback');

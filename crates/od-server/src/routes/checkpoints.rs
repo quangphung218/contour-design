@@ -10,8 +10,9 @@ use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use od_contracts::{
-    KeepPointPlan, PointChangeInfo, PointUnavailable, PointsCompare, SideStatus, TurnCheckpoint,
-    TurnDiffResponse, TurnPointInfo, TurnPoints, TurnSide, TurnSideFile,
+    CheckpointState, KeepAnswer, KeepPointPlan, Message, MessageKeep, MessageRole, PointChangeInfo,
+    PointUnavailable, PointsCompare, SideStatus, TurnCheckpoint, TurnDiffResponse, TurnPointInfo,
+    TurnPoints, TurnSide, TurnSideFile,
 };
 use od_preview::{encode_path, encode_segment};
 use od_store::{CompareFile, NoPoint, Point, PointSide, SideBytes};
@@ -77,10 +78,12 @@ pub async fn redo(
     Ok(ApiJson(checkpoint))
 }
 
-/// `…/keep?point=` and `…/checkpoint/keep?point=` (#602).
+/// `…/keep?point=[&conversation=]` and `…/checkpoint/keep?point=` (#602).
 #[derive(Debug, Deserialize)]
 pub struct KeepQuery {
     point: String,
+    /// The chat the keep's row goes in ([`keep`]); the plan reads none.
+    conversation: Option<String>,
 }
 
 /// The point a keep goes to: 400 for a name that is not a point's.
@@ -102,17 +105,124 @@ fn keep_point_of(q: &KeepQuery) -> ApiResult<Point> {
 /// `changed_since`, `skipped`, `point`, …) makes no new turn; a keep cut
 /// short it finished stays finished. 400 for a name that is not a
 /// point's.
+///
+/// A keep that wrote gets one row in the chat (#602, PR 7a): a message of
+/// role `keep` naming the point and what it wrote and left, whose run is
+/// the keep's own, so the row undoes it; the answer carries it
+/// (`message`). The chat is `conversation`, a conversation of the run's
+/// project (404 `CONVERSATION_NOT_FOUND` before anything is written),
+/// else the one the run's message is in: none for a run of no message
+/// (an old keep), and 400 before anything is written when a fork holds
+/// it too (which one is not guessed). A refused keep gets no row. A keep
+/// cut short that this one finished gets its own row first, whether this
+/// one writes or is refused. A row that cannot be added is logged: the
+/// project changed.
 pub async fn keep(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<KeepQuery>,
-) -> ApiResult<ApiJson<TurnCheckpoint>> {
+) -> ApiResult<ApiJson<KeepAnswer>> {
     let point = keep_point_of(&q)?;
-    // The comments on a page's slides follow it, as an undo's do.
-    let checkpoint = state
-        .blocking(move |s| s.keep_point(&id, &point, Some(&follow_slides(None))))
+    let asked = q.conversation;
+    let answer = state
+        .blocking(move |s| {
+            let chat = match asked {
+                Some(cid) => {
+                    let project = s.project_of_run(&id)?;
+                    Some(s.get_conversation(&project, &cid)?.id)
+                }
+                None => match s.conversations_of_run(&id)?.as_slice() {
+                    [] => None,
+                    [one] => Some(one.clone()),
+                    _ => {
+                        return Err(od_store::StoreError::BadRequest(
+                            "the run is in more than one chat: give conversation".into(),
+                        ));
+                    }
+                },
+            };
+            let cut_short = s.keeps_cut_short(&id)?;
+            // The comments on a page's slides follow it, as an undo's do.
+            let kept = s.keep_point(&id, &point, Some(&follow_slides(None)));
+            let Some(cid) = chat else {
+                return kept.map(|checkpoint| KeepAnswer {
+                    checkpoint,
+                    message: None,
+                });
+            };
+            for (run, at) in &cut_short {
+                match s.turn_checkpoint(run) {
+                    Ok(c) if c.state != CheckpointState::Redoing => {
+                        add_keep_row(s, &cid, at, &c);
+                    }
+                    _ => {}
+                }
+            }
+            let checkpoint = kept?;
+            let message = add_keep_row(s, &cid, &point, &checkpoint);
+            Ok(KeepAnswer {
+                checkpoint,
+                message,
+            })
+        })
         .await?;
-    Ok(ApiJson(checkpoint))
+    Ok(ApiJson(answer))
+}
+
+/// What a keep's row records: the point, the files it wrote and those it
+/// left ([`keep`]).
+fn keep_summary(point: &Point, checkpoint: &TurnCheckpoint) -> MessageKeep {
+    let left = |path: &str| checkpoint.skipped.iter().any(|s| s.path == path);
+    MessageKeep {
+        run_id: point.run_id.clone(),
+        side: turn_side(point.side),
+        written: checkpoint.changes.iter().filter(|c| !left(&c.path)).count(),
+        left: checkpoint.skipped.len(),
+    }
+}
+
+/// The row's text where no UI words it (a transcript export, an older
+/// app): the point by its turn's number in the chat, every agent or keep
+/// turn counted in chat order, as the chat counts them.
+fn keep_text(messages: &[Message], keep: &MessageKeep) -> String {
+    let side = match keep.side {
+        TurnSide::Before => "before",
+        TurnSide::After => "after",
+    };
+    let turn = messages
+        .iter()
+        .filter(|m| m.role != MessageRole::User)
+        .position(|m| m.run_id.as_deref() == Some(keep.run_id.as_str()))
+        .map_or_else(
+            || "a turn of another chat".to_owned(),
+            |i| format!("turn {}", i + 1),
+        );
+    format!(
+        "Kept the project as it was {side} {turn}. Files written: {}. Left as they were: {}.",
+        keep.written, keep.left
+    )
+}
+
+/// Adds the keep's row to chat `cid` ([`keep`]), or finds the one it
+/// has; logged when it cannot.
+fn add_keep_row(
+    s: &od_store::Store,
+    cid: &str,
+    point: &Point,
+    checkpoint: &TurnCheckpoint,
+) -> Option<Message> {
+    let keep = keep_summary(point, checkpoint);
+    let added = s
+        .list_messages(cid)
+        .map(|messages| keep_text(&messages, &keep))
+        .and_then(|text| s.add_keep_message(cid, &checkpoint.run_id, &text, &keep));
+    match added {
+        Ok(message) => Some(message),
+        Err(e) => {
+            tracing::warn!(run = %checkpoint.run_id, error = %e, "a keep's row was not added to its chat");
+            None
+        }
+    }
 }
 
 /// `GET /api/runs/{id}/checkpoint/keep?point=` (#602): what [`keep`]

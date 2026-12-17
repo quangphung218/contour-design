@@ -141,6 +141,11 @@ CREATE INDEX IF NOT EXISTS idx_messages_runs ON messages(conversation_id,
 CREATE INDEX IF NOT EXISTS idx_messages_newest ON messages(conversation_id,
   created_at DESC, position DESC, role);
 ",
+    // A keep turn's row (#602, role `keep`): the point it put the project
+    // at and what it did (`MessageKeep`). NULL for every other message.
+    r"
+ALTER TABLE messages ADD COLUMN keep_json TEXT;
+",
 ];
 
 /// Tables that must exist after migration. Used by tests.

@@ -1006,6 +1006,9 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .turn-result { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
 .turn-result > .run-status { flex: 0 1 auto; min-width: 0; }
 .turn-result > .run-status.failed, .turn-result > .run-status.stopped { flex: 1 1 auto; }
+/* A keep turn's row (#602): what it kept, then its Undo. */
+.keep-turn-text { display: flex; align-items: center; gap: var(--space-1); margin: 0; }
+.keep-turn > .subtle { margin: 0; }
 .turn-result:has(> .run-status.quiet:only-child) { display: contents; }
 .result-file { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .undo-turn-files, [data-testid="undo-turn-skipped"] { margin: 0; padding-left: var(--space-4); max-height: 240px; overflow: auto; }

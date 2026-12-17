@@ -607,8 +607,13 @@ async fn prepare_and_launch(
                     && st.cwd.as_deref() == Some(cwd_str.as_str())
                     && st.last_message_id == latest
             });
+            // A keep turn's row (#602) is no agent's turn and tells the
+            // agent nothing: as after an undo, it reads the files as they
+            // are. Its role is not `assistant`, so `latest` (the resume
+            // key) never names it either.
             let turns: Vec<TranscriptTurn<'_>> = prior
                 .iter()
+                .filter(|m| m.role != MessageRole::Keep)
                 .map(|m| TranscriptTurn {
                     assistant: m.role == MessageRole::Assistant,
                     content: &m.content,

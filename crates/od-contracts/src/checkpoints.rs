@@ -116,6 +116,18 @@ pub struct TurnCheckpoint {
     pub skipped: Vec<SkippedFile>,
 }
 
+/// `POST /api/runs/{id}/keep?point=` (#602): the keep turn's checkpoint,
+/// and the row it added to the chat (`MessageRole::Keep`), for the chat
+/// to show it at once; none when no chat got one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAnswer {
+    #[serde(flatten)]
+    pub checkpoint: TurnCheckpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<crate::Message>,
+}
+
 /// One side of a file a turn changed (#599: Compare).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
