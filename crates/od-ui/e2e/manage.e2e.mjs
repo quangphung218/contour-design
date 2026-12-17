@@ -161,7 +161,7 @@ try {
   await page.waitForURL('**/onboarding');
   await page.locator('[data-agent="claude"].active').waitFor();
   await page.locator('[data-testid="onboarding-test"] [data-ok="true"]').waitFor({ timeout: 20_000 });
-  assert.match(await page.getByTestId('onboarding-test').textContent(), /Claude Code replied in \d+ ms: 'ok'/);
+  assert.match(await page.getByTestId('onboarding-test').textContent(), /Claude Code is ready/);
   await page.getByTestId('onboarding-byok').click();
   assert.equal(await page.getByTestId('onboarding-continue').isDisabled(), true, 'BYOK continue waits for a saved provider');
   // Azure OpenAI: the resource endpoint, a deployment and its api-version.
@@ -172,7 +172,7 @@ try {
   await page.getByTestId('byok-model').fill('design');
   await page.getByTestId('byok-api-version').fill('2025-01-01-preview');
   await page.getByTestId('byok-test').click();
-  await page.getByTestId('byok-test-result').getByText(/Connected\. Replied in \d+ ms: 'ok'/).waitFor();
+  await page.getByTestId('byok-test-result').getByText(/^Connected\.$/).waitFor();
   assert.equal(providerSeen.at(-1), 'POST /openai/deployments/design/chat/completions?api-version=2025-01-01-preview api-key az-e2e-good');
   // Saved with its version; an emptied field clears it on the next save.
   await page.getByTestId('byok-save').click();
@@ -198,7 +198,7 @@ try {
   await page.getByTestId('byok-test-result').getByText('Authentication failed').waitFor();
   await page.getByTestId('byok-key').fill('sk-e2e-good');
   await page.getByTestId('byok-test').click();
-  await page.getByTestId('byok-test-result').getByText(/Connected\. Replied in \d+ ms: 'ok'/).waitFor();
+  await page.getByTestId('byok-test-result').getByText(/^Connected\.$/).waitFor();
   await page.getByTestId('byok-fetch-models').click();
   await page.getByTestId('byok-models-state').getByText('Fetched 2 models.').waitFor();
   await page.getByTestId('onboarding-local').click();

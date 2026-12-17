@@ -5,7 +5,7 @@
 // a message sent as the Studio is left is not back in its composer, and a
 // button that opens a page (quick menu, Generate) leaves once its click
 // is done, and a dialog's own Cancel, × and backdrop close it with no page
-// error (New project, instructions, Link local code). New Design, New
+// error (New project, instructions, Link a code folder). New Design, New
 // Conversation, Back and Forward work from their keys and from the desktop
 // menu (`od:menu`), ask first over a comment not sent, and one press seen
 // by both goes back once (#451). A screen's tasks
@@ -275,9 +275,9 @@ try {
     if (!(await page.getByTestId('link-local-code').isVisible())) await page.getByTestId('plus-menu').click();
     await page.getByTestId('link-local-code').click();
   };
-  await closesClean(linkFolder, 'folder-dialog', button('Cancel'), 'Link local code ▸ Cancel');
-  await closesClean(linkFolder, 'folder-dialog', button('Close'), 'Link local code ▸ ×');
-  await closesClean(linkFolder, 'folder-dialog', backdrop, 'Link local code ▸ backdrop');
+  await closesClean(linkFolder, 'folder-dialog', button('Cancel'), 'Link a code folder ▸ Cancel');
+  await closesClean(linkFolder, 'folder-dialog', button('Close'), 'Link a code folder ▸ ×');
+  await closesClean(linkFolder, 'folder-dialog', backdrop, 'Link a code folder ▸ backdrop');
 
   // #451: New Design, New Conversation, Back and Forward from their keys
   // and from the desktop menu (`od:menu`), through the leave guard.

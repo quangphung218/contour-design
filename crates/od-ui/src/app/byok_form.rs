@@ -39,15 +39,14 @@ pub fn agent_timed_out_on_mac(v: &Value, mac: bool) -> bool {
 #[must_use]
 pub fn describe_test(v: &Value, mac: bool) -> (bool, String) {
     let ms = v["latencyMs"].as_u64().unwrap_or(0).to_string();
-    let sample = v["sample"].as_str().unwrap_or_default();
     let detail = v["detail"].as_str().unwrap_or_default();
     let model = v["model"].as_str().unwrap_or_default();
     let name = v["agentName"].as_str().unwrap_or_default();
     if v["ok"] == true {
         let text = if name.is_empty() {
-            tf(T::TestSuccessApi, &[&ms, sample])
+            t(T::TestSuccessApi).to_owned()
         } else {
-            tf(T::TestSuccessCli, &[name, &ms, sample])
+            tf(T::TestSuccessCli, &[name])
         };
         return (true, text);
     }
@@ -321,7 +320,6 @@ pub fn ByokForm(#[prop(optional, into)] on_saved: Option<Callback<()>>) -> impl 
                     {move || key_missing().then(|| view! { <span class="muted" id=KEY_REQUIRED_ID data-testid="byok-key-required">{t(T::ApiKeyRequired)}</span> })}
                     {move || cleaned.get().then(|| view! { <span class="muted">{t(T::ApiKeyCleaned)}</span> })}
                     {move || shape_warning().then(|| view! { <span class="warning-text">{t(T::ApiKeyShape)}</span> })}
-                    <span class="muted">{t(T::ApiKeyLocalHint)}</span>
                 </label>
             </Show>
             <Show when=azure>
@@ -391,5 +389,20 @@ mod tests {
             &json!({ "ok": false, "kind": "unknown", "agentName": "Codex" }),
             true
         ));
+    }
+
+    /// A passed test says only that it works: no reply time and no sample
+    /// of the reply (#606).
+    #[test]
+    fn a_passed_test_says_it_works_and_nothing_else() {
+        let agent =
+            json!({ "ok": true, "latencyMs": 4_036, "sample": "ok", "agentName": "Claude Code" });
+        let (ok, text) = describe_test(&agent, true);
+        assert!(ok);
+        assert_eq!(text, "Claude Code is ready");
+        let byok = json!({ "ok": true, "latencyMs": 812, "sample": "ok" });
+        let (ok, text) = describe_test(&byok, false);
+        assert!(ok);
+        assert_eq!(text, "Connected.");
     }
 }
