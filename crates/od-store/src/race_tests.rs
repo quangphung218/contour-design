@@ -610,3 +610,40 @@ fn the_checkpoint_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it() {
         },
     );
 }
+
+/// #602 (I4): the folder a keep writes in is swapped for a link while the
+/// project is put at a point: nothing outside is written or trashed. Each
+/// try starts from the turn's end again, the baseline with it.
+#[test]
+fn a_folder_swapped_for_a_link_mid_keep_writes_nothing_in_it() {
+    let case = Case::new();
+    std::fs::write(case.outside.join("a.css"), b"after").unwrap();
+    std::fs::write(case.outside.join("b.css"), b"added").unwrap();
+    let (store, run) = turn_over(&case);
+    let baseline = case
+        .proj
+        .join(store_rel(&case, &store))
+        .join("baseline.json");
+    let last = std::fs::read(&baseline).unwrap();
+    let point = crate::Point {
+        run_id: run.clone(),
+        side: crate::PointSide::Before,
+    };
+    case.race(
+        "home",
+        |home| {
+            std::fs::write(home.join("a.css"), b"after").unwrap();
+            std::fs::write(home.join("b.css"), b"added").unwrap();
+            std::fs::write(&baseline, &last).unwrap();
+        },
+        || {
+            store
+                .keep_point(&run, &point, None)
+                .is_ok_and(|cp| cp.skipped.is_empty())
+        },
+        |home| {
+            std::fs::read(home.join("a.css")).is_ok_and(|b| b == b"before")
+                && !home.join("b.css").exists()
+        },
+    );
+}

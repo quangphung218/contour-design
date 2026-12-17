@@ -57,6 +57,13 @@
 //! step is whole on its own, and the bytes of both sides are saved before
 //! the first one, so an undo cut short loses nothing: Undo again finishes
 //! it (a file already as before counts as done).
+//!
+//! Keep ([`Store::keep_point`], #602) puts the project at any point as a
+//! new turn, `keep-<uuid>`, of no run: its changes go from the project now
+//! to the point, written as a redo writes them, and its Undo puts the
+//! project back. A file changed by hand since Contour last took the project
+//! (the baseline) is left. An undo, redo or keep puts in the baseline the
+//! files it wrote ([`patch_baseline`]).
 
 use crate::comment_pages::{Around, SlideFollow, history_current};
 use crate::error::{Result, StoreError};
@@ -297,6 +304,11 @@ struct Record {
     /// The manifest at the turn's end; `None` when its end was not taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end_manifest: Option<String>,
+    /// A keep turn (#602, [`Store::keep_point`]): the point it put the
+    /// project at. Its run id is `keep-<uuid>`, of no run; its project is
+    /// [`Self::project_id`] ([`Store::project_of_run`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept_from: Option<Point>,
 }
 
 impl Record {
@@ -508,6 +520,13 @@ fn now_ns() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+}
+
+/// The run ids of keep turns ([`Store::keep_point`]) start so.
+const KEEP_PREFIX: &str = "keep-";
+
+fn is_keep_id(run_id: &str) -> bool {
+    run_id.starts_with(KEEP_PREFIX)
 }
 
 fn is_digest(d: &str) -> bool {
@@ -1069,12 +1088,14 @@ fn load(ck: &Ck, digest: &str) -> Option<Vec<u8>> {
     (hex::encode(Sha256::digest(&read.bytes)) == digest).then_some(read.bytes)
 }
 
-/// The project's files now, each one's bytes saved. A file stamped as in
-/// `cache` (and changed well before `cache_at_ns`) whose bytes are saved
-/// whole (the blob's size is the file's) is not read again.
+/// The project's files now, each one's bytes saved in `objects`. A file
+/// stamped as in `cache` (and changed well before `cache_at_ns`) whose
+/// bytes are saved whole (the blob's size is the file's) is not read
+/// again. With no `objects`, each file is only hashed, nothing saved (a
+/// keep's plan, [`Store::keep_point_plan`]).
 fn take(
     project: &Path,
-    objects: &Objects,
+    objects: Option<&Objects>,
     cache: &[Entry],
     cache_at_ns: i64,
     deadline: Instant,
@@ -1105,11 +1126,17 @@ fn take(
         let known = cache.get(path.as_str()).filter(|e| {
             !e.large
                 && stamp_trusted(&e.stamp, &stamp, cache_at_ns)
-                && objects.size_of(&e.digest) == Some(stamp.size)
+                && objects.is_none_or(|o| o.size_of(&e.digest) == Some(stamp.size))
         });
+        let read = || match objects {
+            Some(o) => o.keep(project, &path, deadline),
+            None => open_in(project, &path)
+                .map_err(|_| NoCheckpoint::Error)
+                .and_then(|file| hash_copy(file, None, MAX_FILE_BYTES, deadline)),
+        };
         let digest = match known {
             Some(e) => e.digest.clone(),
-            None => match objects.keep(project, &path, deadline) {
+            None => match read() {
                 Ok(Some(d)) => d,
                 // Grown past the limit since the walk: not kept.
                 Ok(None) => {
@@ -1288,7 +1315,10 @@ fn point_files(
     record: &Record,
     side: PointSide,
 ) -> std::result::Result<(String, Vec<PointFile>), NoPoint> {
-    if record.state == CheckpointState::Running {
+    // A keep not done yet (cut short) goes on at the next keep.
+    if record.state == CheckpointState::Running
+        || (record.kept_from.is_some() && record.ended_at.is_none())
+    {
         return Err(NoPoint::Running);
     }
     let named = match side {
@@ -1481,7 +1511,10 @@ fn sweep(ck: &Ck) {
             + named.iter().map(|d| manifest_size(d)).sum::<u64>()
             + points.iter().map(|d| size_of(d)).sum::<u64>();
         let fits = |more: u64| kept.len() < MAX_TURNS_KEPT && bytes + more <= kept_limit();
-        let running = record.state == CheckpointState::Running;
+        // A keep not done yet (cut short) holds the only bytes of what it
+        // wrote over: kept as a turn going is.
+        let running = record.state == CheckpointState::Running
+            || (record.kept_from.is_some() && record.ended_at.is_none());
         if running || fits(with_points) {
             bytes += with_points;
             held.extend(digests);
@@ -1567,8 +1600,6 @@ fn digests_of(record: &Record) -> HashSet<String> {
 // ---------------------------------------------------------------------------
 // Undo and redo, one file.
 
-/// What one file holds now: `Ok(None)` when nothing is there; a link, a
-/// FIFO, a folder or a file too large to compare is `Unreadable`.
 /// Whether a file stamped `now` still holds what it held when the cache
 /// took it stamped `cached`: the same stamp, and its time older than the
 /// cache by [`RACY_NS`] (a disk with coarse times can write it again
@@ -1594,11 +1625,19 @@ fn removal_refused(
     }
 }
 
-fn now_of(project: &Path, name: &str) -> std::result::Result<Option<Vec<u8>>, SkipReason> {
-    now_in(project, name).map(|(now, _)| now)
+/// What is at the project's `name` now, after a removal refused as not
+/// found: its folder gone too (moved away, maybe to come back with the
+/// file in it, as an agent's shell swaps a folder) is not "nothing there".
+fn left_there(project: &Path, name: &str) -> std::result::Result<Option<Vec<u8>>, SkipReason> {
+    match now_in(project, name)? {
+        (None, false) => Err(SkipReason::ChangedSince),
+        (now, _) => Ok(now),
+    }
 }
 
-/// [`now_of`], and whether the file's folder is there.
+/// What one file holds now (`Ok(None)`: nothing there; a link, a FIFO, a
+/// folder or a file too large to compare is `Unreadable`), and whether
+/// the file's folder is there.
 fn now_in(project: &Path, name: &str) -> std::result::Result<(Option<Vec<u8>>, bool), SkipReason> {
     let (dir, file) = match Dir::parent_of(project, Path::new(name)) {
         Ok(found) => found,
@@ -1639,7 +1678,8 @@ pub enum SideBytes {
 }
 
 /// Which side of a turn a point is (#602).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PointSide {
     /// The project as the turn found it.
     Before,
@@ -1648,7 +1688,8 @@ pub enum PointSide {
 }
 
 /// A point Compare can show (#602): the project at one side of one turn.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Point {
     pub run_id: String,
     pub side: PointSide,
@@ -1784,7 +1825,7 @@ impl Store {
                 let cache = read_baseline(&ck);
                 let taken = take(
                     &project,
-                    &objects,
+                    Some(&objects),
                     &cache.files,
                     cache.taken_at_ns,
                     deadline,
@@ -1826,6 +1867,7 @@ impl Store {
             skipped: Vec::new(),
             start_manifest: None,
             end_manifest: None,
+            kept_from: None,
         };
         match start {
             Ok(files) => {
@@ -1942,7 +1984,7 @@ impl Store {
             Ok(objects) => {
                 let taken = take(
                     &project,
-                    &objects,
+                    Some(&objects),
                     &start.files,
                     start.taken_at_ns,
                     Instant::now() + END_BUDGET,
@@ -1996,12 +2038,17 @@ impl Store {
         sweep(&ck);
     }
 
-    /// The project a run belongs to (its message's conversation).
+    /// The project a run belongs to (its message's conversation). A keep
+    /// turn (`keep-<uuid>`, [`Self::keep_point`]) with no message is the
+    /// project whose own store holds its record, as that record names it:
+    /// a message of it, when one is added, is found first and says the
+    /// same.
     ///
     /// # Errors
-    /// [`StoreError::CheckpointNotFound`] for a run of no message.
+    /// [`StoreError::CheckpointNotFound`] for a run of no message and no
+    /// keep turn.
     pub fn project_of_run(&self, run_id: &str) -> Result<String> {
-        self.with_conn(|conn| {
+        let found = self.with_conn(|conn| {
             let found = conn.query_row(
                 "SELECT c.project_id FROM messages m JOIN conversations c ON c.id = m.conversation_id \
                  WHERE m.run_id = ?1 LIMIT 1",
@@ -2009,11 +2056,40 @@ impl Store {
                 |row| row.get::<_, String>(0),
             );
             match found {
-                Ok(id) => Ok(id),
-                Err(rusqlite::Error::QueryReturnedNoRows) => Err(StoreError::CheckpointNotFound),
+                Ok(id) => Ok(Some(id)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
                 Err(e) => Err(e.into()),
             }
-        })
+        })?;
+        match found {
+            Some(id) => Ok(id),
+            None if is_keep_id(run_id) => self.project_of_keep(run_id),
+            None => Err(StoreError::CheckpointNotFound),
+        }
+    }
+
+    /// The project whose own store holds the keep turn `run_id`, a record
+    /// that names that project. Never an old store in a project's folder
+    /// (a keep writes only in the data folder's).
+    fn project_of_keep(&self, run_id: &str) -> Result<String> {
+        if !is_safe_id(run_id) {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let projects: Vec<String> = self.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT id FROM projects")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        projects
+            .into_iter()
+            .find(|id| {
+                self.store_of(id).is_some_and(|ck| {
+                    holds_record(&ck, run_id)
+                        && read_record(&ck, run_id)
+                            .is_ok_and(|r| r.project_id == *id && r.kept_from.is_some())
+                })
+            })
+            .ok_or(StoreError::CheckpointNotFound)
     }
 
     /// The checkpoint of `run_id`'s turn, as it stands. Only reads.
@@ -2388,8 +2464,7 @@ impl Store {
         let root = self.root_for(&project_id)?;
         let project = root.dir.clone();
         // A turn going would take this write for its own.
-        if self.run_going(&project_id) || open_turns().get(&project).is_some_and(|t| !t.is_empty())
-        {
+        if self.turn_going(&project_id, &project) {
             return Err(StoreError::TurnNotUndoable("running"));
         }
         let _guard = self.versions_guard();
@@ -2397,14 +2472,7 @@ impl Store {
         let _held = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let ck = self
-            .checkpoint_store(&project_id, &project, Instant::now() + END_BUDGET)
-            .map_err(|why| {
-                StoreError::TurnNotUndoable(match why {
-                    NoCheckpoint::Slow => "slow",
-                    _ => "error",
-                })
-            })?;
+        let ck = self.store_to_write(&project_id, &project)?;
         // A record that waits in the old store (a blob not to be read
         // whole, #565): as while no move was made.
         if !holds_record(&ck, run_id)
@@ -2413,7 +2481,7 @@ impl Store {
         {
             return Err(StoreError::TurnNotUndoable("error"));
         }
-        let mut record = read_record(&ck, run_id)?;
+        let record = read_record(&ck, run_id)?;
         match (record.state, way) {
             (CheckpointState::Running, _) => return Err(StoreError::TurnNotUndoable("running")),
             (CheckpointState::None, _) => return Err(StoreError::TurnNotUndoable("none")),
@@ -2425,7 +2493,53 @@ impl Store {
         if !matches!(turns_folder(&ck), Folder::Turns(_)) {
             return Err(StoreError::TurnNotUndoable("linked"));
         }
+        let record = self.apply_record(&root, &ck, &project_id, record, way, follow)?;
+        if record.kept_from.is_some() {
+            sweep(&ck);
+        }
+        Ok(record.shown())
+    }
+
+    /// Whether a run of the project goes, or a turn of it is open: an
+    /// undo, redo or keep would be taken for its own.
+    fn turn_going(&self, project_id: &str, project: &Path) -> bool {
+        self.run_going(project_id) || open_turns().get(project).is_some_and(|t| !t.is_empty())
+    }
+
+    /// The project's store for an undo, redo or keep: an old one moved
+    /// first ([`Self::checkpoint_store`]), else refused (`slow`, `error`).
+    fn store_to_write(&self, project_id: &str, project: &Path) -> Result<Ck> {
+        self.checkpoint_store(project_id, project, Instant::now() + END_BUDGET)
+            .map_err(|why| {
+                StoreError::TurnNotUndoable(match why {
+                    NoCheckpoint::Slow => "slow",
+                    _ => "error",
+                })
+            })
+    }
+
+    /// Applies `record` `way` (an undo or a redo; a keep's own writes are
+    /// its first redo), the project's lock held and the record's state
+    /// checked. Returns the record as it now stands, saved.
+    fn apply_record(
+        &self,
+        root: &ProjectRoot,
+        ck: &Ck,
+        project_id: &str,
+        mut record: Record,
+        way: Way,
+        follow: Option<&SlideFollow<'_>>,
+    ) -> Result<Record> {
+        let project = &root.dir;
         let was = record.state;
+        // A keep's first writes (or the rest of one cut short): the files
+        // it left are listed with what these writes leave.
+        let keeping = way == Way::Redo && record.kept_from.is_some() && record.ended_at.is_none();
+        let planned_left = if keeping {
+            std::mem::take(&mut record.skipped)
+        } else {
+            Vec::new()
+        };
         let todo: Vec<(Change, bool)> = acted_order(&record, way)
             .into_iter()
             .map(|(i, writes)| (record.changes[i].clone(), writes))
@@ -2434,16 +2548,27 @@ impl Store {
             Way::Undo => CheckpointState::Undoing,
             Way::Redo => CheckpointState::Redoing,
         };
+        record.skipped.clone_from(&planned_left);
         // Saved before any file changes: one cut short is finished again.
-        write_record(&ck, &record)?;
+        write_record(ck, &record)?;
         let mut applied = Vec::new();
+        // What each file put back now holds, for the baseline.
+        let mut wrote: Vec<(String, Option<String>)> = Vec::new();
         let mut skipped = Vec::new();
         // Files only read (a redo's, that the last undo left): listed, and
         // counted for neither rule below.
         let mut left = Vec::new();
         for (change, writes) in &todo {
+            #[cfg(test)]
+            if APPLY_STOPS_AFTER
+                .with(std::cell::Cell::get)
+                .is_some_and(|n| applied.len() + skipped.len() >= n)
+            {
+                // A crash here: the record as it was saved, nothing after.
+                return Err(StoreError::Io(std::io::Error::other("stopped (test)")));
+            }
             if !*writes {
-                if let Err(reason) = read_only(&project, change, way, &HashSet::new()) {
+                if let Err(reason) = read_only(project, change, way, &HashSet::new()) {
                     left.push(SkippedFile {
                         path: change.path.clone(),
                         reason,
@@ -2451,14 +2576,20 @@ impl Store {
                 }
                 continue;
             }
-            match self.apply_one(&root, &ck, &project_id, change, way, follow) {
-                Ok(()) => applied.push(change.path.clone()),
+            match self.apply_one(root, ck, project_id, change, way, follow) {
+                Ok(()) => {
+                    applied.push(change.path.clone());
+                    wrote.push((change.path.clone(), sides(change, way).1.map(str::to_owned)));
+                }
                 Err(reason) => skipped.push(SkippedFile {
                     path: change.path.clone(),
                     reason,
                 }),
             }
         }
+        // What was put back is what Contour last left there: a keep reads
+        // it so, never as changed by hand.
+        patch_baseline(ck, project, &wrote);
         // Nothing to put back, every file changed since (#569), or only
         // files never put back (over 25 MB, written by the app): the turn
         // stays as it was. A file always left counts for neither: a turn
@@ -2471,7 +2602,8 @@ impl Store {
             .all(|s| s.reason == SkipReason::ChangedSince);
         skipped.extend(left);
         if applied.is_empty() && (todo.is_empty() || all_changed) {
-            return Err(self.nothing_applied(&ck, record, was, way, skipped));
+            let skipped = planned_left.into_iter().chain(skipped).collect();
+            return Err(self.nothing_applied(ck, record, was, way, skipped));
         }
         match way {
             Way::Undo => {
@@ -2483,13 +2615,227 @@ impl Store {
                 record.undone = Vec::new();
             }
         }
-        record.skipped = skipped;
+        record.skipped = planned_left.into_iter().chain(skipped).collect();
+        if keeping {
+            end_keep(ck, project, &mut record);
+        }
         // The files are as they are now: a record that cannot follow is
         // logged; the next Undo or Redo reads them as done already.
-        if let Err(e) = write_record(&ck, &record) {
-            tracing::warn!(run = run_id, error = %e, "the turn's checkpoint cannot record its undo");
+        if let Err(e) = write_record(ck, &record) {
+            tracing::warn!(run = %record.run_id, error = %e, "the turn's checkpoint cannot record its undo");
         }
-        Ok(record.shown())
+        Ok(record)
+    }
+
+    /// Puts the project at `point` (#602) as a new turn, a keep turn: run
+    /// id `keep-<uuid>`, its changes from the project now (D) to the point
+    /// (T), undone and redone as a turn's ([`Self::undo_turn`]). `run_id` is
+    /// any turn of the project (the one whose Compare asks). Refused while
+    /// a run goes, as an undo is; the project's lock held throughout.
+    ///
+    /// A file D and T hold alike (by [`name_key`]) is not touched. One
+    /// they differ by is left as it is and listed ([`keep_plan`]) when it
+    /// changed since Contour last took the project (the baseline, R: a
+    /// file changed by hand), is over 25 MB on a side, has no saved bytes
+    /// at T (gone, or not what was saved), or shares its name with another
+    /// file. Every other one is written as a redo writes ([`Self::apply_one`]):
+    /// over a file only while it holds D's bytes, made only where nothing
+    /// is, sent to the trash, never through a link; a page gets a Restore
+    /// version. Before the first write, every file of D is saved ([`take`]),
+    /// D's manifest and the record (`redoing`) are kept: a keep cut short
+    /// loses nothing, and the next keep (or a Redo of it) finishes it. Once
+    /// done, the project is its end (`end_manifest`), and the baseline names
+    /// what it wrote, nothing else.
+    ///
+    /// # Errors
+    /// [`StoreError::CheckpointNotFound`] (no such run, or the point's turn
+    /// is not kept in that project); `TurnNotUndoable`: `running`, `point`
+    /// (the point cannot be shown), `slow`, `too_large`, `too_many`,
+    /// `error` (the project could not be read whole), `linked`, `same` (the
+    /// project is the point already), `changed_since` or `skipped` (every
+    /// file it would write is left); project, DB and I/O errors before any
+    /// file changed.
+    pub fn keep_point(
+        &self,
+        run_id: &str,
+        point: &Point,
+        follow: Option<&SlideFollow<'_>>,
+    ) -> Result<TurnCheckpoint> {
+        if !is_safe_id(run_id) || !is_safe_id(&point.run_id) {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let project_id = self.project_of_run(run_id)?;
+        let root = self.root_for(&project_id)?;
+        let project = root.dir.clone();
+        if self.turn_going(&project_id, &project) {
+            return Err(StoreError::TurnNotUndoable("running"));
+        }
+        let _guard = self.versions_guard();
+        let lock = project_lock(&project);
+        let _held = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A turn that began while this waited for the lock.
+        if self.turn_going(&project_id, &project) {
+            return Err(StoreError::TurnNotUndoable("running"));
+        }
+        let ck = self.store_to_write(&project_id, &project)?;
+        let turns = match turns_folder(&ck) {
+            Folder::Turns(dir) => dir,
+            Folder::Absent => return Err(StoreError::CheckpointNotFound),
+            Folder::Linked => return Err(StoreError::TurnNotUndoable("linked")),
+        };
+        // A keep cut short goes first: it saved what it writes over, and
+        // the project is not as either side until it is done.
+        let listed = records_in(&ck, &turns).ok_or(StoreError::TurnNotUndoable("linked"))?;
+        for (run, record) in listed {
+            if record.kept_from.is_none()
+                || record.ended_at.is_some()
+                || record.state != CheckpointState::Redoing
+            {
+                continue;
+            }
+            let same = record.kept_from.as_ref() == Some(point);
+            let finished =
+                match self.apply_record(&root, &ck, &project_id, record, Way::Redo, follow) {
+                    // Every file it has yet to write changed by hand since: it
+                    // ends as it stands (its Undo puts back what it wrote), and
+                    // never holds up the keeps after it.
+                    Err(StoreError::TurnNotUndoable(_)) => close_keep(&ck, &project, &run),
+                    finished => finished,
+                };
+            if same {
+                sweep(&ck);
+                return finished.map(|r| r.shown());
+            }
+            if let Err(e) = finished {
+                tracing::warn!(run = %run, error = %e, "a keep cut short cannot be finished");
+            }
+        }
+        let Sides { target, now, last } =
+            self.keep_sides(&ck, &project_id, &project, point, true)?;
+        let (changes, left) = keep_plan(&now, &target, &last, |d| load(&ck, d).is_some());
+        if changes.is_empty() {
+            return Err(StoreError::TurnNotUndoable(if left.is_empty() {
+                "same"
+            } else if left.iter().any(|s| s.reason == SkipReason::ChangedSince) {
+                "changed_since"
+            } else {
+                "skipped"
+            }));
+        }
+        // The project as the keep found it, each blob it names saved and
+        // flushed by `take`: synced before the record names it.
+        let manifests = Manifests::open(&ck).map_err(|_| StoreError::TurnNotUndoable("error"))?;
+        let start_manifest = manifests.keep(&ck, &now);
+        manifests.flush();
+        let record = Record {
+            run_id: format!("{KEEP_PREFIX}{}", uuid::Uuid::new_v4().simple()),
+            project_id: project_id.clone(),
+            started_at: crate::now_ms(),
+            ended_at: None,
+            state: CheckpointState::Redoing,
+            reason: None,
+            overlapped: false,
+            start: None,
+            undone: changes.iter().map(|c| c.path.clone()).collect(),
+            changes,
+            skipped: left,
+            start_manifest,
+            end_manifest: None,
+            kept_from: Some(point.clone()),
+        };
+        // Saved before any file changes, by `apply_record`.
+        let run = record.run_id.clone();
+        match self.apply_record(&root, &ck, &project_id, record, Way::Redo, follow) {
+            Ok(record) => {
+                sweep(&ck);
+                Ok(record.shown())
+            }
+            // Nothing written (every file changed since it was read): no
+            // turn to undo.
+            Err(StoreError::TurnNotUndoable(why)) => {
+                remove_record(&ck, &run);
+                Err(StoreError::TurnNotUndoable(why))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// What [`Self::keep_point`] would write and leave now, for Keep to
+    /// list the files it leaves before it writes. Only reads: the project
+    /// is hashed, never saved; an old store is not moved.
+    ///
+    /// # Errors
+    /// As [`Self::keep_point`], but `same`, `changed_since` and `skipped`:
+    /// those are plans too.
+    pub fn keep_point_plan(&self, run_id: &str, point: &Point) -> Result<KeepPlan> {
+        if !is_safe_id(run_id) || !is_safe_id(&point.run_id) {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let project_id = self.project_of_run(run_id)?;
+        let root = self.root_for(&project_id)?;
+        let ck = self
+            .store_of(&project_id)
+            .ok_or(StoreError::CheckpointNotFound)?;
+        let Sides { target, now, last } =
+            self.keep_sides(&ck, &project_id, &root.dir, point, false)?;
+        let (changes, left) = keep_plan(&now, &target, &last, |d| load(&ck, d).is_some());
+        Ok(KeepPlan {
+            writes: changes
+                .into_iter()
+                .map(|c| PointChange {
+                    kind: c.kind(),
+                    path: c.path,
+                    too_large: false,
+                })
+                .collect(),
+            left,
+        })
+    }
+
+    /// The point a keep goes to (T, its manifest read and hashed again),
+    /// the project now (D: each file's bytes saved when `save`, else only
+    /// hashed) and the baseline (R).
+    fn keep_sides(
+        &self,
+        ck: &Ck,
+        project_id: &str,
+        project: &Path,
+        point: &Point,
+        save: bool,
+    ) -> Result<Sides> {
+        let at = self.located(project_id, project, &point.run_id);
+        let record = read_record(&at, &point.run_id)?;
+        if record.project_id != project_id {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let (_, target) = point_files(&at, &record, point.side)
+            .map_err(|_| StoreError::TurnNotUndoable("point"))?;
+        let last = read_baseline(ck);
+        let deadline = Instant::now() + END_BUDGET;
+        let taken = if save {
+            let objects = Objects::open(ck).map_err(|_| StoreError::TurnNotUndoable("error"))?;
+            let taken = take(
+                project,
+                Some(&objects),
+                &last.files,
+                last.taken_at_ns,
+                deadline,
+            );
+            objects.flush();
+            taken
+        } else {
+            take(project, None, &last.files, last.taken_at_ns, deadline)
+        };
+        if let Some(why) = taken.cut {
+            return Err(StoreError::TurnNotUndoable(why.as_str()));
+        }
+        Ok(Sides {
+            target,
+            now: taken.files,
+            last: last.files,
+        })
     }
 
     /// An undo or redo that put no file back (#569): the turn stays as it
@@ -2550,7 +2896,7 @@ impl Store {
             (Some(_), None) => {
                 match self.delete_file_held(root, project_id, &name, Removal::Trash(self.bin())) {
                     Ok(()) => Ok(()),
-                    Err(e) => removal_refused(&e, || now_of(project, &name)),
+                    Err(e) => removal_refused(&e, || left_there(project, &name)),
                 }
             }
             // Written over only while it still holds `now` (read again
@@ -3037,6 +3383,210 @@ fn diff(start: &[Entry], end: &[Entry], app: &[(String, bool)]) -> Vec<Change> {
             too_large: before.is_some_and(|e| e.large) || after.is_some_and(|e| e.large),
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Keep a point (#602).
+
+/// What [`Store::keep_point_plan`] says a keep would do now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeepPlan {
+    /// The files it writes, from the project now to the point.
+    pub writes: Vec<PointChange>,
+    /// The files it leaves as they are, with why.
+    pub left: Vec<SkippedFile>,
+}
+
+/// The three sides a keep reads ([`Store::keep_sides`]).
+struct Sides {
+    /// The point it goes to.
+    target: Vec<PointFile>,
+    /// The project now.
+    now: Vec<Entry>,
+    /// The baseline: the project as Contour last took it.
+    last: Vec<Entry>,
+}
+
+/// What a keep does to each name (by [`path_key`]) the project `now` (D)
+/// or the point `target` (T) holds: the changes it writes, D → T, and the
+/// files it leaves, with why. A file D and T hold alike is neither. Left:
+/// over 25 MB on a side (`TooLarge`); not as the baseline `last` (R) has
+/// it, so changed or added or deleted by hand since (`ChangedSince`); T's
+/// bytes not saved whole (`blob_ok` false: `MissingBlob`); a name two
+/// files of D or T share, on a disk that tells them apart (`NameTaken`). A
+/// change names the file as T spells it (as D does when T has none): the
+/// write acts on the name as on disk ([`acted_name`]).
+fn keep_plan(
+    now: &[Entry],
+    target: &[PointFile],
+    last: &[Entry],
+    blob_ok: impl Fn(&str) -> bool,
+) -> (Vec<Change>, Vec<SkippedFile>) {
+    type Both<'a> = (Vec<&'a Entry>, Vec<&'a PointFile>);
+    let mut names: BTreeMap<String, Both<'_>> = BTreeMap::new();
+    for e in now {
+        names.entry(path_key(&e.path)).or_default().0.push(e);
+    }
+    for f in target {
+        names.entry(path_key(&f.path)).or_default().1.push(f);
+    }
+    let mut lasts: HashMap<String, Vec<&Entry>> = HashMap::new();
+    for e in last {
+        lasts.entry(path_key(&e.path)).or_default().push(e);
+    }
+    let leave = |path: &str, reason| SkippedFile {
+        path: path.to_owned(),
+        reason,
+    };
+    let mut writes = Vec::new();
+    let mut left = Vec::new();
+    for (key, (d, t)) in names {
+        let (d, t) = match (d.as_slice(), t.as_slice()) {
+            ([], [t]) => (None, Some(*t)),
+            ([d], []) => (Some(*d), None),
+            ([d], [t]) => (Some(*d), Some(*t)),
+            _ => {
+                let mut a: Vec<(&str, &str, bool)> = d
+                    .iter()
+                    .map(|e| (e.path.as_str(), e.digest.as_str(), e.large))
+                    .collect();
+                let mut b: Vec<(&str, &str, bool)> = t
+                    .iter()
+                    .map(|f| (f.path.as_str(), f.digest.as_str(), f.large))
+                    .collect();
+                a.sort_unstable();
+                b.sort_unstable();
+                if a != b {
+                    let paths: std::collections::BTreeSet<&str> =
+                        a.iter().chain(&b).map(|(p, _, _)| *p).collect();
+                    left.extend(paths.into_iter().map(|p| leave(p, SkipReason::NameTaken)));
+                }
+                continue;
+            }
+        };
+        let alike = match (d, t) {
+            (Some(d), Some(t)) if d.large || t.large => {
+                d.large && t.large && t.stamp == Some(d.stamp)
+            }
+            (Some(d), Some(t)) => d.digest == t.digest,
+            _ => false,
+        };
+        if alike {
+            continue;
+        }
+        let path = t.map_or_else(|| d.map(|e| e.path.clone()), |f| Some(f.path.clone()));
+        let Some(path) = path else { continue };
+        if d.is_some_and(|e| e.large) || t.is_some_and(|f| f.large) {
+            left.push(leave(&path, SkipReason::TooLarge));
+            continue;
+        }
+        let as_last = match (d, lasts.get(&key).map(Vec::as_slice)) {
+            (None, None | Some([])) => true,
+            (Some(d), Some([r])) => !r.large && r.digest == d.digest,
+            _ => false,
+        };
+        if !as_last {
+            left.push(leave(&path, SkipReason::ChangedSince));
+            continue;
+        }
+        if t.is_some_and(|f| !blob_ok(&f.digest)) {
+            left.push(leave(&path, SkipReason::MissingBlob));
+            continue;
+        }
+        writes.push(Change {
+            path,
+            before: d.map(|e| e.digest.clone()),
+            after: t.map(|f| f.digest.clone()),
+            app_written: false,
+            too_large: false,
+        });
+    }
+    (writes, left)
+}
+
+/// Puts in the baseline what an undo, redo or keep wrote: each file of
+/// `wrote` (its path, and the digest it now holds; `None`: it went)
+/// replaces the baseline's entry of that name (by [`path_key`]). The rest
+/// stays as the last take found it: a file changed by hand since is still
+/// told so ([`keep_plan`]). An entry put here is stamped after the
+/// baseline was taken, so never trusted by its stamp ([`stamp_trusted`]):
+/// the next start reads it again.
+fn patch_baseline(ck: &Ck, project: &Path, wrote: &[(String, Option<String>)]) {
+    if wrote.is_empty() {
+        return;
+    }
+    let mut baseline = read_baseline(ck);
+    let keys: HashSet<String> = wrote.iter().map(|(p, _)| path_key(p)).collect();
+    baseline
+        .files
+        .retain(|e| !keys.contains(&path_key(&e.path)));
+    for (path, digest) in wrote {
+        let (Some(digest), Some(name)) = (digest, acted_name(project, path)) else {
+            continue;
+        };
+        let meta = Dir::parent_of(project, Path::new(&name))
+            .and_then(|(dir, file)| fs::symlink_metadata(dir.path().join(file)));
+        if let Ok(meta) = meta
+            && meta.is_file()
+        {
+            baseline.files.push(Entry {
+                path: name,
+                stamp: Stamp::of(&meta),
+                digest: digest.clone(),
+                large: false,
+            });
+        }
+    }
+    baseline.files.sort_by(|a, b| a.path.cmp(&b.path));
+    write_baseline(ck, &baseline);
+}
+
+/// Ends a keep turn's writes: when, and the project as it left them (its
+/// end point, `end_manifest`, each blob saved as a turn's end saves it).
+/// One not taken in time has no end point; the keep still undoes.
+fn end_keep(ck: &Ck, project: &Path, record: &mut Record) {
+    record.ended_at = Some(crate::now_ms());
+    let Ok(objects) = Objects::open(ck) else {
+        return;
+    };
+    let cache = read_baseline(ck);
+    let taken = take(
+        project,
+        Some(&objects),
+        &cache.files,
+        cache.taken_at_ns,
+        Instant::now() + END_BUDGET,
+    );
+    objects.flush();
+    if taken.cut.is_some() {
+        return;
+    }
+    match Manifests::open(ck) {
+        Ok(manifests) => {
+            record.end_manifest = manifests.keep(ck, &taken.files);
+            manifests.flush();
+        }
+        Err(e) => tracing::warn!(error = %e, "a keep's manifest cannot be saved"),
+    }
+}
+
+/// Ends the keep `run` cut short whose rest wrote nothing (every file it
+/// had yet to write changed since): `done` as it stands, its end taken. It
+/// keeps every byte it wrote over, so its Undo puts back what it wrote.
+fn close_keep(ck: &Ck, project: &Path, run: &str) -> Result<Record> {
+    let mut record = read_record(ck, run)?;
+    record.state = CheckpointState::Done;
+    record.undone = Vec::new();
+    end_keep(ck, project, &mut record);
+    write_record(ck, &record)?;
+    Ok(record)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// An undo, redo or keep on this thread stops (as a crash would) once
+    /// it acted on this many files (`Some(0)`: before the first).
+    static APPLY_STOPS_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
