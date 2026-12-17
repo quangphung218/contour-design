@@ -125,6 +125,18 @@ try {
   assert.equal(logo[0], 0x89, 'the binary image is written');
   assert.equal(await raw('notes.md'), null, 'the note is gone');
   const turn = assistant.last();
+  // Turns sent here, with no reload (#620): the second one gets its run
+  // after it joins the chat, and still has its number and its mark.
+  await until(async () => (await assistant.nth(1).getByTestId('turn-number').textContent()) === 'Turn 2',
+    'turn 2 numbered as it was sent');
+  assert.equal(await assistant.nth(0).getByTestId('turn-number').textContent(), 'Turn 1');
+  await assistant.nth(0).getByTestId('turn-mark').click();
+  await assistant.nth(1).getByTestId('turn-mark').click();
+  const sentBar = page.getByTestId('compare-marked');
+  await sentBar.waitFor();
+  assert.equal((await sentBar.locator('.compare-marked-text').textContent()).trim(), 'Compare turn 1 with turn 2');
+  await sentBar.getByTestId('compare-marked-clear').click();
+  await sentBar.waitFor({ state: 'detached' });
   await turn.getByTestId('undo-turn').click();
   const dialog = page.getByTestId('undo-turn-dialog');
   await dialog.waitFor();
@@ -806,6 +818,134 @@ try {
   await dialog.getByTestId('undo-turn-cancel').click();
   await dialog.waitFor({ state: 'detached' });
   await keepRow.getByTestId('redo-turn').waitFor();
+
+  // 15. Each finished turn is one card on one row (#620): its preview,
+  // status and number, Compare, Undo or Redo and ⋯, none wrapped at
+  // 1360 × 860 or 900 × 600. Two turns marked open Compare with A after
+  // the earlier one and B after the later one.
+  log('15. turn cards and two turns marked');
+  const cards = page.locator('.turn-card');
+  for (const [width, height] of [[1360, 860], [900, 600]]) {
+    await page.setViewportSize({ width, height });
+    await until(async () => (await cards.count()) === runs.length, `a card per turn at ${width}`);
+    const rows = await cards.evaluateAll((els) => els.map((card) => {
+      const box = card.getBoundingClientRect();
+      const acts = [...card.querySelectorAll(':scope > .btn, :scope > .icon-btn, :scope > .menu-wrap')]
+        .map((e) => e.getBoundingClientRect());
+      return {
+        acts: acts.length,
+        compare: !!card.querySelector(':scope > [data-testid="compare-turn"]'),
+        tops: new Set(acts.map((r) => Math.round(r.top + r.height / 2))).size,
+        inside: acts.every((r) => r.right <= box.right + 0.5),
+        high: Math.round(box.height),
+      };
+    }));
+    for (const [i, r] of rows.entries()) {
+      assert.equal(r.compare, true, `Compare on turn ${i + 1} at ${width}`);
+      assert.ok(r.acts >= 3 && r.tops === 1 && r.inside, `turn ${i + 1} at ${width}: ${JSON.stringify(r)}`);
+      assert.ok(r.high <= 64, `one row at ${width}: ${r.high} px`);
+    }
+    await page.screenshot({ path: join(OUT, `turn-cards-${width}.png`) });
+  }
+  // The preview of the page after the turn loads near the view, from the
+  // compare route, with no script.
+  const lastThumb = assistant.last().getByTestId('turn-thumb');
+  await lastThumb.scrollIntoViewIfNeeded();
+  await until(async () => (await lastThumb.getAttribute('data-shown')) === 'frame', 'the last turn\'s preview');
+  const thumbFrame = lastThumb.locator('iframe');
+  assert.match(await thumbFrame.getAttribute('src'), /\/checkpoint\/after\/[^?]+\/[a-z]+\.html$/);
+  assert.equal(await thumbFrame.getAttribute('sandbox'), '');
+  // A turn whose checkpoint cannot be read: a plain box.
+  const isSideFile = (url) => url.pathname.endsWith('/checkpoint/file');
+  await page.route(isSideFile, (route) => route.fulfill({ status: 500, json: { error: 'no' } }));
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  await assistant.last().getByTestId('turn-thumb').scrollIntoViewIfNeeded();
+  await until(async () => (await assistant.last().getByTestId('turn-thumb').getAttribute('data-shown')) === 'plain', 'a plain box');
+  assert.equal(await assistant.last().getByTestId('turn-thumb').locator('iframe').count(), 0);
+  await page.unroute(isSideFile);
+  // An undone turn's card: dimmed, with Redo, and its words still read
+  // (axe colour contrast, #620). Turn 1 read as undone.
+  const isFirstCheckpoint = (url) => url.pathname === `/api/runs/${runs[0]}/checkpoint` && !url.search;
+  await page.route(isFirstCheckpoint, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.state = 'undone';
+    body.undone = body.changes.map((c) => c.path);
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  const undoneCard = assistant.first().locator('.turn-card');
+  await undoneCard.getByTestId('redo-turn').waitFor();
+  assert.equal(await undoneCard.getByTestId('compare-turn').isVisible(), true, 'Compare on an undone turn');
+  assert.equal(await undoneCard.evaluate((e) => getComputedStyle(e).borderTopStyle), 'dashed');
+  // axe leaves text under an ancestor's opacity as "incomplete": the
+  // words' contrast is measured here, the opacity up to the card counted.
+  const undoneContrast = () => undoneCard.evaluate((card) => {
+    const rgb = (c) => (c.match(/[\d.]+/g) || []).map(Number);
+    const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+      .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const bg = rgb(getComputedStyle(card).backgroundColor);
+    const out = [];
+    for (const el of card.querySelectorAll('.run-status strong, .turn-card-num, .turn-card-sub .subtle, .turn-card-file')) {
+      if (!el.textContent.trim() || el.getBoundingClientRect().width < 2) continue;
+      let alpha = rgb(getComputedStyle(el).color)[3] ?? 1;
+      for (let e = el; e && e !== card; e = e.parentElement) alpha *= Number(getComputedStyle(e).opacity);
+      const fg = rgb(getComputedStyle(el).color).slice(0, 3).map((v, i) => v * alpha + bg[i] * (1 - alpha));
+      const [hi, lo] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+      out.push([el.className || el.tagName, Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100]);
+    }
+    return out;
+  });
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const ratios = await undoneContrast();
+    assert.ok(ratios.length >= 2 && ratios.every(([, r]) => r >= 4.5), `undone card words, ${scheme}: ${JSON.stringify(ratios)}`);
+    await axeOn(page, `an undone turn card, ${scheme}`, '.turn-card:has([data-testid="redo-turn"])');
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.unroute(isFirstCheckpoint);
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  await until(async () => (await cards.count()) === runs.length, 'the cards after the reload');
+  // ⋯ by keyboard: Enter opens it on its first item, Esc closes it and
+  // gives focus back.
+  const more = assistant.last().getByTestId('turn-more');
+  await more.focus();
+  await page.keyboard.press('Enter');
+  const moreMenu = page.getByTestId('turn-more-menu');
+  await moreMenu.waitFor();
+  await until(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="turn-more-menu"]')), 'focus in the menu');
+  await axeOn(page, 'a turn card with its menu', '.msg.assistant:has([data-testid="turn-more"][aria-expanded="true"])');
+  await page.keyboard.press('Escape');
+  await moreMenu.waitFor({ state: 'detached' });
+  await until(() => page.evaluate(() => document.activeElement?.dataset.testid === 'turn-more'), 'focus back on ⋯');
+  // Mark turn 3, then turn 1: the bar names them in chat order.
+  const bar = page.getByTestId('compare-marked');
+  await assistant.nth(2).getByTestId('turn-mark').click();
+  assert.equal(await bar.count(), 0, 'no bar for one turn');
+  assert.equal(await assistant.nth(2).getByTestId('turn-mark').getAttribute('aria-pressed'), 'true');
+  await assistant.nth(0).getByTestId('turn-mark').focus();
+  await page.keyboard.press('Enter');
+  await bar.waitFor();
+  assert.equal((await bar.locator('.compare-marked-text').textContent()).trim(), 'Compare turn 1 with turn 3');
+  await axeOn(page, 'the bar of two turns marked', '[data-testid="compare-marked"]');
+  await page.screenshot({ path: join(OUT, 'turn-cards-marked.png') });
+  await bar.getByTestId('compare-marked-open').click();
+  await compare.waitFor();
+  // B is the dialog's own turn (turn 3): "After this turn".
+  await until(async () => (await from.inputValue()) === `${runs[0]}:after` && (await to.inputValue()) === `${runs[2]}:after`,
+    'Compare opens on the two turns marked');
+  assert.match(await optionText(from), /^After turn 1/);
+  assert.equal(await optionText(to), 'After this turn');
+  await until(async () => /Mock page v1/.test(await frameText('a')), 'A is the page after turn 1');
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+  // Clear: the bar goes, and the marks with it.
+  await bar.getByTestId('compare-marked-clear').click();
+  await bar.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-testid="turn-mark"][aria-pressed="true"]').count(), 0);
 
   assert.deepEqual(pageErrors, [], 'no page error');
   assert.deepEqual(external, [], 'no request left loopback');

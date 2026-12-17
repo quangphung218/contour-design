@@ -109,7 +109,9 @@ The left pane of a project talks to the agent. It has these features:
   `OD_CRITIQUE_ENABLED` turns it on by default.
 - **Project memory**: "Remember that…" saves facts that the agent sees next time. A toast confirms each save.
 - After a run, a warning shows if the agent produced no deliverable.
-- **Undo this turn**: the summary of the run puts back every file that the turn added, changed, or deleted.
+- **Turn card**: each turn that finished is one card. It shows a small preview of the page after the turn, the turn number, the file and the run time.
+  Click the file name to open it. **⋯** has **Download**, **Copy**, and **Fork from here**.
+- **Undo this turn**: the arrow button on the card puts back every file that the turn added, changed, or deleted.
   This includes binary files. After an undo, the button changes to **Redo this turn**, which applies the turn again.
   If a file was edited after the turn, Contour keeps it and lists it as skipped.
   If every file was edited after the turn, Contour changes nothing and tells you so.
@@ -117,7 +119,9 @@ The left pane of a project talks to the agent. It has these features:
   Contour keeps the bytes in `<data folder>/checkpoints/<project id>/`, not in the project folder.
   Where the disk supports it (APFS, Btrfs, XFS), the saved copy is a clone and uses no extra space.
   Contour does not save files larger than 25 MB. The dialog marks such a file as one that it cannot undo.
-- **Compare** a turn: the button next to **Undo this turn** shows a page before the turn (A) and after it (B).
+- **Compare** a turn: the button on the card shows a page before the turn (A) and after it (B).
+  - To compare two turns, click the preview of each turn. Then click **Compare** in the bar above the message box.
+    A is the page after the earlier turn, B the page after the later turn. **Clear** removes the marks.
   Compare reads the saved copies and writes nothing, so you can open it while an agent runs.
   - Compare opens on the page in the preview if the turn changed it. If not, it opens on the first page that the turn changed.
   - If the turn changed more than one page, select a page in **Page**.

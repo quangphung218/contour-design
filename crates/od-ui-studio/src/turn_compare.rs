@@ -302,11 +302,14 @@ pub fn keep_lacks_bytes(marked: &TurnCheckpoint, i: usize) -> bool {
 /// The Compare dialog of `run`'s turn. `checkpoint` is the turn row's:
 /// a keep that writes sets it, so the row turns to Undo or Redo. `row` is
 /// the row's tasks: a keep closed before its answer still sets the row.
+/// `start`: the points A and B to open on (two turns marked in the chat,
+/// #620); `None` opens on this turn's own before and after.
 #[component]
 pub fn TurnCompare(
     run: String,
     checkpoint: RwSignal<Option<TurnCheckpoint>>,
     row: Tasks,
+    #[prop(default = None)] start: Option<(String, String)>,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let ctx = expect_context::<StudioCtx>();
@@ -316,8 +319,11 @@ pub fn TurnCompare(
         point_id(&run, TurnSide::After),
     ];
     let run = StoredValue::new(run);
-    // A and B (#602): this turn's own two when it opens.
-    let picked = [RwSignal::new(own[0].clone()), RwSignal::new(own[1].clone())];
+    // A and B (#602): this turn's own two when it opens, or the pair
+    // marked in the chat (#620).
+    let marked_start = start.is_some();
+    let (first_a, first_b) = start.unwrap_or_else(|| (own[0].clone(), own[1].clone()));
+    let picked = [RwSignal::new(first_a), RwSignal::new(first_b)];
     let own = StoredValue::new(own);
     let own_pair = Memo::new(move |_| {
         own.with_value(|o| picked[0].with(|a| *a == o[0]) && picked[1].with(|b| *b == o[1]))
@@ -382,7 +388,8 @@ pub fn TurnCompare(
             }
         });
     };
-    read_marks(true);
+    // Opened on a marked pair: its page comes from the pair's files.
+    read_marks(!marked_start);
     // Reads the points again (a keep of a point made a new turn).
     let read_points = move || {
         let path = format!("/api/runs/{}/checkpoint/points", api::seg(&run.get_value()));
@@ -400,7 +407,8 @@ pub fn TurnCompare(
     // shown if they differ by it, else as on opening).
     Effect::new(move |first: Option<()>| {
         let asked = (picked[0].get(), picked[1].get());
-        if first.is_none() {
+        // The turn's own pair on opening: its marks pick the page.
+        if first.is_none() && own_pair.get_untracked() {
             return;
         }
         let active = ctx.active();

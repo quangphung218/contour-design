@@ -393,12 +393,14 @@ try {
   await page.locator('[data-testid="tab"]', { hasText: 'index.html' }).locator('.tab-close').click().catch(() => {});
   await file.getByTestId('turn-file-open').click();
   await page.locator('[data-testid="tab"].active', { hasText: 'index.html' }).waitFor();
+  // Download and Copy are in the card's ⋯ (#620).
   const download = page.waitForEvent('download');
-  await file.getByTestId('turn-file-download').click();
+  await lastMsg.getByTestId('turn-more').click();
+  await page.getByTestId('turn-more-menu').getByTestId('turn-file-download').click();
   assert.equal((await download).suggestedFilename(), 'index.html');
-  await lastMsg.hover();
-  await lastMsg.getByTestId('copy-message').click();
-  await lastMsg.getByTestId('copy-message').getByText('Copied', { exact: true }).waitFor();
+  await lastMsg.getByTestId('turn-more').click();
+  await page.getByTestId('turn-more-menu').getByTestId('copy-message').click();
+  await until(async () => /^Turn \d+\./.test(await page.evaluate(() => navigator.clipboard.readText())), 'the turn copied');
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   assert.match(copied, /^Turn \d+\. Working on: Continue the remaining/);
   assert.ok(!copied.includes('tool_use'));

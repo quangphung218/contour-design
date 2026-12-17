@@ -1011,6 +1011,51 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .keep-turn > .subtle { margin: 0; }
 .turn-result:has(> .run-status.quiet:only-child) { display: contents; }
 .result-file { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+/* A turn that ended well is one card (#620): its preview, the status over
+   its number, then Compare, Undo and ⋯, one row at any width (the text
+   column gives way, never an action). An undone turn is dimmed. */
+.turn-result.turn-card { display: grid; grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr); grid-template-rows: auto auto; grid-auto-columns: auto; align-items: center; column-gap: var(--space-1-5); padding: var(--space-1-5); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); background: var(--color-surface-raised); }
+.turn-card > .turn-thumb { grid-column: 1; grid-row: 1 / 3; margin-right: var(--space-1); }
+.turn-card > .run-status { grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; }
+.turn-card > .turn-card-num { grid-column: 3; grid-row: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-secondary); font-size: var(--text-sm); }
+.turn-card > .turn-card-num:not(:empty)::before { content: "· " / ""; }
+.turn-card > .turn-card-sub { grid-column: 2 / 4; grid-row: 2; display: flex; align-items: center; gap: var(--space-1-5); min-width: 0; overflow: hidden; white-space: nowrap; font-size: var(--text-xs); }
+.turn-card > .turn-card-sub > .subtle:not(:empty) { flex: none; }
+.turn-card > :not(.turn-thumb, .run-status, .turn-card-num, .turn-card-sub) { grid-row: 1 / 3; }
+.turn-card > .btn { white-space: nowrap; }
+/* Line 1 is the status and the number; the files are on line 2 (the one
+   file or the page as its Open): line 1 says them to screen readers only. */
+.turn-card > .run-status .muted { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.turn-card-sub .result-file { min-width: 0; flex: 0 1 auto; }
+.turn-card-file { min-width: 0; max-width: 100%; overflow: hidden; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--color-accent-text); font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.turn-card-file:hover { text-decoration: underline; }
+.turn-card-file:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
+/* A narrow chat (900 × 600: 340 px): a smaller preview, tighter gaps and
+   no turn number (the marks and the Compare bar name the turns); the
+   status word stays whole, as the run line reads it out. Not a container
+   query: a size container is the containing block of the fixed `⋯` menu
+   and of the dialogs the card holds. */
+@media (max-width: 1240px) {
+  .turn-result.turn-card { column-gap: var(--space-1); }
+  .turn-card > .turn-thumb { width: 48px; height: 32px; }
+  .turn-card > .turn-thumb .turn-thumb-frame { width: 2000%; height: 2000%; transform: scale(0.05); }
+  .turn-card > .turn-card-num { display: none; }
+  .turn-card > .btn.small { padding-inline: var(--space-1-5); }
+}
+/* Undone: the preview dimmed, a dashed edge, the words in the tertiary
+   colour (4.9:1 and more on the card, light and dark; opacity on the text
+   would drop it under 3:1). */
+.turn-card:has([data-testid="redo-turn"]) { border-style: dashed; }
+.turn-card:has([data-testid="redo-turn"]) > .turn-thumb { opacity: 0.5; }
+.turn-card:has([data-testid="redo-turn"]) > :is(.run-status, .turn-card-num) :is(strong, .ico),
+.turn-card:has([data-testid="redo-turn"]) > .turn-card-num { color: var(--color-text-tertiary); }
+.turn-thumb { position: relative; width: 60px; height: 40px; overflow: hidden; border: 1px solid var(--color-border-subtle); border-radius: var(--radius-sm); background: var(--color-stage); }
+.turn-thumb-frame { position: absolute; top: 0; left: 0; width: 1600%; height: 1600%; border: 0; transform: scale(0.0625); transform-origin: 0 0; background: var(--color-paper); pointer-events: none; }
+.turn-thumb-pick { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
+.turn-thumb-pick:hover { background: color-mix(in srgb, var(--color-accent) 14%, transparent); }
+.turn-thumb-pick:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--color-accent); }
+.turn-thumb.marked { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
+.turn-thumb-badge { position: absolute; top: 2px; left: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--radius-sm); background: var(--color-accent); color: var(--color-on-accent); font-size: 11px; font-weight: var(--weight-medium); line-height: 16px; text-align: center; pointer-events: none; }
 .undo-turn-files, [data-testid="undo-turn-skipped"] { margin: 0; padding-left: var(--space-4); max-height: 240px; overflow: auto; }
 /* Working, with the process line showing the same: read out, not shown. */
 .run-status.quiet { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
@@ -1082,6 +1127,11 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .comment-chip { max-width: 100%; overflow: hidden; border-color: transparent; background: var(--color-accent-soft); color: var(--color-accent-text); cursor: default; }
 .comment-chip:hover { border-color: transparent; color: var(--color-accent-text); }
 .warn-text { display: flex; gap: var(--space-2); align-items: center; margin: var(--space-2) var(--space-3) 0; padding: var(--space-2) var(--space-2-5); border-radius: var(--radius-md); background: var(--color-warning-soft); color: var(--color-warning); font-size: var(--text-sm); }
+/* Two turns marked (#620): "Compare turn 2 with turn 5", Compare, Clear. */
+.compare-marked { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) var(--space-3) 0; padding: var(--space-1-5) var(--space-1-5) var(--space-1-5) var(--space-2-5); border-radius: var(--radius-md); background: var(--color-accent-soft); color: var(--color-accent-text); font-size: var(--text-sm); }
+.compare-marked > .ico { flex: none; }
+.compare-marked-text { flex: 1; min-width: 0; }
+.compare-marked > .btn { flex: none; }
 .composer {
   margin: var(--space-2-5) var(--space-3) var(--space-3);
   border: 1px solid var(--color-border);

@@ -44,6 +44,7 @@ mod sketch;
 pub mod studio;
 pub mod switcher;
 pub mod terminal;
+mod turn_card;
 mod turn_compare;
 mod undo_turn;
 mod versions;

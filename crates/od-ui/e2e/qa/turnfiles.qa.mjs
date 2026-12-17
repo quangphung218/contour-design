@@ -72,7 +72,9 @@ test('TF-01', 'A file the agent makes with a shell command is listed as new and 
   await until(async () => !(await open.isDisabled()), 'Open enabled');
   await open.click();
   await page.frameLocator('[data-testid="preview"]').getByText('xin chào').waitFor();
-  const href = await msg.getByTestId('turn-file-download').first().getAttribute('href');
+  await msg.getByTestId('turn-more').click();
+  const href = await page.getByTestId('turn-more-menu').getByTestId('turn-file-download').getAttribute('href');
+  await page.keyboard.press('Escape');
   const r = await fetch(new URL(href, d.base));
   assert.equal(r.status, 200);
   assert.equal(await r.text(), 'xin chào');

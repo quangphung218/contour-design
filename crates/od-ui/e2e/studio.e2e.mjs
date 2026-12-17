@@ -636,7 +636,8 @@ try {
 
   // 13. Fork from the first answer into a new conversation, then go back.
   const original = await page.getByTestId('conversation').inputValue();
-  await assistant.first().getByTestId('fork').click();
+  await assistant.first().getByTestId('turn-more').click();
+  await page.getByTestId('turn-more-menu').getByTestId('fork').click();
   await until(async () => (await page.locator('[data-testid="conversation"] option').count()) === 2, 'fork listed');
   await until(async () => (await assistant.count()) === 1, 'fork holds the first exchange');
   assert.notEqual(await page.getByTestId('conversation').inputValue(), original);

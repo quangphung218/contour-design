@@ -10,6 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Changed
 
+- Each finished turn is one card with a page preview, Compare, Undo and a menu; mark two turns to compare them (#620).
 - Settings, onboarding and the Studio drop hints about file names, local storage and reply times; the rest are shorter (#606).
 
 ### Fixed
