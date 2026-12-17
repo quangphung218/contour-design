@@ -1030,16 +1030,16 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .turn-card-file { min-width: 0; max-width: 100%; overflow: hidden; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--color-accent-text); font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .turn-card-file:hover { text-decoration: underline; }
 .turn-card-file:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
-/* A narrow chat (900 × 600: 340 px): a smaller preview and tighter gaps;
-   the check mark says Done, the word goes to screen readers only. Not a
-   container query: a size container is the containing block of the fixed
-   `⋯` menu and of the dialogs the card holds. */
+/* A narrow chat (900 × 600: 340 px): a smaller preview, tighter gaps and
+   no turn number (the marks and the Compare bar name the turns); the
+   status word stays whole, as the run line reads it out. Not a container
+   query: a size container is the containing block of the fixed `⋯` menu
+   and of the dialogs the card holds. */
 @media (max-width: 1240px) {
   .turn-result.turn-card { column-gap: var(--space-1); }
   .turn-card > .turn-thumb { width: 48px; height: 32px; }
   .turn-card > .turn-thumb .turn-thumb-frame { width: 2000%; height: 2000%; transform: scale(0.05); }
-  .turn-card > .run-status strong { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .turn-card > .turn-card-num:not(:empty)::before { content: none; }
+  .turn-card > .turn-card-num { display: none; }
   .turn-card > .btn.small { padding-inline: var(--space-1-5); }
 }
 /* Undone: the preview dimmed, a dashed edge, the words in the tertiary
