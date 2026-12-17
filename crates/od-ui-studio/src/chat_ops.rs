@@ -776,13 +776,13 @@ pub fn save_as_skill(ctx: StudioCtx, shell: Shell) {
     ctx.send_prepared(prompt, Some(t(T::SaveAsSkill).to_owned()), shell);
 }
 
-/// Why "Save as skill" is off: no turn of the open conversation has
-/// succeeded yet, or one runs.
+/// Why "Save as skill" is off: no agent turn of the open conversation has
+/// succeeded yet (a keep turn's row is none), or one runs.
 fn save_as_skill_off(ctx: StudioCtx) -> Option<T> {
     let finished = ctx.items.with(|items| {
         items.iter().any(|i| match &i.kind {
             super::chat_view::ItemKind::Assistant(turn) => {
-                turn.with(|t| t.state == TurnState::Succeeded)
+                turn.with(|t| t.state == TurnState::Succeeded && t.keep.is_none())
             }
             super::chat_view::ItemKind::User(_) => false,
         })

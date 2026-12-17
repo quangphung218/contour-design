@@ -137,18 +137,21 @@ enum LoopRow {
     },
 }
 
-/// The chat's rows, read (and tracked) from `items`.
+/// The chat's rows, read (and tracked) from `items`. A keep turn's row
+/// (#602) is no agent's turn: left out.
 fn loop_rows(items: &[ChatItem]) -> Vec<LoopRow> {
     items
         .iter()
-        .map(|i| match &i.kind {
-            ItemKind::User(_) => LoopRow::Asked {
+        .filter_map(|i| match &i.kind {
+            ItemKind::User(_) => Some(LoopRow::Asked {
                 sent: i.sent.clone(),
-            },
-            ItemKind::Assistant(turn) => turn.with(|t| LoopRow::Turn {
-                run_id: t.run_id.clone(),
-                succeeded: t.state == crate::chat::TurnState::Succeeded,
-                only_skill: crate::toolbox::wrote_only_a_skill(&t.touched_files()),
+            }),
+            ItemKind::Assistant(turn) => turn.with(|t| {
+                t.keep.is_none().then(|| LoopRow::Turn {
+                    run_id: t.run_id.clone(),
+                    succeeded: t.state == crate::chat::TurnState::Succeeded,
+                    only_skill: crate::toolbox::wrote_only_a_skill(&t.touched_files()),
+                })
             }),
         })
         .collect()
@@ -549,6 +552,10 @@ pub fn ChatPane(ctx: StudioCtx) -> impl IntoView {
                     key=|item| item.id.clone()
                     children=move |item| match item.kind {
                         ItemKind::User(text) => view! { <UserBubble text=text/> }.into_any(),
+                        // A keep turn (#602): one row, no agent output.
+                        ItemKind::Assistant(turn) if turn.with_untracked(|t| t.keep.is_some()) => {
+                            view! { <super::keep_row::KeepRow turn=turn/> }.into_any()
+                        }
                         ItemKind::Assistant(turn) => {
                             let id = item.id.clone();
                             let id_last = item.id.clone();

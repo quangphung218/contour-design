@@ -1792,6 +1792,11 @@ messages! {
     KeepOnlyOwnPair => "To keep a version, pick Before this turn as A and After this turn as B.", "Để giữ một bản, chọn A là Trước lượt này và B là Sau lượt này.";
     PointsFiles => "Files that differ", "File khác nhau";
     PointsNoPage => "No page differs between these versions. The files are listed below.", "Hai bản này không khác nhau ở trang nào. Các file ở bên dưới.";
+    KeptAfterTurn => "Kept the project as it was after turn {0}", "Đã giữ dự án như sau lượt {0}";
+    KeptBeforeTurn => "Kept the project as it was before turn {0}", "Đã giữ dự án như trước lượt {0}";
+    KeptAfterOther => "Kept the project as it was after a turn of another chat", "Đã giữ dự án như sau một lượt ở cuộc chat khác";
+    KeptBeforeOther => "Kept the project as it was before a turn of another chat", "Đã giữ dự án như trước một lượt ở cuộc chat khác";
+    KeptCounts => "Files written: {0}. Left as they were: {1}.", "Đã ghi {0} file. Để nguyên {1} file.";
     RunFailed => "Failed", "Lỗi";
     RunFailedHint => "See the message above, then retry or check the agent in Settings.", "Xem thông báo ở trên, rồi thử lại hoặc kiểm tra agent trong Cài đặt.";
     RunAppClosedHint => "Lost the connection to Contour, so this turn was cut off. Retry once it is back.", "Mất kết nối với Contour nên lượt này bị ngắt. Bấm Thử lại khi đã kết nối lại.";

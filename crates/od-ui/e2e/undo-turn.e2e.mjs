@@ -29,19 +29,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log('[e2e:undo-turn]', ...a);
 const json = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-// axe on the open Compare dialog (names from visible text, #599).
-async function axeOn(page, what) {
+// axe on the open Compare dialog (names from visible text, #599), or on
+// `within`.
+async function axeOn(page, what, within = '[data-testid="turn-compare"]') {
   await page.addScriptTag({ path: AXE });
-  const found = await page.evaluate(() => window.axe.run(document.querySelector('[data-testid="turn-compare"]'), {
+  const found = await page.evaluate((sel) => window.axe.run(document.querySelector(sel), {
     runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
     rules: { 'label-content-name-mismatch': { enabled: true } },
     iframes: false,
     resultTypes: ['violations'],
-  }));
+  }), within);
   const bad = found.violations
     .filter((v) => v.impact === 'critical' || v.impact === 'serious' || v.id === 'label-content-name-mismatch')
     .map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`);
-  assert.deepEqual(bad, [], `axe on Compare: ${what}`);
+  assert.deepEqual(bad, [], `axe: ${what}`);
 }
 
 async function until(fn, label, timeout = 30_000) {
@@ -659,6 +660,36 @@ try {
   await page.unroute('**/checkpoint/points');
   await page.keyboard.press('Escape');
   await compare.waitFor({ state: 'detached' });
+
+  // 13. A keep of a point (#602 PR 7a) is one row in the chat: it names
+  // the point by its turn's number and what it wrote and left, and its
+  // Undo puts the project back as it was before the keep.
+  log('13. a keep row');
+  const conv = (await (await fetch(`${BASE}/api/projects/${project.id}/conversations`)).json()).conversations[0].id;
+  const runs = (await (await fetch(`${BASE}/api/projects/${project.id}/conversations/${conv}/messages`)).json())
+    .messages.filter((m) => m.role === 'assistant').map((m) => m.runId);
+  const beforeKeep = await raw('index.html');
+  const kept = await fetch(`${BASE}/api/runs/${runs.at(-1)}/keep?point=${runs[0]}:after&conversation=${conv}`, json({}));
+  assert.equal(kept.status, 200, await kept.clone().text());
+  assert.match((await raw('index.html')).toString(), /Mock page v1/);
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  const keepRow = page.getByTestId('keep-msg');
+  await keepRow.waitFor();
+  assert.equal(await keepRow.count(), 1);
+  assert.equal(await assistant.count(), runs.length, 'the keep row is no agent turn');
+  assert.equal(await keepRow.getByTestId('keep-text').textContent(), 'Kept the project as it was after turn 1');
+  assert.match(await keepRow.getByTestId('keep-counts').textContent(), /^Files written: [1-9]\d*\. Left as they were: \d+\.$/);
+  await page.screenshot({ path: join(OUT, 'keep-row.png') });
+  await axeOn(page, 'a keep row', '[data-testid="keep-msg"]');
+  await keepRow.getByTestId('undo-turn').click();
+  await dialog.waitFor();
+  await dialog.getByTestId('undo-turn-confirm').click();
+  await dialog.getByTestId('undo-turn-done').waitFor();
+  assert.deepEqual(await raw('index.html'), beforeKeep, 'the keep undone from its row');
+  await dialog.getByTestId('undo-turn-cancel').click();
+  await dialog.waitFor({ state: 'detached' });
+  await keepRow.getByTestId('redo-turn').waitFor();
 
   assert.deepEqual(pageErrors, [], 'no page error');
   assert.deepEqual(external, [], 'no request left loopback');

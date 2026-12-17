@@ -30,6 +30,7 @@ mod file_state;
 mod files_panel;
 mod find_panel;
 mod follow;
+mod keep_row;
 pub mod library_picker;
 mod manual_edit;
 mod media_rows;
