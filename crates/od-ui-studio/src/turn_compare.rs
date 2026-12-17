@@ -646,6 +646,12 @@ pub fn TurnCompare(
             busy.set(false);
             confirming.set(None);
             plan_left.set(Vec::new());
+            // The keep's record is a new turn's, never this row's: the row
+            // keeps its own. The marks of this turn's own pair are read
+            // again, as the project moved.
+            if res.is_ok() {
+                read_marks(false);
+            }
             match res {
                 Ok(c) if c.skipped.is_empty() => on_close.run(()),
                 // Some changed between the plan and the keep: named.

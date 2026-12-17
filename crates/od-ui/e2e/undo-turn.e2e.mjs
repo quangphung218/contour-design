@@ -599,6 +599,15 @@ try {
     third.unavailable = 'slow';
     await route.fulfill({ response: res, json: body });
   });
+  // This turn with a file whose saved bytes are gone: its own Keep A
+  // (an undo) is off, a keep of another point is not.
+  const isMarks = (url) => url.pathname.endsWith('/checkpoint') && url.searchParams.get('changed') === '1';
+  await page.route(isMarks, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.changes[0].missingBlob = true;
+    await route.fulfill({ response: res, json: body });
+  });
   await assistant.last().getByTestId('compare-turn').click();
   await compare.waitFor();
   const from = compare.getByTestId('turn-compare-from');
@@ -613,6 +622,7 @@ try {
   assert.equal(texts.at(-1), 'Contour keeps the last 20 turns.');
   await until(async () => /deckpair/.test(await frameText('b')), 'B is this turn\'s end');
   assert.equal(await compare.getByTestId('turn-compare-keep-b').isVisible(), true);
+  await until(async () => compare.getByTestId('turn-compare-keep-a').isDisabled(), 'this turn\'s own Keep A off for want of bytes');
   // The point that cannot be shown: listed, off, one line why.
   const slowOption = from.locator('option', { hasText: 'Not saved: reading the project took longer than 5 s.' });
   assert.equal(await slowOption.count(), 1);
@@ -655,6 +665,7 @@ try {
     'this turn\'s own pair again');
   page.off('request', askCompare);
   await page.unroute('**/checkpoint/points');
+  await page.unroute(isMarks);
   await page.keyboard.press('Escape');
   await compare.waitFor({ state: 'detached' });
 
@@ -696,6 +707,7 @@ try {
     assert.equal(await confirmPoint.locator('p').first().textContent(), 'Left as they are:');
     assert.deepEqual(await confirmPoint.locator('li').evaluateAll((els) => els.map((e) => [e.dataset.path, e.querySelector('.muted').textContent.trim()])),
       [['hand.txt', 'changed after this turn']]);
+    await axeOn(page, 'the plan of a keep');
     await confirmPoint.getByTestId('turn-compare-confirm-keep').click();
   };
   await keepNow();
@@ -703,6 +715,25 @@ try {
     'a refused keep says to wait');
   assert.deepEqual(await projectFiles(), before13, 'a refused keep writes nothing');
   await page.unroute(isKeepPost);
+  // Keep is off from the plan's request on: a second press asks nothing.
+  const isPlan = (url) => url.pathname.endsWith('/checkpoint/keep');
+  let releasePlan;
+  const planHeld = new Promise((r) => { releasePlan = r; });
+  let plansAsked = 0;
+  await page.route(isPlan, async (route) => { plansAsked += 1; await planHeld; await route.continue(); });
+  await keepA.click();
+  await until(async () => plansAsked === 1, 'the plan asked');
+  assert.equal(await keepA.isDisabled(), true, 'Keep off while its plan is read');
+  assert.equal(await compare.getByTestId('turn-compare-keep-b').isDisabled(), true, 'and the other Keep');
+  await keepA.dispatchEvent('click');
+  assert.equal(plansAsked, 1, 'one plan asked');
+  releasePlan();
+  await confirmPoint.waitFor();
+  await page.unroute(isPlan);
+  await confirmPoint.getByTestId('turn-compare-confirm-cancel').click();
+  await confirmPoint.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'turn-compare-keep-a', 'focus back on Keep A');
+  assert.deepEqual(await projectFiles(), before13, 'asking writes nothing');
   const planRes = page.waitForResponse((r) => r.url().includes('/checkpoint/keep?point='));
   const keepRes = page.waitForResponse((r) => r.request().method() === 'POST' && /\/keep\?point=/.test(r.url()));
   await keepNow();
