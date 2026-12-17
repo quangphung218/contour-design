@@ -125,6 +125,18 @@ try {
   assert.equal(logo[0], 0x89, 'the binary image is written');
   assert.equal(await raw('notes.md'), null, 'the note is gone');
   const turn = assistant.last();
+  // Turns sent here, with no reload (#620): the second one gets its run
+  // after it joins the chat, and still has its number and its mark.
+  await until(async () => (await assistant.nth(1).getByTestId('turn-number').textContent()) === 'Turn 2',
+    'turn 2 numbered as it was sent');
+  assert.equal(await assistant.nth(0).getByTestId('turn-number').textContent(), 'Turn 1');
+  await assistant.nth(0).getByTestId('turn-mark').click();
+  await assistant.nth(1).getByTestId('turn-mark').click();
+  const sentBar = page.getByTestId('compare-marked');
+  await sentBar.waitFor();
+  assert.equal((await sentBar.locator('.compare-marked-text').textContent()).trim(), 'Compare turn 1 with turn 2');
+  await sentBar.getByTestId('compare-marked-clear').click();
+  await sentBar.waitFor({ state: 'detached' });
   await turn.getByTestId('undo-turn').click();
   const dialog = page.getByTestId('undo-turn-dialog');
   await dialog.waitFor();

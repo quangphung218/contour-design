@@ -49,9 +49,11 @@ impl TurnMarks {
                     .iter()
                     .map(|it| match &it.kind {
                         ItemKind::User(text) => (Some(text.clone()), None),
-                        ItemKind::Assistant(turn) => {
-                            (None, Some(turn.with_untracked(|t| t.run_id.clone())))
-                        }
+                        // Tracked: a turn sent here joins `items` with no
+                        // run, which it gets later without `items` changing
+                        // (#632 review). The memo's equality keeps the
+                        // turn's stream from reaching the cards.
+                        ItemKind::Assistant(turn) => (None, Some(turn.with(|t| t.run_id.clone()))),
                     })
                     .collect();
                 chat_turns(said.iter().map(|(user, turn)| match (user, turn) {
