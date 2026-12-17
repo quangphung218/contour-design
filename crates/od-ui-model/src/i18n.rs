@@ -1789,7 +1789,10 @@ messages! {
     PointGone => "Not available: Contour no longer has this version.", "Không xem được: Contour không còn giữ bản này.";
     PointOverlapped => "Another turn ran at the same time. This is the project when this turn ended.", "Có lượt khác chạy cùng lúc. Đây là dự án lúc lượt này xong.";
     PointsKept => "Contour keeps the last 20 turns.", "Contour giữ 20 lượt gần nhất.";
-    KeepOnlyOwnPair => "To keep a version, pick Before this turn as A and After this turn as B.", "Để giữ một bản, chọn A là Trước lượt này và B là Sau lượt này.";
+    KeepPointFailed => "Could not keep this version: {0}", "Không giữ được bản này: {0}";
+    ErrKeepUnreadable => "Contour could not read the whole project.", "Contour không đọc được toàn bộ dự án.";
+    ErrKeepAllLeft => "All the files it would change are left as they are.", "Mọi file cần đổi đều được giữ nguyên.";
+    ErrKeepNotPossible => "This version can no longer be kept.", "Không còn giữ được bản này.";
     PointsFiles => "Files that differ", "File khác nhau";
     PointsNoPage => "No page differs between these versions. The files are listed below.", "Hai bản này không khác nhau ở trang nào. Các file ở bên dưới.";
     KeptAfterTurn => "Kept the project as it was after turn {0}", "Đã giữ dự án như sau lượt {0}";

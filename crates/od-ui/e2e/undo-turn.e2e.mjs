@@ -581,8 +581,8 @@ try {
   // 12. Any two points (#602): A and B open on this turn's own two; A
   // picked as the first turn's end shows its page, the files listed are
   // those the two points differ by, the Source tab reads both points, and
-  // Keep is off with a line saying why. A point that cannot be shown is
-  // listed, off, with its reason, and never taken.
+  // Keep stays on both sides. A point that cannot be shown is listed, off,
+  // with its reason, and never taken.
   log('12. two points of different turns');
   await fetch(`${BASE}/api/app-config`, {
     method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'en' }),
@@ -600,6 +600,15 @@ try {
     third.unavailable = 'slow';
     await route.fulfill({ response: res, json: body });
   });
+  // This turn with a file whose saved bytes are gone: its own Keep A
+  // (an undo) is off, a keep of another point is not.
+  const isMarks = (url) => url.pathname.endsWith('/checkpoint') && url.searchParams.get('changed') === '1';
+  await page.route(isMarks, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.changes[0].missingBlob = true;
+    await route.fulfill({ response: res, json: body });
+  });
   await assistant.last().getByTestId('compare-turn').click();
   await compare.waitFor();
   const from = compare.getByTestId('turn-compare-from');
@@ -614,7 +623,7 @@ try {
   assert.equal(texts.at(-1), 'Contour keeps the last 20 turns.');
   await until(async () => /deckpair/.test(await frameText('b')), 'B is this turn\'s end');
   assert.equal(await compare.getByTestId('turn-compare-keep-b').isVisible(), true);
-  assert.equal(await compare.getByTestId('turn-compare-keep-own').count(), 0);
+  await until(async () => compare.getByTestId('turn-compare-keep-a').isDisabled(), 'this turn\'s own Keep A off for want of bytes');
   // The point that cannot be shown: listed, off, one line why.
   const slowOption = from.locator('option', { hasText: 'Not saved: reading the project took longer than 5 s.' });
   assert.equal(await slowOption.count(), 1);
@@ -641,10 +650,9 @@ try {
   assert.equal(await files.locator('li[data-path="index.html"] .muted').first().textContent(), 'Modified');
   assert.equal(await compare.locator('h3', { hasText: 'Files that differ' }).count(), 1);
   for (const side of ['a', 'b']) {
-    assert.equal(await compare.getByTestId(`turn-compare-keep-${side}`).isVisible(), false, `no Keep ${side}`);
+    const keepSide = compare.getByTestId(`turn-compare-keep-${side}`);
+    assert.equal(await keepSide.isVisible() && await keepSide.isEnabled(), true, `Keep ${side} of any point`);
   }
-  assert.equal(await compare.getByTestId('turn-compare-keep-own').textContent(),
-    'To keep a version, pick Before this turn as A and After this turn as B.');
   assert.match(await compare.locator('.turn-compare-side[data-side=a] strong').textContent(), /^After turn 1/);
   await compare.getByTestId('compare-tab-source').click();
   await until(async () => /Mock page v1/.test(await diffShown.textContent()) && /deckpair/.test(await diffShown.textContent()),
@@ -652,19 +660,124 @@ try {
   await page.screenshot({ path: join(OUT, 'turn-compare-points.png') });
   await axeOn(page, 'two points');
   await compare.getByTestId('compare-tab-side').click();
-  // Back to this turn's own pair: Keep again.
+  // Back to this turn's own pair: its Keep asks no plan of a point.
   await from.selectOption(await from.locator('option', { hasText: 'Before this turn' }).getAttribute('value'));
-  await until(async () => compare.getByTestId('turn-compare-keep-a').isVisible(), 'Keep back');
-  assert.equal(await compare.getByTestId('turn-compare-keep-own').count(), 0);
+  await until(async () => (await compare.locator('.turn-compare-side[data-side=a] strong').textContent()) === 'Before',
+    'this turn\'s own pair again');
   page.off('request', askCompare);
   await page.unroute('**/checkpoint/points');
+  await page.unroute(isMarks);
   await page.keyboard.press('Escape');
   await compare.waitFor({ state: 'detached' });
 
-  // 13. A keep of a point (#602 PR 7a) is one row in the chat: it names
+  // 13. Keep of any point (#602 PR 7b): A = the first turn's end, B = the
+  // third's. Keep A reads its plan, names the files it leaves (if any),
+  // then puts the project at the first turn's end as a new turn; the
+  // preview and the files are read again. The keep's own Undo puts every
+  // file back byte for byte. A keep refused while a run goes says to wait.
+  log('13. keep a point of another turn');
+  const projectFiles = async () => {
+    const list = await (await fetch(`${BASE}/api/projects/${project.id}/files`)).json();
+    const out = {};
+    for (const f of list.files.filter((f) => f.type === 'file')) out[f.name] = (await raw(f.name)).toString('base64');
+    return out;
+  };
+  // A file added by hand after the last turn: the keep leaves it.
+  writeFileSync(join(data, 'projects', project.id, 'hand.txt'), 'by hand\n');
+  const before13 = await projectFiles();
+  await assistant.last().getByTestId('compare-turn').click();
+  await compare.waitFor();
+  await until(async () => (await from.locator('option').count()) > 3, 'the points listed again');
+  const thirdEnd = await to.locator('option', { hasText: /^After turn 3 · csspage please$/ }).getAttribute('value');
+  await from.selectOption(firstEnd);
+  await to.selectOption(thirdEnd);
+  await until(async () => /^After turn 3/.test(await compare.locator('.turn-compare-side[data-side=b] strong').textContent()),
+    'B is the third turn\'s end');
+  // A refused keep (a run going, as the daemon says it): one line to wait,
+  // nothing written.
+  const isKeepPost = (url) => /\/api\/runs\/[^/]+\/keep$/.test(url.pathname);
+  await page.route(isKeepPost, (route) => route.fulfill({
+    status: 409, json: { error: { code: 'TURN_NOT_UNDOABLE', message: 'running', params: { reason: 'running' } } },
+  }));
+  const keepA = compare.getByTestId('turn-compare-keep-a');
+  const confirmPoint = compare.getByTestId('turn-compare-confirm');
+  const keepNow = async () => {
+    await keepA.click();
+    // The file added by hand is named, with why, before any write.
+    await confirmPoint.waitFor();
+    assert.equal(await confirmPoint.locator('p').first().textContent(), 'Left as they are:');
+    assert.deepEqual(await confirmPoint.locator('li').evaluateAll((els) => els.map((e) => [e.dataset.path, e.querySelector('.muted').textContent.trim()])),
+      [['hand.txt', 'changed after this turn']]);
+    await axeOn(page, 'the plan of a keep');
+    await confirmPoint.getByTestId('turn-compare-confirm-keep').click();
+  };
+  await keepNow();
+  await until(async () => (await compare.getByRole('alert').last().textContent()).trim() === 'Wait for the agent to finish.',
+    'a refused keep says to wait');
+  assert.deepEqual(await projectFiles(), before13, 'a refused keep writes nothing');
+  await page.unroute(isKeepPost);
+  // Keep is off from the plan's request on: a second press asks nothing.
+  const isPlan = (url) => url.pathname.endsWith('/checkpoint/keep');
+  let releasePlan;
+  const planHeld = new Promise((r) => { releasePlan = r; });
+  let plansAsked = 0;
+  await page.route(isPlan, async (route) => { plansAsked += 1; await planHeld; await route.continue(); });
+  await keepA.click();
+  await until(async () => plansAsked === 1, 'the plan asked');
+  assert.equal(await keepA.isDisabled(), true, 'Keep off while its plan is read');
+  assert.equal(await compare.getByTestId('turn-compare-keep-b').isDisabled(), true, 'and the other Keep');
+  await keepA.dispatchEvent('click');
+  assert.equal(plansAsked, 1, 'one plan asked');
+  releasePlan();
+  await confirmPoint.waitFor();
+  await page.unroute(isPlan);
+  await confirmPoint.getByTestId('turn-compare-confirm-cancel').click();
+  await confirmPoint.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'turn-compare-keep-a', 'focus back on Keep A');
+  assert.deepEqual(await projectFiles(), before13, 'asking writes nothing');
+  const planRes = page.waitForResponse((r) => r.url().includes('/checkpoint/keep?point='));
+  const keepRes = page.waitForResponse((r) => r.request().method() === 'POST' && /\/keep\?point=/.test(r.url()));
+  await keepNow();
+  const plan = await (await planRes).json();
+  assert.equal(plan.point, firstEnd, 'the plan is of A\'s point');
+  const kept = await (await keepRes).json();
+  assert.match(kept.runId, /^keep-/, 'a new turn');
+  // The file it left is named after the keep too, and the points are read
+  // again; Esc closes.
+  const pointsAgain = page.waitForResponse((r) => r.url().endsWith('/checkpoint/points'));
+  const leftBox = compare.getByTestId('turn-compare-left');
+  await leftBox.waitFor();
+  assert.deepEqual(await leftBox.locator('li').evaluateAll((els) => els.map((e) => e.dataset.path)), ['hand.txt']);
+  await pointsAgain;
+  await page.screenshot({ path: join(OUT, 'turn-compare-keep-point.png') });
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+  // The project is the first turn's end: every file the plan wrote.
+  assert.deepEqual(await raw('index.html'), v1, 'the first turn\'s page');
+  assert.ok(plan.writes.length > 0, 'the keep wrote files');
+  for (const w of plan.writes) {
+    const now = await raw(w.path);
+    if (w.kind === 'deleted') {
+      assert.equal(now, null, `${w.path} is not at the first turn's end`);
+    } else {
+      const point = await fetch(`${BASE}/api/runs/${firstEnd.split(':')[0]}/checkpoint/file?path=${encodeURIComponent(w.path)}&point=${encodeURIComponent(firstEnd)}&raw=1`);
+      assert.ok(point.ok, `${w.path} at the point: ${point.status}`);
+      assert.deepEqual(now, Buffer.from(await point.arrayBuffer()), `${w.path} as the first turn left it`);
+    }
+  }
+  assert.deepEqual(plan.left, [{ path: 'hand.txt', reason: 'changed_since' }]);
+  assert.equal((await raw('hand.txt')).toString(), 'by hand\n', 'the file added by hand is left');
+  await until(async () => /Mock page v1/.test(await page.frameLocator('iframe[data-testid=preview]').locator('body').textContent()),
+    'the preview shows the first turn\'s page');
+  // The keep's own Undo: the project as it was before the keep.
+  const undone = await fetch(`${BASE}/api/runs/${encodeURIComponent(kept.runId)}/undo`, json({}));
+  assert.ok(undone.ok, `undo of the keep: ${undone.status}`);
+  assert.deepEqual(await projectFiles(), before13, 'the undo puts back every file byte for byte');
+
+  // 14. A keep of a point (#602 PR 7a) is one row in the chat: it names
   // the point by its turn's number and what it wrote and left, and its
   // Undo puts the project back as it was before the keep.
-  log('13. a keep row');
+  log('14. a keep row');
   const conv = (await (await fetch(`${BASE}/api/projects/${project.id}/conversations`)).json()).conversations[0].id;
   const runs = (await (await fetch(`${BASE}/api/projects/${project.id}/conversations/${conv}/messages`)).json())
     .messages.filter((m) => m.role === 'assistant').map((m) => m.runId);
