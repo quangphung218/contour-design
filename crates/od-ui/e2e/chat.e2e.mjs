@@ -398,7 +398,7 @@ try {
   assert.equal((await download).suggestedFilename(), 'index.html');
   await lastMsg.hover();
   await lastMsg.getByTestId('copy-message').click();
-  await lastMsg.getByTestId('copy-message').getByText('Copied').waitFor();
+  await lastMsg.getByTestId('copy-message').getByText('Copied', { exact: true }).waitFor();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   assert.match(copied, /^Turn \d+\. Working on: Continue the remaining/);
   assert.ok(!copied.includes('tool_use'));

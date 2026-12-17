@@ -123,7 +123,7 @@ test('ONB-03', 'With no agent installed the screen shows how to install one, and
     const href = await card.getByTestId('install-docs').getAttribute('href');
     assert.match(href, /^https:\/\/(code\.claude\.com|developers\.openai\.com)\//, `${id} docs: ${href}`);
     await card.getByTestId('install-copy').click();
-    await card.getByTestId('install-copy').filter({ hasText: 'Copied' }).waitFor();
+    await card.getByTestId('install-copy').filter({ hasText: /^Copied$/ }).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), cmd, `${id}: Copy put something else on the clipboard`);
   }
   // Installed is not signed in: each card says what to run next.
