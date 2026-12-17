@@ -6,8 +6,10 @@
 //!   `OD_ALLOWED_ORIGINS`, or the request carries the API token. This stops
 //!   DNS rebinding (`Host: evil.example`) from reading the API.
 //! - `Origin: null` (sandboxed preview iframes): only `GET .../raw/...`,
-//!   `GET .../preview/<scope>/...` and a turn's Compare frame's
-//!   `GET /api/runs/<id>/checkpoint/<side>/<scope>/...`. Their answer lets such a page read it
+//!   `GET .../preview/<scope>/...` and a Compare frame's
+//!   `GET /api/runs/<id>/checkpoint/<side>/<scope>/...` (a turn's side) or
+//!   `GET /api/runs/<id>/checkpoint/at/<point>/<scope>/...` (a point's).
+//!   Their answer lets such a page read it
 //!   cross-origin only when it is the app's frame of that project
 //!   (`routes/raw.rs:frame_may_read`, [`is_project_page_referer`]).
 //! - Any other origin must be loopback or private LAN on the daemon's port,
@@ -175,14 +177,42 @@ fn is_raw_path(path: &str) -> bool {
 }
 
 /// `/api/runs/<id>/checkpoint/<before|after>/<scope>/<path>`: a file of a
-/// turn's Compare frame (#602), under its scope. Not `…/checkpoint/file`.
+/// turn's Compare frame (#602), under its scope; or
+/// `/api/runs/<id>/checkpoint/at/<point>/<scope>/<path>`: a point's.
+/// Not `…/checkpoint/file`, `/points` or `/compare`.
 fn is_compare_path(path: &str) -> bool {
     let mut parts = path.trim_start_matches('/').splitn(7, '/');
-    matches!(
-        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some("api"), Some("runs"), Some(id), Some("checkpoint"), Some("before" | "after"), Some(scope), Some(rest))
-            if !id.is_empty() && !scope.is_empty() && !rest.is_empty()
-    )
+    match (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) {
+        (
+            Some("api"),
+            Some("runs"),
+            Some(id),
+            Some("checkpoint"),
+            Some("before" | "after"),
+            Some(scope),
+            Some(rest),
+        ) if !id.is_empty() && !scope.is_empty() && !rest.is_empty() => true,
+        (
+            Some("api"),
+            Some("runs"),
+            Some(id),
+            Some("checkpoint"),
+            Some("at"),
+            Some(point),
+            Some(more),
+        ) if !id.is_empty() && !point.is_empty() => more
+            .split_once('/')
+            .is_some_and(|(scope, rest)| !scope.is_empty() && !rest.is_empty()),
+        _ => false,
+    }
 }
 
 fn is_portless_loopback_origin(origin: &str) -> bool {
@@ -404,7 +434,19 @@ mod tests {
         assert!(is_raw_path(
             "/api/runs/r1/checkpoint/before/scope1234/a/b.css"
         ));
+        assert!(is_raw_path(
+            "/api/runs/r1/checkpoint/at/r0:after/scope1234/index.html"
+        ));
+        assert!(is_raw_path(
+            "/api/runs/r1/checkpoint/at/r0%3Abefore/scope1234/a/b.css"
+        ));
         for no in [
+            "/api/runs/r1/checkpoint/points",
+            "/api/runs/r1/checkpoint/compare",
+            "/api/runs/r1/checkpoint/at/r0:after/scope1234/",
+            "/api/runs/r1/checkpoint/at/r0:after/scope1234",
+            "/api/runs/r1/checkpoint/at/r0:after//a.css",
+            "/api/runs/r1/checkpoint/at//scope1234/a.css",
             "/api/runs/r1/checkpoint/file",
             "/api/runs/r1/checkpoint/diff",
             "/api/runs/r1/checkpoint",

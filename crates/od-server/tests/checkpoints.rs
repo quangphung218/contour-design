@@ -1122,3 +1122,693 @@ cat >/dev/null
         .unwrap();
     assert_eq!(up.status().as_u16(), 404);
 }
+
+/// A mock `claude` whose turns change the project in turn: the first
+/// writes `index.html` and adds `img/hero.png`, the second writes
+/// `index.html` and deletes `old.html`, the third writes `styles.css`.
+fn turns_claude(mocks: &Path) -> String {
+    format!(
+        r#"{PROBES}
+IFS= read -r line
+n=$(cat "{m}/turns" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "{m}/turns"
+case "$n" in
+1) printf '<p>one</p>' > index.html; mkdir -p img; printf '\211PNG\r\n\032\nhero' > img/hero.png ;;
+2) printf '<p>two</p>' > index.html; rm -f old.html ;;
+*) printf 'body{{color:green}}' > styles.css ;;
+esac
+printf '{{"type":"system","subtype":"init","session_id":"s","model":"mock"}}\n'
+printf '{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","usage":{{"input_tokens":1}}}}\n'
+cat >/dev/null
+"#,
+        m = mocks.display()
+    )
+}
+
+/// The status and JSON of a `GET`.
+async fn get_status(d: &Daemon, path: &str) -> (u16, Value) {
+    let res = d
+        .http
+        .get(format!("{}{path}", d.base))
+        .send()
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    (status, res.json().await.unwrap_or(Value::Null))
+}
+
+/// Three turns of `turns_claude` in a new project, `hand.css` written by
+/// hand between the second and the third; the project's folder and the
+/// runs, oldest first.
+async fn three_turns(d: &Daemon) -> (String, PathBuf, [String; 3]) {
+    write_mock(&d.mocks, "claude", &turns_claude(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(d, &project);
+    seed(&dir);
+    let r1 = run_turn(d, &project, &conversation).await;
+    let r2 = run_turn(d, &project, &conversation).await;
+    std::fs::write(dir.join("hand.css"), "p{}").unwrap();
+    let r3 = run_turn(d, &project, &conversation).await;
+    (project, dir, [r1, r2, r3])
+}
+
+/// #602 PR 3: the points of a project's turns over HTTP, newest first,
+/// from any run of the project; two points turns apart compare by their
+/// saved lists, a file at a point is read from its bytes (not the
+/// project's now), and the page's frame loads the files beside it as the
+/// point had them. `side=` reads as before. Only reads.
+#[tokio::test]
+async fn points_are_listed_compared_and_read_over_http() {
+    let d = daemon().await;
+    let (_, dir, [r1, r2, r3]) = three_turns(&d).await;
+
+    let list = d
+        .get_json(&format!("/api/runs/{r1}/checkpoint/points"))
+        .await;
+    let ids: Vec<&str> = list["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    let want = [
+        format!("{r3}:after"),
+        format!("{r3}:before"),
+        format!("{r2}:after"),
+        format!("{r2}:before"),
+        format!("{r1}:after"),
+        format!("{r1}:before"),
+    ];
+    assert_eq!(ids, want, "{list}");
+    assert_eq!(
+        d.get_json(&format!("/api/runs/{r3}/checkpoint/points"))
+            .await,
+        list
+    );
+    let points = list["points"].as_array().unwrap();
+    for p in points {
+        assert!(p.get("unavailable").is_none(), "{p}");
+        assert_eq!(p["overlapped"], false, "{p}");
+        let (run, side) = p["id"].as_str().unwrap().split_once(':').unwrap();
+        assert_eq!(
+            (p["runId"].as_str(), p["side"].as_str()),
+            (Some(run), Some(side))
+        );
+    }
+    // Nothing changed between the first two turns; `hand.css` between
+    // the second and the third.
+    let same: Vec<bool> = points
+        .iter()
+        .map(|p| p["sameAsOlder"].as_bool().unwrap())
+        .collect();
+    assert_eq!(same, [false, false, false, true, false, false], "{list}");
+
+    let compare =
+        |from: &str, to: &str| format!("/api/runs/{r2}/checkpoint/compare?from={from}&to={to}");
+    let kinds = |v: &Value| {
+        let mut out: Vec<(String, String)> = v["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                assert_eq!(c["tooLarge"], false, "{c}");
+                (
+                    c["path"].as_str().unwrap().to_owned(),
+                    c["kind"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let (first, last) = (format!("{r1}:before"), format!("{r3}:after"));
+    let far = d.get_json(&compare(&first, &last)).await;
+    assert_eq!(
+        (far["from"].as_str(), far["to"].as_str()),
+        (Some(first.as_str()), Some(last.as_str()))
+    );
+    assert!(far.get("unavailable").is_none(), "{far}");
+    let pairs = |v: &[(&str, &str)]| {
+        v.iter()
+            .map(|(p, k)| ((*p).to_owned(), (*k).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(&far),
+        pairs(&[
+            ("hand.css", "added"),
+            ("img/hero.png", "added"),
+            ("index.html", "modified"),
+            ("old.html", "deleted"),
+            ("styles.css", "modified"),
+        ]),
+        "{far}"
+    );
+    let back = d.get_json(&compare(&last, &first)).await;
+    assert_eq!(
+        kinds(&back),
+        pairs(&[
+            ("hand.css", "deleted"),
+            ("img/hero.png", "deleted"),
+            ("index.html", "modified"),
+            ("old.html", "added"),
+            ("styles.css", "modified"),
+        ]),
+        "{back}"
+    );
+    // Changed by hand between turns: told by the points, not by a turn.
+    let between = d
+        .get_json(&compare(&format!("{r2}:after"), &format!("{r3}:before")))
+        .await;
+    assert_eq!(
+        kinds(&between),
+        pairs(&[("hand.css", "added")]),
+        "{between}"
+    );
+    assert!(kinds(&d.get_json(&compare(&last, &last)).await).is_empty());
+
+    // A file at a point.
+    let at = |point: &str, path: &str, extra: &str| {
+        format!("/api/runs/{r3}/checkpoint/file?point={point}&path={path}{extra}")
+    };
+    for (point, path, want) in [
+        (format!("{r1}:before"), "index.html", "<p>before</p>"),
+        (format!("{r1}:after"), "index.html", "<p>one</p>"),
+        (format!("{r2}:after"), "index.html", "<p>two</p>"),
+        (format!("{r2}:after"), "styles.css", "body{}"),
+        (format!("{r3}:before"), "hand.css", "p{}"),
+    ] {
+        let file = d.get_json(&at(&point, path, "")).await;
+        assert_eq!(file["status"], "present", "{point} {path} {file}");
+        assert_eq!(file["content"], want, "{point} {path}");
+        assert_eq!(file["point"].as_str(), Some(point.as_str()));
+        assert_eq!(file["side"].as_str(), point.split(':').nth(1));
+        assert_eq!(file["bridged"], false);
+        assert!(file.get("frameUrl").is_none(), "{file}");
+    }
+    for (point, path) in [
+        (format!("{r1}:before"), "img/hero.png"),
+        (format!("{r2}:after"), "old.html"),
+        (format!("{r2}:after"), "hand.css"),
+        (format!("{r1}:after"), "nope.html"),
+    ] {
+        let file = d.get_json(&at(&point, path, "")).await;
+        assert_eq!(file["status"], "absent", "{point} {path} {file}");
+        assert!(file.get("content").is_none(), "{file}");
+    }
+    let hero = d
+        .http
+        .get(format!(
+            "{}{}",
+            d.base,
+            at(&format!("{r1}:after"), "img/hero.png", "&raw=1")
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hero.status().as_u16(), 200);
+    assert_eq!(hero.headers()["content-type"], "image/png");
+    assert_eq!(hero.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(
+        hero.headers()["content-security-policy"],
+        od_preview::RAW_CSP
+    );
+    assert_eq!(hero.headers()["cache-control"], "no-store");
+    assert_eq!(&hero.bytes().await.unwrap()[..], HERO);
+    let (none, _) = get_status(&d, &at(&format!("{r1}:before"), "img/hero.png", "&raw=1")).await;
+    assert_eq!(none, 404);
+
+    // A page's frame at a point: the page and what it loads beside it, as
+    // the point had them; a file the point did not have is a 404, never
+    // the project's now.
+    let point = format!("{r1}:after");
+    let page = d.get_json(&at(&point, "index.html", "&compare=1")).await;
+    assert_eq!(page["bridged"], true, "{page}");
+    assert!(page["content"].as_str().unwrap().contains("<p>one</p>"));
+    let url = page["frameUrl"].as_str().unwrap().to_owned();
+    let prefix = format!("/api/runs/{r3}/checkpoint/at/{r1}%3Aafter/");
+    assert!(
+        url.starts_with(&prefix) && url.ends_with("/index.html?compare=1"),
+        "{url}"
+    );
+    let absent = d
+        .get_json(&at(&format!("{r2}:after"), "old.html", "&compare=1"))
+        .await;
+    assert!(absent.get("frameUrl").is_none(), "{absent}");
+    let (status, headers, body) = raw_get(&d, &url, None).await;
+    assert_eq!(status, 200);
+    let html = String::from_utf8(body).unwrap();
+    assert!(
+        html.contains("<p>one</p>") && html.contains("data-od-compare"),
+        "{html}"
+    );
+    assert_eq!(headers["content-security-policy"], od_preview::PREVIEW_CSP);
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["cache-control"], "no-store");
+    assert!(!headers.contains_key("etag"));
+    let beside = |path: &str| url.replace("index.html?compare=1", path);
+    for (path, want) in [
+        ("styles.css", &b"body{}"[..]),
+        ("img/hero.png", HERO),
+        ("old.html", b"<p>old</p>"),
+    ] {
+        let (status, headers, body) = raw_get(&d, &beside(path), None).await;
+        assert_eq!((status, body.as_slice()), (200, want), "{path}");
+        assert_eq!(
+            headers["content-security-policy"],
+            od_preview::PREVIEW_CSP,
+            "{path}"
+        );
+        assert_eq!(headers["cache-control"], "no-store", "{path}");
+        assert!(
+            !headers.contains_key("access-control-allow-origin"),
+            "{path}"
+        );
+        // Only the frame's null origin reads it through the scope.
+        let (status, headers, _) = raw_get(&d, &beside(path), Some("null")).await;
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(headers["access-control-allow-origin"], "*", "{path}");
+    }
+    assert_eq!(
+        raw_get(&d, &beside("styles.css"), None).await.1["content-type"],
+        "text/css; charset=utf-8"
+    );
+    // In the project now, not at the point.
+    assert_eq!(raw_get(&d, &beside("hand.css"), None).await.0, 404);
+    // The JSON routes stay the app's own.
+    for path in [
+        at(&point, "index.html", ""),
+        format!("/api/runs/{r3}/checkpoint/points"),
+        compare(&first, &last),
+    ] {
+        assert_eq!(raw_get(&d, &path, Some("null")).await.0, 403, "{path}");
+    }
+
+    // A side of a turn reads as before, and names no point.
+    let side = d
+        .get_json(&format!(
+            "/api/runs/{r1}/checkpoint/file?path=index.html&side=after"
+        ))
+        .await;
+    assert_eq!(side["content"], "<p>one</p>", "{side}");
+    assert!(side.get("point").is_none(), "{side}");
+    // Reading changed nothing.
+    assert_eq!(
+        std::fs::read(dir.join("index.html")).unwrap(),
+        b"<p>two</p>"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("styles.css")).unwrap(),
+        b"body{color:green}"
+    );
+}
+
+/// #602 PR 3: a point of a turn kept in another project, or not kept at
+/// all, reads nothing (404) through a run of this project; a name that is
+/// not a point's is a 400, and so is a file query with both or neither of
+/// `side` and `point`. No path of a point leaves the project: `..`
+/// (plain, encoded), absolute, a reserved folder, a link out; each is a
+/// 404 with no byte of the file outside, the frame's too. A scope of
+/// another project reads nothing.
+#[tokio::test]
+async fn a_point_reads_nothing_of_another_project_or_outside_it() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, false));
+    let (mine, conversation) = d.project().await;
+    let dir = project_dir(&d, &mine);
+    seed(&dir);
+    let secret = d.tmp.path().join("secret.css");
+    std::fs::write(&secret, "secret").unwrap();
+    std::os::unix::fs::symlink(&secret, dir.join("link.css")).unwrap();
+    let run = run_turn(&d, &mine, &conversation).await;
+    let (theirs, their_conversation) = d.project().await;
+    seed(&project_dir(&d, &theirs));
+    let other = run_turn(&d, &theirs, &their_conversation).await;
+    let scope = d.state.preview.scopes.mint(&mine).token;
+    let their_scope = d.state.preview.scopes.mint(&theirs).token;
+
+    let file = |point: &str, path: &str| {
+        format!("/api/runs/{run}/checkpoint/file?point={point}&path={path}")
+    };
+    let frame = |point: &str, scope: &str, path: &str| {
+        format!("/api/runs/{run}/checkpoint/at/{point}/{scope}/{path}")
+    };
+    let mine_after = format!("{run}:after");
+    // Their point, through my run; a run never kept; a run id that is no id.
+    for point in [
+        format!("{other}:after"),
+        format!("{other}:before"),
+        "nope:after".to_owned(),
+        "..:after".to_owned(),
+    ] {
+        let (status, body) = get_status(&d, &file(&point, "index.html")).await;
+        assert_eq!(status, 404, "{point} {body}");
+        let (status, body) = get_status(&d, &format!("{}&raw=1", file(&point, "index.html"))).await;
+        assert_eq!(status, 404, "{point} {body}");
+        for (from, to) in [
+            (point.as_str(), mine_after.as_str()),
+            (mine_after.as_str(), point.as_str()),
+        ] {
+            let (status, body) = get_status(
+                &d,
+                &format!("/api/runs/{run}/checkpoint/compare?from={from}&to={to}"),
+            )
+            .await;
+            assert_eq!(status, 404, "{from} {to} {body}");
+        }
+        for origin in [None, Some("null")] {
+            let (status, _, body) = raw_get(&d, &frame(&point, &scope, "index.html"), origin).await;
+            assert_eq!(status, 404, "{point} {origin:?}");
+            assert!(
+                !String::from_utf8_lossy(&body).contains("<p>after</p>"),
+                "{point}"
+            );
+        }
+    }
+    // Their run lists their points only; an unknown run none.
+    let theirs_list = d
+        .get_json(&format!("/api/runs/{other}/checkpoint/points"))
+        .await;
+    assert!(
+        theirs_list["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["runId"] == other.as_str()),
+        "{theirs_list}"
+    );
+    assert_eq!(
+        get_status(&d, "/api/runs/nope/checkpoint/points").await.0,
+        404
+    );
+    assert_eq!(
+        get_status(
+            &d,
+            &format!("/api/runs/nope/checkpoint/file?point={mine_after}&path=index.html")
+        )
+        .await
+        .0,
+        404
+    );
+
+    // Not a point's name: 400 (a frame's: 404, as a side that is none).
+    for bad in [
+        "",
+        "x",
+        &run,
+        &format!("{run}:sideways"),
+        &format!("{run}:after:x"),
+    ] {
+        let (status, body) = get_status(&d, &file(bad, "index.html")).await;
+        assert_eq!(status, 400, "{bad} {body}");
+        let (status, _) = get_status(
+            &d,
+            &format!("/api/runs/{run}/checkpoint/compare?from={bad}&to={mine_after}"),
+        )
+        .await;
+        assert_eq!(status, 400, "{bad}");
+        if !bad.is_empty() {
+            assert_eq!(
+                raw_get(&d, &frame(bad, &scope, "index.html"), None).await.0,
+                404,
+                "{bad}"
+            );
+        }
+    }
+    for both in [
+        format!("/api/runs/{run}/checkpoint/file?path=index.html&side=after&point={mine_after}"),
+        format!("/api/runs/{run}/checkpoint/file?path=index.html"),
+    ] {
+        assert_eq!(get_status(&d, &both).await.0, 400, "{both}");
+    }
+
+    let outside = secret.display().to_string();
+    for path in [
+        "../secret.css".to_owned(),
+        "%2e%2e/secret.css".to_owned(),
+        "%2E%2E%2Fsecret.css".to_owned(),
+        "img/%2e%2e/%2e%2e/secret.css".to_owned(),
+        format!("/{outside}"),
+        format!("%2F{}", outside.trim_start_matches('/').replace('/', "%2F")),
+        ".file-versions/anything".to_owned(),
+        "link.css".to_owned(),
+    ] {
+        for point in [format!("{run}:before"), mine_after.clone()] {
+            let (status, body) = get_status(&d, &file(&point, &path)).await;
+            assert_ne!(body["status"], "present", "{point} {path} {body}");
+            assert!(body.get("content").is_none(), "{point} {path} {body}");
+            if path != "link.css" {
+                assert_eq!(status, 404, "{point} {path} {body}");
+            }
+            let raw = format!("{}&raw=1", file(&point, &path));
+            let (status, _, body) = raw_get(&d, &raw, None).await;
+            assert_eq!(status, 404, "{raw}");
+            assert_ne!(body, b"secret", "{raw}");
+            for origin in [None, Some("null")] {
+                let uri = frame(&point, &scope, &path);
+                let (status, _, body) = raw_get(&d, &uri, origin).await;
+                assert_eq!(status, 404, "{uri} {origin:?}");
+                assert_ne!(body, b"secret", "{uri}");
+            }
+        }
+    }
+    // A scope of another project, or none at all.
+    for bad in [their_scope.as_str(), "0123456789abcdef"] {
+        for origin in [None, Some("null")] {
+            let uri = frame(&mine_after, bad, "styles.css");
+            assert_eq!(raw_get(&d, &uri, origin).await.0, 404, "{uri}");
+        }
+    }
+    // The same file inside the project, at my point, is read.
+    let (status, _, body) = raw_get(&d, &frame(&mine_after, &scope, "styles.css"), None).await;
+    assert_eq!((status, body.as_slice()), (200, &b"body{color:red}"[..]));
+}
+
+/// #602 PR 3: bytes that are not what was saved are never sent. A blob
+/// changed on disk is `unavailable` at each point that names it, a 404 for
+/// `raw=1` and the frame, while the other files still read. A saved list
+/// changed on disk makes its point `gone` in the list and in a compare.
+#[tokio::test]
+async fn a_point_whose_bytes_changed_sends_none_of_them() {
+    let d = daemon().await;
+    let (project, _, [r1, r2, _]) = three_turns(&d).await;
+    let store = d.data.join("checkpoints").join(&project);
+    let sha = |bytes: &[u8]| hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes));
+    std::fs::write(store.join("objects").join(sha(b"<p>one</p>")), "evil").unwrap();
+
+    let at = |point: &str, path: &str, extra: &str| {
+        format!("/api/runs/{r2}/checkpoint/file?point={point}&path={path}{extra}")
+    };
+    for point in [format!("{r1}:after"), format!("{r2}:before")] {
+        let file = d.get_json(&at(&point, "index.html", "&compare=1")).await;
+        assert_eq!(file["status"], "unavailable", "{point} {file}");
+        assert!(file.get("content").is_none(), "{file}");
+        assert!(file.get("frameUrl").is_none(), "{file}");
+        let (status, _, body) = raw_get(&d, &at(&point, "index.html", "&raw=1"), None).await;
+        assert_eq!(status, 404, "{point}");
+        assert_ne!(body, b"evil");
+    }
+    let still = d
+        .get_json(&at(&format!("{r1}:after"), "styles.css", ""))
+        .await;
+    assert_eq!(still["content"], "body{}", "{still}");
+    let scope = d.state.preview.scopes.mint(&project).token;
+    let frame = |path: &str| format!("/api/runs/{r2}/checkpoint/at/{r1}:after/{scope}/{path}");
+    let (status, _, body) = raw_get(&d, &frame("index.html?compare=1"), None).await;
+    assert_eq!(status, 404);
+    assert!(!String::from_utf8_lossy(&body).contains("evil"));
+    assert_eq!(raw_get(&d, &frame("styles.css"), None).await.0, 200);
+
+    // The list of the first turn's start, changed on disk.
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(store.join("turns").join(format!("{r1}.json"))).unwrap(),
+    )
+    .unwrap();
+    let start = record["startManifest"].as_str().unwrap();
+    std::fs::write(store.join("manifests").join(format!("{start}.json")), "[]").unwrap();
+    let list = d
+        .get_json(&format!("/api/runs/{r2}/checkpoint/points"))
+        .await;
+    let first = list["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == format!("{r1}:before"))
+        .unwrap()
+        .clone();
+    assert_eq!(first["unavailable"], "gone", "{list}");
+    let gone = d
+        .get_json(&format!(
+            "/api/runs/{r2}/checkpoint/compare?from={r1}:before&to={r2}:after"
+        ))
+        .await;
+    assert_eq!(gone["unavailable"], "gone", "{gone}");
+    assert_eq!(gone["changes"], json!([]), "{gone}");
+    let file = d
+        .get_json(&at(&format!("{r1}:before"), "styles.css", ""))
+        .await;
+    assert_eq!(file["status"], "unavailable", "{file}");
+    assert_eq!(
+        raw_get(&d, &frame("styles.css").replace(":after", ":before"), None)
+            .await
+            .0,
+        404
+    );
+}
+
+/// Uploads `name` into `comments/`, for the draft session `draft` if any;
+/// the path the daemon gave it.
+async fn upload_comment_image(
+    d: &Daemon,
+    project: &str,
+    name: &str,
+    draft: Option<&str>,
+) -> String {
+    const BOUNDARY: &str = "XBOUNDARY";
+    let mut body =
+        format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"dir\"\r\n\r\ncomments\r\n");
+    if let Some(s) = draft {
+        body.push_str(&format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"draft\"\r\n\r\n{s}\r\n"
+        ));
+    }
+    body.push_str(&format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--{BOUNDARY}--\r\n"
+    ));
+    let res = d
+        .http
+        .post(format!("{}/api/projects/{project}/upload", d.base))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    let v: Value = res.json().await.unwrap();
+    v["files"][0]["path"].as_str().unwrap().to_owned()
+}
+
+/// #602 PR 3: a point's frame finds a file the page names as the project's
+/// disk does (od-store invariant 12): `img/Logo.png` for the point's
+/// `img/logo.png`. And two points compare without the images of comments
+/// not sent yet (invariant 6), while an image a comment was sent with is
+/// listed.
+#[tokio::test]
+async fn a_points_frame_finds_names_as_the_disk_does_and_lists_no_draft() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turns_claude(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    std::fs::create_dir_all(dir.join("img")).unwrap();
+    std::fs::write(dir.join("img/logo.png"), "L").unwrap();
+    let r1 = run_turn(&d, &project, &conversation).await;
+    let draft = upload_comment_image(&d, &project, "draft.png", Some("s1")).await;
+    let sent = upload_comment_image(&d, &project, "sent.png", None).await;
+    let r2 = run_turn(&d, &project, &conversation).await;
+
+    let scope = d.state.preview.scopes.mint(&project).token;
+    let frame = |path: &str| format!("/api/runs/{r2}/checkpoint/at/{r1}:after/{scope}/{path}");
+    for path in ["img/logo.png", "img/Logo.png", "IMG/LOGO.PNG"] {
+        let (status, _, body) = raw_get(&d, &frame(path), None).await;
+        assert_eq!((status, body.as_slice()), (200, &b"L"[..]), "{path}");
+    }
+    assert_eq!(raw_get(&d, &frame("img/nope.png"), None).await.0, 404);
+    // The compare list and a file's read keep the name as the point has it.
+    let at = d
+        .get_json(&format!(
+            "/api/runs/{r2}/checkpoint/file?point={r1}:after&path=img/Logo.png"
+        ))
+        .await;
+    assert_eq!(at["status"], "absent", "{at}");
+
+    let compare = d
+        .get_json(&format!(
+            "/api/runs/{r2}/checkpoint/compare?from={r1}:after&to={r2}:after"
+        ))
+        .await;
+    let mut paths: Vec<&str> = compare["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    paths.sort_unstable();
+    let mut want = vec!["index.html", "old.html", sent.as_str()];
+    want.sort_unstable();
+    assert_eq!(paths, want, "{compare} draft {draft}");
+}
+
+/// #602 PR 3: a turn still going lists its points as `running`; a compare
+/// with one answers that, and a file at one is `unavailable` (no bytes for
+/// `raw=1`, no frame, the frame's route a 404). Once the turn ends they
+/// read. A record that is a link is a 409 only behind the frame's scope.
+#[tokio::test]
+async fn a_running_turns_points_read_nothing_until_it_ends() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turn_claude(&d.mocks, true));
+    let (project, conversation) = d.project().await;
+    seed(&project_dir(&d, &project));
+    let run = d
+        .start(json!({"agentId": "claude", "projectId": project,
+                      "conversationId": conversation, "message": "restyle"}))
+        .await
+        .run_id;
+    let wrote = d.mocks.join("wrote");
+    until("the agent wrote", || wrote.exists()).await;
+
+    let list = d
+        .get_json(&format!("/api/runs/{run}/checkpoint/points"))
+        .await;
+    let why: Vec<&str> = list["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["unavailable"].as_str().unwrap())
+        .collect();
+    assert_eq!(why, ["running", "running"], "{list}");
+    let compare = format!("/api/runs/{run}/checkpoint/compare?from={run}:before&to={run}:after");
+    let running = d.get_json(&compare).await;
+    assert_eq!(running["unavailable"], "running", "{running}");
+    assert_eq!(running["changes"], json!([]));
+    let at = |extra: &str| {
+        format!("/api/runs/{run}/checkpoint/file?point={run}:before&path=index.html{extra}")
+    };
+    let file = d.get_json(&at("&compare=1")).await;
+    assert_eq!(file["status"], "unavailable", "{file}");
+    assert!(
+        file.get("frameUrl").is_none() && file.get("content").is_none(),
+        "{file}"
+    );
+    assert_eq!(get_status(&d, &at("&raw=1")).await.0, 404);
+    let scope = d.state.preview.scopes.mint(&project).token;
+    let frame = |point: &str, scope: &str| {
+        format!("/api/runs/{run}/checkpoint/at/{run}:{point}/{scope}/index.html")
+    };
+    assert_eq!(raw_get(&d, &frame("before", &scope), None).await.0, 404);
+
+    std::fs::write(d.mocks.join("go"), "").unwrap();
+    d.events(&run, None).await;
+    d.settled_messages(&project, &conversation).await;
+    let file = d.get_json(&at("")).await;
+    assert_eq!(file["content"], "<p>before</p>", "{file}");
+    let (status, _, body) = raw_get(&d, &frame("after", &scope), None).await;
+    assert_eq!((status, body.as_slice()), (200, &b"<p>after</p>"[..]));
+
+    // The scope is checked before the record is read: one that is a link
+    // is the same 404 as any without a scope, a 409 behind it.
+    let store = d.data.join("checkpoints").join(&project);
+    let record = store.join("turns").join(format!("{run}.json"));
+    let copy = store.join("record-copy.json");
+    std::fs::rename(&record, &copy).unwrap();
+    std::os::unix::fs::symlink(&copy, &record).unwrap();
+    for origin in [None, Some("null")] {
+        let wrong = frame("after", "0123456789abcdef");
+        assert_eq!(raw_get(&d, &wrong, origin).await.0, 404, "{origin:?}");
+    }
+    assert_eq!(raw_get(&d, &frame("after", &scope), None).await.0, 409);
+}

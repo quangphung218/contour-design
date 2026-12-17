@@ -97,11 +97,14 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
 21. A sandboxed page (`Origin: null`) reads a project file cross-origin only as the app's preview frame of that
     project (decision #11, `src/routes/raw.rs:frame_may_read`); no other code grants CORS. A turn's Compare frame
     (#602) reads through its scope the same way (`src/routes/checkpoints.rs:compare_file`), and no path of it leaves
-    the project.
+    the project. A point's frame (`point_frame_file`) too; it sends only the point's own bytes, hashed again.
     - `tests/cors_sites.rs` (scan), `tests/preview.rs::only_the_frames_scope_lets_a_null_origin_read`, `tests/origin_prop.rs`;
       e2e `../od-ui/e2e/frames.e2e.mjs`
     - `tests/checkpoints.rs::compare_frames_load_their_files_as_each_side_has_them`,
       `::a_compare_frame_reads_nothing_outside_the_project`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
+    - `tests/checkpoints.rs::points_are_listed_compared_and_read_over_http`,
+      `::a_point_reads_nothing_of_another_project_or_outside_it`, `::a_point_whose_bytes_changed_sends_none_of_them`,
+      `::a_points_frame_finds_names_as_the_disk_does_and_lists_no_draft`, `::a_running_turns_points_read_nothing_until_it_ends`
 22. A `GET` only reads (an `<img>` on any site sends one): it starts no process, probes no agent, writes nothing.
     Exceptions are in `KEPT` with why.
     - `tests/get_is_safe.rs` (scan), `tests/c2.rs::diagnostics_run_only_on_a_post_from_the_app`
