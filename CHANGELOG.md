@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Settings, onboarding and the Studio drop hints about file names, local storage and reply times; the rest are shorter (#606).
+
 ## [0.2.0-beta.93] - 2026-12-17
 
 ### Highlights
