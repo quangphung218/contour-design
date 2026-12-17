@@ -8,18 +8,11 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
-### Added
-
-- Keeping an earlier version adds one row to the chat that names it, with Undo and Redo (Refs #602).
-- Keep in Compare works for any two versions: it lists the files it leaves, then keeps that version as a new turn (Refs #602).
-
-## [0.2.0-beta.92] - 2026-12-17
-
 ### Highlights
 
 - **Compare a turn.** Under a finished turn, see each page before and after it side by side, overlaid or as a diff (#604, #613).
 - **Compare any two turns.** Pick A and B from the project's last 20 turns (#621).
-- **Keep either side.** Keep A or B in Compare; Redo works after a partial undo (#604, #610).
+- **Keep any version.** Keep A or B as a new turn; the chat shows it with Undo and Redo (#622, #627, #628).
 
 ### Added
 
@@ -28,6 +21,8 @@ All notable changes to Contour are recorded here. The format follows
 - Keep in Compare lists the files it could not put back, and is off when a side's saved copy cannot be read.
 - Compare under a turn has Side, Overlay and Source tabs, and lays both pages out at the Studio's device width.
 - Compare can show any two kept turns: pick A and B from the project's turns, newest first (Refs #602).
+- Keeping an earlier version adds one row to the chat that names it, with Undo and Redo (Refs #602).
+- Keep in Compare works for any two versions: it lists the files it leaves, then keeps that version as a new turn (Refs #602).
 
 ### Fixed
 
@@ -1856,8 +1851,7 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.92...HEAD
-[0.2.0-beta.92]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.91...v0.2.0-beta.92
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.91...HEAD
 [0.2.0-beta.91]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.90...v0.2.0-beta.91
 [0.2.0-beta.90]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.89...v0.2.0-beta.90
 [0.2.0-beta.89]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.88...v0.2.0-beta.89
