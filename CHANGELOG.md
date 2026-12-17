@@ -14,6 +14,7 @@ All notable changes to Contour are recorded here. The format follows
 - Compare loads the stylesheets, images, fonts and scripts a page uses, as they were before and after the turn.
 - Keep in Compare lists the files it could not put back, and is off when a side's saved copy cannot be read.
 - Compare under a turn has Side, Overlay and Source tabs, and lays both pages out at the Studio's device width.
+- Compare can show any two kept turns: pick A and B from the project's turns, newest first (Refs #602).
 
 ### Fixed
 
