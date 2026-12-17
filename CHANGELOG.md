@@ -8,22 +8,12 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- Each finished turn is one card with a page preview, Compare, Undo and a menu; mark two turns to compare them (#620).
-- Settings, onboarding and the Studio drop hints about file names, local storage and reply times; the rest are shorter (#606).
-
-### Fixed
-
-- In the desktop app, a Studio file tab shows its whole name when the tab bar has room, also at 1000 px and less (#619).
-
-## [0.2.0-beta.93] - 2026-12-17
-
 ### Highlights
 
 - **Compare a turn.** Under a finished turn, see each page before and after it side by side, overlaid or as a diff (#604, #613).
 - **Compare any two turns.** Pick A and B from the project's last 20 turns (#621).
 - **Keep any version.** Keep A or B as a new turn; the chat shows it with Undo and Redo (#622, #627, #628).
+- **One card per turn.** Each finished turn shows a page preview with Compare and Undo; mark two turns to compare them (#620).
 
 ### Added
 
@@ -41,11 +31,14 @@ All notable changes to Contour are recorded here. The format follows
 - After an undo that left files you changed, Redo and Keep B in Compare list those files instead of looking complete.
 - Esc closes a dialog while its button is busy: focus no longer drops out of the dialog when that button turns off.
 - In a narrow window, the Overlay tab of Compare lays the two pages exactly on each other; one no longer sits lower.
+- In the desktop app, a Studio file tab shows its whole name when the tab bar has room, also at 1000 px and less (#619).
 
 ### Changed
 
 - Version compare lays both versions out at the Studio's device width, scaled to fit, as Compare under a turn does.
 - The declared Rust floor is now 1.92, because a test dependency needs it; CI checks that version on every code change.
+- Each finished turn is one card with a page preview, Compare, Undo and a menu; mark two turns to compare them (#620).
+- Settings, onboarding and the Studio drop hints about file names, local storage and reply times; the rest are shorter (#606).
 
 ## [0.2.0-beta.91] - 2026-12-16
 
@@ -1862,8 +1855,7 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.93...HEAD
-[0.2.0-beta.93]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.92...v0.2.0-beta.93
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.91...HEAD
 [0.2.0-beta.91]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.90...v0.2.0-beta.91
 [0.2.0-beta.90]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.89...v0.2.0-beta.90
 [0.2.0-beta.89]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.88...v0.2.0-beta.89
