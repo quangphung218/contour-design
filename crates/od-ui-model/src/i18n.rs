@@ -1800,6 +1800,10 @@ messages! {
     KeptAfterOther => "Kept the project as it was after a turn of another chat", "Đã giữ dự án như sau một lượt ở cuộc chat khác";
     KeptBeforeOther => "Kept the project as it was before a turn of another chat", "Đã giữ dự án như trước một lượt ở cuộc chat khác";
     KeptCounts => "Files written: {0}. Left as they were: {1}.", "Đã ghi {0} file. Để nguyên {1} file.";
+    TurnNumber => "Turn {0}", "Lượt {0}";
+    MarkTurn => "Pick this turn to compare", "Chọn lượt này để so sánh";
+    CompareMarked => "Compare turn {0} with turn {1}", "So sánh Lượt {0} với Lượt {1}";
+    ClearMarks => "Clear", "Bỏ chọn";
     RunFailed => "Failed", "Lỗi";
     RunFailedHint => "See the message above, then retry or check the agent in Settings.", "Xem thông báo ở trên, rồi thử lại hoặc kiểm tra agent trong Cài đặt.";
     RunAppClosedHint => "Lost the connection to Contour, so this turn was cut off. Retry once it is back.", "Mất kết nối với Contour nên lượt này bị ngắt. Bấm Thử lại khi đã kết nối lại.";

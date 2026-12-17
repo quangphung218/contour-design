@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Each finished turn is one card with a page preview, Compare, Undo and a menu; mark two turns to compare them (#620).
+
 ## [0.2.0-beta.93] - 2026-12-17
 
 ### Highlights

@@ -350,6 +350,8 @@ fn reload_skills_after(run: String, sources: Sources, saved: SavedSkills, tasks:
 pub fn ChatPane(ctx: StudioCtx) -> impl IntoView {
     let shell = Shell::get();
     provide_context(LiveLineInView(RwSignal::new(false)));
+    // The turns marked for Compare (#620), per chat shown.
+    provide_context(super::turn_card::TurnMarks::new(ctx));
     let draft = ctx.draft;
     let list_ref = NodeRef::<leptos::html::Div>::new();
     let follow = StickToBottom::new(list_ref);
@@ -624,6 +626,7 @@ pub fn ChatPane(ctx: StudioCtx) -> impl IntoView {
             />
             <DeliverableWarning ctx=ctx/>
             <super::agent_w3::AskModeWarning/>
+            <super::turn_card::CompareMarked/>
             <div class="composer">
                 <MentionArea
                     draft=draft
@@ -994,9 +997,19 @@ fn AssistantView(
     item_id: String,
 ) -> impl IntoView {
     let ctx = expect_context::<StudioCtx>();
+    let marks = expect_context::<super::turn_card::TurnMarks>();
     let state = move || turn.with(|t| t.state);
     let item_id = StoredValue::new(item_id);
     let clock = RunClock::new(turn);
+    // The run of a turn that ended well: it shows as a card (#620).
+    let card_run = Memo::new(move |_| {
+        turn.with(|tn| {
+            tn.run_id
+                .clone()
+                .filter(|_| tn.state == crate::chat::TurnState::Succeeded)
+        })
+    });
+    let card = move || card_run.with(Option::is_some);
     // Opening words, the process (plan, thinking, tool calls), the reply.
     let layout = Memo::new(move |_| turn.with(AssistantTurn::layout));
     let blocks = move |part: fn(&TurnLayout) -> &Vec<Block>| {
@@ -1020,11 +1033,30 @@ fn AssistantView(
             // One result line: the status, and for a turn that wrote one
             // file its name, Open and Download. More files list under it.
             // With a process, its line shows the run's progress and clock;
-            // the status line then speaks only to screen readers.
-            <div class="turn-result">
+            // the status line then speaks only to screen readers. A turn
+            // that ended well is one card (#620): its preview, the status
+            // over its number, Compare, Undo and `⋯` on one row.
+            <div class="turn-result" class:turn-card=card>
+                {move || card_run.get().map(|run| view! {
+                    <super::turn_card::TurnThumb run=run page=turn.with_untracked(written_page)/>
+                })}
                 <RunLine turn=turn clock=clock quiet=Signal::derive(move || layout.with(|l| !l.process.is_empty()))/>
-                <super::chat_ops::ResultFile turn=turn/>
+                <Show when=card fallback=move || view! { <super::chat_ops::ResultFile turn=turn/> }>
+                    // Line 1: the status and the turn's number; line 2: the
+                    // file (its Open) or the page, and the run time.
+                    <span class="turn-card-num" data-testid="turn-number">
+                        {move || card_run.with(|r| r.as_ref().and_then(|r| marks.numbers.with(|n| n.get(r).copied())))
+                            .map(|n| tf(T::TurnNumber, &[&n.to_string()]))}
+                    </span>
+                    <span class="turn-card-sub">
+                        <super::chat_ops::ResultFile turn=turn card=true/>
+                        <span class="subtle">{move || turn.with(|tn| clock.run_ms(tn).map(clock_text))}</span>
+                    </span>
+                </Show>
                 <super::undo_turn::UndoTurn turn=turn/>
+                <Show when=card>
+                    <super::turn_card::TurnMore turn=turn item_id=item_id.get_value()/>
+                </Show>
             </div>
             <super::chat_ops::TurnFiles turn=turn/>
             <TurnSkills turn=turn/>
@@ -1041,6 +1073,9 @@ fn AssistantView(
             </Show>
             <Show when=move || !turn.with(|t| t.state.is_live()) && ctx.live_run.get().is_none()>
                 <super::chat_ops::ReconnectTurn turn=turn/>
+            </Show>
+            // A card has Copy and Branch from here in its `⋯`.
+            <Show when=move || !card() && !turn.with(|t| t.state.is_live()) && ctx.live_run.get().is_none()>
                 <div class="msg-actions">
                     <super::chat_ops::CopyTurn turn=turn/>
                     <button

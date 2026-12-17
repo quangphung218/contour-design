@@ -807,6 +807,89 @@ try {
   await dialog.waitFor({ state: 'detached' });
   await keepRow.getByTestId('redo-turn').waitFor();
 
+  // 15. Each finished turn is one card on one row (#620): its preview,
+  // status and number, Compare, Undo or Redo and ⋯, none wrapped at
+  // 1360 × 860 or 900 × 600. Two turns marked open Compare with A after
+  // the earlier one and B after the later one.
+  log('15. turn cards and two turns marked');
+  const cards = page.locator('.turn-card');
+  for (const [width, height] of [[1360, 860], [900, 600]]) {
+    await page.setViewportSize({ width, height });
+    await until(async () => (await cards.count()) === runs.length, `a card per turn at ${width}`);
+    const rows = await cards.evaluateAll((els) => els.map((card) => {
+      const box = card.getBoundingClientRect();
+      const acts = [...card.querySelectorAll(':scope > .btn, :scope > .icon-btn, :scope > .menu-wrap')]
+        .map((e) => e.getBoundingClientRect());
+      return {
+        acts: acts.length,
+        compare: !!card.querySelector(':scope > [data-testid="compare-turn"]'),
+        tops: new Set(acts.map((r) => Math.round(r.top + r.height / 2))).size,
+        inside: acts.every((r) => r.right <= box.right + 0.5),
+        high: Math.round(box.height),
+      };
+    }));
+    for (const [i, r] of rows.entries()) {
+      assert.equal(r.compare, true, `Compare on turn ${i + 1} at ${width}`);
+      assert.ok(r.acts >= 3 && r.tops === 1 && r.inside, `turn ${i + 1} at ${width}: ${JSON.stringify(r)}`);
+      assert.ok(r.high <= 64, `one row at ${width}: ${r.high} px`);
+    }
+    await page.screenshot({ path: join(OUT, `turn-cards-${width}.png`) });
+  }
+  // The preview of the page after the turn loads near the view, from the
+  // compare route, with no script.
+  const lastThumb = assistant.last().getByTestId('turn-thumb');
+  await lastThumb.scrollIntoViewIfNeeded();
+  await until(async () => (await lastThumb.getAttribute('data-shown')) === 'frame', 'the last turn\'s preview');
+  const thumbFrame = lastThumb.locator('iframe');
+  assert.match(await thumbFrame.getAttribute('src'), /\/checkpoint\/after\/[^?]+\/[a-z]+\.html$/);
+  assert.equal(await thumbFrame.getAttribute('sandbox'), '');
+  // A turn whose checkpoint cannot be read: a plain box.
+  const isSideFile = (url) => url.pathname.endsWith('/checkpoint/file');
+  await page.route(isSideFile, (route) => route.fulfill({ status: 500, json: { error: 'no' } }));
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  await assistant.last().getByTestId('turn-thumb').scrollIntoViewIfNeeded();
+  await until(async () => (await assistant.last().getByTestId('turn-thumb').getAttribute('data-shown')) === 'plain', 'a plain box');
+  assert.equal(await assistant.last().getByTestId('turn-thumb').locator('iframe').count(), 0);
+  await page.unroute(isSideFile);
+  // ⋯ by keyboard: Enter opens it on its first item, Esc closes it and
+  // gives focus back.
+  const more = assistant.last().getByTestId('turn-more');
+  await more.focus();
+  await page.keyboard.press('Enter');
+  const moreMenu = page.getByTestId('turn-more-menu');
+  await moreMenu.waitFor();
+  await until(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="turn-more-menu"]')), 'focus in the menu');
+  await axeOn(page, 'a turn card with its menu', '.msg.assistant:has([data-testid="turn-more"][aria-expanded="true"])');
+  await page.keyboard.press('Escape');
+  await moreMenu.waitFor({ state: 'detached' });
+  await until(() => page.evaluate(() => document.activeElement?.dataset.testid === 'turn-more'), 'focus back on ⋯');
+  // Mark turn 3, then turn 1: the bar names them in chat order.
+  const bar = page.getByTestId('compare-marked');
+  await assistant.nth(2).getByTestId('turn-mark').click();
+  assert.equal(await bar.count(), 0, 'no bar for one turn');
+  assert.equal(await assistant.nth(2).getByTestId('turn-mark').getAttribute('aria-pressed'), 'true');
+  await assistant.nth(0).getByTestId('turn-mark').focus();
+  await page.keyboard.press('Enter');
+  await bar.waitFor();
+  assert.equal((await bar.locator('.compare-marked-text').textContent()).trim(), 'Compare turn 1 with turn 3');
+  await axeOn(page, 'the bar of two turns marked', '[data-testid="compare-marked"]');
+  await page.screenshot({ path: join(OUT, 'turn-cards-marked.png') });
+  await bar.getByTestId('compare-marked-open').click();
+  await compare.waitFor();
+  // B is the dialog's own turn (turn 3): "After this turn".
+  await until(async () => (await from.inputValue()) === `${runs[0]}:after` && (await to.inputValue()) === `${runs[2]}:after`,
+    'Compare opens on the two turns marked');
+  assert.match(await optionText(from), /^After turn 1/);
+  assert.equal(await optionText(to), 'After this turn');
+  await until(async () => /Mock page v1/.test(await frameText('a')), 'A is the page after turn 1');
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+  // Clear: the bar goes, and the marks with it.
+  await bar.getByTestId('compare-marked-clear').click();
+  await bar.waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-testid="turn-mark"][aria-pressed="true"]').count(), 0);
+
   assert.deepEqual(pageErrors, [], 'no page error');
   assert.deepEqual(external, [], 'no request left loopback');
   log('ok');

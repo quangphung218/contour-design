@@ -382,9 +382,10 @@ pub fn result_page(turn: &AssistantTurn) -> Option<String> {
 /// Open and Download of [`result_file`], beside the Done line that names
 /// it. Same test ids as a row of "Files from this turn". Nothing for a
 /// file deleted since (the line still names it). A turn of several files
-/// gets "View page.html" there instead ([`result_page`]).
+/// gets "View page.html" there instead ([`result_page`]). On a turn's card
+/// (`card`, #620) the file's name is its Open, and Download is in `⋯`.
 #[component]
-pub fn ResultFile(turn: RwSignal<AssistantTurn>) -> impl IntoView {
+pub fn ResultFile(turn: RwSignal<AssistantTurn>, #[prop(optional)] card: bool) -> impl IntoView {
     let ctx = expect_context::<StudioCtx>();
     let file = Memo::new(move |_| turn.with(result_file));
     let page = Memo::new(move |_| turn.with(result_page));
@@ -396,12 +397,12 @@ pub fn ResultFile(turn: RwSignal<AssistantTurn>) -> impl IntoView {
             return Some(
                 view! {
                     <span class="result-file" data-testid="turn-page" data-path=path>
-                        <button class="btn ghost small" data-testid="turn-page-open"
+                        <button class=if card { "turn-card-file" } else { "btn ghost small" } data-testid="turn-page-open"
                             on:click=move |_| {
                                 ctx.open_file(&open_path);
                                 ctx.show_code.set(false);
                             }>
-                            {icon(Glyph::Eye)}{tf(T::NextOpen, &[&name])}
+                            {(!card).then(|| icon(Glyph::Eye))}{tf(T::NextOpen, &[&name])}
                         </button>
                     </span>
                 }
@@ -415,6 +416,22 @@ pub fn ResultFile(turn: RwSignal<AssistantTurn>) -> impl IntoView {
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
         let raw = format!("{}/raw/{}", ctx.base(), api::file_path(&path));
         let open_path = path.clone();
+        if card {
+            return Some(view! {
+                <span class="result-file" data-testid="turn-file" data-path=path.clone() data-op=if op == FileOp::Write { "write" } else { "edit" }>
+                    // The name is the button's text (WCAG 2.5.3); the verb
+                    // and the path go to the description.
+                    <button class="turn-card-file" data-testid="turn-file-open" title=tf(T::OpenNamed, &[&path])
+                        on:click=move |_| {
+                            ctx.open_file(&open_path);
+                            ctx.show_code.set(false);
+                        }>
+                        {name}
+                    </button>
+                </span>
+            }
+            .into_any());
+        }
         Some(view! {
             <span class="result-file" data-testid="turn-file" data-path=path.clone() data-op=if op == FileOp::Write { "write" } else { "edit" }>
                 // The name comes from the visible "Open" (WCAG 2.5.3); the

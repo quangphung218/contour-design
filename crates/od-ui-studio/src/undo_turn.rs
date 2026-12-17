@@ -91,7 +91,9 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
     let open = RwSignal::new(None::<Way>);
     let close_button = NodeRef::<leptos::html::Button>::new();
     let busy = RwSignal::new(false);
-    let comparing = RwSignal::new(false);
+    // Compare open: `Some(None)` on the turn's own pair, else on the pair
+    // marked in the chat (A, B).
+    let comparing = RwSignal::new(None::<Option<(String, String)>>);
     let error = RwSignal::new(None::<String>);
     // The answer of the last undo or redo, shown in the dialog.
     let done = RwSignal::new(None::<(Way, TurnCheckpoint)>);
@@ -166,31 +168,40 @@ pub fn UndoTurn(turn: RwSignal<AssistantTurn>) -> impl IntoView {
         done.set(None);
         error.set(None);
     };
+    // A pair marked in the chat (#620) opens here when this is its later
+    // turn: the row's own checkpoint and tasks, as its own Compare.
+    if let Some(marks) = use_context::<super::turn_card::TurnMarks>() {
+        Effect::new(move |_| {
+            let Some((run, a, b)) = marks.open.get() else {
+                return;
+            };
+            if ended.get_untracked().as_deref() == Some(run.as_str()) {
+                marks.open.set(None);
+                comparing.set(Some(Some((a, b))));
+            }
+        });
+    }
     view! {
-        // One button whose words follow the way: the dialog gives focus
-        // back to it when it closes, after an undo too.
+        // Compare (#599) with its words, so it is seen on every turn
+        // (#620); reads only, so open while a run goes. Then one icon
+        // button whose way follows the turn: the dialog gives focus back
+        // to it when it closes, after an undo too.
         <Show when=move || way.with(Option::is_some)>
-            <span class="result-file">
-                <button class="btn ghost small" data-testid=move || if way.get() == Some(Way::Redo) { "redo-turn" } else { "undo-turn" }
-                    disabled=move || ctx.live_run.with(Option::is_some)
-                    on:click=move |_| open.set(way.get_untracked())>
-                    {move || icon(if way.get() == Some(Way::Redo) { Glyph::Redo } else { Glyph::Restore })}
-                    {move || t(if way.get() == Some(Way::Redo) { T::RedoTurn } else { T::UndoTurn })}
-                </button>
-            </span>
-            // Compare (#599): reads only, so open while a run goes. Its own
-            // box, so `.turn-result` wraps it to the next line when the two
-            // do not fit (long words: German).
-            <span class="result-file">
-                <button class="btn ghost small" data-testid="compare-turn"
-                    on:click=move |_| comparing.set(true)>
-                    {icon(Glyph::History)}{t(T::CompareTurn)}
-                </button>
-            </span>
+            <button class="btn ghost small" data-testid="compare-turn"
+                on:click=move |_| comparing.set(Some(None))>
+                {icon(Glyph::History)}{t(T::CompareTurn)}
+            </button>
+            <button class="icon-btn small" data-testid=move || if way.get() == Some(Way::Redo) { "redo-turn" } else { "undo-turn" }
+                aria-label=move || t(if way.get() == Some(Way::Redo) { T::RedoTurn } else { T::UndoTurn })
+                data-tip=move || t(if way.get() == Some(Way::Redo) { T::RedoTurn } else { T::UndoTurn })
+                disabled=move || ctx.live_run.with(Option::is_some)
+                on:click=move |_| open.set(way.get_untracked())>
+                {move || icon(if way.get() == Some(Way::Redo) { Glyph::Redo } else { Glyph::Restore })}
+            </button>
         </Show>
-        {move || comparing.get().then(|| ended.get_untracked().map(|run| view! {
-            <TurnCompare run=run checkpoint=checkpoint row=tasks
-                on_close=Callback::new(move |()| comparing.set(false))/>
+        {move || comparing.get().and_then(|start| ended.get_untracked().map(|run| view! {
+            <TurnCompare run=run checkpoint=checkpoint row=tasks start=start
+                on_close=Callback::new(move |()| comparing.set(None))/>
         }))}
         {move || open.get().map(|w| {
                 let title = t(if w == Way::Undo { T::UndoTurn } else { T::RedoTurn }).to_owned();
