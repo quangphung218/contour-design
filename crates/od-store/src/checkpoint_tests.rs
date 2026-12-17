@@ -8,6 +8,7 @@ use crate::NewTurn;
 use crate::data_dir::DataDir;
 use crate::files::agent_hook;
 use od_contracts::{CreateConversationRequest, CreateProjectRequest, ProjectMetadata};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 fn unwrap<T, E: std::fmt::Display>(res: std::result::Result<T, E>) -> T {
@@ -76,7 +77,9 @@ impl Case {
 
     /// Puts the store back where an app before #565 kept it:
     /// `<folder>/.checkpoints`.
+    /// What it held then: no `manifests`, no record naming one (#602).
     fn make_legacy(&self) {
+        before_602(&self.ck().dir());
         unwrap(fs::rename(self.ck().dir(), self.dir.join(CHECKPOINT_ROOT)));
     }
 
@@ -100,6 +103,13 @@ impl Case {
 
     /// Starts a turn: its message, then its checkpoint. Returns its run id.
     fn begin(&mut self) -> String {
+        let run = self.message();
+        self.store.begin_checkpoint(&self.project, &run);
+        run
+    }
+
+    /// The message of the next turn, with no checkpoint. Returns its run id.
+    fn message(&mut self) -> String {
         self.turns += 1;
         let run = format!("run-{}", self.turns);
         let (user, assistant) = (format!("u-{run}"), format!("a-{run}"));
@@ -114,7 +124,6 @@ impl Case {
             run_id: &run,
             skills: &[],
         }));
-        self.store.begin_checkpoint(&self.project, &run);
         run
     }
 
@@ -168,6 +177,25 @@ impl Case {
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+}
+
+/// Makes the store at `dir` as an app before #602 left it: no
+/// `manifests`, no record naming one.
+fn before_602(dir: &Path) {
+    let _ = fs::remove_dir_all(dir.join(MANIFESTS));
+    for entry in fs::read_dir(dir.join(TURNS))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let mut record: serde_json::Value =
+            unwrap(serde_json::from_slice(&unwrap(fs::read(entry.path()))));
+        if let Some(fields) = record.as_object_mut() {
+            fields.remove("startManifest");
+            fields.remove("endManifest");
+        }
+        unwrap(fs::write(entry.path(), unwrap(serde_json::to_vec(&record))));
     }
 }
 
@@ -1034,7 +1062,28 @@ fn a_start_syncs_each_new_blob_once_and_its_folders() {
         .dir()
         .join(OBJECTS)
         .join(hex::encode(Sha256::digest(b"new")));
-    assert_eq!(synced, [new, objects], "the end synced only what it wrote");
+    // Then the turn's two manifests (#602), each before it takes its name,
+    // and `manifests` once after them (made new: its store synced first),
+    // all before the record names them.
+    let record = unwrap(read_record(&c.ck(), &run));
+    let manifests = c.ck().dir().join(MANIFESTS);
+    let named = |d: &Option<String>| {
+        manifests.join(manifest_name(
+            d.as_deref().unwrap_or_else(|| panic!("no manifest")),
+        ))
+    };
+    assert_eq!(
+        synced,
+        [
+            new,
+            objects,
+            c.ck().dir(),
+            named(&record.start_manifest),
+            named(&record.end_manifest),
+            manifests.clone(),
+        ],
+        "the end synced only what it wrote"
+    );
 }
 
 /// `<data>/checkpoints`: made where not there, taken as it is where it is;
@@ -1115,11 +1164,17 @@ fn a_sync_that_fails_keeps_the_checkpoint() {
         fails.with(|f| f.set(false));
         let cp = unwrap(c.store.turn_checkpoint(&run));
         assert_eq!(cp.state, CheckpointState::Done, "folder {folder}");
+        let record = unwrap(read_record(&c.ck(), &run));
+        assert!(
+            record.start_manifest.is_some() && record.end_manifest.is_some(),
+            "folder {folder}: the manifests were not kept"
+        );
         if folder {
+            let (objects, manifests) = (c.ck().dir().join(OBJECTS), c.ck().dir().join(MANIFESTS));
             assert!(
                 synced
                     .iter()
-                    .all(|p| p.parent() == Some(&*c.ck().dir().join(OBJECTS))),
+                    .all(|p| p.parent() == Some(&*objects) || p.parent() == Some(&*manifests)),
                 "a folder synced: {synced:?}"
             );
         } else {
@@ -1666,6 +1721,7 @@ fn an_old_store_left_again_is_merged_and_other_files_stay() {
     assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
     let legacy = folder.path().join(CHECKPOINT_ROOT);
     copy_tree(older.path(), &legacy);
+    before_602(&legacy);
     unwrap(fs::write(legacy.join("notes.txt"), b"mine"));
     c.turn(|c| c.put("other.css", b"o{}"));
     // The store's own record stays: the turn is undone, Redo offered.
@@ -1858,6 +1914,7 @@ fn two_projects_of_one_folder_each_keep_their_old_turns() {
     let legacy = folder.path().join(CHECKPOINT_ROOT);
     copy_tree(&c.ck().dir(), &legacy);
     copy_tree(&b_store.dir(), &legacy);
+    before_602(&legacy);
     unwrap(fs::remove_dir_all(c.ck().dir()));
     unwrap(fs::remove_dir_all(b_store.dir()));
     // Project A moves it.
@@ -2652,4 +2709,377 @@ fn a_side_with_no_bytes_to_put_back_is_marked_missing_blob() {
         c.skipped(&undone),
         vec![("styles.css".to_owned(), SkipReason::MissingBlob)]
     );
+}
+
+// ---------------------------------------------------------------------------
+// The manifests of a turn's start and end (#602).
+
+/// The project's files now, by path (`/` between folders), hidden ones left
+/// out, as the walk sees them.
+fn disk(c: &Case) -> BTreeMap<String, Vec<u8>> {
+    snapshot(&c.dir)
+        .into_iter()
+        .filter(|(rel, _)| c.dir.join(rel).is_file())
+        .map(|(rel, bytes)| (rel.to_string_lossy().replace('\\', "/"), bytes))
+        .filter(|(rel, _)| !rel.split('/').any(|s| s.starts_with('.')))
+        .collect()
+}
+
+/// The project as the manifest `digest` keeps it, each file's bytes read
+/// from its blob and hashed again.
+fn point(c: &Case, digest: Option<&str>) -> BTreeMap<String, Vec<u8>> {
+    let digest = digest.unwrap_or_else(|| panic!("no manifest"));
+    let files = read_manifest(&c.ck(), digest).unwrap_or_else(|| panic!("{digest}: unreadable"));
+    files
+        .into_iter()
+        .map(|f| {
+            let bytes = load(&c.ck(), &f.digest)
+                .unwrap_or_else(|| panic!("{}: no blob {}", f.path, f.digest));
+            (f.path, bytes)
+        })
+        .collect()
+}
+
+/// The manifests in the store's `manifests`, by digest.
+fn manifests_listed(c: &Case) -> BTreeSet<String> {
+    fs::read_dir(c.ck().dir().join(MANIFESTS))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_suffix(".json")
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// I1: every blob a kept turn's manifest names is there, a file deleted by
+/// hand between turns too (no change names it, the baseline has it no
+/// more); a manifest no kept turn names goes, and the blobs only it held.
+/// Guards the manifest read in [`sweep`] and the removal of the others.
+#[test]
+fn a_sweep_keeps_every_blob_a_kept_manifest_names() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    c.put("hand.txt", b"by hand");
+    let first = c.turn(|c| c.put("a.css", b"v1"));
+    unwrap(fs::remove_file(c.dir.join("hand.txt")));
+    let mut runs = vec![first.clone()];
+    for i in 2..5 {
+        runs.push(c.turn(move |c| c.put("a.css", format!("v{i}").as_bytes())));
+    }
+    for run in &runs {
+        let record = unwrap(read_record(&c.ck(), run));
+        // Each file's blob loads, hashed again (`point` panics otherwise).
+        point(&c, record.start_manifest.as_deref());
+        point(&c, record.end_manifest.as_deref());
+    }
+    let start = unwrap(read_record(&c.ck(), &first)).start_manifest;
+    assert_eq!(
+        point(&c, start.as_deref())
+            .get("hand.txt")
+            .map(Vec::as_slice),
+        Some(&b"by hand"[..])
+    );
+    let hand_blob = c
+        .ck()
+        .dir()
+        .join(OBJECTS)
+        .join(hex::encode(Sha256::digest(b"by hand")));
+    for i in 5..MAX_TURNS_KEPT + 6 {
+        c.turn(move |c| c.put("a.css", format!("v{i}").as_bytes()));
+    }
+    assert!(!holds_record(&c.ck(), &first), "the first turn went");
+    let named: BTreeSet<String> = fs::read_dir(c.ck().dir().join(TURNS))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            unwrap(serde_json::from_slice::<Record>(&unwrap(fs::read(
+                e.path(),
+            ))))
+        })
+        .flat_map(|r| [r.start_manifest, r.end_manifest])
+        .flatten()
+        .collect();
+    assert_eq!(
+        named.len(),
+        MAX_TURNS_KEPT + 1,
+        "start of each = end of the one before"
+    );
+    assert_eq!(
+        manifests_listed(&c),
+        named,
+        "a manifest no turn names stayed"
+    );
+    assert!(
+        !hand_blob.exists(),
+        "a blob only a manifest gone held stayed"
+    );
+}
+
+/// I8: a manifest's own bytes, and the blobs only manifests hold, count in
+/// [`MAX_CHECKPOINT_BYTES`] as a change's blobs do: the turns kept fit in
+/// it with them, and the oldest goes once they pass it. The project's own
+/// blobs (the baseline) count, as before #602, for none.
+#[test]
+fn manifest_bytes_count_toward_the_limit() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    c.put("big.bin", &[7; 1000]);
+    // In every manifest and in the baseline: counted for none.
+    c.put("keep.bin", &[9; 500]);
+    let first = c.turn(|c| c.put("a.css", b"v1"));
+    // By hand: only the first turn's two manifests hold `big.bin` now.
+    unwrap(fs::remove_file(c.dir.join("big.bin")));
+    let second = c.turn(|c| c.put("a.css", b"v2"));
+    let ck = c.ck();
+    let manifest_bytes = |run: &str| -> u64 {
+        let r = unwrap(read_record(&ck, run));
+        [r.start_manifest, r.end_manifest]
+            .into_iter()
+            .map(|d| {
+                let d = d.unwrap_or_else(|| panic!("no manifest"));
+                unwrap(fs::metadata(
+                    ck.dir().join(MANIFESTS).join(manifest_name(&d)),
+                ))
+                .len()
+            })
+            .sum()
+    };
+    // Four manifests, none alike; blobs v0, v1, v2 and big.bin, not
+    // keep.bin.
+    let total = manifest_bytes(&first) + manifest_bytes(&second) + 3 * 2 + 1000;
+    KEPT_LIMIT.with(|l| l.set(Some(total)));
+    sweep(&ck);
+    assert!(holds_record(&ck, &first), "both fit in {total} bytes");
+    KEPT_LIMIT.with(|l| l.set(Some(total - 1)));
+    sweep(&ck);
+    KEPT_LIMIT.with(|l| l.set(None));
+    assert!(
+        !holds_record(&ck, &first),
+        "the oldest went past {}",
+        total - 1
+    );
+    assert!(holds_record(&ck, &second));
+    let big = ck
+        .dir()
+        .join(OBJECTS)
+        .join(hex::encode(Sha256::digest([7; 1000])));
+    assert!(!big.exists(), "big.bin went with the turn that held it");
+    unwrap(c.store.undo_turn(&second, None));
+    assert_eq!(c.read("a.css").as_deref(), Some(&b"v1"[..]));
+}
+
+/// I8: a store an app before #602 made (`tests/fixtures`, written by
+/// 2328bdb1: two turns, no `manifests`) reads, compares, undoes and redoes
+/// as it did; its records name no manifest, and the next turn's sweep
+/// keeps them and their blobs. A record written again keeps that form.
+#[test]
+fn a_record_from_before_602_has_no_points() {
+    let mut c = Case::new();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/checkpoints-before-602");
+    copy_tree(&fixture, &c.ck().dir());
+    let (one, two) = (c.message(), c.message());
+    assert_eq!((one.as_str(), two.as_str()), ("run-1", "run-2"));
+    c.put("index.html", b"<p>after</p>");
+    c.put("styles.css", b"body{color:blue}");
+    c.put("img/hero.png", HERO);
+    for run in [&one, &two] {
+        let record = unwrap(read_record(&c.ck(), run));
+        assert_eq!((record.start_manifest, record.end_manifest), (None, None));
+        let cp = unwrap(c.store.turn_checkpoint_changed(run));
+        assert_eq!(cp.state, CheckpointState::Done);
+    }
+    assert_eq!(
+        unwrap(c.store.turn_side_file(&one, "index.html", false)),
+        SideBytes::Present(b"<p>before</p>".to_vec())
+    );
+    let undone = unwrap(c.store.undo_turn(&two, None));
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    let undone = unwrap(c.store.undo_turn(&one, None));
+    assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+    assert_eq!(
+        disk(&c),
+        BTreeMap::from([
+            ("index.html".to_owned(), b"<p>before</p>".to_vec()),
+            ("old.html".to_owned(), b"<p>old</p>".to_vec()),
+            ("styles.css".to_owned(), b"body{}".to_vec()),
+        ])
+    );
+    unwrap(c.store.redo_turn(&one, None));
+    assert_eq!(c.read("img/hero.png").as_deref(), Some(HERO));
+    let three = c.turn(|c| c.put("new.css", b"n{}"));
+    let record = unwrap(read_record(&c.ck(), &three));
+    assert_eq!(point(&c, record.end_manifest.as_deref()), disk(&c));
+    for run in [&one, &two] {
+        let record = unwrap(read_record(&c.ck(), run));
+        for digest in digests_of(&record) {
+            assert!(
+                load(&c.ck(), &digest).is_some(),
+                "{run}: blob {digest} went"
+            );
+        }
+        let json = unwrap(fs::read_to_string(
+            c.ck().dir().join(TURNS).join(format!("{run}.json")),
+        ));
+        assert!(!json.contains("Manifest"), "{run}: {json}");
+    }
+}
+
+mod points_prop {
+    //! I2: the manifest of a turn's start and end is the project as it
+    //! was then, byte for byte, whatever was done by hand between turns
+    //! (a write, a delete, a name changed in case only); and two points
+    //! name one manifest exactly when the project was alike.
+    use super::*;
+    use proptest::prelude::*;
+
+    const NAMES: [&str; 4] = ["a.html", "b/c.css", "d.txt", "b/e.png"];
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Write(usize, u8),
+        Delete(usize),
+        /// Its first letter's case turned.
+        Case(usize),
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => (0..NAMES.len(), any::<u8>()).prop_map(|(i, v)| Op::Write(i, v)),
+            1 => (0..NAMES.len()).prop_map(Op::Delete),
+            1 => (0..NAMES.len()).prop_map(Op::Case),
+        ]
+    }
+
+    /// `NAMES[i]` as the disk spells it now, if there (a name compared in
+    /// any case, so a case-sensitive disk acts as macOS does).
+    fn on_disk(c: &Case, i: usize) -> Option<String> {
+        let (folder, name) = NAMES[i]
+            .rsplit_once('/')
+            .map_or(("", NAMES[i]), |(f, n)| (f, n));
+        fs::read_dir(c.dir.join(folder))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|n| n.eq_ignore_ascii_case(name))
+            .map(|n| {
+                if folder.is_empty() {
+                    n
+                } else {
+                    format!("{folder}/{n}")
+                }
+            })
+    }
+
+    fn apply(c: &Case, op: &Op) {
+        match *op {
+            Op::Write(i, v) => {
+                let name = on_disk(c, i).unwrap_or_else(|| NAMES[i].to_owned());
+                c.put(&name, &vec![v; usize::from(v % 5) + 1]);
+            }
+            Op::Delete(i) => {
+                if let Some(name) = on_disk(c, i) {
+                    unwrap(fs::remove_file(c.dir.join(name)));
+                }
+            }
+            Op::Case(i) => {
+                if let Some(name) = on_disk(c, i) {
+                    let (folder, file) = name
+                        .rsplit_once('/')
+                        .map_or(("", name.as_str()), |(f, n)| (f, n));
+                    let mut chars = file.chars();
+                    let first = chars.next().unwrap_or('x');
+                    let turned = if first.is_ascii_lowercase() {
+                        first.to_ascii_uppercase()
+                    } else {
+                        first.to_ascii_lowercase()
+                    };
+                    let to = format!("{turned}{}", chars.as_str());
+                    let to = if folder.is_empty() {
+                        to
+                    } else {
+                        format!("{folder}/{to}")
+                    };
+                    unwrap(fs::rename(c.dir.join(&name), c.dir.join(to)));
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn each_point_is_the_project_as_it_was(
+            steps in prop::collection::vec(
+                (any::<bool>(), prop::collection::vec(op(), 0..4)),
+                1..7,
+            )
+        ) {
+            let mut c = Case::new();
+            c.put("a.html", b"<p>0</p>");
+            // The last point kept, and the project then.
+            let mut last: Option<(String, BTreeMap<String, Vec<u8>>)> = None;
+            for (by_hand, ops) in steps {
+                if by_hand {
+                    for op in &ops {
+                        apply(&c, op);
+                    }
+                    continue;
+                }
+                let run = c.begin();
+                let start = disk(&c);
+                for op in &ops {
+                    apply(&c, op);
+                }
+                let end = disk(&c);
+                c.end(&run);
+                let record = match read_record(&c.ck(), &run) {
+                    Ok(record) => record,
+                    Err(StoreError::CheckpointNotFound) => {
+                        prop_assert_eq!(&start, &end, "a turn that changed files kept no record");
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                prop_assert_eq!(point(&c, record.start_manifest.as_deref()), start.clone());
+                prop_assert_eq!(point(&c, record.end_manifest.as_deref()), end.clone());
+                let start_digest = record.start_manifest.clone().unwrap_or_default();
+                if let Some((digest, files)) = &last {
+                    prop_assert_eq!(digest == &start_digest, files == &start);
+                }
+                last = record.end_manifest.clone().map(|d| (d, end));
+            }
+        }
+    }
+}
+
+/// A manifest there already (a turn's start as the turn before left the
+/// project) is not written or synced again.
+#[test]
+fn a_manifest_kept_already_is_not_written_again() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let first = c.turn(|c| c.put("a.css", b"v1"));
+    let end = unwrap(read_record(&c.ck(), &first)).end_manifest;
+    let end = c
+        .ck()
+        .dir()
+        .join(MANIFESTS)
+        .join(manifest_name(end.as_deref().unwrap_or_default()));
+    let from = synced_now();
+    let second = c.turn(|c| c.put("a.css", b"v2"));
+    let synced = synced_since(from);
+    let record = unwrap(read_record(&c.ck(), &second));
+    assert_eq!(
+        record.start_manifest,
+        unwrap(read_record(&c.ck(), &first)).end_manifest
+    );
+    assert!(!synced.contains(&end), "written again: {synced:?}");
 }

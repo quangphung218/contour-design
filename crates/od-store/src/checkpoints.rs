@@ -8,6 +8,10 @@
 //!   clone of the file where the disk can make one (APFS, Btrfs, XFS):
 //!   it takes no room until one side changes.
 //! - `turns/<run id>.json`: one turn's record ([`Record`]).
+//! - `manifests/<sha256>.json`: the project as a kept turn found it and
+//!   left it (#602: path, digest, over 25 MB), named by the digest of its
+//!   own bytes, so a turn's end and the next turn's start, alike when no
+//!   file changed between them, are one file ([`Manifests`]).
 //! - `baseline.json`: the last manifest taken (path, stat, digest), so a
 //!   turn's start reads only the files changed since ([`Baseline`]).
 //!
@@ -81,6 +85,7 @@ pub const STORE_ROOT: &str = "checkpoints";
 const OBJECTS: &str = "objects";
 const TURNS: &str = "turns";
 const BASELINE: &str = "baseline.json";
+const MANIFESTS: &str = "manifests";
 /// A file past this is not kept (#565): a turn that changes it cannot
 /// undo it.
 pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
@@ -275,6 +280,15 @@ struct Record {
     undone: Vec<String>,
     #[serde(default)]
     skipped: Vec<SkippedFile>,
+    /// The digest of the manifest of the project at the turn's start
+    /// (#602, [`Manifests`]); `None` in a record from before it, or with no
+    /// start taken. Left out of the JSON when `None`: such a record reads
+    /// as one an app before #602 wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_manifest: Option<String>,
+    /// The manifest at the turn's end; `None` when its end was not taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_manifest: Option<String>,
 }
 
 impl Record {
@@ -1129,6 +1143,130 @@ impl Taken {
 }
 
 // ---------------------------------------------------------------------------
+// Manifests (#602).
+
+/// One file of a kept manifest: no stamp, so the same files with the same
+/// bytes give the same manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PointFile {
+    path: String,
+    /// Empty for a file over [`MAX_FILE_BYTES`] (`large`): no bytes kept.
+    #[serde(default)]
+    digest: String,
+    #[serde(default)]
+    large: bool,
+}
+
+/// The store's `manifests`, opened from its base with no link followed.
+/// A manifest is written as a blob is: a new temp file, synced, renamed
+/// to `<digest>.json`; [`Self::flush`] syncs the folder once, before a
+/// record names what it wrote.
+struct Manifests {
+    dir: Dir,
+    wrote: std::cell::Cell<bool>,
+}
+
+impl Manifests {
+    fn open(ck: &Ck) -> std::io::Result<Self> {
+        let dir = Dir::open_made_each(&ck.base, Path::new(&ck.rel(MANIFESTS)), |parent| {
+            sync_folder(parent, false);
+            Ok(())
+        })?;
+        Ok(Self {
+            dir,
+            wrote: std::cell::Cell::new(false),
+        })
+    }
+
+    /// Keeps the manifest of `files` and returns its digest: one there
+    /// already, whole, is not written again. `None` when it cannot be
+    /// written (logged): the turn then has no such point.
+    fn keep(&self, ck: &Ck, files: &[Entry]) -> Option<String> {
+        let point: Vec<PointFile> = files
+            .iter()
+            .map(|e| PointFile {
+                path: e.path.clone(),
+                digest: e.digest.clone(),
+                large: e.large,
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&point).ok()?;
+        let digest = hex::encode(Sha256::digest(&bytes));
+        if read_manifest(ck, &digest).is_some() {
+            return Some(digest);
+        }
+        let tmp = format!(".tmp-{}", uuid::Uuid::new_v4().simple());
+        let tmp = OsStr::new(&tmp);
+        let written = self.dir.new_file(tmp).and_then(|mut f| f.write_all(&bytes));
+        if let Err(e) = written {
+            tracing::warn!(error = %e, "a turn's manifest cannot be saved");
+            let _ = self.dir.remove_file(tmp);
+            return None;
+        }
+        let name = manifest_name(&digest);
+        match sync_blob(&self.dir, tmp) {
+            Ok(()) => {
+                #[cfg(test)]
+                SYNCED.with(|s| s.borrow_mut().push(self.dir.path().join(&name)));
+            }
+            Err(e) => tracing::warn!(error = %e, "a turn's manifest cannot be synced"),
+        }
+        if let Err(e) = self.dir.rename(tmp, &self.dir, OsStr::new(&name)) {
+            tracing::warn!(error = %e, "a turn's manifest cannot be saved");
+            let _ = self.dir.remove_file(tmp);
+            return None;
+        }
+        self.wrote.set(true);
+        Some(digest)
+    }
+
+    /// Syncs `manifests` once, when a manifest was written: before a record
+    /// names it.
+    fn flush(&self) {
+        if self.wrote.replace(false) {
+            sync_folder(&self.dir, true);
+        }
+    }
+}
+
+fn manifest_name(digest: &str) -> String {
+    format!("{digest}.json")
+}
+
+/// The manifest saved under `digest`, read with no link followed below the
+/// store's base and hashed again: `None` when gone, unreadable, or no
+/// longer what was saved.
+fn read_manifest(ck: &Ck, digest: &str) -> Option<Vec<PointFile>> {
+    if !is_digest(digest) {
+        return None;
+    }
+    let rel = ck.rel(&format!("{MANIFESTS}/{}", manifest_name(digest)));
+    let read =
+        od_fs::nofollow::read_file_under(&ck.base, Path::new(&rel), MAX_RECORD_BYTES).ok()??;
+    if hex::encode(Sha256::digest(&read.bytes)) != digest {
+        return None;
+    }
+    serde_json::from_slice(&read.bytes).ok()
+}
+
+/// The most the turns kept may hold ([`MAX_CHECKPOINT_BYTES`]); a test can
+/// lower it.
+fn kept_limit() -> u64 {
+    #[cfg(test)]
+    if let Some(limit) = KEPT_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_CHECKPOINT_BYTES
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`kept_limit`] on this thread, when set.
+    static KEPT_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+// ---------------------------------------------------------------------------
 // Records.
 
 fn record_rel(ck: &Ck, run_id: &str) -> String {
@@ -1246,8 +1384,22 @@ fn sweep(ck: &Ck) {
         .collect();
     records.sort_by_key(|(_, r)| std::cmp::Reverse(r.ended_at.unwrap_or(r.started_at)));
     let size_of = |d: &str| fs::symlink_metadata(objects.dir.path().join(d)).map_or(0, |m| m.len());
+    // The project now: its blobs stay whatever the turns hold, and were
+    // never counted in the limit (the start refuses a project past it).
+    let baseline: HashSet<String> = read_baseline(ck)
+        .files
+        .into_iter()
+        .map(|e| e.digest)
+        .collect();
+    let manifests = Dir::open(&ck.base, Path::new(&ck.rel(MANIFESTS))).ok();
+    let manifest_size = |d: &str| {
+        manifests.as_ref().map_or(0, |m| {
+            fs::symlink_metadata(m.path().join(manifest_name(d))).map_or(0, |m| m.len())
+        })
+    };
     let mut kept: Vec<(String, Record)> = Vec::new();
     let mut held: HashSet<String> = HashSet::new();
+    let mut held_manifests: HashSet<String> = HashSet::new();
     let mut bytes = 0u64;
     for (name, record) in records {
         let digests = digests_of(&record);
@@ -1256,16 +1408,54 @@ fn sweep(ck: &Ck) {
             .filter(|d| !held.contains(*d))
             .map(|d| size_of(d))
             .sum();
+        // Its manifests (#602): their own bytes, and the blobs only they
+        // hold (a file changed by hand between turns), count as a blob a
+        // change names does.
+        let named: HashSet<String> = [&record.start_manifest, &record.end_manifest]
+            .into_iter()
+            .flatten()
+            .filter(|d| is_digest(d) && !held_manifests.contains(*d))
+            .cloned()
+            .collect();
+        let points: HashSet<String> = named
+            .iter()
+            .filter_map(|d| read_manifest(ck, d))
+            .flatten()
+            .map(|f| f.digest)
+            .filter(|d| {
+                is_digest(d) && !held.contains(d) && !digests.contains(d) && !baseline.contains(d)
+            })
+            .collect();
+        let more = more
+            + named.iter().map(|d| manifest_size(d)).sum::<u64>()
+            + points.iter().map(|d| size_of(d)).sum::<u64>();
         let running = record.state == CheckpointState::Running;
-        if running || (kept.len() < MAX_TURNS_KEPT && bytes + more <= MAX_CHECKPOINT_BYTES) {
+        if running || (kept.len() < MAX_TURNS_KEPT && bytes + more <= kept_limit()) {
             bytes += more;
             held.extend(digests);
+            held.extend(points);
+            held_manifests.extend(named);
             kept.push((name, record));
         } else {
             let _ = turns.remove_file(OsStr::new(&name));
         }
     }
-    held.extend(read_baseline(ck).files.into_iter().map(|e| e.digest));
+    held.extend(baseline);
+    if let Some(manifests) = &manifests
+        && let Ok(listed) = fs::read_dir(manifests.path())
+    {
+        for entry in listed.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name
+                .strip_suffix(".json")
+                .is_some_and(|d| is_digest(d) && !held_manifests.contains(d))
+            {
+                let _ = manifests.remove_file(OsStr::new(&name));
+            }
+        }
+    }
     let Ok(blobs) = fs::read_dir(objects.dir.path()) else {
         return;
     };
@@ -1474,6 +1664,8 @@ impl Store {
             changes: Vec::new(),
             undone: Vec::new(),
             skipped: Vec::new(),
+            start_manifest: None,
+            end_manifest: None,
         };
         match start {
             Ok(files) => {
@@ -1582,7 +1774,9 @@ impl Store {
             }
             return;
         }
-        let start = record.start.take().unwrap_or_default();
+        let start = record.start.take();
+        let had_start = start.is_some();
+        let start = start.unwrap_or_default();
         let taken_at_ns = now_ns();
         let end = match Objects::open(&ck) {
             Ok(objects) => {
@@ -1600,18 +1794,41 @@ impl Store {
         };
         record.ended_at = Some(crate::now_ms());
         record.overlapped = overlapped;
-        match end {
+        let end = match end {
             Ok(files) => {
                 record.changes = diff(&start.files, &files, &app);
                 record.state = CheckpointState::Done;
-                write_baseline(&ck, &Baseline { taken_at_ns, files });
+                Some(files)
             }
             Err(why) => {
                 record.state = CheckpointState::None;
                 record.reason = Some(why.as_str().to_owned());
+                None
+            }
+        };
+        let kept = !(record.state == CheckpointState::Done && record.changes.is_empty());
+        // The project as the turn found it and left it (#602), each blob
+        // they name saved and flushed above (its start's by the start):
+        // synced before the record names them. Only the start's when its
+        // end was not taken. Not one more read of the project.
+        if kept {
+            match Manifests::open(&ck) {
+                Ok(manifests) => {
+                    if had_start {
+                        record.start_manifest = manifests.keep(&ck, &start.files);
+                    }
+                    if let Some(files) = &end {
+                        record.end_manifest = manifests.keep(&ck, files);
+                    }
+                    manifests.flush();
+                }
+                Err(e) => tracing::warn!(error = %e, "a turn's manifests cannot be saved"),
             }
         }
-        if record.state == CheckpointState::Done && record.changes.is_empty() {
+        if let Some(files) = end {
+            write_baseline(&ck, &Baseline { taken_at_ns, files });
+        }
+        if !kept {
             remove_record(&ck, run_id);
         } else if let Err(e) = write_record(&ck, &record) {
             tracing::warn!(run = run_id, error = %e, "the turn's checkpoint cannot be saved");
