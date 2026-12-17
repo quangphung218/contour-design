@@ -127,6 +127,10 @@ The left pane of a project talks to the agent. It has these features:
     The two sides use the device width of the Studio. They scroll together, unless the page is too large.
   - If the window is narrow, Compare shows one side. Use **A Before** and **B After** to change the side. **Overlay** shows both.
   - Under the sides, Compare lists the files that the turn changed. Each image file shows small A and B previews.
+  - To compare other turns, select a version in **A** and in **B**. The list shows the newest turn first, for example "After turn 7".
+    Contour keeps the last 20 turns. Then Compare lists the files that differ between the two versions.
+  - A version that Contour did not save is in the list but you cannot select it. One line tells why, for example "Not saved: the project is over 512 MB."
+  - **Keep this one** works only when A is **Before this turn** and B is **After this turn**.
 - **Keep this one** in Compare keeps one side. After the turn, the project is on B. After an undo, it is on A.
   - If the project is already on that side, Contour writes nothing and closes Compare.
   - **Keep this one** on A does the same as **Undo this turn**. On B, it does the same as **Redo this turn**.

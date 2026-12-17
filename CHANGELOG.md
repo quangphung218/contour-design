@@ -8,6 +8,12 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Highlights
+
+- **Compare a turn.** Under a finished turn, see each page before and after it side by side, overlaid or as a diff (#604, #613).
+- **Compare any two turns.** Pick A and B from the project's last 20 turns (#621).
+- **Keep either side.** Keep A or B in Compare; Redo works after a partial undo (#604, #610).
+
 ### Added
 
 - Compare under a finished turn shows the page before and after it side by side; keep either one.
