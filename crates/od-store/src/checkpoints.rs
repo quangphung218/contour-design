@@ -2649,7 +2649,8 @@ impl Store {
     ///
     /// # Errors
     /// [`StoreError::CheckpointNotFound`] (no such run, or the point's turn
-    /// is not kept in that project); `TurnNotUndoable`: `running`, `point`
+    /// is not kept in that project: refused before a keep cut short is
+    /// finished, nothing written); `TurnNotUndoable`: `running`, `point`
     /// (the point cannot be shown), `slow`, `too_large`, `too_many`,
     /// `error` (the project could not be read whole), `linked`, `same` (the
     /// project is the point already), `changed_since` or `skipped` (every
@@ -2685,6 +2686,12 @@ impl Store {
             Folder::Absent => return Err(StoreError::CheckpointNotFound),
             Folder::Linked => return Err(StoreError::TurnNotUndoable("linked")),
         };
+        // A point not kept in this project is refused before anything is
+        // written, a keep cut short too (its own keep finishes it).
+        let at = self.located(&project_id, &project, &point.run_id);
+        if read_record(&at, &point.run_id)?.project_id != project_id {
+            return Err(StoreError::CheckpointNotFound);
+        }
         // A keep cut short goes first: it saved what it writes over, and
         // the project is not as either side until it is done.
         let listed = records_in(&ck, &turns).ok_or(StoreError::TurnNotUndoable("linked"))?;
