@@ -14,8 +14,10 @@
 //! A and B can be any two points of the project's turns (#602), picked
 //! above the frames from `…/checkpoint/points`. Then the files come from
 //! `…/checkpoint/compare`, each side reads `…/checkpoint/file?point=` and
-//! the Source tab `…/checkpoint/diff?from=&to=`; Keep is only for the
-//! turn's own pair (A before it, B after it).
+//! the Source tab `…/checkpoint/diff?from=&to=`. Keep of a side of any
+//! other pair puts the project at that point as a new turn
+//! (`POST …/keep?point=`), after its plan (`GET …/checkpoint/keep?point=`)
+//! names the files it would leave, with why.
 
 use super::api;
 use super::compare_frames::{
@@ -29,9 +31,9 @@ use super::undo_turn::{Way, reason_text, refusal};
 use crate::i18n::{T, t};
 use leptos::prelude::*;
 use od_contracts::{
-    ChangeKind, CheckpointChange, CheckpointState, PointUnavailable, PointsCompare, SideStatus,
-    SkippedFile, TurnCheckpoint, TurnDiffResponse, TurnPointInfo, TurnPoints, TurnSide,
-    TurnSideFile, point_id,
+    ChangeKind, CheckpointChange, CheckpointState, ErrorCode, KeepPointPlan, PointUnavailable,
+    PointsCompare, SideStatus, SkippedFile, TurnCheckpoint, TurnDiffResponse, TurnPointInfo,
+    TurnPoints, TurnSide, TurnSideFile, point_id,
 };
 use std::collections::HashMap;
 
@@ -241,6 +243,52 @@ fn keep_refusal(side: usize, e: &api::HttpError) -> String {
     refusal(if side == 0 { Way::Undo } else { Way::Redo }, e)
 }
 
+/// What a refused keep of a point says (#602): a run going says to wait
+/// for it; a reason the daemon gives for the keep, in the user's words;
+/// any other failure as the app says it. `None` for `same`: the project
+/// is the point already, nothing to say.
+#[must_use]
+pub fn keep_point_refusal(e: &api::HttpError) -> Option<String> {
+    let reason = (e.code == Some(ErrorCode::TurnNotUndoable))
+        .then(|| e.params.get("reason").map(String::as_str))
+        .flatten();
+    let cause = match reason {
+        Some("same") => return None,
+        Some("running") => return Some(t(T::WaitForAgent).to_owned()),
+        Some("point") => T::PointGone,
+        Some("slow" | "too_large" | "too_many" | "error") => T::ErrKeepUnreadable,
+        Some("changed_since" | "skipped") => T::ErrKeepAllLeft,
+        Some(_) => T::ErrKeepNotPossible,
+        None => return Some(api::failure(T::KeepPointFailed, e)),
+    };
+    Some(crate::i18n::tf(T::KeepPointFailed, &[t(cause)]))
+}
+
+/// What Keep of a point does once its plan is read: nothing to write when
+/// the project is the point already; the files it would leave named and
+/// asked about first; else the keep itself.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PlanStep {
+    /// The project is the point already: nothing to write.
+    Done,
+    /// Every file it would write is left: nothing to keep, the files named.
+    AllLeft(Vec<SkippedFile>),
+    /// Some files are left: named, and the keep asked about.
+    Ask(Vec<SkippedFile>),
+    /// Nothing left: keep.
+    Write,
+}
+
+#[must_use]
+pub fn plan_step(plan: KeepPointPlan) -> PlanStep {
+    match (plan.writes.is_empty(), plan.left.is_empty()) {
+        (true, true) => PlanStep::Done,
+        (true, false) => PlanStep::AllLeft(plan.left),
+        (false, false) => PlanStep::Ask(plan.left),
+        (false, true) => PlanStep::Write,
+    }
+}
+
 type Side = Option<Result<TurnSideFile, String>>;
 
 /// Whether keeping side `i` is off for want of its bytes (#599): the
@@ -298,6 +346,9 @@ pub fn TurnCompare(
     let error = RwSignal::new(None::<String>);
     // The files a keep that wrote left: the dialog stays open on them.
     let left = RwSignal::new(Vec::<SkippedFile>::new());
+    // The files the keep of a point would leave, with why: asked about
+    // before it writes (#602).
+    let plan_left = RwSignal::new(Vec::<SkippedFile>::new());
     // Focus goes to that list once it shows: the Keep pressed was off
     // while it ran, so focus left the dialog (Esc then closes nothing).
     let left_box = NodeRef::<leptos::html::Div>::new();
@@ -332,7 +383,8 @@ pub fn TurnCompare(
         });
     };
     read_marks(true);
-    {
+    // Reads the points again (a keep of a point made a new turn).
+    let read_points = move || {
         let path = format!("/api/runs/{}/checkpoint/points", api::seg(&run.get_value()));
         tasks.spawn(async move {
             // No list: the lists offer this turn's own two only.
@@ -340,7 +392,8 @@ pub fn TurnCompare(
                 points.try_set(list.points);
             }
         });
-    }
+    };
+    read_points();
     // The pair picked, as `(A, B)`: what a late answer checks against.
     let pair_now = move || (picked[0].get_untracked(), picked[1].get_untracked());
     // Another pair: its files, then the page to show of them (the one
@@ -362,8 +415,9 @@ pub fn TurnCompare(
             default_page(changes, active.as_deref())
         };
         pair.set(None);
-        // A Keep asked of the turn's own pair is not asked of another.
+        // A Keep asked of one pair is not asked of another.
         confirming.set(None);
+        plan_left.set(Vec::new());
         if own_pair.get_untracked() {
             let changes = marked
                 .with_untracked(|m| m.iter().flat_map(|m| m.changes.clone()).collect::<Vec<_>>());
@@ -519,12 +573,10 @@ pub fn TurnCompare(
         sides[i].with(|s| matches!(s, Some(Ok(f)) if f.status == SideStatus::Unavailable))
             || marked.with(|m| m.as_ref().is_some_and(|m| keep_lacks_bytes(m, i)))
     };
-    let write = move |i: usize| {
-        let way = if i == 0 { "undo" } else { "redo" };
-        let path = format!("/api/runs/{}/{way}", api::seg(&run.get_value()));
-        // The Keep pressed (or the question's) goes off while it runs, and a
-        // focused button turned off drops focus to the page: Esc, caught on
-        // the dialog, would then close nothing. Focus stays in the dialog.
+    // The Keep pressed (or the question's) goes off while it runs, and a
+    // focused button turned off drops focus to the page: Esc, caught on
+    // the dialog, would then close nothing. Focus stays in the dialog.
+    let hold_focus = move |i: usize| {
         if let Some(d) = keeps[i]
             .get_untracked()
             .and_then(|b| b.closest("[role=dialog]").ok().flatten())
@@ -532,6 +584,11 @@ pub fn TurnCompare(
         {
             let _ = d.focus();
         }
+    };
+    let write = move |i: usize| {
+        let way = if i == 0 { "undo" } else { "redo" };
+        let path = format!("/api/runs/{}/{way}", api::seg(&run.get_value()));
+        hold_focus(i);
         busy.set(true);
         error.set(None);
         left.set(Vec::new());
@@ -564,7 +621,96 @@ pub fn TurnCompare(
             }
         });
     };
+    // Keep of a point of another pair (#602): a new turn that puts the
+    // project at it. Its answer lands on the row's tasks: the dialog closed
+    // meanwhile, the files are still read again.
+    let write_point = move |i: usize, point: String| {
+        let path = format!(
+            "/api/runs/{}/keep?point={}",
+            api::seg(&run.get_value()),
+            api::seg(&point)
+        );
+        hold_focus(i);
+        busy.set(true);
+        error.set(None);
+        left.set(Vec::new());
+        let work = async move { api::post::<_, TurnCheckpoint>(&path, &()).await };
+        row.spawn_then(work, move |res| {
+            if res.is_ok() {
+                ctx.refresh_files();
+                ctx.reload_preview();
+            }
+            if !tasks.alive() {
+                return;
+            }
+            busy.set(false);
+            confirming.set(None);
+            plan_left.set(Vec::new());
+            match res {
+                Ok(c) if c.skipped.is_empty() => on_close.run(()),
+                // Some changed between the plan and the keep: named.
+                Ok(c) => {
+                    left.set(c.skipped);
+                    read_points();
+                }
+                Err(e) => match keep_point_refusal(&e) {
+                    None => on_close.run(()),
+                    Some(text) => error.set(Some(text)),
+                },
+            }
+        });
+    };
+    // Reads the plan of the keep of side `i`'s point, then asks or keeps.
+    let plan_point = move |i: usize| {
+        let asked = pair_now();
+        let point = if i == 0 {
+            asked.0.clone()
+        } else {
+            asked.1.clone()
+        };
+        let path = format!(
+            "/api/runs/{}/checkpoint/keep?point={}",
+            api::seg(&run.get_value()),
+            api::seg(&point)
+        );
+        hold_focus(i);
+        busy.set(true);
+        error.set(None);
+        left.set(Vec::new());
+        tasks.spawn(async move {
+            let res = api::get::<KeepPointPlan>(&path).await;
+            busy.set(false);
+            // Another pair picked meanwhile: this plan is not its own.
+            if pair_now() != asked {
+                return;
+            }
+            match res.map(plan_step) {
+                Ok(PlanStep::Done) => on_close.run(()),
+                Ok(PlanStep::AllLeft(files)) => {
+                    error.set(Some(crate::i18n::tf(
+                        T::KeepPointFailed,
+                        &[t(T::ErrKeepAllLeft)],
+                    )));
+                    left.set(files);
+                }
+                Ok(PlanStep::Ask(files)) => {
+                    plan_left.set(files);
+                    confirming.set(Some(i));
+                }
+                Ok(PlanStep::Write) => write_point(i, point),
+                Err(e) => error.set(keep_point_refusal(&e)),
+            }
+        });
+    };
     let keep = move |i: usize| {
+        if !own_pair.get_untracked() {
+            if confirming.get_untracked() == Some(i) {
+                write_point(i, picked[i].get_untracked());
+            } else {
+                plan_point(i);
+            }
+            return;
+        }
         match state().and_then(standing) {
             // The project is that side already: nothing to write.
             Some(s) if s == i => on_close.run(()),
@@ -591,16 +737,16 @@ pub fn TurnCompare(
                         <span class="badge" data-testid="turn-compare-changed-since">{t(T::ChangedSinceTurn)}</span>
                     })}
                     <span class="spacer"></span>
-                    // Keep only for the turn's own pair (#602).
-                    <Show when=move || own_pair.get()>
-                        <button class="btn small" node_ref=keeps[i]
-                            data-testid=if i == 0 { "turn-compare-keep-a" } else { "turn-compare-keep-b" }
-                            disabled=move || busy.get() || ctx.live_run.with(Option::is_some)
-                                || unavailable(i) || state().and_then(standing).is_none()
-                            on:click=move |_| keep(i)>
-                            {t(T::KeepThisOne)}
-                        </button>
-                    </Show>
+                    // The turn's own pair: its Undo or Redo, off for want of
+                    // bytes or while it goes either way. Any other: the
+                    // plan names what it cannot write (#602).
+                    <button class="btn small" node_ref=keeps[i]
+                        data-testid=if i == 0 { "turn-compare-keep-a" } else { "turn-compare-keep-b" }
+                        disabled=move || busy.get() || ctx.live_run.with(Option::is_some)
+                            || (own_pair.get() && (unavailable(i) || state().and_then(standing).is_none()))
+                        on:click=move |_| keep(i)>
+                        {t(T::KeepThisOne)}
+                    </button>
                 </div>
                 <div class="compare-box" node_ref=fit.node_for(i)>
                     {move || sides[i].with(|s| match s {
@@ -750,9 +896,6 @@ pub fn TurnCompare(
                 Some(Err(e)) => Some(view! { <p class="error-text small" role="alert">{e.clone()}</p> }.into_any()),
                 None => None,
             })}
-            <Show when=move || !own_pair.get()>
-                <p class="subtle small compare-note" data-testid="turn-compare-keep-own">{t(T::KeepOnlyOwnPair)}</p>
-            </Show>
             <div class="compare-bar">
                 {move || Some(changes.with(|c| changed_pages(c))).filter(|p| p.len() > 1).map(|pages| view! {
                     <label class="small">{t(T::TurnPage)}" "
@@ -803,12 +946,24 @@ pub fn TurnCompare(
             </Show>
             {move || confirming.get().map(|i| view! {
                 <div class="turn-compare-confirm" role="alert" data-testid="turn-compare-confirm">
-                    <p>{t(T::KeepLeaveTitle)}</p>
-                    <ul>{changed_since().into_iter().map(|p| view! { <li><code>{p}</code></li> }).collect_view()}</ul>
+                    {if own_pair.get_untracked() {
+                        view! {
+                            <p>{t(T::KeepLeaveTitle)}</p>
+                            <ul>{changed_since().into_iter().map(|p| view! { <li><code>{p}</code></li> }).collect_view()}</ul>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <p>{t(T::TurnFilesLeft)}</p>
+                            <ul>{plan_left.get_untracked().into_iter().map(|s| view! {
+                                <li data-path=s.path.clone()><code>{s.path.clone()}</code>" "<span class="muted">{reason_text(s.reason)}</span></li>
+                            }).collect_view()}</ul>
+                        }.into_any()
+                    }}
                     <div class="row">
                         <button class="btn ghost small" data-testid="turn-compare-confirm-cancel"
                             on:click=move |_| {
                                 confirming.set(None);
+                                plan_left.set(Vec::new());
                                 if let Some(b) = keeps[i].get_untracked() {
                                     let _ = b.focus();
                                 }
@@ -1111,6 +1266,97 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert!(changes[0].too_large && changes[0].kind == ChangeKind::Added);
         assert_eq!(changed_pages(&changes), Vec::<String>::new());
+    }
+
+    fn refused(status: u16, code: Option<od_contracts::ErrorCode>, reason: &str) -> api::HttpError {
+        api::HttpError {
+            status,
+            code,
+            message: "boom".into(),
+            request_id: None,
+            params: [("reason".to_owned(), reason.to_owned())].into(),
+        }
+    }
+
+    /// #602: a keep of a point refused while a run goes says to wait for
+    /// it; each reason the daemon gives reads in the user's words, never
+    /// "this turn can no longer be undone"; `same` says nothing.
+    #[test]
+    fn a_refused_keep_of_a_point_says_why_in_the_users_words() {
+        let code = Some(od_contracts::ErrorCode::TurnNotUndoable);
+        assert_eq!(
+            keep_point_refusal(&refused(409, code, "running")).as_deref(),
+            Some("Wait for the agent to finish.")
+        );
+        assert_eq!(keep_point_refusal(&refused(409, code, "same")), None);
+        let said = |reason: &str| keep_point_refusal(&refused(409, code, reason)).unwrap();
+        assert_eq!(
+            said("point"),
+            "Could not keep this version: Not available: Contour no longer has this version."
+        );
+        for r in ["slow", "too_large", "too_many", "error"] {
+            assert_eq!(
+                said(r),
+                "Could not keep this version: Contour could not read the whole project.",
+                "{r}"
+            );
+        }
+        for r in ["changed_since", "skipped"] {
+            assert_eq!(
+                said(r),
+                "Could not keep this version: All the files it would change are left as they are.",
+                "{r}"
+            );
+        }
+        assert_eq!(
+            said("linked"),
+            "Could not keep this version: This version can no longer be kept."
+        );
+        // Not a refusal of the keep: as the app says any failure.
+        let gone = refused(404, Some(od_contracts::ErrorCode::NotFound), "");
+        let text = keep_point_refusal(&gone).unwrap();
+        assert!(text.starts_with("Could not keep this version"), "{text}");
+        assert!(!text.contains(t(T::ErrTurnNotUndoable)), "{text}");
+        let internal = refused(500, None, "");
+        assert_eq!(
+            keep_point_refusal(&internal).as_deref(),
+            Some("Could not keep this version. Try again.")
+        );
+    }
+
+    /// #602: a plan that writes nothing and leaves nothing is done; one
+    /// that leaves files names them first (asks, or says nothing can be
+    /// kept when it writes none); one that leaves none keeps.
+    #[test]
+    fn a_plan_names_what_it_leaves_before_the_keep() {
+        let file = |path: &str| od_contracts::PointChangeInfo {
+            path: path.into(),
+            kind: ChangeKind::Modified,
+            too_large: false,
+        };
+        let hand = SkippedFile {
+            path: "hand.css".into(),
+            reason: od_contracts::SkipReason::ChangedSince,
+        };
+        let plan =
+            |writes: Vec<od_contracts::PointChangeInfo>, left: Vec<SkippedFile>| KeepPointPlan {
+                point: "r1:after".into(),
+                writes,
+                left,
+            };
+        assert_eq!(plan_step(plan(vec![], vec![])), PlanStep::Done);
+        assert_eq!(
+            plan_step(plan(vec![], vec![hand.clone()])),
+            PlanStep::AllLeft(vec![hand.clone()])
+        );
+        assert_eq!(
+            plan_step(plan(vec![file("index.html")], vec![hand.clone()])),
+            PlanStep::Ask(vec![hand])
+        );
+        assert_eq!(
+            plan_step(plan(vec![file("index.html")], vec![])),
+            PlanStep::Write
+        );
     }
 
     #[test]
