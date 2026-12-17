@@ -2,7 +2,8 @@
 // `claude` CLI: a turn that rewrites a page, adds a stylesheet and a binary
 // image and deletes a note is undone byte for byte from the button under
 // it, then redone; a file changed after the turn is left and listed with
-// why. Every request leaving loopback is blocked and fails the test.
+// why. Compare picks any two points of the project's turns (#602). Every
+// request leaving loopback is blocked and fails the test.
 //
 // Port: OD_E2E_PORT + 27 (or OD_E2E_UNDO_PORT). Run through ./run.sh.
 
@@ -573,6 +574,89 @@ try {
   await pick.selectOption('index.html');
   await until(async () => /deckpair/.test(await frameText('b')), 'the page in frame B');
   assert.equal(await slideAt.count(), 0, 'no slide bar on a page');
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+
+  // 12. Any two points (#602): A and B open on this turn's own two; A
+  // picked as the first turn's end shows its page, the files listed are
+  // those the two points differ by, the Source tab reads both points, and
+  // Keep is off with a line saying why. A point that cannot be shown is
+  // listed, off, with its reason, and never taken.
+  log('12. two points of different turns');
+  await fetch(`${BASE}/api/app-config`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'en' }),
+  });
+  await page.reload();
+  await composer.waitFor({ timeout: 60_000 });
+  await until(async () => (await assistant.count()) === 5, 'five turns after the reload');
+  // Step 8 changed the saved bytes of the first turn's page.
+  writeFileSync(v1Blob, v1);
+  // The third turn's end, as if reading the project took too long.
+  await page.route('**/checkpoint/points', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const third = body.points.filter((p) => p.side === 'after')[2];
+    third.unavailable = 'slow';
+    await route.fulfill({ response: res, json: body });
+  });
+  await assistant.last().getByTestId('compare-turn').click();
+  await compare.waitFor();
+  const from = compare.getByTestId('turn-compare-from');
+  const to = compare.getByTestId('turn-compare-to');
+  const optionText = (select) => select.evaluate((s) => s.selectedOptions[0]?.textContent);
+  await until(async () => (await from.locator('option').count()) > 3, 'the points listed');
+  assert.equal(await optionText(from), 'Before this turn');
+  assert.equal(await optionText(to), 'After this turn');
+  const texts = await from.locator('option').allTextContents();
+  assert.equal(texts[0], 'After this turn', `newest first: ${texts}`);
+  assert.ok(texts.includes('After turn 1 · make the page'), `${texts}`);
+  assert.equal(texts.at(-1), 'Contour keeps the last 20 turns.');
+  await until(async () => /deckpair/.test(await frameText('b')), 'B is this turn\'s end');
+  assert.equal(await compare.getByTestId('turn-compare-keep-b').isVisible(), true);
+  assert.equal(await compare.getByTestId('turn-compare-keep-own').count(), 0);
+  // The point that cannot be shown: listed, off, one line why.
+  const slowOption = from.locator('option', { hasText: 'Not saved: reading the project took longer than 5 s.' });
+  assert.equal(await slowOption.count(), 1);
+  assert.match(await slowOption.textContent(), /^After turn 3 · csspage please — /);
+  assert.equal(await slowOption.getAttribute('aria-disabled'), 'true');
+  assert.equal(await slowOption.isDisabled(), true);
+  const slowId = await slowOption.getAttribute('value');
+  const asked = [];
+  const askCompare = (r) => { if (r.url().includes('/checkpoint/compare')) asked.push(r.url()); };
+  page.on('request', askCompare);
+  await from.evaluate((s, id) => { s.value = id; s.dispatchEvent(new Event('change', { bubbles: true })); }, slowId);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await optionText(from), 'Before this turn', 'a point off is not taken');
+  assert.deepEqual(asked, [], 'and nothing is read for it');
+  // A: the first turn's end.
+  const firstEnd = await from.locator('option', { hasText: 'After turn 1 · make the page' }).getAttribute('value');
+  await from.selectOption(firstEnd);
+  await until(async () => { const a = await frameText('a'); return /Mock page v1/.test(a) && !/deckpair/.test(a); },
+    'A shows the first turn\'s page');
+  await until(async () => /deckpair/.test(await frameText('b')), 'B still this turn\'s end');
+  assert.equal(asked.length, 1, `one compare read: ${asked}`);
+  assert.match(await compare.getByTestId('turn-compare-frame-a').getAttribute('src'), /\/checkpoint\/at\//);
+  await until(async () => (await files.locator('li[data-path="deck.html"]').count()) === 1, 'the files the points differ by');
+  assert.equal(await files.locator('li[data-path="index.html"] .muted').first().textContent(), 'Modified');
+  assert.equal(await compare.locator('h3', { hasText: 'Files that differ' }).count(), 1);
+  for (const side of ['a', 'b']) {
+    assert.equal(await compare.getByTestId(`turn-compare-keep-${side}`).isVisible(), false, `no Keep ${side}`);
+  }
+  assert.equal(await compare.getByTestId('turn-compare-keep-own').textContent(),
+    'To keep a version, pick Before this turn as A and After this turn as B.');
+  assert.match(await compare.locator('.turn-compare-side[data-side=a] strong').textContent(), /^After turn 1/);
+  await compare.getByTestId('compare-tab-source').click();
+  await until(async () => /Mock page v1/.test(await diffShown.textContent()) && /deckpair/.test(await diffShown.textContent()),
+    'the Source tab reads both points');
+  await page.screenshot({ path: join(OUT, 'turn-compare-points.png') });
+  await axeOn(page, 'two points');
+  await compare.getByTestId('compare-tab-side').click();
+  // Back to this turn's own pair: Keep again.
+  await from.selectOption(await from.locator('option', { hasText: 'Before this turn' }).getAttribute('value'));
+  await until(async () => compare.getByTestId('turn-compare-keep-a').isVisible(), 'Keep back');
+  assert.equal(await compare.getByTestId('turn-compare-keep-own').count(), 0);
+  page.off('request', askCompare);
+  await page.unroute('**/checkpoint/points');
   await page.keyboard.press('Escape');
   await compare.waitFor({ state: 'detached' });
 

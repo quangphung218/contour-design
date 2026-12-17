@@ -1657,6 +1657,98 @@ async fn a_point_whose_bytes_changed_sends_none_of_them() {
     );
 }
 
+/// #602 PR 4: the Source tab of two points: the line diff of a page from
+/// one point to another, each read from its saved bytes (turns apart, not
+/// the turn's own sides); a page absent at a point is empty there. A point
+/// not kept in the run's project, or one of the two only, reads nothing.
+#[tokio::test]
+async fn two_points_diff_by_their_saved_pages() {
+    let d = daemon().await;
+    let (_, _, [r1, r2, r3]) = three_turns(&d).await;
+    let diff = |from: &str, to: &str, path: &str| {
+        format!("/api/runs/{r3}/checkpoint/diff?path={path}&from={from}&to={to}")
+    };
+    let far = d
+        .get_json(&diff(
+            &format!("{r1}:before"),
+            &format!("{r2}:after"),
+            "index.html",
+        ))
+        .await;
+    assert_eq!(
+        (far["added"].as_u64(), far["removed"].as_u64()),
+        (Some(1), Some(1)),
+        "{far}"
+    );
+    let text = far.to_string();
+    assert!(
+        text.contains("<p>before</p>") && text.contains("<p>two</p>"),
+        "{far}"
+    );
+    assert!(
+        !text.contains("<p>one</p>"),
+        "not the first turn's own after: {far}"
+    );
+    // The same point on both sides: no line changed.
+    let same = d
+        .get_json(&diff(
+            &format!("{r2}:after"),
+            &format!("{r3}:after"),
+            "index.html",
+        ))
+        .await;
+    assert_eq!(
+        (same["added"].as_u64(), same["removed"].as_u64()),
+        (Some(0), Some(0)),
+        "{same}"
+    );
+    // Absent at the second point: every line removed.
+    let gone = d
+        .get_json(&diff(
+            &format!("{r1}:after"),
+            &format!("{r2}:after"),
+            "old.html",
+        ))
+        .await;
+    assert_eq!(
+        (gone["added"].as_u64(), gone["removed"].as_u64()),
+        (Some(0), Some(1)),
+        "{gone}"
+    );
+    assert!(gone.to_string().contains("<p>old</p>"), "{gone}");
+    // `side` diff still reads the turn's own sides.
+    let own = d
+        .get_json(&format!("/api/runs/{r2}/checkpoint/diff?path=index.html"))
+        .await;
+    assert!(own.to_string().contains("<p>one</p>"), "{own}");
+    // Another project's point, a bad name, one of the two only, a path
+    // out of the project.
+    let (project, conversation) = d.project().await;
+    seed(&project_dir(&d, &project));
+    let other = run_turn(&d, &project, &conversation).await;
+    for (path, want) in [
+        (
+            diff(
+                &format!("{other}:after"),
+                &format!("{r2}:after"),
+                "index.html",
+            ),
+            404,
+        ),
+        (diff("nope", &format!("{r2}:after"), "index.html"), 400),
+        (
+            format!("/api/runs/{r3}/checkpoint/diff?path=index.html&from={r1}:after"),
+            400,
+        ),
+        (
+            diff(&format!("{r1}:after"), &format!("{r2}:after"), "../x.html"),
+            404,
+        ),
+    ] {
+        assert_eq!(get_status(&d, &path).await.0, want, "{path}");
+    }
+}
+
 /// Uploads `name` into `comments/`, for the draft session `draft` if any;
 /// the path the daemon gave it.
 async fn upload_comment_image(

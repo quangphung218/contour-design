@@ -425,10 +425,13 @@ pub async fn points_compare(
         .into_response())
 }
 
-/// `GET …/checkpoint/diff?path=`.
+/// `GET …/checkpoint/diff?path=`, or `?path=&from=&to=` (#602): the
+/// diff between two points.
 #[derive(Debug, Deserialize)]
 pub struct DiffQuery {
     path: String,
+    from: Option<String>,
+    to: Option<String>,
 }
 
 /// `GET /api/runs/{id}/checkpoint/diff?path=`: the line diff of a page
@@ -436,27 +439,48 @@ pub struct DiffQuery {
 /// diff makes it (`crate::version_diff`). Reads both sides as
 /// [`side_file`] reads them for a frame: a side with no file is empty, a
 /// page the turn left is the same on both sides (no row changed). 404 for
-/// a side whose bytes are not there to read. Only reads.
+/// a side whose bytes are not there to read. With `from=&to=` (#602): from
+/// one point of the project's turns to another, each read as
+/// [`point_file`] reads it (404 for a point not kept in the run's project
+/// or not shown, 400 for one of the two only). Only reads.
 pub async fn side_diff(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<DiffQuery>,
 ) -> ApiResult<Response> {
+    let points = match (q.from.as_deref(), q.to.as_deref()) {
+        (None, None) => None,
+        (Some(from), Some(to)) => {
+            let bad = || ApiErr::bad_request("a point is <run>:before or <run>:after");
+            Some([
+                parse_point(from).ok_or_else(bad)?,
+                parse_point(to).ok_or_else(bad)?,
+            ])
+        }
+        _ => return Err(ApiErr::bad_request("give both from and to, or neither")),
+    };
+    if points.is_some() {
+        project_path(&q.path)?;
+    }
     let body = state
         .blocking(move |s| {
             let mut text = [String::new(), String::new()];
             for (i, after) in [false, true].into_iter().enumerate() {
-                let (_, file) = s.turn_compare_file(&id, &q.path, after)?;
-                match file {
-                    CompareFile::Side(SideBytes::Present(bytes)) => {
+                // Two points (#602): each read as `point_file` reads it.
+                let bytes = match &points {
+                    Some(points) => s.point_side_file(&id, &points[i], &q.path)?,
+                    None => match s.turn_compare_file(&id, &q.path, after)?.1 {
+                        CompareFile::Side(bytes) => bytes,
+                        // The turn left it: no line to compare.
+                        CompareFile::Current(..) => SideBytes::Absent,
+                    },
+                };
+                match bytes {
+                    SideBytes::Present(bytes) => {
                         text[i] = String::from_utf8_lossy(&bytes).into_owned();
                     }
-                    CompareFile::Side(SideBytes::Absent) => {}
-                    CompareFile::Side(SideBytes::Unavailable) => {
-                        return Err(od_store::StoreError::FileNotFound);
-                    }
-                    // The turn left it: no line to compare.
-                    CompareFile::Current(..) => {}
+                    SideBytes::Absent => {}
+                    SideBytes::Unavailable => return Err(od_store::StoreError::FileNotFound),
                 }
             }
             let (d, changed_slides) =
