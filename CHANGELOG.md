@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Keep in Compare works for any two versions: it lists the files it leaves, then keeps that version as a new turn (Refs #602).
+
 ## [0.2.0-beta.92] - 2026-12-17
 
 ### Highlights
