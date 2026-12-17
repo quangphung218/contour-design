@@ -1156,6 +1156,9 @@ struct PointFile {
     digest: String,
     #[serde(default)]
     large: bool,
+    /// A `large` file's stamp: told changed by it, as [`diff`] tells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stamp: Option<Stamp>,
 }
 
 /// The store's `manifests`, opened from its base with no link followed.
@@ -1189,6 +1192,7 @@ impl Manifests {
                 path: e.path.clone(),
                 digest: e.digest.clone(),
                 large: e.large,
+                stamp: e.large.then_some(e.stamp),
             })
             .collect();
         let bytes = serde_json::to_vec(&point).ok()?;
@@ -1429,15 +1433,23 @@ fn sweep(ck: &Ck) {
                 is_digest(d) && !held.contains(d) && !digests.contains(d) && !baseline.contains(d)
             })
             .collect();
-        let more = more
+        let with_points = more
             + named.iter().map(|d| manifest_size(d)).sum::<u64>()
             + points.iter().map(|d| size_of(d)).sum::<u64>();
+        let fits = |more: u64| kept.len() < MAX_TURNS_KEPT && bytes + more <= kept_limit();
         let running = record.state == CheckpointState::Running;
-        if running || (kept.len() < MAX_TURNS_KEPT && bytes + more <= kept_limit()) {
-            bytes += more;
+        if running || fits(with_points) {
+            bytes += with_points;
             held.extend(digests);
             held.extend(points);
             held_manifests.extend(named);
+            kept.push((name, record));
+        } else if fits(more) {
+            // Its manifests do not fit, its changes do (a baseline cut
+            // short or unreadable counts the whole project): the turn
+            // still undoes, as before #602; its points go.
+            bytes += more;
+            held.extend(digests);
             kept.push((name, record));
         } else {
             let _ = turns.remove_file(OsStr::new(&name));

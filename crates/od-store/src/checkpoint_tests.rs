@@ -2822,7 +2822,8 @@ fn a_sweep_keeps_every_blob_a_kept_manifest_names() {
 
 /// I8: a manifest's own bytes, and the blobs only manifests hold, count in
 /// [`MAX_CHECKPOINT_BYTES`] as a change's blobs do: the turns kept fit in
-/// it with them, and the oldest goes once they pass it. The project's own
+/// it with them, and the oldest turn's manifests go once they pass it (the
+/// turn still undoes). The project's own
 /// blobs (the baseline) count, as before #602, for none.
 #[test]
 fn manifest_bytes_count_toward_the_limit() {
@@ -2855,20 +2856,28 @@ fn manifest_bytes_count_toward_the_limit() {
     KEPT_LIMIT.with(|l| l.set(Some(total)));
     sweep(&ck);
     assert!(holds_record(&ck, &first), "both fit in {total} bytes");
+    assert_eq!(manifests_listed(&c).len(), 4, "both fit in {total} bytes");
+    let named = |run: &str| -> BTreeSet<String> {
+        let r = unwrap(read_record(&ck, run));
+        [r.start_manifest, r.end_manifest]
+            .into_iter()
+            .flatten()
+            .collect()
+    };
     KEPT_LIMIT.with(|l| l.set(Some(total - 1)));
     sweep(&ck);
     KEPT_LIMIT.with(|l| l.set(None));
-    assert!(
-        !holds_record(&ck, &first),
-        "the oldest went past {}",
-        total - 1
-    );
-    assert!(holds_record(&ck, &second));
+    // Past it, the oldest turn's manifests go; the turn still undoes.
+    assert!(holds_record(&ck, &first) && holds_record(&ck, &second));
+    assert_eq!(manifests_listed(&c), named(&second), "past {}", total - 1);
     let big = ck
         .dir()
         .join(OBJECTS)
         .join(hex::encode(Sha256::digest([7; 1000])));
-    assert!(!big.exists(), "big.bin went with the turn that held it");
+    assert!(
+        !big.exists(),
+        "big.bin went with the manifests that held it"
+    );
     unwrap(c.store.undo_turn(&second, None));
     assert_eq!(c.read("a.css").as_deref(), Some(&b"v1"[..]));
 }
@@ -3101,4 +3110,52 @@ fn a_manifest_changed_on_disk_is_not_read() {
         br#"[{"path":"a.css","digest":"","large":true}]"#,
     ));
     assert_eq!(read_manifest(&c.ck(), &digest), None);
+}
+
+/// A turn whose manifests do not fit in the limit while its changes do
+/// (here the baseline cannot be read, so the whole project counts) is kept
+/// and still undoes, as before #602; its manifests go.
+#[test]
+fn a_turn_whose_manifests_do_not_fit_still_undoes() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    c.put("big.bin", &[7; 1000]);
+    let run = c.turn(|c| c.put("a.css", b"v1"));
+    unwrap(fs::write(c.ck().dir().join(BASELINE), b"not json"));
+    KEPT_LIMIT.with(|l| l.set(Some(100)));
+    sweep(&c.ck());
+    KEPT_LIMIT.with(|l| l.set(None));
+    assert!(
+        holds_record(&c.ck(), &run),
+        "the turn went with its manifests"
+    );
+    assert!(
+        manifests_listed(&c).is_empty(),
+        "{:?}",
+        manifests_listed(&c)
+    );
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("a.css").as_deref(), Some(&b"v0"[..]));
+}
+
+/// A file over 25 MB has no bytes kept; its manifest entry keeps its stamp,
+/// so a point where it changed by hand is not the same manifest.
+#[test]
+fn a_large_file_changed_by_hand_makes_another_manifest() {
+    let mut c = Case::new();
+    let size = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX) + 1;
+    c.put("big.bin", &vec![1; size]);
+    let first = c.turn(|c| c.put("a.css", b"v1"));
+    std::thread::sleep(Duration::from_millis(20));
+    c.put("big.bin", &vec![2; size]);
+    let second = c.turn(|c| c.put("a.css", b"v2"));
+    let end = unwrap(read_record(&c.ck(), &first)).end_manifest;
+    let start = unwrap(read_record(&c.ck(), &second)).start_manifest;
+    assert_ne!(end, start, "big.bin changed between them");
+    let files = read_manifest(&c.ck(), end.as_deref().unwrap_or_default()).unwrap_or_default();
+    let big = files.iter().find(|f| f.path == "big.bin");
+    assert!(
+        big.is_some_and(|f| f.large && f.digest.is_empty()),
+        "{big:?}"
+    );
 }
