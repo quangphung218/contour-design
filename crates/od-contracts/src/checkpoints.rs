@@ -295,9 +295,66 @@ pub struct PointsCompare {
     pub unavailable: Option<PointUnavailable>,
 }
 
+/// `GET /api/runs/{id}/checkpoint/keep?point=`: what `POST
+/// /api/runs/{id}/keep?point=` would do now (#602), for Keep to list the
+/// files it leaves before it writes ("Keep, leave these files"). Only
+/// reads: the project is hashed, never saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepPointPlan {
+    /// The point the keep puts the project at ([`point_id`]).
+    pub point: String,
+    /// The files it writes, from the project now to the point.
+    #[serde(default)]
+    pub writes: Vec<PointChangeInfo>,
+    /// The files it leaves as they are, with why: changed by hand since
+    /// Contour last took the project (`changed_since`), over 25 MB
+    /// (`too_large`), no saved bytes at the point (`missing_blob`), a name
+    /// two files share (`name_taken`).
+    #[serde(default)]
+    pub left: Vec<SkippedFile>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plan of a keep (#602 PR 6): its point, what it writes and what
+    /// it leaves; an empty plan still names both lists.
+    #[test]
+    fn a_keep_plan_names_its_point_writes_and_left_files() {
+        let plan = KeepPointPlan {
+            point: "r1:before".into(),
+            writes: vec![PointChangeInfo {
+                path: "index.html".into(),
+                kind: ChangeKind::Modified,
+                too_large: false,
+            }],
+            left: vec![SkippedFile {
+                path: "hand.css".into(),
+                reason: SkipReason::ChangedSince,
+            }],
+        };
+        let v = serde_json::to_value(&plan).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"point": "r1:before",
+                "writes": [{"path": "index.html", "kind": "modified", "tooLarge": false}],
+                "left": [{"path": "hand.css", "reason": "changed_since"}]})
+        );
+        assert_eq!(serde_json::from_value::<KeepPointPlan>(v).unwrap(), plan);
+        let empty = KeepPointPlan {
+            point: "r1:after".into(),
+            writes: Vec::new(),
+            left: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap(),
+            serde_json::json!({"point": "r1:after", "writes": [], "left": []})
+        );
+        let back: KeepPointPlan = serde_json::from_str(r#"{"point":"r1:after"}"#).unwrap();
+        assert_eq!(back, empty);
+    }
 
     #[test]
     fn a_point_is_named_by_its_run_and_side() {
