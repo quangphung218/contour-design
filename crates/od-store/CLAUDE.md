@@ -112,7 +112,9 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `::a_keep_cut_short_then_changed_by_hand_lets_the_next_keep_run`, `::the_plan_acts_by_each_cell_of_now_last_and_point`,
       `::keep_then_undo_puts_back_the_project_byte_for_byte` (property)),
       `src/race_tests.rs::a_folder_swapped_for_a_link_mid_keep_writes_nothing_in_it`,
-      `src/checkpoint_tests.rs::a_removal_refused_while_its_folder_is_away_is_not_done`
+      `src/checkpoint_tests.rs::a_removal_refused_while_its_folder_is_away_is_not_done`,
+      `../od-server/tests/checkpoints.rs::keep_while_a_run_goes_is_refused`, `::a_keep_cut_short_finishes_on_keep_again`,
+      `::a_point_is_kept_over_http_and_undone`
     - `src/checkpoint_tests.rs::a_sweep_keeps_every_blob_a_kept_manifest_names`, `::manifest_bytes_count_toward_the_limit`,
       `::a_record_from_before_602_has_no_points` (fixture `tests/fixtures/checkpoints-before-602`),
       `::each_point_is_the_project_as_it_was` (property), `::a_turn_whose_manifests_do_not_fit_still_undoes`,

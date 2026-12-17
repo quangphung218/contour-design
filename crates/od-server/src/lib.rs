@@ -143,6 +143,10 @@ pub fn router(state: AppState) -> Router {
             get(routes::checkpoints::points_compare),
         )
         .route(
+            "/api/runs/{id}/checkpoint/keep",
+            get(routes::checkpoints::keep_plan),
+        )
+        .route(
             "/api/runs/{id}/checkpoint/{side}/{scope}/{*path}",
             get(routes::checkpoints::compare_file),
         )
@@ -152,6 +156,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/runs/{id}/undo", post(routes::checkpoints::undo))
         .route("/api/runs/{id}/redo", post(routes::checkpoints::redo))
+        .route("/api/runs/{id}/keep", post(routes::checkpoints::keep))
         .merge(routes::ui::routes(&state.config.resource_root))
         .merge(routes::export::routes(&state))
         .merge(routes::file_ops::routes())
