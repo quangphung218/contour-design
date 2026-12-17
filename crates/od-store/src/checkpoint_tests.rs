@@ -590,6 +590,29 @@ fn a_removal_refused_as_not_found_is_done_only_when_nothing_is_there() {
     );
 }
 
+/// A removal refused as not found while the file's folder is away (moved
+/// aside, as a folder swapped for a link is first) is not done: the file
+/// may come back with its folder (#602, met by the keep's race test).
+#[test]
+fn a_removal_refused_while_its_folder_is_away_is_not_done() {
+    let c = Case::new();
+    c.put("f/x.css", b"x");
+    assert_eq!(
+        removal_refused(&StoreError::FileNotFound, || left_there(&c.dir, "f/x.css")),
+        Err(SkipReason::Failed)
+    );
+    unwrap(fs::rename(c.dir.join("f"), c.dir.join("f.aside")));
+    assert_eq!(
+        removal_refused(&StoreError::FileNotFound, || left_there(&c.dir, "f/x.css")),
+        Err(SkipReason::Failed)
+    );
+    unwrap(fs::create_dir(c.dir.join("f")));
+    assert_eq!(
+        removal_refused(&StoreError::FileNotFound, || left_there(&c.dir, "f/x.css")),
+        Ok(())
+    );
+}
+
 /// A file the turn added, whose folder went since (renamed, maybe to come
 /// back), is not where the turn left it: listed, never taken for undone.
 #[test]
@@ -3656,3 +3679,6 @@ fn a_turns_folder_that_is_a_link_lists_no_points_and_says_so() {
         Err(StoreError::TurnNotUndoable("linked"))
     ));
 }
+
+#[path = "keep_point_tests.rs"]
+mod keep_point;
