@@ -90,6 +90,13 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     a Restore version or trash (invariants 6, 17). One that puts nothing back keeps the turn's state (409): every file
     that may change changed since (`changed_since`), or only files never put back (over 25 MB, written by the app:
     `skipped`).
+    A kept turn names the manifest of its start and of its end (`manifests/<sha256>.json`, #602). Its end writes both
+    from what was taken, with no file read again. Each is synced before its name, and `manifests` once before the
+    record. Sweep keeps them and every blob they name; their bytes and the blobs only they name count in the 512 MB.
+    A record from before #602 names none and acts as before.
+    - `src/checkpoint_tests.rs::a_sweep_keeps_every_blob_a_kept_manifest_names`, `::manifest_bytes_count_toward_the_limit`,
+      `::a_record_from_before_602_has_no_points` (fixture `tests/fixtures/checkpoints-before-602`),
+      `::points_prop::each_point_is_the_project_as_it_was`
     - `src/checkpoint_tests.rs` (syncs: `::a_start_syncs_each_new_blob_once_and_its_folders`,
       `::a_blobs_sync_is_spent_from_the_budget`, `::a_sync_that_fails_keeps_the_checkpoint`),
       `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,

@@ -1358,8 +1358,11 @@ fn write_baseline(ck: &Ck, baseline: &Baseline) {
 }
 
 /// Drops the oldest turns past [`MAX_TURNS_KEPT`], then while the bytes
-/// they hold pass [`MAX_CHECKPOINT_BYTES`]; then every saved blob no turn
-/// kept and not the baseline names. A turn still going is kept.
+/// they hold pass [`MAX_CHECKPOINT_BYTES`]; then every manifest no turn
+/// kept names, and every saved blob no turn kept, none of their manifests
+/// and not the baseline names. A turn still going is kept. A turn's bytes
+/// are its changes' blobs, its manifests' own bytes, and the blobs only its
+/// manifests name (#602); a blob of the baseline counts only as a change's.
 fn sweep(ck: &Ck) {
     let Folder::Turns(turns) = turns_folder(ck) else {
         return;

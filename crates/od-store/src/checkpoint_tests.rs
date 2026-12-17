@@ -3083,3 +3083,22 @@ fn a_manifest_kept_already_is_not_written_again() {
     );
     assert!(!synced.contains(&end), "written again: {synced:?}");
 }
+
+/// A manifest whose bytes changed on disk (an agent's shell can write the
+/// store) is not read: no point is taken from what it says now.
+#[test]
+fn a_manifest_changed_on_disk_is_not_read() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let run = c.turn(|c| c.put("a.css", b"v1"));
+    let digest = unwrap(read_record(&c.ck(), &run))
+        .end_manifest
+        .unwrap_or_else(|| panic!("no manifest"));
+    assert!(read_manifest(&c.ck(), &digest).is_some());
+    let path = c.ck().dir().join(MANIFESTS).join(manifest_name(&digest));
+    unwrap(fs::write(
+        &path,
+        br#"[{"path":"a.css","digest":"","large":true}]"#,
+    ));
+    assert_eq!(read_manifest(&c.ck(), &digest), None);
+}
