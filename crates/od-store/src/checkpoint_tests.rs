@@ -2903,6 +2903,19 @@ fn a_record_from_before_602_has_no_points() {
         let cp = unwrap(c.store.turn_checkpoint_changed(run));
         assert_eq!(cp.state, CheckpointState::Done);
     }
+    // Listed with why, never an error: no point of theirs can be shown.
+    assert_eq!(
+        points(&c, &one),
+        [&two, &two, &one, &one]
+            .into_iter()
+            .zip([PointSide::After, PointSide::Before].into_iter().cycle())
+            .map(|(run, side)| (run.clone(), side, Some(NoPoint::NoManifest), false))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        unwrap(c.store.points_diff(&one, &before(&one), &after(&one))),
+        Err(NoPoint::NoManifest)
+    );
     assert_eq!(
         unwrap(c.store.turn_side_file(&one, "index.html", false)),
         SideBytes::Present(b"<p>before</p>".to_vec())
@@ -3134,6 +3147,14 @@ fn a_turn_whose_manifests_do_not_fit_still_undoes() {
         "{:?}",
         manifests_listed(&c)
     );
+    // The record still names them: its points are gone, said so.
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (run.clone(), PointSide::After, Some(NoPoint::Gone), false),
+            (run.clone(), PointSide::Before, Some(NoPoint::Gone), false),
+        ]
+    );
     unwrap(c.store.undo_turn(&run, None));
     assert_eq!(c.read("a.css").as_deref(), Some(&b"v0"[..]));
 }
@@ -3158,4 +3179,445 @@ fn a_large_file_changed_by_hand_makes_another_manifest() {
         big.is_some_and(|f| f.large && f.digest.is_empty()),
         "{big:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The points Compare can show (#602).
+
+fn after(run: &str) -> Point {
+    Point {
+        run_id: run.to_owned(),
+        side: PointSide::After,
+    }
+}
+
+fn before(run: &str) -> Point {
+    Point {
+        run_id: run.to_owned(),
+        side: PointSide::Before,
+    }
+}
+
+/// Each point listed: `(run, side, why it cannot be shown, same as older)`.
+fn points(c: &Case, run: &str) -> Vec<(String, PointSide, Option<NoPoint>, bool)> {
+    unwrap(c.store.turn_points(run))
+        .into_iter()
+        .map(|p| (p.point.run_id, p.point.side, p.unavailable, p.same_as_older))
+        .collect()
+}
+
+/// I3: the bytes of a file at a point are its blob hashed again; a blob
+/// changed on disk or gone shows "not available", never other bytes. A
+/// file over 25 MB there is not available either; a path the point has
+/// not is absent. Guards the hash check in [`load`] as the point reads it.
+#[test]
+fn a_point_whose_blob_changed_shows_not_available() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    c.put("b.css", b"b0");
+    let size = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX) + 1;
+    c.put("big.bin", &vec![1; size]);
+    let run = c.turn(|c| {
+        c.put("a.css", b"v1");
+        c.put("b.css", b"b1");
+    });
+    let side = |path: &str, point: &Point| unwrap(c.store.point_side_file(&run, point, path));
+    assert_eq!(
+        side("a.css", &after(&run)),
+        SideBytes::Present(b"v1".to_vec())
+    );
+    assert_eq!(
+        side("a.css", &before(&run)),
+        SideBytes::Present(b"v0".to_vec())
+    );
+    assert_eq!(side("big.bin", &after(&run)), SideBytes::Unavailable);
+    assert_eq!(side("none.css", &after(&run)), SideBytes::Absent);
+    let blob = |bytes: &[u8]| {
+        c.ck()
+            .dir()
+            .join(OBJECTS)
+            .join(hex::encode(Sha256::digest(bytes)))
+    };
+    // Same size, other bytes: only the hash tells them apart.
+    unwrap(fs::write(blob(b"v1"), b"XX"));
+    unwrap(fs::remove_file(blob(b"b0")));
+    assert_eq!(side("a.css", &after(&run)), SideBytes::Unavailable);
+    assert_eq!(side("b.css", &before(&run)), SideBytes::Unavailable);
+    // The other sides still read.
+    assert_eq!(
+        side("a.css", &before(&run)),
+        SideBytes::Present(b"v0".to_vec())
+    );
+    assert_eq!(
+        side("b.css", &after(&run)),
+        SideBytes::Present(b"b1".to_vec())
+    );
+}
+
+/// I7: a turn with no checkpoint (its start out of time) has no "after"
+/// point and no "before", each with why; the next turn's "before" is the
+/// project as that turn left it, and compares with any point kept.
+#[test]
+fn a_turn_without_checkpoint_offers_the_next_turns_start() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let one = c.turn(|c| c.put("a.css", b"v1"));
+    c.store = c.store.with_checkpoint_budget(Duration::ZERO);
+    let two = c.turn(|c| {
+        c.put("a.css", b"v2");
+        c.put("new.css", b"n");
+    });
+    c.store = c.store.with_checkpoint_budget(BUDGET);
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&two)).state,
+        CheckpointState::None
+    );
+    let three = c.turn(|c| c.put("a.css", b"v3"));
+    assert_eq!(
+        points(&c, &one),
+        vec![
+            (three.clone(), PointSide::After, None, false),
+            (three.clone(), PointSide::Before, None, false),
+            (two.clone(), PointSide::After, Some(NoPoint::Slow), false),
+            (two.clone(), PointSide::Before, Some(NoPoint::Slow), false),
+            (one.clone(), PointSide::After, None, false),
+            (one.clone(), PointSide::Before, None, false),
+        ]
+    );
+    assert_eq!(
+        unwrap(c.store.point_side_file(&one, &before(&three), "a.css")),
+        SideBytes::Present(b"v2".to_vec())
+    );
+    let changes = unwrap(c.store.points_diff(&one, &after(&one), &before(&three)));
+    assert_eq!(
+        changes,
+        Ok(vec![
+            PointChange {
+                path: "a.css".into(),
+                kind: ChangeKind::Modified,
+                too_large: false,
+            },
+            PointChange {
+                path: "new.css".into(),
+                kind: ChangeKind::Added,
+                too_large: false,
+            },
+        ])
+    );
+    assert_eq!(
+        unwrap(c.store.points_diff(&one, &after(&two), &before(&three))),
+        Err(NoPoint::Slow)
+    );
+    assert_eq!(
+        unwrap(c.store.point_side_file(&one, &after(&two), "a.css")),
+        SideBytes::Unavailable
+    );
+}
+
+/// A turn whose end was not taken keeps its "before": only its "after"
+/// is not saved, with why.
+#[test]
+fn a_turn_whose_end_was_not_taken_keeps_its_start() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let run = c.begin();
+    c.put("a.css", b"v1");
+    // As an end past its budget leaves the record.
+    let mut record = unwrap(read_record(&c.ck(), &run));
+    let start = record.start.take().unwrap_or_default();
+    let manifests = unwrap(Manifests::open(&c.ck()));
+    record.start_manifest = manifests.keep(&c.ck(), &start.files);
+    record.state = CheckpointState::None;
+    record.reason = Some("slow".into());
+    unwrap(write_record(&c.ck(), &record));
+    forget_open(&c.dir, &run);
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (run.clone(), PointSide::After, Some(NoPoint::Slow), false),
+            (run.clone(), PointSide::Before, None, false),
+        ]
+    );
+    assert_eq!(
+        unwrap(c.store.point_side_file(&run, &before(&run), "a.css")),
+        SideBytes::Present(b"v0".to_vec())
+    );
+}
+
+/// A turn still going has no point yet: its manifests are kept when it
+/// ends.
+#[test]
+fn a_turn_still_going_has_no_point_yet() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let run = c.begin();
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (run.clone(), PointSide::After, Some(NoPoint::Running), false),
+            (
+                run.clone(),
+                PointSide::Before,
+                Some(NoPoint::Running),
+                false
+            ),
+        ]
+    );
+    c.put("a.css", b"v1");
+    c.end(&run);
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (run.clone(), PointSide::After, None, false),
+            (run.clone(), PointSide::Before, None, false),
+        ]
+    );
+}
+
+/// The start of a turn is the end of the one before when nothing changed
+/// between them (`same_as_older`, the UI hides it); a file changed by hand
+/// between them makes them two points, and their diff is that file.
+#[test]
+fn a_start_alike_the_end_before_is_marked() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let one = c.turn(|c| c.put("a.css", b"v1"));
+    let two = c.turn(|c| c.put("a.css", b"v2"));
+    c.put("hand.txt", b"by hand");
+    let three = c.turn(|c| c.put("a.css", b"v3"));
+    let marked: Vec<(String, PointSide, bool)> = points(&c, &one)
+        .into_iter()
+        .map(|(run, side, why, same)| {
+            assert_eq!(why, None, "{run} {side:?}");
+            (run, side, same)
+        })
+        .collect();
+    assert_eq!(
+        marked,
+        vec![
+            (three.clone(), PointSide::After, false),
+            (three.clone(), PointSide::Before, false),
+            (two.clone(), PointSide::After, false),
+            (two.clone(), PointSide::Before, true),
+            (one.clone(), PointSide::After, false),
+            (one.clone(), PointSide::Before, false),
+        ]
+    );
+    assert_eq!(
+        unwrap(c.store.points_diff(&one, &after(&two), &before(&three))),
+        Ok(vec![PointChange {
+            path: "hand.txt".into(),
+            kind: ChangeKind::Added,
+            too_large: false,
+        }])
+    );
+    assert_eq!(
+        unwrap(c.store.points_diff(&one, &before(&three), &after(&two))),
+        Ok(vec![PointChange {
+            path: "hand.txt".into(),
+            kind: ChangeKind::Deleted,
+            too_large: false,
+        }])
+    );
+}
+
+/// A point whose manifest went (it did not fit in the limit) or changed on
+/// disk is listed as gone, and shows nothing.
+#[test]
+fn a_point_whose_manifest_went_is_gone() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let run = c.turn(|c| c.put("a.css", b"v1"));
+    let record = unwrap(read_record(&c.ck(), &run));
+    let path = |d: Option<String>| {
+        c.ck()
+            .dir()
+            .join(MANIFESTS)
+            .join(manifest_name(&d.unwrap_or_default()))
+    };
+    unwrap(fs::remove_file(path(record.end_manifest)));
+    unwrap(fs::write(path(record.start_manifest), b"[]"));
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (run.clone(), PointSide::After, Some(NoPoint::Gone), false),
+            (run.clone(), PointSide::Before, Some(NoPoint::Gone), false),
+        ]
+    );
+    assert_eq!(
+        unwrap(c.store.point_side_file(&run, &before(&run), "a.css")),
+        SideBytes::Unavailable
+    );
+    assert_eq!(
+        unwrap(c.store.points_diff(&run, &before(&run), &after(&run))),
+        Err(NoPoint::Gone)
+    );
+}
+
+/// Two turns started in the same millisecond are listed as they were
+/// asked, the newest first.
+#[test]
+fn turns_started_alike_are_listed_as_asked() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let runs: Vec<String> = (1..=3)
+        .map(|i| c.turn(move |c| c.put("a.css", format!("v{i}").as_bytes())))
+        .collect();
+    for run in &runs {
+        let mut record = unwrap(read_record(&c.ck(), run));
+        record.started_at = 7;
+        unwrap(write_record(&c.ck(), &record));
+    }
+    let listed: Vec<String> = points(&c, &runs[0])
+        .into_iter()
+        .filter(|p| p.1 == PointSide::After)
+        .map(|p| p.0)
+        .collect();
+    assert_eq!(listed, runs.iter().rev().cloned().collect::<Vec<_>>());
+}
+
+/// An old store not moved yet (before #565, so before #602) is read where
+/// it is and moves nothing: its turns are listed, each point with no
+/// manifest; a record of another project that shared the folder is not.
+#[test]
+fn an_old_store_not_moved_lists_its_turns_with_no_manifest() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    let mut other = unwrap(read_record(&Ck::legacy(&c.dir), &run));
+    other.run_id = "run-other".into();
+    other.project_id = "another".into();
+    unwrap(write_record(&Ck::legacy(&c.dir), &other));
+    let held = snapshot(&legacy);
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (
+                run.clone(),
+                PointSide::After,
+                Some(NoPoint::NoManifest),
+                false
+            ),
+            (
+                run.clone(),
+                PointSide::Before,
+                Some(NoPoint::NoManifest),
+                false
+            ),
+        ]
+    );
+    assert!(matches!(
+        c.store
+            .points_diff(&run, &after("run-other"), &before(&run)),
+        Err(StoreError::CheckpointNotFound)
+    ));
+    assert_eq!(
+        unwrap(c.store.point_side_file(&run, &after(&run), "index.html")),
+        SideBytes::Unavailable
+    );
+    assert_eq!(snapshot(&legacy), held, "a read moved the old store");
+    assert!(!c.ck().dir().join(TURNS).exists());
+}
+
+/// A run both stores hold (a move stopped between its copy and its delete)
+/// is listed once, as the project's own store holds it.
+#[test]
+fn a_turn_in_both_stores_is_listed_once_from_its_own() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let run = c.seeded_turn();
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    copy_tree(&c.ck().dir(), &legacy);
+    before_602(&legacy);
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (run.clone(), PointSide::After, None, false),
+            (run.clone(), PointSide::Before, None, false),
+        ]
+    );
+}
+
+/// A turn undone, and done again, keeps both its points: they are the
+/// project as the turn found it and left it, whatever was done since.
+#[test]
+fn an_undone_turn_keeps_its_points() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Undone
+    );
+    let shown = vec![
+        (run.clone(), PointSide::After, None, false),
+        (run.clone(), PointSide::Before, None, false),
+    ];
+    assert_eq!(points(&c, &run), shown);
+    assert_eq!(
+        unwrap(c.store.point_side_file(&run, &after(&run), "index.html")),
+        SideBytes::Present(b"<p>after</p>".to_vec())
+    );
+    unwrap(c.store.redo_turn(&run, None));
+    assert_eq!(points(&c, &run), shown);
+}
+
+/// A name changed in case only between two points is deleted at one and
+/// added at the other; each point reads only the name it holds, never the
+/// other's bytes.
+#[test]
+fn a_name_changed_in_case_between_points_reads_only_as_each_holds_it() {
+    let mut c = Case::new();
+    c.put("A.html", b"<p>a</p>");
+    let run = c.turn(|c| {
+        unwrap(fs::rename(c.dir.join("A.html"), c.dir.join("a.html")));
+        c.put("a.html", b"<p>b</p>");
+    });
+    let changes = unwrap(c.store.points_diff(&run, &before(&run), &after(&run)));
+    assert_eq!(
+        changes,
+        Ok(vec![
+            PointChange {
+                path: "A.html".into(),
+                kind: ChangeKind::Deleted,
+                too_large: false,
+            },
+            PointChange {
+                path: "a.html".into(),
+                kind: ChangeKind::Added,
+                too_large: false,
+            },
+        ])
+    );
+    let side = |point: &Point, path: &str| unwrap(c.store.point_side_file(&run, point, path));
+    assert_eq!(side(&after(&run), "A.html"), SideBytes::Absent);
+    assert_eq!(side(&before(&run), "a.html"), SideBytes::Absent);
+    assert_eq!(
+        side(&after(&run), "a.html"),
+        SideBytes::Present(b"<p>b</p>".to_vec())
+    );
+    assert_eq!(
+        side(&before(&run), "A.html"),
+        SideBytes::Present(b"<p>a</p>".to_vec())
+    );
+}
+
+/// The project's `turns` made a link: the points are refused as linked,
+/// never listed as none; nothing it points to is read.
+#[cfg(unix)]
+#[test]
+fn a_turns_folder_that_is_a_link_lists_no_points_and_says_so() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let run = c.turn(|c| c.put("a.css", b"v1"));
+    let turns = c.ck().dir().join(TURNS);
+    let moved = c.ck().dir().join("turns-elsewhere");
+    unwrap(fs::rename(&turns, &moved));
+    unwrap(std::os::unix::fs::symlink(&moved, &turns));
+    assert!(matches!(
+        c.store.turn_points(&run),
+        Err(StoreError::TurnNotUndoable("linked"))
+    ));
 }

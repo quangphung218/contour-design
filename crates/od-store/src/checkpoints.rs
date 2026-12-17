@@ -12,6 +12,8 @@
 //!   left it (#602: path, digest, over 25 MB), named by the digest of its
 //!   own bytes, so a turn's end and the next turn's start, alike when no
 //!   file changed between them, are one file ([`Manifests`]).
+//!   Compare reads them as points ([`Store::turn_points`],
+//!   [`Store::points_diff`], [`Store::point_side_file`]): only reads.
 //! - `baseline.json`: the last manifest taken (path, stat, digest), so a
 //!   turn's start reads only the files changed since ([`Baseline`]).
 //!
@@ -136,6 +138,12 @@ impl Ck {
             base: project.to_path_buf(),
             prefix: CHECKPOINT_ROOT.to_owned(),
         }
+    }
+
+    /// The store from before #565, in the project's folder: two projects
+    /// opened from one folder shared it.
+    fn is_legacy(&self) -> bool {
+        self.prefix == CHECKPOINT_ROOT
     }
 
     /// `name` in the store, as a path under [`Self::base`].
@@ -1161,6 +1169,24 @@ struct PointFile {
     stamp: Option<Stamp>,
 }
 
+impl PointFile {
+    /// As a manifest [`diff`] reads: a file not `large` is told changed by
+    /// its digest alone, so its stamp is not needed.
+    fn entry(&self) -> Entry {
+        Entry {
+            path: self.path.clone(),
+            stamp: self.stamp.unwrap_or(Stamp {
+                size: 0,
+                mtime_ns: 0,
+                ctime_ns: 0,
+                ino: 0,
+            }),
+            digest: self.digest.clone(),
+            large: self.large,
+        }
+    }
+}
+
 /// The store's `manifests`, opened from its base with no link followed.
 /// A manifest is written as a blob is: a new temp file, synced, renamed
 /// to `<digest>.json`; [`Self::flush`] syncs the folder once, before a
@@ -1252,6 +1278,32 @@ fn read_manifest(ck: &Ck, digest: &str) -> Option<Vec<PointFile>> {
         return None;
     }
     serde_json::from_slice(&read.bytes).ok()
+}
+
+/// The manifest `record` names for `side`, and its files, read and hashed
+/// again; or why the point cannot be shown. A turn with no checkpoint
+/// still has the side that was taken (its start, when its end was not).
+fn point_files(
+    ck: &Ck,
+    record: &Record,
+    side: PointSide,
+) -> std::result::Result<(String, Vec<PointFile>), NoPoint> {
+    if record.state == CheckpointState::Running {
+        return Err(NoPoint::Running);
+    }
+    let named = match side {
+        PointSide::Before => &record.start_manifest,
+        PointSide::After => &record.end_manifest,
+    };
+    match named {
+        Some(digest) => read_manifest(ck, digest)
+            .map(|files| (digest.clone(), files))
+            .ok_or(NoPoint::Gone),
+        None if record.state == CheckpointState::None => {
+            Err(NoPoint::of_reason(record.reason.as_deref()))
+        }
+        None => Err(NoPoint::NoManifest),
+    }
 }
 
 /// The most the turns kept may hold ([`MAX_CHECKPOINT_BYTES`]); a test can
@@ -1374,20 +1426,12 @@ fn sweep(ck: &Ck) {
     let Ok(objects) = Objects::open(ck) else {
         return;
     };
-    let Ok(entries) = fs::read_dir(turns.path()) else {
+    let Some(records) = records_in(ck, &turns) else {
         return;
     };
-    let mut records: Vec<(String, Record)> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter_map(|name| {
-            let run = name.strip_suffix(".json")?.to_owned();
-            if !is_safe_id(&run) {
-                return None;
-            }
-            let record = read_record(ck, &run).ok()?;
-            Some((name, record))
-        })
+    let mut records: Vec<(String, Record)> = records
+        .into_iter()
+        .map(|(run, record)| (format!("{run}.json"), record))
         .collect();
     records.sort_by_key(|(_, r)| std::cmp::Reverse(r.ended_at.unwrap_or(r.started_at)));
     let size_of = |d: &str| fs::symlink_metadata(objects.dir.path().join(d)).map_or(0, |m| m.len());
@@ -1484,6 +1528,27 @@ fn sweep(ck: &Ck) {
     }
 }
 
+/// Each record in `turns` (the store's, opened by [`turns_folder`]) that
+/// reads, with the run id its file is named by; `None` when the folder
+/// cannot be listed (never taken for no record).
+fn records_in(ck: &Ck, turns: &Dir) -> Option<Vec<(String, Record)>> {
+    let entries = fs::read_dir(turns.path()).ok()?;
+    Some(
+        entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|name| {
+                let run = name.strip_suffix(".json")?.to_owned();
+                if !is_safe_id(&run) {
+                    return None;
+                }
+                let record = read_record(ck, &run).ok()?;
+                Some((run, record))
+            })
+            .collect(),
+    )
+}
+
 fn digests_of(record: &Record) -> HashSet<String> {
     let mut out: HashSet<String> = record
         .changes
@@ -1571,6 +1636,86 @@ pub enum SideBytes {
     Absent,
     /// Not kept (over 25 MB), gone, not a file, or not what was saved.
     Unavailable,
+}
+
+/// Which side of a turn a point is (#602).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PointSide {
+    /// The project as the turn found it.
+    Before,
+    /// The project as the turn left it.
+    After,
+}
+
+/// A point Compare can show (#602): the project at one side of one turn.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Point {
+    pub run_id: String,
+    pub side: PointSide,
+}
+
+/// Why a point cannot be shown ([`Store::turn_points`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPoint {
+    /// The turn still goes: its points are kept when it ends.
+    Running,
+    /// Reading the project took longer than [`BUDGET`].
+    Slow,
+    /// The project was over [`MAX_CHECKPOINT_BYTES`].
+    TooLarge,
+    /// The project had more than [`MAX_FILES`] files.
+    TooMany,
+    /// Contour stopped while the turn went.
+    Interrupted,
+    /// An error while the turn's start or end was read.
+    Error,
+    /// The record names no manifest: kept by an app before #602, which
+    /// kept only the turn's own changes.
+    NoManifest,
+    /// Its manifest is not there, or not what was saved: it did not fit
+    /// in [`MAX_CHECKPOINT_BYTES`], or it changed on disk.
+    Gone,
+}
+
+impl NoPoint {
+    /// The reason a record with no checkpoint (`none`) gives.
+    fn of_reason(reason: Option<&str>) -> Self {
+        match reason {
+            Some("slow") => Self::Slow,
+            Some("too_large") => Self::TooLarge,
+            Some("too_many") => Self::TooMany,
+            Some("interrupted") => Self::Interrupted,
+            _ => Self::Error,
+        }
+    }
+}
+
+/// One point of a project's turns ([`Store::turn_points`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnPoint {
+    pub point: Point,
+    /// When the turn started (ms).
+    pub started_at: i64,
+    /// Another turn ran at the same time: the point is the project as it
+    /// was, whoever wrote it.
+    pub overlapped: bool,
+    /// Why it cannot be shown; `None`: it can.
+    pub unavailable: Option<NoPoint>,
+    /// The project here is the one the next point of the list (older)
+    /// shows: nothing changed between them (no file changed by hand
+    /// between two turns).
+    pub same_as_older: bool,
+}
+
+/// One file two points differ by ([`Store::points_diff`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PointChange {
+    pub path: String,
+    /// From the first point to the second.
+    pub kind: ChangeKind,
+    /// A side over [`MAX_FILE_BYTES`]: no bytes kept, told changed by its
+    /// stamp.
+    pub too_large: bool,
 }
 
 /// A file a turn's Compare frame loads ([`Store::turn_compare_file`]).
@@ -2004,6 +2149,172 @@ impl Store {
             Err(e) => return Err(e),
         };
         Ok((project_id, file))
+    }
+
+    /// Every point of the turns kept in the project `run_id` is in (#602):
+    /// after and before each turn, the newest turn first. A point that
+    /// cannot be shown is listed with why. Each manifest is read with no
+    /// link followed and hashed again ([`read_manifest`]). Records an old
+    /// store not moved yet holds are read where they are (they name no
+    /// manifest; one of another project that shared its folder is not
+    /// listed); nothing is moved. Only reads.
+    ///
+    /// # Errors
+    /// [`StoreError::CheckpointNotFound`] (no such run),
+    /// `TurnNotUndoable("linked")` when the project's `turns` is a link or
+    /// cannot be listed, project and DB errors.
+    pub fn turn_points(&self, run_id: &str) -> Result<Vec<TurnPoint>> {
+        if !is_safe_id(run_id) {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let project_id = self.project_of_run(run_id)?;
+        let root = self.root_for(&project_id)?;
+        let order = self.run_order(&project_id)?;
+        // The project's own store first: a run it holds is read there,
+        // as `located` reads it.
+        let mut seen = HashSet::new();
+        let mut turns: Vec<(Ck, String, Record)> = Vec::new();
+        for ck in self
+            .store_of(&project_id)
+            .into_iter()
+            .chain([Ck::legacy(&root.dir)])
+        {
+            // The project's own `turns` a link, or not to be listed: said
+            // so, never taken for no turn. An old one is never read then
+            // (as its move does not).
+            let listed = match turns_folder(&ck) {
+                Folder::Absent => continue,
+                Folder::Turns(dir) => records_in(&ck, &dir),
+                Folder::Linked => None,
+            };
+            let Some(listed) = listed else {
+                if ck.is_legacy() {
+                    continue;
+                }
+                return Err(StoreError::TurnNotUndoable("linked"));
+            };
+            for (run, record) in listed {
+                // An old store two projects shared holds the other's too.
+                let theirs = ck.is_legacy() && record.project_id != project_id;
+                if !theirs && seen.insert(run.clone()) {
+                    turns.push((ck.clone(), run, record));
+                }
+            }
+        }
+        turns.sort_by_key(|(_, run, record)| {
+            std::cmp::Reverse((record.started_at, order.get(run).copied()))
+        });
+        let mut points = Vec::with_capacity(turns.len() * 2);
+        let mut manifests: Vec<Option<String>> = Vec::with_capacity(turns.len() * 2);
+        for (ck, run, record) in &turns {
+            for side in [PointSide::After, PointSide::Before] {
+                let found = point_files(ck, record, side);
+                manifests.push(found.as_ref().ok().map(|(d, _)| d.clone()));
+                points.push(TurnPoint {
+                    point: Point {
+                        run_id: run.clone(),
+                        side,
+                    },
+                    started_at: record.started_at,
+                    overlapped: record.overlapped,
+                    unavailable: found.err(),
+                    same_as_older: false,
+                });
+            }
+        }
+        for (i, pair) in manifests.windows(2).enumerate() {
+            points[i].same_as_older = pair[0].is_some() && pair[0] == pair[1];
+        }
+        Ok(points)
+    }
+
+    /// The files `from` and `to` differ by (#602), each point's manifest
+    /// read and hashed again, compared by digest ([`diff`]): no file of
+    /// the project and no blob is read. `Ok(Err(why))` when a point
+    /// cannot be shown (`from`'s first). Only reads.
+    ///
+    /// # Errors
+    /// [`StoreError::CheckpointNotFound`] (no such run, or a point's turn
+    /// not kept in that run's project), `TurnNotUndoable("linked")`.
+    pub fn points_diff(
+        &self,
+        run_id: &str,
+        from: &Point,
+        to: &Point,
+    ) -> Result<std::result::Result<Vec<PointChange>, NoPoint>> {
+        let (from, to) = match (self.point_at(run_id, from)?, self.point_at(run_id, to)?) {
+            (Ok((_, from)), Ok((_, to))) => (from, to),
+            (Err(why), _) | (_, Err(why)) => return Ok(Err(why)),
+        };
+        let entries = |files: &[PointFile]| files.iter().map(PointFile::entry).collect::<Vec<_>>();
+        Ok(Ok(diff(&entries(&from), &entries(&to), &[])
+            .into_iter()
+            .map(|c| PointChange {
+                kind: c.kind(),
+                path: c.path,
+                too_large: c.too_large,
+            })
+            .collect()))
+    }
+
+    /// The bytes of `path` at `point` (#602): its saved blob, read with no
+    /// link followed below the store and hashed again ([`load`]).
+    /// `Unavailable` when the point cannot be shown, the file is over 25 MB
+    /// there, or its blob is gone or not what was saved: never other bytes.
+    /// `Absent` when the point has no file of that name, spelled as there
+    /// (as [`Self::points_diff`] lists it). Only reads.
+    ///
+    /// # Errors
+    /// As [`Self::points_diff`].
+    pub fn point_side_file(&self, run_id: &str, point: &Point, path: &str) -> Result<SideBytes> {
+        let Ok((ck, files)) = self.point_at(run_id, point)? else {
+            return Ok(SideBytes::Unavailable);
+        };
+        // The path as `points_diff` lists it, spelled as the point holds
+        // it: a name changed in case only between two points is deleted
+        // at one and added at the other, never the other name's bytes.
+        let Some(file) = files.iter().find(|f| f.path == path) else {
+            return Ok(SideBytes::Absent);
+        };
+        // A file over 25 MB names no blob (an empty digest): not loaded.
+        Ok(load(&ck, &file.digest).map_or(SideBytes::Unavailable, SideBytes::Present))
+    }
+
+    /// The store `point`'s turn is read from in the project of `run_id`,
+    /// and the files of its manifest; or why it cannot be shown.
+    fn point_at(
+        &self,
+        run_id: &str,
+        point: &Point,
+    ) -> Result<std::result::Result<(Ck, Vec<PointFile>), NoPoint>> {
+        if !is_safe_id(run_id) || !is_safe_id(&point.run_id) {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        let project_id = self.project_of_run(run_id)?;
+        let root = self.root_for(&project_id)?;
+        let ck = self.located(&project_id, &root.dir, &point.run_id);
+        let record = read_record(&ck, &point.run_id)?;
+        if ck.is_legacy() && record.project_id != project_id {
+            return Err(StoreError::CheckpointNotFound);
+        }
+        Ok(point_files(&ck, &record, point.side).map(|(_, files)| (ck, files)))
+    }
+
+    /// The order the project's runs were asked in: each run's first
+    /// message, by when it was added. Two turns started in the same
+    /// millisecond are told apart by it.
+    fn run_order(&self, project_id: &str) -> Result<HashMap<String, i64>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT m.run_id, MIN(m.rowid) FROM messages m \
+                 JOIN conversations c ON c.id = m.conversation_id \
+                 WHERE c.project_id = ?1 AND m.run_id IS NOT NULL GROUP BY m.run_id",
+            )?;
+            let rows = stmt.query_map([project_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
+        })
     }
 
     /// Takes back every file `run_id`'s turn changed that still holds what
