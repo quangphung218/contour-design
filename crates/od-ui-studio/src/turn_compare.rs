@@ -31,9 +31,9 @@ use super::undo_turn::{Way, reason_text, refusal};
 use crate::i18n::{T, t};
 use leptos::prelude::*;
 use od_contracts::{
-    ChangeKind, CheckpointChange, CheckpointState, ErrorCode, KeepPointPlan, PointUnavailable,
-    PointsCompare, SideStatus, SkippedFile, TurnCheckpoint, TurnDiffResponse, TurnPointInfo,
-    TurnPoints, TurnSide, TurnSideFile, point_id,
+    ChangeKind, CheckpointChange, CheckpointState, ErrorCode, KeepAnswer, KeepPointPlan,
+    PointUnavailable, PointsCompare, SideStatus, SkippedFile, TurnCheckpoint, TurnDiffResponse,
+    TurnPointInfo, TurnPoints, TurnSide, TurnSideFile, point_id,
 };
 use std::collections::HashMap;
 
@@ -622,11 +622,18 @@ pub fn TurnCompare(
         });
     };
     // Keep of a point of another pair (#602): a new turn that puts the
-    // project at it. Its answer lands on the row's tasks: the dialog closed
-    // meanwhile, the files are still read again.
+    // project at it, with its row in the chat shown (PR 7a: named, as a
+    // fork holds the same runs). Its answer lands on the row's tasks: the
+    // dialog closed meanwhile, the files are still read again and the row
+    // still shows.
     let write_point = move |i: usize, point: String| {
+        let chat = ctx
+            .conversation_id
+            .get_untracked()
+            .map(|c| format!("&conversation={}", api::seg(&c)))
+            .unwrap_or_default();
         let path = format!(
-            "/api/runs/{}/keep?point={}",
+            "/api/runs/{}/keep?point={}{chat}",
             api::seg(&run.get_value()),
             api::seg(&point)
         );
@@ -634,8 +641,15 @@ pub fn TurnCompare(
         busy.set(true);
         error.set(None);
         left.set(Vec::new());
-        let work = async move { api::post::<_, TurnCheckpoint>(&path, &()).await };
+        let work = async move { api::post::<_, KeepAnswer>(&path, &()).await };
         row.spawn_then(work, move |res| {
+            // The row shows here, never in the work: the Studio may be gone.
+            let res = res.map(|a| {
+                if let Some(m) = &a.message {
+                    ctx.show_keep_row(m);
+                }
+                a.checkpoint
+            });
             if res.is_ok() {
                 ctx.refresh_files();
                 ctx.reload_preview();

@@ -872,6 +872,24 @@ impl StudioCtx {
         self.past_fit.set(None);
     }
 
+    /// Shows the row of a keep turn (#602) the daemon added to its chat:
+    /// once, at the end, while that chat is the one shown (another opened
+    /// meanwhile reads it with its messages).
+    pub fn show_keep_row(self, message: &od_contracts::Message) {
+        if self.conversation_id.get_untracked().as_deref() != Some(message.conversation_id.as_str())
+        {
+            return;
+        }
+        self.items.update(|items| {
+            if !items.iter().any(|i| i.id == message.id) {
+                items.push(ChatItem::assistant(
+                    message.id.clone(),
+                    RwSignal::new(AssistantTurn::from_stored(message)),
+                ));
+            }
+        });
+    }
+
     /// Reloads the preview frame. In the desktop app the page's dialogs
     /// show again, though the user blocked them before (QA-068).
     pub fn reload_preview(self) {

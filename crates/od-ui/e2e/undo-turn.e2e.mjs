@@ -742,6 +742,9 @@ try {
   assert.equal(plan.point, firstEnd, 'the plan is of A\'s point');
   const kept = await (await keepRes).json();
   assert.match(kept.runId, /^keep-/, 'a new turn');
+  // Its row shows in the chat at once, with no reload (#602 PR 7a).
+  assert.equal(kept.message?.runId, kept.runId, 'the answer carries the row');
+  await until(async () => (await page.getByTestId('keep-msg').count()) === 1, 'the keep row shows');
   // The file it left is named after the keep too, and the points are read
   // again; Esc closes.
   const pointsAgain = page.waitForResponse((r) => r.url().endsWith('/checkpoint/points'));
@@ -782,14 +785,14 @@ try {
   const runs = (await (await fetch(`${BASE}/api/projects/${project.id}/conversations/${conv}/messages`)).json())
     .messages.filter((m) => m.role === 'assistant').map((m) => m.runId);
   const beforeKeep = await raw('index.html');
-  const kept = await fetch(`${BASE}/api/runs/${runs.at(-1)}/keep?point=${runs[0]}:after&conversation=${conv}`, json({}));
-  assert.equal(kept.status, 200, await kept.clone().text());
+  const keptRow = await fetch(`${BASE}/api/runs/${runs.at(-1)}/keep?point=${runs[0]}:after&conversation=${conv}`, json({}));
+  assert.equal(keptRow.status, 200, await keptRow.clone().text());
   assert.match((await raw('index.html')).toString(), /Mock page v1/);
   await page.reload();
   await composer.waitFor({ timeout: 60_000 });
-  const keepRow = page.getByTestId('keep-msg');
-  await keepRow.waitFor();
-  assert.equal(await keepRow.count(), 1);
+  // Step 13's keep has its row too.
+  await until(async () => (await page.getByTestId('keep-msg').count()) === 2, 'both keep rows');
+  const keepRow = page.getByTestId('keep-msg').last();
   assert.equal(await assistant.count(), runs.length, 'the keep row is no agent turn');
   assert.equal(await keepRow.getByTestId('keep-text').textContent(), 'Kept the project as it was after turn 1');
   assert.match(await keepRow.getByTestId('keep-counts').textContent(), /^Files written: [1-9]\d*\. Left as they were: \d+\.$/);
