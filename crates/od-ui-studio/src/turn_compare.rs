@@ -10,6 +10,12 @@
 //! the other one is the turn's own Undo (A) or Redo (B), with every rule
 //! of #525: a file changed since is never written over, and is named
 //! before the write.
+//!
+//! A and B can be any two points of the project's turns (#602), picked
+//! above the frames from `…/checkpoint/points`. Then the files come from
+//! `…/checkpoint/compare`, each side reads `…/checkpoint/file?point=` and
+//! the Source tab `…/checkpoint/diff?from=&to=`; Keep is only for the
+//! turn's own pair (A before it, B after it).
 
 use super::api;
 use super::compare_frames::{
@@ -23,9 +29,153 @@ use super::undo_turn::{Way, reason_text, refusal};
 use crate::i18n::{T, t};
 use leptos::prelude::*;
 use od_contracts::{
-    ChangeKind, CheckpointChange, CheckpointState, SideStatus, SkippedFile, TurnCheckpoint,
-    TurnDiffResponse, TurnSideFile,
+    ChangeKind, CheckpointChange, CheckpointState, PointUnavailable, PointsCompare, SideStatus,
+    SkippedFile, TurnCheckpoint, TurnDiffResponse, TurnPointInfo, TurnPoints, TurnSide,
+    TurnSideFile, point_id,
 };
+use std::collections::HashMap;
+
+/// The first `n` words of a prompt, `…` after when it has more.
+#[must_use]
+pub fn first_words(text: &str, n: usize) -> String {
+    let mut words = text.split_whitespace();
+    let head: Vec<&str> = words.by_ref().take(n).collect();
+    let mut out = head.join(" ");
+    if words.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+/// One item of the chat, as [`chat_turns`] reads it.
+pub enum Said<'a> {
+    User(&'a str),
+    Turn(Option<&'a str>),
+}
+
+/// The turns of the chat shown, by run: its number (from 1, every agent
+/// turn counted in chat order) and the prompt before it.
+#[must_use]
+pub fn chat_turns<'a>(
+    items: impl IntoIterator<Item = Said<'a>>,
+) -> HashMap<String, (usize, String)> {
+    let mut out = HashMap::new();
+    let mut prompt = "";
+    let mut n = 0;
+    for item in items {
+        match item {
+            Said::User(text) => prompt = text,
+            Said::Turn(run) => {
+                n += 1;
+                if let Some(run) = run {
+                    out.insert(run.to_owned(), (n, prompt.to_owned()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How a point reads in the A and B lists: this turn's own as "Before
+/// this turn"; one of the chat shown by its number and its prompt's first
+/// words; any other by when it ran (`when`).
+#[must_use]
+pub fn point_label(
+    p: &TurnPointInfo,
+    this_run: &str,
+    turn: Option<&(usize, String)>,
+    when: impl FnOnce(i64) -> String,
+) -> String {
+    let before = p.side == TurnSide::Before;
+    if p.run_id == this_run {
+        return t(if before {
+            T::PointBeforeThis
+        } else {
+            T::PointAfterThis
+        })
+        .to_owned();
+    }
+    match turn {
+        Some((n, prompt)) => {
+            let head = crate::i18n::tf(
+                if before {
+                    T::PointBeforeTurn
+                } else {
+                    T::PointAfterTurn
+                },
+                &[&n.to_string()],
+            );
+            let words = first_words(prompt, 8);
+            if words.is_empty() {
+                head
+            } else {
+                format!("{head} · {words}")
+            }
+        }
+        None => crate::i18n::tf(
+            if before {
+                T::PointBeforeOther
+            } else {
+                T::PointAfterOther
+            },
+            &[&when(p.started_at)],
+        ),
+    }
+}
+
+/// The one line a point that cannot be shown says why.
+#[must_use]
+pub fn unavailable_text(why: PointUnavailable) -> &'static str {
+    t(match why {
+        PointUnavailable::Running => T::PointRunning,
+        PointUnavailable::Slow => T::PointSlow,
+        PointUnavailable::TooLarge => T::PointTooLarge,
+        PointUnavailable::TooMany => T::PointTooMany,
+        PointUnavailable::Interrupted => T::PointInterrupted,
+        PointUnavailable::Error => T::PointError,
+        PointUnavailable::NoManifest => T::PointNoManifest,
+        PointUnavailable::Gone => T::PointGone,
+    })
+}
+
+/// The points the lists offer, newest first: one that shows what the
+/// point after it shows (no file changed between) is left out, but never
+/// this turn's own two.
+#[must_use]
+pub fn listed_points<'a>(points: &'a [TurnPointInfo], this_run: &str) -> Vec<&'a TurnPointInfo> {
+    points
+        .iter()
+        .filter(|p| !p.same_as_older || p.run_id == this_run)
+        .collect()
+}
+
+/// Whether `id` may be picked as A or B: a point listed that can be shown,
+/// or one of this turn's own two (their compare reads the turn's own
+/// sides, whatever the point list says).
+#[must_use]
+pub fn pickable(points: &[TurnPointInfo], this_run: &str, id: &str) -> bool {
+    id == point_id(this_run, TurnSide::Before)
+        || id == point_id(this_run, TurnSide::After)
+        || listed_points(points, this_run)
+            .iter()
+            .any(|p| p.id == id && p.unavailable.is_none())
+}
+
+/// The files two points differ by, as the turn's own list has them.
+#[must_use]
+pub fn point_changes(c: &PointsCompare) -> Vec<CheckpointChange> {
+    c.changes
+        .iter()
+        .map(|c| CheckpointChange {
+            path: c.path.clone(),
+            kind: c.kind,
+            app_written: false,
+            too_large: c.too_large,
+            changed_since: false,
+            missing_blob: false,
+        })
+        .collect()
+}
 
 /// The pages a turn changed: its HTML files with bytes kept.
 #[must_use]
@@ -113,7 +263,21 @@ pub fn TurnCompare(
 ) -> impl IntoView {
     let ctx = expect_context::<StudioCtx>();
     let tasks = Tasks::here();
+    let own = [
+        point_id(&run, TurnSide::Before),
+        point_id(&run, TurnSide::After),
+    ];
     let run = StoredValue::new(run);
+    // A and B (#602): this turn's own two when it opens.
+    let picked = [RwSignal::new(own[0].clone()), RwSignal::new(own[1].clone())];
+    let own = StoredValue::new(own);
+    let own_pair = Memo::new(move |_| {
+        own.with_value(|o| picked[0].with(|a| *a == o[0]) && picked[1].with(|b| *b == o[1]))
+    });
+    // Every point of the project's turns, read once when it opens.
+    let points = RwSignal::new(Vec::<TurnPointInfo>::new());
+    // The files two other points differ by.
+    let pair = RwSignal::new(None::<Result<PointsCompare, String>>);
     // The checkpoint with `changed_since`, read once when it opens.
     let marked = RwSignal::new(None::<TurnCheckpoint>);
     let page = RwSignal::new(None::<String>);
@@ -169,47 +333,175 @@ pub fn TurnCompare(
     };
     read_marks(true);
     {
+        let path = format!("/api/runs/{}/checkpoint/points", api::seg(&run.get_value()));
+        tasks.spawn(async move {
+            // No list: the lists offer this turn's own two only.
+            if let Ok(list) = api::get::<TurnPoints>(&path).await {
+                points.try_set(list.points);
+            }
+        });
+    }
+    // The pair picked, as `(A, B)`: what a late answer checks against.
+    let pair_now = move || (picked[0].get_untracked(), picked[1].get_untracked());
+    // Another pair: its files, then the page to show of them (the one
+    // shown if they differ by it, else as on opening).
+    Effect::new(move |first: Option<()>| {
+        let asked = (picked[0].get(), picked[1].get());
+        if first.is_none() {
+            return;
+        }
+        let active = ctx.active();
+        let keep_or_default = move |changes: &[CheckpointChange]| {
+            let current = page.get_untracked();
+            if current
+                .as_deref()
+                .is_some_and(|c| changed_pages(changes).iter().any(|p| p == c))
+            {
+                return current;
+            }
+            default_page(changes, active.as_deref())
+        };
+        pair.set(None);
+        // A Keep asked of the turn's own pair is not asked of another.
+        confirming.set(None);
+        if own_pair.get_untracked() {
+            let changes = marked
+                .with_untracked(|m| m.iter().flat_map(|m| m.changes.clone()).collect::<Vec<_>>());
+            page.set(keep_or_default(&changes));
+            return;
+        }
+        let path = format!(
+            "/api/runs/{}/checkpoint/compare?from={}&to={}",
+            api::seg(&run.get_value()),
+            api::seg(&asked.0),
+            api::seg(&asked.1)
+        );
+        tasks.spawn(async move {
+            let res = api::get::<PointsCompare>(&path)
+                .await
+                .map_err(|e| ctx.failed(&e));
+            // Another pair picked meanwhile: its own answer shows.
+            if pair_now() != asked {
+                return;
+            }
+            if let Ok(c) = &res {
+                page.try_set(keep_or_default(&point_changes(c)));
+            }
+            pair.try_set(Some(res));
+        });
+    });
+    {
         Effect::new(move |_| {
             let Some(p) = page.get() else { return };
+            let asked = (picked[0].get(), picked[1].get());
+            let own = own_pair.get();
             linked.reset();
             diff.set(None);
+            let fresh = move |p: &str, asked: &(String, String)| {
+                page.get_untracked().as_deref() == Some(p) && pair_now() == *asked
+            };
             {
-                let u = format!(
-                    "/api/runs/{}/checkpoint/diff?path={}",
-                    api::seg(&run.get_value()),
-                    api::seg(&p)
-                );
-                let asked = p.clone();
+                let u = if own {
+                    format!(
+                        "/api/runs/{}/checkpoint/diff?path={}",
+                        api::seg(&run.get_value()),
+                        api::seg(&p)
+                    )
+                } else {
+                    format!(
+                        "/api/runs/{}/checkpoint/diff?path={}&from={}&to={}",
+                        api::seg(&run.get_value()),
+                        api::seg(&p),
+                        api::seg(&asked.0),
+                        api::seg(&asked.1)
+                    )
+                };
+                let (p, asked) = (p.clone(), asked.clone());
                 tasks.spawn(async move {
                     let res = api::get::<TurnDiffResponse>(&u)
                         .await
                         .map(LineDiff::from)
                         .map_err(|e| ctx.failed(&e));
-                    if page.get_untracked().as_deref() == Some(asked.as_str()) {
+                    if fresh(&p, &asked) {
                         diff.try_set(Some(res));
                     }
                 });
             }
             for (i, side) in ["before", "after"].into_iter().enumerate() {
                 sides[i].set(None);
+                let at = if own {
+                    format!("side={side}")
+                } else {
+                    format!(
+                        "point={}",
+                        api::seg(if i == 0 { &asked.0 } else { &asked.1 })
+                    )
+                };
                 let u = format!(
-                    "/api/runs/{}/checkpoint/file?path={}&side={side}&compare=1",
+                    "/api/runs/{}/checkpoint/file?path={}&{at}&compare=1",
                     api::seg(&run.get_value()),
                     api::seg(&p)
                 );
-                let asked = p.clone();
+                let (p, asked) = (p.clone(), asked.clone());
                 tasks.spawn(async move {
                     let res = api::get::<TurnSideFile>(&u)
                         .await
                         .map_err(|e| ctx.failed(&e));
-                    // Another page picked meanwhile: its own answer shows.
-                    if page.get_untracked().as_deref() == Some(asked.as_str()) {
+                    // Another page or pair picked meanwhile: its own
+                    // answer shows.
+                    if fresh(&p, &asked) {
                         sides[i].try_set(Some(res));
                     }
                 });
             }
         });
     }
+    // The files listed and the pages to pick: the turn's own, or those the
+    // two points differ by.
+    let changes = Memo::new(move |_| {
+        if own_pair.get() {
+            marked.with(|m| m.iter().flat_map(|m| m.changes.clone()).collect::<Vec<_>>())
+        } else {
+            pair.with(|p| match p {
+                Some(Ok(c)) => point_changes(c),
+                _ => Vec::new(),
+            })
+        }
+    });
+    // The list of the turns of the chat shown, for the A and B lists.
+    let turns = Memo::new(move |_| {
+        ctx.items.with(|items| {
+            let said: Vec<(Option<String>, Option<Option<String>>)> = items
+                .iter()
+                .map(|it| match &it.kind {
+                    super::chat_view::ItemKind::User(text) => (Some(text.clone()), None),
+                    super::chat_view::ItemKind::Assistant(turn) => {
+                        (None, Some(turn.with_untracked(|t| t.run_id.clone())))
+                    }
+                })
+                .collect();
+            chat_turns(said.iter().map(|(user, turn)| match (user, turn) {
+                (Some(text), _) => Said::User(text),
+                (None, Some(run)) => Said::Turn(run.as_deref()),
+                (None, None) => Said::Turn(None),
+            }))
+        })
+    });
+    let label_of = move |p: &TurnPointInfo| {
+        let this = run.get_value();
+        turns.with(|turns| point_label(p, &this, turns.get(&p.run_id), super::ago))
+    };
+    // The heads' words: Before and After for the turn's own pair, else
+    // the points'.
+    let head = move |i: usize| {
+        if own_pair.get() {
+            return t(if i == 0 { T::TurnBefore } else { T::TurnAfter }).to_owned();
+        }
+        let id = picked[i].get();
+        points
+            .with(|ps| ps.iter().find(|p| p.id == id).map(label_of))
+            .unwrap_or(id)
+    };
 
     let changed_since = move || {
         marked.with(|m| {
@@ -286,7 +578,7 @@ pub fn TurnCompare(
     // A narrow dialog shows one side and A/B to switch, but on Overlay
     // (both, B over A).
     let side_view = move |i: usize| {
-        let label = t(if i == 0 { T::TurnBefore } else { T::TurnAfter });
+        let label = move || head(i);
         view! {
             <div class="compare-side turn-compare-side" data-side=if i == 0 { "a" } else { "b" }
                 class:narrow-hidden=move || shown.get() != i && modes.view.get() != View::Overlay>
@@ -294,18 +586,21 @@ pub fn TurnCompare(
                     <span class="badge outline">{if i == 0 { "A" } else { "B" }}</span>
                     <strong>{label}</strong>
                     // `changed_since` is against the side the turn stands on.
-                    {move || (marked.with(|m| m.as_ref().and_then(|m| standing(m.state))) == Some(i)
+                    {move || (own_pair.get() && marked.with(|m| m.as_ref().and_then(|m| standing(m.state))) == Some(i)
                         && !changed_since().is_empty()).then(|| view! {
                         <span class="badge" data-testid="turn-compare-changed-since">{t(T::ChangedSinceTurn)}</span>
                     })}
                     <span class="spacer"></span>
-                    <button class="btn small" node_ref=keeps[i]
-                        data-testid=if i == 0 { "turn-compare-keep-a" } else { "turn-compare-keep-b" }
-                        disabled=move || busy.get() || ctx.live_run.with(Option::is_some)
-                            || unavailable(i) || state().and_then(standing).is_none()
-                        on:click=move |_| keep(i)>
-                        {t(T::KeepThisOne)}
-                    </button>
+                    // Keep only for the turn's own pair (#602).
+                    <Show when=move || own_pair.get()>
+                        <button class="btn small" node_ref=keeps[i]
+                            data-testid=if i == 0 { "turn-compare-keep-a" } else { "turn-compare-keep-b" }
+                            disabled=move || busy.get() || ctx.live_run.with(Option::is_some)
+                                || unavailable(i) || state().and_then(standing).is_none()
+                            on:click=move |_| keep(i)>
+                            {t(T::KeepThisOne)}
+                        </button>
+                    </Show>
                 </div>
                 <div class="compare-box" node_ref=fit.node_for(i)>
                     {move || sides[i].with(|s| match s {
@@ -326,7 +621,7 @@ pub fn TurnCompare(
                             // beside it, under the preview CSP.
                             SideStatus::Present => view! {
                                 <CompareFrame side=i modes=modes fit=fit linked=linked
-                                    title=label.to_owned()
+                                    title=label()
                                     testid=if i == 0 { "turn-compare-frame-a" } else { "turn-compare-frame-b" }
                                     src=f.frame_url.clone().unwrap_or_default()/>
                             }.into_any(),
@@ -338,10 +633,17 @@ pub fn TurnCompare(
     };
     let file_row = move |c: CheckpointChange| {
         let run = run.get_value();
+        let own = own_pair.get_untracked();
+        let pair = pair_now();
         let thumbs = (is_image(&c.path) && !c.too_large).then(|| {
             let src = |side: &str| {
+                let at = match (own, side) {
+                    (true, _) => format!("side={side}"),
+                    (false, "before") => format!("point={}", api::seg(&pair.0)),
+                    (false, _) => format!("point={}", api::seg(&pair.1)),
+                };
                 format!(
-                    "/api/runs/{}/checkpoint/file?path={}&side={side}&raw=1",
+                    "/api/runs/{}/checkpoint/file?path={}&{at}&raw=1",
                     api::seg(&run),
                     api::seg(&c.path)
                 )
@@ -370,15 +672,89 @@ pub fn TurnCompare(
                 tabindex=move || super::focus::roving(shown.get() == i)
                 class:active=move || shown.get() == i
                 on:click=move |_| shown.set(i)>
-                {if i == 0 { "A" } else { "B" }}" "{t(if i == 0 { T::TurnBefore } else { T::TurnAfter })}
+                {if i == 0 { "A" } else { "B" }}" "{move || head(i)}
             </button>
+        }
+    };
+    // A or B picked: a point that cannot be shown is never taken, and the
+    // list shows the one picked again.
+    let pick = move |i: usize, ev: leptos::ev::Event| {
+        let id = event_target_value(&ev);
+        if points.with(|ps| pickable(ps, &run.get_value(), &id)) {
+            picked[i].set(id);
+        } else if let Some(target) = ev.target() {
+            let _ =
+                js_sys::Reflect::set(&target, &"value".into(), &picked[i].get_untracked().into());
+        }
+    };
+    let picker = move |i: usize| {
+        view! {
+            <label class="small turn-compare-point">
+                <span class="badge outline">{if i == 0 { "A" } else { "B" }}</span>" "
+                <select data-testid=if i == 0 { "turn-compare-from" } else { "turn-compare-to" }
+                    on:change=live(move |ev| pick(i, ev))>
+                    {move || {
+                        let this = run.get_value();
+                        let list = points.get();
+                        let mut shown: Vec<TurnPointInfo> = listed_points(&list, &this).into_iter().cloned().collect();
+                        // No list (yet): this turn's own two.
+                        if shown.is_empty() {
+                            shown = [TurnSide::After, TurnSide::Before].into_iter().map(|side| TurnPointInfo {
+                                id: point_id(&this, side),
+                                run_id: this.clone(),
+                                side,
+                                started_at: 0,
+                                overlapped: false,
+                                unavailable: None,
+                                same_as_older: false,
+                            }).collect();
+                        }
+                        let any = !list.is_empty();
+                        view! {
+                            {shown.into_iter().map(|p| {
+                                let off = p.unavailable.is_some() && p.run_id != this;
+                                let text = match p.unavailable {
+                                    Some(why) => format!("{} — {}", label_of(&p), unavailable_text(why)),
+                                    None => label_of(&p),
+                                };
+                                let id = p.id.clone();
+                                view! {
+                                    <option value=p.id.clone() disabled=off aria-disabled=off.then_some("true")
+                                        prop:selected=move || picked[i].with(|s| *s == id)>{text}</option>
+                                }
+                            }).collect_view()}
+                            {any.then(|| view! { <option value="" disabled=true aria-disabled="true">{t(T::PointsKept)}</option> })}
+                        }
+                    }}
+                </select>
+            </label>
         }
     };
     view! {
         <Modal title=t(T::CompareTurnTitle).to_owned() glyph=Glyph::History class="compare turn-compare"
             testid="turn-compare" on_close=on_close>
+            <div class="compare-bar turn-compare-points">
+                {picker(0)}{picker(1)}
+            </div>
+            {move || {
+                let overlapped = points.with(|ps| ps.iter().any(|p| p.overlapped
+                    && (picked[0].with(|a| *a == p.id) || picked[1].with(|b| *b == p.id))));
+                overlapped.then(|| view! {
+                    <p class="subtle small compare-note" data-testid="turn-compare-overlapped">{t(T::PointOverlapped)}</p>
+                })
+            }}
+            {move || pair.with(|p| match p {
+                Some(Ok(c)) => c.unavailable.map(|why| view! {
+                    <p class="subtle small compare-note" role="status" data-testid="turn-compare-pair-unavailable">{unavailable_text(why)}</p>
+                }.into_any()),
+                Some(Err(e)) => Some(view! { <p class="error-text small" role="alert">{e.clone()}</p> }.into_any()),
+                None => None,
+            })}
+            <Show when=move || !own_pair.get()>
+                <p class="subtle small compare-note" data-testid="turn-compare-keep-own">{t(T::KeepOnlyOwnPair)}</p>
+            </Show>
             <div class="compare-bar">
-                {move || marked.with(|m| m.as_ref().map(|m| changed_pages(&m.changes))).filter(|p| p.len() > 1).map(|pages| view! {
+                {move || Some(changes.with(|c| changed_pages(c))).filter(|p| p.len() > 1).map(|pages| view! {
                     <label class="small">{t(T::TurnPage)}" "
                         <select data-testid="turn-compare-page"
                             on:change=live(move |ev| page.set(Some(event_target_value(&ev))))>
@@ -406,9 +782,14 @@ pub fn TurnCompare(
                 && sides.iter().any(|s| s.with(|s| matches!(s, Some(Ok(f)) if f.status == SideStatus::Present && !f.bridged)))>
                 <p class="subtle small compare-note">{t(T::CompareUnlinked)}</p>
             </Show>
-            {move || (marked.with(Option::is_some) && page.with(Option::is_none)).then(|| view! {
-                <p class="subtle small compare-note" data-testid="turn-compare-no-page">{t(T::TurnNoPage)}</p>
-            })}
+            {move || {
+                let read = if own_pair.get() { marked.with(Option::is_some) } else { pair.with(|p| matches!(p, Some(Ok(_)))) };
+                (read && page.with(Option::is_none)).then(|| view! {
+                    <p class="subtle small compare-note" data-testid="turn-compare-no-page">
+                        {t(if own_pair.get() { T::TurnNoPage } else { T::PointsNoPage })}
+                    </p>
+                })
+            }}
             <Show when=move || page.with(Option::is_some)>
                 <div class="compare-stage turn-compare-stage"
                     class:overlaid=move || modes.view.get() == View::Overlay
@@ -448,9 +829,9 @@ pub fn TurnCompare(
                 </div>
             })}
             {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
-            <h3 class="small">{t(T::TurnFilesChanged)}</h3>
+            <h3 class="small">{move || t(if own_pair.get() { T::TurnFilesChanged } else { T::PointsFiles })}</h3>
             <ul class="undo-turn-files" data-testid="turn-compare-files">
-                {move || marked.with(|m| m.iter().flat_map(|m| m.changes.clone()).map(file_row).collect_view())}
+                {move || changes.get().into_iter().map(file_row).collect_view()}
             </ul>
         </Modal>
     }
@@ -595,6 +976,141 @@ mod tests {
         assert!(!keep_lacks_bytes(&fine, 0));
         let going = cp(CheckpointState::Undoing, vec![change("a.css")]);
         assert!(!keep_lacks_bytes(&going, 0));
+    }
+
+    fn point(run: &str, side: TurnSide) -> TurnPointInfo {
+        TurnPointInfo {
+            id: point_id(run, side),
+            run_id: run.into(),
+            side,
+            started_at: 5,
+            overlapped: false,
+            unavailable: None,
+            same_as_older: false,
+        }
+    }
+
+    /// #602: a point of the chat shown reads "After turn 7 · <8 words>";
+    /// this turn's own two read "Before/After this turn"; one of another
+    /// chat reads when it ran.
+    #[test]
+    fn a_point_is_named_by_its_turn_and_prompt() {
+        let turns = chat_turns([
+            Said::User("make the page"),
+            Said::Turn(Some("r1")),
+            Said::Turn(None),
+            Said::User("one two three four five six seven eight nine ten"),
+            Said::Turn(Some("r3")),
+        ]);
+        assert_eq!(turns["r1"], (1, "make the page".to_owned()));
+        assert_eq!(turns["r3"].0, 3, "every agent turn is counted");
+        let label =
+            |p: &TurnPointInfo| point_label(p, "r3", turns.get(&p.run_id), |ms| format!("at {ms}"));
+        assert_eq!(label(&point("r3", TurnSide::Before)), "Before this turn");
+        assert_eq!(label(&point("r3", TurnSide::After)), "After this turn");
+        assert_eq!(
+            label(&point("r1", TurnSide::After)),
+            "After turn 1 · make the page"
+        );
+        assert_eq!(
+            label(&point("r1", TurnSide::Before)),
+            "Before turn 1 · make the page"
+        );
+        let long = point_label(&point("r9", TurnSide::After), "r1", turns.get("r3"), |_| {
+            String::new()
+        });
+        assert_eq!(
+            long,
+            "After turn 3 · one two three four five six seven eight…"
+        );
+        assert_eq!(
+            label(&point("other", TurnSide::After)),
+            "After a turn of another chat (at 5)"
+        );
+        assert_eq!(first_words("  a  b ", 8), "a b");
+        assert_eq!(first_words("", 8), "");
+    }
+
+    /// Each reason a point cannot be shown has its own line.
+    #[test]
+    fn each_reason_has_its_own_line() {
+        use PointUnavailable::*;
+        let all = [
+            Running,
+            Slow,
+            TooLarge,
+            TooMany,
+            Interrupted,
+            Error,
+            NoManifest,
+            Gone,
+        ];
+        let lines: std::collections::HashSet<&str> =
+            all.iter().map(|w| unavailable_text(*w)).collect();
+        assert_eq!(lines.len(), all.len());
+        assert_eq!(
+            unavailable_text(NoManifest),
+            "Saved by an older Contour: only this turn's own changes."
+        );
+    }
+
+    /// The lists leave out a point that shows what the older one shows,
+    /// but never this turn's own; a point that cannot be shown is listed
+    /// and never picked, but this turn's own two always can be.
+    #[test]
+    fn a_point_that_cannot_be_shown_is_listed_and_never_picked() {
+        let mut same = point("r2", TurnSide::Before);
+        same.same_as_older = true;
+        let mut slow = point("r1", TurnSide::After);
+        slow.unavailable = Some(PointUnavailable::Slow);
+        let mut old = point("r2", TurnSide::After);
+        old.unavailable = Some(PointUnavailable::NoManifest);
+        let points = vec![
+            old.clone(),
+            same.clone(),
+            slow.clone(),
+            point("r1", TurnSide::Before),
+        ];
+        let ids = |this: &str| {
+            listed_points(&points, this)
+                .iter()
+                .map(|p| p.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("r9"), ["r2:after", "r1:after", "r1:before"]);
+        assert_eq!(
+            ids("r2"),
+            ["r2:after", "r2:before", "r1:after", "r1:before"]
+        );
+        assert!(!pickable(&points, "r9", "r1:after"), "slow");
+        assert!(!pickable(&points, "r9", "r2:after"), "no list of files");
+        assert!(!pickable(&points, "r9", "r2:before"), "not listed");
+        assert!(!pickable(&points, "r9", "nope"));
+        assert!(pickable(&points, "r9", "r1:before"));
+        assert!(pickable(&points, "r2", "r2:after"), "the turn's own");
+        assert!(
+            pickable(&[], "r2", "r2:before"),
+            "the turn's own, with no list"
+        );
+        assert!(!pickable(&[], "r2", "r1:before"));
+    }
+
+    #[test]
+    fn two_points_list_their_files_as_a_turn_does() {
+        let c = PointsCompare {
+            from: "a:before".into(),
+            to: "b:after".into(),
+            changes: vec![od_contracts::PointChangeInfo {
+                path: "big.html".into(),
+                kind: ChangeKind::Added,
+                too_large: true,
+            }],
+            unavailable: None,
+        };
+        let changes = point_changes(&c);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].too_large && changes[0].kind == ChangeKind::Added);
+        assert_eq!(changed_pages(&changes), Vec::<String>::new());
     }
 
     #[test]
