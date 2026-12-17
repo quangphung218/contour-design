@@ -255,6 +255,20 @@ try {
   await compare.getByTestId('compare-tab-overlay').click();
   await until(async () => !(await hidden('a')) && !(await hidden('b')), 'both sides on Overlay at 390');
   assert.equal(await compare.getByTestId('turn-compare-show-a').count(), 0);
+  // The heads split the width, so "Before" wraps to more lines than
+  // "After"; the frames still lie on each other to the pixel.
+  // Both measured at once: the fit follows A's box a frame after it resizes.
+  const rects = () => compare.evaluate((d) => ['a', 'b'].map((s) => {
+    const r = d.querySelector(`[data-testid=turn-compare-frame-${s}]`).getBoundingClientRect();
+    return { top: r.top, height: r.height };
+  }));
+  const onEachOther = async () => {
+    const [ra, rb] = await rects();
+    return Math.abs(ra.top - rb.top) <= 1 && Math.abs(ra.height - rb.height) <= 1;
+  };
+  await until(onEachOther, 'frames A and B on each other at 390', 5_000)
+    .catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await rects())}`); });
+  await page.screenshot({ path: join(OUT, 'turn-compare-390-overlay.png') });
   await compare.getByTestId('compare-tab-side').click();
   await compare.getByTestId('turn-compare-show-a').waitFor({ state: 'visible' });
   await page.setViewportSize({ width: 1024, height: 768 });
@@ -514,6 +528,51 @@ try {
     assert.equal(await compare.getByTestId(`turn-compare-frame-${side}`).getAttribute('sandbox'), 'allow-scripts');
   }
   await page.screenshot({ path: join(OUT, 'turn-compare-styles.png') });
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+
+  // 11. Another page picked in one opening: a turn that adds a deck and
+  // rewrites the page. The slide bar of the deck goes with it (its slide
+  // count is reset), and a diff of the page left that comes late never
+  // shows on the page picked.
+  log('11. another page picked');
+  await send('deckpair please', 5);
+  await assistant.last().getByTestId('compare-turn').click();
+  await compare.waitFor();
+  const pick = compare.getByTestId('turn-compare-page');
+  await until(async () => (await pick.locator('option').count()) === 2, 'two pages to pick');
+  const diffShown = compare.getByTestId('compare-source');
+  // The diff of deck.html is held until index.html is picked and shown.
+  let releaseDeck;
+  const deckHeld = new Promise((r) => { releaseDeck = r; });
+  let deckAsked = false;
+  const isDeckDiff = (url) => url.pathname.endsWith('/checkpoint/diff') && url.searchParams.get('path') === 'deck.html';
+  await page.route(isDeckDiff, async (route) => { deckAsked = true; await deckHeld; await route.continue(); });
+  await compare.getByTestId('compare-tab-source').click();
+  await pick.selectOption('index.html');
+  await until(async () => /deckpair/.test(await diffShown.textContent()), 'the diff of index.html');
+  await pick.selectOption('deck.html');
+  await until(async () => deckAsked, 'the diff of deck.html asked');
+  await pick.selectOption('index.html');
+  await until(async () => /deckpair/.test(await diffShown.textContent()), 'the diff of index.html again');
+  const deckDone = page.waitForEvent('requestfinished', (r) => isDeckDiff(new URL(r.url())));
+  releaseDeck();
+  await deckDone;
+  // Two frames of the page: the late answer was handled by then.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const shownSource = await diffShown.textContent();
+  assert.ok(/deckpair/.test(shownSource) && !/Slide one/.test(shownSource), `the diff of index.html stays: ${shownSource.slice(0, 200)}`);
+  await page.unroute(isDeckDiff);
+  // The deck on its second slide, then the page: no slide bar for a page.
+  await compare.getByTestId('compare-tab-side').click();
+  await pick.selectOption('deck.html');
+  const slideAt = compare.getByTestId('compare-slide');
+  await until(async () => (await slideAt.textContent()) === '1 / 3', 'the deck in frame B');
+  await compare.getByTestId('compare-next').click();
+  await until(async () => (await slideAt.textContent()) === '2 / 3', 'the second slide');
+  await pick.selectOption('index.html');
+  await until(async () => /deckpair/.test(await frameText('b')), 'the page in frame B');
+  assert.equal(await slideAt.count(), 0, 'no slide bar on a page');
   await page.keyboard.press('Escape');
   await compare.waitFor({ state: 'detached' });
 

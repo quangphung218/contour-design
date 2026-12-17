@@ -9,7 +9,8 @@
 # <question-form>; `slow` streams slowly so Stop can be tested; `rapid`
 # streams 250 lines 30 ms apart, as fast as a real agent; `plan` adds a
 # TodoWrite plan; `deck` writes a 3-slide deck.html (with speaker notes)
-# instead of index.html; `tweak` writes a page that declares tweaks and
+# instead of index.html (`deckpair`: and rewrites index.html too); `tweak`
+# writes a page that declares tweaks and
 # carries an anti-slop finding (emoji icon). A lint report (`artifact-lint`)
 # is answered without writing any file. A design system brief writes
 # DESIGN.md and tokens.css instead. Chat/plan session modes answer
@@ -319,6 +320,10 @@ addEventListener('keydown', function (e) {
 });
 </script></body></html>
 HTML
+  # `deckpair`: the same turn also rewrites index.html (a deck and a page).
+  case "$req" in *deckpair*)
+    printf '<!doctype html><html><body><h1 id="title">Mock page v%s</h1><p>deckpair</p></body></html>\n' "$turn" > index.html
+  ;; esac
 else
   case "$req" in
   *tweak*)
