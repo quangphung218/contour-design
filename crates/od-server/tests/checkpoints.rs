@@ -2040,6 +2040,22 @@ async fn a_point_is_kept_over_http_and_undone() {
     let (status, redone) = post(&d, &format!("/api/runs/{keep}/redo")).await;
     assert_eq!(status, 200, "{redone}");
     assert_eq!(project_files(&dir), at_first_start(b"p{color:blue}"));
+
+    // A keep with nothing to write is refused, why said, no turn made:
+    // only the file changed by hand differs, then nothing.
+    let again = format!("/api/runs/{r3}/keep?point={point}");
+    for (styles, why) in [(None, "changed_since"), (Some("body{}"), "same")] {
+        if let Some(styles) = styles {
+            std::fs::write(dir.join("styles.css"), styles).unwrap();
+        }
+        let before = project_files(&dir);
+        let (status, body) = post(&d, &again).await;
+        assert_eq!(status, 409, "{why}: {body}");
+        assert_eq!(body["error"]["code"], "TURN_NOT_UNDOABLE");
+        assert_eq!(body["error"]["params"]["reason"], why, "{body}");
+        assert_eq!(project_files(&dir), before, "{why}");
+    }
+    assert_eq!(keep_records(&d, &project).len(), 1);
 }
 
 /// I6 (#602): a keep while a run of the project goes is refused (409
@@ -2118,6 +2134,16 @@ async fn a_keep_cut_short_finishes_on_keep_again() {
         b"<p>two</p>",
         "index.html written"
     );
+    // A point not kept in the project finishes nothing.
+    let cut_short = project_files(&dir);
+    let (status, body) = post(&d, &format!("/api/runs/{r3}/keep?point=nope:before")).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(
+        project_files(&dir),
+        cut_short,
+        "the keep cut short was finished"
+    );
+    assert_eq!(keep_records(&d, &project)[0]["state"], "redoing");
 
     let (status, kept) = post(&d, &keep).await;
     assert_eq!(status, 200, "{kept}");
@@ -2159,6 +2185,7 @@ async fn a_keep_of_another_projects_point_or_from_another_page_changes_nothing()
         ("nope", format!("{run}:before"), 404),
         (run.as_str(), format!("{run}:sideways"), 400),
         (run.as_str(), run.clone(), 400),
+        (run.as_str(), "abc".to_owned(), 400),
     ] {
         let (status, body) = post(&d, &format!("/api/runs/{run}/keep?point={point}")).await;
         assert_eq!(status, want, "keep {run} {point} {body}");
@@ -2169,6 +2196,10 @@ async fn a_keep_of_another_projects_point_or_from_another_page_changes_nothing()
         .await;
         assert_eq!(status, want, "plan {run} {point} {body}");
     }
+    // No point at all: axum's own 400 (plain text), as for a compare.
+    assert_eq!(post(&d, &format!("/api/runs/{run}/keep")).await.0, 400);
+    let (status, _) = get_status(&d, &format!("/api/runs/{run}/checkpoint/keep")).await;
+    assert_eq!(status, 400);
     let point = format!("{run}:before");
     let keep = format!("/api/runs/{run}/keep?point={point}");
     for origin in ["http://evil.example", "null"] {

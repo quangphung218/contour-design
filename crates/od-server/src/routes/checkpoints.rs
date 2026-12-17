@@ -95,11 +95,13 @@ fn keep_point_of(q: &KeepQuery) -> ApiResult<Point> {
 /// `…/undo` and `…/redo` as any turn. `id` is any run of the project. A
 /// file changed by hand since Contour last took the project, over 25 MB,
 /// or with no saved bytes at the point is left and listed in `skipped`. A
-/// keep cut short (the app stopped) is finished by the next keep. 409
-/// `TURN_NOT_UNDOABLE` (`params.reason`: `running` while a run of the
-/// project goes, `same`, `changed_since`, `skipped`, `point`, …) and 404
-/// for a run or point not kept in the project, with nothing changed. 400
-/// for a name that is not a point's.
+/// keep cut short (the app stopped) is finished first, by the next keep of
+/// any point of the project. 404 for a run or point not kept in the
+/// project and 409 `TURN_NOT_UNDOABLE` `running` (a run of the project
+/// goes) change nothing. Any other 409 (`params.reason`: `same`,
+/// `changed_since`, `skipped`, `point`, …) makes no new turn; a keep cut
+/// short it finished stays finished. 400 for a name that is not a
+/// point's.
 pub async fn keep(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -117,8 +119,10 @@ pub async fn keep(
 /// would write and leave now (`Store::keep_point_plan`), for Keep to list
 /// the files it leaves before it writes. A plan that writes nothing is a
 /// plan too (the project is the point already, or every file is left).
-/// Errors as [`keep`]'s, but `running` (a plan is not refused while a run
-/// goes). Only reads: the project is hashed, never saved.
+/// It reads the project as it is: a keep cut short is not finished first,
+/// as [`keep`] finishes it. Errors as [`keep`]'s, but `running` (a plan is
+/// not refused while a run goes). Only reads: the project is hashed, never
+/// saved.
 pub async fn keep_plan(
     State(state): State<AppState>,
     Path(id): Path<String>,
