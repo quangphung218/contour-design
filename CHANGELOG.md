@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- In the desktop app, a Studio file tab shows its whole name when the tab bar has room, also at 1000 px and less (#619).
+
 ## [0.2.0-beta.93] - 2026-12-17
 
 ### Highlights
