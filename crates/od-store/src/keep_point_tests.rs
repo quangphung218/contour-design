@@ -309,6 +309,34 @@ fn a_keep_while_a_run_goes_is_refused() {
     c.end(&next);
 }
 
+/// A turn that begins while a keep waits for the project's lock (past
+/// its first check) refuses the keep once it holds the lock, nothing
+/// changed.
+#[test]
+fn a_turn_begun_while_a_keep_waits_for_the_lock_refuses_it() {
+    let mut c = Case::new();
+    let run = turned(&mut c);
+    let was = disk(&c);
+    let next = c.message();
+    let (project, begun) = (c.project.clone(), next.clone());
+    BEFORE_KEEP_LOCK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |store: &Store| {
+            store.begin_checkpoint(&project, &begun);
+        }));
+    });
+    let kept = c.store.keep_point(&run, &before(&run), None);
+    assert!(
+        BEFORE_KEEP_LOCK.with(|h| h.borrow().is_none()),
+        "the keep never got to its lock"
+    );
+    assert!(
+        matches!(kept, Err(StoreError::TurnNotUndoable("running"))),
+        "{kept:?}"
+    );
+    assert_eq!(disk(&c), was);
+    c.end(&next);
+}
+
 /// A keep of the point the project is at writes nothing and makes no
 /// turn.
 #[test]

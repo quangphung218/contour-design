@@ -1981,9 +1981,10 @@ async fn a_point_is_kept_over_http_and_undone() {
     let was = project_files(&dir);
     let point = format!("{r1}:before");
 
-    let plan = d
-        .get_json(&format!("/api/runs/{r3}/checkpoint/keep?point={point}"))
-        .await;
+    let plan_url = format!("/api/runs/{r3}/checkpoint/keep?point={point}");
+    let (_, headers, _) = raw_get(&d, &plan_url, None).await;
+    assert_eq!(headers["cache-control"], "no-store");
+    let plan = d.get_json(&plan_url).await;
     assert_eq!(plan["point"], point.as_str(), "{plan}");
     let mut writes: Vec<(String, String)> = plan["writes"]
         .as_array()
@@ -2223,4 +2224,61 @@ async fn a_keep_of_another_projects_point_or_from_another_page_changes_nothing()
     let (status, kept) = post(&d, &keep).await;
     assert_eq!(status, 200, "{kept}");
     assert_eq!(project_files(&their_dir), their_was);
+}
+
+/// #602 PR 6, invariant 6: a keep never touches the image of a comment not
+/// sent yet, nor lists it. Uploaded after the first turn, it is in the
+/// baseline once the second ends: the keep of the first turn's start
+/// leaves it where it is, its plan names it nowhere, and the keep's Undo
+/// leaves it too. An image uploaded with no draft (a comment sent) is a
+/// project file: the keep sends it to the trash, as the plan says.
+#[tokio::test]
+async fn a_keep_never_touches_or_lists_an_image_of_a_comment_not_sent() {
+    let d = daemon().await;
+    write_mock(&d.mocks, "claude", &turns_claude(&d.mocks));
+    let (project, conversation) = d.project().await;
+    let dir = project_dir(&d, &project);
+    seed(&dir);
+    let r1 = run_turn(&d, &project, &conversation).await;
+    let draft = upload_comment_image(&d, &project, "pin.png", Some("s1")).await;
+    let sent = upload_comment_image(&d, &project, "sent.png", None).await;
+    let plan_url = format!("/api/runs/{r1}/checkpoint/keep?point={r1}:before");
+    let named = |plan: &Value| -> Vec<String> {
+        ["writes", "left"]
+            .iter()
+            .flat_map(|list| plan[*list].as_array().unwrap().iter())
+            .map(|c| c["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Not in the baseline yet: it would be left as changed by hand.
+    let plan = d.get_json(&plan_url).await;
+    assert!(!named(&plan).contains(&draft), "{plan}");
+    let r2 = run_turn(&d, &project, &conversation).await;
+    // In the baseline now: it would go to the trash.
+    let plan = d.get_json(&plan_url).await;
+    assert!(!named(&plan).contains(&draft), "{plan}");
+    assert!(
+        plan["writes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["path"] == sent.as_str() && c["kind"] == "deleted"),
+        "{plan}"
+    );
+
+    let (status, kept) = post(&d, &format!("/api/runs/{r2}/keep?point={r1}:before")).await;
+    assert_eq!(status, 200, "{kept}");
+    let touched: Vec<&str> = ["changes", "skipped"]
+        .iter()
+        .flat_map(|list| kept[*list].as_array().unwrap().iter())
+        .map(|c| c["path"].as_str().unwrap())
+        .collect();
+    assert!(!touched.contains(&draft.as_str()), "{kept}");
+    assert_eq!(std::fs::read(dir.join(&draft)).unwrap(), b"PNGDATA");
+    assert!(!dir.join(&sent).exists(), "{kept}");
+    let keep = kept["runId"].as_str().unwrap().to_owned();
+    let (status, undone) = post(&d, &format!("/api/runs/{keep}/undo")).await;
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(std::fs::read(dir.join(&draft)).unwrap(), b"PNGDATA");
+    assert_eq!(std::fs::read(dir.join(&sent)).unwrap(), b"PNGDATA");
 }

@@ -119,6 +119,8 @@ pub async fn keep(
 /// would write and leave now (`Store::keep_point_plan`), for Keep to list
 /// the files it leaves before it writes. A plan that writes nothing is a
 /// plan too (the project is the point already, or every file is left).
+/// An image of a comment not sent yet is in neither list (invariant 6):
+/// the keep never touches it.
 /// It reads the project as it is: a keep cut short is not finished first,
 /// as [`keep`] finishes it. Errors as [`keep`]'s, but `running` (a plan is
 /// not refused while a run goes). Only reads: the project is hashed, never

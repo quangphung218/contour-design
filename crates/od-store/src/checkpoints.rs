@@ -2638,7 +2638,9 @@ impl Store {
     /// changed since Contour last took the project (the baseline, R: a
     /// file changed by hand), is over 25 MB on a side, has no saved bytes
     /// at T (gone, or not what was saved), or shares its name with another
-    /// file. Every other one is written as a redo writes ([`Self::apply_one`]):
+    /// file. An image of a comment not sent yet is neither written nor
+    /// listed ([`Self::without_drafts`]). Every other one is written as a
+    /// redo writes ([`Self::apply_one`]):
     /// over a file only while it holds D's bytes, made only where nothing
     /// is, sent to the trash, never through a link; a page gets a Restore
     /// version. Before the first write, every file of D is saved ([`take`]),
@@ -2670,6 +2672,10 @@ impl Store {
         let project = root.dir.clone();
         if self.turn_going(&project_id, &project) {
             return Err(StoreError::TurnNotUndoable("running"));
+        }
+        #[cfg(test)]
+        if let Some(meanwhile) = BEFORE_KEEP_LOCK.with(std::cell::RefCell::take) {
+            meanwhile(self);
         }
         let _guard = self.versions_guard();
         let lock = project_lock(&project);
@@ -2722,6 +2728,7 @@ impl Store {
         let Sides { target, now, last } =
             self.keep_sides(&ck, &project_id, &project, point, true)?;
         let (changes, left) = keep_plan(&now, &target, &last, |d| load(&ck, d).is_some());
+        let (changes, left) = self.without_drafts(&project_id, changes, left)?;
         if changes.is_empty() {
             return Err(StoreError::TurnNotUndoable(if left.is_empty() {
                 "same"
@@ -2788,6 +2795,7 @@ impl Store {
         let Sides { target, now, last } =
             self.keep_sides(&ck, &project_id, &root.dir, point, false)?;
         let (changes, left) = keep_plan(&now, &target, &last, |d| load(&ck, d).is_some());
+        let (changes, left) = self.without_drafts(&project_id, changes, left)?;
         Ok(KeepPlan {
             writes: changes
                 .into_iter()
@@ -2799,6 +2807,26 @@ impl Store {
                 .collect(),
             left,
         })
+    }
+
+    /// A keep's plan without the images of comments not sent yet (draft
+    /// uploads, od-server invariant 6): a keep never writes, trashes or
+    /// lists one, by [`path_key`] (`Pin.png` for `pin.png`). It stays as the
+    /// project holds it; its comment, sent or released, decides.
+    fn without_drafts(
+        &self,
+        project_id: &str,
+        mut changes: Vec<Change>,
+        mut left: Vec<SkippedFile>,
+    ) -> Result<(Vec<Change>, Vec<SkippedFile>)> {
+        let drafts: HashSet<String> = self
+            .unclaimed_draft_uploads(project_id)?
+            .iter()
+            .map(|p| path_key(p))
+            .collect();
+        changes.retain(|c| !drafts.contains(&path_key(&c.path)));
+        left.retain(|s| !drafts.contains(&path_key(&s.path)));
+        Ok((changes, left))
     }
 
     /// The point a keep goes to (T, its manifest read and hashed again),
@@ -3589,11 +3617,20 @@ fn close_keep(ck: &Ck, project: &Path, run: &str) -> Result<Record> {
     Ok(record)
 }
 
+/// What [`BEFORE_KEEP_LOCK`] runs.
+#[cfg(test)]
+type Meanwhile = Box<dyn FnOnce(&Store)>;
+
 #[cfg(test)]
 thread_local! {
     /// An undo, redo or keep on this thread stops (as a crash would) once
     /// it acted on this many files (`Some(0)`: before the first).
     static APPLY_STOPS_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Runs once as a keep on this thread, past its first check of a run
+    /// going, is about to wait for the project's lock: a turn that begins
+    /// then.
+    static BEFORE_KEEP_LOCK: std::cell::RefCell<Option<Meanwhile>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
