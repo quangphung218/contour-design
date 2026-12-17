@@ -413,7 +413,7 @@ messages! {
     ProjectNameRequired => "A project name is required.", "Cần nhập tên project.";
     ProjectInstructions => "Project instructions", "Chỉ dẫn cho project";
     ProjectInstructionsHint => "Included in every message of this project. They win over the global rules in Settings.", "Gửi kèm mọi tin nhắn của project này. Khi mâu thuẫn, chỉ dẫn này thắng luật chung trong Cài đặt.";
-    ProjectInstructionsPlaceholder => "Instructions for this project (injected on every message)…", "Chỉ dẫn cho project này (gửi kèm mọi tin nhắn)…";
+    ProjectInstructionsPlaceholder => "Instructions for this project…", "Chỉ dẫn cho project này…";
     InstructionsActive => "Instructions active", "Đang dùng chỉ dẫn";
     // New-project panel
     NewProjectHint => "Pick what to make. The choices go to the agent with every turn.", "Chọn loại cần làm. Các lựa chọn này được gửi cho agent ở mọi lượt.";
@@ -462,9 +462,9 @@ messages! {
     SettingsElsewhere => "On their own pages", "Ở trang riêng";
     SettingsElsewhereHint => "Set up where they are used.", "Thiết lập ngay nơi dùng chúng.";
     SettingsModels => "Models & providers", "Model và provider";
-    SettingsModelsHint => "Run a coding agent installed on this machine, or call a model provider with your own API key.", "Chạy agent CLI cài trên máy, hoặc gọi provider model bằng API key riêng.";
+    SettingsModelsHint => "Use an installed coding agent, or your own API key.", "Dùng agent CLI đã cài, hoặc API key riêng.";
     ExecutionMode => "Execution mode", "Chế độ chạy";
-    LocalCli => "Local CLI", "CLI trên máy";
+    LocalCli => "Coding agent", "Agent CLI";
     InstalledCount => "{0} installed", "Đã cài {0}";
     ApiProvider => "API provider", "Provider qua API";
     ModelCliDefault => "CLI default", "Mặc định của CLI";
@@ -484,8 +484,8 @@ messages! {
     EffortUltra => "Ultra", "Siêu cao";
     Test => "Test", "Kiểm tra";
     TestRunning => "Testing connection…", "Đang kiểm tra kết nối…";
-    TestSuccessCli => "{0} replied in {1} ms: '{2}'", "{0} trả lời sau {1} ms: '{2}'";
-    TestSuccessApi => "Connected. Replied in {0} ms: '{1}'", "Đã kết nối. Trả lời sau {0} ms: '{1}'";
+    TestSuccessCli => "{0} is ready", "{0} đã sẵn sàng";
+    TestSuccessApi => "Connected.", "Đã kết nối.";
     TestAuthFailed => "Authentication failed. Check the API key.", "Xác thực lỗi. Kiểm tra lại API key.";
     TestForbidden => "Access denied: {0}", "Bị từ chối: {0}";
     TestNotFoundModel => "Model '{0}' not found on this endpoint.", "Endpoint này không có model '{0}'.";
@@ -497,7 +497,7 @@ messages! {
     TestAgentSpawn => "Could not start {0}: {1}.", "Không chạy được {0}: {1}.";
     TestUnknown => "Test failed: {0}", "Kiểm tra lỗi: {0}";
     AdvancedEnv => "Advanced: proxy & custom paths", "Nâng cao: proxy và đường dẫn riêng";
-    AdvancedEnvHint => "Extra environment for this agent's runs. Key values are stored on this machine only and never shown again.", "Biến môi trường thêm cho các run của agent này. Key chỉ lưu trên máy này và không hiện lại.";
+    AdvancedEnvHint => "Extra environment for this agent's runs. Saved values are not shown again.", "Biến môi trường thêm cho các run của agent này. Giá trị đã lưu không hiện lại.";
     Provider => "Provider", "Provider";
     CustomProvider => "Custom provider", "Provider tự nhập";
     Protocol => "Protocol", "Giao thức";
@@ -509,7 +509,6 @@ messages! {
     ApiKeyStored => "Saved key {0}; type to replace", "Đã lưu key {0}; gõ để thay";
     ApiKeyCleaned => "Removed spaces and hidden characters from the pasted key.", "Đã bỏ khoảng trắng và ký tự ẩn khỏi key vừa dán.";
     ApiKeyShape => "This key does not look like one for this provider.", "Key này có vẻ không phải của provider này.";
-    ApiKeyLocalHint => "Kept in the data folder on this machine and sent only to this endpoint.", "Lưu trong thư mục dữ liệu trên máy này và chỉ gửi tới endpoint này.";
     ShowKey => "Show key", "Hiện key";
     HideKey => "Hide key", "Ẩn key";
     FetchModels => "Fetch models", "Lấy danh sách model";
@@ -523,7 +522,6 @@ messages! {
     SuccessSound => "Success", "Thành công";
     FailureSound => "Failure", "Lỗi";
     DesktopNotification => "Desktop notification", "Thông báo desktop";
-    DesktopNotificationHint => "Sent when the window is not focused.", "Gửi khi cửa sổ không được focus.";
     NotificationsBlocked => "Notifications are blocked for this app in the system or browser settings.", "Thông báo đang bị chặn trong cài đặt hệ thống hoặc trình duyệt.";
     SendTest => "Send test", "Gửi thử";
     NotifyDone => "Task completed", "Đã xong việc";
@@ -565,20 +563,20 @@ messages! {
     ProviderDefault => "Provider default", "Mặc định của provider";
     MediaSaveHint => "Changes apply after Save.", "Thay đổi có hiệu lực sau khi Lưu.";
     About => "About", "Giới thiệu";
-    AboutHint => "Version, updates, local diagnostics and first-run setup.", "Phiên bản, bản cập nhật, chẩn đoán cục bộ và thiết lập lần đầu.";
+    AboutHint => "Version, updates, diagnostics and first-run setup.", "Phiên bản, bản cập nhật, chẩn đoán và thiết lập lần đầu.";
     Version => "Version", "Phiên bản";
     Runtime => "Runtime", "Môi trường chạy";
     RuntimePackaged => "Desktop app", "App desktop";
     RuntimeBrowser => "Browser", "Trình duyệt";
     Platform => "Platform", "Nền tảng";
     ExportDiagnostics => "Export diagnostics", "Xuất chẩn đoán";
-    DiagnosticsHint => "A zip built on this machine: versions, settings without keys, detected agents and recent run logs. Nothing is uploaded.", "File zip tạo trên máy này: phiên bản, cài đặt không kèm key, agent tìm thấy và log run gần đây. Không gửi lên đâu.";
+    DiagnosticsHint => "A zip with versions, settings without keys, detected agents and recent run logs.", "File zip gồm phiên bản, cài đặt không kèm key, agent tìm thấy và log run gần đây.";
     DiagnosticsSaved => "Saved diagnostics to {0}", "Đã lưu chẩn đoán vào {0}";
     CheckSetup => "Check setup", "Kiểm tra cài đặt";
     CheckSetupFailed => "Could not check the setup: {0}", "Không kiểm tra được cài đặt: {0}";
     ResetOnboarding => "Reset onboarding", "Chạy lại thiết lập ban đầu";
     YourUsage => "Your usage", "Số liệu sử dụng";
-    YourUsageHint => "Worked out on this machine from your projects and runs, and never sent anywhere. Copy the summary to paste it into the “Share your usage” discussion on GitHub; for a bug, open an issue with steps to reproduce.", "Tính ngay trên máy này từ các project và run, không gửi đi đâu. Chép bản tóm tắt để dán vào discussion “Share your usage” trên GitHub; gặp bug thì mở issue kèm các bước tái hiện.";
+    YourUsageHint => "Copy the summary and paste it into the “Share your usage” discussion on GitHub.", "Chép bản tóm tắt rồi dán vào discussion “Share your usage” trên GitHub.";
     UsageFirstPreview => "Time to first preview", "Thời gian tới preview đầu tiên";
     UsageFirstPreviewValue => "{0} median · {1} projects", "Trung vị {0} · {1} project";
     UsageEngaged => "Projects exported or with 3+ chat turns", "Project đã export hoặc có từ 3 lượt chat";
@@ -618,8 +616,8 @@ messages! {
     ViewRelease => "View release", "Xem bản phát hành";
     UpToDate => "You're up to date", "Đã là bản mới nhất";
     UpToDateHint => "Version {0} is the newest.", "Phiên bản {0} là bản mới nhất.";
-    UpdateCheckFailed => "Couldn't reach GitHub. Try again in a few minutes.", "Không kết nối được GitHub. Thử lại sau ít phút.";
-    UpdateRateLimited => "GitHub is limiting requests from this network. Try again in an hour.", "GitHub đang giới hạn lượt hỏi từ mạng này. Thử lại sau một giờ.";
+    UpdateCheckFailed => "Couldn't check for updates. Try again in a few minutes.", "Chưa kiểm tra được bản cập nhật. Thử lại sau ít phút.";
+    UpdateRateLimited => "Too many update checks. Try again in an hour.", "Đã kiểm tra quá nhiều lần. Thử lại sau một giờ.";
     TryAgain => "Try again", "Thử lại";
     UpdateNow => "Update now", "Cập nhật ngay";
     UpdatingTo => "Updating to version {0}", "Đang cập nhật lên phiên bản {0}";
@@ -638,7 +636,7 @@ messages! {
     UpdateDevBuild => "This is a development build. Update it from source.", "Đây là bản build dev. Cập nhật từ mã nguồn.";
     UpdatePackage => "This copy can't update itself. Install the new version from the release page.", "Bản cài này không tự cập nhật được. Cài bản mới từ trang phát hành.";
     Licenses => "Licenses", "Giấy phép";
-    LicensesHint => "Contour is licensed under the Apache License 2.0. These files ship with the app.", "Contour dùng giấy phép Apache License 2.0. Các file này đi kèm app.";
+    LicensesHint => "Contour is licensed under the Apache License 2.0.", "Contour dùng giấy phép Apache License 2.0.";
     Credits => "Credits", "Ghi công";
     // Automations
     MetricActive => "Active", "Đang bật";
@@ -711,7 +709,7 @@ messages! {
     EverywhereMcp => "MCP server", "MCP server";
     EverywhereMcpBody => "Any MCP client can read projects and files through od mcp.", "Mọi MCP client đọc được project và file qua od mcp.";
     EverywhereHttp => "HTTP API", "HTTP API";
-    EverywhereHttpBody => "The daemon answers on loopback; the UI uses the same API.", "Daemon trả lời trên loopback; UI cũng dùng API này.";
+    EverywhereHttpBody => "Scripts can use the same API as the app.", "Script dùng được cùng API với app.";
     EverywhereSkills => "Skills & headless", "Skill và chạy không giao diện";
     EverywhereSkillsBody => "Apply plugins without the UI.", "Áp plugin không cần giao diện.";
     CopyAgentGuide => "Copy guide for an agent", "Copy hướng dẫn cho agent";
@@ -730,7 +728,7 @@ messages! {
     McpUninstalledIn => "Contour was removed from {0}. Restart it to unload the server.", "Đã gỡ Contour khỏi {0}. Khởi động lại {0} để gỡ server.";
     ForwardedTo => "Forwarded to:", "Được chuyển tới:";
     NotForwardedTo => "Not forwarded to:", "Không chuyển tới:";
-    ForwardedAcpNote => "ACP adapters marked stdio only receive stdio MCP servers from this list; HTTP entries are dropped at spawn time.", "Adapter ACP ghi stdio only chỉ nhận MCP server stdio trong danh sách này; mục HTTP bị bỏ khi chạy.";
+    ForwardedAcpNote => "Agents marked “stdio only” do not get the HTTP servers in this list.", "Agent ghi “stdio only” không nhận các server HTTP trong danh sách này.";
     NotForwardedNote => "For those agents, configure MCP servers in the agent's own config file (for example ~/.codex/config.toml); the servers below are unused there.", "Với các agent này, cấu hình MCP server trong file cấu hình riêng của agent (ví dụ ~/.codex/config.toml); các server bên dưới không được dùng ở đó.";
     StdioOnly => "{0} (stdio only)", "{0} (stdio only)";
     ForwardedDetails => "Details", "Chi tiết";
@@ -757,9 +755,9 @@ messages! {
     Search => "Search", "Tìm";
     SearchLibrary => "Filter by name or description", "Lọc theo tên hoặc mô tả";
     // Onboarding
-    LocalAgent => "Local agent", "Agent trên máy";
+    LocalAgent => "Coding agent", "Agent CLI";
     UseApiKey => "API key", "API key";
-    LocalAgentIntro => "Use Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro and more. The picked agent is tested once with a short prompt.", "Dùng Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro… Agent được chọn sẽ được thử một lần bằng prompt ngắn.";
+    LocalAgentIntro => "Use Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro and more.", "Dùng Claude Code, Codex, Cursor, OpenCode, Kimi, Qwen, Devin, Kiro…";
     ByokIntro => "Connect a model provider with your own key. Test it, then save.", "Kết nối provider model bằng key riêng. Kiểm tra rồi lưu.";
     AgentsNoneHint => "No coding agent found yet. Paste an install command into Terminal, then choose Check again.", "Chưa có coding agent nào. Dán lệnh cài vào Terminal rồi bấm Kiểm tra lại.";
     InstallGuide => "Install guide", "Hướng dẫn cài";
@@ -782,7 +780,7 @@ messages! {
     // ---- end of management screens ----
     // Onboarding
     OnboardingTitle => "Choose your coding agent", "Chọn coding agent";
-    OnboardingIntro => "Contour drives a coding agent installed on this machine. Nothing leaves your computer except what the agent itself sends to its provider.", "Contour điều khiển một coding agent cài sẵn trên máy. Không có dữ liệu nào rời khỏi máy, trừ những gì agent tự gửi tới provider của nó.";
+    OnboardingIntro => "Contour works with a coding agent that you install.", "Contour làm việc cùng một coding agent đã cài.";
     DetectingAgents => "Detecting agents…", "Đang tìm agent…";
     AgentDetectionUnavailable => "Agent detection unavailable: {0}", "Không dò được agent: {0}";
     NoAgentsFound => "No agents found. Install Claude Code or Codex, then refresh.", "Không tìm thấy agent nào. Cài Claude Code hoặc Codex rồi làm mới.";
@@ -803,7 +801,7 @@ messages! {
     PermAuto => "Automatic", "Tự động";
     PermAutoDetail => "The agent edits files and runs commands in the project folder without asking.", "Agent tự sửa file và chạy lệnh trong thư mục project, không hỏi lại.";
     PermAsk => "Ask first", "Hỏi trước";
-    PermAskDetail => "Claude only accepts file edits; other agents run without their auto-approve flag.", "Claude chỉ được sửa file; agent khác chạy không kèm cờ tự duyệt.";
+    PermAskDetail => "Claude can only edit files. Other agents do not approve their own actions.", "Claude chỉ được sửa file. Agent khác không tự duyệt việc của mình.";
     Appearance => "Appearance", "Giao diện";
     ThemeSystem => "System", "Theo hệ thống";
     ThemeLight => "Light", "Sáng";
@@ -1321,7 +1319,7 @@ messages! {
     CreateWithAgent => "Plugin with agent", "Plugin bằng agent";
     InstallFromFolder => "Install from folder", "Cài từ thư mục";
     AddFromLink => "From link", "Từ link";
-    AddFromLinkHint => "A GitHub repository or an archive link. A new project asks the agent to fetch it and install it; the app itself never downloads.", "Repo GitHub hoặc link file nén. Một project mới sẽ nhờ agent tải về và cài; app không tự tải gì.";
+    AddFromLinkHint => "A GitHub repository or an archive link. The agent installs it in a new project.", "Repo GitHub hoặc link file nén. Agent sẽ cài nó trong một project mới.";
     PluginLink => "Plugin link", "Link plugin";
     PluginLinkPlaceholder => "github:owner/repo/path or https://…/plugin.zip", "github:owner/repo/path hoặc https://…/plugin.zip";
     FetchWithAgent => "Fetch with agent", "Nhờ agent tải";
@@ -1425,7 +1423,7 @@ messages! {
     TaskQueued => "queued", "đang chờ";
     TaskDone => "done", "xong";
     TaskInterrupted => "interrupted", "bị ngắt";
-    ProvidersHint => "Keys stay on this machine (media-config.json, mode 0600). Leave a key empty to keep the saved one; a new base URL drops it, so enter the key again. An empty base URL uses the provider's own.", "Key chỉ lưu trên máy này (media-config.json, quyền 0600). Để trống key thì giữ key cũ; đổi base URL thì key cũ bị bỏ, cần nhập lại key. Để trống base URL thì dùng địa chỉ mặc định của provider.";
+    ProvidersHint => "Leave a key empty to keep the saved one. If you change the base URL, enter the key again.", "Để trống key thì giữ key cũ. Đổi base URL thì nhập lại key.";
     KeyDroppedNewUrl => "New base URL: the saved key was removed. Enter the API key again.", "Base URL mới nên key đã lưu bị bỏ. Hãy nhập lại API key.";
     SavedKeyDropped => "Saved, but {0} needs its API key again.", "Đã lưu, nhưng {0} cần nhập lại API key.";
     KeySaved => "Key saved ···{0}", "Đã lưu key ···{0}";
@@ -1455,7 +1453,7 @@ messages! {
     FilesCount => "{0} files", "{0} file";
     OpenConversation => "Open", "Mở";
     McpTitle => "MCP servers", "MCP server";
-    McpIntro => "External MCP servers the agent can use. Keys and tokens stay on this computer.", "MCP server ngoài mà agent dùng được. Key và token chỉ lưu trên máy này.";
+    McpIntro => "External MCP servers the agent can use.", "MCP server ngoài mà agent dùng được.";
     McpAdd => "Add server", "Thêm server";
     McpId => "Id", "Id";
     McpCommand => "Command", "Lệnh";
@@ -1512,7 +1510,7 @@ messages! {
     DsBrief => "Brand brief", "Mô tả thương hiệu";
 
     // Brand
-    Tagline => "Design with your agent, on your machine", "Thiết kế cùng agent, ngay trên máy";
+    Tagline => "Design with your agent", "Thiết kế cùng agent";
 
     // Studio layout and preview toolbar
     HideFiles => "Hide files", "Ẩn danh sách file";
@@ -1926,7 +1924,7 @@ messages! {
     WorkingDirReplace => "Change working directory", "Đổi thư mục làm việc";
     WorkingDirRecent => "Recent folders", "Thư mục gần đây";
     WorkingDirClear => "Remove working directory", "Bỏ thư mục làm việc";
-    WorkingDirHint => "Let the agent read this local folder (not imported into the project)", "Cho agent đọc thư mục này trên máy (không chép vào project)";
+    WorkingDirHint => "Let the agent read this folder. Its files are not copied into the project.", "Cho agent đọc thư mục này. File không bị chép vào project.";
     WorkingDirUse => "Use folder", "Dùng thư mục";
     AddContext => "Add context", "Thêm ngữ cảnh";
     AttachFiles => "Attach files", "Đính file";
@@ -1948,7 +1946,7 @@ messages! {
     AddMcpServer => "Add MCP server", "Thêm MCP server";
     ReferenceProject => "Reference another project", "Tham chiếu project khác";
     ReferenceProjectText => "Use the project “{0}” as a reference. Its files are in `{1}`; read them, do not change them.", "Dùng project “{0}” làm tham chiếu. File của nó nằm ở `{1}`; chỉ đọc, không sửa.";
-    LinkLocalCode => "Link local code", "Liên kết code trên máy";
+    LinkLocalCode => "Link a code folder", "Liên kết thư mục code";
     SaveAsSkill => "Save as skill", "Lưu thành skill";
     SaveAsSkillNeedsTurn => "Available once a turn has finished", "Dùng được khi có một lượt chạy xong";
     SaveAsSkillWaitRun => "Available when this turn ends", "Dùng được khi lượt đang chạy xong";
@@ -1977,7 +1975,7 @@ messages! {
     SwitchModel => "Switch agent and model", "Đổi agent và model";
     DefaultChoice => "Default", "Mặc định";
     CustomModel => "Custom model", "Model khác";
-    NoAgentOnPath => "No agent detected on PATH", "Không tìm thấy agent nào trên PATH";
+    NoAgentOnPath => "No coding agent found", "Không tìm thấy agent nào";
     AgentRetired => "{0} is no longer supported. Pick another agent.", "{0} không còn được hỗ trợ. Hãy chọn agent khác.";
     ConversationActions => "Conversation actions", "Thao tác cuộc trò chuyện";
     RenameConversation => "Rename conversation", "Đổi tên cuộc trò chuyện";
@@ -2129,12 +2127,12 @@ messages! {
     MemoryImportPartial => "Saved {0}, {1} failed.", "Đã lưu {0}, {1} mục lỗi.";
     MemoryIndexTitle => "MEMORY.md (index)", "MEMORY.md (mục lục)";
     MemoryIndexHint => "Only facts linked here reach the prompt. Delete a line to turn a fact off; the entry stays in the list. Not saved until Save index.", "Chỉ mục có liên kết ở đây mới vào prompt. Xoá một dòng để tắt mục đó; mục vẫn còn trong danh sách. Chỉ lưu khi bấm Lưu mục lục.";
-    MemoryIndexUnreadable => "MEMORY.md cannot be read (a link, a FIFO or too large), so no memory reaches a chat. Save index writes it again.", "Không đọc được MEMORY.md (link, FIFO hoặc quá lớn) nên không mục nào vào chat. Bấm Lưu mục lục để ghi lại.";
-    AppConfigUnreadable => "app-config.json in the data folder cannot be read (a link, a FIFO, too large or not valid), so settings show their defaults and nothing is saved over it. Fix or remove that file.", "Không đọc được app-config.json trong thư mục dữ liệu (link, FIFO, quá lớn hoặc sai định dạng) nên cài đặt đang ở mặc định và không gì được lưu đè lên file đó. Hãy sửa hoặc xoá file đó.";
-    MediaConfigUnreadable => "media-config.json in the data folder cannot be read (a link, a FIFO, too large or not valid), so media providers show no key and nothing is saved over it. Fix or remove that file.", "Không đọc được media-config.json trong thư mục dữ liệu (link, FIFO, quá lớn hoặc sai định dạng) nên provider media không có key và không gì được lưu đè lên file đó. Hãy sửa hoặc xoá file đó.";
-    AgentEnvUnreadable => "agent-cli-env.json in the data folder cannot be read (a link, a FIFO, too large or not valid), so agents run without these values and nothing is saved over it. Fix or remove that file.", "Không đọc được agent-cli-env.json trong thư mục dữ liệu (link, FIFO, quá lớn hoặc sai định dạng) nên agent chạy không có các giá trị này và không gì được lưu đè lên file đó. Hãy sửa hoặc xoá file đó.";
+    MemoryIndexUnreadable => "MEMORY.md cannot be read, so no memory reaches a chat. Save index writes it again.", "Không đọc được MEMORY.md nên không mục nào vào chat. Bấm Lưu mục lục để ghi lại.";
+    AppConfigUnreadable => "app-config.json in the data folder cannot be read, so settings show their defaults and nothing is saved over it. Fix or remove that file.", "Không đọc được app-config.json trong thư mục dữ liệu nên cài đặt đang ở mặc định và không gì được lưu đè lên file đó. Hãy sửa hoặc xoá file đó.";
+    MediaConfigUnreadable => "media-config.json in the data folder cannot be read, so media providers show no key and nothing is saved over it. Fix or remove that file.", "Không đọc được media-config.json trong thư mục dữ liệu nên provider media không có key và không gì được lưu đè lên file đó. Hãy sửa hoặc xoá file đó.";
+    AgentEnvUnreadable => "agent-cli-env.json in the data folder cannot be read, so agents run without these values and nothing is saved over it. Fix or remove that file.", "Không đọc được agent-cli-env.json trong thư mục dữ liệu nên agent chạy không có các giá trị này và không gì được lưu đè lên file đó. Hãy sửa hoặc xoá file đó.";
     ConfigFileWhere => "{0} opens that folder.", "{0} sẽ mở thư mục đó.";
-    MemoryConfigUnreadable => "config.json cannot be read (a link, a FIFO, too large or not valid), so memory is off. Turning a switch writes it again.", "Không đọc được config.json (link, FIFO, quá lớn hoặc sai định dạng) nên memory đang tắt. Bật hoặc tắt một công tắc để ghi lại.";
+    MemoryConfigUnreadable => "config.json cannot be read, so memory is off. Turning a switch writes it again.", "Không đọc được config.json nên memory đang tắt. Bật hoặc tắt một công tắc để ghi lại.";
     MemoryIndexSave => "Save index", "Lưu mục lục";
     MemoryIndexSaved => "Index saved", "Đã lưu mục lục";
     MemoryUnsaved => "Unsaved changes", "Chưa lưu";

@@ -561,7 +561,6 @@ pub fn NotificationSettings() -> impl IntoView {
                     })/>
                 <span>{icon(Glyph::Bell)}{t(T::DesktopNotification)}</span>
             </label>
-            <p class="muted small">{t(T::DesktopNotificationHint)}</p>
             {move || (permission.get() == web_sys::NotificationPermission::Denied).then(|| view! {
                 <p class="warning-text small">{t(T::NotificationsBlocked)}</p>
             })}

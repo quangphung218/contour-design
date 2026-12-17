@@ -272,12 +272,12 @@ try {
   answer = { status: 503, body: { message: 'unavailable' } };
   await page.getByTestId('check-updates').click();
   await page.getByTestId('update-failed').waitFor();
-  assert.equal(await page.getByTestId('update-failed').textContent(), "Couldn't reach GitHub. Try again in a few minutes.");
+  assert.equal(await page.getByTestId('update-failed').textContent(), "Couldn't check for updates. Try again in a few minutes.");
   await until(async () => (await focused()) === 'update-retry', 'focus on Try again');
   await dialog.screenshot({ path: OUT + 'update-failed.png' });
   answer = { status: 403, body: { message: 'API rate limit exceeded' } };
   await page.getByTestId('update-retry').click();
-  await page.getByText('GitHub is limiting requests from this network. Try again in an hour.').waitFor();
+  await page.getByText('Too many update checks. Try again in an hour.').waitFor();
   await dialog.screenshot({ path: OUT + 'update-rate-limited.png' });
   answer = { status: 200, body: [release(`v${version}`)] };
   await page.getByTestId('update-retry').click();

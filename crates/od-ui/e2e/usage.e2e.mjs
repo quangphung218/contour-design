@@ -193,8 +193,8 @@ try {
   assert.equal(await value('usage-skill-turns').textContent(), '0 of 0');
   assert.equal(await page.getByTestId('usage-skill-turns-since').textContent(), 'Counted since 0.2.0-beta.64');
   assert.equal(await page.getByTestId('usage-setup-next').textContent(), 'Next step: agent test');
-  // Where to paste it: the Discussions thread; a bug goes in an issue.
-  assert.match(await section.textContent(), /“Share your usage” discussion on GitHub; for a bug, open an issue with steps to reproduce/);
+  // Where to paste it: the Discussions thread, and nothing more (#606).
+  assert.match(await section.textContent(), /Copy the summary and paste it into the “Share your usage” discussion on GitHub\./);
   await page.getByTestId('usage-copy').click();
   await page.getByTestId('usage-copied').filter({ hasText: 'Summary copied. Paste it into the “Share your usage” discussion on GitHub.' }).waitFor();
   const empty = await clipboard();
