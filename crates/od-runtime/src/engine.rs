@@ -275,6 +275,8 @@ impl Drop for RunTask {
         if pgid > 0
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
+            #[cfg(test)]
+            test_hooks::note_signaled(self.run.id(), pgid);
             let (engine, run) = (self.engine.clone(), Arc::clone(&self.run));
             let grace = engine.config().kill_grace;
             rt.spawn(tracing::Instrument::instrument(
@@ -313,6 +315,28 @@ pub(crate) mod test_hooks {
             }
         }
         panic_at(run_id, AFTER_SPAWN);
+    }
+
+    /// The groups a panicked run's task signaled as it was dropped, with
+    /// the run's id.
+    static SIGNALED: std::sync::Mutex<Vec<(String, i32)>> = std::sync::Mutex::new(Vec::new());
+
+    pub(crate) fn note_signaled(run_id: &str, pgid: i32) {
+        SIGNALED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((run_id.to_owned(), pgid));
+    }
+
+    /// The groups noted for runs of the id `run_id`.
+    pub(crate) fn signaled(run_id: &str) -> Vec<i32> {
+        SIGNALED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(id, _)| id == run_id)
+            .map(|(_, pgid)| *pgid)
+            .collect()
     }
 }
 
@@ -1912,6 +1936,40 @@ mod tests {
         assert_eq!(engine.in_flight(), 0);
         let state = std::fs::read_to_string(run.dir().join("state.json")).unwrap();
         assert!(state.contains("\"pgid\": null"), "{state}");
+    }
+
+    /// The group of an agent that ended is released, and its id is no
+    /// longer the run's: a panic after that signals nothing, as the OS may
+    /// have given that id to another process meanwhile.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_panic_after_the_agent_ended_signals_no_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let pid = tmp.path().join("pid");
+        let script = format!(
+            "#!/bin/sh\nPATH=/bin:/usr/bin\nfor a in \"$@\"; do case \"$a\" in --help|--version) exit 0;; esac; done\n\
+             echo \"$$\" > \"{pid}\"\nexit 0\n",
+            pid = pid.display(),
+        );
+        let claude = bin.join("claude");
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (engine, run, handle) = launch_claude(tmp.path(), test_hooks::AFTER_DRIVE, &bin);
+        let events = events_until_end(&run).await;
+        assert!(handle.await.unwrap_err().is_panic());
+        assert_eq!(ends(&events).len(), 1, "{events:?}");
+        // The agent ran: its group had an id the drop could have signaled.
+        let pgid: i32 = std::fs::read_to_string(&pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pgid > 0);
+        assert_eq!(test_hooks::signaled(test_hooks::AFTER_DRIVE), Vec::<i32>::new());
+        assert_eq!(engine.in_flight(), 0);
     }
 
     #[test]
