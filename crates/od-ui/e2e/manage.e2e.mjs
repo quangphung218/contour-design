@@ -322,6 +322,92 @@ try {
   assert.equal(await count('not-started'), 2, 'a failed read keeps the counts');
   await page.unroute('**/api/project-status', failStatus);
 
+  // What a rebuild of the cards would drop holds a state chip's cards with
+  // the focus off the cards (review of #645): a delete asked, a menu open,
+  // the instructions open, select mode. A card deleted while it held lets
+  // go. A stand-in for /api/project-status says whether Bakery is done, so
+  // each poll can move it out of Not started or back in.
+  let bakeryDone = false;
+  const doneAt = Date.now();
+  const fakeStatus = async (route) => {
+    const res = await route.fetch();
+    const json = await res.json();
+    if (bakeryDone) json.statuses[bakery.project.id] = { value: 'succeeded', updatedAt: doneAt };
+    return route.fulfill({ response: res, json });
+  };
+  const doomed = await mk('Doomed', { kind: 'prototype' });
+  await page.route('**/api/project-status', fakeStatus);
+  await page.reload();
+  await page.getByTestId('filter-not-started').click();
+  const chipCards = () => page.getByTestId('project-card').count();
+  await until(async () => (await chipCards()) === 3, 'Bakery, Briefed and Doomed not started');
+  const twoFrames = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const briefedMore = briefedCard.getByTestId('project-card-menu');
+  const holdsTheChip = async (label, hold, release) => {
+    const before = await chipCards();
+    await hold();
+    // A closed menu gives the focus back to ⋯ a frame later; then off the
+    // cards, so the focus on a card does not hold the chip in their place.
+    await twoFrames();
+    await page.evaluate(() => document.activeElement?.blur());
+    const onBody = () => page.evaluate(() => document.activeElement === document.body);
+    assert.equal(await onBody(), true, `${label}: the focus off the cards`);
+    bakeryDone = !bakeryDone;
+    const want = bakeryDone ? before - 1 : before + 1;
+    await until(async () => (await count('not-started')) === want, `${label}: the count follows the poll`, 20_000);
+    await twoFrames();
+    assert.equal(await chipCards(), before, `${label}: the chip's cards wait`);
+    assert.equal(await onBody(), true, `${label}: the focus still off the cards at the poll`);
+    await release();
+    // A Cancel gives the focus back to ⋯ a frame later; then off the cards.
+    await twoFrames();
+    await page.getByTestId('project-search').focus();
+    await until(async () => (await chipCards()) === want, `${label}: the cards follow the next poll`, 20_000);
+  };
+  await holdsTheChip('a delete asked', async () => {
+    await briefedMore.click();
+    await briefedCard.getByTestId('project-delete').click();
+    await briefedCard.getByTestId('project-delete-question').waitFor();
+  }, () => briefedCard.getByRole('button', { name: 'Cancel', exact: true }).click());
+  await holdsTheChip('a menu open', async () => {
+    await briefedMore.click();
+    await briefedCard.getByTestId('project-card-menu-list').waitFor();
+  }, async () => {
+    await page.locator('.menu-scrim').click({ position: { x: 5, y: 5 } });
+    await briefedCard.getByTestId('project-card-menu-list').waitFor({ state: 'detached' });
+  });
+  await holdsTheChip('the instructions open', async () => {
+    await briefedMore.click();
+    await briefedCard.getByTestId('project-instructions').click();
+    await page.getByTestId('instructions-dialog').waitFor();
+  }, async () => {
+    await page.getByTestId('instructions-dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByTestId('instructions-dialog').waitFor({ state: 'detached' });
+  });
+  await holdsTheChip('select mode', async () => {
+    await briefedMore.click();
+    await briefedCard.getByTestId('project-select-item').click();
+    await page.getByTestId('selection-bar').waitFor();
+  }, async () => {
+    await page.getByTestId('selection-cancel').click();
+    await page.getByTestId('selection-bar').waitFor({ state: 'detached' });
+  });
+  // Deleted from its own question, the card goes while it holds: it lets
+  // go as it goes, and the next poll moves the chip's cards again.
+  const doomedCard = page.locator(`[data-testid="project-card"][data-project="${doomed.project.id}"]`);
+  await doomedCard.getByTestId('project-card-menu').click();
+  await doomedCard.getByTestId('project-delete').click();
+  await doomedCard.getByTestId('project-delete-confirm').click();
+  await doomedCard.waitFor({ state: 'detached' });
+  await page.getByTestId('project-search').focus();
+  const leftCards = await chipCards();
+  bakeryDone = !bakeryDone;
+  await until(async () => (await chipCards()) === (bakeryDone ? leftCards - 1 : leftCards + 1), 'a card deleted while it held: the cards follow the poll', 20_000);
+  bakeryDone = false;
+  await page.unroute('**/api/project-status', fakeStatus);
+  await page.getByTestId('filter-all').click();
+  await until(async () => (await chipCards()) === 4, 'back to all four');
+
   // ⋯ ▸ Select… by keyboard: its box takes the focus, Shift+Tab reaches
   // the box of the card before (Tea shop is last by name), Space picks it, Esc leaves select mode on that card's ⋯.
   const isActive = (loc) => loc.evaluate((el) => document.activeElement === el);
@@ -414,6 +500,23 @@ try {
   assert.ok(!ids.includes(extra1.project.id) && !ids.includes(extra2.project.id));
   const inTrash = readdirSync(join(home, 'trash')).flatMap((slot) => readdirSync(join(home, 'trash', slot)));
   assert.ok(inTrash.includes(extra1.project.id) && inTrash.includes(extra2.project.id), 'both folders in the Trash');
+  // The card that started select mode went with them: the focus on the
+  // search field.
+  await until(() => isActive(page.getByTestId('project-search')), 'the starter deleted: the focus on the search field');
+  // It stays and moves up a place as the cards are built again: the focus
+  // on its own ⋯, not on the page or on another card's ⋯ (review of #645).
+  const aardvark = await mk('Aardvark', { kind: 'prototype' });
+  await page.reload();
+  await teaMore.click();
+  await teaCard.getByTestId('project-select-item').click();
+  await page.locator(`[data-project="${aardvark.project.id}"] [data-testid="project-select"]`).check();
+  await teaBox.uncheck();
+  await page.getByTestId('selection-bar').getByText('1 selected').waitFor();
+  await page.getByTestId('delete-selected').click();
+  await page.getByTestId('confirm-delete-selected').click();
+  await page.getByTestId('projects-notice').getByText('1 project(s) moved to the Trash.').waitFor();
+  await page.locator(`[data-project="${aardvark.project.id}"]`).waitFor({ state: 'detached' });
+  await until(() => isActive(teaMore), 'the starter stays: the focus on its ⋯');
   results.multiSelect = 'ok';
 
   // No Trash here (#449): a project the Trash refuses stays, still
@@ -890,6 +993,39 @@ try {
   await edited.getByRole('button', { name: 'Cancel' }).press('Enter');
   await until(() => edited.getByTestId('routine-delete').evaluate((el) => document.activeElement === el), 'the focus back on Delete after Cancel');
   await page.unroute('**/api/routines/*', refuseDelete);
+  // A refusal that comes while the user types in another field leaves the
+  // focus there (review of #645). The DELETE is held while the form's name
+  // takes the typing; the list's poll is held too, so the row asked stays.
+  await until(async () => (await edited.getByTestId('routine-row-error').count()) === 0, 'a poll built the row again');
+  let releaseDelete;
+  const deleteGate = new Promise((r) => { releaseDelete = r; });
+  let releaseList;
+  const listGate = new Promise((r) => { releaseList = r; });
+  const holdDelete = async (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    await deleteGate;
+    return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'CONFLICT', message: 'busy' } }) });
+  };
+  const holdList = async (route) => { await listGate; return route.fallback(); };
+  await page.route('**/api/routines', holdList);
+  await page.route('**/api/routines/*', holdDelete);
+  await edited.getByTestId('routine-delete').click();
+  await edited.getByTestId('routine-delete-confirm').click();
+  await page.getByTestId('routine-new').click();
+  const routineName = page.getByTestId('routine-name');
+  await until(() => routineName.evaluate((el) => el === document.activeElement), 'the name takes the focus');
+  await page.keyboard.type('Half');
+  releaseDelete();
+  await edited.getByTestId('routine-row-error').waitFor();
+  await twoFrames();
+  assert.equal(await routineName.evaluate((el) => el === document.activeElement), true, 'a late refusal leaves the focus in the field typed in');
+  await page.keyboard.type(' typed');
+  assert.equal(await routineName.inputValue(), 'Half typed', 'the typing goes on in the field');
+  releaseList();
+  await page.unroute('**/api/routines/*', holdDelete);
+  await page.unroute('**/api/routines', holdList);
+  await page.getByTestId('routine-cancel-edit').click();
+  await until(async () => (await page.getByTestId('routine-form').count()) === 0, 'Cancel closes the form');
   await edited.getByTestId('routine-delete').click();
   await edited.getByTestId('routine-delete-confirm').click();
   await until(async () => (await api('/api/routines')).body.routines.length === 0, 'routine deleted');

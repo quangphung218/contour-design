@@ -112,8 +112,9 @@ struct Page {
     /// the Rename box, so it is told apart from the original at once.
     /// Cleared when that rename ends (saved or cancelled).
     fresh: RwSignal<Option<String>>,
-    /// The card whose rename was just saved: the reload rebuilds every
-    /// card, and this one's menu button takes the focus back.
+    /// The card whose rename was just saved, or whose ⋯ ▸ Select… started
+    /// the select mode a delete just ended: the reload rebuilds every card,
+    /// and this one's menu button takes the focus back.
     refocus: RwSignal<Option<String>>,
     /// Projects being copied (#439): their card says so and takes no
     /// second Duplicate until the daemon answers. Here, not in the card:
@@ -178,8 +179,11 @@ impl Page {
     /// Leaves select mode from the selection bar (Esc, Cancel, a delete
     /// done): the focus, if it was on the bar or on nothing, goes to the ⋯
     /// of the card that started the mode, or to the search field once that
-    /// card is gone; never to the page (`BODY`).
-    fn leave_select(self) {
+    /// card is gone; never to the page (`BODY`). `rebuilt`: a reload is
+    /// about to build the cards again (a delete done), and the ⋯ found now
+    /// goes with them (the list has no keys): the card's refocus Effect
+    /// gives the focus to its new ⋯ once it is built (`refocus`).
+    fn leave_select(self, rebuilt: bool) {
         self.selecting.set(false);
         self.selected.set(BTreeSet::new());
         let from = self.select_from.get_untracked();
@@ -191,7 +195,7 @@ impl Page {
         if !free {
             return;
         }
-        let menu = from.and_then(|id| {
+        let menu = from.as_ref().and_then(|id| {
             let cards = doc.query_selector_all("[data-testid=project-card]").ok()?;
             (0..cards.length())
                 .filter_map(|i| cards.item(i))
@@ -201,6 +205,10 @@ impl Page {
                 .ok()
                 .flatten()
         });
+        if rebuilt && menu.is_some() {
+            self.refocus.set(from);
+            return;
+        }
         let to = menu.or_else(|| {
             doc.query_selector("[data-testid=project-search]")
                 .ok()
@@ -363,7 +371,7 @@ pub fn Projects() -> impl IntoView {
         bulk_for_good.set(false);
         let Some(card) = card else {
             // From the selection bar: its buttons go with the mode.
-            page.leave_select();
+            page.leave_select(false);
             return;
         };
         page.selecting.set(false);
@@ -505,7 +513,7 @@ pub fn Projects() -> impl IntoView {
                     {
                         page.select_from.set(None);
                     }
-                    page.leave_select();
+                    page.leave_select(true);
                 } else {
                     // Still selected, they are asked about once more.
                     page.selected.set(no_trash);
@@ -706,7 +714,7 @@ pub fn Projects() -> impl IntoView {
                             <span class="confirm" data-testid="delete-for-good-text">{tf(T::ConfirmDeleteProjectsForGood, &[&page.selected.with(BTreeSet::len).to_string()])}</span>
                             <button class="btn small" on:click=move |_| {
                                 bulk_for_good.set(false);
-                                page.leave_select();
+                                page.leave_select(false);
                             }>{t(T::Cancel)}</button>
                             <button class="btn small danger" data-testid="confirm-delete-for-good" on:click=move |_| delete_selected(true)>{t(T::DeleteForGood)}</button>
                         }.into_any()
@@ -722,7 +730,7 @@ pub fn Projects() -> impl IntoView {
                         }.into_any()
                     } else {
                         view! {
-                            <button class="btn small ghost" data-testid="selection-cancel" on:click=move |_| page.leave_select()>{t(T::Cancel)}</button>
+                            <button class="btn small ghost" data-testid="selection-cancel" on:click=move |_| page.leave_select(false)>{t(T::Cancel)}</button>
                             <button
                                 class="btn small danger"
                                 data-testid="delete-selected"
