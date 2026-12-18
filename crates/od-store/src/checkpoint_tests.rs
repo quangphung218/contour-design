@@ -1898,6 +1898,51 @@ fn an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on() {
     assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{}"[..]));
 }
 
+/// An old record that cannot be read now (no permission) is not one to
+/// leave: it waits, the old store stays whole and is not marked moved, and
+/// new turns go on. Once readable, the next turn moves it and it undoes
+/// (it used to be skipped, then the old store removed with it).
+#[cfg(unix)]
+#[test]
+fn an_old_record_that_cannot_be_read_waits_and_the_old_store_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    let record = legacy.join(TURNS).join(format!("{run}.json"));
+    let mode = |p: &Path, m: u32| unwrap(fs::set_permissions(p, fs::Permissions::from_mode(m)));
+    mode(&record, 0);
+    let root = fs::File::open(&record).is_ok();
+    if root {
+        mode(&record, 0o644);
+        return; // root reads a 000 file: nothing to show
+    }
+    mode(&record, 0o644);
+    let whole = snapshot(&legacy);
+    mode(&record, 0);
+    let next = c.turn(|c| c.put("next.css", b"n{}"));
+    let undone_next = c.store.undo_turn(&next, None).map(|cp| cp.state);
+    // Not there any more when the move took it for one to leave.
+    if record.exists() {
+        mode(&record, 0o644);
+    }
+    assert_eq!(snapshot(&legacy), whole, "the old store stays whole");
+    assert!(!holds_record(&c.ck(), &run), "no record moved unread");
+    assert!(
+        !matches!(is_moved(&c.ck()), Ok(true)),
+        "not marked moved while a record waits"
+    );
+    assert!(holds_record(&c.ck(), &next), "the new turn goes on");
+    assert_eq!(unwrap(undone_next), CheckpointState::Undone);
+    c.turn(|c| c.put("third.css", b"t{}"));
+    assert!(!legacy.exists(), "moved once readable");
+    assert!(holds_record(&c.ck(), &run));
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("styles.css").as_deref(), Some(&b"body{}"[..]));
+}
+
 /// An old store that is a link is never read through or removed: the
 /// turn's store is the new one.
 #[cfg(unix)]

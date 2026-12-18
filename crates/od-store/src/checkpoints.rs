@@ -1577,31 +1577,57 @@ fn turns_folder(ck: &Ck) -> Folder {
 /// there by someone else (an old store is in the project's folder) and is
 /// not read: else a move would write it over that run's record.
 fn read_record(ck: &Ck, run_id: &str) -> Result<Record> {
+    match found_record(ck, run_id) {
+        FoundRecord::Read(record) => Ok(record),
+        FoundRecord::Missing => Err(StoreError::CheckpointNotFound),
+        FoundRecord::Left | FoundRecord::Waits => Err(StoreError::TurnNotUndoable("linked")),
+    }
+}
+
+/// What [`found_record`] found.
+#[derive(Debug)]
+enum FoundRecord {
+    Missing,
+    Read(Record),
+    /// Never one Contour wrote, now or later: a link, a folder, a FIFO, a
+    /// `turns` that is a link, bytes that are not a record, or a record
+    /// that names another run.
+    Left,
+    /// A file there that cannot be read whole now (no permission, past
+    /// [`MAX_RECORD_BYTES`], an I/O error): it may be read later, so a
+    /// move keeps it, never taken for one to leave.
+    Waits,
+}
+
+/// The record of `run_id`, as [`read_record`] reads it, with why it is not
+/// read: a move tells a record that may be read later from one never ours.
+fn found_record(ck: &Ck, run_id: &str) -> FoundRecord {
     let dir = match turns_folder(ck) {
-        Folder::Absent => return Err(StoreError::CheckpointNotFound),
-        Folder::Linked => return Err(StoreError::TurnNotUndoable("linked")),
+        Folder::Absent => return FoundRecord::Missing,
+        Folder::Linked => return FoundRecord::Left,
         Folder::Turns(dir) => dir,
     };
     let name = format!("{run_id}.json");
     match dir.kind_of(OsStr::new(&name)) {
-        Ok(None) => return Err(StoreError::CheckpointNotFound),
+        Ok(None) => return FoundRecord::Missing,
         Ok(Some(Kind::File)) => {}
-        _ => return Err(StoreError::TurnNotUndoable("linked")),
+        Ok(Some(_)) => return FoundRecord::Left,
+        Err(_) => return FoundRecord::Waits,
     }
-    let read = od_fs::nofollow::read_file_under(
+    let read = match od_fs::nofollow::read_file_under(
         &ck.base,
         Path::new(&record_rel(ck, run_id)),
         MAX_RECORD_BYTES,
-    )
-    .ok()
-    .flatten()
-    .ok_or(StoreError::TurnNotUndoable("linked"))?;
-    let record: Record =
-        serde_json::from_slice(&read.bytes).map_err(|_| StoreError::TurnNotUndoable("linked"))?;
-    if record.run_id != run_id {
-        return Err(StoreError::TurnNotUndoable("linked"));
+    ) {
+        Ok(Some(read)) => read,
+        // A FIFO, or a link put at its name since.
+        Ok(None) => return FoundRecord::Left,
+        Err(_) => return FoundRecord::Waits,
+    };
+    match serde_json::from_slice::<Record>(&read.bytes) {
+        Ok(record) if record.run_id == run_id => FoundRecord::Read(record),
+        _ => FoundRecord::Left,
     }
-    Ok(record)
 }
 
 fn write_record(ck: &Ck, record: &Record) -> Result<()> {
@@ -3422,9 +3448,9 @@ impl Store {
     /// projects opened from one folder shared it), unless that store has
     /// one of the same run already; its blobs go first, each copy read
     /// back and checked. Run again it carries on where it stopped. A
-    /// record with a blob that cannot be read whole now (no permission,
-    /// past the old limit), or whose run or project the database cannot
-    /// read now, waits: the others move, `Ok`. A blob that is a
+    /// record that cannot be read whole now, or one with a blob that
+    /// cannot (no permission, past the old limit), or whose run or project
+    /// the database cannot read now, waits: the others move, `Ok`. A blob that is a
     /// link, a folder or no file is left, as no undo ever read it. Only
     /// once every record is in does the old folder go: the entries
     /// Contour made in it, then the folder if nothing else is left. An old
@@ -3497,9 +3523,17 @@ impl Store {
             if Instant::now() > deadline {
                 return Err(NoCheckpoint::Slow);
             }
-            // A record that cannot be read was never undoable: left.
-            let Ok(mut record) = read_record(&legacy, &run) else {
-                continue;
+            // A record that cannot be read now (no permission, too
+            // large) waits, as a blob does: the old store stays with it.
+            // One never ours (a link, not a record) was never undoable: left.
+            let mut record = match found_record(&legacy, &run) {
+                FoundRecord::Read(record) => record,
+                FoundRecord::Waits => {
+                    tracing::warn!(run = %run, "an old checkpoint record cannot be read: it waits in the project folder");
+                    waiting = true;
+                    continue;
+                }
+                FoundRecord::Missing | FoundRecord::Left => continue,
             };
             // The old store is from before #565, so before #602: a keep
             // turn or a manifest named there was put by someone else in
