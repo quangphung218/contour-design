@@ -52,6 +52,7 @@ RoutineUpdateFailed = به‌روزرسانی خودکارسازی ممکن نش
 RoutineRunFailed = اجرای خودکارسازی ممکن نشد: {0}
 AgentDetectFailed = بررسی عامل ممکن نشد: {0}
 McpSignInFailed = شروع ورود ممکن نشد: {0}
+McpLoadFailed = بارگیری سرورهای MCP ممکن نشد: {0}. تا بارگیری نشوند، چیزی افزوده یا ذخیره نمی‌شود.
 ReportIssueFailed = آماده‌سازی گزارش مشکل ممکن نشد: {0}
 MediaQueueFailed = شروع تولید ممکن نشد: {0}
 ScreenshotAttachFailed = پیوست اسکرین‌شات ممکن نشد: {0}

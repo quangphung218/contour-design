@@ -304,6 +304,7 @@ messages! {
     RoutineRunFailed => "Could not run the automation: {0}", "Không chạy được automation: {0}";
     AgentDetectFailed => "Could not check for the agent: {0}", "Không kiểm tra được agent: {0}";
     McpSignInFailed => "Could not start the sign-in: {0}", "Không bắt đầu đăng nhập được: {0}";
+    McpLoadFailed => "Could not load the MCP servers: {0}. Nothing can be added or saved until they load.", "Không tải được danh sách MCP server: {0}. Chưa thêm hay lưu được gì cho tới khi tải xong.";
     ReportIssueFailed => "Could not prepare the issue report: {0}", "Không chuẩn bị được báo cáo lỗi: {0}";
     MediaQueueFailed => "Could not start the generation: {0}", "Không bắt đầu tạo được: {0}";
     ScreenshotAttachFailed => "Could not attach the screenshot: {0}", "Không đính kèm được ảnh chụp: {0}";

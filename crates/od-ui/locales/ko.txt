@@ -52,6 +52,7 @@ RoutineUpdateFailed = 자동화를 업데이트하지 못했습니다: {0}
 RoutineRunFailed = 자동화를 실행하지 못했습니다: {0}
 AgentDetectFailed = 에이전트를 확인하지 못했습니다: {0}
 McpSignInFailed = 로그인을 시작하지 못했습니다: {0}
+McpLoadFailed = MCP 서버를 불러오지 못했습니다: {0}. 불러오기 전에는 추가하거나 저장할 수 없습니다.
 ReportIssueFailed = 문제 보고서를 준비하지 못했습니다: {0}
 MediaQueueFailed = 생성을 시작하지 못했습니다: {0}
 ScreenshotAttachFailed = 스크린샷을 첨부할 수 없습니다: {0}

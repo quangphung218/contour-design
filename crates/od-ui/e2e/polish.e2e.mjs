@@ -5,8 +5,8 @@
 //    to the top while the sections above it finish loading; a link with
 //    no section still opens Settings at its top.
 // 2. The Settings nav marks the section in view (`aria-current`), one at
-//    a time, and follows as the page scrolls. MCP Save is enabled (and
-//    primary) only with a change to save.
+//    a time, and follows as the page scrolls. MCP servers save as they
+//    change; a list that cannot be read keeps Add off until Try again.
 // 3. When a run ends, the chat scrolls down so the Next chips under the
 //    reply show above the composer, in a short window and at 390 px. A
 //    reply with a Plan shows no "Updated plan" rows.
@@ -266,6 +266,40 @@ try {
   // Remove saves too.
   await page.getByTestId('mcp-remove').click();
   await until(async () => (await servers()).length === 0, 'the removed server is gone');
+  // A list that cannot be read is not an empty one: Add and the templates
+  // stay off, so no save replaces the servers the user has (a save sends
+  // the whole list). Try again reads it.
+  const kept = { id: 'kept', transport: 'stdio', command: 'mcp-kept', enabled: true };
+  assert.equal((await api('/api/mcp/servers', { method: 'PUT', body: JSON.stringify({ servers: [kept] }) })).status, 200);
+  const refuseRead = (route) => (route.request().method() === 'GET'
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"busy"}}' })
+    : route.fallback());
+  await page.route('**/api/mcp/servers', refuseRead);
+  puts.length = 0;
+  await page.goto(BASE + '/integrations');
+  await page.getByTestId('mcp-load-failed').getByText(/^Could not load the MCP servers: /).waitFor();
+  const fetchAdd = page.locator('[data-testid="mcp-template"][data-template="fetch"]').getByTestId('mcp-template-add');
+  await fetchAdd.waitFor();
+  assert.equal(await page.getByTestId('mcp-add').isDisabled(), true, 'no Add over an unread list');
+  assert.equal(await fetchAdd.isDisabled(), true, 'no template Add over an unread list');
+  // A press that reaches the handlers all the same (the buttons turned
+  // on by hand) adds nothing either.
+  for (const add of [fetchAdd, page.getByTestId('mcp-add')]) {
+    await add.evaluate((b) => { b.disabled = false; b.click(); });
+  }
+  assert.equal(await page.getByTestId('mcp-server').count(), 0, 'no row added over an unread list');
+  assert.equal(await page.getByText('Added fetch.', { exact: true }).count(), 0, 'no "Added" for what was not added');
+  assert.equal(puts.length, 0, 'nothing saved over an unread list');
+  assert.deepEqual((await servers()).map((s) => s.id), ['kept'], 'the servers stay');
+  await page.unroute('**/api/mcp/servers', refuseRead);
+  await page.getByTestId('mcp-load-retry').click();
+  await until(async () => (await page.getByTestId('mcp-id').inputValue()) === 'kept', 'Try again shows the list');
+  assert.equal(await page.getByTestId('mcp-load-failed').count(), 0, 'the error goes once read');
+  assert.equal(await fetchAdd.isDisabled(), false, 'Add once the list is read');
+  // A save a click had sent would have landed before this read.
+  assert.equal(puts.length, 0, 'nothing saved over the unread list');
+  assert.deepEqual((await servers()).map((s) => s.id), ['kept'], 'the servers stayed');
+  assert.equal((await api('/api/mcp/servers', { method: 'PUT', body: JSON.stringify({ servers: [] }) })).status, 200);
 
   log('3. the chat shows the Next chips when a run ends');
   // OD_E2E_CPU_THROTTLE=4 slows the page's CPU 4× (Chromium), as a loaded
