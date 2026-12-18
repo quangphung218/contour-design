@@ -1968,7 +1968,10 @@ mod tests {
             .parse()
             .unwrap();
         assert!(pgid > 0);
-        assert_eq!(test_hooks::signaled(test_hooks::AFTER_DRIVE), Vec::<i32>::new());
+        assert_eq!(
+            test_hooks::signaled(test_hooks::AFTER_DRIVE),
+            Vec::<i32>::new()
+        );
         assert_eq!(engine.in_flight(), 0);
     }
 

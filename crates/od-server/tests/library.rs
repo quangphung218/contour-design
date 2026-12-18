@@ -2789,7 +2789,10 @@ async fn design_system_kit_import_copy_and_revisions() {
     assert_eq!(s, 400);
     assert_eq!(v["error"]["code"], "FILE_TOO_LARGE", "{v}");
     assert_eq!(
-        (&v["error"]["params"]["name"], &v["error"]["params"]["maxMb"]),
+        (
+            &v["error"]["params"]["name"],
+            &v["error"]["params"]["maxMb"]
+        ),
         (&json!("big.png"), &json!("20")),
         "{v}"
     );

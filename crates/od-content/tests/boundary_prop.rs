@@ -62,7 +62,11 @@ fn the_copy_read_is_checked_by_its_bytes_as_text() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("skills/s");
     std::fs::create_dir_all(dir.join("a")).unwrap();
-    std::fs::write(dir.join("SKILL.md"), "---\nname: s\ndescription: d\n---\nok\n").unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: s\ndescription: d\n---\nok\n",
+    )
+    .unwrap();
     std::fs::write(dir.join("a/x.md"), od_testkit::tree::MARKER).unwrap();
     let copy = reads(&dir)
         .into_iter()

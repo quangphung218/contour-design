@@ -142,7 +142,8 @@ fn the_scan_catches_each_way_of_writing_it() {
     let tokio_stdin = "server.serve((tokio::io::stdin(), tokio::io::stdout())).await";
     let tokio_grouped = "use tokio::io::{stdin, stdout};\nserver.serve((stdin(), stdout())).await";
     let tokio_module = "use tokio::io;\nserver.serve((io::stdin(), io::stdout())).await";
-    let pipes_grouped = "use rmcp::transport::{self, stdio_pipes};\nserver.serve(stdio_pipes()).await";
+    let pipes_grouped =
+        "use rmcp::transport::{self, stdio_pipes};\nserver.serve(stdio_pipes()).await";
     let pipes_glob = "use rmcp::transport::*;\nserver.serve(stdio_pipes()).await";
     let pipes_path = "server.serve(rmcp::transport::stdio_pipes()).await";
     let io_renamed = "use rmcp::transport::io::stdio as pipe;\nserver.serve(pipe()).await";

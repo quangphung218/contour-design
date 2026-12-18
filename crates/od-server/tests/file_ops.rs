@@ -827,7 +827,12 @@ async fn office_files_show_their_text() {
         None,
     )
     .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(
+        s,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&b)
+    );
     let e = &json_of(&b)["error"];
     assert_eq!(e["code"], "FILE_TOO_LARGE", "{e}");
     assert_eq!(
