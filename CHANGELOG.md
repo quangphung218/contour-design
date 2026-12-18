@@ -14,6 +14,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Project covers show their own fonts, and pages over 2 MiB run their module scripts, in Chrome, Edge and the Windows app.
 - Add stays off while the MCP server list cannot load, so it never replaces your servers; unreadable asset names and old Undo records are kept.
 - Compare and Keep ignore turn files an agent planted in the project's old `.checkpoints` folder; Undo waits for a turn that just began.
 - Moving the old `.checkpoints` folder never writes over another turn's undo, and a database error keeps the folder until the next turn.
