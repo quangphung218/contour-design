@@ -630,6 +630,15 @@ mod tests {
     }
 
     #[test]
+    fn a_pipeline_of_retired_atoms_alone_has_no_shape() {
+        let raw = json!({"stages": [
+            {"id": "publish", "atoms": ["live-artifact"]},
+            {"id": "again", "atoms": ["live-artifact"]}
+        ]});
+        assert_eq!(Pipeline::parse(&raw).unwrap_err(), PipelineError::Shape);
+    }
+
+    #[test]
     fn bundled_scenarios_parse() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../content/plugins/_official/scenarios");
