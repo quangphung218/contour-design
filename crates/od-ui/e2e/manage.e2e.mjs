@@ -346,13 +346,18 @@ try {
   const holdsTheChip = async (label, hold, release) => {
     const before = await chipCards();
     await hold();
+    // A closed menu gives the focus back to ⋯ a frame later; then off the
+    // cards, so the focus on a card does not hold the chip in their place.
+    await twoFrames();
     await page.evaluate(() => document.activeElement?.blur());
-    assert.equal(await page.evaluate(() => document.activeElement === document.body), true, `${label}: the focus off the cards`);
+    const onBody = () => page.evaluate(() => document.activeElement === document.body);
+    assert.equal(await onBody(), true, `${label}: the focus off the cards`);
     bakeryDone = !bakeryDone;
     const want = bakeryDone ? before - 1 : before + 1;
     await until(async () => (await count('not-started')) === want, `${label}: the count follows the poll`, 20_000);
     await twoFrames();
     assert.equal(await chipCards(), before, `${label}: the chip's cards wait`);
+    assert.equal(await onBody(), true, `${label}: the focus still off the cards at the poll`);
     await release();
     // A Cancel gives the focus back to ⋯ a frame later; then off the cards.
     await twoFrames();
