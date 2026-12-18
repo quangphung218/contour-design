@@ -753,6 +753,34 @@ async fn a_new_agent_base_url_drops_the_saved_key() {
     ));
 }
 
+/// `agent-cli-env.json` holds agent keys: every save leaves it `0600`, a
+/// file first made `0644` (by hand, or an older build) included.
+#[tokio::test]
+async fn a_saved_agent_env_is_readable_only_by_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = common::daemon().await;
+    let path = d.data.join("agent-cli-env.json");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let res = put(
+        &d,
+        "/api/agent-cli-env",
+        &json!({"env": {"claude": {"ANTHROPIC_API_KEY": "sk-ant-secret-1234"}}}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(mode(&path), 0o600, "a new file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let res = put(
+        &d,
+        "/api/agent-cli-env",
+        &json!({"env": {"claude": {"ANTHROPIC_API_KEY": "sk-ant-secret-5678"}}}),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(mode(&path), 0o600, "a file there 0644");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("5678"));
+}
+
 /// A config dir, Codex home or Codex binary can route the key elsewhere too:
 /// changing one drops the saved key like a new base URL does.
 /// #513: an `agent-cli-env.json` that cannot be read is never written over:

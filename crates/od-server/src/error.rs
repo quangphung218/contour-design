@@ -247,4 +247,53 @@ mod tests {
             denied.message
         );
     }
+
+    /// #441: an upload past the body limit is `FileTooLarge` with the
+    /// limit the UI words it with; any other unreadable upload stays a 400.
+    #[tokio::test]
+    async fn an_upload_past_the_body_limit_says_the_limit() {
+        let e = ApiErr::multipart(&multipart_error(true).await);
+        assert_eq!(
+            (e.status, e.code),
+            (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::FileTooLarge)
+        );
+        assert_eq!(e.params.get("maxMb"), Some(&crate::MAX_BODY_MB.to_string()));
+        let e = ApiErr::multipart(&multipart_error(false).await);
+        assert_eq!(
+            (e.status, e.code),
+            (StatusCode::BAD_REQUEST, ErrorCode::BadRequest)
+        );
+        assert!(e.params.is_empty(), "{:?}", e.params);
+    }
+}
+
+/// A real multipart error: past the body limit (a part larger than axum's
+/// default 2 MB, which is applied when no layer sets one), or a part cut
+/// off before its end.
+#[cfg(test)]
+pub(crate) async fn multipart_error(
+    past_the_limit: bool,
+) -> axum::extract::multipart::MultipartError {
+    use axum::extract::{FromRequest, Multipart};
+    let head = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.zip\"\r\n\r\n";
+    let body = if past_the_limit {
+        format!("{head}{}\r\n--b--\r\n", "x".repeat(3 * 1024 * 1024))
+    } else {
+        format!("{head}cut")
+    };
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(axum::body::Body::from(body))
+        .expect("a request");
+    let mut multipart = Multipart::from_request(req, &())
+        .await
+        .expect("a multipart body");
+    let read = async {
+        while let Some(field) = multipart.next_field().await? {
+            field.bytes().await?;
+        }
+        Ok::<(), axum::extract::multipart::MultipartError>(())
+    };
+    read.await.expect_err("the body cannot be read")
 }

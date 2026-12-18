@@ -814,6 +814,27 @@ async fn office_files_show_their_text() {
             assert_eq!(json_of(&b)["error"]["code"], "OFFICE_UNREADABLE");
         }
     }
+    // A file past 64 MB is not read: its own code, with its name and the
+    // limit the UI words it with (sparse, so the test writes no 64 MB).
+    std::fs::File::create(dir.join("huge.xlsx"))
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    let (s, b) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/{id}/office-text/huge.xlsx"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&b));
+    let e = &json_of(&b)["error"];
+    assert_eq!(e["code"], "FILE_TOO_LARGE", "{e}");
+    assert_eq!(
+        (&e["params"]["name"], &e["params"]["maxMb"]),
+        (&json!("huge.xlsx"), &json!("64")),
+        "{e}"
+    );
 }
 
 /// The agent writes the file (its shell: no lock of the store) once the
