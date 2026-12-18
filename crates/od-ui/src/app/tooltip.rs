@@ -1,7 +1,8 @@
 //! The app's one tooltip. Any element with `data-tip` shows its text in a
 //! single `position: fixed` box at the top of the page (`div.tooltip`, a
-//! child of `body`), so no scroller or clipped bar cuts it: a `::after`
-//! inside the sidebar's page list or the tab bar was cut there (#426).
+//! child of `body`, or of the element shown fullscreen while one is: see
+//! [`lift`]), so no scroller or clipped bar cuts it: a `::after` inside
+//! the sidebar's page list or the tab bar was cut there (#426).
 //!
 //! The listeners sit once on the document and the window ([`install`]);
 //! no element gets one of its own. `data-tip-pos` picks the side:
@@ -310,6 +311,27 @@ fn observe(observer: &web_sys::MutationObserver, el: &web_sys::Element) {
     }
 }
 
+/// Puts the tip in the element shown fullscreen (a deck's Present,
+/// `deck.rs`), else back in `body`. The browser draws only the fullscreen
+/// element's own tree over the page (the top layer): a tip in `body`
+/// would be under it, whatever its `z-index`. That element fills the
+/// window from 0,0, so the tip's window coordinates hold in it.
+fn lift(tip: &web_sys::HtmlElement) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let Some(host) = doc
+        .fullscreen_element()
+        .or_else(|| doc.body().map(Into::into))
+    else {
+        return;
+    };
+    let here = tip.parent_element();
+    if here.as_ref() != Some(&host) {
+        let _ = host.append_child(tip);
+    }
+}
+
 /// Shows the tip of the target's element where it fits, once its delay is
 /// over, or hides it while its menu is open or it has no text. An element
 /// gone from the page hands over to the other one, if any.
@@ -331,6 +353,7 @@ fn render() {
             let _ = tip.class_list().remove_1("shown");
             return None;
         }
+        lift(tip);
         // Only a new text: the tip sits in the body the observer watches.
         if tip.text_content().as_deref() != Some(text.as_str()) {
             tip.set_text_content(Some(&text));
