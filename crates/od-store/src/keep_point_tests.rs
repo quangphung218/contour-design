@@ -319,14 +319,14 @@ fn a_turn_begun_while_a_keep_waits_for_the_lock_refuses_it() {
     let was = disk(&c);
     let next = c.message();
     let (project, begun) = (c.project.clone(), next.clone());
-    BEFORE_KEEP_LOCK.with(|h| {
+    BEFORE_LOCK.with(|h| {
         *h.borrow_mut() = Some(Box::new(move |store: &Store| {
             store.begin_checkpoint(&project, &begun);
         }));
     });
     let kept = c.store.keep_point(&run, &before(&run), None);
     assert!(
-        BEFORE_KEEP_LOCK.with(|h| h.borrow().is_none()),
+        BEFORE_LOCK.with(|h| h.borrow().is_none()),
         "the keep never got to its lock"
     );
     assert!(
@@ -335,6 +335,46 @@ fn a_turn_begun_while_a_keep_waits_for_the_lock_refuses_it() {
     );
     assert_eq!(disk(&c), was);
     c.end(&next);
+}
+
+/// A keep whose every file is changed by an agent between its plan and
+/// its first write writes nothing (`changed_since`) and leaves no turn:
+/// its record, saved before the writes, goes.
+#[test]
+fn a_keep_that_writes_nothing_leaves_no_turn() {
+    let mut c = Case::new();
+    let run = turned(&mut c);
+    let dir = c.dir.clone();
+    BEFORE_WRITES.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |_: &Store| {
+            for name in ["a.css", "b.css", "c.css", "d.css"] {
+                unwrap(fs::write(dir.join(name), b"by the agent"));
+            }
+        }));
+    });
+    let kept = c.store.keep_point(&run, &before(&run), None);
+    assert!(
+        BEFORE_WRITES.with(|h| h.borrow().is_none()),
+        "the keep never got to its writes"
+    );
+    assert!(
+        matches!(kept, Err(StoreError::TurnNotUndoable("changed_since"))),
+        "{kept:?}"
+    );
+    let ck = c.ck();
+    let Folder::Turns(turns) = turns_folder(&ck) else {
+        panic!("no turns");
+    };
+    let records = records_in(&ck, &turns).unwrap_or_default();
+    assert!(
+        records.iter().all(|(_, r)| r.kept_from.is_none()),
+        "a keep turn was left"
+    );
+    assert!(
+        unwrap(c.store.turn_points(&run))
+            .iter()
+            .all(|p| !p.point.run_id.starts_with(KEEP_PREFIX))
+    );
 }
 
 /// A keep of the point the project is at writes nothing and makes no

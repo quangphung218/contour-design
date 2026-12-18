@@ -1321,7 +1321,10 @@ fn point_files(
     {
         return Err(NoPoint::Running);
     }
+    // An old store (before #565, so before #602) never held a manifest:
+    // one named there was put by someone else in the project's folder.
     let named = match side {
+        _ if ck.is_legacy() => &None,
         PointSide::Before => &record.start_manifest,
         PointSide::After => &record.end_manifest,
     };
@@ -2270,8 +2273,11 @@ impl Store {
                 return Err(StoreError::TurnNotUndoable("linked"));
             };
             for (run, record) in listed {
-                // An old store two projects shared holds the other's too.
-                let theirs = ck.is_legacy() && record.project_id != project_id;
+                // An old store two projects shared holds the other's too;
+                // it is in the project's folder, so a record of a run the
+                // project never asked is not one Contour made.
+                let theirs = ck.is_legacy()
+                    && (record.project_id != project_id || !order.contains_key(&run));
                 if !theirs && seen.insert(run.clone()) {
                     turns.push((ck.clone(), run, record));
                 }
@@ -2399,7 +2405,12 @@ impl Store {
         let root = self.root_for(&project_id)?;
         let ck = self.located(&project_id, &root.dir, &point.run_id);
         let record = read_record(&ck, &point.run_id)?;
-        if ck.is_legacy() && record.project_id != project_id {
+        // An old store is in the project's folder: its record counts only
+        // for a run the project asked.
+        if ck.is_legacy()
+            && (record.project_id != project_id
+                || !matches!(self.project_of_run(&point.run_id), Ok(id) if id == project_id))
+        {
             return Err(StoreError::CheckpointNotFound);
         }
         Ok(point_files(&ck, &record, point.side).map(|(_, files)| (ck, files)))
@@ -2467,11 +2478,19 @@ impl Store {
         if self.turn_going(&project_id, &project) {
             return Err(StoreError::TurnNotUndoable("running"));
         }
+        #[cfg(test)]
+        if let Some(meanwhile) = BEFORE_LOCK.with(std::cell::RefCell::take) {
+            meanwhile(self);
+        }
         let _guard = self.versions_guard();
         let lock = project_lock(&project);
         let _held = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A turn that began while this waited for the lock.
+        if self.turn_going(&project_id, &project) {
+            return Err(StoreError::TurnNotUndoable("running"));
+        }
         let ck = self.store_to_write(&project_id, &project)?;
         // A record that waits in the old store (a blob not to be read
         // whole, #565): as while no move was made.
@@ -2551,6 +2570,10 @@ impl Store {
         record.skipped.clone_from(&planned_left);
         // Saved before any file changes: one cut short is finished again.
         write_record(ck, &record)?;
+        #[cfg(test)]
+        if let Some(meanwhile) = BEFORE_WRITES.with(std::cell::RefCell::take) {
+            meanwhile(self);
+        }
         let mut applied = Vec::new();
         // What each file put back now holds, for the baseline.
         let mut wrote: Vec<(String, Option<String>)> = Vec::new();
@@ -2674,7 +2697,7 @@ impl Store {
             return Err(StoreError::TurnNotUndoable("running"));
         }
         #[cfg(test)]
-        if let Some(meanwhile) = BEFORE_KEEP_LOCK.with(std::cell::RefCell::take) {
+        if let Some(meanwhile) = BEFORE_LOCK.with(std::cell::RefCell::take) {
             meanwhile(self);
         }
         let _guard = self.versions_guard();
@@ -3179,9 +3202,21 @@ impl Store {
             let Ok(mut record) = read_record(&legacy, &run) else {
                 continue;
             };
+            // The old store is from before #565, so before #602: a keep
+            // turn or a manifest named there was put by someone else in
+            // the project's folder. The keep is left; no manifest moves.
+            if record.kept_from.is_some() {
+                continue;
+            }
+            record.start_manifest = None;
+            record.end_manifest = None;
             let owner = self.owner_of(&record.project_id, project_id, project);
             if owner != record.project_id {
                 record.project_id = owner.clone();
+            }
+            // A run its project never asked: not a record Contour made.
+            if !matches!(self.project_of_run(&run), Ok(id) if id == owner) {
+                continue;
             }
             let ck = self.store_of(&owner).ok_or(NoCheckpoint::Error)?;
             if holds_record(&ck, &run) {
@@ -3647,7 +3682,7 @@ fn close_keep(ck: &Ck, project: &Path, run: &str) -> Result<Record> {
     Ok(record)
 }
 
-/// What [`BEFORE_KEEP_LOCK`] runs.
+/// What [`BEFORE_LOCK`] and [`BEFORE_WRITES`] run.
 #[cfg(test)]
 type Meanwhile = Box<dyn FnOnce(&Store)>;
 
@@ -3656,10 +3691,14 @@ thread_local! {
     /// An undo, redo or keep on this thread stops (as a crash would) once
     /// it acted on this many files (`Some(0)`: before the first).
     static APPLY_STOPS_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    /// Runs once as a keep on this thread, past its first check of a run
-    /// going, is about to wait for the project's lock: a turn that begins
-    /// then.
-    static BEFORE_KEEP_LOCK: std::cell::RefCell<Option<Meanwhile>> =
+    /// Runs once as an undo, redo or keep on this thread, past its first
+    /// check of a run going, is about to wait for the project's lock: a
+    /// turn that begins then.
+    static BEFORE_LOCK: std::cell::RefCell<Option<Meanwhile>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once as an undo, redo or keep on this thread saved its record
+    /// and is about to write its first file: an agent writing then.
+    static BEFORE_WRITES: std::cell::RefCell<Option<Meanwhile>> =
         const { std::cell::RefCell::new(None) };
 }
 
