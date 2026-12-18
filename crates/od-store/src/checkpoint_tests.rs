@@ -4665,3 +4665,27 @@ fn a_project_folder_away_is_not_marked_moved() {
     assert!(holds_record(&c.ck(), &run));
     assert!(!folder.join(CHECKPOINT_ROOT).exists());
 }
+
+/// Two projects opened from two folders: C's old store (from before
+/// #565) has not moved yet when A takes its first turn. A's first look
+/// marks the projects of A's folder alone: C is not marked, so C still
+/// reads its old store and its turn still undoes. Guards the same-folder
+/// filter of `mark_folder_moved` (#642: marking every project made C lose
+/// the Undo of its old turns).
+#[test]
+fn a_move_marks_no_project_of_another_folder() {
+    let (here, elsewhere) = (unwrap(tempfile::tempdir()), unwrap(tempfile::tempdir()));
+    let mut c = Case::with(Some(elsewhere.path()));
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let a = second_project(&c, here.path());
+    let other = act_as(&mut c, a);
+    let other_dir = std::mem::replace(&mut c.dir, here.path().to_path_buf());
+    c.turn(|c| c.put("a.css", b"a{}"));
+    assert!(unwrap(is_moved(&c.ck())), "A's first look marks A");
+    act_as(&mut c, other);
+    c.dir = other_dir;
+    assert!(!unwrap(is_moved(&c.ck())), "C, of another folder: not marked");
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+}
