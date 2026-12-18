@@ -626,4 +626,25 @@ mod tests {
             assert!(!is_mac_junk(kept), "{kept}");
         }
     }
+
+    /// #441: an upload past the body limit is the archive too large, with
+    /// the body limit and the 413 kept; any other unreadable upload stays
+    /// the plain 400.
+    #[tokio::test]
+    async fn an_upload_past_the_body_limit_is_an_archive_too_large() {
+        let e = upload_refused(&crate::error::multipart_error(true).await);
+        assert_eq!(
+            (e.status, e.code),
+            (
+                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::ArchiveTooLarge
+            )
+        );
+        assert_eq!(param(&e, "maxMb"), crate::MAX_BODY_MB.to_string());
+        let e = upload_refused(&crate::error::multipart_error(false).await);
+        assert_eq!(
+            (e.status, e.code),
+            (axum::http::StatusCode::BAD_REQUEST, ErrorCode::BadRequest)
+        );
+    }
 }

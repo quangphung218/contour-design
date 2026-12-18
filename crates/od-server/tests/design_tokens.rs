@@ -268,6 +268,15 @@ async fn a_token_file_that_cannot_be_read_is_refused_in_words_the_ui_shows() {
         "{e}"
     );
     assert_eq!(e["params"]["maxMb"], "1");
+    // The same file sent as JSON, not as its text.
+    let huge = json!({ "a": "x".repeat(1024 * 1024 + 1) });
+    let (s, e) = refused(json!({ "name": "X", "dtcg": huge })).await;
+    assert_eq!(
+        (s, e["code"].as_str()),
+        (413, Some("FILE_TOO_LARGE")),
+        "{e}"
+    );
+    assert_eq!(e["params"]["maxMb"], "1");
     let (s, e) =
         refused(json!({ "name": "X", "dtcg": { "space": { "s": { "$value": "4px" } } } })).await;
     assert_eq!(

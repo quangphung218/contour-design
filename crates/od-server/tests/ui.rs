@@ -210,6 +210,20 @@ async fn an_unreadable_media_config_is_never_written_over_and_said_everywhere() 
                     json!({"theme": "light"}),
                     "{cell}: stored"
                 );
+                // A recent folder added answers the config, flag included.
+                let (s, b) = call(
+                    &app,
+                    "POST",
+                    "/api/app-config/recent-dirs",
+                    Some(json!({"path": "/work/site"})),
+                )
+                .await;
+                assert_eq!(s, StatusCode::OK, "{cell}");
+                let mut expected = json!({"theme": "light", "recentLinkedDirs": ["/work/site"]});
+                if !media_ok {
+                    expected["mediaConfigUnreadable"] = json!(true);
+                }
+                assert_eq!(json_of(&b), expected, "{cell}: recent dirs");
             } else {
                 assert_eq!(s, StatusCode::CONFLICT, "{cell}");
                 assert_eq!(std::fs::read(&app_path).unwrap(), broken_app, "{cell}");

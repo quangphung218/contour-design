@@ -1292,6 +1292,14 @@ paint();
   await page.unroute('**/conversations/*/comments/*', holdPatch);
   await page.unroute('**/conversations/*/comments', holdRead);
   results.commentReadAcrossChange = 'a read the page write set off answers after Detach: the comment stays out of the turn';
+  // The Detach that landed ended its write: a change the daemon makes
+  // after it (a status set from outside, then the page written) shows.
+  const sevenUrl = `${(await sevenMade).url()}/${encodeURIComponent(sevenComment.id)}`;
+  const outside = await fetch(sevenUrl, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'attached' }) });
+  assert.equal(outside.status, 200, 'set from outside');
+  await write('seven.html', await fileText('seven.html'));
+  await until(async () => (await sevenItem.getAttribute('data-status')) === 'attached', 'a change after the Detach shows');
+  results.commentReadAcrossChange += '; a change after it shows';
   await pickTool(page, 'comments-tab');
 
   // The Comments tab again, as the steps below expect it.

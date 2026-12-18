@@ -2763,18 +2763,44 @@ async fn design_system_kit_import_copy_and_revisions() {
     .await;
     assert_eq!(s, 200, "{v}");
     // One file refused and none of the batch is written.
-    let (s, _) = upload(
+    let (s, v) = upload(
         &d,
         &format!("/api/design-systems/{id}/assets"),
         &[("ok.png", PNG), ("x.sh", b"echo")],
     )
     .await;
     assert_eq!(s, 400);
+    // #441: each refusal has the code and values the UI words it with.
+    assert_eq!(v["error"]["code"], "FILE_TYPE_REFUSED", "{v}");
+    assert_eq!(v["error"]["params"]["name"], "x.sh", "{v}");
     assert!(
         !d.data
             .join("design-systems/my-airbnb/assets/ok.png")
             .exists(),
         "the file before the refused one kept"
+    );
+    let big = vec![b'x'; 20 * 1024 * 1024 + 1];
+    let (s, v) = upload(
+        &d,
+        &format!("/api/design-systems/{id}/assets"),
+        &[("ok.png", PNG), ("big.png", big.as_slice())],
+    )
+    .await;
+    assert_eq!(s, 400);
+    assert_eq!(v["error"]["code"], "FILE_TOO_LARGE", "{v}");
+    assert_eq!(
+        (
+            &v["error"]["params"]["name"],
+            &v["error"]["params"]["maxMb"]
+        ),
+        (&json!("big.png"), &json!("20")),
+        "{v}"
+    );
+    assert!(
+        !d.data
+            .join("design-systems/my-airbnb/assets/ok.png")
+            .exists(),
+        "the file before the one too large kept"
     );
     // QA-107: Vietnamese names keep their letters, so two of them are two
     // assets, not one `m-u.png` written over the other.

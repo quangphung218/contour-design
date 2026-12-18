@@ -54,6 +54,28 @@ fn a_copy_is_checked_by_its_bytes_as_text() {
     )));
 }
 
+/// The copy's answer in [`reads`] holds the bytes it copied as text: a
+/// file inside the root holding the marker shows in it (written as
+/// numbers, no file read out of the root ever would).
+#[test]
+fn the_copy_read_is_checked_by_its_bytes_as_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("skills/s");
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: s\ndescription: d\n---\nok\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("a/x.md"), od_testkit::tree::MARKER).unwrap();
+    let copy = reads(&dir)
+        .into_iter()
+        .find(|(at, _)| *at == "copy")
+        .unwrap()
+        .1;
+    assert!(leaks(&copy), "{copy}");
+}
+
 /// Every read of the entry `dir`, as text.
 fn reads(dir: &Path) -> Vec<(&'static str, String)> {
     vec![

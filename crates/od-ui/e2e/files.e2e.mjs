@@ -449,11 +449,13 @@ try {
       let release;
       const gate = new Promise((r) => { release = r; });
       let held = false;
+      let heldUrl;
       let passed;
       const through = new Promise((r) => { passed = r; });
       const handler = async (route) => {
         if (held || !putTo(p)(route.request().url(), route.request())) return route.fallback();
         held = true;
+        heldUrl = route.request().url();
         await gate;
         // Straight on (loopback): the context's handler is not asked again.
         await route.continue();
@@ -462,6 +464,7 @@ try {
       await pg.route('**/content/**', handler);
       return {
         reached: () => until(async () => held, `save of ${p} sent`),
+        url: () => heldUrl,
         // Lets it through, then stops holding (after: an unroute while a
         // route waits handles it twice).
         release: async () => { release(); await through; await pg.unroute('**/content/**', handler); },
@@ -531,7 +534,27 @@ try {
     assert.equal(await fileText('notes%20(unsaved%20copy).md'), 'A typed then left\n');
     assert.equal(await fileText('notes.md'), 'agent again\n');
     await page.getByTestId('notice').filter({ hasText: 'notes (unsaved copy).md' }).waitFor();
-    results.twoWriters = 'conflict, reload, save anyway, kept copy';
+
+    // A leaves before its typing was saved: no blur (a script's click
+    // moves no focus), no timer yet. The save the leaving makes asks for a
+    // copy itself: refused, nothing would send it again.
+    await write('leave.md', 'first\n');
+    await row('leave.md').waitFor();
+    await row('leave.md').click();
+    await page.getByTestId('md-mode-editor').click();
+    await until(async () => (await editorA.inputValue()) === 'first\n', 'A opened leave.md');
+    hold = await holdSave(page, 'leave.md');
+    await editorA.fill('A left at once\n');
+    await row('docs/brief.md').evaluate((el) => el.click());
+    await hold.reached();
+    assert.ok(hold.url().includes('onConflict=copy'), `the save made as A left asks for a copy: ${hold.url()}`);
+    assert.equal((await putAnyway('leave.md', 'agent on leave\n')).status, 200);
+    await page.getByTestId('markdown-view').waitFor();
+    await hold.release();
+    await until(async () => (await paths()).includes('leave (unsaved copy).md'), 'copy kept on leaving');
+    assert.equal(await fileText('leave%20(unsaved%20copy).md'), 'A left at once\n');
+    assert.equal(await fileText('leave.md'), 'agent on leave\n');
+    results.twoWriters = 'conflict, reload, save anyway, kept copy (late and on leaving)';
 
     // Sketch: a write from outside shows while nothing is drawn; drawn
     // over a newer copy, the save asks.
