@@ -329,6 +329,7 @@ pub(crate) mod test_hooks {
     }
 
     /// The groups noted for runs of the id `run_id`.
+    #[cfg(unix)]
     pub(crate) fn signaled(run_id: &str) -> Vec<i32> {
         SIGNALED
             .lock()
