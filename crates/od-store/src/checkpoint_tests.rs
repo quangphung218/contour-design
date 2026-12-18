@@ -2167,8 +2167,10 @@ fn an_old_objects_or_turns_that_is_a_link_stops_no_turn() {
         let real = outside.path().join(linked);
         unwrap(fs::rename(legacy.join(linked), &real));
         unwrap(std::os::unix::fs::symlink(&real, legacy.join(linked)));
+        let mate = store_of_mate(&c, folder.path());
         let before = snapshot(outside.path());
         let cut = c.turn(|c| c.put("other.css", b"o{}"));
+        assert!(unwrap(is_moved(&mate)), "{linked}: B of the folder too");
         assert_eq!(snapshot(outside.path()), before, "{linked}: left as it is");
         assert!(
             holds_record(&c.ck(), &cut),
@@ -4400,6 +4402,31 @@ fn second_project(c: &Case, folder: &Path) -> (String, String) {
     (b.id, conv)
 }
 
+/// The store of a second project opened from `folder`, `c`'s folder, with
+/// no turn yet: not there.
+fn store_of_mate(c: &Case, folder: &Path) -> Ck {
+    let mate = c
+        .store
+        .store_of(&second_project(c, folder).0)
+        .unwrap_or_else(|| panic!("no store"));
+    assert!(!mate.dir().exists());
+    mate
+}
+
+/// A project's first look finds no old store in its folder: the store of
+/// every other project of that folder is made and marked too, so an old
+/// store an agent makes there later is never read for any of them.
+/// Guards the mark of the folder where no old store is.
+#[test]
+fn a_first_look_with_no_old_store_marks_every_project_of_the_folder() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let mate = store_of_mate(&c, folder.path());
+    c.turn(|c| c.put("a.css", b"a{}"));
+    assert!(unwrap(is_moved(&c.ck())));
+    assert!(unwrap(is_moved(&mate)), "B of the folder too");
+}
+
 /// Makes `to` (a project and its conversation) the one `c` acts as:
 /// returns the one it acted as.
 fn act_as(c: &mut Case, to: (String, String)) -> (String, String) {
@@ -4585,9 +4612,11 @@ fn a_mark_that_cannot_be_read_reads_no_old_store() {
 #[test]
 fn an_old_folder_that_cannot_be_removed_is_still_marked_moved() {
     use std::os::unix::fs::PermissionsExt;
-    let mut c = Case::new();
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
     let run = c.seeded_turn();
     c.make_legacy();
+    let mate = store_of_mate(&c, folder.path());
     let stuck = c.dir.join(CHECKPOINT_ROOT).join(OBJECTS).join("stuck");
     unwrap(fs::create_dir(&stuck));
     unwrap(fs::write(stuck.join("x"), b"x"));
@@ -4611,6 +4640,7 @@ fn an_old_folder_that_cannot_be_removed_is_still_marked_moved() {
     assert!(holds_record(&c.ck(), &run), "every record moved");
     assert!(c.dir.join(CHECKPOINT_ROOT).exists(), "the folder is left");
     assert!(unwrap(is_moved(&c.ck())));
+    assert!(unwrap(is_moved(&mate)), "B of the folder too");
 }
 
 /// A project folder not there (a disk away) is not marked: its old store
