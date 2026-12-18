@@ -106,12 +106,15 @@ pub fn inject_base(html: &[u8], base_href: &str) -> Vec<u8> {
 /// author element.
 pub const SCAN_HEAD_BYTES: usize = 64 * 1024;
 
+/// A rewriter that only looks: its output goes nowhere.
+type Scanner = HtmlRewriter<'static, fn(&[u8])>;
+
 /// [`inject_base`] for a page read in pieces (one over
 /// [`MAX_INJECT_BYTES`], streamed, never held whole): feed it with
 /// [`write`](Self::write), then [`splice`](Self::splice) says what goes
 /// before the rest of the file.
 pub struct BaseScan {
-    rewriter: Option<HtmlRewriter<'static, fn(&[u8])>>,
+    rewriter: Option<Scanner>,
     found: std::rc::Rc<Cell<bool>>,
     /// The page could not be parsed: [`mentions_base`] decides.
     unparsed: bool,
