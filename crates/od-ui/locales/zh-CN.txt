@@ -52,6 +52,7 @@ RoutineUpdateFailed = 无法更新自动化：{0}
 RoutineRunFailed = 无法运行自动化：{0}
 AgentDetectFailed = 无法检查代理：{0}
 McpSignInFailed = 无法开始登录：{0}
+McpLoadFailed = 无法加载 MCP 服务器：{0}。加载完成前无法添加或保存。
 ReportIssueFailed = 无法准备问题报告：{0}
 MediaQueueFailed = 无法开始生成：{0}
 ScreenshotAttachFailed = 无法附加截图：{0}

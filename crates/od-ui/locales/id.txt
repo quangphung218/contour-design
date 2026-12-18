@@ -52,6 +52,7 @@ RoutineUpdateFailed = Tidak dapat memperbarui otomatisasi: {0}
 RoutineRunFailed = Tidak dapat menjalankan otomatisasi: {0}
 AgentDetectFailed = Tidak dapat memeriksa agen: {0}
 McpSignInFailed = Tidak dapat memulai proses masuk: {0}
+McpLoadFailed = Tidak dapat memuat server MCP: {0}. Tidak ada yang bisa ditambahkan atau disimpan sampai server dimuat.
 ReportIssueFailed = Tidak dapat menyiapkan laporan masalah: {0}
 MediaQueueFailed = Tidak dapat memulai pembuatan: {0}
 ScreenshotAttachFailed = Gagal melampirkan screenshot: {0}

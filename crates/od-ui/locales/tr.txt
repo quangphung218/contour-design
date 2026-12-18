@@ -52,6 +52,7 @@ RoutineUpdateFailed = Otomasyon güncellenemedi: {0}
 RoutineRunFailed = Otomasyon çalıştırılamadı: {0}
 AgentDetectFailed = Ajan denetlenemedi: {0}
 McpSignInFailed = Oturum açma başlatılamadı: {0}
+McpLoadFailed = MCP sunucuları yüklenemedi: {0}. Yüklenene kadar hiçbir şey eklenemez veya kaydedilemez.
 ReportIssueFailed = Sorun raporu hazırlanamadı: {0}
 MediaQueueFailed = Üretim başlatılamadı: {0}
 ScreenshotAttachFailed = Ekran görüntüsü eklenemedi: {0}

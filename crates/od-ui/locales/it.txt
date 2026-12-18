@@ -52,6 +52,7 @@ RoutineUpdateFailed = Impossibile aggiornare l'automazione: {0}
 RoutineRunFailed = Impossibile eseguire l'automazione: {0}
 AgentDetectFailed = Impossibile verificare l'agente: {0}
 McpSignInFailed = Impossibile avviare l'accesso: {0}
+McpLoadFailed = Impossibile caricare i server MCP: {0}. Non è possibile aggiungere o salvare nulla finché non vengono caricati.
 ReportIssueFailed = Impossibile preparare la segnalazione: {0}
 MediaQueueFailed = Impossibile avviare la generazione: {0}
 ScreenshotAttachFailed = Impossibile allegare lo screenshot: {0}
