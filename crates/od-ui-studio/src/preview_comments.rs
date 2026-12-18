@@ -297,46 +297,68 @@ pub fn draft_slide_shown(on: Option<u32>, shown: Option<u32>, count: Option<u32>
     }
 }
 
+/// Whether an anchor picked on page `on` (`None`: its tag not known) is a
+/// place on page `page`, the one a move reads.
+fn on_page(on: Option<&str>, page: &str) -> bool {
+    on.is_none_or(|on| on == page)
+}
+
 /// `file`'s draft, by id, and the anchors it holds on the deck's slides
-/// (its element, then the one waiting), for a move of the slides to say
-/// where they go (`MoveSlideRequest::anchors`).
-pub fn draft_anchors(drafts: &CommentDrafts, file: &str) -> Option<(u64, Vec<SlideAnchor>)> {
+/// (its element, then the one waiting), for a move of the slides of page
+/// `page` (the tag it reads) to say where they go
+/// (`MoveSlideRequest::anchors`). Only those picked on that page: one
+/// picked on another (shown before a Restore, an agent's turn) is a place
+/// on that page, not this one; it keeps its page, and the daemon takes it
+/// to its slide on the page on disk when it is sent, this move included.
+pub fn draft_anchors(
+    drafts: &CommentDrafts,
+    file: &str,
+    page: &str,
+) -> Option<(u64, Vec<SlideAnchor>)> {
     let d = drafts.get(file)?;
-    let anchor = |picked: &Picked, slide: Option<u32>| {
-        slide.map(|slide| SlideAnchor {
-            slide,
-            selector: picked.selector.clone(),
-        })
+    let anchor = |picked: &Picked, slide: Option<u32>, on: Option<&str>| {
+        slide
+            .filter(|_| on_page(on, page))
+            .map(|slide| SlideAnchor {
+                slide,
+                selector: picked.selector.clone(),
+            })
     };
-    let anchors: Vec<SlideAnchor> = anchor(&d.picked, d.slide)
+    let anchors: Vec<SlideAnchor> = anchor(&d.picked, d.slide, d.page.as_deref())
         .into_iter()
-        .chain(d.waiting.as_ref().and_then(|w| anchor(&w.picked, w.slide)))
+        .chain(
+            d.waiting
+                .as_ref()
+                .and_then(|w| anchor(&w.picked, w.slide, w.page.as_deref())),
+        )
         .collect();
     (!anchors.is_empty()).then_some((d.id, anchors))
 }
 
 /// The draft `id` once the slides of its file moved: each anchor `sent`
-/// ([`draft_anchors`]) it still holds (not picked again meanwhile) takes
-/// the place the daemon answered (`got`, in the same order), a place on
-/// the page the move wrote (tagged `page`). One that cannot follow its
-/// slide (no selector) waits for its element picked again, as one not
-/// found. False when nothing changed.
+/// ([`draft_anchors`], places on page `before`) it still holds (not picked
+/// again meanwhile, nor one of another page not sent) takes the place the
+/// daemon answered (`got`, in the same order), a place on the page the
+/// move wrote (tagged `page`). One that cannot follow its slide (no
+/// selector) waits for its element picked again, as one not found. False
+/// when nothing changed.
 pub fn follow_moved_draft(
     drafts: &mut CommentDrafts,
     id: u64,
     sent: &[SlideAnchor],
     got: &[SlideAnchor],
+    before: &str,
     page: &str,
 ) -> bool {
     let Some(d) = draft_by_id_mut(drafts, id) else {
         return false;
     };
-    let holds = |picked: &Picked, slide: Option<u32>, a: &SlideAnchor| {
-        slide == Some(a.slide) && picked.selector == a.selector
+    let holds = |picked: &Picked, slide: Option<u32>, on: Option<&str>, a: &SlideAnchor| {
+        on_page(on, before) && slide == Some(a.slide) && picked.selector == a.selector
     };
     let (mut own, mut waiting, mut changed) = (false, false, false);
     for (s, g) in sent.iter().zip(got) {
-        if !own && holds(&d.picked, d.slide, s) {
+        if !own && holds(&d.picked, d.slide, d.page.as_deref(), s) {
             own = true;
             changed |= s != g;
             d.slide = Some(g.slide);
@@ -348,7 +370,7 @@ pub fn follow_moved_draft(
         } else if let Some(w) = d
             .waiting
             .as_mut()
-            .filter(|w| !waiting && holds(&w.picked, w.slide, s))
+            .filter(|w| !waiting && holds(&w.picked, w.slide, w.page.as_deref(), s))
         {
             waiting = true;
             changed |= s != g;
@@ -675,6 +697,9 @@ fn add_comment(
         ctx.base(),
     );
     sends.update_value(|s| s.begin(&session));
+    // A load read while the comment is made would answer the list without
+    // it, and take it off again once shown.
+    ctx.begin_comment_write(|_| {});
     let work = async move {
         let res = api::post::<_, CommentResponse>(&path, &req).await;
         if sends.try_update_value(|s| s.end(&session)) == Some(true) {
@@ -690,12 +715,14 @@ fn add_comment(
                 ctx.refresh_files();
             }
             ctx.comments.update(|c| c.push(r.comment));
+            ctx.end_comment_write();
             // Sent: nothing left to ask about, shown or not, but images
             // or words that came meanwhile.
             ctx.comment_drafts
                 .update(|d| sent_draft(d, id, &note, &sent));
         }
         Err(e) => {
+            ctx.end_comment_write();
             set_sending(false);
             let why = ctx.failed_to(T::CommentFailed, &e);
             if draft.alive() {
@@ -1230,13 +1257,13 @@ mod draft_tests {
             Some("p0"),
             None,
         );
-        let (id, sent) = draft_anchors(&drafts, "deck.html").expect("on slides");
+        let (id, sent) = draft_anchors(&drafts, "deck.html", "p0").expect("on slides");
         assert_eq!(sent, [a(3, &h1(4)), a(0, &h1(1))]);
-        assert!(draft_anchors(&drafts, "other.html").is_none());
+        assert!(draft_anchors(&drafts, "other.html", "p0").is_none());
 
         // Slide 4 dragged to place 2: the daemon answers where they are.
         let got = [a(1, &h1(2)), a(0, &h1(1))];
-        assert!(follow_moved_draft(&mut drafts, id, &sent, &got, "p1"));
+        assert!(follow_moved_draft(&mut drafts, id, &sent, &got, "p0", "p1"));
         let d = &drafts["deck.html"];
         // Sent now, it goes with slide index 1 (the comment's `slide_index`)
         // on the page the move wrote: the daemon takes it no further.
@@ -1266,7 +1293,7 @@ mod draft_tests {
             None,
             None,
         );
-        let (id, sent) = draft_anchors(&drafts, "deck.html").unwrap();
+        let (id, sent) = draft_anchors(&drafts, "deck.html", "p0").unwrap();
         pick_draft(
             &mut drafts,
             "deck.html",
@@ -1280,6 +1307,7 @@ mod draft_tests {
             id,
             &sent,
             &[a(1, &h1(2))],
+            "p0",
             "p1"
         ));
         assert_eq!(drafts["deck.html"].slide, Some(4));
@@ -1299,12 +1327,13 @@ mod draft_tests {
             None,
             None,
         );
-        let (id, sent) = draft_anchors(&drafts, "deck.html").unwrap();
+        let (id, sent) = draft_anchors(&drafts, "deck.html", "p0").unwrap();
         assert!(follow_moved_draft(
             &mut drafts,
             id,
             &sent,
             &[a(1, "")],
+            "p0",
             "p1"
         ));
         let d = &drafts["deck.html"];
@@ -1316,7 +1345,154 @@ mod draft_tests {
         // A draft on no deck has no anchor.
         let mut drafts = CommentDrafts::new();
         pick_draft(&mut drafts, "a.html", picked("h1"), None, None, None);
-        assert!(draft_anchors(&drafts, "a.html").is_none());
+        assert!(draft_anchors(&drafts, "a.html", "p0").is_none());
+    }
+
+    /// A draft picked on the page shown before a Restore (or an agent's
+    /// turn): its slide and selector are places on that page. A move reads
+    /// the page on disk, so they are not sent with it (the daemon would
+    /// read them there, on another slide); the draft keeps its page, and
+    /// the daemon takes it to its slide on the page on disk when it is
+    /// sent, the move included.
+    #[test]
+    fn a_draft_of_another_page_is_not_moved_with_the_slides() {
+        let h1 = |n: u32| format!("section:nth-of-type({n}) > h1");
+        let a = |slide: u32, selector: &str| SlideAnchor {
+            slide,
+            selector: selector.to_owned(),
+        };
+        let mut drafts = CommentDrafts::new();
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(2)),
+            Some(1),
+            Some("p1"),
+            None,
+        );
+        typed(&mut drafts, "deck.html", "Footer", &[]);
+        // Restored to p0: the move reads p0, the draft was picked on p1.
+        assert!(draft_anchors(&drafts, "deck.html", "p0").is_none());
+        assert!(draft_anchors(&drafts, "deck.html", "p1").is_some());
+
+        // An element picked on p0 waits beside it: only that one goes.
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(1)),
+            Some(0),
+            Some("p0"),
+            None,
+        );
+        let (id, sent) = draft_anchors(&drafts, "deck.html", "p0").unwrap();
+        assert_eq!(sent, [a(0, &h1(1))]);
+        // Its own anchor has the same place as the one sent: still not
+        // the one the answer is for.
+        let mut same = drafts.clone();
+        same.get_mut("deck.html")
+            .unwrap()
+            .waiting
+            .as_mut()
+            .unwrap()
+            .picked = picked(&h1(2));
+        same.get_mut("deck.html")
+            .unwrap()
+            .waiting
+            .as_mut()
+            .unwrap()
+            .slide = Some(1);
+        let (sid, ssent) = draft_anchors(&same, "deck.html", "p0").unwrap();
+        assert!(follow_moved_draft(
+            &mut same,
+            sid,
+            &ssent,
+            &[a(2, &h1(3))],
+            "p0",
+            "p2"
+        ));
+        let d = &same["deck.html"];
+        assert_eq!(
+            (d.slide, d.page.as_deref()),
+            (Some(1), Some("p1")),
+            "its own stays"
+        );
+        let w = d.waiting.as_ref().unwrap();
+        assert_eq!((w.slide, w.page.as_deref()), (Some(2), Some("p2")));
+
+        // Slide 1 moved down: the waiting one follows, the draft's own
+        // place and page stay, as sent later (`pageTag` p1).
+        assert!(follow_moved_draft(
+            &mut drafts,
+            id,
+            &sent,
+            &[a(1, &h1(2))],
+            "p0",
+            "p2"
+        ));
+        let d = &drafts["deck.html"];
+        assert_eq!(
+            (d.slide, d.picked.selector.as_str(), d.page.as_deref()),
+            (Some(1), h1(2).as_str(), Some("p1"))
+        );
+        assert_eq!(
+            comment_request("deck.html", d, "x").page_tag.as_deref(),
+            Some("p1")
+        );
+        let w = d.waiting.as_ref().unwrap();
+        assert_eq!((w.slide, w.page.as_deref()), (Some(1), Some("p2")));
+
+        // The other way round: its own on the page read goes, the waiting
+        // one of the page before stays where and on what it was picked.
+        let mut drafts = CommentDrafts::new();
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(2)),
+            Some(1),
+            Some("p0"),
+            None,
+        );
+        typed(&mut drafts, "deck.html", "Footer", &[]);
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(1)),
+            Some(0),
+            Some("p1"),
+            None,
+        );
+        let (id, sent) = draft_anchors(&drafts, "deck.html", "p0").unwrap();
+        assert_eq!(sent, [a(1, &h1(2))]);
+        assert!(follow_moved_draft(
+            &mut drafts,
+            id,
+            &sent,
+            &[a(0, &h1(1))],
+            "p0",
+            "p2"
+        ));
+        let d = &drafts["deck.html"];
+        assert_eq!((d.slide, d.page.as_deref()), (Some(0), Some("p2")));
+        let w = d.waiting.as_ref().unwrap();
+        assert_eq!(
+            (w.slide, w.page.as_deref()),
+            (Some(0), Some("p1")),
+            "the waiting one stays"
+        );
+
+        // A page not known when picked (the tag still being read): taken as
+        // a place on the page the move reads, as before.
+        let mut drafts = CommentDrafts::new();
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(2)),
+            Some(1),
+            None,
+            None,
+        );
+        let (_, sent) = draft_anchors(&drafts, "deck.html", "p0").unwrap();
+        assert_eq!(sent, [a(1, &h1(2))]);
     }
 
     #[test]
