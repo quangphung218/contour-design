@@ -25,8 +25,9 @@
 //! start, end, undo or redo of a project moves it ([`Store::checkpoint_store`]): each
 //! blob and record is copied, checked, and only then the old folder goes.
 //! A read (`GET …/checkpoint`) moves nothing: it reads the old record. Once
-//! moved, or found absent, the project's store is marked [`MOVED`] and the
-//! old folder is never read again (it is where an agent writes).
+//! moved, or found absent, the store of every project opened from that
+//! folder is marked [`MOVED`] and the old folder is never read again (it is
+//! where an agent writes).
 //!
 //! When a run starts ([`Store::begin_checkpoint`]) the project's files are
 //! stamped (size, mtime, ctime, inode) and each one not stamped alike in
@@ -80,7 +81,7 @@ use od_contracts::{
 use od_fs::at::{Dir, Kind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
@@ -3132,20 +3133,29 @@ fn is_moved(ck: &Ck) -> std::io::Result<bool> {
 }
 
 /// Marks the project's own store `ck` [`MOVED`]: an empty file, made new
-/// in its folder, which it never makes (one not there has no turn to
-/// keep apart). One not made is logged: the next call looks at the old
-/// folder again.
-fn mark_moved(ck: &Ck) {
-    let made = Dir::open(&ck.base, Path::new(&ck.prefix)).and_then(|dir| {
-        match dir.new_file(OsStr::new(MOVED)) {
-            Ok(file) => {
-                drop(file);
-                sync_folder(&dir, false);
-                Ok(())
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(e),
+/// in its folder. With `make` the folder is made first where it is not
+/// there (another project of the folder with no turn yet: an old record
+/// planted later for one of its runs must not move); else one not there
+/// is not made (the moving project's store, made by a start: an undo or
+/// redo makes none). One not made is logged: the next call looks at the
+/// old folder again.
+fn mark_moved(ck: &Ck, make: bool) {
+    let open = if make {
+        Dir::open_made_each(&ck.base, Path::new(&ck.prefix), |parent| {
+            sync_folder(parent, false);
+            Ok(())
+        })
+    } else {
+        Dir::open(&ck.base, Path::new(&ck.prefix))
+    };
+    let made = open.and_then(|dir| match dir.new_file(OsStr::new(MOVED)) {
+        Ok(file) => {
+            drop(file);
+            sync_folder(&dir, false);
+            Ok(())
         }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
     });
     if let Err(e) = made {
         tracing::warn!(error = %e, "the checkpoint store cannot be marked moved");
@@ -3232,10 +3242,11 @@ impl Store {
     /// once every record is in does the old folder go: the entries
     /// Contour made in it, then the folder if nothing else is left. An old
     /// store or `turns` that is a link is never read or removed.
-    /// Once every record is in, or there was no old store, the project's
-    /// own store is marked [`MOVED`]: no later call reads the old folder.
+    /// Once every record is in, or there was no old store, the store of
+    /// every project of the folder is marked [`MOVED`]
+    /// ([`Self::mark_folder_moved`]): no later call reads the old folder.
     /// While a record waits, or the old folder cannot be read now (the
-    /// project's folder away, `turns` not to be opened), it is not marked.
+    /// project's folder away, `turns` not to be opened), none is marked.
     fn adopt(
         &self,
         project_id: &str,
@@ -3255,7 +3266,7 @@ impl Store {
             Ok(Ok(Some(Kind::Dir))) => {}
             // None, a link, a file: nothing of ours to move, ever.
             Ok(Ok(_)) => {
-                mark_moved(&ck);
+                self.mark_folder_moved(project_id, project, &BTreeSet::new());
                 return Ok(());
             }
             Ok(Err(_)) => return Err(NoCheckpoint::Error),
@@ -3276,7 +3287,7 @@ impl Store {
                         .map(|d| d.kind_of(OsStr::new(TURNS))),
                     Ok(Ok(Some(Kind::Link)))
                 ) {
-                    mark_moved(&ck);
+                    self.mark_folder_moved(project_id, project, &BTreeSet::new());
                 }
                 return Ok(());
             }
@@ -3293,6 +3304,8 @@ impl Store {
         // A record with a blob not to be read whole now waits in the old
         // store, which then stays; the others move, and new turns go on.
         let mut waiting = false;
+        // Each project a record went to: marked with the one moving.
+        let mut owners = BTreeSet::new();
         for run in runs {
             if Instant::now() > deadline {
                 return Err(NoCheckpoint::Slow);
@@ -3380,6 +3393,7 @@ impl Store {
             }
             objects.flush();
             write_record(&ck, &record).map_err(|_| NoCheckpoint::Error)?;
+            owners.insert(owner);
         }
         if waiting {
             return Ok(());
@@ -3392,7 +3406,7 @@ impl Store {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     tracing::warn!(error = %e, "the old checkpoint folder cannot be removed");
                     // Its records are all in: what is left is never read.
-                    mark_moved(&ck);
+                    self.mark_folder_moved(project_id, project, &owners);
                     return Ok(());
                 }
                 _ => {}
@@ -3402,8 +3416,40 @@ impl Store {
         if let Err(e) = fs::remove_dir(project.join(CHECKPOINT_ROOT)) {
             tracing::info!(error = %e, "the old checkpoint folder holds other files: left");
         }
-        mark_moved(&ck);
+        self.mark_folder_moved(project_id, project, &owners);
         Ok(())
+    }
+
+    /// Marks [`MOVED`] the store of `moving`, of each project in `owners`
+    /// (a record of the old store went to it) and of every other project
+    /// opened from the same folder `project`: the old store is the
+    /// folder's, so once its move is done none of them reads it again.
+    /// Else an agent of one project could plant there a record for a run
+    /// of another, whose Undo would then write the agent's bytes. Called
+    /// only once no record waits. A project the database cannot list now
+    /// is not marked (its next call looks again); `owners` are marked all
+    /// the same.
+    fn mark_folder_moved(&self, moving: &str, project: &Path, owners: &BTreeSet<String>) {
+        let mut marked = owners.clone();
+        marked.insert(moving.to_owned());
+        match self.list_projects() {
+            Ok(all) => marked.extend(
+                all.into_iter()
+                    .filter(|p| {
+                        self.project_root(p)
+                            .is_ok_and(|root| root.dir.as_path() == project)
+                    })
+                    .map(|p| p.id),
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e, "the projects of the folder cannot be listed: only the moving one is marked");
+            }
+        }
+        for id in &marked {
+            if let Some(ck) = self.store_of(id) {
+                mark_moved(&ck, id != moving);
+            }
+        }
     }
 
     /// The project an old record goes to: the one it names when that one

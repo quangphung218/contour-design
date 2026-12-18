@@ -12,7 +12,7 @@ All notable changes to Contour are recorded here. The format follows
 
 - Compare and Keep ignore turn files an agent planted in the project's old `.checkpoints` folder; Undo waits for a turn that just began.
 - Moving the old `.checkpoints` folder never writes over another turn's undo, and a database error keeps the folder until the next turn.
-- Once the old `.checkpoints` folder has moved, Contour never reads it again, so files an agent puts there later cannot change Undo or Redo.
+- Once the old `.checkpoints` folder moves, every project opened from it stops reading it, so files an agent puts there cannot change Undo or Redo.
 - Keeping a version after its question about files left now closes Compare, or names only files changed since, with a line that it kept.
 - Compare at phone width keeps the B switch inside the dialog, and switching A or B closes an open Keep question (Refs #602).
 
