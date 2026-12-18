@@ -74,8 +74,11 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
     the bytes shown, `PUT` needs `If-Match` (412 when changed, 428 when missing), compared again under the root's lock
     right before the rename. Every write or delete under a user root goes through `od_fs::user_store` (`Guard::*`),
     follows no link below the entry, and makes new folders new. An unreadable `MEMORY.md` or `config.json` is not a
-    missing one: memory stays off for it.
+    missing one: memory stays off for it. An unreadable `.sent-names.json` of a design system refuses an upload and
+    a copy (409 `FileUnreadable`), and a delete leaves it.
     - `tests/put_reads_if_match.rs` (scan), `tests/form_cas.rs`, `tests/linked_entries.rs`, `src/cas.rs::tests`
+    - `src/routes/library/design_systems.rs::unreadable_sent_names_are_never_written_over`,
+      `tests/library.rs::design_system_sent_names_that_cannot_be_read_are_never_written_over`
     - `tests/user_file_writes.rs` (scan: rules `fs`, `swap`, `pid`; `ZONE`, `KEPT`), `../od-content/tests/planted_links.rs`,
       `../od-content/tests/hostile_save.rs`, `../od-store/tests/memory_files.rs`
     - `../od-fs/src/user_store_tests.rs::a_new_file_never_replaces_one_made_after_the_read`, `::recover_removes_only_what_it_made`,

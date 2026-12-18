@@ -137,7 +137,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       a copy that does not match) writes nothing for its turn and leaves the old store whole. A `GET` and start-up move
       nothing. An old blob is read under the old limit (512 MB, not 25 MB). One not there, a link, a folder or no file
       is left (no undo ever read it). One that cannot be read whole now (no permission, past the limit) makes its
-      record wait: the old store stays, new turns keep their checkpoint, and that record is not hashed again. A `turns`
+      record wait: the old store stays, new turns keep their checkpoint, and that record is not hashed again. A record
+      that cannot be read whole now waits the same way; one that is a link, a FIFO or no record is left. A `turns`
       that is a link is never read. The old store is in the project's folder, where an agent writes: a record of a run
       its project never asked, and a keep turn, are never listed, read as a point or moved; a manifest a record names
       there is never read (`NoManifest`) and is dropped from the record on the move. A record is read only from the
@@ -165,6 +166,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `::an_old_folder_that_cannot_be_removed_is_still_marked_moved`, `::a_project_folder_away_is_not_marked_moved`,
       `::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
       `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on`,
+      `::an_old_record_that_cannot_be_read_waits_and_the_old_store_stays`,
       `::an_old_blob_that_is_a_link_or_a_fifo_is_left_and_the_move_finishes`, `::an_old_objects_or_turns_that_is_a_link_stops_no_turn`,
       `::a_record_planted_in_an_old_store_is_no_point`, `::a_keep_planted_in_an_old_store_is_never_finished`,
       `::probe_old_record_body_names_unasked_run`, `::probe_old_record_named_for_one_run_holding_another`,

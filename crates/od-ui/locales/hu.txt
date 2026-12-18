@@ -52,6 +52,7 @@ RoutineUpdateFailed = Nem sikerült frissíteni az automatizálást: {0}
 RoutineRunFailed = Nem sikerült futtatni az automatizálást: {0}
 AgentDetectFailed = Nem sikerült ellenőrizni az agentet: {0}
 McpSignInFailed = Nem sikerült elindítani a bejelentkezést: {0}
+McpLoadFailed = Nem sikerült betölteni az MCP-szervereket: {0}. Amíg be nem töltődnek, semmit nem lehet hozzáadni vagy menteni.
 ReportIssueFailed = Nem sikerült előkészíteni a hibajelentést: {0}
 MediaQueueFailed = Nem sikerült elindítani a generálást: {0}
 ScreenshotAttachFailed = Nem sikerült csatolni a képernyőképet: {0}

@@ -52,6 +52,7 @@ RoutineUpdateFailed = Die Automatisierung konnte nicht aktualisiert werden: {0}
 RoutineRunFailed = Die Automatisierung konnte nicht ausgeführt werden: {0}
 AgentDetectFailed = Der Agent konnte nicht geprüft werden: {0}
 McpSignInFailed = Die Anmeldung konnte nicht gestartet werden: {0}
+McpLoadFailed = Die MCP-Server konnten nicht geladen werden: {0}. Bis sie geladen sind, kann nichts hinzugefügt oder gespeichert werden.
 ReportIssueFailed = Der Fehlerbericht konnte nicht vorbereitet werden: {0}
 MediaQueueFailed = Die Generierung konnte nicht gestartet werden: {0}
 ScreenshotAttachFailed = Der Screenshot konnte nicht angehängt werden: {0}

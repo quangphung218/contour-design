@@ -171,8 +171,9 @@ fn McpCatalog(list: McpServers) -> impl IntoView {
         let mut server = entry["server"].clone();
         server["id"] = json!(id);
         server["enabled"] = json!(true);
-        list.add(server);
-        state.set(Some(Ok(tf(T::McpAdded, &[&id]))));
+        if list.add(server) {
+            state.set(Some(Ok(tf(T::McpAdded, &[&id]))));
+        }
     };
     view! {
         <section class="settings-section" data-testid="mcp-catalog">

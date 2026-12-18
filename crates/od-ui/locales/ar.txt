@@ -52,6 +52,7 @@ RoutineUpdateFailed = تعذّر تحديث الأتمتة: {0}
 RoutineRunFailed = تعذّر تشغيل الأتمتة: {0}
 AgentDetectFailed = تعذّر التحقق من الوكيل: {0}
 McpSignInFailed = تعذّر بدء تسجيل الدخول: {0}
+McpLoadFailed = تعذّر تحميل خوادم MCP: {0}. لا يمكن إضافة أو حفظ شيء حتى يتم تحميلها.
 ReportIssueFailed = تعذّر تجهيز تقرير المشكلة: {0}
 MediaQueueFailed = تعذّر بدء الإنشاء: {0}
 ScreenshotAttachFailed = تعذّر إرفاق لقطة الشاشة: {0}
