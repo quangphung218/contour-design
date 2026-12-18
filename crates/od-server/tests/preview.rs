@@ -330,10 +330,9 @@ async fn raw_bridge_skips_html_over_2_mib_but_gives_it_its_scope() {
         r.header("content-security-policy"),
         Some(od_preview::RAW_CSP)
     );
-    assert_eq!(
-        r.header("content-length"),
-        Some(r.body.len().to_string().as_str())
-    );
+    // A length from the file's size would cut the answer short if an
+    // agent wrote the file meanwhile.
+    assert_eq!(r.header("content-length"), None);
     let html = r.text();
     assert!(!html.contains("data-od-bridge"), "no bridge");
     let href = preview_base(&html).expect("a base into the scope");
@@ -414,10 +413,13 @@ async fn a_bridged_load_that_serves_no_page_keeps_no_scope() {
             2 => format!("a%20b{i}"),
             _ => "x".repeat(129 + i),
         };
+        let query = if i % 2 == 0 {
+            format!("bridge=1&key={i:08}")
+        } else {
+            "still=1".to_owned()
+        };
         let r = a
-            .get(&format!(
-                "/api/projects/{id}/raw/index.html?bridge=1&key={i:08}"
-            ))
+            .get(&format!("/api/projects/{id}/raw/index.html?{query}"))
             .await;
         assert!(r.status.is_client_error(), "{id}: {}", r.status);
     }
@@ -431,6 +433,9 @@ async fn a_bridged_load_that_serves_no_page_keeps_no_scope() {
     a.write(&id, "app.js", "window.app=1").await;
     let big = format!("<html><body>{}</body></html>", "x".repeat(2 * 1024 * 1024));
     std::fs::write(a.data.join("projects").join(&id).join("big.html"), &big).unwrap();
+    // A blank cover (a page over 5 MiB) loads nothing from the project.
+    let huge = "x".repeat(usize::try_from(od_preview::still::MAX_STILL_BYTES).unwrap() + 1);
+    std::fs::write(a.data.join("projects").join(&id).join("huge.html"), huge).unwrap();
     for (query, file, status) in [
         ("bridge=1", "missing.html", StatusCode::NOT_FOUND),
         ("still=1", "missing.html", StatusCode::NOT_FOUND),
@@ -438,6 +443,7 @@ async fn a_bridged_load_that_serves_no_page_keeps_no_scope() {
         ("bridge=1", "app.js", StatusCode::OK),
         ("still=1", "app.js", StatusCode::OK),
         ("v=1", "big.html", StatusCode::OK),
+        ("still=1", "huge.html", StatusCode::OK),
     ] {
         let r = a
             .get(&format!("/api/projects/{id}/raw/{file}?{query}"))
@@ -452,6 +458,12 @@ async fn a_bridged_load_that_serves_no_page_keeps_no_scope() {
 
     a.write(&id, "index.html", DECK).await;
     a.write(&id, "deck/index.html", DECK).await;
+    for _ in 0..50 {
+        let r = a
+            .get(&format!("/api/projects/{id}/raw/index.html?still=1"))
+            .await;
+        assert!(preview_base(&r.text()).is_some());
+    }
     for (file, query, bridge) in [
         ("index.html", "bridge=1", Some("injected")),
         ("index.html", "bridge=1", Some("injected")),
@@ -716,10 +728,34 @@ async fn a_still_page_resolves_its_assets_through_the_projects_scope() {
             )),
             "{html}"
         );
+        assert_eq!(html.matches("<base").count(), 1, "{html}");
         let font = null_origin(&a, &format!("{href}font.woff2")).await;
         assert_eq!(font.status, StatusCode::OK);
         assert_eq!(font.header("access-control-allow-origin"), Some("*"));
     }
+    // A folder whose name a URL must escape: the base names it escaped,
+    // and a font up one folder from the page resolves through the scope.
+    let dir = a.data.join("projects").join(&id).join("My #1");
+    std::fs::create_dir_all(dir.join("sub dir")).unwrap();
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    std::fs::write(
+        dir.join("sub dir/index.html"),
+        cover.replace("url(font.woff2)", "url(../fonts/a.woff2)"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("fonts/a.woff2"), "wOF2").unwrap();
+    let html = a
+        .get(&format!(
+            "/api/projects/{id}/raw/My%20%231/sub%20dir/index.html?still=1"
+        ))
+        .await
+        .text();
+    let href = preview_base(&html).expect("a base into the scope");
+    assert!(href.ends_with("/My%20%231/sub%20dir/"), "{href}");
+    let up = href.trim_end_matches("sub%20dir/");
+    let font = null_origin(&a, &format!("{up}fonts/a.woff2")).await;
+    assert_eq!(font.status, StatusCode::OK, "{up}");
+    assert_eq!(font.header("access-control-allow-origin"), Some("*"));
     let own = "<head><base href=\"assets/\"></head><h1>Own</h1><script>x()</script>";
     a.write(&id, "own.html", own).await;
     let body = a

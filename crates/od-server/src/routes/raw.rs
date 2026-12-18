@@ -344,7 +344,8 @@ async fn still_page(
 /// into its first bytes, so its fonts and module scripts load in the
 /// sandboxed frame as a bridged page's do. A page with a `<base href>` of
 /// its own keeps it. The bytes are not the file's: no validators, no
-/// ranges, not stored.
+/// ranges, not stored. No `Content-Length` either: one from the size read
+/// before would cut the answer short if an agent wrote the file meanwhile.
 async fn large_page(
     file: od_contracts::ProjectFile,
     full: &std::path::Path,
@@ -378,14 +379,12 @@ async fn large_page(
     .await
     .map_err(|e| ApiErr::internal(format!("worker failed: {e}")))?
     .map_err(io)?;
-    let len = head.len() as u64 + rest;
     let first = futures_util::stream::once(async move {
         Ok::<_, std::io::Error>(axum::body::Bytes::from(head))
     });
     let tail = ReaderStream::new(tokio::fs::File::from_std(handle).take(rest));
     Response::builder()
         .header(header::CONTENT_TYPE, file.mime)
-        .header(header::CONTENT_LENGTH, len)
         .header(header::CONTENT_SECURITY_POLICY, od_preview::RAW_CSP)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store")

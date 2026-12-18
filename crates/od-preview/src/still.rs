@@ -2,7 +2,9 @@
 //! `<script>` elements taken out. The thumbnail frame is a sandbox that
 //! runs no script anyway, but it logs a console error for each one it
 //! blocks (UI-020). The page keeps its own URL and response headers (the
-//! no-network CSP), so its relative assets load as before.
+//! no-network CSP); the daemon adds a `<base href>` into the project's
+//! preview scope (`inject::inject_base`), so its relative assets, fonts
+//! too, load in the sandboxed frame.
 
 /// Pages larger than this (bytes) get a blank cover: stripping one means
 /// holding it whole, for every cover on screen.

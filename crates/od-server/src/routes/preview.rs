@@ -5,7 +5,9 @@
 //!   under the strict preview CSP.
 //! - `GET /api/projects/:id/raw/<path>?bridge=1` (and the scoped route with
 //!   the same query) returns HTML ≤ 2 MiB with the bridge injected; `raw`
-//!   also gets a `<base href>` pointing at the project's live scope.
+//!   also gets a `<base href>` pointing at the project's live scope. A
+//!   larger page, one the bridge cannot go in and a still page (`still=1`)
+//!   get that `<base href>` alone (`raw.rs`).
 //!   `raw?bridge=1&key=<id>` also hands the bridge a fresh edit key the
 //!   first time `<id>` is served; `POST /api/projects/:id/edit-keys/<id>`
 //!   gives it to the host, once (see `od_preview::edit_key`).

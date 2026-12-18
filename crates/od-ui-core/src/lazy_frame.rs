@@ -7,7 +7,9 @@
 //! A cover runs no script (`sandbox=""`) and cannot be focused or clicked.
 //! It loads the page with `still=1`: the daemon leaves its scripts out,
 //! which the sandbox would block with a console error each (UI-020), and
-//! keeps the page's own URL and no-network CSP.
+//! keeps the page's own URL and no-network CSP. A project's page resolves
+//! its relative URLs under the project's preview scope (a `<base href>` the
+//! daemon puts in), so its fonts load in the sandboxed frame.
 
 use leptos::prelude::*;
 use send_wrapper::SendWrapper;
