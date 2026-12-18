@@ -1578,7 +1578,7 @@ fn turns_folder(ck: &Ck) -> Folder {
 /// not read: else a move would write it over that run's record.
 fn read_record(ck: &Ck, run_id: &str) -> Result<Record> {
     match found_record(ck, run_id) {
-        FoundRecord::Read(record) => Ok(record),
+        FoundRecord::Read(record) => Ok(*record),
         FoundRecord::Missing => Err(StoreError::CheckpointNotFound),
         FoundRecord::Left | FoundRecord::Waits => Err(StoreError::TurnNotUndoable("linked")),
     }
@@ -1588,7 +1588,7 @@ fn read_record(ck: &Ck, run_id: &str) -> Result<Record> {
 #[derive(Debug)]
 enum FoundRecord {
     Missing,
-    Read(Record),
+    Read(Box<Record>),
     /// Never one Contour wrote, now or later: a link, a folder, a FIFO, a
     /// `turns` that is a link, bytes that are not a record, or a record
     /// that names another run.
@@ -1625,7 +1625,7 @@ fn found_record(ck: &Ck, run_id: &str) -> FoundRecord {
         Err(_) => return FoundRecord::Waits,
     };
     match serde_json::from_slice::<Record>(&read.bytes) {
-        Ok(record) if record.run_id == run_id => FoundRecord::Read(record),
+        Ok(record) if record.run_id == run_id => FoundRecord::Read(Box::new(record)),
         _ => FoundRecord::Left,
     }
 }
@@ -3527,7 +3527,7 @@ impl Store {
             // large) waits, as a blob does: the old store stays with it.
             // One never ours (a link, not a record) was never undoable: left.
             let mut record = match found_record(&legacy, &run) {
-                FoundRecord::Read(record) => record,
+                FoundRecord::Read(record) => *record,
                 FoundRecord::Waits => {
                     tracing::warn!(run = %run, "an old checkpoint record cannot be read: it waits in the project folder");
                     waiting = true;
