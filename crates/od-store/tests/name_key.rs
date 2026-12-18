@@ -123,6 +123,12 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "an HTML attribute name, not a file",
     ),
     (
+        "crates/od-preview/src/inject.rs",
+        "w[..5].eq_ignore_ascii_case(b\"<base\")",
+        Rule::FoldedCompare,
+        "an HTML tag name (`<base`), not a file",
+    ),
+    (
         "crates/od-preview/src/source_patch.rs",
         "end.name().eq_ignore_ascii_case(&tag)",
         Rule::FoldedCompare,

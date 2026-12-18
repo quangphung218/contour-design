@@ -14,6 +14,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Project covers show their own fonts, and pages over 2 MiB run their module scripts, in Chrome, Edge and the Windows app.
 - Projects: a status chip's cards follow its count after a poll, and leaving select mode or renaming keeps the focus on the card.
 - Projects: a select-mode delete keeps the focus on its starting card; a refused routine delete leaves the focus in your field.
 - A refused delete in the media preview or of a routine says why where the user is; Skills search finds a skill by its slug.

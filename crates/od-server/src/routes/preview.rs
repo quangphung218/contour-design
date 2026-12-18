@@ -5,7 +5,9 @@
 //!   under the strict preview CSP.
 //! - `GET /api/projects/:id/raw/<path>?bridge=1` (and the scoped route with
 //!   the same query) returns HTML ≤ 2 MiB with the bridge injected; `raw`
-//!   also gets a `<base href>` pointing at the project's live scope.
+//!   also gets a `<base href>` pointing at the project's live scope. A
+//!   larger page, one the bridge cannot go in and a still page (`still=1`)
+//!   get that `<base href>` alone (`raw.rs`).
 //!   `raw?bridge=1&key=<id>` also hands the bridge a fresh edit key the
 //!   first time `<id>` is served; `POST /api/projects/:id/edit-keys/<id>`
 //!   gives it to the host, once (see `od_preview::edit_key`).
@@ -28,7 +30,7 @@ use axum::{Extension, middleware};
 use od_contracts::{ApiErrorResponse, ErrorCode};
 use od_preview::{
     MAX_INJECT_BYTES, PREVIEW_CSP, PREVIEW_IFRAME_SANDBOX, PreviewUrlResponse, ProjectEvent,
-    encode_path, encode_segment, inject_bridge_keyed, is_edit_key_id, is_scope_token,
+    encode_path, encode_segment, inject_base, inject_bridge_keyed, is_edit_key_id, is_scope_token,
 };
 use od_store::paths::is_safe_id;
 use od_store::usage::UsageMark;
@@ -50,7 +52,7 @@ pub fn mount(api: Router<AppState>, state: &AppState) -> Router<AppState> {
         .layer(Extension(state.preview.clone()))
 }
 
-fn wants_bridge(query: Option<&str>) -> bool {
+pub(crate) fn wants_bridge(query: Option<&str>) -> bool {
     query.is_some_and(|q| q.split('&').any(|kv| kv == "bridge=1" || kv == "bridge"))
 }
 
@@ -210,9 +212,25 @@ fn raw_target(path: &str) -> Option<(&str, &str)> {
     (!id.is_empty() && !file.is_empty()).then_some((id, file))
 }
 
+/// `<base href>` of a page in folder `dir` (URL-encoded, `""` at the top)
+/// of project `id`: the project's live preview scope, taken here. Its
+/// relative URLs resolve under the scope, which lets the sandboxed frame
+/// (`Origin: null`) load them in CORS mode (`raw::frame_may_read`).
+pub(crate) fn scope_base(preview: &Preview, id: &str, dir: &str) -> String {
+    let scope = preview.scopes.acquire(id);
+    let id = encode_segment(id);
+    if dir.is_empty() {
+        format!("/api/projects/{id}/preview/{}/", scope.token)
+    } else {
+        format!("/api/projects/{id}/preview/{}/{dir}/", scope.token)
+    }
+}
+
 /// Rewrites a 200 HTML response to carry the bridge (and the `<base href>`
 /// `base_href` gives and the edit key `issue` gives, both asked only when
-/// the bridge goes in). Larger documents and other responses pass through.
+/// the bridge goes in). Larger documents and other responses pass through;
+/// `raw` gave a larger one its `<base>` already. A page the bridge cannot
+/// go in gets the `<base>` alone.
 async fn with_bridge(
     res: Response,
     base_href: impl FnOnce() -> Option<String>,
@@ -237,14 +255,21 @@ async fn with_bridge(
         Ok(bytes) => bytes,
         Err(err) => return ApiErr::internal(format!("reading HTML: {err}")).into_response(),
     };
-    let html = match inject_bridge_keyed(&bytes, base_href().as_deref(), issue().as_deref()) {
-        Ok(html) => html,
+    let base_href = base_href();
+    let (html, bridge) = match inject_bridge_keyed(&bytes, base_href.as_deref(), issue().as_deref())
+    {
+        Ok(html) => (html, "injected"),
         Err(err) => {
-            tracing::warn!(error = %err, "bridge injection failed; serving the file as is");
-            parts
-                .headers
-                .insert(BRIDGE_HEADER, HeaderValue::from_static("skipped"));
-            return Response::from_parts(parts, Body::from(bytes));
+            tracing::warn!(error = %err, "bridge injection failed; serving the file with its base only");
+            match base_href {
+                Some(href) => (inject_base(&bytes, &href), "skipped"),
+                None => {
+                    parts
+                        .headers
+                        .insert(BRIDGE_HEADER, HeaderValue::from_static("skipped"));
+                    return Response::from_parts(parts, Body::from(bytes));
+                }
+            }
         }
     };
     let headers = &mut parts.headers;
@@ -253,7 +278,7 @@ async fn with_bridge(
     }
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(html.len()));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(BRIDGE_HEADER, HeaderValue::from_static("injected"));
+    headers.insert(BRIDGE_HEADER, HeaderValue::from_static(bridge));
     Response::from_parts(parts, Body::from(html))
 }
 
@@ -281,7 +306,7 @@ async fn raw_bridge(State(state): State<AppState>, mut req: Request, next: Next)
             res
         };
     };
-    let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
     // A page that names a fresh id on each of its own loads would get a
     // key each time and slip past the bridge's reload guard.
     let host = host_load(req.headers());
@@ -296,14 +321,7 @@ async fn raw_bridge(State(state): State<AppState>, mut req: Request, next: Next)
     let preview = &state.preview;
     // The project's live scope is taken only for a page that gets the
     // bridge: a GET of an id or a file that is not there keeps nothing.
-    let base_href = || {
-        let scope = preview.scopes.acquire(&id);
-        Some(if dir.is_empty() {
-            format!("/api/projects/{id}/preview/{}/", scope.token)
-        } else {
-            format!("/api/projects/{id}/preview/{}/{dir}/", scope.token)
-        })
-    };
+    let base_href = || Some(scope_base(preview, &id, &dir));
     let res = with_bridge(res, base_href, || {
         kid.and_then(|kid| preview.edit_keys.issue(&id, &kid))
     })

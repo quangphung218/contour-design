@@ -289,23 +289,114 @@ async fn raw_bridge_injects_before_author_scripts_with_scoped_base() {
     assert_eq!(css.text(), "window.app=1", "only HTML is rewritten");
 }
 
+/// The `href` of the daemon's `<base>` in `html`, if it put one.
+fn preview_base(html: &str) -> Option<String> {
+    let at = html.find("<base href=\"")?;
+    let tag_end = at + html[at..].find('>')?;
+    html[at..tag_end]
+        .contains("data-od-preview-base")
+        .then(|| html[at + 12..].split('"').next().unwrap().to_owned())
+}
+
+/// A page over 2 MiB gets no bridge, but the `<base>` into the project's
+/// scope alone, spliced into the file streamed as it is: its fonts and
+/// module scripts load in the sandboxed frame as a bridged page's do. An
+/// author's `<base href>` stays; a plain `raw` read is the file's bytes.
 #[tokio::test]
-async fn raw_bridge_skips_html_over_2_mib() {
+async fn raw_bridge_skips_html_over_2_mib_but_gives_it_its_scope() {
     let _timing = TIMING.read().await;
     let a = app();
     let id = a.project().await;
     let big = format!(
-        "<html><head></head><body>{}</body></html>",
+        "<!doctype html><html><head><script type=module src=mod.js></script></head><body>{}</body></html>",
         "x".repeat(2 * 1024 * 1024)
     );
     let dir = a.data.join("projects").join(&id);
-    std::fs::write(dir.join("big.html"), &big).unwrap();
+    std::fs::create_dir_all(dir.join("deck")).unwrap();
+    std::fs::write(dir.join("deck/big.html"), &big).unwrap();
+    a.write(&id, "deck/mod.js", "document.body.dataset.mod='ran'")
+        .await;
     let r = a
-        .get(&format!("/api/projects/{id}/raw/big.html?bridge=1"))
+        .get(&format!(
+            "/api/projects/{id}/raw/deck/big.html?bridge=1&v=1"
+        ))
         .await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.header("x-od-bridge"), Some("skipped"));
-    assert_eq!(r.body.len(), big.len());
+    assert_eq!(r.header("etag"), None);
+    assert_eq!(r.header("accept-ranges"), None);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        r.header("content-security-policy"),
+        Some(od_preview::RAW_CSP)
+    );
+    // A length from the file's size would cut the answer short if an
+    // agent wrote the file meanwhile.
+    assert_eq!(r.header("content-length"), None);
+    let html = r.text();
+    assert!(!html.contains("data-od-bridge"), "no bridge");
+    let href = preview_base(&html).expect("a base into the scope");
+    assert!(href.starts_with(&format!("/api/projects/{id}/preview/")));
+    assert!(href.ends_with("/deck/"), "{href}");
+    let tag = format!("<base href=\"{href}\" data-od-preview-base>");
+    assert_eq!(
+        html,
+        format!("<!doctype html>{tag}{}", &big["<!doctype html>".len()..]),
+        "the file as it is, the base after its doctype"
+    );
+    let module = null_origin(&a, &format!("{href}mod.js")).await;
+    assert_eq!(module.status, StatusCode::OK);
+    assert_eq!(module.header("access-control-allow-origin"), Some("*"));
+
+    // Read without the bridge (an export, an editor): the file's bytes.
+    let plain = a
+        .get(&format!("/api/projects/{id}/raw/deck/big.html"))
+        .await;
+    assert_eq!(plain.body, big.as_bytes());
+    assert!(plain.header("etag").is_some());
+
+    // The author's own `<base href>`, past the first 64 KiB: it stays.
+    let own = format!("{big}<base href=\"assets/\">");
+    std::fs::write(dir.join("own.html"), &own).unwrap();
+    let r = a
+        .get(&format!("/api/projects/{id}/raw/own.html?bridge=1"))
+        .await;
+    assert_eq!(r.body, own.as_bytes());
+}
+
+/// A page the bridge cannot go in (one lol_html cannot parse) gets the
+/// `<base>` into the scope alone, as one too large for it does.
+#[tokio::test]
+async fn a_page_the_bridge_cannot_go_in_still_gets_its_scope() {
+    let _timing = TIMING.read().await;
+    let a = app();
+    let id = a.project().await;
+    let page = "<!doctype html><select><xmp><script>\"use strict\";</script></select>\
+                <script type=module src=mod.js></script>";
+    a.write(&id, "odd.html", page).await;
+    a.write(&id, "mod.js", "document.body.dataset.mod='ran'")
+        .await;
+    let r = a
+        .get(&format!("/api/projects/{id}/raw/odd.html?bridge=1"))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.header("x-od-bridge"), Some("skipped"));
+    assert_eq!(r.header("etag"), None);
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        r.header("content-length"),
+        Some(r.body.len().to_string().as_str())
+    );
+    let html = r.text();
+    assert!(!html.contains("data-od-bridge"), "no bridge");
+    let href = preview_base(&html).expect("a base into the scope");
+    let tag = format!("<base href=\"{href}\" data-od-preview-base>");
+    assert_eq!(
+        html,
+        format!("<!doctype html>{tag}{}", &page["<!doctype html>".len()..])
+    );
+    let module = null_origin(&a, &format!("{href}mod.js")).await;
+    assert_eq!(module.header("access-control-allow-origin"), Some("*"));
 }
 
 /// A GET keeps nothing (od-server trap, #271): an `<img>` on any site may
@@ -322,10 +413,13 @@ async fn a_bridged_load_that_serves_no_page_keeps_no_scope() {
             2 => format!("a%20b{i}"),
             _ => "x".repeat(129 + i),
         };
+        let query = if i % 2 == 0 {
+            format!("bridge=1&key={i:08}")
+        } else {
+            "still=1".to_owned()
+        };
         let r = a
-            .get(&format!(
-                "/api/projects/{id}/raw/index.html?bridge=1&key={i:08}"
-            ))
+            .get(&format!("/api/projects/{id}/raw/index.html?{query}"))
             .await;
         assert!(r.status.is_client_error(), "{id}: {}", r.status);
     }
@@ -339,25 +433,50 @@ async fn a_bridged_load_that_serves_no_page_keeps_no_scope() {
     a.write(&id, "app.js", "window.app=1").await;
     let big = format!("<html><body>{}</body></html>", "x".repeat(2 * 1024 * 1024));
     std::fs::write(a.data.join("projects").join(&id).join("big.html"), &big).unwrap();
-    for (file, status) in [
-        ("missing.html", StatusCode::NOT_FOUND),
-        ("app.js", StatusCode::OK),
-        ("big.html", StatusCode::OK),
+    // A blank cover (a page over 5 MiB) loads nothing from the project.
+    let huge = "x".repeat(usize::try_from(od_preview::still::MAX_STILL_BYTES).unwrap() + 1);
+    std::fs::write(a.data.join("projects").join(&id).join("huge.html"), huge).unwrap();
+    for (query, file, status) in [
+        ("bridge=1", "missing.html", StatusCode::NOT_FOUND),
+        ("still=1", "missing.html", StatusCode::NOT_FOUND),
+        ("bridge=1&still=1", "missing.html", StatusCode::NOT_FOUND),
+        ("bridge=1", "app.js", StatusCode::OK),
+        ("still=1", "app.js", StatusCode::OK),
+        ("v=1", "big.html", StatusCode::OK),
+        ("still=1", "huge.html", StatusCode::OK),
     ] {
         let r = a
-            .get(&format!("/api/projects/{id}/raw/{file}?bridge=1"))
+            .get(&format!("/api/projects/{id}/raw/{file}?{query}"))
             .await;
-        assert_eq!(r.status, status, "{file}");
-        assert_eq!(a.preview.scopes.live_count(), 0, "{file} keeps no scope");
+        assert_eq!(r.status, status, "{file}?{query}");
+        assert_eq!(
+            a.preview.scopes.live_count(),
+            0,
+            "{file}?{query} keeps no scope"
+        );
     }
 
     a.write(&id, "index.html", DECK).await;
     a.write(&id, "deck/index.html", DECK).await;
-    for file in ["index.html", "index.html", "deck/index.html"] {
+    for _ in 0..50 {
         let r = a
-            .get(&format!("/api/projects/{id}/raw/{file}?bridge=1"))
+            .get(&format!("/api/projects/{id}/raw/index.html?still=1"))
             .await;
-        assert_eq!(r.header("x-od-bridge"), Some("injected"), "{file}");
+        assert!(preview_base(&r.text()).is_some());
+    }
+    for (file, query, bridge) in [
+        ("index.html", "bridge=1", Some("injected")),
+        ("index.html", "bridge=1", Some("injected")),
+        ("deck/index.html", "bridge=1", Some("injected")),
+        ("big.html", "bridge=1", Some("skipped")),
+        ("index.html", "still=1", None),
+        ("deck/index.html", "bridge=1&still=1", Some("skipped")),
+    ] {
+        let r = a
+            .get(&format!("/api/projects/{id}/raw/{file}?{query}"))
+            .await;
+        assert_eq!(r.header("x-od-bridge"), bridge, "{file}?{query}");
+        assert!(preview_base(&r.text()).is_some(), "{file}?{query}");
     }
     assert_eq!(
         a.preview.scopes.live_count(),
@@ -570,6 +689,82 @@ async fn still_pages_drop_scripts_and_keep_the_no_network_csp() {
     assert!(whole.contains("alert(1)"), "{whole}");
 }
 
+/// A cover's frame is sandboxed (`Origin: null`) and Chromium loads its
+/// `@font-face` in CORS mode with no `Referer`: the still page resolves its
+/// relative URLs under the project's live scope, the one its bridged page
+/// uses, so its font loads. The Studio's still page (a window hidden a
+/// while) too. An author's `<base href>` stays.
+#[tokio::test]
+async fn a_still_page_resolves_its_assets_through_the_projects_scope() {
+    let _timing = TIMING.read().await;
+    let a = app();
+    let id = a.project().await;
+    let cover = "<!doctype html><html><head><style>@font-face{font-family:B;src:url(font.woff2)}</style>\
+                 <script>alert(1)</script></head><body><h1 style=\"font-family:B\">Cover</h1></body></html>";
+    a.write(&id, "deck/index.html", cover).await;
+    a.write(&id, "deck/font.woff2", "wOF2").await;
+    let live = a
+        .get(&format!("/api/projects/{id}/raw/deck/index.html?bridge=1"))
+        .await;
+    let live_href = preview_base(&live.text()).unwrap();
+    for query in ["still=1", "bridge=1&still=1&v=2"] {
+        let r = a
+            .get(&format!("/api/projects/{id}/raw/deck/index.html?{query}"))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{query}");
+        assert_eq!(
+            r.header("content-security-policy"),
+            Some(od_preview::RAW_CSP),
+            "{query}"
+        );
+        let html = r.text();
+        assert!(!html.to_ascii_lowercase().contains("<script"), "{html}");
+        let href = preview_base(&html).expect("a base into the scope");
+        assert_eq!(href, live_href, "{query}: the project's one live scope");
+        assert!(href.ends_with("/deck/"), "{href}");
+        assert!(
+            html.starts_with(&format!(
+                "<!doctype html><base href=\"{href}\" data-od-preview-base><html>"
+            )),
+            "{html}"
+        );
+        assert_eq!(html.matches("<base").count(), 1, "{html}");
+        let font = null_origin(&a, &format!("{href}font.woff2")).await;
+        assert_eq!(font.status, StatusCode::OK);
+        assert_eq!(font.header("access-control-allow-origin"), Some("*"));
+    }
+    // A folder whose name a URL must escape: the base names it escaped,
+    // and a font up one folder from the page resolves through the scope.
+    let dir = a.data.join("projects").join(&id).join("My #1");
+    std::fs::create_dir_all(dir.join("sub dir")).unwrap();
+    std::fs::create_dir_all(dir.join("fonts")).unwrap();
+    std::fs::write(
+        dir.join("sub dir/index.html"),
+        cover.replace("url(font.woff2)", "url(../fonts/a.woff2)"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("fonts/a.woff2"), "wOF2").unwrap();
+    let html = a
+        .get(&format!(
+            "/api/projects/{id}/raw/My%20%231/sub%20dir/index.html?still=1"
+        ))
+        .await
+        .text();
+    let href = preview_base(&html).expect("a base into the scope");
+    assert!(href.ends_with("/My%20%231/sub%20dir/"), "{href}");
+    let up = href.trim_end_matches("sub%20dir/");
+    let font = null_origin(&a, &format!("{up}fonts/a.woff2")).await;
+    assert_eq!(font.status, StatusCode::OK, "{up}");
+    assert_eq!(font.header("access-control-allow-origin"), Some("*"));
+    let own = "<head><base href=\"assets/\"></head><h1>Own</h1><script>x()</script>";
+    a.write(&id, "own.html", own).await;
+    let body = a
+        .get(&format!("/api/projects/{id}/raw/own.html?still=1"))
+        .await
+        .text();
+    assert_eq!(body, "<head><base href=\"assets/\"></head><h1>Own</h1>");
+}
+
 /// A page over 5 MiB (images inlined as base64) is a blank cover: one is
 /// not held whole, and copied, for every cover on screen.
 #[tokio::test]
@@ -602,8 +797,11 @@ async fn a_still_page_over_the_limit_is_a_blank_cover() {
         .get(&format!("/api/projects/{id}/raw/fits.html?still=1"))
         .await
         .text();
+    let page = &body[body.find('>').unwrap() + 1..];
     assert!(
-        body.starts_with("<h1>Fits</h1>") && !body.contains("alert"),
+        preview_base(&body).is_some()
+            && page.starts_with("<h1>Fits</h1>")
+            && !body.contains("alert"),
         "{body:.80}"
     );
 }

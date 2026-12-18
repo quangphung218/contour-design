@@ -65,12 +65,161 @@ fn has_authored_base(html: &[u8]) -> Result<bool, InjectError> {
     Ok(found.get())
 }
 
+/// Whether `bytes` hold the text `<base` followed by what may end a tag
+/// name, in any case. Every `<base href>` element does, so a page without
+/// it has none: the answer when [`has_authored_base`] cannot parse a page.
+/// Text that only looks like one (in a comment or a script) says yes.
+fn mentions_base(bytes: &[u8]) -> bool {
+    bytes.windows(6).any(|w| {
+        w[..5].eq_ignore_ascii_case(b"<base")
+            && matches!(w[5], b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+    })
+}
+
+/// [`has_authored_base`], or [`mentions_base`] when the page cannot be
+/// parsed (a parsing ambiguity): a page that may have one keeps its own.
+fn may_have_authored_base(html: &[u8]) -> bool {
+    has_authored_base(html).unwrap_or_else(|_| mentions_base(html))
+}
+
+/// `<base href>` into the preview scope, as the bridge's payload starts.
+fn base_tag(href: &str) -> String {
+    format!("<base href=\"{}\" data-od-preview-base>", escape_attr(href))
+}
+
+/// `html` with only the `<base href>` [`base_tag`] gives, where the bridge
+/// would go (see [`prolog_end`]), for a page served without the bridge (a
+/// cover, a page the bridge could not go in). A page with a `<base href>`
+/// of its own, or one it may have, comes as it is. No size limit: the
+/// caller holds the page.
+#[must_use]
+pub fn inject_base(html: &[u8], base_href: &str) -> Vec<u8> {
+    if may_have_authored_base(html) {
+        return html.to_vec();
+    }
+    inject_base_at(html, base_href)
+}
+
+/// Bytes of a page's start that [`BaseScan::head`] keeps: where the
+/// `<base>` goes is found in them. A prolog (doctype and comments) longer
+/// than this puts it before the rest of the prolog, still ahead of every
+/// author element.
+pub const SCAN_HEAD_BYTES: usize = 64 * 1024;
+
+/// A rewriter that only looks: its output goes nowhere.
+type Scanner = HtmlRewriter<'static, fn(&[u8])>;
+
+/// [`inject_base`] for a page read in pieces (one over
+/// [`MAX_INJECT_BYTES`], streamed, never held whole): feed it with
+/// [`write`](Self::write), then [`splice`](Self::splice) says what goes
+/// before the rest of the file.
+pub struct BaseScan {
+    rewriter: Option<Scanner>,
+    found: std::rc::Rc<Cell<bool>>,
+    /// The page could not be parsed: [`mentions_base`] decides.
+    unparsed: bool,
+    mentioned: bool,
+    /// The last bytes fed, so a `<base` cut between two pieces is seen.
+    carry: Vec<u8>,
+    head: Vec<u8>,
+}
+
+impl Default for BaseScan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BaseScan {
+    #[must_use]
+    pub fn new() -> Self {
+        let found = std::rc::Rc::new(Cell::new(false));
+        let seen = std::rc::Rc::clone(&found);
+        let sink: fn(&[u8]) = |_| {};
+        let rewriter = HtmlRewriter::new(
+            Settings::new().append_element_content_handler(element!("base[href]", move |_el| {
+                seen.set(true);
+                Ok(())
+            })),
+            sink,
+        );
+        Self {
+            rewriter: Some(rewriter),
+            found,
+            unparsed: false,
+            mentioned: false,
+            carry: Vec::new(),
+            head: Vec::new(),
+        }
+    }
+
+    /// The next piece of the page.
+    pub fn write(&mut self, chunk: &[u8]) {
+        if self.head.len() < SCAN_HEAD_BYTES {
+            let room = SCAN_HEAD_BYTES - self.head.len();
+            self.head.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
+        if !self.mentioned {
+            let mut window = std::mem::take(&mut self.carry);
+            window.extend_from_slice(chunk);
+            self.mentioned = mentions_base(&window);
+            let keep = window.len().saturating_sub(5);
+            self.carry = window.split_off(keep);
+        }
+        if let Some(rewriter) = self.rewriter.as_mut()
+            && rewriter.write(chunk).is_err()
+        {
+            self.rewriter = None;
+            self.unparsed = true;
+        }
+    }
+
+    /// Whether the page fed may have a `<base href>` of its own.
+    fn authored(&mut self) -> bool {
+        if let Some(rewriter) = self.rewriter.take()
+            && rewriter.end().is_err()
+        {
+            self.unparsed = true;
+        }
+        if self.unparsed {
+            self.mentioned
+        } else {
+            self.found.get()
+        }
+    }
+
+    /// The page's first bytes (at most [`SCAN_HEAD_BYTES`]), with the
+    /// `<base>` of `base_href` in them unless the page may have its own.
+    /// The rest of the page follows them as it is.
+    #[must_use]
+    pub fn splice(mut self, base_href: &str) -> Vec<u8> {
+        if self.authored() {
+            return self.head;
+        }
+        inject_base_at(&self.head, base_href)
+    }
+
+    /// How many of the page's first bytes [`splice`](Self::splice) stands for.
+    #[must_use]
+    pub fn head_len(&self) -> usize {
+        self.head.len()
+    }
+}
+
+fn inject_base_at(head: &[u8], base_href: &str) -> Vec<u8> {
+    let tag = base_tag(base_href);
+    let at = prolog_end(head);
+    let mut out = Vec::with_capacity(head.len() + tag.len());
+    out.extend_from_slice(&head[..at]);
+    out.extend_from_slice(tag.as_bytes());
+    out.extend_from_slice(&head[at..]);
+    out
+}
+
 fn payload(base_href: Option<&str>, edit_key: Option<&str>) -> String {
     let mut out = String::with_capacity(BRIDGE_JS.len() + 128);
     if let Some(href) = base_href {
-        out.push_str("<base href=\"");
-        out.push_str(&escape_attr(href));
-        out.push_str("\" data-od-preview-base>");
+        out.push_str(&base_tag(href));
     }
     match edit_key {
         // The bridge reads and removes it before any author script runs.
@@ -391,5 +540,91 @@ mod tests {
         ));
         let edge = vec![b' '; MAX_INJECT_BYTES];
         assert!(inject_bridge(&edge, None).is_ok());
+    }
+
+    /// A page lol_html cannot parse (a parsing ambiguity in strict mode).
+    const AMBIGUOUS: &str = "<select><xmp><script>\"use strict\";</script></select>";
+
+    fn based(html: &str) -> String {
+        String::from_utf8(inject_base(html.as_bytes(), "/api/projects/p/preview/s/")).unwrap()
+    }
+
+    /// A page without the bridge (a cover, a page the bridge could not go
+    /// in) gets the `<base>` alone, where the bridge would go.
+    #[test]
+    fn the_base_alone_goes_ahead_of_the_author() {
+        let out =
+            based("<!doctype html><html><head><link rel=stylesheet href=a.css></head></html>");
+        assert_eq!(
+            out,
+            "<!doctype html><base href=\"/api/projects/p/preview/s/\" data-od-preview-base>\
+             <html><head><link rel=stylesheet href=a.css></head></html>"
+        );
+        assert!(!out.contains("data-od-bridge"));
+        let big = "x".repeat(MAX_INJECT_BYTES + 1);
+        assert!(based(&big).starts_with("<base href="), "no size limit");
+    }
+
+    /// The author's `<base href>` wins, as with the bridge; a page that
+    /// cannot be parsed keeps one it may have, and gets ours otherwise.
+    #[test]
+    fn an_authored_base_stays_even_when_the_page_cannot_be_parsed() {
+        assert!(has_authored_base(AMBIGUOUS.as_bytes()).is_err());
+        for page in [
+            "<head><base href=\"assets/\"></head><p>x",
+            "<head><BASE\nhref=assets/></head>",
+            &format!("{AMBIGUOUS}<base href=assets/>"),
+        ] {
+            assert_eq!(based(page), page);
+        }
+        assert!(based(AMBIGUOUS).starts_with("<base href=\"/api/"));
+        // `<base target>` sets no URL, but text that looks like a base is
+        // counted only for a page that cannot be parsed.
+        assert!(based("<head><base target=_blank></head>").starts_with("<base href="));
+        assert!(based("<!-- <base href=x> --><p>").contains("data-od-preview-base"));
+        assert!(mentions_base(b"<!-- <base href=x> -->"));
+        assert!(!mentions_base(b"<basefont><bases>"));
+    }
+
+    fn scanned(html: &[u8], piece: usize) -> (Vec<u8>, usize) {
+        let mut scan = BaseScan::new();
+        for chunk in html.chunks(piece) {
+            scan.write(chunk);
+        }
+        let len = scan.head_len();
+        (scan.splice("/b/"), len)
+    }
+
+    /// A page read in pieces gets what [`inject_base`] gives the whole,
+    /// whatever the size of the pieces.
+    #[test]
+    fn a_page_read_in_pieces_gets_the_base_the_whole_page_gets() {
+        let tail = "y".repeat(SCAN_HEAD_BYTES * 2);
+        let pages = [
+            format!("<!doctype html><html><head></head><body>{tail}</body></html>"),
+            format!("<!doctype html><p>{tail}<base href=\"assets/\">"),
+            format!("{AMBIGUOUS}{tail}"),
+            format!("{AMBIGUOUS}{tail}<BaSe href=x>"),
+            "<p>short</p>".to_owned(),
+        ];
+        for page in &pages {
+            let whole = String::from_utf8(inject_base(page.as_bytes(), "/b/")).unwrap();
+            for piece in [1, 3, 5, 6, 4096, SCAN_HEAD_BYTES + 7] {
+                if piece < 64 && page.len() > 4096 {
+                    continue;
+                }
+                let (head, len) = scanned(page.as_bytes(), piece);
+                assert_eq!(len, page.len().min(SCAN_HEAD_BYTES));
+                let mut out = head;
+                out.extend_from_slice(&page.as_bytes()[len..]);
+                assert_eq!(String::from_utf8(out).unwrap(), whole, "piece {piece}");
+            }
+        }
+        // `<base` cut between two pieces is still seen.
+        let page = format!("{AMBIGUOUS}<ba");
+        let mut scan = BaseScan::new();
+        scan.write(page.as_bytes());
+        scan.write(b"se href=x>");
+        assert!(scan.authored());
     }
 }

@@ -792,7 +792,7 @@ async fn serve_compare(
             ] {
                 plain.remove(name);
             }
-            raw::send(*file, &full, &raw::RawQuery::default(), &plain, cors).await?
+            raw::send(*file, &full, &plain, cors).await?
         }
     };
     Ok(as_frame_file(res))

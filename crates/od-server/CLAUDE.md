@@ -105,6 +105,10 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
     the project. A point's frame (`point_frame_file`) too; it sends only the point's own bytes, hashed again.
     - `tests/cors_sites.rs` (scan), `tests/preview.rs::only_the_frames_scope_lets_a_null_origin_read`, `tests/origin_prop.rs`;
       e2e `../od-ui/e2e/frames.e2e.mjs`
+    - Every page a frame shows from `raw` holds the scope in a `<base href>`: a cover (`still=1`), a page over 2 MiB and
+      a page the bridge cannot go in get it alone (`od_preview::inject_base`). An author's `<base href>` stays.
+      `tests/preview.rs::a_still_page_resolves_its_assets_through_the_projects_scope`,
+      `::raw_bridge_skips_html_over_2_mib_but_gives_it_its_scope`, `::a_page_the_bridge_cannot_go_in_still_gets_its_scope`
     - `tests/checkpoints.rs::compare_frames_load_their_files_as_each_side_has_them`,
       `::a_compare_frame_reads_nothing_outside_the_project`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
     - `tests/checkpoints.rs::points_are_listed_compared_and_read_over_http`,
