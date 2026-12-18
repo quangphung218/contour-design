@@ -1477,6 +1477,7 @@ PointNoManifest = 由舊版 Contour 儲存：只有本輪自己的變更。
 PointGone = 無法使用：Contour 已不再保留此版本。
 PointOverlapped = 另一輪同時在執行。這是本輪結束時的專案。
 PointsKept = Contour 保留最近 20 輪。
+PointKeptLeft = 已將此版本保留為新一輪。
 KeepPointFailed = 無法保留此版本：{0}
 ErrKeepUnreadable = Contour 無法讀取整個專案。
 ErrKeepAllLeft = 它要變更的所有檔案都保持原樣。

@@ -1476,6 +1476,7 @@ PointNoManifest = Eski bir Contour kaydetti: yalnızca bu turun kendi değişikl
 PointGone = Kullanılamıyor: Contour bu sürümü artık tutmuyor.
 PointOverlapped = Aynı anda başka bir tur çalıştı. Bu, proje bu tur bittiğindeki hâlidir.
 PointsKept = Contour son 20 turu saklar.
+PointKeptLeft = Bu sürüm yeni bir tur olarak tutuldu.
 KeepPointFailed = Bu sürüm tutulamadı: {0}
 ErrKeepUnreadable = Contour projenin tamamını okuyamadı.
 ErrKeepAllLeft = Değiştireceği tüm dosyalar olduğu gibi kalır.

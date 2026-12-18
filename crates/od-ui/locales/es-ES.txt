@@ -1477,6 +1477,7 @@ PointNoManifest = Guardado por un Contour anterior: solo los cambios de este tur
 PointGone = No disponible: Contour ya no tiene esta versión.
 PointOverlapped = Otro turno se ejecutó a la vez. Este es el proyecto al terminar este turno.
 PointsKept = Contour conserva los últimos 20 turnos.
+PointKeptLeft = Esta versión se ha guardado como un turno nuevo.
 KeepPointFailed = No se pudo conservar esta versión: {0}
 ErrKeepUnreadable = Contour no pudo leer todo el proyecto.
 ErrKeepAllLeft = Todos los archivos que cambiaría se quedan como están.

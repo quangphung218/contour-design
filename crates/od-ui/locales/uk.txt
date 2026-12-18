@@ -1477,6 +1477,7 @@ PointNoManifest = Збережено старішою версією Contour: л
 PointGone = Недоступно: Contour більше не має цієї версії.
 PointOverlapped = Одночасно тривав інший хід. Це проєкт на момент завершення цього ходу.
 PointsKept = Contour зберігає останні 20 ходів.
+PointKeptLeft = Цю версію збережено як новий хід.
 KeepPointFailed = Не вдалося залишити цю версію: {0}
 ErrKeepUnreadable = Contour не зміг прочитати весь проєкт.
 ErrKeepAllLeft = Усі файли, які вона змінила б, залишаються як є.

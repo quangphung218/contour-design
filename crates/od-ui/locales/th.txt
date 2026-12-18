@@ -1477,6 +1477,7 @@ PointNoManifest = บันทึกโดย Contour รุ่นเก่า: 
 PointGone = ใช้ไม่ได้: Contour ไม่มีเวอร์ชันนี้แล้ว
 PointOverlapped = มีรอบอื่นทำงานพร้อมกัน นี่คือโปรเจกต์ตอนที่รอบนี้จบ
 PointsKept = Contour เก็บ 20 รอบล่าสุด
+PointKeptLeft = เก็บเวอร์ชันนี้เป็นรอบใหม่แล้ว
 KeepPointFailed = เก็บเวอร์ชันนี้ไม่ได้: {0}
 ErrKeepUnreadable = Contour อ่านโปรเจกต์ทั้งหมดไม่ได้
 ErrKeepAllLeft = ไฟล์ทั้งหมดที่จะเปลี่ยนยังคงเดิม

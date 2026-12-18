@@ -143,6 +143,7 @@ The left pane of a project talks to the agent. It has these features:
 - If A and B are other versions, **Keep this one** puts the project back to that version as a new turn.
   - Before it writes, Contour lists the files it leaves as they are, with the reason.
     For example, a file that changed after the last turn stays as it is. To continue, click **Keep, leave these files**.
+  - After the keep, Compare closes. If another file changed after Contour asked, Compare stays open and lists only that file.
   - If an agent runs in the project, Contour writes nothing and shows "Wait for the agent to finish."
   - To go back, undo the new turn.
 - **Keep this one** is off in these cases:

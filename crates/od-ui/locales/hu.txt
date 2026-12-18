@@ -1477,6 +1477,7 @@ PointNoManifest = Egy régebbi Contour mentette: csak e kör saját változásai
 PointGone = Nem érhető el: a Contour már nem őrzi ezt a verziót.
 PointOverlapped = Egy másik kör is futott ugyanekkor. Ez a projekt e kör végén.
 PointsKept = A Contour az utolsó 20 kört őrzi meg.
+PointKeptLeft = Ez a változat új körként megmaradt.
 KeepPointFailed = Ezt a verziót nem sikerült megtartani: {0}
 ErrKeepUnreadable = A Contour nem tudta beolvasni a teljes projektet.
 ErrKeepAllLeft = Minden fájl, amelyet módosítana, változatlan marad.
