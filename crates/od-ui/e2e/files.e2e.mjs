@@ -657,20 +657,23 @@ try {
         inBody: tip?.parentElement === document.body,
       };
     });
-  await until(async () => (await tipHost()).full === 'preview-pane' || JSON.stringify(await tipHost()), 'the pane is fullscreen');
+  // `until` here takes any truthy value: each check gives a boolean.
+  await until(async () => (await tipHost()).full === 'preview-pane', 'the pane is fullscreen');
   await page.getByTestId('deck-next').hover();
   await until(async () => {
     const h = await tipHost();
-    return (h.shown && h.inFull) || JSON.stringify(h);
+    return h.shown && h.inFull;
   }, 'a slide button tip shows in the fullscreen pane');
   await page.mouse.move(5, 5);
   await page.keyboard.press('Escape');
   await until(async () => !(await page.getByTestId('preview-pane').getAttribute('class')).includes('presenting'), 'Esc leaves');
-  await until(async () => (await tipHost()).full === null || 'still fullscreen', 'fullscreen left');
+  // A browser leaves fullscreen on Esc by itself; headless Chromium does not.
+  await page.evaluate(() => document.fullscreenElement && document.exitFullscreen());
+  await until(async () => (await tipHost()).full === null, 'fullscreen left');
   await page.getByTestId('deck-next').hover();
   await until(async () => {
     const h = await tipHost();
-    return (h.shown && h.inBody) || JSON.stringify(h);
+    return h.shown && h.inBody;
   }, 'out of fullscreen the tip is back in body');
   await page.mouse.move(5, 5);
   popup = page.waitForEvent('popup');
