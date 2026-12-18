@@ -17,6 +17,8 @@
 // through the preview scope of the `<base href>` the daemon puts in the
 // page, which lets them in, with a design's `no-referrer` too. The same
 // files read from a sandboxed frame that is not the app's are refused.
+// Every page the frame shows carries that scope: one over 2 MiB (no
+// bridge, the `<base>` alone) and a cover (`still=1`, `sandbox=""`).
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
@@ -307,6 +309,8 @@ const FONT = readFileSync(new URL('../vendor/fonts/Geist-Variable.woff2', import
 const ASSET_PAGE = (meta) => `<!doctype html><html><head><meta charset="utf-8">${meta}
 <style>@font-face { font-family: Brand; src: url(font.woff2) format('woff2'); } h1 { font-family: Brand, serif; }</style>
 <script type="module" src="mod.js"></script></head><body><h1 id="h">Tea</h1></body></html>`;
+// Over the bridge's 2 MiB (`MAX_INJECT_BYTES`): served without the bridge.
+const BIG_PAGE = ASSET_PAGE('').replace('</body>', `<!-- ${'x'.repeat(2 * 1024 * 1024)} --></body>`);
 // The Studio's preview frame (`studio.rs`), in a page of the app's origin.
 const FRAME_SANDBOX = 'allow-scripts allow-forms allow-popups allow-modals';
 
@@ -350,7 +354,7 @@ async function assets(engine, name, project) {
       if (/\/(font\.woff2|mod\.js)$/.test(r.url())) sent.push(`${r.url().replace(BASE, '').replace(/preview\/[0-9a-f]+/, 'preview/<scope>')} referer=${r.headers().referer ?? '-'}`);
     });
     await page.goto(`${BASE}/api/health`);
-    for (const file of ['index.html', 'noref.html']) {
+    for (const file of ['index.html', 'noref.html', 'big.html']) {
       sent.length = 0;
       await page.setContent(`<!doctype html><iframe id="f" sandbox="${FRAME_SANDBOX}" src="/api/projects/${project}/raw/${file}?bridge=1&v=1"></iframe>`);
       const frame = page.frameLocator('#f');
@@ -363,6 +367,19 @@ async function assets(engine, name, project) {
       log(name, file, 'sent', JSON.stringify(sent));
       results[`${name} assets ${file}`] = `font and module load; ${sent.join('; ')}`;
     }
+    // A project cover (`lazy_frame::LazyFrame`): no script runs in it, its
+    // font loads through the scope.
+    sent.length = 0;
+    await page.setContent(`<!doctype html><iframe id="c" sandbox="" src="/api/projects/${project}/raw/index.html?still=1"></iframe>`);
+    const cover = page.frameLocator('#c');
+    await cover.locator('#h').waitFor();
+    let font;
+    await until(async () => {
+      font = await cover.locator('body').evaluate(() => document.fonts.check('16px Brand') && [...document.fonts].some((f) => f.family === 'Brand' && f.status === 'loaded'));
+      return font || `font ${font}; sent ${JSON.stringify(sent)}`;
+    }, `${name} cover: its font loads`);
+    assert.ok(sent.every((s) => !s.includes('mod.js')), `${name} cover: a still page loads no script`);
+    results[`${name} assets cover`] = `font loads; ${sent.join('; ')}`;
     // A sandboxed frame of another site (a page of `other`, with a Referer
     // of its own) is not let read the project's files: its module never
     // runs, and on Chromium (a CORS font load) its font does not load either.
@@ -397,6 +414,7 @@ try {
   for (const [file, content, encoding] of [
     ['index.html', ASSET_PAGE('')],
     ['noref.html', ASSET_PAGE('<meta name="referrer" content="no-referrer">')],
+    ['big.html', BIG_PAGE],
     ['mod.js', "document.body.dataset.mod = 'ran';"],
     ['font.woff2', FONT, 'base64'],
   ]) {
