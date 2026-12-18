@@ -211,20 +211,76 @@ fn problems(file: &str, src: &str) -> Vec<String> {
     scan.problems
 }
 
+/// The unit tests of [`LINK`], a module of it (`#[path]`): they call its
+/// functions to test them.
+const LINK_TESTS: &str = "crates/od-server/src/routes/w3/reference_link_tests.rs";
+
+/// Whether the scan leaves out `rel` (from the repository root): a crate's
+/// integration tests and benches (`crates/<name>/tests`, `…/benches`, built
+/// apart from the product),
+/// [`LINK_TESTS`], and build output. A `tests` folder deeper in a crate and
+/// a file called like [`LINK_TESTS`] elsewhere are product code.
+fn skipped(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let integration = parts.len() >= 3
+        && matches!(parts[0], "crates" | "apps")
+        && matches!(parts[2], "tests" | "benches");
+    integration
+        || rel == LINK_TESTS
+        || parts
+            .iter()
+            .any(|p| matches!(*p, "target" | "node_modules" | "e2e"))
+}
+
+/// The files `file` (from the repository root) pulls into itself with
+/// `#[path = "…"]` or `include!("…")`, from the repository root.
+fn pulled_in(file: &str, src: &str) -> Vec<String> {
+    let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut out = Vec::new();
+    for head in ["#[path=\"", "include!(\"", "include!{\"", "include![\""] {
+        for (at, _) in compact.match_indices(head) {
+            let rest = &compact[at + head.len()..];
+            let Some(end) = rest.find('"') else { continue };
+            let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+            for p in rest[..end].split('/') {
+                match p {
+                    "." | "" => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    p => parts.push(p),
+                }
+            }
+            out.push(parts.join("/"));
+        }
+    }
+    out
+}
+
+/// A file pulled into `file` that the scan leaves out, so would not read.
+fn hidden_pulls(file: &str, src: &str) -> Vec<String> {
+    pulled_in(file, src)
+        .into_iter()
+        .filter(|t| skipped(t) && !(file == LINK && t == LINK_TESTS))
+        .map(|t| format!("{file}: pulls in {t}, a file the scan leaves out"))
+        .collect()
+}
+
 fn sources(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let p = e.path();
-        let name = e.file_name().to_string_lossy().into_owned();
+        let rel = p
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if skipped(&rel) {
+            continue;
+        }
         if p.is_dir() {
-            if !matches!(name.as_str(), "target" | "node_modules" | "tests" | "e2e") {
-                sources(&p, root, out);
-            }
-        } else if p.extension().is_some_and(|x| x == "rs") && name != "reference_link_tests.rs" {
-            let rel = p
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
+            sources(&p, root, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
             out.push((rel, std::fs::read_to_string(&p).unwrap()));
         }
     }
@@ -244,7 +300,10 @@ fn only_the_reference_command_downloads() {
             "{f} is gone: fix ALLOWED"
         );
     }
-    let all: Vec<String> = files.iter().flat_map(|(f, s)| problems(f, s)).collect();
+    let all: Vec<String> = files
+        .iter()
+        .flat_map(|(f, s)| problems(f, s).into_iter().chain(hidden_pulls(f, s)))
+        .collect();
     assert!(
         all.is_empty(),
         "a download outside the reference command: {all:#?}"
@@ -339,4 +398,49 @@ fn the_scan_finds_each_way_of_writing_it() {
             "{want:?} not found in {file}:\n{src}\n{found:?}"
         );
     }
+}
+
+/// The scan leaves out only a crate's integration tests and the link's own
+/// unit tests, and sees a skipped file pulled into a scanned one.
+#[test]
+fn the_scan_skips_only_the_tests_built_apart() {
+    for rel in [
+        "crates/od-server/tests/reference_downloads.rs",
+        "apps/desktop/tests/a.rs",
+        "crates/od-server/benches/sse_latency.rs",
+        LINK_TESTS,
+        "crates/od-ui/e2e/x.rs",
+    ] {
+        assert!(skipped(rel), "{rel}");
+    }
+    for rel in [
+        "crates/od-server/src/routes/tests/grab.rs",
+        "crates/od-server/src/tests/a.rs",
+        "crates/od-store/src/reference_link_tests.rs",
+        "crates/od-server/src/routes/w3/reference.rs",
+    ] {
+        assert!(!skipped(rel), "{rel}");
+    }
+    let file = "crates/od-store/src/a.rs";
+    for (src, want) in [
+        (
+            "#[path = \"../tests/grab.rs\"]\nmod grab;",
+            "crates/od-store/tests/grab.rs",
+        ),
+        (
+            "#[path =\n    \"../../od-server/src/routes/w3/reference_link_tests.rs\"]\nmod t;",
+            LINK_TESTS,
+        ),
+        (
+            "include!(\"../tests/grab.rs\");",
+            "crates/od-store/tests/grab.rs",
+        ),
+    ] {
+        let got = hidden_pulls(file, src);
+        assert!(got.len() == 1 && got[0].contains(want), "{src}: {got:?}");
+    }
+    // A unit test module beside its file is scanned itself; the link's own
+    // tests are its module.
+    assert!(hidden_pulls(file, "#[path = \"a_tests.rs\"]\nmod tests;").is_empty());
+    assert!(hidden_pulls(LINK, "#[path = \"reference_link_tests.rs\"]\nmod tests;").is_empty());
 }
