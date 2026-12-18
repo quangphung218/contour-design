@@ -1440,6 +1440,59 @@ mod draft_tests {
         );
         let w = d.waiting.as_ref().unwrap();
         assert_eq!((w.slide, w.page.as_deref()), (Some(1), Some("p2")));
+
+        // The other way round: its own on the page read goes, the waiting
+        // one of the page before stays where and on what it was picked.
+        let mut drafts = CommentDrafts::new();
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(2)),
+            Some(1),
+            Some("p0"),
+            None,
+        );
+        typed(&mut drafts, "deck.html", "Footer", &[]);
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(1)),
+            Some(0),
+            Some("p1"),
+            None,
+        );
+        let (id, sent) = draft_anchors(&drafts, "deck.html", "p0").unwrap();
+        assert_eq!(sent, [a(1, &h1(2))]);
+        assert!(follow_moved_draft(
+            &mut drafts,
+            id,
+            &sent,
+            &[a(0, &h1(1))],
+            "p0",
+            "p2"
+        ));
+        let d = &drafts["deck.html"];
+        assert_eq!((d.slide, d.page.as_deref()), (Some(0), Some("p2")));
+        let w = d.waiting.as_ref().unwrap();
+        assert_eq!(
+            (w.slide, w.page.as_deref()),
+            (Some(0), Some("p1")),
+            "the waiting one stays"
+        );
+
+        // A page not known when picked (the tag still being read): taken as
+        // a place on the page the move reads, as before.
+        let mut drafts = CommentDrafts::new();
+        pick_draft(
+            &mut drafts,
+            "deck.html",
+            picked(&h1(2)),
+            Some(1),
+            None,
+            None,
+        );
+        let (_, sent) = draft_anchors(&drafts, "deck.html", "p0").unwrap();
+        assert_eq!(sent, [a(1, &h1(2))]);
     }
 
     #[test]

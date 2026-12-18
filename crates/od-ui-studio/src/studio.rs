@@ -1151,14 +1151,16 @@ impl StudioCtx {
                     self.attach(res.run_id, turn, Some(shown.unwrap_or(text)));
                     // The daemon moves them to applying, then resolved or
                     // back to attached when the run ends; mirror it here.
-                    self.comments_changed(|list| {
-                        for c in list
-                            .iter_mut()
-                            .filter(|c| attached.iter().any(|a| a.id == c.id))
-                        {
-                            c.status = CommentStatus::Applying;
-                        }
-                    });
+                    if !attached.is_empty() {
+                        self.comments_changed(|list| {
+                            for c in list
+                                .iter_mut()
+                                .filter(|c| attached.iter().any(|a| a.id == c.id))
+                            {
+                                c.status = CommentStatus::Applying;
+                            }
+                        });
+                    }
                 }
                 Err(e) if e.status == 0 => {
                     // Contour is unreachable: one line in the user's words,

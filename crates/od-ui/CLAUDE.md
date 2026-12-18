@@ -72,7 +72,7 @@ those tests' doc comments.
     - `../od-ui-core/src/lazy_frame.rs::only_a_box_that_scrolls_is_a_root`; e2e `e2e/frames.e2e.mjs`
 15. A comment load replaces the list only if no local comment change (made, Detach, Remove, sent) came while it read;
     every local change to a comment in `StudioCtx::comments` goes through `begin_comment_write` or `comments_changed`.
-    - `../od-ui-model/src/comment_board.rs::a_load_across_a_local_change_is_dropped_and_read_again`;
+    - `../od-ui-model/src/comment_board.rs::a_load_across_a_local_change_is_dropped_and_read_again`, `tests/comment_writes.rs` (scan);
       e2e `e2e/preview.e2e.mjs` ("commentReadAcrossChange")
 
 ## Traps
