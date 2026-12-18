@@ -52,6 +52,7 @@ RoutineUpdateFailed = Не удалось обновить автоматиза�
 RoutineRunFailed = Не удалось запустить автоматизацию: {0}
 AgentDetectFailed = Не удалось проверить агента: {0}
 McpSignInFailed = Не удалось начать вход: {0}
+McpLoadFailed = Не удалось загрузить MCP-серверы: {0}. Пока они не загружены, ничего нельзя добавить или сохранить.
 ReportIssueFailed = Не удалось подготовить отчёт о проблеме: {0}
 MediaQueueFailed = Не удалось запустить генерацию: {0}
 ScreenshotAttachFailed = Не удалось прикрепить скриншот: {0}

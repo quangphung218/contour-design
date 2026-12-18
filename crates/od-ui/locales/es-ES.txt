@@ -52,6 +52,7 @@ RoutineUpdateFailed = No se pudo actualizar la automatización: {0}
 RoutineRunFailed = No se pudo ejecutar la automatización: {0}
 AgentDetectFailed = No se pudo comprobar el agente: {0}
 McpSignInFailed = No se pudo iniciar el inicio de sesión: {0}
+McpLoadFailed = No se pudieron cargar los servidores MCP: {0}. No se puede añadir ni guardar nada hasta que se carguen.
 ReportIssueFailed = No se pudo preparar el informe del problema: {0}
 MediaQueueFailed = No se pudo iniciar la generación: {0}
 ScreenshotAttachFailed = No se pudo adjuntar la captura: {0}

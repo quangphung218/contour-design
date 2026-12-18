@@ -79,8 +79,12 @@ pub struct McpServers {
     servers: RwSignal<Vec<Value>>,
     /// The list as last loaded or saved.
     saved: RwSignal<Vec<Value>>,
-    /// The first read landed: an Add before it would be undone by it.
+    /// The first read landed: an Add before it would be undone by it. A
+    /// failed read leaves it off: the empty list shown is not the user's,
+    /// and a save of it would replace every server they have.
     loaded: RwSignal<bool>,
+    /// Why the read failed, shown with Try again.
+    load_error: RwSignal<Option<String>>,
     /// Saves sent and not answered yet: the daemon may still have an older
     /// list, so a test waits for them.
     in_flight: RwSignal<u32>,
@@ -98,20 +102,32 @@ impl McpServers {
             servers: RwSignal::new(Vec::new()),
             saved: RwSignal::new(Vec::new()),
             loaded: RwSignal::new(false),
+            load_error: RwSignal::new(None),
             in_flight: RwSignal::new(0),
             status: RwSignal::new(None),
             turns: StoredValue::new(Arc::new(Turns::default())),
             tasks,
         };
-        tasks.spawn(async move {
-            if let Ok(r) = api::get::<Value>("/api/mcp/servers").await {
-                let list = r["servers"].as_array().cloned().unwrap_or_default();
-                this.saved.set(list.clone());
-                this.servers.set(list);
-            }
-            this.loaded.set(true);
-        });
+        this.load();
         this
+    }
+
+    /// Reads the list. Only a read that lands turns on Add and saves.
+    fn load(self) {
+        self.load_error.set(None);
+        self.tasks.spawn(async move {
+            match api::get::<Value>("/api/mcp/servers").await {
+                Ok(r) => {
+                    let list = r["servers"].as_array().cloned().unwrap_or_default();
+                    self.saved.set(list.clone());
+                    self.servers.set(list);
+                    self.loaded.set(true);
+                }
+                Err(e) => self
+                    .load_error
+                    .set(Some(api::failure(T::McpLoadFailed, &e))),
+            }
+        });
     }
 
     /// Whether a server with this id is in the list.
@@ -120,10 +136,15 @@ impl McpServers {
             .with_untracked(|s| s.iter().any(|v| v["id"] == id))
     }
 
-    /// Adds `server` (in `PUT` shape) and saves.
-    pub fn add(self, server: Value) {
+    /// Adds `server` (in `PUT` shape) and saves; whether it did. Nothing
+    /// before the list is read: a save of it would replace theirs.
+    pub fn add(self, server: Value) -> bool {
+        if !self.loaded.get_untracked() {
+            return false;
+        }
         self.servers.update(|s| s.push(server));
         self.commit();
+        true
     }
 
     pub fn loaded(self) -> bool {
@@ -196,6 +217,9 @@ pub fn McpSection(list: McpServers) -> impl IntoView {
     let servers = list.servers;
     let rows = Memo::new(move |_| servers.with(Vec::len));
     let add = move |_| {
+        if !list.loaded.get_untracked() {
+            return;
+        }
         servers.update(|s| {
             let n = s.len() + 1;
             s.push(json!({"id": format!("server-{n}"), "transport": "stdio", "command": "", "enabled": true}));
@@ -206,6 +230,12 @@ pub fn McpSection(list: McpServers) -> impl IntoView {
 
     view! {
         <p class="muted section-lead">{t(T::McpIntro)}</p>
+        {move || list.load_error.get().map(|e| view! {
+            <p class="error-text small row" role="alert" data-testid="mcp-load-failed">
+                <span class="grow">{e}</span>
+                <button class="btn small" data-testid="mcp-load-retry" on:click=move |_| list.load()>{t(T::TryAgain)}</button>
+            </p>
+        })}
         <div class="mcp-list" data-testid="mcp-servers">
             // Rows are rebuilt only when their number changes: an edit or a
             // save must not reset a row (and the test result it shows).
@@ -233,7 +263,7 @@ pub fn McpSection(list: McpServers) -> impl IntoView {
                 }}
             </span>
             <Show when=move || rows.get() != 0>
-                <button class="btn" data-testid="mcp-add" on:click=add>{icon(Glyph::Add)}{t(T::McpAdd)}</button>
+                <button class="btn" data-testid="mcp-add" disabled=move || !list.loaded() on:click=add>{icon(Glyph::Add)}{t(T::McpAdd)}</button>
             </Show>
         </div>
     }

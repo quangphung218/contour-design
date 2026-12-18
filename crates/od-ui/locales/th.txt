@@ -52,6 +52,7 @@ RoutineUpdateFailed = อัปเดตงานอัตโนมัติไ�
 RoutineRunFailed = รันงานอัตโนมัติไม่ได้: {0}
 AgentDetectFailed = ตรวจหาเอเจนต์ไม่ได้: {0}
 McpSignInFailed = เริ่มการลงชื่อเข้าใช้ไม่ได้: {0}
+McpLoadFailed = โหลดเซิร์ฟเวอร์ MCP ไม่ได้: {0} เพิ่มหรือบันทึกอะไรไม่ได้จนกว่าจะโหลดเสร็จ
 ReportIssueFailed = เตรียมรายงานปัญหาไม่ได้: {0}
 MediaQueueFailed = เริ่มการสร้างไม่ได้: {0}
 ScreenshotAttachFailed = แนบภาพหน้าจอไม่สำเร็จ: {0}
