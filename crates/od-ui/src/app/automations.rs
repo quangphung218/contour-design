@@ -819,11 +819,15 @@ fn RoutineRow(
         });
     };
     // The question goes when answered or refused: the focus goes back to
-    // the row's Delete, not to the page.
+    // the row's Delete, not to the page. Only from the page or the row: a
+    // refusal that comes while the user types in another field leaves the
+    // focus there.
     let delete_button = NodeRef::<leptos::html::Button>::new();
     let back_to_delete = move || {
         request_animation_frame(move || {
-            if let Some(b) = delete_button.try_get_untracked().flatten() {
+            if let Some(b) = delete_button.try_get_untracked().flatten()
+                && focus_left_by_the_row(&b)
+            {
                 let _ = b.focus();
             }
         });
@@ -931,4 +935,21 @@ fn RoutineRow(
             </ul>
         </li>
     }
+}
+
+/// Whether the focus is where a routine row's own action left it: on
+/// nothing (the question's buttons went) or in the row of `delete`. A field
+/// the user went to meanwhile keeps it.
+fn focus_left_by_the_row(delete: &web_sys::Element) -> bool {
+    let Some(doc) = delete.owner_document() else {
+        return false;
+    };
+    doc.active_element().is_none_or(|a| {
+        doc.body().is_some_and(|b| *b == a)
+            || delete
+                .closest("[data-testid=routine]")
+                .ok()
+                .flatten()
+                .is_some_and(|row| row.contains(Some(&a)))
+    })
 }

@@ -1982,6 +1982,37 @@ try {
   assert.equal(await cards.count(), 2, 'a refused delete keeps the file');
   await page.keyboard.press('Escape');
   await page.getByTestId('media-preview').waitFor({ state: 'detached' });
+  // A refusal that comes once the preview shows another file, or none, is
+  // said on the page, not kept for a file no longer shown (review of #645).
+  const preview = page.getByTestId('media-preview');
+  const pageError = page.locator('[data-testid="media-notice"][role="alert"]');
+  const refusedLate = async (label, moveOn) => {
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    let asked = false;
+    const holdFile = async (route) => {
+      if (route.request().method() !== 'DELETE') return route.fallback();
+      asked = true;
+      await gate;
+      return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'CONFLICT', message: `busy ${label}` } }) });
+    };
+    await page.route('**/api/projects/*/files/**', holdFile);
+    await preview.getByRole('button', { name: 'Delete', exact: true }).click();
+    await until(async () => asked, `${label}: the delete sent`);
+    await moveOn();
+    release();
+    await pageError.filter({ hasText: `busy ${label}` }).waitFor();
+    assert.equal(await page.getByTestId('media-preview-error').count(), 0, `${label}: no error in the preview`);
+    await page.unroute('**/api/projects/*/files/**', holdFile);
+  };
+  await cards.first().locator('.media-thumb').click();
+  await preview.waitFor();
+  await refusedLate('after Next', () => preview.getByRole('button', { name: 'Next', exact: true }).click());
+  await refusedLate('after close', async () => {
+    await page.keyboard.press('Escape');
+    await preview.waitFor({ state: 'detached' });
+  });
+  assert.equal(await cards.count(), 2, 'refused deletes keep the files');
   for (const box of await page.getByTestId('media-select').all()) await box.check();
   await page.getByTestId('media-chat-prompt').fill('A tea poster');
   await page.getByTestId('media-chat').click();
