@@ -138,9 +138,21 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       there is never read (`NoManifest`) and is dropped from the record on the move. A record is read only from the
       file of the run it names (`read_record`, any store), so a move never writes over another run's record. A move
       that cannot ask the database (the run's project, or the project a record names) makes that record wait, never
-      skips it. Still trusted: the `changes` of an old record of a run the project asked (Undo, Redo, side files).
+      skips it. A move that ends with every record in marks the project's own store `moved` (`checkpoints::MOVED`).
+      So does a first look that finds no old store: none, a link, a file, or a `turns` that is a link. A start makes
+      its own store before the move, so the mark is there before its agent runs. Once marked, no path reads, lists or
+      moves `<project>/.checkpoints` again (`Store::legacy_of`). No move of another project of the same folder
+      writes a record into a marked store. A mark that cannot be read counts as one. Not marked:
+      a move that waits, a project folder not there, a `turns` that cannot be opened now. Still open until the mark:
+      Undo, Redo and side files trust the `changes` of an old record of a run the project asked. An agent that writes
+      the old store before the first move, or while a record waits, picks the bytes Undo writes. Turns that an old
+      app (a downgrade) keeps there after the mark never move.
       Undo, redo and keep check for a turn going again once they hold the project's lock.
-      `src/checkpoint_tests.rs::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
+      `src/checkpoint_tests.rs::an_old_store_planted_after_the_move_is_never_read`,
+      `::an_old_store_moves_once_then_is_never_read`, `::an_old_turns_that_cannot_be_opened_is_not_marked_moved`,
+      `::a_record_planted_for_a_marked_project_is_never_moved_by_another`, `::a_mark_that_cannot_be_read_reads_no_old_store`,
+      `::an_old_folder_that_cannot_be_removed_is_still_marked_moved`, `::a_project_folder_away_is_not_marked_moved`,
+      `::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
       `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on`,
       `::an_old_blob_that_is_a_link_or_a_fifo_is_left_and_the_move_finishes`, `::an_old_objects_or_turns_that_is_a_link_stops_no_turn`,
       `::a_record_planted_in_an_old_store_is_no_point`, `::a_keep_planted_in_an_old_store_is_never_finished`,

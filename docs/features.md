@@ -75,6 +75,7 @@ To delete several projects at once, choose **Select** in the **⋯** menu of a c
   You can also use **Import ▾** ▸ **Open folder…** on Projects.
   Contour does not write its undo data in the folder. It keeps the data in `<data folder>/checkpoints/<project id>/`.
   An older version kept it in `<folder>/.checkpoints/`. Contour moves that folder to the data folder on the next turn.
+  After that move, Contour never reads `<folder>/.checkpoints/` again.
   If Contour cannot read a saved file in it, it keeps that folder and still saves undo data for new turns.
 - **Import ZIP** (**Import ▾** on Projects, or File ▸ Import ZIP…): a Claude Design export becomes a project.
   Contour detects its entry HTML file.

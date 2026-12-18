@@ -24,7 +24,9 @@
 //! name: never listed, copied or written through the file API). The first
 //! start, end, undo or redo of a project moves it ([`Store::checkpoint_store`]): each
 //! blob and record is copied, checked, and only then the old folder goes.
-//! A read (`GET …/checkpoint`) moves nothing: it reads the old record.
+//! A read (`GET …/checkpoint`) moves nothing: it reads the old record. Once
+//! moved, or found absent, the project's store is marked [`MOVED`] and the
+//! old folder is never read again (it is where an agent writes).
 //!
 //! When a run starts ([`Store::begin_checkpoint`]) the project's files are
 //! stamped (size, mtime, ctime, inode) and each one not stamped alike in
@@ -95,6 +97,9 @@ const OBJECTS: &str = "objects";
 const TURNS: &str = "turns";
 const BASELINE: &str = "baseline.json";
 const MANIFESTS: &str = "manifests";
+/// In a project's own store: its old store was moved, or it had none, so
+/// `<project>/.checkpoints` is never read again ([`Store::legacy_of`]).
+const MOVED: &str = "moved";
 /// A file past this is not kept (#565): a turn that changes it cannot
 /// undo it.
 pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
@@ -1819,7 +1824,7 @@ impl Store {
         let deadline = budget_from + self.checkpoint_budget;
         // The one way to the store: an old one not moved yet stays where
         // it is, and this turn writes nothing, no record either.
-        let ck = match self.checkpoint_store(project_id, &project, deadline) {
+        let ck = match self.checkpoint_store(project_id, &project, deadline, true) {
             Ok(ck) => ck,
             Err(why) => {
                 tracing::info!(
@@ -2264,7 +2269,7 @@ impl Store {
         for ck in self
             .store_of(&project_id)
             .into_iter()
-            .chain([Ck::legacy(&root.dir)])
+            .chain(self.legacy_of(&project_id, &root.dir))
         {
             // The project's own `turns` a link, or not to be listed: said
             // so, never taken for no turn. An old one is never read then
@@ -2501,10 +2506,13 @@ impl Store {
         }
         let ck = self.store_to_write(&project_id, &project)?;
         // A record that waits in the old store (a blob not to be read
-        // whole, #565): as while no move was made.
+        // whole, #565): as while no move was made. One moved is never
+        // read again.
+        let legacy = self.legacy_of(&project_id, &project);
         if !holds_record(&ck, run_id)
-            && matches!(turns_folder(&Ck::legacy(&project)), Folder::Turns(_))
-            && holds_record(&Ck::legacy(&project), run_id)
+            && legacy.as_ref().is_some_and(|legacy| {
+                matches!(turns_folder(legacy), Folder::Turns(_)) && holds_record(legacy, run_id)
+            })
         {
             return Err(StoreError::TurnNotUndoable("error"));
         }
@@ -2536,7 +2544,7 @@ impl Store {
     /// The project's store for an undo, redo or keep: an old one moved
     /// first ([`Self::checkpoint_store`]), else refused (`slow`, `error`).
     fn store_to_write(&self, project_id: &str, project: &Path) -> Result<Ck> {
-        self.checkpoint_store(project_id, project, Instant::now() + END_BUDGET)
+        self.checkpoint_store(project_id, project, Instant::now() + END_BUDGET, false)
             .map_err(|why| {
                 StoreError::TurnNotUndoable(match why {
                     NoCheckpoint::Slow => "slow",
@@ -3111,6 +3119,39 @@ fn make_store_root(base: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Whether the project's own store `ck` is marked [`MOVED`], its folder
+/// opened with no link followed: an error when it cannot be told (never
+/// taken for "not moved").
+fn is_moved(ck: &Ck) -> std::io::Result<bool> {
+    let dir = match Dir::open(&ck.base, Path::new(&ck.prefix)) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    Ok(dir.kind_of(OsStr::new(MOVED))?.is_some())
+}
+
+/// Marks the project's own store `ck` [`MOVED`]: an empty file, made new
+/// in its folder, which it never makes (one not there has no turn to
+/// keep apart). One not made is logged: the next call looks at the old
+/// folder again.
+fn mark_moved(ck: &Ck) {
+    let made = Dir::open(&ck.base, Path::new(&ck.prefix)).and_then(|dir| {
+        match dir.new_file(OsStr::new(MOVED)) {
+            Ok(file) => {
+                drop(file);
+                sync_folder(&dir, false);
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e),
+        }
+    });
+    if let Err(e) = made {
+        tracing::warn!(error = %e, "the checkpoint store cannot be marked moved");
+    }
+}
+
 /// Entries of an old store that Contour made: only these go once it moved.
 const LEGACY_ENTRIES: [&str; 4] = [OBJECTS, TURNS, BASELINE, ".gitignore"];
 
@@ -3130,29 +3171,52 @@ impl Store {
     /// that does not match), it is an error and nothing is written: the
     /// old store stays whole until a later call moves it. A record that
     /// waits (a blob not to be read whole) stops nothing: the store is
-    /// used, the old one stays.
+    /// used, the old one stays. A start (`make`) makes the project's own
+    /// store first, so that the move can mark it ([`MOVED`]) before the
+    /// turn's agent runs; an undo, redo or keep makes none.
     fn checkpoint_store(
         &self,
         project_id: &str,
         project: &Path,
         deadline: Instant,
+        make: bool,
     ) -> std::result::Result<Ck, NoCheckpoint> {
         let ck = self.store_of(project_id).ok_or(NoCheckpoint::Error)?;
         // The app's own folder, in the data folder: made new, its name
         // synced before a blob below it is.
         make_store_root(&ck.base).map_err(|_| NoCheckpoint::Error)?;
+        if make {
+            Dir::open_made_each(&ck.base, Path::new(&ck.prefix), |parent| {
+                sync_folder(parent, false);
+                Ok(())
+            })
+            .map_err(|_| NoCheckpoint::Error)?;
+        }
         self.adopt(project_id, project, deadline)?;
         Ok(ck)
     }
 
     /// Where the record of `run_id` is read, moving nothing (a `GET`, the
     /// start-up): the project's store, or the old one in its folder when
-    /// only that holds it.
+    /// only that holds it and it is not moved yet ([`Self::legacy_of`]).
     fn located(&self, project_id: &str, project: &Path, run_id: &str) -> Ck {
-        let legacy = Ck::legacy(project);
-        match self.store_of(project_id) {
-            Some(ck) if holds_record(&ck, run_id) || !holds_record(&legacy, run_id) => ck,
-            _ => legacy,
+        let Some(ck) = self.store_of(project_id) else {
+            return Ck::legacy(project);
+        };
+        match self.legacy_of(project_id, project) {
+            Some(legacy) if !holds_record(&ck, run_id) && holds_record(&legacy, run_id) => legacy,
+            _ => ck,
+        }
+    }
+
+    /// The old store in `project`'s folder, while it may still hold a
+    /// record to move; `None` once the project's own store says it moved
+    /// ([`MOVED`]), or cannot say: the old store is where an agent writes,
+    /// so after its one move it is never read, listed or moved again.
+    fn legacy_of(&self, project_id: &str, project: &Path) -> Option<Ck> {
+        match self.store_of(project_id).map(|ck| is_moved(&ck)) {
+            Some(Ok(true) | Err(_)) => None,
+            Some(Ok(false)) | None => Some(Ck::legacy(project)),
         }
     }
 
@@ -3168,19 +3232,35 @@ impl Store {
     /// once every record is in does the old folder go: the entries
     /// Contour made in it, then the folder if nothing else is left. An old
     /// store or `turns` that is a link is never read or removed.
+    /// Once every record is in, or there was no old store, the project's
+    /// own store is marked [`MOVED`]: no later call reads the old folder.
+    /// While a record waits, or the old folder cannot be read now (the
+    /// project's folder away, `turns` not to be opened), it is not marked.
     fn adopt(
         &self,
         project_id: &str,
         project: &Path,
         deadline: Instant,
     ) -> std::result::Result<(), NoCheckpoint> {
+        let ck = self.store_of(project_id).ok_or(NoCheckpoint::Error)?;
+        match is_moved(&ck) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            // The project's own store cannot be read (a link): nothing
+            // moves into it, and its reads say why.
+            Err(_) => return Ok(()),
+        }
         let legacy = Ck::legacy(project);
         match Dir::open(project, Path::new("")).map(|d| d.kind_of(OsStr::new(CHECKPOINT_ROOT))) {
             Ok(Ok(Some(Kind::Dir))) => {}
-            // None, a link, a file: nothing of ours to move.
-            Ok(Ok(_)) => return Ok(()),
+            // None, a link, a file: nothing of ours to move, ever.
+            Ok(Ok(_)) => {
+                mark_moved(&ck);
+                return Ok(());
+            }
             Ok(Err(_)) => return Err(NoCheckpoint::Error),
-            // The project's folder is gone: nothing to move.
+            // The project's folder is away (a disk not there now): nothing
+            // to move now.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(_) => return Err(NoCheckpoint::Error),
         }
@@ -3188,8 +3268,18 @@ impl Store {
             Folder::Absent => Vec::new(),
             // A `turns` that is a link (or cannot be opened, or listed):
             // no record of it is read or moved, nothing of the old store
-            // goes, and new turns keep their own store (#565).
-            Folder::Linked => return Ok(()),
+            // goes, and new turns keep their own store (#565). A link was
+            // never Contour's: no record of it ever will be.
+            Folder::Linked => {
+                if matches!(
+                    Dir::open(project, Path::new(CHECKPOINT_ROOT))
+                        .map(|d| d.kind_of(OsStr::new(TURNS))),
+                    Ok(Ok(Some(Kind::Link)))
+                ) {
+                    mark_moved(&ck);
+                }
+                return Ok(());
+            }
             Folder::Turns(dir) => match fs::read_dir(dir.path()) {
                 Ok(entries) => entries
                     .flatten()
@@ -3239,6 +3329,17 @@ impl Store {
                 }
             }
             let ck = self.store_of(&owner).ok_or(NoCheckpoint::Error)?;
+            // A project of the same folder whose store is marked took its
+            // records once: one found for it now was put there since. A
+            // mark that cannot be read makes the record wait.
+            match is_moved(&ck) {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(_) => {
+                    waiting = true;
+                    continue;
+                }
+            }
             if holds_record(&ck, &run) {
                 continue;
             }
@@ -3290,6 +3391,8 @@ impl Store {
             match dir.remove_tree(OsStr::new(name)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     tracing::warn!(error = %e, "the old checkpoint folder cannot be removed");
+                    // Its records are all in: what is left is never read.
+                    mark_moved(&ck);
                     return Ok(());
                 }
                 _ => {}
@@ -3299,6 +3402,7 @@ impl Store {
         if let Err(e) = fs::remove_dir(project.join(CHECKPOINT_ROOT)) {
             tracing::info!(error = %e, "the old checkpoint folder holds other files: left");
         }
+        mark_moved(&ck);
         Ok(())
     }
 
