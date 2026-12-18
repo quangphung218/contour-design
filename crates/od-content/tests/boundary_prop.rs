@@ -33,6 +33,27 @@ use od_testkit::tree::{ENTRY_NAMES, Planted, Seen, entries, leaks, within};
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
 
+/// The files of a copy as text, path then bytes: `{:?}` of the bytes
+/// writes numbers, so [`leaks`] would never see the marker in them.
+fn files_text<'a>(files: impl Iterator<Item = (&'a Path, &'a [u8])>) -> String {
+    files
+        .map(|(p, b)| format!("{}: {}\n", p.display(), String::from_utf8_lossy(b)))
+        .collect()
+}
+
+#[test]
+fn a_copy_is_checked_by_its_bytes_as_text() {
+    let secret = od_testkit::tree::MARKER.as_bytes();
+    let files = [
+        (Path::new("SKILL.md"), &b"ok"[..]),
+        (Path::new("a/x"), secret),
+    ];
+    assert!(leaks(&files_text(files.into_iter())));
+    assert!(!leaks(&files_text(
+        [(Path::new("SKILL.md"), &b"ok"[..])].into_iter()
+    )));
+}
+
 /// Every read of the entry `dir`, as text.
 fn reads(dir: &Path) -> Vec<(&'static str, String)> {
     vec![
@@ -57,7 +78,17 @@ fn reads(dir: &Path) -> Vec<(&'static str, String)> {
             "install read",
             format!("{:?}", ExportFiles::read_copy(dir).map(|f| f.skill_md())),
         ),
-        ("copy", format!("{:?}", read_copy(dir, 1 << 20))),
+        (
+            "copy",
+            format!(
+                "{:?}",
+                read_copy(dir, 1 << 20).map(|t| files_text(
+                    t.files
+                        .iter()
+                        .map(|(p, f)| (p.as_path(), f.bytes.as_slice()))
+                ))
+            ),
+        ),
         ("tag", skill_tag(dir)),
     ]
 }

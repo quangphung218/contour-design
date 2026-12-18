@@ -25,6 +25,9 @@ expect "the READMEs and STATUS select od-runtime, whose test counts the agents i
 expect "README.vi.md selects od-runtime" "od-runtime" README.vi.md
 expect "docs/STATUS.md selects od-runtime" "od-runtime" docs/STATUS.md
 expect "docs/getting-started.md selects od-runtime" "od-runtime" docs/getting-started.md
+expect "LICENSE selects od-server, whose test serves it" "od-server" LICENSE
+expect "NOTICE selects od-content and od-server, whose tests read it" "od-content od-server" NOTICE
+expect "THIRD-PARTY-LICENSES selects od-server, whose test serves it" "od-server" THIRD-PARTY-LICENSES
 expect "content selects the crates whose tests read it" "od-cli od-content od-export od-preview od-render-cdp od-server od-ui-library od-ui-model" content/skills/a/SKILL.md
 expect "od-content's prompts select od-render-cdp, whose deck test includes one" "od-cli od-content od-desktop od-render-cdp od-server od-ui-model" crates/od-content/prompts/legacy/DECK_FRAMEWORK_DIRECTIVE.md
 expect "od-ui's strings and guide select od-ui-model and od-ui-studio, whose tests read them" "od-ui od-ui-model od-ui-studio" crates/od-ui/locales/de.txt crates/od-ui/docs/guide.en.md

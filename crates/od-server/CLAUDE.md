@@ -118,7 +118,8 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
       `::a_points_frame_finds_names_as_the_disk_does_and_lists_no_draft`, `::a_running_turns_points_read_nothing_until_it_ends`,
       `::two_points_diff_by_their_saved_pages`
 22. A `GET` only reads (an `<img>` on any site sends one): it starts no process, probes no agent, writes nothing.
-    Exceptions are in `KEPT` with why.
+    Exceptions are in `KEPT` with why. `GET /api/agents` is one: an answer from memory starts a probe of every
+    agent CLI in the background (`src/routes/runs.rs`, `AgentCache::refresh_if_idle`).
     - `tests/get_is_safe.rs` (scan), `tests/c2.rs::diagnostics_run_only_on_a_post_from_the_app`
 23. A run that ended never changes again and its stream holds one `end`, last. A Stop before launch means the agent
     never starts; a run has at most one agent process. Deleting a project ends its runs first.

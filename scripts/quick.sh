@@ -75,6 +75,11 @@ readers = {
     "README.vi.md": ["od-runtime"],
     "docs/STATUS.md": ["od-runtime"],
     "docs/getting-started.md": ["od-runtime"],
+    # od-server: license_files_are_served_from_next_to_the_content reads all
+    # three; od-content: bundled.rs checks every third-party source is in NOTICE.
+    "LICENSE": ["od-server"],
+    "NOTICE": ["od-content", "od-server"],
+    "THIRD-PARTY-LICENSES": ["od-server"],
 }
 readers_hit = set()
 for prefix, names in readers.items():

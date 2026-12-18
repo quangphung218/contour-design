@@ -30,11 +30,62 @@ fn sources() -> Vec<PathBuf> {
     out
 }
 
+/// Whether `compact` (a source with no white space) names `item` in
+/// `module`: `module::item` or a `module::{…}` group that holds `item`,
+/// renamed or not.
+fn names(compact: &str, module: &str, item: &str) -> bool {
+    if compact.contains(&format!("{module}::{item}")) {
+        return true;
+    }
+    let group = format!("{module}::{{");
+    compact.match_indices(&group).any(|(at, _)| {
+        let rest = &compact[at + group.len()..];
+        let end = rest.find('}').unwrap_or(rest.len());
+        rest[..end]
+            .split(',')
+            .any(|part| part == item || part.starts_with(&format!("{item}as")))
+    })
+}
+
+/// Whether the call at `at` is bare: no method call (`.name(`) and no
+/// longer name (`serve_stdio(`) ends there.
+fn bare_at(compact: &str, at: usize) -> bool {
+    compact[..at]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.'))
+}
+
+/// Whether `compact` calls a bare `name(…)`, as an import or a module
+/// path such as `io::name()` writes it.
+fn calls(compact: &str, name: &str) -> bool {
+    compact
+        .match_indices(&format!("{name}("))
+        .any(|(at, _)| bare_at(compact, at))
+}
+
+/// Whether the file reads the async stdin, the read that keeps a runtime
+/// alive (#390). The blocking `std::io::stdin()` keeps none.
+fn reads_async_stdin(compact: &str) -> bool {
+    names(compact, "tokio::io", "stdin")
+        || (compact.contains("tokio")
+            && compact
+                .match_indices("stdin(")
+                .any(|(at, _)| bare_at(compact, at) && !compact[..at].ends_with("std::io::")))
+}
+
 /// What a file outside `od-mcp`'s own runner breaks, if anything.
 fn breaks(text: &str) -> Option<&'static str> {
     let runs_a_server = text.contains("serve_stdio");
-    if text.contains("transport::stdio") {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if names(&compact, "transport", "stdio")
+        || names(&compact, "transport", "io")
+        || calls(&compact, "stdio")
+    {
         return Some("opens the MCP stdio transport outside od-mcp");
+    }
+    if reads_async_stdin(&compact) {
+        return Some("reads the async stdin outside od-mcp");
     }
     if runs_a_server && text.contains("block_on") {
         return Some("runs a stdio server with block_on, not od_mcp::run_stdio");
@@ -81,11 +132,37 @@ fn the_scan_catches_each_way_of_writing_it() {
     let no_runner = "let _ = od_mcp::serve_stdio(&u, None);";
     let transport = "server.serve(rmcp::transport::stdio()).await";
     let mixed = "od_mcp::run_stdio(a)?;\nrt.block_on(od_mcp::serve_stdio(u))";
+    let grouped = "use rmcp::transport::{self, stdio};\nserver.serve(stdio()).await";
+    let renamed = "use rmcp::transport::{\n    stdio as pipe,\n};\nserver.serve(pipe()).await";
+    let module = "use rmcp::transport::io;\nserver.serve(io::stdio()).await";
+    let split = "rmcp::transport\n    ::stdio()";
+    let tokio_stdin = "server.serve((tokio::io::stdin(), tokio::io::stdout())).await";
+    let tokio_grouped = "use tokio::io::{stdin, stdout};\nserver.serve((stdin(), stdout())).await";
+    let tokio_module = "use tokio::io;\nserver.serve((io::stdin(), io::stdout())).await";
     for text in [
-        plain, wrapped, aliased, full_path, no_runner, transport, mixed,
+        plain,
+        wrapped,
+        aliased,
+        full_path,
+        no_runner,
+        transport,
+        mixed,
+        grouped,
+        renamed,
+        module,
+        split,
+        tokio_stdin,
+        tokio_grouped,
+        tokio_module,
     ] {
         assert!(breaks(text).is_some(), "missed: {text}");
     }
     let good = "od_mcp::run_stdio(async { od_mcp::serve_stdio(&url, lock).await })";
     assert_eq!(breaks(good), None);
+    // Child processes and the blocking std stdin open no transport.
+    let child = "Command::new(bin).stdin(Stdio::piped()).stdout(Stdio::null())";
+    let std_stdin = "use tokio::process::Command;\nstd::io::stdin().read_to_end(&mut buf)?;";
+    for text in [child, std_stdin] {
+        assert_eq!(breaks(text), None, "{text}");
+    }
 }

@@ -14,7 +14,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 e2e="$here/.."
 ui="$e2e/.."
 root="$(cd "$ui/../.." && pwd)"
-export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+# Incremental builds are left to cargo's profiles, as in make (Makefile).
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/odrs-target-$(basename "$root")}"
 
 if [ -z "${QA_SKIP_BUILD:-}" ]; then

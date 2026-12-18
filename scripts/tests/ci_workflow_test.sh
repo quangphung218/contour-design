@@ -183,14 +183,25 @@ check "the workflow env keeps the rust-cache key" 'grep -qx "CARGO_BUILD_JOBS,CA
 # ~130 s. Nothing in the repo turns them off for dev builds, and every
 # workflow that builds turns them off (full builds, cached target dirs).
 repo_root="$here/../.."
-grep -nE '^[^#]*CARGO_INCREMENTAL' "$repo_root/Makefile" "$repo_root"/scripts/*.sh "$repo_root/.cargo/config.toml" > "$work/out"
-check "make, the scripts and the cargo config leave incremental builds to cargo's profiles" '[ ! -s "$work/out" ]'
+# Every shell script in the repo (qa/run.sh too), not the tests of scripts.
+git -C "$repo_root" ls-files '*.sh' | grep -v '^scripts/tests/' | sed "s|^|$repo_root/|" > "$work/scripts"
+grep -nE '^[^#]*CARGO_INCREMENTAL' "$repo_root/Makefile" $(cat "$work/scripts") "$repo_root/.cargo/config.toml" > "$work/out"
+check "make, the scripts and the cargo config leave incremental builds to cargo's profiles" '[ -s "$work/scripts" ] && [ ! -s "$work/out" ]'
 grep -nE '^[[:space:]]*incremental[[:space:]]*=' "$repo_root/Cargo.toml" "$repo_root/.cargo/config.toml" > "$work/out"
 check "no cargo profile or config sets incremental (cargo's defaults: dev on, release off)" '[ ! -s "$work/out" ]'
 : > "$work/out"
+# builds FILE: the workflow runs cargo or trunk, or a make target that does.
+# Targets that build nothing: docs.yml only runs make test-scripts.
+builds() {
+  grep -vE '^[[:space:]]*#' "$1" | grep -qE '\b(cargo|trunk)\b' && return 0
+  grep -vE '^[[:space:]]*#' "$1" | grep -oE '\bmake +[a-z][a-z-]*' | awk '{print $2}' |
+    grep -qvxE 'test-scripts|machete|links|commitlint|version|help|hooks|setup'
+}
+printf 'jobs:\n  e2e:\n    steps:\n      - run: make e2e\n' > "$work/make.yml"
+printf 'jobs:\n  docs:\n    steps:\n      - run: make test-scripts\n      # cargo build\n' > "$work/docs.yml"
+check "a workflow that builds only through make counts as building" 'builds "$work/make.yml" && ! builds "$work/docs.yml"'
 for wf in "$workflows"/*.yml; do
-  # Workflows that run cargo or trunk; docs.yml only runs make test-scripts.
-  grep -vE '^[[:space:]]*#' "$wf" | grep -qE '\b(cargo|trunk)\b' || continue
+  builds "$wf" || continue
   ruby -ryaml -e 'v = (YAML.load_file(ARGV[0])["env"] || {})["CARGO_INCREMENTAL"]; puts "#{File.basename(ARGV[0])}: CARGO_INCREMENTAL=#{v.inspect}" unless v == "0"' "$wf" >> "$work/out" 2>&1
 done
 check "every workflow that builds sets CARGO_INCREMENTAL=0" '[ ! -s "$work/out" ]'
