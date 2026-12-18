@@ -552,7 +552,7 @@ pub fn Automations() -> impl IntoView {
                 </label>
                 <SchedulePicker form=form/>
                 <div class="row end">
-                    {move || error.get().map(|e| view! { <span class="error-text" data-testid="routine-error">{e}</span> })}
+                    {move || error.get().map(|e| view! { <span class="error-text" role="alert" data-testid="routine-error">{e}</span> })}
                     <button class="btn ghost" data-testid="routine-cancel-edit" on:click=move |_| {
                         editing.set(None);
                         error.set(None);
@@ -818,6 +818,16 @@ fn RoutineRow(
             }
         });
     };
+    // The question goes when answered or refused: the focus goes back to
+    // the row's Delete, not to the page.
+    let delete_button = NodeRef::<leptos::html::Button>::new();
+    let back_to_delete = move || {
+        request_animation_frame(move || {
+            if let Some(b) = delete_button.try_get_untracked().flatten() {
+                let _ = b.focus();
+            }
+        });
+    };
     let remove = move |_| {
         let path = base();
         page.spawn(async move {
@@ -828,6 +838,7 @@ fn RoutineRow(
                     if screen.alive() {
                         confirming.set(false);
                         failure.set(Some(api::failure(T::DeleteFailed, &e)));
+                        back_to_delete();
                     }
                 }
                 _ => reload(),
@@ -861,12 +872,12 @@ fn RoutineRow(
                 </label>
                 <button class="btn small" data-testid="routine-run" on:click=run_now>{icon(Glyph::Play)}{t(T::RoutineRunNow)}</button>
                 <button class="icon-btn" data-testid="routine-edit" aria-label=t(T::EditRoutine) data-tip=t(T::EditRoutine) on:click=move |_| on_edit.run(editable.get_value())>{icon(Glyph::Rename)}</button>
-                <button class="icon-btn danger" data-testid="routine-delete" aria-label=t(T::Delete) data-tip=t(T::Delete) on:click=move |_| confirming.set(true)>{icon(Glyph::Delete)}</button>
+                <button class="icon-btn danger" data-testid="routine-delete" node_ref=delete_button aria-label=t(T::Delete) data-tip=t(T::Delete) on:click=move |_| confirming.set(true)>{icon(Glyph::Delete)}</button>
             </div>
             <Show when=move || confirming.get()>
                 <div class="row confirm-row">
                     <span class="confirm grow">{t(T::ConfirmDeleteRoutine)}</span>
-                    <button class="btn small" on:click=move |_| confirming.set(false)>{t(T::Cancel)}</button>
+                    <button class="btn small" on:click=move |_| { confirming.set(false); back_to_delete(); }>{t(T::Cancel)}</button>
                     <button class="btn small danger" data-testid="routine-delete-confirm" on:click=remove>{t(T::Delete)}</button>
                 </div>
             </Show>
@@ -876,7 +887,7 @@ fn RoutineRow(
                 <span class="subtle">" · "{target}" · "{next}</span>
             </p>
             <p class="small prompt-preview">{routine.prompt.clone()}</p>
-            {move || failure.get().map(|e| view! { <p class="error-text small">{e}</p> })}
+            {move || failure.get().map(|e| view! { <p class="error-text small" role="alert" data-testid="routine-row-error">{e}</p> })}
             {routine.last_run.clone().map(|run| view! {
                 <p class="small routine-last" data-testid="routine-last" data-status=run.status.clone()>
                     <span class=state_badge(&run.status)>{state_label(&run.status)}</span>

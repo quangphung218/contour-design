@@ -219,6 +219,13 @@ fn hit(q: &str, title: &str, description: &str) -> bool {
     q.is_empty() || format!("{title} {description}").to_lowercase().contains(&q)
 }
 
+/// Whether skill `sk` answers search `q`: by the name shown, its slug (the
+/// id Home's chip and the chat show, `ad-creative`) or its description.
+fn skill_hit(q: &str, sk: &SkillSummary) -> bool {
+    let title = format!("{} {}", skill_name(sk), sk.info.id);
+    hit(q, &title, &skill_description(sk))
+}
+
 fn tile(id: &str, label: String) -> impl IntoView + use<> {
     let class = format!("plugin-tile tint-{}", tint(id));
     view! { <span class=class aria-hidden="true">{label}</span> }
@@ -601,7 +608,7 @@ fn LibraryPage(kind: Kind) -> impl IntoView {
                     .into_iter()
                     .filter(|sk| skill_personal(sk) == personal)
                     .filter(|sk| cat.is_empty() || skill_category(sk) == cat)
-                    .filter(|sk| hit(&q, &skill_name(sk), &skill_description(sk)))
+                    .filter(|sk| skill_hit(&q, sk))
                     .collect();
                 if rows.is_empty() {
                     if personal && q.trim().is_empty() && cat.is_empty() {
@@ -3233,6 +3240,24 @@ mod tests {
             "hasBody": true
         }))
         .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// The slug Home's chip and the chat show finds its skill, though the
+    /// list shows the name as words (ui-consistency review, PR #401).
+    #[test]
+    fn a_skill_is_found_by_its_slug_too() {
+        let sk = skill_of("ad-creative", "prototype", None, None);
+        assert_eq!(skill_name(&sk), "Ad creative");
+        assert!(skill_hit("ad-creative", &sk), "the slug");
+        assert!(skill_hit("  AD-Creative ", &sk), "the slug, any case");
+        assert!(skill_hit("ad creative", &sk), "the name shown");
+        assert!(skill_hit("", &sk), "no search");
+        assert!(!skill_hit("tea-shop", &sk), "another slug");
+        let named = skill_of("brand-voice", "prototype", None, Some("Giọng thương hiệu"));
+        assert!(
+            skill_hit("brand-voice", &named),
+            "a slug under a name of other words"
+        );
     }
 
     #[test]
