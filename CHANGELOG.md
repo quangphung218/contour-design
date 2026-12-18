@@ -8,6 +8,15 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta.94] - 2026-12-18
+
+### Highlights
+
+- **Your data stays when a read fails.** MCP servers, asset names and old Undo records are never written over after a failed read (#644).
+- **Actions answer in place.** Projects, Library and Automations keep the focus and show errors where you are (#645, #647).
+- **Previews look right.** Covers keep their fonts, large pages run their scripts, and `#section` links stay in the page (#646, #648).
+- **Comments keep your edits.** An agent's write no longer undoes your comment changes (#649).
+
 ### Changed
 
 - Compare lists a project's turns about five times faster, and each turn ends sooner on large projects (#640, #641).
@@ -1876,7 +1885,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.93...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.94...HEAD
+[0.2.0-beta.94]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.93...v0.2.0-beta.94
 [0.2.0-beta.93]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.91...v0.2.0-beta.93
 [0.2.0-beta.91]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.90...v0.2.0-beta.91
 [0.2.0-beta.90]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.89...v0.2.0-beta.90
