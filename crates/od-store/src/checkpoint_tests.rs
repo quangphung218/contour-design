@@ -3680,5 +3680,262 @@ fn a_turns_folder_that_is_a_link_lists_no_points_and_says_so() {
     ));
 }
 
+/// A turn that begins while an undo waits for the project's lock (past
+/// its first check) refuses the undo once it holds the lock, nothing
+/// changed: the turn would take the undo's writes for its own.
+#[test]
+fn a_turn_begun_while_an_undo_waits_for_the_lock_refuses_it() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let was = disk(&c);
+    let next = c.message();
+    let (project, begun) = (c.project.clone(), next.clone());
+    BEFORE_LOCK.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move |store: &Store| {
+            store.begin_checkpoint(&project, &begun);
+        }));
+    });
+    let undone = c.store.undo_turn(&run, None);
+    assert!(
+        BEFORE_LOCK.with(|h| h.borrow().is_none()),
+        "the undo never got to its lock"
+    );
+    assert!(
+        matches!(undone, Err(StoreError::TurnNotUndoable("running"))),
+        "{undone:?}"
+    );
+    assert_eq!(disk(&c), was);
+    c.end(&next);
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Done
+    );
+}
+
+/// A file over 25 MB changed by hand between two points is listed as
+/// changed, by its stamp: guards the stamp [`PointFile::entry`] gives a
+/// large file.
+#[test]
+fn a_large_file_changed_by_hand_between_points_is_listed() {
+    let mut c = Case::new();
+    let size = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX) + 1;
+    c.put("big.bin", &vec![1; size]);
+    let first = c.turn(|c| c.put("a.css", b"v1"));
+    std::thread::sleep(Duration::from_millis(20));
+    c.put("big.bin", &vec![2; size]);
+    let second = c.turn(|c| c.put("a.css", b"v2"));
+    assert_eq!(
+        unwrap(
+            c.store
+                .points_diff(&first, &after(&first), &before(&second))
+        ),
+        Ok(vec![PointChange {
+            path: "big.bin".into(),
+            kind: ChangeKind::Modified,
+            too_large: true,
+        }])
+    );
+}
+
+/// A turn whose end was cut short (a folder made a link as it was read)
+/// still keeps the manifest of its start, and the blobs it names stay
+/// through the next turn's sweep: its "before" is the project as the turn
+/// found it.
+#[cfg(unix)]
+#[test]
+fn a_turn_whose_end_is_cut_short_keeps_its_start_manifest() {
+    let outside = unwrap(tempfile::tempdir());
+    unwrap(fs::write(outside.path().join("secret.txt"), b"OUTSIDE"));
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    c.put("z/secret.txt", b"inside");
+    let was = disk(&c);
+    let run = c.begin();
+    c.put("a.css", b"v1");
+    c.put("z/secret.txt", b"inside, changed");
+    let (dir, out) = (c.dir.clone(), outside.path().to_owned());
+    let read = c.dir.join("z/secret.txt");
+    read_hook::arm(&read, move || {
+        if dir.join("z").is_dir() && !dir.join("z").is_symlink() {
+            unwrap(fs::rename(dir.join("z"), dir.join("z-was")));
+            unwrap(std::os::unix::fs::symlink(&out, dir.join("z")));
+        }
+    });
+    c.end(&run);
+    read_hook::disarm(&read);
+    let record = unwrap(read_record(&c.ck(), &run));
+    assert_eq!(record.state, CheckpointState::None);
+    assert!(record.end_manifest.is_none());
+    assert_eq!(point(&c, record.start_manifest.as_deref()), was);
+    unwrap(fs::remove_file(c.dir.join("z")));
+    unwrap(fs::rename(c.dir.join("z-was"), c.dir.join("z")));
+    c.turn(|c| c.put("b.css", b"new"));
+    assert_eq!(point(&c, record.start_manifest.as_deref()), was);
+}
+
+/// Two turns with no change by hand between them share a manifest (the
+/// first's end is the next's start): it counts once toward the limit.
+#[test]
+fn a_manifest_two_turns_share_counts_once() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    c.put("keep.bin", &[9; 500]);
+    let first = c.turn(|c| c.put("a.css", b"v1"));
+    let second = c.turn(|c| c.put("a.css", b"v2"));
+    let ck = c.ck();
+    let (one, two) = (
+        unwrap(read_record(&ck, &first)),
+        unwrap(read_record(&ck, &second)),
+    );
+    assert_eq!(one.end_manifest, two.start_manifest, "shared");
+    let named: BTreeSet<String> = [one.start_manifest, one.end_manifest, two.end_manifest]
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(named.len(), 3);
+    let manifest_bytes: u64 = named
+        .iter()
+        .map(|d| {
+            unwrap(fs::metadata(
+                ck.dir().join(MANIFESTS).join(manifest_name(d)),
+            ))
+            .len()
+        })
+        .sum();
+    // Three manifests; blobs v0, v1 and v2, not keep.bin (the baseline's).
+    let total = manifest_bytes + 3 * 2;
+    KEPT_LIMIT.with(|l| l.set(Some(total)));
+    sweep(&ck);
+    KEPT_LIMIT.with(|l| l.set(None));
+    assert!(holds_record(&ck, &first) && holds_record(&ck, &second));
+    assert_eq!(manifests_listed(&c), named, "both fit in {total} bytes");
+}
+
+/// What an agent can put in an old store (`<project>/.checkpoints`, in
+/// the project's folder): a manifest with its right hash and a blob.
+/// Returns the manifest's digest.
+fn plant_in_old_store(c: &Case, files: &[(&str, &[u8])]) -> String {
+    let legacy = c.dir.join(CHECKPOINT_ROOT);
+    unwrap(fs::create_dir_all(legacy.join(MANIFESTS)));
+    unwrap(fs::create_dir_all(legacy.join(OBJECTS)));
+    let point: Vec<PointFile> = files
+        .iter()
+        .map(|(path, bytes)| {
+            let digest = hex::encode(Sha256::digest(bytes));
+            unwrap(fs::write(legacy.join(OBJECTS).join(&digest), bytes));
+            PointFile {
+                path: (*path).to_owned(),
+                digest,
+                large: false,
+                stamp: None,
+            }
+        })
+        .collect();
+    let bytes = unwrap(serde_json::to_vec(&point));
+    let digest = hex::encode(Sha256::digest(&bytes));
+    unwrap(fs::write(
+        legacy.join(MANIFESTS).join(manifest_name(&digest)),
+        bytes,
+    ));
+    digest
+}
+
+/// An old store is from before #565, so it never held a manifest; it is
+/// in the project's folder. A record planted there for a run the project
+/// never asked is not listed, its points not read, and it is not moved;
+/// a manifest named by a real turn's record there is never read: the
+/// point has no manifest. Neither becomes a point a keep puts.
+#[test]
+fn a_record_planted_in_an_old_store_is_no_point() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let old = Ck::legacy(&c.dir);
+    let planted = plant_in_old_store(&c, &[("index.html", b"<p>FORGED</p>")]);
+    let mut real = unwrap(read_record(&old, &run));
+    real.start_manifest = Some(planted.clone());
+    real.end_manifest = Some(planted.clone());
+    unwrap(write_record(&old, &real));
+    let mut fake = real.clone();
+    fake.run_id = "planted".into();
+    fake.started_at += 1000;
+    unwrap(write_record(&old, &fake));
+    assert_eq!(
+        points(&c, &run),
+        vec![
+            (
+                run.clone(),
+                PointSide::After,
+                Some(NoPoint::NoManifest),
+                false
+            ),
+            (
+                run.clone(),
+                PointSide::Before,
+                Some(NoPoint::NoManifest),
+                false
+            ),
+        ]
+    );
+    assert!(matches!(
+        c.store
+            .point_side_file(&run, &after("planted"), "index.html"),
+        Err(StoreError::CheckpointNotFound)
+    ));
+    assert!(matches!(
+        c.store.points_diff(&run, &after("planted"), &before(&run)),
+        Err(StoreError::CheckpointNotFound)
+    ));
+    assert_eq!(
+        unwrap(c.store.point_side_file(&run, &after(&run), "index.html")),
+        SideBytes::Unavailable
+    );
+    // A keep moves the old store first: the planted record stays out, the
+    // real one moves without the manifests it was given.
+    let was = disk(&c);
+    for point in [after("planted"), after(&run)] {
+        let kept = c.store.keep_point(&run, &point, None);
+        assert!(kept.is_err(), "{kept:?}");
+        assert_eq!(disk(&c), was);
+    }
+    assert!(holds_record(&c.ck(), &run), "the real turn moved");
+    assert!(!holds_record(&c.ck(), "planted"));
+    let moved = unwrap(read_record(&c.ck(), &run));
+    assert_eq!((moved.start_manifest, moved.end_manifest), (None, None));
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>after</p>"[..]));
+}
+
+/// A keep turn planted in an old store (a keep never wrote there) for a
+/// run the project asked, as a keep cut short: never moved, so never
+/// finished by the next keep, and its bytes never written.
+#[test]
+fn a_keep_planted_in_an_old_store_is_never_finished() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let other = c.turn(|c| c.put("styles.css", b"body{color:blue}"));
+    c.make_legacy();
+    let old = Ck::legacy(&c.dir);
+    plant_in_old_store(&c, &[("index.html", b"<p>FORGED</p>")]);
+    let mut fake = unwrap(read_record(&old, &other));
+    fake.kept_from = Some(before(&run));
+    fake.state = CheckpointState::Redoing;
+    fake.ended_at = None;
+    fake.changes = vec![Change {
+        path: "index.html".into(),
+        before: Some(hex::encode(Sha256::digest(b"<p>after</p>"))),
+        after: Some(hex::encode(Sha256::digest(b"<p>FORGED</p>"))),
+        app_written: false,
+        too_large: false,
+    }];
+    fake.undone = vec!["index.html".into()];
+    unwrap(write_record(&old, &fake));
+    let was = disk(&c);
+    let kept = c.store.keep_point(&run, &before(&run), None);
+    assert_eq!(disk(&c), was, "the planted bytes were written");
+    assert!(kept.is_err(), "{kept:?}");
+    assert!(holds_record(&c.ck(), &run), "the real turn moved");
+    assert!(!holds_record(&c.ck(), &other));
+}
+
 #[path = "keep_point_tests.rs"]
 mod keep_point;

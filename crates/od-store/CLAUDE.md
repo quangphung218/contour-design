@@ -133,10 +133,15 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       nothing. An old blob is read under the old limit (512 MB, not 25 MB). One not there, a link, a folder or no file
       is left (no undo ever read it). One that cannot be read whole now (no permission, past the limit) makes its
       record wait: the old store stays, new turns keep their checkpoint, and that record is not hashed again. A `turns`
-      that is a link is never read.
+      that is a link is never read. The old store is in the project's folder, where an agent writes: a record of a run
+      its project never asked, and a keep turn, are never listed, read as a point or moved; a manifest a record names
+      there is never read (`NoManifest`) and is dropped from the record on the move. Undo, redo and keep check for a
+      turn going again once they hold the project's lock.
       `src/checkpoint_tests.rs::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
       `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on`,
-      `::an_old_blob_that_is_a_link_or_a_fifo_is_left_and_the_move_finishes`, `::an_old_objects_or_turns_that_is_a_link_stops_no_turn`
+      `::an_old_blob_that_is_a_link_or_a_fifo_is_left_and_the_move_finishes`, `::an_old_objects_or_turns_that_is_a_link_stops_no_turn`,
+      `::a_record_planted_in_an_old_store_is_no_point`, `::a_keep_planted_in_an_old_store_is_never_finished`,
+      `::a_turn_begun_while_an_undo_waits_for_the_lock_refuses_it`
 21. A keep turn's row (#602) is a message of role `keep` (`keep_json`: the point, files written and left), made
     only by `Store::add_keep_message`, one per keep in a conversation. It has no run status and is not `assistant`:
     never the resume key (`latest_completed_assistant_id`) nor read by the Projects poll. A fork copies it.
