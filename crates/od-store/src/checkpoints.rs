@@ -1381,7 +1381,10 @@ fn turns_folder(ck: &Ck) -> Folder {
 
 /// The record of `run_id`: [`StoreError::CheckpointNotFound`] when there is
 /// none, `TurnNotUndoable("linked")` when its folder or file is a link (or
-/// cannot be read as one): never taken for none.
+/// cannot be read as one): never taken for none. A record names its run
+/// as its file does ([`write_record`]); one that names another run was put
+/// there by someone else (an old store is in the project's folder) and is
+/// not read: else a move would write it over that run's record.
 fn read_record(ck: &Ck, run_id: &str) -> Result<Record> {
     let dir = match turns_folder(ck) {
         Folder::Absent => return Err(StoreError::CheckpointNotFound),
@@ -1402,7 +1405,12 @@ fn read_record(ck: &Ck, run_id: &str) -> Result<Record> {
     .ok()
     .flatten()
     .ok_or(StoreError::TurnNotUndoable("linked"))?;
-    serde_json::from_slice(&read.bytes).map_err(|_| StoreError::TurnNotUndoable("linked"))
+    let record: Record =
+        serde_json::from_slice(&read.bytes).map_err(|_| StoreError::TurnNotUndoable("linked"))?;
+    if record.run_id != run_id {
+        return Err(StoreError::TurnNotUndoable("linked"));
+    }
+    Ok(record)
 }
 
 fn write_record(ck: &Ck, record: &Record) -> Result<()> {
@@ -3154,7 +3162,8 @@ impl Store {
     /// one of the same run already; its blobs go first, each copy read
     /// back and checked. Run again it carries on where it stopped. A
     /// record with a blob that cannot be read whole now (no permission,
-    /// past the old limit) waits: the others move, `Ok`. A blob that is a
+    /// past the old limit), or whose run or project the database cannot
+    /// read now, waits: the others move, `Ok`. A blob that is a
     /// link, a folder or no file is left, as no undo ever read it. Only
     /// once every record is in does the old folder go: the entries
     /// Contour made in it, then the folder if nothing else is left. An old
@@ -3210,13 +3219,24 @@ impl Store {
             }
             record.start_manifest = None;
             record.end_manifest = None;
-            let owner = self.owner_of(&record.project_id, project_id, project);
+            // The database cannot say now whose record it is: it waits,
+            // as the old store does with it, never taken for none of ours.
+            let Some(owner) = self.owner_of(&record.project_id, project_id, project) else {
+                waiting = true;
+                continue;
+            };
             if owner != record.project_id {
                 record.project_id = owner.clone();
             }
-            // A run its project never asked: not a record Contour made.
-            if !matches!(self.project_of_run(&run), Ok(id) if id == owner) {
-                continue;
+            match self.project_of_run(&run) {
+                Ok(id) if id == owner => {}
+                // A run its project never asked: not a record Contour made.
+                Ok(_) | Err(StoreError::CheckpointNotFound) => continue,
+                Err(e) => {
+                    tracing::warn!(run = %run, error = %e, "an old checkpoint's run cannot be read: it waits in the project folder");
+                    waiting = true;
+                    continue;
+                }
             }
             let ck = self.store_of(&owner).ok_or(NoCheckpoint::Error)?;
             if holds_record(&ck, &run) {
@@ -3283,17 +3303,19 @@ impl Store {
     }
 
     /// The project an old record goes to: the one it names when that one
-    /// is opened from this same folder, else the project moving it.
-    fn owner_of(&self, named: &str, moving: &str, project: &Path) -> String {
-        if named != moving
-            && is_safe_id(named)
-            && self
-                .root_for(named)
-                .is_ok_and(|root| root.dir.as_path() == project)
-        {
-            named.to_owned()
-        } else {
-            moving.to_owned()
+    /// is opened from this same folder, else the project moving it. `None`
+    /// when the database cannot read the project it names (the record
+    /// waits: it may be that one's).
+    fn owner_of(&self, named: &str, moving: &str, project: &Path) -> Option<String> {
+        if named == moving || !is_safe_id(named) {
+            return Some(moving.to_owned());
+        }
+        match self.root_for(named) {
+            Ok(root) if root.dir.as_path() == project => Some(named.to_owned()),
+            Ok(_) | Err(StoreError::ProjectNotFound | StoreError::InvalidId) => {
+                Some(moving.to_owned())
+            }
+            Err(_) => None,
         }
     }
 

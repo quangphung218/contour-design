@@ -135,12 +135,17 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       record wait: the old store stays, new turns keep their checkpoint, and that record is not hashed again. A `turns`
       that is a link is never read. The old store is in the project's folder, where an agent writes: a record of a run
       its project never asked, and a keep turn, are never listed, read as a point or moved; a manifest a record names
-      there is never read (`NoManifest`) and is dropped from the record on the move. Undo, redo and keep check for a
-      turn going again once they hold the project's lock.
+      there is never read (`NoManifest`) and is dropped from the record on the move. A record is read only from the
+      file of the run it names (`read_record`, any store), so a move never writes over another run's record. A move
+      that cannot ask the database (the run's project, or the project a record names) makes that record wait, never
+      skips it. Still trusted: the `changes` of an old record of a run the project asked (Undo, Redo, side files).
+      Undo, redo and keep check for a turn going again once they hold the project's lock.
       `src/checkpoint_tests.rs::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
       `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on`,
       `::an_old_blob_that_is_a_link_or_a_fifo_is_left_and_the_move_finishes`, `::an_old_objects_or_turns_that_is_a_link_stops_no_turn`,
       `::a_record_planted_in_an_old_store_is_no_point`, `::a_keep_planted_in_an_old_store_is_never_finished`,
+      `::probe_old_record_body_names_unasked_run`, `::probe_old_record_named_for_one_run_holding_another`,
+      `::an_old_record_whose_run_cannot_be_read_waits`, `::an_old_record_whose_project_cannot_be_read_waits`,
       `::a_turn_begun_while_an_undo_waits_for_the_lock_refuses_it`
 21. A keep turn's row (#602) is a message of role `keep` (`keep_json`: the point, files written and left), made
     only by `Store::add_keep_message`, one per keep in a conversation. It has no run status and is not `assistant`:
