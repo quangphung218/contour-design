@@ -3900,6 +3900,8 @@ fn a_record_planted_in_an_old_store_is_no_point() {
     }
     assert!(holds_record(&c.ck(), &run), "the real turn moved");
     assert!(!holds_record(&c.ck(), "planted"));
+    // The planted record never waits: the move finished.
+    assert!(!c.dir.join(CHECKPOINT_ROOT).join(TURNS).exists());
     let moved = unwrap(read_record(&c.ck(), &run));
     assert_eq!((moved.start_manifest, moved.end_manifest), (None, None));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>after</p>"[..]));
@@ -3935,6 +3937,208 @@ fn a_keep_planted_in_an_old_store_is_never_finished() {
     assert!(kept.is_err(), "{kept:?}");
     assert!(holds_record(&c.ck(), &run), "the real turn moved");
     assert!(!holds_record(&c.ck(), &other));
+}
+
+/// Writes `record` in the old store as the file of `run`, whatever run
+/// the record names: what an agent can do in the project's folder.
+fn plant_record_as(c: &Case, run: &str, record: &Record) {
+    let turns = c.dir.join(CHECKPOINT_ROOT).join(TURNS);
+    unwrap(fs::create_dir_all(&turns));
+    unwrap(fs::write(
+        turns.join(format!("{run}.json")),
+        unwrap(serde_json::to_vec(record)),
+    ));
+}
+
+/// The runs `turn_points` lists, each once.
+fn runs_listed(c: &Case, run: &str) -> BTreeSet<String> {
+    points(c, run).into_iter().map(|p| p.0).collect()
+}
+
+/// Scenario A of the review of #636: an old store's file named for a run
+/// the project asked (with no record) holds a record of a run it never
+/// asked. It is not read: never listed, before or after the move, and
+/// never moved.
+#[test]
+fn probe_old_record_body_names_unasked_run() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let asked = c.message();
+    c.make_legacy();
+    let old = Ck::legacy(&c.dir);
+    let mut fake = unwrap(read_record(&old, &run));
+    fake.run_id = "planted".into();
+    fake.started_at += 1000;
+    plant_record_as(&c, &asked, &fake);
+    assert!(matches!(
+        read_record(&old, &asked),
+        Err(StoreError::TurnNotUndoable("linked"))
+    ));
+    assert_eq!(runs_listed(&c, &run), BTreeSet::from([run.clone()]));
+    assert!(c.store.turn_checkpoint(&asked).is_err());
+    // The next turn moves the old store.
+    let next = c.turn(|c| c.put("other.css", b"o{}"));
+    assert!(!holds_record(&c.ck(), "planted"));
+    assert!(!holds_record(&c.ck(), &asked));
+    assert!(holds_record(&c.ck(), &run), "the real turn moved");
+    assert!(!c.dir.join(CHECKPOINT_ROOT).exists(), "nothing waits");
+    assert_eq!(
+        runs_listed(&c, &next),
+        BTreeSet::from([run.clone(), next.clone()])
+    );
+}
+
+/// Scenario B of the review of #636: an old store's file named for a run
+/// the project asked holds a record of another run, one the app's store
+/// keeps. The move writes nothing over that run's record (its manifests
+/// stay), and its undo puts back what the turn found, never the planted
+/// bytes.
+#[test]
+fn probe_old_record_named_for_one_run_holding_another() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    let asked = c.message();
+    let real = unwrap(read_record(&c.ck(), &run));
+    assert!(real.start_manifest.is_some() && real.end_manifest.is_some());
+    let forged: &[u8] = b"<p>FORGED</p>";
+    let objects = c.dir.join(CHECKPOINT_ROOT).join(OBJECTS);
+    unwrap(fs::create_dir_all(&objects));
+    let digest = hex::encode(Sha256::digest(forged));
+    unwrap(fs::write(objects.join(&digest), forged));
+    let mut fake = real.clone();
+    fake.start_manifest = None;
+    fake.end_manifest = None;
+    fake.changes = vec![Change {
+        path: "index.html".into(),
+        before: Some(digest),
+        after: Some(hex::encode(Sha256::digest(b"<p>after</p>"))),
+        app_written: false,
+        too_large: false,
+    }];
+    plant_record_as(&c, &asked, &fake);
+    // The undo moves the old store first.
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+    let kept = unwrap(read_record(&c.ck(), &run));
+    assert_eq!(
+        (kept.start_manifest, kept.end_manifest),
+        (real.start_manifest, real.end_manifest)
+    );
+    assert!(!holds_record(&c.ck(), &asked));
+    assert!(
+        !c.dir.join(CHECKPOINT_ROOT).join(TURNS).exists(),
+        "the move finished"
+    );
+}
+
+/// Runs `sql` on the store's database.
+fn run_sql(c: &Case, sql: &str) {
+    unwrap(c.store.with_conn(|conn| Ok(conn.execute_batch(sql)?)));
+}
+
+/// A move that cannot ask the database whose run an old record is (an
+/// error, not "no such run") leaves the record and the old store whole;
+/// the next move takes it, and it still undoes.
+#[test]
+fn an_old_record_whose_run_cannot_be_read_waits() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let next = c.message();
+    run_sql(&c, "ALTER TABLE messages RENAME TO messages_away");
+    c.store.begin_checkpoint(&c.project, &next);
+    run_sql(&c, "ALTER TABLE messages_away RENAME TO messages");
+    c.end(&next);
+    assert!(!holds_record(&c.ck(), &run));
+    assert!(holds_record(&Ck::legacy(&c.dir), &run), "the record waits");
+    c.turn(|c| c.put("other.css", b"o{}"));
+    assert!(holds_record(&c.ck(), &run), "the next move took it");
+    assert!(!c.dir.join(CHECKPOINT_ROOT).exists());
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+}
+
+/// An old record that names a project not opened from this folder (one
+/// that does not exist, or another one) goes to the project moving it, and
+/// the old store goes: it never waits for that project.
+#[test]
+fn an_old_record_naming_a_project_of_no_folder_here_moves() {
+    for named in ["no-such-project", "elsewhere"] {
+        let mut c = Case::new();
+        let run = c.seeded_turn();
+        c.make_legacy();
+        let named = if named == "elsewhere" {
+            unwrap(c.store.create_project(CreateProjectRequest {
+                name: "elsewhere".into(),
+                ..CreateProjectRequest::default()
+            }))
+            .0
+            .id
+        } else {
+            named.to_owned()
+        };
+        let old = Ck::legacy(&c.dir);
+        let mut record = unwrap(read_record(&old, &run));
+        record.project_id = named.clone();
+        unwrap(write_record(&old, &record));
+        c.turn(|c| c.put("other.css", b"o{}"));
+        assert!(holds_record(&c.ck(), &run), "{named}");
+        assert_eq!(unwrap(read_record(&c.ck(), &run)).project_id, c.project);
+        assert!(!c.dir.join(CHECKPOINT_ROOT).exists(), "{named}");
+    }
+}
+
+/// Two projects opened from one folder shared its old store. A move that
+/// cannot read the project an old record names (a database error, not
+/// "no such project") leaves the record and the old store; the next move
+/// takes it to that project.
+#[test]
+fn an_old_record_whose_project_cannot_be_read_waits() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let (b, _) = unwrap(c.store.create_project(CreateProjectRequest {
+        name: "b".into(),
+        metadata: Some(ProjectMetadata {
+            base_dir: Some(folder.path().to_string_lossy().into_owned()),
+            ..ProjectMetadata::default()
+        }),
+        ..CreateProjectRequest::default()
+    }));
+    let b_conv = unwrap(
+        c.store
+            .create_conversation(&b.id, CreateConversationRequest::default()),
+    )
+    .id;
+    let a = std::mem::replace(&mut c.project, b.id.clone());
+    let a_conv = std::mem::replace(&mut c.conversation, b_conv);
+    c.put("b.css", b"b{}");
+    let run_b = c.turn(|c| c.put("b.css", b"b{color:red}"));
+    let b_store = c.ck();
+    c.project = a;
+    c.conversation = a_conv;
+    let legacy = folder.path().join(CHECKPOINT_ROOT);
+    copy_tree(&b_store.dir(), &legacy);
+    before_602(&legacy);
+    unwrap(fs::remove_dir_all(b_store.dir()));
+    // B's row cannot be read: its time is no number.
+    run_sql(
+        &c,
+        &format!("UPDATE projects SET created_at = 'x' WHERE id = '{}'", b.id),
+    );
+    assert!(c.store.get_project(&b.id).is_err());
+    c.turn(|c| c.put("other.css", b"o{}"));
+    assert!(holds_record(&Ck::legacy(folder.path()), &run_b), "it waits");
+    assert!(!holds_record(&b_store, &run_b));
+    assert!(!holds_record(&c.ck(), &run_b));
+    run_sql(
+        &c,
+        &format!("UPDATE projects SET created_at = 1 WHERE id = '{}'", b.id),
+    );
+    c.turn(|c| c.put("other.css", b"o{color:red}"));
+    assert!(!legacy.exists());
+    assert!(holds_record(&b_store, &run_b), "B's turn went to B");
+    unwrap(c.store.undo_turn(&run_b, None));
+    assert_eq!(c.read("b.css").as_deref(), Some(&b"b{}"[..]));
 }
 
 #[path = "keep_point_tests.rs"]
