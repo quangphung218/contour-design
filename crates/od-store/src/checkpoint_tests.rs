@@ -4685,7 +4685,129 @@ fn a_move_marks_no_project_of_another_folder() {
     assert!(unwrap(is_moved(&c.ck())), "A's first look marks A");
     act_as(&mut c, other);
     c.dir = other_dir;
-    assert!(!unwrap(is_moved(&c.ck())), "C, of another folder: not marked");
+    assert!(
+        !unwrap(is_moved(&c.ck())),
+        "C, of another folder: not marked"
+    );
     unwrap(c.store.undo_turn(&run, None));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+}
+
+/// The manifests' folder of `c`'s store, as [`BlobCache`] names it.
+fn manifests_dir(c: &Case) -> PathBuf {
+    let ck = c.ck();
+    ck.base.join(ck.rel(MANIFESTS))
+}
+
+/// A manifest [`sweep`] read before, then changed (it no longer hashes to
+/// its name), is read again: the blob only it named goes, as with no
+/// cache. Guards the length and time check of [`BlobCache::get`] (#641).
+#[test]
+fn a_sweep_reads_a_manifest_again_once_it_changed() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    c.put("hand.txt", b"by hand");
+    let first = c.turn(|c| c.put("a.css", b"v1"));
+    unwrap(fs::remove_file(c.dir.join("hand.txt")));
+    let hand_blob = c
+        .ck()
+        .dir()
+        .join(OBJECTS)
+        .join(hex::encode(Sha256::digest(b"by hand")));
+    c.turn(|c| c.put("a.css", b"v2"));
+    assert!(hand_blob.exists(), "the first turn's manifests name it");
+    let record = unwrap(read_record(&c.ck(), &first));
+    let named = [record.start_manifest, record.end_manifest];
+    for digest in named.iter().flatten() {
+        let path = manifests_dir(&c).join(manifest_name(digest));
+        assert!(
+            cached_in(&manifests_dir(&c)).contains(&path),
+            "sweep cached it"
+        );
+        let mut bytes = unwrap(fs::read(&path));
+        bytes.push(b' ');
+        unwrap(fs::write(&path, bytes));
+    }
+    c.turn(|c| c.put("a.css", b"v3"));
+    assert!(!hand_blob.exists(), "no manifest names it whole: it goes");
+}
+
+/// The cache holds no manifest sweep removed, nor one gone from its
+/// folder, nor any of a project deleted: only manifests on disk that a
+/// kept turn names. Guards `forget_unheld` in [`sweep`] and
+/// `remove_checkpoints`, and the `forget` of a file not there (#641).
+#[test]
+fn the_cache_holds_no_manifest_gone() {
+    let mut c = Case::new();
+    c.put("a.css", b"v0");
+    let mut last = String::new();
+    for i in 1..MAX_TURNS_KEPT + 4 {
+        last = c.turn(move |c| c.put("a.css", format!("v{i}").as_bytes()));
+    }
+    let dir = manifests_dir(&c);
+    let on_disk = || {
+        let mut out: Vec<PathBuf> = fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        out.sort();
+        out
+    };
+    assert!(on_disk().len() > 2);
+    assert_eq!(cached_in(&dir), on_disk(), "only manifests still there");
+    let gone = unwrap(read_record(&c.ck(), &last)).start_manifest;
+    let gone = dir.join(manifest_name(gone.as_deref().unwrap_or_default()));
+    unwrap(fs::remove_file(&gone));
+    c.turn(|c| c.put("a.css", b"last"));
+    assert!(
+        !cached_in(&dir).contains(&gone),
+        "a file not there is dropped"
+    );
+    unwrap(c.store.delete_project_permanently(&c.project));
+    assert_eq!(
+        cached_in(&dir),
+        Vec::<PathBuf>::new(),
+        "a deleted project's go"
+    );
+}
+
+/// The cache holds at most [`MAX_CACHED_MANIFESTS`] manifests and
+/// [`MAX_CACHED_BLOBS`] digests: past either it starts again empty, and a
+/// manifest past the digests alone is never held (#641).
+#[test]
+fn the_cache_is_bounded_by_manifests_and_digests() {
+    let at = std::time::SystemTime::UNIX_EPOCH;
+    let blobs = |n: usize| Arc::new(vec![[0u8; 32]; n]);
+    let mut cache = BlobCache::default();
+    for i in 0..=MAX_CACHED_MANIFESTS {
+        cache.put(PathBuf::from(format!("/m/{i}.json")), (1, at), blobs(1));
+        assert!(cache.by_path.len() <= MAX_CACHED_MANIFESTS);
+    }
+    assert_eq!(cache.by_path.len(), 1, "past the manifests: started again");
+    assert_eq!(cache.blobs, 1);
+    let mut cache = BlobCache::default();
+    cache.put(
+        PathBuf::from("/m/a.json"),
+        (1, at),
+        blobs(MAX_CACHED_BLOBS / 2 + 1),
+    );
+    cache.put(
+        PathBuf::from("/m/b.json"),
+        (1, at),
+        blobs(MAX_CACHED_BLOBS / 2 + 1),
+    );
+    assert_eq!(cache.by_path.len(), 1, "past the digests: started again");
+    assert_eq!(cache.blobs, MAX_CACHED_BLOBS / 2 + 1);
+    cache.put(
+        PathBuf::from("/m/c.json"),
+        (1, at),
+        blobs(MAX_CACHED_BLOBS + 1),
+    );
+    assert!(
+        cache.get(Path::new("/m/c.json"), (1, at)).is_none(),
+        "too big: not held"
+    );
+    assert!(cache.blobs <= MAX_CACHED_BLOBS);
 }

@@ -1256,7 +1256,7 @@ impl Manifests {
             .collect();
         let bytes = serde_json::to_vec(&point).ok()?;
         let digest = hex::encode(Sha256::digest(&bytes));
-        if read_manifest(ck, &digest).is_some() {
+        if manifest_holds(ck, &digest) {
             return Some(digest);
         }
         let tmp = format!(".tmp-{}", uuid::Uuid::new_v4().simple());
@@ -1301,16 +1301,33 @@ fn manifest_name(digest: &str) -> String {
 /// store's base and hashed again: `None` when gone, unreadable, or no
 /// longer what was saved.
 fn read_manifest(ck: &Ck, digest: &str) -> Option<Vec<PointFile>> {
+    serde_json::from_slice(&manifest_bytes(ck, digest)?).ok()
+}
+
+/// The manifest saved under `digest`, as [`read_manifest`] reads it, but
+/// not parsed: bytes that hash to `digest` are what [`Manifests::keep`]
+/// wrote (#640).
+fn manifest_holds(ck: &Ck, digest: &str) -> bool {
+    manifest_bytes(ck, digest).is_some()
+}
+
+/// The bytes of the manifest saved under `digest`, read with no link
+/// followed below the store's base, when they still hash to `digest`.
+fn manifest_bytes(ck: &Ck, digest: &str) -> Option<Vec<u8>> {
     if !is_digest(digest) {
         return None;
     }
-    let rel = ck.rel(&format!("{MANIFESTS}/{}", manifest_name(digest)));
-    let read =
-        od_fs::nofollow::read_file_under(&ck.base, Path::new(&rel), MAX_RECORD_BYTES).ok()??;
-    if hex::encode(Sha256::digest(&read.bytes)) != digest {
-        return None;
-    }
-    serde_json::from_slice(&read.bytes).ok()
+    let read = od_fs::nofollow::read_file_under(
+        &ck.base,
+        Path::new(&manifest_rel(ck, digest)),
+        MAX_RECORD_BYTES,
+    )
+    .ok()??;
+    (hex::encode(Sha256::digest(&read.bytes)) == digest).then_some(read.bytes)
+}
+
+fn manifest_rel(ck: &Ck, digest: &str) -> String {
+    ck.rel(&format!("{MANIFESTS}/{}", manifest_name(digest)))
 }
 
 /// The manifest `record` names for `side`, and its files, read and hashed
@@ -1321,6 +1338,41 @@ fn point_files(
     record: &Record,
     side: PointSide,
 ) -> std::result::Result<(String, Vec<PointFile>), NoPoint> {
+    let digest = point_named(ck, record, side)?;
+    read_manifest(ck, digest)
+        .map(|files| (digest.to_owned(), files))
+        .ok_or(NoPoint::Gone)
+}
+
+/// The manifest `record` names for `side`, hashed again but not parsed
+/// ([`manifest_holds`]); or why the point cannot be shown, as
+/// [`point_files`] says. `seen` holds what each manifest read gave in this
+/// call, by its path: a turn's start is most often the turn before's end,
+/// so each is read once (#640).
+fn point_manifest(
+    ck: &Ck,
+    record: &Record,
+    side: PointSide,
+    seen: &mut HashMap<PathBuf, bool>,
+) -> std::result::Result<String, NoPoint> {
+    let digest = point_named(ck, record, side)?;
+    let holds = *seen
+        .entry(ck.base.join(manifest_rel(ck, digest)))
+        .or_insert_with(|| manifest_holds(ck, digest));
+    if holds {
+        Ok(digest.to_owned())
+    } else {
+        Err(NoPoint::Gone)
+    }
+}
+
+/// The manifest digest `record` names for `side`, not read; or why the
+/// point has none.
+fn point_named<'r>(
+    ck: &Ck,
+    record: &'r Record,
+    side: PointSide,
+) -> std::result::Result<&'r str, NoPoint> {
     // A keep not done yet (cut short) goes on at the next keep.
     if record.state == CheckpointState::Running
         || (record.kept_from.is_some() && record.ended_at.is_none())
@@ -1335,14 +1387,142 @@ fn point_files(
         PointSide::After => &record.end_manifest,
     };
     match named {
-        Some(digest) => read_manifest(ck, digest)
-            .map(|files| (digest.clone(), files))
-            .ok_or(NoPoint::Gone),
+        Some(digest) => Ok(digest.as_str()),
         None if record.state == CheckpointState::None => {
             Err(NoPoint::of_reason(record.reason.as_deref()))
         }
         None => Err(NoPoint::NoManifest),
     }
+}
+
+/// The most manifests [`BlobCache`] holds: those of the turns kept in a
+/// few projects.
+const MAX_CACHED_MANIFESTS: usize = 4 * MAX_TURNS_KEPT;
+/// The most blob digests [`BlobCache`] holds, 32 bytes each: 64 MiB.
+const MAX_CACHED_BLOBS: usize = 1 << 21;
+
+/// The length and modified time of a manifest's file.
+type ManifestStamp = (u64, std::time::SystemTime);
+
+/// The blob digests each manifest names, by the manifest's path, for
+/// [`sweep`] (#641): a manifest is named by its own hash and never written
+/// again, so each turn end would read, hash and parse the same files. An
+/// entry is used only while its file has the same length and modified
+/// time. It goes when sweep removes its manifest or keeps it no more, when
+/// its file is not there, and with every other entry past
+/// [`MAX_CACHED_MANIFESTS`] manifests or [`MAX_CACHED_BLOBS`] digests. A
+/// manifest changed by hand to the same length and time keeps its old
+/// digests: sweep then keeps more blobs, never fewer.
+#[derive(Default)]
+struct BlobCache {
+    by_path: HashMap<PathBuf, (ManifestStamp, Arc<Vec<[u8; 32]>>)>,
+    blobs: usize,
+}
+
+impl BlobCache {
+    fn get(&self, path: &Path, stamp: ManifestStamp) -> Option<Arc<Vec<[u8; 32]>>> {
+        self.by_path
+            .get(path)
+            .filter(|(at, _)| *at == stamp)
+            .map(|(_, blobs)| Arc::clone(blobs))
+    }
+
+    fn put(&mut self, path: PathBuf, stamp: ManifestStamp, blobs: Arc<Vec<[u8; 32]>>) {
+        self.forget(&path);
+        if blobs.len() > MAX_CACHED_BLOBS {
+            return;
+        }
+        if self.by_path.len() >= MAX_CACHED_MANIFESTS || self.blobs + blobs.len() > MAX_CACHED_BLOBS
+        {
+            self.by_path.clear();
+            self.blobs = 0;
+        }
+        self.blobs += blobs.len();
+        self.by_path.insert(path, (stamp, blobs));
+    }
+
+    fn forget(&mut self, path: &Path) {
+        if let Some((_, blobs)) = self.by_path.remove(path) {
+            self.blobs -= blobs.len();
+        }
+    }
+
+    /// Drops each manifest of the folder `dir` not named in `held`.
+    fn forget_unheld(&mut self, dir: &Path, held: &HashSet<String>) {
+        let mut freed = 0;
+        self.by_path.retain(|path, (_, blobs)| {
+            let keep = path.parent() != Some(dir)
+                || path
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .and_then(|n| n.strip_suffix(".json"))
+                    .is_some_and(|d| held.contains(d));
+            if !keep {
+                freed += blobs.len();
+            }
+            keep
+        });
+        self.blobs -= freed;
+    }
+}
+
+fn blob_cache() -> std::sync::MutexGuard<'static, BlobCache> {
+    static CACHE: OnceLock<Mutex<BlobCache>> = OnceLock::new();
+    CACHE
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The paths [`BlobCache`] holds in the folder `dir`.
+#[cfg(test)]
+fn cached_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = blob_cache()
+        .by_path
+        .keys()
+        .filter(|p| p.parent() == Some(dir))
+        .cloned()
+        .collect();
+    out.sort();
+    out
+}
+
+/// The blob digests the manifest saved under `digest` names, as
+/// [`read_manifest`] reads them (hashed again), from [`BlobCache`] while
+/// its file is as it was. The folders above the file are followed for the
+/// stat: a hit only gives digests a read checked before.
+fn manifest_blobs(ck: &Ck, digest: &str) -> Option<Arc<Vec<[u8; 32]>>> {
+    if !is_digest(digest) {
+        return None;
+    }
+    let path = ck.base.join(manifest_rel(ck, digest));
+    let stamp = fs::symlink_metadata(&path)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let hit = stamp.and_then(|stamp| blob_cache().get(&path, stamp));
+    if hit.is_some() {
+        return hit;
+    }
+    let blobs = read_manifest(ck, digest).map(|files| {
+        Arc::new(
+            files
+                .iter()
+                .filter_map(|f| digest_bytes(&f.digest))
+                .collect(),
+        )
+    });
+    let mut cache = blob_cache();
+    match (stamp, &blobs) {
+        (Some(stamp), Some(blobs)) => cache.put(path, stamp, Arc::clone(blobs)),
+        _ => cache.forget(&path),
+    }
+    blobs
+}
+
+fn digest_bytes(digest: &str) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    (is_digest(digest) && hex::decode_to_slice(digest, &mut out).is_ok()).then_some(out)
 }
 
 /// The most the turns kept may hold ([`MAX_CHECKPOINT_BYTES`]); a test can
@@ -1515,15 +1695,15 @@ fn sweep(ck: &Ck) {
             .filter(|d| is_digest(d) && !held_manifests.contains(*d))
             .cloned()
             .collect();
-        let points: HashSet<String> = named
-            .iter()
-            .filter_map(|d| read_manifest(ck, d))
-            .flatten()
-            .map(|f| f.digest)
-            .filter(|d| {
-                is_digest(d) && !held.contains(d) && !digests.contains(d) && !baseline.contains(d)
-            })
-            .collect();
+        let mut points: HashSet<String> = HashSet::new();
+        for blobs in named.iter().filter_map(|d| manifest_blobs(ck, d)) {
+            points.extend(
+                blobs
+                    .iter()
+                    .map(hex::encode)
+                    .filter(|d| !held.contains(d) && !digests.contains(d) && !baseline.contains(d)),
+            );
+        }
         let with_points = more
             + named.iter().map(|d| manifest_size(d)).sum::<u64>()
             + points.iter().map(|d| size_of(d)).sum::<u64>();
@@ -1550,6 +1730,7 @@ fn sweep(ck: &Ck) {
         }
     }
     held.extend(baseline);
+    blob_cache().forget_unheld(&ck.base.join(ck.rel(MANIFESTS)), &held_manifests);
     if let Some(manifests) = &manifests
         && let Ok(listed) = fs::read_dir(manifests.path())
     {
@@ -2302,10 +2483,11 @@ impl Store {
         });
         let mut points = Vec::with_capacity(turns.len() * 2);
         let mut manifests: Vec<Option<String>> = Vec::with_capacity(turns.len() * 2);
+        let mut read = HashMap::new();
         for (ck, run, record) in &turns {
             for side in [PointSide::After, PointSide::Before] {
-                let found = point_files(ck, record, side);
-                manifests.push(found.as_ref().ok().map(|(d, _)| d.clone()));
+                let found = point_manifest(ck, record, side, &mut read);
+                manifests.push(found.as_ref().ok().cloned());
                 points.push(TurnPoint {
                     point: Point {
                         run_id: run.clone(),
@@ -3475,6 +3657,7 @@ impl Store {
         let Some(ck) = self.store_of(project_id) else {
             return;
         };
+        blob_cache().forget_unheld(&ck.base.join(ck.rel(MANIFESTS)), &HashSet::new());
         match od_fs::at::remove_tree(&ck.base, Path::new(&ck.prefix)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!(project = project_id, error = %e, "the project's checkpoints cannot be removed");
