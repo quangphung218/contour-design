@@ -78,9 +78,12 @@ fn reads_async_stdin(compact: &str) -> bool {
 fn breaks(text: &str) -> Option<&'static str> {
     let runs_a_server = text.contains("serve_stdio");
     let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    if names(&compact, "transport", "stdio")
+    // `stdio_pipes` reads the same stdin (blocking mode on macOS and
+    // Windows): the class of #390 too.
+    if ["stdio", "stdio_pipes"]
+        .iter()
+        .any(|f| names(&compact, "transport", f) || calls(&compact, f))
         || names(&compact, "transport", "io")
-        || calls(&compact, "stdio")
     {
         return Some("opens the MCP stdio transport outside od-mcp");
     }
@@ -139,6 +142,10 @@ fn the_scan_catches_each_way_of_writing_it() {
     let tokio_stdin = "server.serve((tokio::io::stdin(), tokio::io::stdout())).await";
     let tokio_grouped = "use tokio::io::{stdin, stdout};\nserver.serve((stdin(), stdout())).await";
     let tokio_module = "use tokio::io;\nserver.serve((io::stdin(), io::stdout())).await";
+    let pipes_grouped = "use rmcp::transport::{self, stdio_pipes};\nserver.serve(stdio_pipes()).await";
+    let pipes_glob = "use rmcp::transport::*;\nserver.serve(stdio_pipes()).await";
+    let pipes_path = "server.serve(rmcp::transport::stdio_pipes()).await";
+    let io_renamed = "use rmcp::transport::io::stdio as pipe;\nserver.serve(pipe()).await";
     for text in [
         plain,
         wrapped,
@@ -154,6 +161,10 @@ fn the_scan_catches_each_way_of_writing_it() {
         tokio_stdin,
         tokio_grouped,
         tokio_module,
+        pipes_grouped,
+        pipes_glob,
+        pipes_path,
+        io_renamed,
     ] {
         assert!(breaks(text).is_some(), "missed: {text}");
     }
