@@ -3327,6 +3327,48 @@ async fn design_system_sent_names_go_with_copies_and_archives() {
     );
 }
 
+/// Sent names that cannot be read (a cut file) are not none: an upload
+/// and a copy are refused with the file named, nothing written, and the
+/// names it holds stay (they used to be written over by the next upload).
+#[tokio::test]
+async fn design_system_sent_names_that_cannot_be_read_are_never_written_over() {
+    let d = daemon().await;
+    let (id, assets) = ds_copy(&d, "airbnb", "Cut").await;
+    assert_eq!(
+        ds_send(&d, &id, "logo chính.png", b"first").await,
+        "logo-chính.png"
+    );
+    let names = assets.parent().unwrap().join(".sent-names.json");
+    let cut = r#"{"logo-chính.png": "logo chính.png""#;
+    std::fs::write(&names, cut).unwrap();
+    let refused = |s: u16, v: &Value| {
+        assert_eq!(s, 409, "{v}");
+        assert_eq!(v["error"]["code"], "FILE_UNREADABLE", "{v}");
+        assert_eq!(v["error"]["params"]["name"], ".sent-names.json", "{v}");
+    };
+    let (s, v) = upload(
+        &d,
+        &format!("/api/design-systems/{id}/assets"),
+        &[("tên mới.png", b"second")],
+    )
+    .await;
+    refused(s, &v);
+    assert!(!assets.join("tên-mới.png").exists(), "an asset kept");
+    let (s, v) = call(
+        &d,
+        "POST",
+        &format!("/api/design-systems/{id}/copy"),
+        Some(json!({ "name": "Cut twin" })),
+    )
+    .await;
+    refused(s, &v);
+    assert_eq!(
+        std::fs::read_to_string(&names).unwrap(),
+        cut,
+        "written over"
+    );
+}
+
 /// QA-109 (review): an asset whose sent name cannot be recorded is not
 /// kept, so Try again replaces nothing it should not and adds no `-1`.
 #[cfg(unix)]

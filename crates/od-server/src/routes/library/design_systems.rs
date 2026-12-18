@@ -940,7 +940,8 @@ pub async fn copy(
         tree.files.retain(|(p, _)| !p.starts_with(revisions));
         // Hidden, so not read above; the sent names go too, or the copy's
         // `logo-chính.png` would take `logo chính.png`'s (QA-109).
-        let sent = read_sent_names(&e.dir);
+        // One that cannot be read: no copy, as it would take none of them.
+        let sent = read_sent_names(&e.dir).for_write()?;
         let slug = design_system_gen::slugify(&name);
         // A free name picked and taken under the root's lock (two Copies
         // at once land in two folders); built hidden, then renamed in.
@@ -1118,13 +1119,43 @@ fn sent_name(raw: &str) -> &str {
 /// with the package (QA-109).
 const SENT_NAMES: &str = ".sent-names.json";
 
-/// [`SENT_NAMES`] of package folder `dir`; empty when missing,
-/// unreadable or a link (never followed out of the package).
-fn read_sent_names(dir: &std::path::Path) -> BTreeMap<String, String> {
-    read_bytes(dir.join(SENT_NAMES))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// What [`read_sent_names`] found.
+#[derive(Debug, PartialEq, Eq)]
+enum SentNames {
+    /// No file, or a link or FIFO at its name (never followed out of the
+    /// package, never waited on): it holds no names, and the next write
+    /// replaces it.
+    Missing,
+    Read(BTreeMap<String, String>),
+    /// There but not read whole (no permission, too large, not a JSON
+    /// map): the names it holds would go with a write, so none is made.
+    Unreadable,
+}
+
+impl SentNames {
+    /// The names to change and write back: none when missing; an
+    /// unreadable file is a 409 with nothing written.
+    fn for_write(self) -> ApiResult<BTreeMap<String, String>> {
+        match self {
+            Self::Missing => Ok(BTreeMap::new()),
+            Self::Read(names) => Ok(names),
+            Self::Unreadable => Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                od_contracts::ErrorCode::FileUnreadable,
+                ".sent-names.json cannot be read; fix or remove it",
+            )
+            .with("name", SENT_NAMES)),
+        }
+    }
+}
+
+/// [`SENT_NAMES`] of package folder `dir`.
+fn read_sent_names(dir: &std::path::Path) -> SentNames {
+    match read_bytes(dir.join(SENT_NAMES)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => SentNames::Missing,
+        Err(_) => SentNames::Unreadable,
+        Ok(bytes) => serde_json::from_slice(&bytes).map_or(SentNames::Unreadable, SentNames::Read),
+    }
 }
 
 /// Writes [`SENT_NAMES`] of package `dir` whole through `one` (the lock
@@ -1285,6 +1316,9 @@ fn write_assets(
 ) -> ApiResult<Vec<Value>> {
     let root = design_root(dir);
     let one = root.lock();
+    // Read first: one that cannot be read refuses the upload, with nothing
+    // written (a new asset's sent name would replace those it holds).
+    let mut sent_names = read_sent_names(dir).for_write()?;
     let assets_rel = package_rel(dir).join(ASSETS_DIR);
     match one.make_dir(&assets_rel) {
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -1295,7 +1329,6 @@ fn write_assets(
     // other takes the first free `stem-N.ext`, never a name of the batch's
     // other files: `🖼.png` after `🎨.png` (both `_.png`), `logo-chính.png`
     // after `logo chính.png`, two long names alike up to the cut (QA-109).
-    let mut sent_names = read_sent_names(dir);
     let mut targets = Vec::with_capacity(parts.len());
     for (raw, name, _) in &parts {
         targets.push(match replaced_asset(&assets, &sent_names, sent_name(raw)) {
@@ -1394,18 +1427,33 @@ pub async fn delete_asset(
         one.remove_file(&package_rel(&dir).join(ASSETS_DIR).join(&name))
             .map_err(|_| ApiErr::not_found("asset not found"))?;
         // Its sent name goes with it: a file put there after (the agent's)
-        // was not sent as that. The asset is gone either way.
-        let mut sent_names = read_sent_names(&dir);
-        if sent_names.remove(&name).is_some()
-            && let Err(err) = write_sent_names(&one, &dir, &sent_names)
-        {
-            tracing::warn!(error = %err, "the sent name of a deleted asset kept");
-        }
+        // was not sent as that. The asset is gone either way; a file of
+        // sent names that cannot be read is kept as it is.
+        forget_sent_name(&one, &dir, &name);
         Ok::<_, ApiErr>(())
     })
     .await
     .map_err(|err| ApiErr::internal(err.to_string()))??;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Drops the sent name of asset `name`, deleted, from [`SENT_NAMES`] of
+/// package `dir` (the lock of [`design_root`] held). A file that cannot
+/// be read is never written over: the other names it holds would go.
+fn forget_sent_name(one: &Guard<'_>, dir: &std::path::Path, name: &str) {
+    match read_sent_names(dir) {
+        SentNames::Read(mut names) => {
+            if names.remove(name).is_some()
+                && let Err(err) = write_sent_names(one, dir, &names)
+            {
+                tracing::warn!(error = %err, "the sent name of a deleted asset kept");
+            }
+        }
+        SentNames::Unreadable => {
+            tracing::warn!("the sent names cannot be read; kept as they are");
+        }
+        SentNames::Missing => {}
+    }
 }
 
 // ---------------------------------------------------------------- revisions
@@ -1986,7 +2034,11 @@ mod tests {
         std::fs::create_dir(&pkg).unwrap();
         std::fs::write(&outside, br#"{"_.png": "secret.png"}"#).unwrap();
         std::os::unix::fs::symlink(&outside, pkg.join(SENT_NAMES)).unwrap();
-        assert!(read_sent_names(&pkg).is_empty(), "read through a link");
+        assert_eq!(
+            read_sent_names(&pkg),
+            SentNames::Missing,
+            "read through a link"
+        );
         let names = BTreeMap::from([("_.png".to_owned(), "🎨.png".to_owned())]);
         let one = design_root(&pkg);
         let one = one.lock();
@@ -1996,11 +2048,95 @@ mod tests {
             br#"{"_.png": "secret.png"}"#,
             "written through a link"
         );
-        assert_eq!(read_sent_names(&pkg), names);
+        assert_eq!(read_sent_names(&pkg), SentNames::Read(names));
         write_sent_names(&one, &pkg, &BTreeMap::new()).unwrap();
         assert!(!pkg.join(SENT_NAMES).exists());
         let left: Vec<_> = std::fs::read_dir(&pkg).unwrap().collect();
         assert!(left.is_empty(), "a temporary file left");
+    }
+
+    /// A file of sent names that cannot be read (cut, not a map, too
+    /// large, no permission) is not a missing one: an upload is refused
+    /// with nothing written, and a delete keeps it, so the names it holds
+    /// stay (they used to be read as none and written over).
+    #[test]
+    fn unreadable_sent_names_are_never_written_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("pkg");
+        std::fs::create_dir_all(pkg.join(ASSETS_DIR)).unwrap();
+        let file = pkg.join(SENT_NAMES);
+        let upload = || {
+            write_assets(
+                &pkg,
+                vec![(
+                    "logo chính.png".to_owned(),
+                    "logo-chính.png".to_owned(),
+                    axum::body::Bytes::from_static(b"png"),
+                )],
+            )
+        };
+        let too_large = format!(
+            r#"{{"_.png": "{}"}}"#,
+            "x".repeat(usize::try_from(MAX_READ_BYTES).unwrap())
+        );
+        for kept in [r#"{"_.png": "🎨.png""#, "[1]", too_large.as_str()] {
+            std::fs::write(&file, kept).unwrap();
+            assert_eq!(read_sent_names(&pkg), SentNames::Unreadable, "{kept:.20}");
+            let err = upload().expect_err(kept);
+            assert_eq!(err.status, StatusCode::CONFLICT);
+            assert_eq!(err.code, od_contracts::ErrorCode::FileUnreadable);
+            assert_eq!(err.params.get("name").map(String::as_str), Some(SENT_NAMES));
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                kept,
+                "written over"
+            );
+            let assets: Vec<_> = std::fs::read_dir(pkg.join(ASSETS_DIR)).unwrap().collect();
+            assert!(
+                assets.is_empty(),
+                "an asset written beside unreadable names"
+            );
+            forget_sent_name(&design_root(&pkg).lock(), &pkg, "_.png");
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                kept,
+                "a delete wrote over it"
+            );
+        }
+        // No permission (root reads a 0000 file all the same).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let kept = r#"{"_.png": "🎨.png"}"#;
+            std::fs::write(&file, kept).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&file).is_err() {
+                assert_eq!(read_sent_names(&pkg), SentNames::Unreadable);
+                assert_eq!(
+                    upload().map_err(|e| e.status).err(),
+                    Some(StatusCode::CONFLICT)
+                );
+                forget_sent_name(&design_root(&pkg).lock(), &pkg, "_.png");
+            }
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                kept,
+                "written over"
+            );
+        }
+        // Read: the upload keeps the names there and adds its own; a
+        // delete takes only its own.
+        std::fs::write(&file, r#"{"_.png": "🎨.png"}"#).unwrap();
+        upload().unwrap();
+        let both = BTreeMap::from([
+            ("_.png".to_owned(), "🎨.png".to_owned()),
+            ("logo-chính.png".to_owned(), "logo chính.png".to_owned()),
+        ]);
+        assert_eq!(read_sent_names(&pkg), SentNames::Read(both));
+        forget_sent_name(&design_root(&pkg).lock(), &pkg, "logo-chính.png");
+        let first = BTreeMap::from([("_.png".to_owned(), "🎨.png".to_owned())]);
+        assert_eq!(read_sent_names(&pkg), SentNames::Read(first));
     }
 
     /// An asset already on disk is named as it is, never cleaned or
@@ -2144,7 +2280,7 @@ mod tests {
                 read(&d, "tokens.css"),
                 read(&d, "big.css"),
                 revisions_of(&d).len(),
-                read_sent_names(&d).len(),
+                read_sent_names(&d) == SentNames::Missing,
                 inside_io(&d, "DESIGN.md").and_then(read_bytes).is_err(),
             );
             let root = design_root(&d);
@@ -2154,7 +2290,7 @@ mod tests {
         let (read_all, accepted) = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("a package read never came back (blocked on a FIFO?)");
-        assert_eq!(read_all, (String::new(), String::new(), 0, 0, true));
+        assert_eq!(read_all, (String::new(), String::new(), 0, true, true));
         assert!(accepted, "an accept wrote into a FIFO");
     }
 
