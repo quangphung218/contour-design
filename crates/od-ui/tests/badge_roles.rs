@@ -71,6 +71,48 @@ fn badge_body(lines: &[&str], n: usize, at: usize) -> String {
     text.split("</span>").next().unwrap_or_default().to_owned()
 }
 
+/// What the names a badge shows are bound to: the right side of the last
+/// `let name = …;` (or `let mut name: T = …;`) above the badge, so a kind put
+/// in a variable first (`let tag = Tag::of(&p); … {tag}`) still counts. A
+/// closure parameter of that name after the `let` (`|name|`) hides it.
+fn bindings_of(above: &str, shown: &str) -> String {
+    let names = shown
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| {
+            w.chars()
+                .next()
+                .is_some_and(|c| c.is_lowercase() || c == '_')
+        });
+    let mut out = String::new();
+    for name in names {
+        let last = [format!("let {name}"), format!("let mut {name}")]
+            .iter()
+            .flat_map(|head| {
+                above.match_indices(head.as_str()).filter_map(|(at, _)| {
+                    let rest = &above[at + head.len()..];
+                    // `let tag2` is another name.
+                    let next = rest.trim_start().chars().next()?;
+                    (next == '=' || next == ':').then_some((at, rest))
+                })
+            })
+            .max_by_key(|(at, _)| *at);
+        let Some((at, rest)) = last else { continue };
+        let after = &above[at..];
+        let hidden = [
+            format!("|{name}|"),
+            format!("|{name},"),
+            format!(", {name}|"),
+        ]
+        .iter()
+        .any(|p| after.contains(p.as_str()));
+        if !hidden {
+            out.push_str(rest.split(';').next().unwrap_or_default());
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// `(file:line, text)` of every badge that shows a kind, not kept.
 fn kinds_in_badges(files: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
@@ -84,7 +126,12 @@ fn kinds_in_badges(files: &[(String, String)]) -> Vec<String> {
                 let body = badge_body(&lines, n, at);
                 // The class itself is not what it shows.
                 let shown = body.split_once('>').map_or("", |(_, b)| b);
-                if !KIND_WORDS.iter().any(|w| shown.contains(w)) {
+                let above = &text[..lines[n].as_ptr() as usize - text.as_ptr() as usize + at];
+                let bound = bindings_of(above, shown);
+                if !KIND_WORDS
+                    .iter()
+                    .any(|w| shown.contains(w) || bound.contains(w))
+                {
                     continue;
                 }
                 if KEPT.iter().any(|(f, t, _)| f == name && shown.contains(t)) {
@@ -159,6 +206,35 @@ fn the_scan_sees_every_way_a_badge_is_written() {
         0
     );
     assert_eq!(one(r#"// <span class="badge">{kind}</span>"#), 0);
+    // A kind put in a variable first, on one line or over several.
+    assert_eq!(
+        one("let tag = Tag::of(&p).label();\nview! { <span class=\"badge\">{tag}</span> }"),
+        1
+    );
+    assert_eq!(
+        one(
+            "let mut shown: String =\n    mode_label(&m);\n<span class=\"badge outline\">{shown.clone()}</span>"
+        ),
+        1
+    );
+    assert_eq!(
+        one("let label = t(T::Optional);\n<span class=\"badge outline\">{label}</span>"),
+        0
+    );
+    // A closure parameter hides the `let` above it; a `let` below counts not.
+    assert_eq!(
+        one("let c = Tag::of(&p);\nx.map(|c| view! { <span class=\"badge\">{c}</span> })"),
+        0
+    );
+    assert_eq!(
+        one("<span class=\"badge\">{tag}</span>\nlet tag = Tag::of(&p);"),
+        0
+    );
+    // `let tag2` binds another name.
+    assert_eq!(
+        one("let tag2 = Tag::of(&p);\n<span class=\"badge\">{tag}</span>"),
+        0
+    );
     // The kept site counts in its own file only.
     let kept = r#"<span class="badge">{a.kind.clone()}</span>"#;
     assert_eq!(
