@@ -25,8 +25,9 @@
 //! start, end, undo or redo of a project moves it ([`Store::checkpoint_store`]): each
 //! blob and record is copied, checked, and only then the old folder goes.
 //! A read (`GET …/checkpoint`) moves nothing: it reads the old record. Once
-//! moved, or found absent, the project's store is marked [`MOVED`] and the
-//! old folder is never read again (it is where an agent writes).
+//! moved, or found absent, the store of every project opened from that
+//! folder is marked [`MOVED`] and the old folder is never read again (it is
+//! where an agent writes).
 //!
 //! When a run starts ([`Store::begin_checkpoint`]) the project's files are
 //! stamped (size, mtime, ctime, inode) and each one not stamped alike in
@@ -3241,10 +3242,11 @@ impl Store {
     /// once every record is in does the old folder go: the entries
     /// Contour made in it, then the folder if nothing else is left. An old
     /// store or `turns` that is a link is never read or removed.
-    /// Once every record is in, or there was no old store, the project's
-    /// own store is marked [`MOVED`]: no later call reads the old folder.
+    /// Once every record is in, or there was no old store, the store of
+    /// every project of the folder is marked [`MOVED`]
+    /// ([`Self::mark_folder_moved`]): no later call reads the old folder.
     /// While a record waits, or the old folder cannot be read now (the
-    /// project's folder away, `turns` not to be opened), it is not marked.
+    /// project's folder away, `turns` not to be opened), none is marked.
     fn adopt(
         &self,
         project_id: &str,
