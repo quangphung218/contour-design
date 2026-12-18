@@ -30,7 +30,8 @@ use axum::{Extension, middleware};
 use od_contracts::{ApiErrorResponse, ErrorCode};
 use od_preview::{
     MAX_INJECT_BYTES, PREVIEW_CSP, PREVIEW_IFRAME_SANDBOX, PreviewUrlResponse, ProjectEvent,
-    encode_path, encode_segment, inject_base, inject_bridge_keyed, is_edit_key_id, is_scope_token,
+    encode_path, encode_segment, inject_bridge_keyed, inject_live_base, is_edit_key_id,
+    is_scope_token,
 };
 use od_store::paths::is_safe_id;
 use od_store::usage::UsageMark;
@@ -262,7 +263,7 @@ async fn with_bridge(
         Err(err) => {
             tracing::warn!(error = %err, "bridge injection failed; serving the file with its base only");
             match base_href {
-                Some(href) => (inject_base(&bytes, &href), "skipped"),
+                Some(href) => (inject_live_base(&bytes, &href), "skipped"),
                 None => {
                     parts
                         .headers

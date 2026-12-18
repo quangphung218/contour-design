@@ -19,6 +19,7 @@
 // files read from a sandboxed frame that is not the app's are refused.
 // Every page the frame shows carries that scope: one over 2 MiB (no
 // bridge, the `<base>` alone) and a cover (`still=1`, `sandbox=""`).
+// A link within such a page (`#s2`) stays in the page (#646).
 
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
@@ -343,6 +344,67 @@ function otherSite(project) {
   });
 }
 
+// --- A link within the page (#646): the `<base>` into the scope makes
+// `#s2` resolve in the scope's folder; a click still stays in the page and
+// scrolls there, with the bridge and without it (over 2 MiB). A page that
+// cancels the click keeps it; one that only stops it on its way up does
+// not keep the click from staying in the page.
+const TOC_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>section{height:1500px}</style></head><body>
+<nav><a id="to2" href="#s2">Two</a> <a id="stopped" href="#s3">Three</a> <a id="own" href="#s3">Own</a></nav>
+<section id="s1">1</section><section id="s2">2</section><section id="s3">3</section>
+<script>
+document.getElementById('stopped').addEventListener('click', (e) => e.stopPropagation());
+document.getElementById('own').addEventListener('click', (e) => { e.preventDefault(); scrollTo(0, 100); document.body.dataset.own = 'yes'; });
+</script></body></html>`;
+const BIG_TOC_PAGE = TOC_PAGE.replace('</body>', `<!-- ${'x'.repeat(2 * 1024 * 1024)} --></body>`);
+
+async function anchors(engine, name, project) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await (await browser.newContext()).newPage();
+    await page.goto(`${BASE}/api/health`);
+    for (const file of ['toc.html', 'bigtoc.html']) {
+      await page.setContent(`<!doctype html><iframe id="f" sandbox="${FRAME_SANDBOX}" src="/api/projects/${project}/raw/${file}?bridge=1&v=1"></iframe>`);
+      const frame = page.frameLocator('#f');
+      await frame.locator('#to2').waitFor();
+      const where = () =>
+        frame.locator('body').evaluate(() => ({
+          url: location.href,
+          y: Math.round(scrollY),
+          own: document.body.dataset.own ?? null,
+          base: !!document.querySelector('base[data-od-preview-base]'),
+          bridge: !!window.__odBridge,
+          s2: Math.round(document.getElementById('s2').getBoundingClientRect().top),
+          s3: Math.round(document.getElementById('s3').getBoundingClientRect().top),
+        }));
+      const start = await where();
+      assert.ok(start.base, `${name} ${file}: the page has the scope's base`);
+      assert.equal(start.bridge, file === 'toc.html', `${name} ${file}: bridge`);
+      assert.match(start.url, /\/raw\/(big)?toc\.html\?bridge=1&v=1$/);
+      const at = async (hash, id, label) => {
+        let got;
+        await until(async () => {
+          got = await where().catch((e) => e.message);
+          return (got.url === start.url + hash && got[id] === 0) || JSON.stringify(got);
+        }, `${name} ${file}: ${label}`);
+        return got;
+      };
+      await frame.locator('#to2').click();
+      await at('#s2', 's2', '#s2 stays in the page and scrolls to its section');
+      await frame.locator('#own').click();
+      await until(async () => {
+        const got = await where();
+        return (got.own === 'yes' && got.y === 100 && got.url === start.url + '#s2') || JSON.stringify(got);
+      }, `${name} ${file}: a click the page cancels stays the page's`);
+      await frame.locator('#stopped').click();
+      await at('#s3', 's3', 'a click the page stops on its way up stays in the page');
+      results[`${name} anchors ${file}`] = 'in the page; cancelled kept; stopped kept in the page';
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
 async function assets(engine, name, project) {
   const browser = await engine.launch({ headless: true });
   const other = await otherSite(project);
@@ -415,6 +477,8 @@ try {
     ['index.html', ASSET_PAGE('')],
     ['noref.html', ASSET_PAGE('<meta name="referrer" content="no-referrer">')],
     ['big.html', BIG_PAGE],
+    ['toc.html', TOC_PAGE],
+    ['bigtoc.html', BIG_TOC_PAGE],
     ['mod.js', "document.body.dataset.mod = 'ran';"],
     ['font.woff2', FONT, 'base64'],
   ]) {
@@ -424,6 +488,7 @@ try {
   // Made first: the deck's card stays the first of Projects. No Studio
   // here (#407 is the Studio's): WebKit runs on every platform.
   for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) await assets(engine, name, project);
+  for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) await anchors(engine, name, project);
   for (let n = 1; n < PROJECTS; n++) await make(`Cover ${n}`, COVER(n));
   // Made last: the deck's card is the first of Projects.
   const deck = await make('Deck', DECK('A'));
