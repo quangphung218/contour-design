@@ -347,13 +347,17 @@ function otherSite(project) {
 // --- A link within the page (#646): the `<base>` into the scope makes
 // `#s2` resolve in the scope's folder; a click still stays in the page and
 // scrolls there, with the bridge and without it (over 2 MiB). A page that
-// cancels the click keeps it; one that only stops it on its way up does
-// not keep the click from staying in the page.
+// cancels the click keeps it; one that only stops it on its way up
+// (`stopPropagation`, `stopImmediatePropagation`, `cancelBubble`) does not
+// keep the click from staying in the page.
 const TOC_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>section{height:1500px}</style></head><body>
-<nav><a id="to2" href="#s2">Two</a> <a id="stopped" href="#s3">Three</a> <a id="own" href="#s3">Own</a></nav>
+<nav><a id="to2" href="#s2">Two</a> <a id="stopped" href="#s3">Three</a> <a id="own" href="#s3">Own</a>
+<a id="now" href="#s2">Two now</a> <a id="bubble" href="#s3">Three bubble</a></nav>
 <section id="s1">1</section><section id="s2">2</section><section id="s3">3</section>
 <script>
 document.getElementById('stopped').addEventListener('click', (e) => e.stopPropagation());
+document.getElementById('now').addEventListener('click', (e) => e.stopImmediatePropagation());
+document.getElementById('bubble').addEventListener('click', (e) => { e.cancelBubble = true; });
 document.getElementById('own').addEventListener('click', (e) => { e.preventDefault(); scrollTo(0, 100); document.body.dataset.own = 'yes'; });
 </script></body></html>`;
 const BIG_TOC_PAGE = TOC_PAGE.replace('</body>', `<!-- ${'x'.repeat(2 * 1024 * 1024)} --></body>`);
@@ -398,7 +402,11 @@ async function anchors(engine, name, project) {
       }, `${name} ${file}: a click the page cancels stays the page's`);
       await frame.locator('#stopped').click();
       await at('#s3', 's3', 'a click the page stops on its way up stays in the page');
-      results[`${name} anchors ${file}`] = 'in the page; cancelled kept; stopped kept in the page';
+      await frame.locator('#now').click();
+      await at('#s2', 's2', 'a click the page stops at once (stopImmediatePropagation) stays in the page');
+      await frame.locator('#bubble').click();
+      await at('#s3', 's3', 'a click the page stops by cancelBubble stays in the page');
+      results[`${name} anchors ${file}`] = 'in the page; cancelled kept; stopped three ways, kept in the page';
     }
   } finally {
     await browser.close();
