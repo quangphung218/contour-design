@@ -290,6 +290,15 @@ async fn raw_bridge_injects_before_author_scripts_with_scoped_base() {
 }
 
 /// The `href` of the daemon's `<base>` in `html`, if it put one.
+/// The `<base>` into the scope `href` and the script that keeps a page's
+/// `#…` links in the page, as a page whose scripts run gets them.
+fn live_base(href: &str) -> String {
+    format!(
+        "<base href=\"{href}\" data-od-preview-base><script data-od-anchor>{}</script>",
+        od_preview::ANCHOR_JS
+    )
+}
+
 fn preview_base(html: &str) -> Option<String> {
     let at = html.find("<base href=\"")?;
     let tag_end = at + html[at..].find('>')?;
@@ -338,7 +347,7 @@ async fn raw_bridge_skips_html_over_2_mib_but_gives_it_its_scope() {
     let href = preview_base(&html).expect("a base into the scope");
     assert!(href.starts_with(&format!("/api/projects/{id}/preview/")));
     assert!(href.ends_with("/deck/"), "{href}");
-    let tag = format!("<base href=\"{href}\" data-od-preview-base>");
+    let tag = live_base(&href);
     assert_eq!(
         html,
         format!("<!doctype html>{tag}{}", &big["<!doctype html>".len()..]),
@@ -390,7 +399,7 @@ async fn a_page_the_bridge_cannot_go_in_still_gets_its_scope() {
     let html = r.text();
     assert!(!html.contains("data-od-bridge"), "no bridge");
     let href = preview_base(&html).expect("a base into the scope");
-    let tag = format!("<base href=\"{href}\" data-od-preview-base>");
+    let tag = live_base(&href);
     assert_eq!(
         html,
         format!("<!doctype html>{tag}{}", &page["<!doctype html>".len()..])
@@ -1243,4 +1252,53 @@ async fn only_the_frames_scope_lets_a_null_origin_read() {
     .await;
     assert_eq!(made_up.status, StatusCode::NOT_FOUND);
     assert_eq!(made_up.header("access-control-allow-origin"), None);
+}
+
+/// A page Contour cannot open keeps no scope, whichever way it would have
+/// carried one: a page over 2 MiB (the `<base>` alone, `large_page`), a
+/// small one (the bridge) and a cover (`still=1`). `stat` still finds the
+/// file; only opening it fails.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_page_that_cannot_be_opened_keeps_no_scope() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _timing = TIMING.read().await;
+    let a = app();
+    let id = a.project().await;
+    let dir = a.data.join("projects").join(&id);
+    let big = format!("<html><body>{}</body></html>", "x".repeat(2 * 1024 * 1024));
+    std::fs::write(dir.join("big.html"), &big).unwrap();
+    a.write(&id, "index.html", DECK).await;
+    for file in ["big.html", "index.html"] {
+        std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    if std::fs::read(dir.join("big.html")).is_ok() {
+        return; // running as root: nothing is refused
+    }
+    let mut got = Vec::new();
+    for (file, query) in [
+        ("big.html", "bridge=1"),
+        ("big.html", "bridge=1&v=2"),
+        ("index.html", "bridge=1"),
+        ("index.html", "still=1"),
+    ] {
+        let r = a
+            .get(&format!("/api/projects/{id}/raw/{file}?{query}"))
+            .await;
+        got.push((file, query, r.status, a.preview.scopes.live_count()));
+    }
+    for file in ["big.html", "index.html"] {
+        std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    for (file, query, status, live) in got {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{file}?{query}");
+        assert_eq!(live, 0, "{file}?{query} keeps no scope");
+    }
+    // Readable again, the large page gets its scope.
+    let r = a
+        .get(&format!("/api/projects/{id}/raw/big.html?bridge=1"))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(preview_base(&r.text()).is_some());
+    assert_eq!(a.preview.scopes.live_count(), 1);
 }

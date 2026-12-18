@@ -5,9 +5,11 @@
 //!   under the strict preview CSP.
 //! - `GET /api/projects/:id/raw/<path>?bridge=1` (and the scoped route with
 //!   the same query) returns HTML ≤ 2 MiB with the bridge injected; `raw`
-//!   also gets a `<base href>` pointing at the project's live scope. A
-//!   larger page, one the bridge cannot go in and a still page (`still=1`)
-//!   get that `<base href>` alone (`raw.rs`).
+//!   also gets a `<base href>` pointing at the project's live scope, with
+//!   the script that keeps the page's `#…` links in the page. A larger
+//!   page and one the bridge cannot go in get both without the bridge; a
+//!   still page (`still=1`) runs no script and gets the base alone
+//!   (`raw.rs`).
 //!   `raw?bridge=1&key=<id>` also hands the bridge a fresh edit key the
 //!   first time `<id>` is served; `POST /api/projects/:id/edit-keys/<id>`
 //!   gives it to the host, once (see `od_preview::edit_key`).
@@ -30,7 +32,8 @@ use axum::{Extension, middleware};
 use od_contracts::{ApiErrorResponse, ErrorCode};
 use od_preview::{
     MAX_INJECT_BYTES, PREVIEW_CSP, PREVIEW_IFRAME_SANDBOX, PreviewUrlResponse, ProjectEvent,
-    encode_path, encode_segment, inject_base, inject_bridge_keyed, is_edit_key_id, is_scope_token,
+    encode_path, encode_segment, inject_bridge_keyed, inject_live_base, is_edit_key_id,
+    is_scope_token,
 };
 use od_store::paths::is_safe_id;
 use od_store::usage::UsageMark;
@@ -262,7 +265,7 @@ async fn with_bridge(
         Err(err) => {
             tracing::warn!(error = %err, "bridge injection failed; serving the file with its base only");
             match base_href {
-                Some(href) => (inject_base(&bytes, &href), "skipped"),
+                Some(href) => (inject_live_base(&bytes, &href), "skipped"),
                 None => {
                     parts
                         .headers

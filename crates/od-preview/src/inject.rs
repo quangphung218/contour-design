@@ -21,6 +21,11 @@ pub const BRIDGE_JS: &str = concat!(
     "}\n"
 );
 
+/// The script that keeps a link within the page (`#s2`) in the page under
+/// the preview scope's `<base href>` (`bridges/od-anchor.js`): it goes in
+/// with that base wherever scripts run.
+pub const ANCHOR_JS: &str = include_str!("../../../bridges/od-anchor.js");
+
 /// The compare script (`bridges/od-compare.js`): a version's frame in the
 /// Versions compare view reports its scroll and takes the other's (#526).
 pub const COMPARE_JS: &str = include_str!("../../../bridges/od-compare.js");
@@ -87,17 +92,37 @@ fn base_tag(href: &str) -> String {
     format!("<base href=\"{}\" data-od-preview-base>", escape_attr(href))
 }
 
+/// [`base_tag`] and the script that keeps the page's own links (`#s2`) in
+/// the page ([`ANCHOR_JS`]), for a page whose scripts run.
+fn live_base_tag(href: &str) -> String {
+    let mut out = base_tag(href);
+    out.push_str("<script data-od-anchor>");
+    out.push_str(ANCHOR_JS);
+    out.push_str("</script>");
+    out
+}
+
 /// `html` with only the `<base href>` [`base_tag`] gives, where the bridge
-/// would go (see [`prolog_end`]), for a page served without the bridge (a
-/// cover, a page the bridge could not go in). A page with a `<base href>`
-/// of its own, or one it may have, comes as it is. No size limit: the
-/// caller holds the page.
+/// would go (see [`prolog_end`]), for a page whose scripts do not run (a
+/// cover, `still=1`). A page with a `<base href>` of its own, or one it
+/// may have, comes as it is. No size limit: the caller holds the page.
 #[must_use]
 pub fn inject_base(html: &[u8], base_href: &str) -> Vec<u8> {
     if may_have_authored_base(html) {
         return html.to_vec();
     }
-    inject_base_at(html, base_href)
+    inject_base_at(html, &base_tag(base_href))
+}
+
+/// [`inject_base`] for a page whose scripts run but that has no bridge
+/// (the bridge could not go in): the `<base>` comes with [`ANCHOR_JS`],
+/// as in the bridge's payload, so a click on `#s2` stays in the page.
+#[must_use]
+pub fn inject_live_base(html: &[u8], base_href: &str) -> Vec<u8> {
+    if may_have_authored_base(html) {
+        return html.to_vec();
+    }
+    inject_base_at(html, &live_base_tag(base_href))
 }
 
 /// Bytes of a page's start that [`BaseScan::head`] keeps: where the
@@ -109,7 +134,7 @@ pub const SCAN_HEAD_BYTES: usize = 64 * 1024;
 /// A rewriter that only looks: its output goes nowhere.
 type Scanner = HtmlRewriter<'static, fn(&[u8])>;
 
-/// [`inject_base`] for a page read in pieces (one over
+/// [`inject_live_base`] for a page read in pieces (one over
 /// [`MAX_INJECT_BYTES`], streamed, never held whole): feed it with
 /// [`write`](Self::write), then [`splice`](Self::splice) says what goes
 /// before the rest of the file.
@@ -189,14 +214,14 @@ impl BaseScan {
     }
 
     /// The page's first bytes (at most [`SCAN_HEAD_BYTES`]), with the
-    /// `<base>` of `base_href` in them unless the page may have its own.
-    /// The rest of the page follows them as it is.
+    /// `<base>` of `base_href` and [`ANCHOR_JS`] in them unless the page
+    /// may have its own base. The rest of the page follows them as it is.
     #[must_use]
     pub fn splice(mut self, base_href: &str) -> Vec<u8> {
         if self.authored() {
             return self.head;
         }
-        inject_base_at(&self.head, base_href)
+        inject_base_at(&self.head, &live_base_tag(base_href))
     }
 
     /// How many of the page's first bytes [`splice`](Self::splice) stands for.
@@ -206,8 +231,8 @@ impl BaseScan {
     }
 }
 
-fn inject_base_at(head: &[u8], base_href: &str) -> Vec<u8> {
-    let tag = base_tag(base_href);
+/// `head` with `tag` where the bridge would go.
+fn inject_base_at(head: &[u8], tag: &str) -> Vec<u8> {
     let at = prolog_end(head);
     let mut out = Vec::with_capacity(head.len() + tag.len());
     out.extend_from_slice(&head[..at]);
@@ -217,9 +242,9 @@ fn inject_base_at(head: &[u8], base_href: &str) -> Vec<u8> {
 }
 
 fn payload(base_href: Option<&str>, edit_key: Option<&str>) -> String {
-    let mut out = String::with_capacity(BRIDGE_JS.len() + 128);
+    let mut out = String::with_capacity(BRIDGE_JS.len() + ANCHOR_JS.len() + 128);
     if let Some(href) = base_href {
-        out.push_str(&base_tag(href));
+        out.push_str(&live_base_tag(href));
     }
     match edit_key {
         // The bridge reads and removes it before any author script runs.
@@ -354,6 +379,7 @@ mod tests {
         assert!(!BRIDGE_JS.to_ascii_lowercase().contains("</script"));
         assert!(!COMPARE_JS.to_ascii_lowercase().contains("</script"));
         assert!(!A11Y_JS.to_ascii_lowercase().contains("</script"));
+        assert!(!ANCHOR_JS.to_ascii_lowercase().contains("</script"));
     }
 
     /// `crates/od-ui/e2e/bridge.e2e.mjs` builds the bridge it tests by this
@@ -595,7 +621,7 @@ mod tests {
         (scan.splice("/b/"), len)
     }
 
-    /// A page read in pieces gets what [`inject_base`] gives the whole,
+    /// A page read in pieces gets what [`inject_live_base`] gives the whole,
     /// whatever the size of the pieces.
     #[test]
     fn a_page_read_in_pieces_gets_the_base_the_whole_page_gets() {
@@ -608,7 +634,7 @@ mod tests {
             "<p>short</p>".to_owned(),
         ];
         for page in &pages {
-            let whole = String::from_utf8(inject_base(page.as_bytes(), "/b/")).unwrap();
+            let whole = String::from_utf8(inject_live_base(page.as_bytes(), "/b/")).unwrap();
             for piece in [1, 3, 5, 6, 4096, SCAN_HEAD_BYTES + 7] {
                 if piece < 64 && page.len() > 4096 {
                     continue;
@@ -626,5 +652,36 @@ mod tests {
         scan.write(page.as_bytes());
         scan.write(b"se href=x>");
         assert!(scan.authored());
+    }
+
+    /// Where our `<base>` goes into a page whose scripts run, the script
+    /// that keeps its `#…` links in the page goes right after it (#646):
+    /// with the bridge, without it, read whole or in pieces. A still page
+    /// runs no script and gets the base alone; a page with its own base
+    /// and a bridged page without a base get neither.
+    #[test]
+    fn the_anchor_script_goes_in_with_the_base_where_scripts_run() {
+        let page = "<!doctype html><html><head></head><body><a href=\"#s2\">2</a></body></html>";
+        let tag = format!(
+            "<base href=\"/b/\" data-od-preview-base><script data-od-anchor>{ANCHOR_JS}</script>"
+        );
+        let bridged = injected(page, Some("/b/"));
+        assert!(
+            bridged.starts_with(&format!("<!doctype html>{tag}<script data-od-bridge>")),
+            "{bridged:.200}"
+        );
+        let alone = String::from_utf8(inject_live_base(page.as_bytes(), "/b/")).unwrap();
+        assert_eq!(alone, format!("<!doctype html>{tag}{}", &page[15..]));
+        let (head, len) = scanned(page.as_bytes(), 7);
+        assert_eq!(len, page.len());
+        assert_eq!(String::from_utf8(head).unwrap(), alone);
+        for out in [
+            String::from_utf8(inject_base(page.as_bytes(), "/b/")).unwrap(),
+            injected(page, None),
+            injected("<head><base href=\"x/\"></head>", Some("/b/")),
+            String::from_utf8(inject_live_base(b"<head><base href=\"x/\"></head>", "/b/")).unwrap(),
+        ] {
+            assert!(!out.contains("data-od-anchor"), "{out:.200}");
+        }
     }
 }

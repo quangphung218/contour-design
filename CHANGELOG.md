@@ -15,6 +15,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Fixed
 
 - Comments: an agent's write no longer undoes your Detach, Remove or new comment; a draft lands on its slide after Restore and a move.
+- Contents links (`#section`) in a previewed page scroll within it, and button tips show over a deck presented fullscreen.
 - Project covers show their own fonts, and pages over 2 MiB run their module scripts, in Chrome, Edge and the Windows app.
 - Projects: a status chip's cards follow its count after a poll, and leaving select mode or renaming keeps the focus on the card.
 - Projects: a select-mode delete keeps the focus on its starting card; a refused routine delete leaves the focus in your field.

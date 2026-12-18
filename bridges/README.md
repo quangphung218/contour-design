@@ -1,5 +1,11 @@
 # Preview bridge
 
+`od-anchor.js` goes in with the `<base href>` into the preview scope
+wherever a page's scripts run (with the bridge, and alone in a page over
+2 MiB). The base makes a link within the page (`#s2`) resolve in the
+scope's folder; the script makes a click on it move to `#s2` of the page
+itself, after the page's own listeners, unless the page cancelled it.
+
 `od-bridge.js` is injected by `od-preview` at the top of every bridged preview
 document (before any author script). It is written from scratch for
 Contour; nothing is copied from the original app.
