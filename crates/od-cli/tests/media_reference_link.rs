@@ -590,6 +590,40 @@ fn a_download_that_fails_after_the_timeout_tells_why_to_the_next_run() {
     assert_eq!(count(&runs, "run"), 2);
 }
 
+/// A download is shared by one link and one `--out` only: the same link
+/// into another folder, while the first still downloads, is a download of
+/// its own that answers its own folder.
+#[test]
+fn the_same_link_into_another_folder_does_not_wait_for_the_first() {
+    let Some(ffmpeg) = ffmpeg() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, pid, dir, runs) = slow_daemon(tmp.path(), &ffmpeg, SLOW);
+    let into = |out: &'static str, timeout: Option<&'static str>| {
+        let mut args = vec![
+            "--json",
+            "media",
+            "reference",
+            LINK,
+            "--project",
+            &pid,
+            "--out",
+            out,
+        ];
+        if let Some(t) = timeout {
+            args.extend(["--timeout", t]);
+        }
+        client(&d, &args)
+    };
+    let out = into("ref-a", Some("1"));
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    let out = into("ref-b", None);
+    assert!(out.status.success(), "{}", text(&out));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["dir"].as_str().unwrap().ends_with("/ref-b"), "{v}");
+    assert!(dir.join("ref-b/facts.json").is_file());
+    assert_eq!(count(&runs, "run"), 2, "a download per folder");
+}
+
 #[test]
 fn two_runs_of_one_link_at_once_download_it_once() {
     let Some(ffmpeg) = ffmpeg() else { return };
