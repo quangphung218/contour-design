@@ -103,10 +103,12 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
     ctx.slide_moving.set(true);
     let path = source.path.clone();
     // The draft being typed on a slide goes with it: the daemon answers
-    // where its element is once the slides moved.
+    // where its element is once the slides moved. Only a place on the page
+    // the move reads: one picked on another page goes when it is sent.
+    let before = source.page_tag();
     let draft = ctx
         .comment_drafts
-        .with_untracked(|d| super::preview_comments::draft_anchors(d, &path));
+        .with_untracked(|d| super::preview_comments::draft_anchors(d, &path, &before));
     let req = MoveSlideRequest {
         file: path.clone(),
         from,
@@ -156,7 +158,7 @@ pub fn move_slide(ctx: StudioCtx, from: u32, to: u32, refocus: bool) {
                 if let Some((id, sent)) = &draft {
                     ctx.comment_drafts.update(|d| {
                         super::preview_comments::follow_moved_draft(
-                            d, *id, sent, &r.anchors, &r.tag,
+                            d, *id, sent, &r.anchors, &before, &r.tag,
                         );
                     });
                 }

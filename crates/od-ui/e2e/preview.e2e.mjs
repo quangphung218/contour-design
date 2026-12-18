@@ -1202,6 +1202,98 @@ paint();
   await stays(async () => (await pin.count()) === 0, 'no pin on Six 3 once the turn ended');
   results.deckPinFollowsAgent = 'the agent writes Six 4 first itself: its pin on slide 1 before the turn ends';
 
+  // A draft picked on a page, that page's version before restored, then a
+  // slide moved: the move reads the page on disk, where the draft's place
+  // (slide 2, its footer) is the footer of another slide. It is not sent
+  // with the move, and keeps its page: sent, it still lands on Six 4.
+  const sevenOrder = async () => [...(await fileText('seven.html')).matchAll(/<h1>(Six \d)<\/h1>/g)].map((m) => m[1]);
+  await write('seven.html', SIX([1, 2, 3, 4, 5]));
+  await recordVersion('seven.html');
+  const firstSeven = (await api('/files/seven.html/versions')).versions.at(-1).version;
+  await write('seven.html', SIX([1, 4, 2, 3, 5]));
+  await recordVersion('seven.html');
+  await row('seven.html').click();
+  await onSlide('Six 1', '1 / 5');
+  await page.getByTestId('deck-next').click();
+  await onSlide('Six 4', '2 / 5');
+  const sevenTag = (await api('/slides/seven.html')).tag;
+  if (await page.getByTestId('comment-mode').getAttribute('aria-pressed') !== 'true') await page.getByTestId('comment-mode').click();
+  await until(async () => {
+    await frame.locator('.slide.active .foot').click({ timeout: 2000 });
+    return (await page.getByTestId('comment-draft').count()) === 1;
+  }, 'a draft on the footer of Six 4');
+  await page.getByTestId('comment-note').fill('Footer of seven 4');
+  await toggleHistory(page);
+  await page.locator(`[data-testid="version"][data-version="${firstSeven}"]`).getByTestId('version-restore').click();
+  await until(async () => JSON.stringify(await sevenOrder()) === JSON.stringify(['Six 1', 'Six 2', 'Six 3', 'Six 4', 'Six 5']), 'the page before restored');
+  await toggleHistory(page);
+  await onSlide('Six 2', '2 / 5');
+  await page.getByTestId('comment-draft').waitFor();
+  await movable();
+  await deckThumbs.nth(0).focus();
+  await page.keyboard.press('Shift+F10');
+  await page.getByTestId('thumb-menu').waitFor();
+  const sevenMove = page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/slides/move'));
+  await page.getByTestId('thumb-move-down').click();
+  const sevenMoved = await sevenMove;
+  assert.equal(sevenMoved.status(), 200, 'the move landed');
+  assert.deepEqual(sevenMoved.request().postDataJSON().anchors ?? [], [], 'the draft of the page before not moved with the slides');
+  await until(async () => JSON.stringify(await sevenOrder()) === JSON.stringify(['Six 2', 'Six 1', 'Six 3', 'Six 4', 'Six 5']), 'slide 1 moved down');
+  await onSlide('Six 1', '2 / 5');
+  await page.getByTestId('comment-draft').waitFor();
+  const sevenMade = page.waitForResponse((r) => r.request().method() === 'POST' && /\/conversations\/[^/]+\/comments$/.test(new URL(r.url()).pathname));
+  await page.getByTestId('comment-add').click();
+  const sevenComment = (await (await sevenMade).json()).comment;
+  assert.equal(commentPosts.at(-1).pageTag, sevenTag, 'sent with the page it was picked on');
+  assert.equal(sevenComment.slideIndex, 3, `on Six 4, now at place 4: ${JSON.stringify(sevenComment)}`);
+  assert.match(sevenComment.selector, /section:nth-of-type\(4\)/, 'its selector on Six 4');
+  await page.getByTestId('comment-draft').waitFor({ state: 'detached' });
+  await page.getByTestId('comment-mode').click();
+  results.deckDraftPageMove = 'a draft picked on Six 4 (place 2), the page before restored, slide 1 moved down, sent: lands on Six 4 (place 4)';
+  // The page written meanwhile (an agent's write) reads the comments
+  // again; that read answers after a Detach, with the comment still
+  // attached: it must not put it back (it would go with the next message).
+  await pickTool(page, 'comments-tab');
+  const sevenItem = page.getByTestId('comment-item').filter({ hasText: 'Footer of seven 4' });
+  await until(async () => (await sevenItem.getAttribute('data-status')) === 'attached', 'sent with the next message');
+  // Each read reaches the daemon now; its answer reaches the page later.
+  let holding = true;
+  const heldReads = [];
+  const holdRead = (route) => {
+    if (route.request().method() !== 'GET' || !holding) return route.fallback();
+    heldReads.push(route.fetch().then((response) => () => route.fulfill({ response })));
+  };
+  const answerReads = async () => { for (const held of heldReads.splice(0)) await (await held)(); };
+  await page.route('**/conversations/*/comments', holdRead);
+  // The same bytes again: the watcher tells the page, the slides stay.
+  await write('seven.html', await fileText('seven.html'));
+  await until(async () => heldReads.length > 0, 'the comments read again after the write');
+  // The Detach waits on its way to the daemon, so the read answers first.
+  let sendPatch;
+  const patchHeld = new Promise((resolve) => { sendPatch = resolve; });
+  const holdPatch = async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    await patchHeld;
+    return route.fallback();
+  };
+  await page.route('**/conversations/*/comments/*', holdPatch);
+  const detached = page.waitForResponse((r) => r.request().method() === 'PATCH' && /\/comments\/[^/]+$/.test(new URL(r.url()).pathname));
+  await sevenItem.getByTestId('comment-send-toggle').click();
+  await until(async () => (await sevenItem.getAttribute('data-status')) === 'open', 'kept out at once');
+  await answerReads();
+  await stays(async () => (await sevenItem.getAttribute('data-status')) === 'open', 'a read from before the change does not attach it again');
+  sendPatch();
+  assert.equal((await detached).status(), 200, 'kept out, as stored');
+  holding = false;
+  await answerReads();
+  await until(async () => (await sevenItem.getAttribute('data-status')) === 'open', 'the comment kept out of the turn');
+  await stays(async () => (await sevenItem.getAttribute('data-status')) === 'open', 'the list read after the change keeps it out');
+  await answerReads();
+  await page.unroute('**/conversations/*/comments/*', holdPatch);
+  await page.unroute('**/conversations/*/comments', holdRead);
+  results.commentReadAcrossChange = 'a read the page write set off answers after Detach: the comment stays out of the turn';
+  await pickTool(page, 'comments-tab');
+
   // The Comments tab again, as the steps below expect it.
   await pickTool(page, 'comments-tab');
   results.manualDrafts = 'kept over Ctrl+Tab, applied to its own file';

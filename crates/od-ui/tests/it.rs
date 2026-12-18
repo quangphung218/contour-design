@@ -9,6 +9,7 @@
 mod aria_widgets;
 mod badge_roles;
 mod click_navigate;
+mod comment_writes;
 mod config_saves;
 mod dropped_writes;
 mod ellipsis_boxes;

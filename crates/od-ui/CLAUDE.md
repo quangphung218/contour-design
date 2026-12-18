@@ -53,10 +53,10 @@ those tests' doc comments.
      e2e `e2e/qa/filemoves.qa.mjs`
 8. A draft session is released on every page exit, and the release waits for sends in flight.
    - `../od-ui-core/src/drafts.rs::a_release_waits_for_the_comments_being_sent`
-9. A deck draft keeps the slide and the page tag it was picked on, sent as `pageTag`; a slide move takes the daemon's
-   answer for its anchors.
-   - `../od-ui-studio/src/preview_comments.rs::a_draft_keeps_the_page_it_was_picked_on_and_sends_it`, `::a_draft_follows_its_slide_moved_to_another_place`;
-     e2e `e2e/preview.e2e.mjs`
+9. A deck draft keeps the slide and the page tag it was picked on, sent as `pageTag`; a slide move sends only the
+   anchors picked on the page it reads, and takes the daemon's answer for them.
+   - `../od-ui-studio/src/preview_comments.rs::a_draft_keeps_the_page_it_was_picked_on_and_sends_it`, `::a_draft_follows_its_slide_moved_to_another_place`,
+     `::a_draft_of_another_page_is_not_moved_with_the_slides`; e2e `e2e/preview.e2e.mjs` ("deckDraftPage")
 10. A late Manual edit write, read or upload lands on its own file after a switch.
     - `../od-ui-studio/src/manual_edit.rs::a_write_that_lands_after_a_switch_cleans_its_own_file_only`
 11. Only the composer's Send takes the draft's files, comments and chips; a turn a button writes goes through `send_prepared`.
@@ -70,6 +70,10 @@ those tests' doc comments.
     - e2e `e2e/bundle.e2e.mjs`
 14. A list of frames keeps only those near the view live (`lazy_frame::Near`).
     - `../od-ui-core/src/lazy_frame.rs::only_a_box_that_scrolls_is_a_root`; e2e `e2e/frames.e2e.mjs`
+15. A comment load replaces the list only if no local comment change (made, Detach, Remove, sent) came while it read;
+    every local change to a comment in `StudioCtx::comments` goes through `begin_comment_write` or `comments_changed`.
+    - `../od-ui-model/src/comment_board.rs::a_load_across_a_local_change_is_dropped_and_read_again`, `tests/comment_writes.rs` (scan);
+      e2e `e2e/preview.e2e.mjs` ("commentReadAcrossChange")
 
 ## Traps
 - A late result (`spawn_then` UI part) closes or opens something only if a token taken at the start still matches,
