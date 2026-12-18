@@ -95,8 +95,11 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     record. Sweep keeps them and every blob they name; their bytes and the blobs only they name count in the 512 MB.
     A turn whose manifests do not fit loses them and keeps its undo. A record from before #602 names none and acts
     as before. The points (`turn_points`, `points_diff`, `point_side_file`) only read. Each manifest and blob is
-    hashed again: one that does not match is "not available", never other bytes. A point with no manifest is listed
-    with why (running, not saved, from before #602, gone), never an error. A `turns` that is a link is refused.
+    hashed again: one that does not match is "not available", never other bytes. `turn_points` hashes each
+    manifest once per call and does not parse it (#640). Sweep takes a manifest's blob digests from a cache
+    (`BlobCache`, #641) while its file keeps its length and time: a changed one is read again, one removed,
+    not there or of a deleted project is dropped; at most 80 manifests and 2^21 digests. A point with no manifest
+    is listed with why (running, not saved, from before #602, gone), never an error. A `turns` that is a link is refused.
     A point's frame (`point_frame_file`) finds a name as the disk does (`name_key`); the compare list's read keeps
     the exact name.
     A keep (`keep_point`) puts the project at a point as a new turn, `keep-<uuid>`. Its record names the point
@@ -121,6 +124,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     - `src/checkpoint_tests.rs::a_sweep_keeps_every_blob_a_kept_manifest_names`, `::manifest_bytes_count_toward_the_limit`,
       `::a_record_from_before_602_has_no_points` (fixture `tests/fixtures/checkpoints-before-602`),
       `::each_point_is_the_project_as_it_was` (property), `::a_turn_whose_manifests_do_not_fit_still_undoes`,
+      `::a_sweep_reads_a_manifest_again_once_it_changed`, `::the_cache_holds_no_manifest_gone`,
+      `::the_cache_is_bounded_by_manifests_and_digests`,
       `::a_point_whose_blob_changed_shows_not_available`, `::a_turn_without_checkpoint_offers_the_next_turns_start`,
       `::an_old_store_not_moved_lists_its_turns_with_no_manifest`, `::a_points_frame_finds_a_name_as_the_disk_does`
     - `src/checkpoint_tests.rs` (syncs: `::a_start_syncs_each_new_blob_once_and_its_folders`,
@@ -155,7 +160,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `::an_old_store_moves_once_then_is_never_read`, `::an_old_turns_that_cannot_be_opened_is_not_marked_moved`,
       `::a_record_planted_for_a_marked_project_is_never_moved_by_another`, `::a_mark_that_cannot_be_read_reads_no_old_store`,
       `::a_move_by_another_project_marks_the_store_that_took_a_record`, `::a_move_marks_every_project_of_the_folder`,
-      `::a_first_look_with_no_old_store_marks_every_project_of_the_folder`, `::a_record_that_waits_marks_no_project_of_the_folder`,
+      `::a_first_look_with_no_old_store_marks_every_project_of_the_folder`, `::a_move_marks_no_project_of_another_folder`,
+      `::a_record_that_waits_marks_no_project_of_the_folder`,
       `::an_old_folder_that_cannot_be_removed_is_still_marked_moved`, `::a_project_folder_away_is_not_marked_moved`,
       `::a_move_cut_short_loses_no_undo`, `::a_copy_that_does_not_match_stops_the_move`,
       `::an_old_blob_over_25_mb_moves_whole_and_still_undoes`, `::an_old_blob_that_cannot_be_read_waits_and_new_turns_go_on`,

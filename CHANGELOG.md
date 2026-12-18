@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Compare lists a project's turns about five times faster, and each turn ends sooner on large projects (#640, #641).
+
 ### Fixed
 
 - Compare and Keep ignore turn files an agent planted in the project's old `.checkpoints` folder; Undo waits for a turn that just began.
