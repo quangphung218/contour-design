@@ -14,6 +14,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Add stays off while the MCP server list cannot load, so it never replaces your servers; unreadable asset names and old Undo records are kept.
 - Compare and Keep ignore turn files an agent planted in the project's old `.checkpoints` folder; Undo waits for a turn that just began.
 - Moving the old `.checkpoints` folder never writes over another turn's undo, and a database error keeps the folder until the next turn.
 - Once the old `.checkpoints` folder moves, every project opened from it stops reading it, so files an agent puts there cannot change Undo or Redo.
