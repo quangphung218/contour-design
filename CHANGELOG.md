@@ -14,6 +14,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Projects: a status chip's cards follow its count after a poll, and leaving select mode or renaming keeps the focus on the card.
+- A refused delete in the media preview or of a routine says why where the user is; Skills search finds a skill by its slug.
 - Add stays off while the MCP server list cannot load, so it never replaces your servers; unreadable asset names and old Undo records are kept.
 - Compare and Keep ignore turn files an agent planted in the project's old `.checkpoints` folder; Undo waits for a turn that just began.
 - Moving the old `.checkpoints` folder never writes over another turn's undo, and a database error keeps the folder until the next turn.

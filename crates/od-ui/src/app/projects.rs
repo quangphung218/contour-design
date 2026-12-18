@@ -97,10 +97,14 @@ struct Page {
     /// cards and the counts follow it.
     statuses: RwSignal<BTreeMap<String, manage::Status>>,
     /// The states a state chip filters by: the ones read when the chip was
-    /// picked or the list loaded, not each poll. A poll that moved a card
-    /// out of the chip would rebuild every card, and a rename being typed
-    /// or a delete being asked on one would go.
+    /// picked or the list loaded, and at a poll while nothing would be lost
+    /// (`Page::poll_states`). A poll that moved a card out of the chip
+    /// rebuilds every card, and a rename being typed or a delete being
+    /// asked on one would go.
     filter_states: RwSignal<BTreeMap<String, manage::Status>>,
+    /// The cards holding what a rebuild would drop: a rename open, a delete
+    /// asked, their menu or their instructions open.
+    holding: RwSignal<BTreeSet<String>>,
     selecting: RwSignal<bool>,
     selected: RwSignal<BTreeSet<String>>,
     error: RwSignal<Option<String>>,
@@ -118,6 +122,9 @@ struct Page {
     /// The card whose ⋯ ▸ Select… started select mode: its box takes the
     /// focus once it is there, then this clears.
     select_focus: RwSignal<Option<String>>,
+    /// The card whose ⋯ ▸ Select… started select mode, kept: leaving the
+    /// mode from the selection bar gives the focus back to its ⋯.
+    select_from: RwSignal<Option<String>>,
     /// The page's tasks: a row's work that ends in a reload runs here, as
     /// the reload replaces the rows.
     tasks: Tasks,
@@ -155,6 +162,57 @@ impl Page {
         }
     }
 
+    /// After a poll: a state chip filters by the states read now, unless
+    /// that could rebuild the cards under the user (a card holds something,
+    /// select mode is on, or the focus is on a card). Then the chip's list
+    /// waits for the next poll, and its count and its cards agree again.
+    fn poll_states(self) {
+        let held = self.holding.with_untracked(|h| !h.is_empty())
+            || self.selecting.get_untracked()
+            || focus_on_a_card();
+        if !held {
+            self.snapshot_states();
+        }
+    }
+
+    /// Leaves select mode from the selection bar (Esc, Cancel, a delete
+    /// done): the focus, if it was on the bar or on nothing, goes to the ⋯
+    /// of the card that started the mode, or to the search field once that
+    /// card is gone; never to the page (`BODY`).
+    fn leave_select(self) {
+        self.selecting.set(false);
+        self.selected.set(BTreeSet::new());
+        let from = self.select_from.get_untracked();
+        let doc = document();
+        let free = doc.active_element().is_none_or(|a| {
+            doc.body().is_some_and(|b| *b == a)
+                || a.closest(".selection-bar").ok().flatten().is_some()
+        });
+        if !free {
+            return;
+        }
+        let menu = from.and_then(|id| {
+            let cards = doc.query_selector_all("[data-testid=project-card]").ok()?;
+            (0..cards.length())
+                .filter_map(|i| cards.item(i))
+                .filter_map(|n| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(n).ok())
+                .find(|c| c.get_attribute("data-project").as_deref() == Some(id.as_str()))?
+                .query_selector("[data-testid=project-card-menu]")
+                .ok()
+                .flatten()
+        });
+        let to = menu.or_else(|| {
+            doc.query_selector("[data-testid=project-search]")
+                .ok()
+                .flatten()
+        });
+        if let Some(to) =
+            to.and_then(|e| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(e).ok())
+        {
+            let _ = to.focus();
+        }
+    }
+
     /// The run state of the card of `id`; a project with none never ran.
     fn state(self, id: &str) -> RunState {
         self.statuses
@@ -176,6 +234,8 @@ pub fn Projects() -> impl IntoView {
         refocus: RwSignal::new(None),
         duplicating: RwSignal::new(BTreeSet::new()),
         select_focus: RwSignal::new(None),
+        select_from: RwSignal::new(None),
+        holding: RwSignal::new(BTreeSet::new()),
         tasks: Tasks::here(),
     };
     let tasks = page.tasks;
@@ -184,6 +244,7 @@ pub fn Projects() -> impl IntoView {
     super::visible::every_shown(STATUS_POLL, move || {
         tasks.spawn(async move {
             page.take_statuses(manage::fetch_statuses().await);
+            page.poll_states();
         });
     })
     .until_cleanup();
@@ -298,13 +359,18 @@ pub fn Projects() -> impl IntoView {
         let card = target
             .as_ref()
             .and_then(|a| a.closest("[data-testid=project-card]").ok().flatten());
-        page.selecting.set(false);
-        page.selected.set(BTreeSet::new());
         confirm_bulk.set(false);
         bulk_for_good.set(false);
+        let Some(card) = card else {
+            // From the selection bar: its buttons go with the mode.
+            page.leave_select();
+            return;
+        };
+        page.selecting.set(false);
+        page.selected.set(BTreeSet::new());
         // The focus stays on the card it was on: its ⋯ button, as the box
         // it was on goes.
-        if let Some(menu) = card
+        if let Some(menu) = Some(card)
             .and_then(|c| {
                 c.query_selector("[data-testid=project-card-menu]")
                     .ok()
@@ -397,6 +463,7 @@ pub fn Projects() -> impl IntoView {
         confirm_bulk.set(false);
         bulk_for_good.set(false);
         let total = ids.len();
+        let asked = ids.clone();
         tasks.spawn_then(
             async move {
                 // `?permanent=true` only once the user said so.
@@ -431,8 +498,14 @@ pub fn Projects() -> impl IntoView {
                     )
                 }));
                 if no_trash.is_empty() {
-                    page.selected.set(BTreeSet::new());
-                    page.selecting.set(false);
+                    // The card that started the mode may be gone with them.
+                    if page
+                        .select_from
+                        .with_untracked(|f| f.as_ref().is_some_and(|f| asked.contains(f)))
+                    {
+                        page.select_from.set(None);
+                    }
+                    page.leave_select();
                 } else {
                     // Still selected, they are asked about once more.
                     page.selected.set(no_trash);
@@ -633,23 +706,23 @@ pub fn Projects() -> impl IntoView {
                             <span class="confirm" data-testid="delete-for-good-text">{tf(T::ConfirmDeleteProjectsForGood, &[&page.selected.with(BTreeSet::len).to_string()])}</span>
                             <button class="btn small" on:click=move |_| {
                                 bulk_for_good.set(false);
-                                page.selected.set(BTreeSet::new());
-                                page.selecting.set(false);
+                                page.leave_select();
                             }>{t(T::Cancel)}</button>
                             <button class="btn small danger" data-testid="confirm-delete-for-good" on:click=move |_| delete_selected(true)>{t(T::DeleteForGood)}</button>
                         }.into_any()
                     } else if confirm_bulk.get() {
                         view! {
                             <span class="confirm">{tf(T::ConfirmDeleteSelected, &[&page.selected.with(BTreeSet::len).to_string()])}</span>
-                            <button class="btn small" on:click=move |_| confirm_bulk.set(false)>{t(T::Cancel)}</button>
+                            <button class="btn small" on:click=move |_| {
+                                confirm_bulk.set(false);
+                                // Its button goes with the question.
+                                super::focus::focus_testid_next_frame("delete-selected");
+                            }>{t(T::Cancel)}</button>
                             <button class="btn small danger" data-testid="confirm-delete-selected" on:click=move |_| delete_selected(false)>{t(T::MoveToTrash)}</button>
                         }.into_any()
                     } else {
                         view! {
-                            <button class="btn small ghost" on:click=move |_| {
-                                page.selecting.set(false);
-                                page.selected.set(BTreeSet::new());
-                            }>{t(T::Cancel)}</button>
+                            <button class="btn small ghost" data-testid="selection-cancel" on:click=move |_| page.leave_select()>{t(T::Cancel)}</button>
                             <button
                                 class="btn small danger"
                                 data-testid="delete-selected"
@@ -1043,6 +1116,19 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
     let updated = project.updated_at;
     let state = Memo::new(move |_| page.state(&id.get_value()));
     let menu_open = RwSignal::new(false);
+    // What a rebuild of the cards would drop holds a chip's list as it is
+    // (`Page::poll_states`).
+    let key = project.id.clone();
+    Effect::new(move |_| {
+        let holds = editing.get() || confirming.get() || menu_open.get() || instructions_open.get();
+        let key = key.clone();
+        page.holding
+            .try_update(|h| if holds { h.insert(key) } else { h.remove(&key) });
+    });
+    let key = project.id.clone();
+    on_cleanup(move || {
+        page.holding.try_update(|h| h.remove(&key));
+    });
     let checked = move || page.selected.with(|s| s.contains(&id.get_value()));
     let toggle_select = move || {
         page.selected.update(|s| {
@@ -1104,9 +1190,12 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
             }
         }
     });
+    // The frame may come after the card went (a reload after the Save
+    // built the cards again; a hidden window holds frames back): its
+    // NodeRef is disposed then, and the refocus Effect above takes over.
     let back_to_menu = move || {
         request_animation_frame(move || {
-            if let Some(b) = menu_button.get_untracked() {
+            if let Some(b) = menu_button.try_get_untracked().flatten() {
                 let _ = b.focus();
             }
         });
@@ -1252,6 +1341,7 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
                             page.selected.set(BTreeSet::from([id.get_value()]));
                             page.selecting.set(true);
                             page.select_focus.set(Some(id.get_value()));
+                            page.select_from.set(Some(id.get_value()));
                         })}
                         <div class="menu-sep"></div>
                         {danger_item(Glyph::Delete, t(T::Delete), "project-delete", move |_| { menu_open.set(false); confirming.set(true); })}
@@ -1428,6 +1518,17 @@ fn focus_left_by_a_card() -> bool {
     doc.active_element().is_none_or(|a| {
         doc.body().is_some_and(|b| *b == a)
             || a.get_attribute("data-testid").as_deref() == Some("project-card-menu")
+    })
+}
+
+/// Whether the focus is on a project card or in one: a rebuild of the
+/// cards would move it to another card.
+fn focus_on_a_card() -> bool {
+    document().active_element().is_some_and(|a| {
+        a.closest("[data-testid=project-card]")
+            .ok()
+            .flatten()
+            .is_some()
     })
 }
 
