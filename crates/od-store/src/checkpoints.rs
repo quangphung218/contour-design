@@ -1415,7 +1415,9 @@ type ManifestBlobs = Arc<Vec<[u8; 32]>>;
 /// its file is not there, and with every other entry past
 /// [`MAX_CACHED_MANIFESTS`] manifests or [`MAX_CACHED_BLOBS`] digests. A
 /// manifest changed by hand to the same length and time keeps its old
-/// digests: sweep then keeps more blobs, never fewer.
+/// digests: sweep then keeps more blobs, never fewer, and counts their
+/// bytes in the limit, so an older turn may go sooner. The cache is the
+/// process's: tests on other threads share it.
 #[derive(Default)]
 struct BlobCache {
     by_path: HashMap<PathBuf, (ManifestStamp, ManifestBlobs)>,
