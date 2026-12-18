@@ -45,7 +45,7 @@ use syn::visit::{self, Visit};
 const KEPT: &[(&str, &str)] = &[
     (
         "/api/agents",
-        "the agent list every screen reads: probes only an agent whose binary or PATH changed (`AgentCache`), and records setup step 2 once; a POST would change every caller (PR 5 notes)",
+        "the agent list every screen reads: probes now an agent whose binary or PATH changed (`AgentCache`); an answer from memory then probes every agent CLI in the background (`refresh_if_idle`); records setup step 2 once; a POST would change every caller (PR 5 notes)",
     ),
     (
         "/api/projects/{id}/react/{*path}",
