@@ -83,6 +83,12 @@ impl Case {
         unwrap(fs::rename(self.ck().dir(), self.dir.join(CHECKPOINT_ROOT)));
     }
 
+    /// As a project whose old store did not move yet (a move stopped
+    /// before its end): its own store not marked [`MOVED`].
+    fn unmark(&self) {
+        unwrap(fs::remove_file(self.ck().dir().join(MOVED)));
+    }
+
     /// Undoes `run`, which may put no file back (#569: refused, the turn
     /// still done): what it left, and why, either way.
     fn undo_listed(&self, run: &str) -> TurnCheckpoint {
@@ -184,6 +190,8 @@ impl Case {
 /// `manifests`, no record naming one.
 fn before_602(dir: &Path) {
     let _ = fs::remove_dir_all(dir.join(MANIFESTS));
+    // Nor did any store from before #565 hold a mark of its move.
+    let _ = fs::remove_file(dir.join(MOVED));
     for entry in fs::read_dir(dir.join(TURNS))
         .into_iter()
         .flatten()
@@ -1041,7 +1049,8 @@ fn blob_paths(c: &Case) -> Vec<PathBuf> {
 /// A start syncs its own files, never the whole disk (a busy disk made
 /// that take seconds, 14/12): each new blob once, before it takes its
 /// name; then `objects` once, after the last blob (its names); and each
-/// folder a new folder was made in (`<data>`, `checkpoints`, the store).
+/// folder a new folder was made in (`<data>`, `checkpoints`, the store),
+/// and the store once more for its mark of the move ([`MOVED`]).
 /// An end syncs only the blob it read new, and `objects`.
 #[test]
 fn a_start_syncs_each_new_blob_once_and_its_folders() {
@@ -1074,7 +1083,7 @@ fn a_start_syncs_each_new_blob_once_and_its_folders() {
             "a blob synced before {made_in:?}: {synced:?}"
         );
     }
-    assert_eq!(synced.len(), 5 + 1 + 3, "{synced:?}");
+    assert_eq!(synced.len(), 5 + 1 + 3 + 1, "{synced:?}");
 
     c.put("f9.css", b"new");
     let from = synced_now();
@@ -1682,6 +1691,7 @@ fn a_move_cut_short_loses_no_undo() {
     assert_eq!(snapshot(&legacy), before, "the old store stays whole");
     assert!(!holds_record(&c.ck(), &cut), "no record of the turn");
     assert!(!holds_record(&c.ck(), &run), "no record moved yet");
+    assert!(!unwrap(is_moved(&c.ck())), "a move cut short is not done");
     c.store = std::mem::replace(
         &mut c.store,
         unwrap(Store::open(DataDir::new(c.data.join("unused")))),
@@ -1690,11 +1700,13 @@ fn a_move_cut_short_loses_no_undo() {
     let slow = c.turn(|c| c.put("third.css", b"t{}"));
     assert_eq!(snapshot(&legacy), before, "out of time: left as it is");
     assert!(!holds_record(&c.ck(), &slow));
+    assert!(!unwrap(is_moved(&c.ck())), "out of time: not done");
     // An undo has its own time: it moves the store, then undoes.
     let undone = unwrap(c.store.undo_turn(&run, None));
     assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
     assert!(!legacy.exists());
+    assert!(unwrap(is_moved(&c.ck())));
 }
 
 /// A blob whose copy does not read back as the bytes read stops the move:
@@ -1745,6 +1757,7 @@ fn an_old_store_left_again_is_merged_and_other_files_stay() {
     let legacy = folder.path().join(CHECKPOINT_ROOT);
     copy_tree(older.path(), &legacy);
     before_602(&legacy);
+    c.unmark();
     unwrap(fs::write(legacy.join("notes.txt"), b"mine"));
     c.turn(|c| c.put("other.css", b"o{}"));
     // The store's own record stays: the turn is undone, Redo offered.
@@ -2163,6 +2176,7 @@ fn an_old_objects_or_turns_that_is_a_link_stops_no_turn() {
         );
         unwrap(c.store.undo_turn(&cut, None));
         assert_eq!(c.read("other.css"), None);
+        assert!(unwrap(is_moved(&c.ck())), "{linked}: never read again");
         if linked == OBJECTS {
             assert!(!legacy.exists(), "moved, the link gone as a link");
             assert!(holds_record(&c.ck(), &run));
@@ -3998,6 +4012,7 @@ fn probe_old_record_named_for_one_run_holding_another() {
     let mut c = Case::new();
     let run = c.seeded_turn();
     let asked = c.message();
+    c.unmark();
     let real = unwrap(read_record(&c.ck(), &run));
     assert!(real.start_manifest.is_some() && real.end_manifest.is_some());
     let forged: &[u8] = b"<p>FORGED</p>";
@@ -4051,8 +4066,10 @@ fn an_old_record_whose_run_cannot_be_read_waits() {
     c.end(&next);
     assert!(!holds_record(&c.ck(), &run));
     assert!(holds_record(&Ck::legacy(&c.dir), &run), "the record waits");
+    assert!(!unwrap(is_moved(&c.ck())), "a move that waits is not done");
     c.turn(|c| c.put("other.css", b"o{}"));
     assert!(holds_record(&c.ck(), &run), "the next move took it");
+    assert!(unwrap(is_moved(&c.ck())));
     assert!(!c.dir.join(CHECKPOINT_ROOT).exists());
     unwrap(c.store.undo_turn(&run, None));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
@@ -4143,3 +4160,297 @@ fn an_old_record_whose_project_cannot_be_read_waits() {
 
 #[path = "keep_point_tests.rs"]
 mod keep_point;
+
+/// Plants in the old store of `c`'s folder a record of `asked` (a run the
+/// project asked, with no checkpoint of its own), as an agent could: a copy
+/// of `real`'s, in `state`, its one change of `index.html` from the bytes
+/// it holds now to `<p>FORGED</p>`, whose blob it plants too. Undone, the
+/// forged bytes are what the redo writes; done, what the undo writes.
+fn plant_forged(c: &Case, real: &str, asked: &str, state: CheckpointState) {
+    let forged: &[u8] = b"<p>FORGED</p>";
+    let objects = c.dir.join(CHECKPOINT_ROOT).join(OBJECTS);
+    unwrap(fs::create_dir_all(&objects));
+    let digest = hex::encode(Sha256::digest(forged));
+    unwrap(fs::write(objects.join(&digest), forged));
+    let now = hex::encode(Sha256::digest(unwrap(fs::read(c.dir.join("index.html")))));
+    let mut fake = unwrap(read_record(&c.ck(), real));
+    fake.run_id = asked.to_owned();
+    fake.state = state;
+    fake.start_manifest = None;
+    fake.end_manifest = None;
+    let (before, after, undone) = match state {
+        CheckpointState::Undone => (now, digest, vec!["index.html".to_owned()]),
+        _ => (digest, now, Vec::new()),
+    };
+    fake.changes = vec![Change {
+        path: "index.html".into(),
+        before: Some(before),
+        after: Some(after),
+        app_written: false,
+        too_large: false,
+    }];
+    fake.undone = undone;
+    plant_record_as(c, asked, &fake);
+}
+
+/// What `c`'s old store holds, each file by its path in it.
+fn old_store(c: &Case) -> BTreeSet<(String, Vec<u8>)> {
+    fn all(dir: &Path, at: &Path, out: &mut BTreeSet<(String, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                all(&path, at, out);
+            } else {
+                let name = path
+                    .strip_prefix(at)
+                    .map_or_else(|_| path.display().to_string(), |p| p.display().to_string());
+                out.insert((name, unwrap(fs::read(&path))));
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    let at = c.dir.join(CHECKPOINT_ROOT);
+    all(&at, &at, &mut out);
+    out
+}
+
+/// Asserts that an old store planted in `c`'s folder (`plant_forged`) for
+/// the runs `undo` and `redo` is never read, listed or moved: Undo, Redo,
+/// the checkpoint, its side file and the points are as with none, the
+/// project's files and the planted store as they were.
+fn assert_planted_never_read(c: &Case, shown: &str, undo: &str, redo: &str) {
+    let planted = old_store(c);
+    let page = c.read("index.html");
+    let listed = runs_listed(c, shown);
+    for run in [undo, redo] {
+        assert!(
+            matches!(
+                c.store.turn_checkpoint(run),
+                Err(StoreError::CheckpointNotFound)
+            ),
+            "{run}: no checkpoint read"
+        );
+        assert!(
+            matches!(
+                c.store.turn_side_file(run, "index.html", run == redo),
+                Err(StoreError::CheckpointNotFound)
+            ),
+            "{run}: no side file read"
+        );
+    }
+    assert!(matches!(
+        c.store.undo_turn(undo, None),
+        Err(StoreError::CheckpointNotFound)
+    ));
+    assert!(matches!(
+        c.store.redo_turn(redo, None),
+        Err(StoreError::CheckpointNotFound)
+    ));
+    assert_eq!(c.read("index.html"), page, "no forged byte written");
+    assert!(
+        !listed.contains(undo) && !listed.contains(redo),
+        "{listed:?}"
+    );
+    assert!(!holds_record(&c.ck(), undo) && !holds_record(&c.ck(), redo));
+    assert_eq!(old_store(c), planted, "the old store is left as it is");
+}
+
+/// After a project's first look at its old store (none there), its own
+/// store is marked moved: a `.checkpoints` an agent then makes in the
+/// project's folder, with a record of a run the project asked, is never
+/// read (Undo, Redo, the checkpoint, its side files, the points) nor
+/// moved. Guards the mark (`mark_moved` where no old store is), the stop
+/// in `adopt` and `legacy_of`.
+#[test]
+fn an_old_store_planted_after_the_move_is_never_read() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    assert!(unwrap(is_moved(&c.ck())), "no old store: marked");
+    let (undo, redo) = (c.message(), c.message());
+    plant_forged(&c, &run, &undo, CheckpointState::Done);
+    plant_forged(&c, &run, &redo, CheckpointState::Undone);
+    assert_planted_never_read(&c, &run, &undo, &redo);
+    // The turn of the project's own store still undoes.
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+    assert_eq!(runs_listed(&c, &run), BTreeSet::from([run.clone()]));
+}
+
+/// A project from before #565: its old store is read where it is until
+/// its first move, which takes every record and marks the store moved.
+/// An old store planted after that is never read. Guards the mark after
+/// a move.
+#[test]
+fn an_old_store_moves_once_then_is_never_read() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.make_legacy();
+    assert!(!unwrap(is_moved(&c.ck())));
+    // A `GET` reads it where it is, moving nothing.
+    assert_eq!(
+        unwrap(c.store.turn_checkpoint(&run)).state,
+        CheckpointState::Done
+    );
+    assert!(c.dir.join(CHECKPOINT_ROOT).exists());
+    let next = c.turn(|c| c.put("other.css", b"o{}"));
+    assert!(unwrap(is_moved(&c.ck())), "the first move marks it");
+    assert!(!c.dir.join(CHECKPOINT_ROOT).exists());
+    assert!(holds_record(&c.ck(), &run));
+    let (undo, redo) = (c.message(), c.message());
+    plant_forged(&c, &run, &undo, CheckpointState::Done);
+    plant_forged(&c, &run, &redo, CheckpointState::Undone);
+    assert_planted_never_read(&c, &run, &undo, &redo);
+    unwrap(c.store.undo_turn(&next, None));
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+}
+
+/// An old `turns` that cannot be opened now (no permission), not a link,
+/// may still hold records: the store is not marked, and once it opens its
+/// records move.
+#[cfg(unix)]
+#[test]
+fn an_old_turns_that_cannot_be_opened_is_not_marked_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let turns = c.dir.join(CHECKPOINT_ROOT).join(TURNS);
+    unwrap(fs::set_permissions(
+        &turns,
+        fs::Permissions::from_mode(0o000),
+    ));
+    if fs::read_dir(&turns).is_ok() {
+        // Run as root: a folder with no permission still opens.
+        unwrap(fs::set_permissions(
+            &turns,
+            fs::Permissions::from_mode(0o755),
+        ));
+        return;
+    }
+    c.turn(|c| c.put("other.css", b"o{}"));
+    unwrap(fs::set_permissions(
+        &turns,
+        fs::Permissions::from_mode(0o755),
+    ));
+    assert!(!unwrap(is_moved(&c.ck())), "it may hold records");
+    c.turn(|c| c.put("more.css", b"m{}"));
+    assert!(unwrap(is_moved(&c.ck())));
+    assert!(holds_record(&c.ck(), &run));
+}
+
+/// Two projects opened from one folder: A moved its old store and is
+/// marked. A record an agent puts there later for a run of A that A's
+/// store does not hold is never moved into A's store by B's first move,
+/// so A's Undo never writes its bytes. Guards the owner's mark in `adopt`.
+#[test]
+fn a_record_planted_for_a_marked_project_is_never_moved_by_another() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let run = c.seeded_turn();
+    let asked = c.message();
+    let (b, _) = unwrap(c.store.create_project(CreateProjectRequest {
+        name: "b".into(),
+        metadata: Some(ProjectMetadata {
+            base_dir: Some(folder.path().to_string_lossy().into_owned()),
+            ..ProjectMetadata::default()
+        }),
+        ..CreateProjectRequest::default()
+    }));
+    let b_conv = unwrap(
+        c.store
+            .create_conversation(&b.id, CreateConversationRequest::default()),
+    )
+    .id;
+    plant_forged(&c, &run, &asked, CheckpointState::Done);
+    let a = std::mem::replace(&mut c.project, b.id.clone());
+    let a_conv = std::mem::replace(&mut c.conversation, b_conv);
+    c.turn(|c| c.put("b.css", b"b{}"));
+    assert!(unwrap(is_moved(&c.ck())), "B's move is done");
+    c.project = a;
+    c.conversation = a_conv;
+    assert!(!holds_record(&c.ck(), &asked), "not moved into A's store");
+    let page = c.read("index.html");
+    assert!(matches!(
+        c.store.undo_turn(&asked, None),
+        Err(StoreError::CheckpointNotFound)
+    ));
+    assert_eq!(c.read("index.html"), page);
+}
+
+/// A project's own store whose mark cannot be read (a file in its folder's
+/// place) never lets the old store be read or moved: the turn reads as no
+/// checkpoint, Undo writes nothing, the old store stays whole. (Its own
+/// store then reads as `linked` on every path, before any old one would.)
+#[test]
+fn a_mark_that_cannot_be_read_reads_no_old_store() {
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.make_legacy();
+    unwrap(fs::write(c.ck().dir(), b"not a folder"));
+    let planted = old_store(&c);
+    assert!(c.store.turn_checkpoint(&run).is_err());
+    assert!(c.store.turn_side_file(&run, "index.html", false).is_err());
+    assert!(c.store.turn_points(&run).is_err(), "its own store says why");
+    assert!(c.store.undo_turn(&run, None).is_err());
+    assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>after</p>"[..]));
+    assert_eq!(old_store(&c), planted);
+}
+
+/// An old folder whose entries cannot all be removed after every record
+/// moved is marked all the same: what is left there is never read.
+/// Guards the mark where `remove_tree` fails.
+#[cfg(unix)]
+#[test]
+fn an_old_folder_that_cannot_be_removed_is_still_marked_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut c = Case::new();
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let stuck = c.dir.join(CHECKPOINT_ROOT).join(OBJECTS).join("stuck");
+    unwrap(fs::create_dir(&stuck));
+    unwrap(fs::write(stuck.join("x"), b"x"));
+    unwrap(fs::set_permissions(
+        &stuck,
+        fs::Permissions::from_mode(0o555),
+    ));
+    if fs::remove_file(stuck.join("x")).is_ok() {
+        // Run as root: the folder does not stop the removal.
+        unwrap(fs::set_permissions(
+            &stuck,
+            fs::Permissions::from_mode(0o755),
+        ));
+        return;
+    }
+    c.turn(|c| c.put("other.css", b"o{}"));
+    unwrap(fs::set_permissions(
+        &stuck,
+        fs::Permissions::from_mode(0o755),
+    ));
+    assert!(holds_record(&c.ck(), &run), "every record moved");
+    assert!(c.dir.join(CHECKPOINT_ROOT).exists(), "the folder is left");
+    assert!(unwrap(is_moved(&c.ck())));
+}
+
+/// A project folder not there (a disk away) is not marked: its old store
+/// may still be in it, and moves once the folder is back.
+#[test]
+fn a_project_folder_away_is_not_marked_moved() {
+    let parent = unwrap(tempfile::tempdir());
+    let folder = parent.path().join("p");
+    unwrap(fs::create_dir(&folder));
+    let mut c = Case::with(Some(&folder));
+    let run = c.seeded_turn();
+    c.make_legacy();
+    let away = parent.path().join("away");
+    unwrap(fs::rename(&folder, &away));
+    let gone = c.message();
+    c.store.begin_checkpoint(&c.project, &gone);
+    c.end(&gone);
+    assert!(!unwrap(is_moved(&c.ck())), "the old store may be there");
+    unwrap(fs::rename(&away, &folder));
+    c.turn(|c| c.put("other.css", b"o{}"));
+    assert!(unwrap(is_moved(&c.ck())));
+    assert!(holds_record(&c.ck(), &run));
+    assert!(!folder.join(CHECKPOINT_ROOT).exists());
+}
