@@ -213,7 +213,7 @@ pub(crate) async fn serve(
             return still_page(&full, &file.mime, base).await;
         }
         if query.bridge && file.size > od_preview::MAX_INJECT_BYTES as u64 {
-            return large_page(file, &full, &base()).await;
+            return large_page(file, &full, base).await;
         }
     }
     send(file, &full, headers, cors).await
@@ -346,20 +346,25 @@ async fn still_page(
 /// its own keeps it. The bytes are not the file's: no validators, no
 /// ranges, not stored. No `Content-Length` either: one from the size read
 /// before would cut the answer short if an agent wrote the file meanwhile.
+/// The scope (`base_href`) is taken only once the file opened: a page that
+/// cannot be read keeps none.
 async fn large_page(
     file: od_contracts::ProjectFile,
     full: &std::path::Path,
-    base_href: &str,
+    base_href: impl FnOnce() -> String,
 ) -> ApiResult<Response> {
     let io = |e| ApiErr::from(od_store::StoreError::from_read_io(e));
-    let path = full.to_owned();
+    let mut handle = tokio::fs::File::open(full)
+        .await
+        .map_err(io)?
+        .into_std()
+        .await;
     let size = file.size;
-    let href = base_href.to_owned();
+    let href = base_href();
     // The whole file is read once for an authored `<base>`, a piece at a
     // time; the head goes first, then the rest of the same handle.
     let (head, handle, rest) = crate::spawn::spawn_blocking_in_span(move || {
         use std::io::{Read as _, Seek as _};
-        let mut handle = std::fs::File::open(&path)?;
         let mut scan = od_preview::BaseScan::new();
         let mut piece = vec![0; 64 * 1024];
         let mut left = size;

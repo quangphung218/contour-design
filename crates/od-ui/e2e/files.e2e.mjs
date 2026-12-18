@@ -3,7 +3,8 @@
 // path, download, selection ZIP and delete, by-kind view, search,
 // breadcrumb), Markdown editor with auto-save, sketches with undo, PDF and
 // Office viewers, screenshots (clipboard, chat, PNG), speaker notes edited
-// and saved, present fullscreen / new tab / presenter window in sync,
+// and saved, present fullscreen (a slide button's tip shows over it) / new tab /
+// presenter window in sync,
 // export (Markdown, save as template, handoff options), keyboard
 // shortcuts, focus workspace, Vietnamese strings, and light and dark
 // screenshots. Every request leaving loopback is blocked and fails the
@@ -642,8 +643,39 @@ try {
   await page.getByTestId('deck-present-menu').click();
   await page.getByTestId('present-fullscreen').click();
   await until(async () => (await page.getByTestId('preview-pane').getAttribute('class')).includes('presenting'), 'present fullscreen');
+  // The browser draws only the fullscreen element over the page (the top
+  // layer): a slide button's tip shows inside it, not in `body` under it.
+  // Out of fullscreen, it is back in `body`.
+  const tipHost = () =>
+    page.evaluate(() => {
+      const tip = document.querySelector('[data-testid=tooltip]');
+      const full = document.fullscreenElement;
+      return {
+        shown: !!tip && tip.classList.contains('shown'),
+        full: full?.dataset.testid ?? null,
+        inFull: !!full && full.contains(tip),
+        inBody: tip?.parentElement === document.body,
+      };
+    });
+  // `until` here takes any truthy value: each check gives a boolean.
+  await until(async () => (await tipHost()).full === 'preview-pane', 'the pane is fullscreen');
+  await page.getByTestId('deck-next').hover();
+  await until(async () => {
+    const h = await tipHost();
+    return h.shown && h.inFull;
+  }, 'a slide button tip shows in the fullscreen pane');
+  await page.mouse.move(5, 5);
   await page.keyboard.press('Escape');
   await until(async () => !(await page.getByTestId('preview-pane').getAttribute('class')).includes('presenting'), 'Esc leaves');
+  // A browser leaves fullscreen on Esc by itself; headless Chromium does not.
+  await page.evaluate(() => document.fullscreenElement && document.exitFullscreen());
+  await until(async () => (await tipHost()).full === null, 'fullscreen left');
+  await page.getByTestId('deck-next').hover();
+  await until(async () => {
+    const h = await tipHost();
+    return h.shown && h.inBody;
+  }, 'out of fullscreen the tip is back in body');
+  await page.mouse.move(5, 5);
   popup = page.waitForEvent('popup');
   await page.getByTestId('deck-present-menu').click();
   await page.getByTestId('present-new-tab').click();
