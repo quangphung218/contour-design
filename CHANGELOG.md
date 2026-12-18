@@ -11,6 +11,8 @@ All notable changes to Contour are recorded here. The format follows
 ### Fixed
 
 - Compare and Keep ignore turn files an agent planted in the project's old `.checkpoints` folder; Undo waits for a turn that just began.
+- Keeping a version after its question about files left now closes Compare, or names only files changed since, with a line that it kept.
+- Compare at phone width keeps the B switch inside the dialog, and switching A or B closes an open Keep question (Refs #602).
 
 ## [0.2.0-beta.93] - 2026-12-17
 

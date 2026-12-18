@@ -282,6 +282,7 @@ try {
   };
   await until(onEachOther, 'frames A and B on each other at 390', 5_000)
     .catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await rects())}`); });
+  log('overlay at 390:', JSON.stringify(await rects()));
   await page.screenshot({ path: join(OUT, 'turn-compare-390-overlay.png') });
   await compare.getByTestId('compare-tab-side').click();
   await compare.getByTestId('turn-compare-show-a').waitFor({ state: 'visible' });
@@ -443,8 +444,21 @@ try {
   await confirm.waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'turn-compare-keep-a', 'focus back on Keep on the Source tab');
   assert.deepEqual(writes, [], 'asking writes nothing');
-  await page.keyboard.press('Escape');
-  await compare.waitFor({ state: 'detached' });
+  // Kept after the question: it left only the file named, so Compare
+  // closes (the turn undone, the user's change kept). Redo puts it back.
+  await compare.getByTestId('turn-compare-keep-a').click();
+  await confirm.waitFor();
+  await confirm.getByTestId('turn-compare-confirm-keep').click();
+  await compare.waitFor({ state: 'detached', timeout: 10_000 });
+  assert.equal((await raw('styles.css')).toString(), 'body { color: red; }\n', 'the user\'s change is kept by Keep');
+  assert.deepEqual(await raw('index.html'), v1, 'Keep A undid the turn');
+  await turn.getByTestId('redo-turn').click();
+  await dialog.waitFor();
+  await dialog.getByTestId('undo-turn-confirm').click();
+  await dialog.getByTestId('undo-turn-done').waitFor();
+  await dialog.getByTestId('undo-turn-cancel').click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(await raw('index.html'), v2, 'redone');
   await turn.getByTestId('undo-turn').click();
   await dialog.waitFor();
   await dialog.getByTestId('undo-turn-confirm').click();
@@ -676,6 +690,23 @@ try {
   await from.selectOption(await from.locator('option', { hasText: 'Before this turn' }).getAttribute('value'));
   await until(async () => (await compare.locator('.turn-compare-side[data-side=a] strong').textContent()) === 'Before',
     'this turn\'s own pair again');
+  // 390 px, a long point name on A (8 words, as `point_label` makes them):
+  // the A/B switch fits the dialog, B within it.
+  const wide = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const showB = compare.getByTestId('turn-compare-show-b');
+  await showB.waitFor();
+  await compare.getByTestId('turn-compare-show-a').locator('.turn-compare-switch-label')
+    .evaluate((el) => { el.textContent = 'After turn 3 · one two three four five six seven eight…'; });
+  const switchFits = await showB.evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    const d = b.closest('[role=dialog]').getBoundingClientRect();
+    return { b: [r.left, r.right], dialog: [d.left, d.right] };
+  });
+  log('switch at 390 with a long A:', JSON.stringify(switchFits));
+  assert.ok(switchFits.b[1] <= switchFits.dialog[1] && switchFits.b[0] >= switchFits.dialog[0], `B within the dialog at 390: ${JSON.stringify(switchFits)}`);
+  await page.screenshot({ path: join(OUT, 'turn-compare-switch-390-long.png') });
+  await page.setViewportSize(wide);
   page.off('request', askCompare);
   await page.unroute('**/checkpoint/points');
   await page.unroute(isMarks);
@@ -701,7 +732,37 @@ try {
   await compare.waitFor();
   await until(async () => (await from.locator('option').count()) > 3, 'the points listed again');
   const thirdEnd = await to.locator('option', { hasText: /^After turn 3 · csspage please$/ }).getAttribute('value');
+  const ownAfter = await to.locator('option', { hasText: /^After this turn$/ }).getAttribute('value');
+  const frameB = compare.getByTestId('turn-compare-frame-b');
   await from.selectOption(firstEnd);
+  await until(async () => (await files.locator('li[data-path="deck.html"]').count()) === 1, 'the files A and this turn\'s end differ by');
+  await until(async () => /deckpair/.test(await frameText('b')), 'B is this turn\'s end');
+  // A late answer of a pair left never shows on the pair picked: the
+  // files and frame B of B = the third turn's end are held until B is
+  // this turn's end again, then come in.
+  let releaseThird;
+  const thirdHeld = new Promise((r) => { releaseThird = r; });
+  const ofThird = (url) => (url.pathname.endsWith('/checkpoint/compare') && url.searchParams.get('to') === thirdEnd)
+    || (url.pathname.endsWith('/checkpoint/file') && url.searchParams.get('point') === thirdEnd && !url.searchParams.has('raw'));
+  const thirdAsked = [];
+  await page.route(ofThird, async (route) => { thirdAsked.push(route.request().url()); await thirdHeld; await route.continue(); });
+  await to.selectOption(thirdEnd);
+  await until(async () => thirdAsked.some((u) => u.includes('/checkpoint/compare')) && thirdAsked.some((u) => u.includes('/checkpoint/file')),
+    'the third turn\'s end asked');
+  await to.selectOption(ownAfter);
+  await until(async () => (await files.locator('li[data-path="deck.html"]').count()) === 1, 'the files of this turn\'s end again');
+  await until(async () => /deckpair/.test(await frameText('b')), 'B is this turn\'s end again');
+  const srcB = await frameB.getAttribute('src');
+  let thirdIn = 0;
+  const onThirdIn = (r) => { if (ofThird(new URL(r.url()))) thirdIn += 1; };
+  page.on('requestfinished', onThirdIn);
+  releaseThird();
+  await until(async () => thirdIn === thirdAsked.length, 'the late answers in');
+  page.off('requestfinished', onThirdIn);
+  await page.unroute(ofThird);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await files.locator('li[data-path="deck.html"]').count(), 1, 'the files listed stay this pair\'s');
+  assert.equal(await frameB.getAttribute('src'), srcB, 'frame B stays this turn\'s end');
   await to.selectOption(thirdEnd);
   await until(async () => /^After turn 3/.test(await compare.locator('.turn-compare-side[data-side=b] strong').textContent()),
     'B is the third turn\'s end');
@@ -747,6 +808,25 @@ try {
   await confirmPoint.waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.testid), 'turn-compare-keep-a', 'focus back on Keep A');
   assert.deepEqual(await projectFiles(), before13, 'asking writes nothing');
+  // A question of one pair is not another's: another A picked closes it,
+  // A picked back does not bring it back, and nothing is written.
+  const pairWrites = [];
+  const onWrite = (r) => {
+    if (r.method() === 'POST' && /\/api\/runs\/[^/]+\/(undo|redo|keep)$/.test(new URL(r.url()).pathname)) pairWrites.push(r.url());
+  };
+  page.on('request', onWrite);
+  await keepA.click();
+  await confirmPoint.waitFor();
+  await from.selectOption(await from.locator('option', { hasText: /^Before this turn$/ }).getAttribute('value'));
+  await confirmPoint.waitFor({ state: 'detached', timeout: 5_000 });
+  await from.selectOption(firstEnd);
+  await until(async () => /^After turn 1/.test(await compare.locator('.turn-compare-side[data-side=a] strong').textContent()),
+    'A is the first turn\'s end again');
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.equal(await confirmPoint.count(), 0, 'the question does not come back');
+  page.off('request', onWrite);
+  assert.deepEqual(pairWrites, [], 'a question left by another pair writes nothing');
+  assert.deepEqual(await projectFiles(), before13, 'nothing written');
   const planRes = page.waitForResponse((r) => r.url().includes('/checkpoint/keep?point='));
   const keepRes = page.waitForResponse((r) => r.request().method() === 'POST' && /\/keep\?point=/.test(r.url()));
   await keepNow();
@@ -757,16 +837,10 @@ try {
   // Its row shows in the chat at once, with no reload (#602 PR 7a).
   assert.equal(kept.message?.runId, kept.runId, 'the answer carries the row');
   await until(async () => (await page.getByTestId('keep-msg').count()) === 1, 'the keep row shows');
-  // The file it left is named after the keep too, and the points are read
-  // again; Esc closes.
-  const pointsAgain = page.waitForResponse((r) => r.url().endsWith('/checkpoint/points'));
-  const leftBox = compare.getByTestId('turn-compare-left');
-  await leftBox.waitFor();
-  assert.deepEqual(await leftBox.locator('li').evaluateAll((els) => els.map((e) => e.dataset.path)), ['hand.txt']);
-  await pointsAgain;
+  // It left only the file the user said to leave: done, the dialog closes.
+  assert.deepEqual(kept.skipped, [{ path: 'hand.txt', reason: 'changed_since' }]);
+  await compare.waitFor({ state: 'detached', timeout: 10_000 });
   await page.screenshot({ path: join(OUT, 'turn-compare-keep-point.png') });
-  await page.keyboard.press('Escape');
-  await compare.waitFor({ state: 'detached' });
   // The project is the first turn's end: every file the plan wrote.
   assert.deepEqual(await raw('index.html'), v1, 'the first turn\'s page');
   assert.ok(plan.writes.length > 0, 'the keep wrote files');
@@ -788,6 +862,49 @@ try {
   const undone = await fetch(`${BASE}/api/runs/${encodeURIComponent(kept.runId)}/undo`, json({}));
   assert.ok(undone.ok, `undo of the keep: ${undone.status}`);
   assert.deepEqual(await projectFiles(), before13, 'the undo puts back every file byte for byte');
+  const openPair = async (a, b) => {
+    await assistant.last().getByTestId('compare-turn').click();
+    await compare.waitFor();
+    await until(async () => (await from.locator('option').count()) > 3, 'the points listed');
+    await from.selectOption(a);
+    await to.selectOption(b);
+    await until(async () => /^After turn 3/.test(await compare.locator('.turn-compare-side[data-side=b] strong').textContent()),
+      'B is the third turn\'s end');
+  };
+  // A file changed between the question and the keep: only it is named,
+  // under a line that the keep is done (the answer is the daemon's, one
+  // file added to what it left; nothing is written).
+  await openPair(firstEnd, thirdEnd);
+  await page.route(isKeepPost, (route) => route.fulfill({
+    json: { ...kept, message: undefined, skipped: [...kept.skipped, { path: 'late.css', reason: 'changed_since' }] },
+  }));
+  await keepNow();
+  const leftBox = compare.getByTestId('turn-compare-left');
+  await leftBox.waitFor();
+  assert.equal(await leftBox.getByTestId('turn-compare-kept').textContent(), 'Kept this version as a new turn.');
+  assert.deepEqual(await leftBox.locator('li').evaluateAll((els) => els.map((e) => e.dataset.path)), ['late.css']);
+  await page.screenshot({ path: join(OUT, 'turn-compare-keep-point-late.png') });
+  await page.unroute(isKeepPost);
+  await page.keyboard.press('Escape');
+  await compare.waitFor({ state: 'detached' });
+  // A plan that leaves nothing (no file by hand): Keep writes at once, with
+  // no question, and the dialog closes; the project is the third turn's end.
+  rmSync(join(data, 'projects', project.id, 'hand.txt'));
+  await openPair(firstEnd, thirdEnd);
+  const keepsAsked = [];
+  const onKeepAsked = (r) => { if (/\/keep\?point=/.test(r.url())) keepsAsked.push(`${r.method()} ${new URL(r.url()).searchParams.get('point')}`); };
+  page.on('request', onKeepAsked);
+  const keepBRes = page.waitForResponse((r) => r.request().method() === 'POST' && /\/keep\?point=/.test(r.url()));
+  await compare.getByTestId('turn-compare-keep-b').click();
+  const keptB = await (await keepBRes).json();
+  await compare.waitFor({ state: 'detached', timeout: 10_000 });
+  page.off('request', onKeepAsked);
+  assert.deepEqual(keepsAsked, [`GET ${thirdEnd}`, `POST ${thirdEnd}`], 'one plan, one keep');
+  assert.deepEqual(keptB.skipped, []);
+  const thirdPage = await fetch(`${BASE}/api/runs/${thirdEnd.split(':')[0]}/checkpoint/file?path=index.html&point=${encodeURIComponent(thirdEnd)}&raw=1`);
+  assert.deepEqual(await raw('index.html'), Buffer.from(await thirdPage.arrayBuffer()), 'the third turn\'s page');
+  const undoneB = await fetch(`${BASE}/api/runs/${encodeURIComponent(keptB.runId)}/undo`, json({}));
+  assert.ok(undoneB.ok, `undo of the keep of B: ${undoneB.status}`);
 
   // 14. A keep of a point (#602 PR 7a) is one row in the chat: it names
   // the point by its turn's number and what it wrote and left, and its
@@ -802,8 +919,8 @@ try {
   assert.match((await raw('index.html')).toString(), /Mock page v1/);
   await page.reload();
   await composer.waitFor({ timeout: 60_000 });
-  // Step 13's keep has its row too.
-  await until(async () => (await page.getByTestId('keep-msg').count()) === 2, 'both keep rows');
+  // Step 13's two keeps have their rows too.
+  await until(async () => (await page.getByTestId('keep-msg').count()) === 3, 'every keep row');
   const keepRow = page.getByTestId('keep-msg').last();
   assert.equal(await assistant.count(), runs.length, 'the keep row is no agent turn');
   assert.equal(await keepRow.getByTestId('keep-text').textContent(), 'Kept the project as it was after turn 1');

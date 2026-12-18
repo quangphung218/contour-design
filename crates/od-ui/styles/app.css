@@ -1503,7 +1503,10 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .turn-compare-switch { display: none; }
 /* #599: under 720 px one frame at a time, A/B to switch; the other stays laid out (its scroll kept). */
 @media (max-width: 719px) {
-  .turn-compare-switch { display: inline-flex; }
+  /* A point's name can be long: the switch fits the bar and cuts the names (B stays in the dialog). */
+  .turn-compare-switch { display: inline-flex; max-width: 100%; min-width: 0; }
+  .turn-compare-switch .seg { flex: 0 1 auto; min-width: 0; }
+  .turn-compare-switch-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .turn-compare-stage { grid-template-columns: 1fr; padding-left: var(--space-3); padding-right: var(--space-3); }
   .turn-compare-stage .turn-compare-side { grid-area: 1 / 1; }
   .turn-compare-stage .turn-compare-side.narrow-hidden { visibility: hidden; }
