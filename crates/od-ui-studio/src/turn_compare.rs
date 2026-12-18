@@ -289,6 +289,73 @@ pub fn plan_step(plan: KeepPointPlan) -> PlanStep {
     }
 }
 
+/// The files a keep of a point left that its plan did not name: those
+/// changed between the question and the keep. The ones the user said to
+/// leave are not news.
+#[must_use]
+pub fn newly_left(skipped: Vec<SkippedFile>, asked: &[String]) -> Vec<SkippedFile> {
+    skipped
+        .into_iter()
+        .filter(|s| !asked.contains(&s.path))
+        .collect()
+}
+
+/// A and B, as point ids.
+pub type Pair = (String, String);
+
+/// What a press of Keep of side `i` does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeepStep {
+    /// The question shown was asked of another pair: it goes, nothing is
+    /// written.
+    Drop,
+    /// The project is that side already: the dialog closes.
+    Close,
+    /// The turn's own pair, files changed since: asked first.
+    Ask,
+    /// The turn's own Undo (A) or Redo (B).
+    Write,
+    /// Another pair: the plan of the keep of the point, read first.
+    Plan,
+    /// Another pair, its plan's question answered: the keep of the point.
+    WritePoint,
+    /// The turn goes either way: nothing.
+    Nothing,
+}
+
+/// What Keep of side `i` does, with `asked` the question shown (its side
+/// and the pair it was asked of), `now` the pair picked, `standing` the
+/// side the project is on and `leaves` whether files changed since.
+#[must_use]
+pub fn keep_step(
+    i: usize,
+    own_pair: bool,
+    standing: Option<usize>,
+    asked: Option<&(usize, Pair)>,
+    now: &Pair,
+    leaves: bool,
+) -> KeepStep {
+    let answered = match asked {
+        // Another pair's question never writes for this one (#602).
+        Some((_, pair)) if pair != now => return KeepStep::Drop,
+        Some((side, _)) => *side == i,
+        None => false,
+    };
+    if !own_pair {
+        return if answered {
+            KeepStep::WritePoint
+        } else {
+            KeepStep::Plan
+        };
+    }
+    match standing {
+        Some(s) if s == i => KeepStep::Close,
+        Some(_) if !answered && leaves => KeepStep::Ask,
+        Some(_) => KeepStep::Write,
+        None => KeepStep::Nothing,
+    }
+}
+
 type Side = Option<Result<TurnSideFile, String>>;
 
 /// Whether keeping side `i` is off for want of its bytes (#599): the
@@ -344,7 +411,8 @@ pub fn TurnCompare(
     let linked = Linked::new(diff, on_close);
     let fit = Fit::new(ctx);
     let shown = RwSignal::new(1usize);
-    let confirming = RwSignal::new(None::<usize>);
+    // The question shown: the side asked of and the pair it was asked of.
+    let confirming = RwSignal::new(None::<(usize, Pair)>);
     // The Keep buttons: Cancel of the question gives focus back to its own,
     // never to the page under the dialog.
     let keeps = [NodeRef::<leptos::html::Button>::new(), NodeRef::new()];
@@ -352,6 +420,8 @@ pub fn TurnCompare(
     let error = RwSignal::new(None::<String>);
     // The files a keep that wrote left: the dialog stays open on them.
     let left = RwSignal::new(Vec::<SkippedFile>::new());
+    // Those files are a keep of a point's, done: said above them.
+    let kept = RwSignal::new(false);
     // The files the keep of a point would leave, with why: asked about
     // before it writes (#602).
     let plan_left = RwSignal::new(Vec::<SkippedFile>::new());
@@ -596,10 +666,14 @@ pub fn TurnCompare(
     let write = move |i: usize| {
         let way = if i == 0 { "undo" } else { "redo" };
         let path = format!("/api/runs/{}/{way}", api::seg(&run.get_value()));
+        // The files the user was asked about and said to leave (none when
+        // nothing changed since: then nothing was asked).
+        let asked = untrack(changed_since);
         hold_focus(i);
         busy.set(true);
         error.set(None);
         left.set(Vec::new());
+        kept.set(false);
         let work = async move { api::post::<_, TurnCheckpoint>(&path, &()).await };
         // The row's tasks: the dialog closed meanwhile, the row still
         // turns to Undo or Redo and the files are read again.
@@ -612,13 +686,14 @@ pub fn TurnCompare(
                 return;
             }
             busy.set(false);
-            match res {
-                // Every file kept: done.
-                Ok(c) if c.skipped.is_empty() => on_close.run(()),
-                // Some left: named, as the Undo dialog does.
-                Ok(c) => {
+            match res.map(|c| newly_left(c.skipped, &asked)) {
+                // Every file kept, or left as the user said: done.
+                Ok(new) if new.is_empty() => on_close.run(()),
+                // Some left the user was not asked about: named, as the
+                // Undo dialog does.
+                Ok(new) => {
                     confirming.set(None);
-                    left.set(c.skipped);
+                    left.set(new);
                     read_marks(false);
                 }
                 Err(e) => error.set(Some(if e.project_missing() {
@@ -645,10 +720,14 @@ pub fn TurnCompare(
             api::seg(&run.get_value()),
             api::seg(&point)
         );
+        // The files the user was asked about and said to leave.
+        let asked: Vec<String> =
+            plan_left.with_untracked(|l| l.iter().map(|s| s.path.clone()).collect());
         hold_focus(i);
         busy.set(true);
         error.set(None);
         left.set(Vec::new());
+        kept.set(false);
         let work = async move { api::post::<_, KeepAnswer>(&path, &()).await };
         row.spawn_then(work, move |res| {
             // The row shows here, never in the work: the Studio may be gone.
@@ -674,11 +753,14 @@ pub fn TurnCompare(
             if res.is_ok() {
                 read_marks(false);
             }
-            match res {
-                Ok(c) if c.skipped.is_empty() => on_close.run(()),
-                // Some changed between the plan and the keep: named.
-                Ok(c) => {
-                    left.set(c.skipped);
+            match res.map(|c| newly_left(c.skipped, &asked)) {
+                // Every file kept, or left as the user said: done.
+                Ok(new) if new.is_empty() => on_close.run(()),
+                // Some changed between the plan and the keep: named, under
+                // a line that the keep is done.
+                Ok(new) => {
+                    kept.set(true);
+                    left.set(new);
                     read_points();
                 }
                 Err(e) => match keep_point_refusal(&e) {
@@ -705,6 +787,7 @@ pub fn TurnCompare(
         busy.set(true);
         error.set(None);
         left.set(Vec::new());
+        kept.set(false);
         tasks.spawn(async move {
             let res = api::get::<KeepPointPlan>(&path).await;
             busy.set(false);
@@ -723,7 +806,7 @@ pub fn TurnCompare(
                 }
                 Ok(PlanStep::Ask(files)) => {
                     plan_left.set(files);
-                    confirming.set(Some(i));
+                    confirming.set(Some((i, asked)));
                 }
                 Ok(PlanStep::Write) => write_point(i, point),
                 Err(e) => error.set(keep_point_refusal(&e)),
@@ -731,22 +814,28 @@ pub fn TurnCompare(
         });
     };
     let keep = move |i: usize| {
-        if !own_pair.get_untracked() {
-            if confirming.get_untracked() == Some(i) {
-                write_point(i, picked[i].get_untracked());
-            } else {
-                plan_point(i);
+        let now = pair_now();
+        let step = confirming.with_untracked(|asked| {
+            keep_step(
+                i,
+                own_pair.get_untracked(),
+                untrack(|| state().and_then(standing)),
+                asked.as_ref(),
+                &now,
+                untrack(|| !changed_since().is_empty()),
+            )
+        });
+        match step {
+            KeepStep::Drop => {
+                confirming.set(None);
+                plan_left.set(Vec::new());
             }
-            return;
-        }
-        match state().and_then(standing) {
-            // The project is that side already: nothing to write.
-            Some(s) if s == i => on_close.run(()),
-            Some(_) if confirming.get_untracked() != Some(i) && !changed_since().is_empty() => {
-                confirming.set(Some(i));
-            }
-            Some(_) => write(i),
-            None => {}
+            KeepStep::Close => on_close.run(()),
+            KeepStep::Ask => confirming.set(Some((i, now))),
+            KeepStep::Write => write(i),
+            KeepStep::Plan => plan_point(i),
+            KeepStep::WritePoint => write_point(i, picked[i].get_untracked()),
+            KeepStep::Nothing => {}
         }
     };
     // A narrow dialog shows one side and A/B to switch, but on Overlay
@@ -846,7 +935,10 @@ pub fn TurnCompare(
                 tabindex=move || super::focus::roving(shown.get() == i)
                 class:active=move || shown.get() == i
                 on:click=move |_| shown.set(i)>
-                {if i == 0 { "A" } else { "B" }}" "{move || head(i)}
+                {if i == 0 { "A" } else { "B" }}" "
+                // A point's name can be long: cut, so B stays in the dialog
+                // at 390 px (the full name is in the list and the head).
+                <span class="turn-compare-switch-label">{move || head(i)}</span>
             </button>
         }
     };
@@ -972,7 +1064,7 @@ pub fn TurnCompare(
                     <SourceDiff diff=diff/>
                 </Show>
             </Show>
-            {move || confirming.get().map(|i| view! {
+            {move || confirming.get().map(|(i, _)| view! {
                 <div class="turn-compare-confirm" role="alert" data-testid="turn-compare-confirm">
                     {if own_pair.get_untracked() {
                         view! {
@@ -1005,6 +1097,7 @@ pub fn TurnCompare(
             {move || (!left.with(Vec::is_empty)).then(|| view! {
                 <div class="turn-compare-confirm" role="status" data-testid="turn-compare-left"
                     tabindex="-1" node_ref=left_box>
+                    {move || kept.get().then(|| view! { <p data-testid="turn-compare-kept">{t(T::PointKeptLeft)}</p> })}
                     <p>{t(T::TurnFilesLeft)}</p>
                     <ul>{left.get().into_iter().map(|s| view! {
                         <li data-path=s.path.clone()><code>{s.path.clone()}</code>" "<span class="muted">{reason_text(s.reason)}</span></li>
@@ -1384,6 +1477,84 @@ mod tests {
         assert_eq!(
             plan_step(plan(vec![file("index.html")], vec![])),
             PlanStep::Write
+        );
+    }
+
+    /// A keep of a point that left only the files the user was asked
+    /// about is done (the dialog closes); a file changed between the
+    /// question and the keep is the only one named.
+    #[test]
+    fn a_keep_names_only_the_files_left_that_were_not_asked_about() {
+        let file = |path: &str| SkippedFile {
+            path: path.into(),
+            reason: od_contracts::SkipReason::ChangedSince,
+        };
+        let asked = ["hand.txt".to_owned()];
+        assert_eq!(newly_left(vec![file("hand.txt")], &asked), vec![]);
+        assert_eq!(
+            newly_left(vec![file("hand.txt"), file("late.css")], &asked),
+            vec![file("late.css")]
+        );
+        // No question (the plan left nothing): every file left is news.
+        assert_eq!(
+            newly_left(vec![file("late.css")], &[]),
+            vec![file("late.css")]
+        );
+    }
+
+    /// A question asked of one pair never writes for another (#602): Keep
+    /// with it shown drops it. Asked of this pair, it answers its own side
+    /// only.
+    #[test]
+    fn a_question_of_another_pair_never_writes() {
+        let own: Pair = ("r:before".into(), "r:after".into());
+        let other: Pair = ("q:after".into(), "r:after".into());
+        // The turn's own question, then another pair picked: dropped.
+        assert_eq!(
+            keep_step(0, false, Some(1), Some(&(0, own.clone())), &other, true),
+            KeepStep::Drop
+        );
+        // A point's question, then the turn's own pair picked: dropped,
+        // never its Undo.
+        assert_eq!(
+            keep_step(0, true, Some(1), Some(&(0, other.clone())), &own, true),
+            KeepStep::Drop
+        );
+        // Asked of this pair: answered.
+        assert_eq!(
+            keep_step(0, false, Some(1), Some(&(0, other.clone())), &other, false),
+            KeepStep::WritePoint
+        );
+        assert_eq!(
+            keep_step(0, true, Some(1), Some(&(0, own.clone())), &own, true),
+            KeepStep::Write
+        );
+        // The other side's Keep with a question shown: its own steps.
+        assert_eq!(
+            keep_step(1, false, Some(1), Some(&(0, other.clone())), &other, false),
+            KeepStep::Plan
+        );
+        assert_eq!(
+            keep_step(0, true, Some(1), Some(&(1, own.clone())), &own, true),
+            KeepStep::Ask
+        );
+        // No question.
+        assert_eq!(
+            keep_step(0, false, None, None, &other, true),
+            KeepStep::Plan
+        );
+        assert_eq!(
+            keep_step(1, true, Some(1), None, &own, true),
+            KeepStep::Close
+        );
+        assert_eq!(keep_step(0, true, Some(1), None, &own, true), KeepStep::Ask);
+        assert_eq!(
+            keep_step(0, true, Some(1), None, &own, false),
+            KeepStep::Write
+        );
+        assert_eq!(
+            keep_step(0, true, None, None, &own, false),
+            KeepStep::Nothing
         );
     }
 

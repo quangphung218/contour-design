@@ -1477,6 +1477,7 @@ PointNoManifest = Disimpan oleh Contour versi lama: hanya perubahan giliran ini.
 PointGone = Tidak tersedia: Contour tidak lagi menyimpan versi ini.
 PointOverlapped = Giliran lain berjalan bersamaan. Ini proyek saat giliran ini selesai.
 PointsKept = Contour menyimpan 20 giliran terakhir.
+PointKeptLeft = Versi ini disimpan sebagai giliran baru.
 KeepPointFailed = Tidak dapat menyimpan versi ini: {0}
 ErrKeepUnreadable = Contour tidak dapat membaca seluruh proyek.
 ErrKeepAllLeft = Semua file yang akan diubah dibiarkan apa adanya.

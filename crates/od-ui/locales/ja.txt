@@ -1477,6 +1477,7 @@ PointNoManifest = 古い Contour で保存：このターン自身の変更の�
 PointGone = 利用できません：Contour にこのバージョンはもうありません。
 PointOverlapped = 別のターンが同時に実行されました。これはこのターン終了時のプロジェクトです。
 PointsKept = Contour は直近 20 ターンを保持します。
+PointKeptLeft = このバージョンを新しいターンとして保持しました。
 KeepPointFailed = このバージョンを残せませんでした: {0}
 ErrKeepUnreadable = Contour がプロジェクト全体を読み込めませんでした。
 ErrKeepAllLeft = 変更するはずのファイルはすべてそのままです。
