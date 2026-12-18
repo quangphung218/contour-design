@@ -397,8 +397,9 @@ pub struct StudioCtx {
     pub comments: RwSignal<Vec<PreviewComment>>,
     /// Load failure and unread comments of the Comments tab.
     pub comment_feed: RwSignal<Feed>,
-    /// Number of the latest comment load; older answers are dropped.
-    pub(super) comments_seq: StoredValue<u32>,
+    /// The latest comment load and the local comment changes on their
+    /// way: an answer read before or across a change is dropped.
+    pub(super) comments_sync: StoredValue<crate::comment_board::CommentSync>,
     pub comment_mode: RwSignal<bool>,
     /// Comments being written, by file: the element picked in comment
     /// mode, the note and images typed. Another file shown keeps them.
@@ -719,7 +720,7 @@ impl StudioCtx {
                 to(&c.file_path).is_some() || c.attachments.iter().any(|a| to(&a.path).is_some())
             })
         }) {
-            self.comments.update(|c| {
+            self.comments_changed(|c| {
                 for c in c.iter_mut() {
                     if let Some(next) = to(&c.file_path) {
                         c.file_path = next;
@@ -748,7 +749,7 @@ impl StudioCtx {
         let at = |p: &str| super::drafts::is_moving(gone, p);
         let mut comments = self.comments.get_untracked();
         if super::preview_comments::drop_deleted_comments(&mut comments, at) {
-            self.comments.set(comments);
+            self.comments_changed(|c| *c = comments);
         }
         let mut drafts = self.comment_drafts.get_untracked();
         if super::preview_comments::drop_deleted_images(&mut drafts, at) {
@@ -1150,7 +1151,7 @@ impl StudioCtx {
                     self.attach(res.run_id, turn, Some(shown.unwrap_or(text)));
                     // The daemon moves them to applying, then resolved or
                     // back to attached when the run ends; mirror it here.
-                    self.comments.update(|list| {
+                    self.comments_changed(|list| {
                         for c in list
                             .iter_mut()
                             .filter(|c| attached.iter().any(|a| a.id == c.id))
@@ -1632,7 +1633,7 @@ impl StudioCtx {
             return;
         };
         let id = id.to_owned();
-        self.comments.update(|list| {
+        self.begin_comment_write(|list| {
             if let Some(c) = list.iter_mut().find(|c| c.id == id) {
                 c.status = status;
             }
@@ -1657,7 +1658,7 @@ impl StudioCtx {
             return;
         };
         let id = id.to_owned();
-        self.comments.update(|list| list.retain(|c| c.id != id));
+        self.begin_comment_write(|list| list.retain(|c| c.id != id));
         let path = format!(
             "{}/comments/{}",
             self.conversation_base(&cid),
@@ -1669,12 +1670,14 @@ impl StudioCtx {
         );
     }
 
-    /// A comment change shown before its answer (#442): a failure in
-    /// conversation `cid` reads the comments again, so the list shows what
-    /// is stored, not a guess put back (another change may have landed
-    /// since), and says why unless the comment is gone already (404: what
-    /// a removal wanted). Another conversation open now: nothing to undo.
+    /// A comment change shown before its answer (#442) landed: the
+    /// comments are read again ([`Self::end_comment_write`]), so after a
+    /// failure the list shows what is stored, not a guess put back
+    /// (another change may have landed since). A failure in conversation
+    /// `cid` says why unless the comment is gone already (404: what a
+    /// removal wanted). Another conversation open now: nothing to say.
     fn comment_write_done(self, cid: &str, failed: Option<api::HttpError>, key: T) {
+        self.end_comment_write();
         let Some(e) = failed else {
             return;
         };
@@ -1684,7 +1687,6 @@ impl StudioCtx {
         if e.status != 404 {
             self.notice.set(Some(self.failed_to(key, &e)));
         }
-        self.reload_comments();
     }
 
     pub fn set_comment_mode(self, on: bool) {
@@ -2174,7 +2176,7 @@ pub fn Studio() -> impl IntoView {
         phase,
         comments: RwSignal::new(Vec::new()),
         comment_feed: RwSignal::new(Feed::default()),
-        comments_seq: StoredValue::new(0),
+        comments_sync: StoredValue::new(crate::comment_board::CommentSync::default()),
         comment_mode: RwSignal::new(false),
         comment_drafts: RwSignal::new(Default::default()),
         draft_session: StoredValue::new(super::drafts::new_session()),

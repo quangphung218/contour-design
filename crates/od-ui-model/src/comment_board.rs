@@ -100,6 +100,47 @@ pub fn is_current(asked: &LoadTicket, now: Option<&LoadTicket>) -> bool {
     now == Some(asked)
 }
 
+/// The comment loads and the local changes (a comment made, Detach, Remove,
+/// sent with a message) shown before the daemon answers them. A load gives
+/// the whole list: it may replace the one shown only if no local change came
+/// while it was read. So a change starts a new number, as a newer load does,
+/// and while its write is on its way no load is asked for nor taken. The
+/// last write to land asks for the list again, read after them all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CommentSync {
+    seq: u32,
+    writes: u32,
+}
+
+impl CommentSync {
+    /// The number a load asked now is for, `None` while a local change is
+    /// on its way (its end reads the list again).
+    #[must_use]
+    pub fn ticket(&self) -> Option<u32> {
+        (self.writes == 0).then_some(self.seq)
+    }
+
+    /// A new load: the loads asked before it are dropped.
+    pub fn load(&mut self) {
+        self.seq = self.seq.wrapping_add(1);
+    }
+
+    /// A local change shown now, its write on its way (or a change the
+    /// daemon made already): the loads asked before it are dropped.
+    pub fn begin_write(&mut self) {
+        self.writes += 1;
+        self.seq = self.seq.wrapping_add(1);
+    }
+
+    /// The write landed (or failed): true when it was the last one on its
+    /// way, so the list is read again.
+    pub fn end_write(&mut self) -> bool {
+        self.writes = self.writes.saturating_sub(1);
+        self.seq = self.seq.wrapping_add(1);
+        self.writes == 0
+    }
+}
+
 /// What the Comments tab knows beyond the list itself: why the last load
 /// failed, and which comments came in since the conversation was loaded
 /// and were not shown yet.
@@ -445,6 +486,46 @@ mod tests {
         assert!(!is_current(&asked, Some(&ticket("p1", "c", 4))));
         // The Studio is gone.
         assert!(!is_current(&asked, None));
+    }
+
+    /// A load read before a local change (a comment made, Detach, Remove)
+    /// or while its write was on its way answers the list without it: it
+    /// is dropped, and the last write to land reads the list again.
+    #[test]
+    fn a_load_across_a_local_change_is_dropped_and_read_again() {
+        let mut sync = CommentSync::default();
+        // Asked before the change, answered after it.
+        sync.load();
+        let before = sync.ticket().expect("no write on its way");
+        sync.begin_write();
+        assert_eq!(
+            sync.ticket(),
+            None,
+            "no load taken while the write is on its way"
+        );
+        assert!(sync.end_write(), "the last write reads the list again");
+        assert_ne!(
+            sync.ticket(),
+            Some(before),
+            "the load asked before the change is dropped"
+        );
+        // Asked while no write was on its way, answered after a change made
+        // and landed: dropped too.
+        sync.load();
+        let asked = sync.ticket().expect("no write on its way");
+        sync.begin_write();
+        sync.end_write();
+        assert_ne!(sync.ticket(), Some(asked));
+        // Two writes: only the last to land reads again; a load asked after
+        // the first landed (none is) waits for the second.
+        sync.begin_write();
+        sync.begin_write();
+        assert!(!sync.end_write());
+        assert_eq!(sync.ticket(), None);
+        assert!(sync.end_write());
+        let after = sync.ticket().expect("all writes landed");
+        sync.load();
+        assert_ne!(sync.ticket(), Some(after), "a newer load drops the older");
     }
 
     #[test]

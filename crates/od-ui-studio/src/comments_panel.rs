@@ -20,24 +20,28 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 impl StudioCtx {
     /// The list a comment load would be for now (`None`: no conversation,
-    /// or the Studio is gone).
+    /// a local change on its way, or the Studio is gone).
     fn comment_ticket(self) -> Option<LoadTicket> {
         Some(LoadTicket {
             project: self.project_id.try_get_value()?,
             conversation: self.conversation_id.try_get_untracked()??,
-            seq: self.comments_seq.try_get_value()?,
+            seq: self.comments_sync.try_get_value()?.ticket()?,
         })
     }
 
     /// Loads the open conversation's comments. The answer applies only if
     /// it is still for the project and conversation shown and no newer load
-    /// started since; a failure keeps the comments shown and the Comments
-    /// tab offers a retry.
+    /// nor local change came since; a failure keeps the comments shown and
+    /// the Comments tab offers a retry. None while a local change is on its
+    /// way: its end loads them ([`Self::end_comment_write`]).
     pub(super) async fn load_comments(self) {
-        let Some(seq) = self.comments_seq.try_get_value() else {
+        if self
+            .comments_sync
+            .try_update_value(cb::CommentSync::load)
+            .is_none()
+        {
             return;
-        };
-        self.comments_seq.set_value(seq.wrapping_add(1));
+        }
         let Some(asked) = self.comment_ticket() else {
             return;
         };
@@ -54,6 +58,36 @@ impl StudioCtx {
         feed.apply(&mut list, &asked.conversation, outcome);
         self.comments.set(list);
         self.comment_feed.set(feed);
+    }
+
+    /// Changes the comments shown before the daemon has the change (its
+    /// write on its way: end it with [`Self::end_comment_write`]): a load
+    /// read before it, or while the write goes, would put the old list
+    /// back over it (an agent's write reloads them at any time).
+    pub(super) fn begin_comment_write(self, change: impl FnOnce(&mut Vec<PreviewComment>)) {
+        self.comments_sync
+            .update_value(cb::CommentSync::begin_write);
+        self.comments.update(change);
+    }
+
+    /// A comment write began with [`Self::begin_comment_write`] landed or
+    /// failed: the last one reads the list again, as stored after them.
+    pub(super) fn end_comment_write(self) {
+        if self
+            .comments_sync
+            .try_update_value(cb::CommentSync::end_write)
+            == Some(true)
+        {
+            self.reload_comments();
+        }
+    }
+
+    /// A change to the comments the daemon made already (statuses a send
+    /// set, a rename or delete it followed): loads asked before it are
+    /// dropped, and the list is read again.
+    pub(super) fn comments_changed(self, change: impl FnOnce(&mut Vec<PreviewComment>)) {
+        self.begin_comment_write(change);
+        self.end_comment_write();
     }
 
     /// The frame located the pinned comments: record their anchor state.
