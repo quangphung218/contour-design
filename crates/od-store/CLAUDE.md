@@ -146,6 +146,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `::a_record_planted_in_an_old_store_is_no_point`, `::a_keep_planted_in_an_old_store_is_never_finished`,
       `::probe_old_record_body_names_unasked_run`, `::probe_old_record_named_for_one_run_holding_another`,
       `::an_old_record_whose_run_cannot_be_read_waits`, `::an_old_record_whose_project_cannot_be_read_waits`,
+      `::an_old_record_naming_a_project_of_no_folder_here_moves`,
       `::a_turn_begun_while_an_undo_waits_for_the_lock_refuses_it`
 21. A keep turn's row (#602) is a message of role `keep` (`keep_json`: the point, files written and left), made
     only by `Store::add_keep_message`, one per keep in a conversation. It has no run status and is not `assistant`:

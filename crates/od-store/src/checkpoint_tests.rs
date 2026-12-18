@@ -3900,6 +3900,8 @@ fn a_record_planted_in_an_old_store_is_no_point() {
     }
     assert!(holds_record(&c.ck(), &run), "the real turn moved");
     assert!(!holds_record(&c.ck(), "planted"));
+    // The planted record never waits: the move finished.
+    assert!(!c.dir.join(CHECKPOINT_ROOT).join(TURNS).exists());
     let moved = unwrap(read_record(&c.ck(), &run));
     assert_eq!((moved.start_manifest, moved.end_manifest), (None, None));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>after</p>"[..]));
@@ -3979,6 +3981,7 @@ fn probe_old_record_body_names_unasked_run() {
     assert!(!holds_record(&c.ck(), "planted"));
     assert!(!holds_record(&c.ck(), &asked));
     assert!(holds_record(&c.ck(), &run), "the real turn moved");
+    assert!(!c.dir.join(CHECKPOINT_ROOT).exists(), "nothing waits");
     assert_eq!(
         runs_listed(&c, &next),
         BTreeSet::from([run.clone(), next.clone()])
@@ -4053,6 +4056,36 @@ fn an_old_record_whose_run_cannot_be_read_waits() {
     assert!(!c.dir.join(CHECKPOINT_ROOT).exists());
     unwrap(c.store.undo_turn(&run, None));
     assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+}
+
+/// An old record that names a project not opened from this folder (one
+/// that does not exist, or another one) goes to the project moving it, and
+/// the old store goes: it never waits for that project.
+#[test]
+fn an_old_record_naming_a_project_of_no_folder_here_moves() {
+    for named in ["no-such-project", "elsewhere"] {
+        let mut c = Case::new();
+        let run = c.seeded_turn();
+        c.make_legacy();
+        let named = if named == "elsewhere" {
+            unwrap(c.store.create_project(CreateProjectRequest {
+                name: "elsewhere".into(),
+                ..CreateProjectRequest::default()
+            }))
+            .0
+            .id
+        } else {
+            named.to_owned()
+        };
+        let old = Ck::legacy(&c.dir);
+        let mut record = unwrap(read_record(&old, &run));
+        record.project_id = named.clone();
+        unwrap(write_record(&old, &record));
+        c.turn(|c| c.put("other.css", b"o{}"));
+        assert!(holds_record(&c.ck(), &run), "{named}");
+        assert_eq!(unwrap(read_record(&c.ck(), &run)).project_id, c.project);
+        assert!(!c.dir.join(CHECKPOINT_ROOT).exists(), "{named}");
+    }
 }
 
 /// Two projects opened from one folder shared its old store. A move that
