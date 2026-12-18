@@ -36,6 +36,12 @@ expect 1 "a line added to a released section fails"
 perl -0pi -e 's/## \[Unreleased\]\n/## [Unreleased]\n\n## [0.2.1] - 2026-11-21\n/' CHANGELOG.md && git commit -qam release
 expect 0 "a release (new heading, no new bullets) passes"
 
+perl -0pi -e 's/## \[Unreleased\]\n/## [Unreleased]\n\n## [0.2.1] - 2026-11-21\n\n### Highlights\n\n- A release highlight (#3).\n/' CHANGELOG.md && git commit -qam highlights
+expect 0 "a bullet in the release section this branch adds passes"
+
+perl -0pi -e 's/## \[Unreleased\]\n/## [Unreleased]\n\n## [0.2.1] - 2026-11-21\n/; s/- An old line \(#1\)\.\n/- An old line (#1).\n- Misplaced under an old release (#4).\n/' CHANGELOG.md && git commit -qam release-and-misplaced
+expect 1 "a release branch still fails a bullet in an older section"
+
 echo "x" > other && git add other && git commit -qm other
 expect 0 "a branch that does not touch the CHANGELOG passes"
 
