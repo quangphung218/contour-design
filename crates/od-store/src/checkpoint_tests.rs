@@ -4137,6 +4137,9 @@ fn an_old_record_whose_project_cannot_be_read_waits() {
     copy_tree(&b_store.dir(), &legacy);
     before_602(&legacy);
     unwrap(fs::remove_dir_all(b_store.dir()));
+    // B's first look (no old store then) marked every project of the
+    // folder: as from before #565, A's store holds no mark.
+    c.unmark();
     // B's row cannot be read: its time is no number.
     run_sql(
         &c,
@@ -4376,6 +4379,184 @@ fn a_record_planted_for_a_marked_project_is_never_moved_by_another() {
         Err(StoreError::CheckpointNotFound)
     ));
     assert_eq!(c.read("index.html"), page);
+}
+
+/// Opens a second project from `folder`, `c`'s folder: its id and
+/// conversation.
+fn second_project(c: &Case, folder: &Path) -> (String, String) {
+    let (b, _) = unwrap(c.store.create_project(CreateProjectRequest {
+        name: "b".into(),
+        metadata: Some(ProjectMetadata {
+            base_dir: Some(folder.to_string_lossy().into_owned()),
+            ..ProjectMetadata::default()
+        }),
+        ..CreateProjectRequest::default()
+    }));
+    let conv = unwrap(
+        c.store
+            .create_conversation(&b.id, CreateConversationRequest::default()),
+    )
+    .id;
+    (b.id, conv)
+}
+
+/// Makes `to` (a project and its conversation) the one `c` acts as:
+/// returns the one it acted as.
+fn act_as(c: &mut Case, to: (String, String)) -> (String, String) {
+    (
+        std::mem::replace(&mut c.project, to.0),
+        std::mem::replace(&mut c.conversation, to.1),
+    )
+}
+
+/// Two projects opened from one folder, both from before #565: A's turn
+/// moves the old store, which holds a record of B. B's store, which took
+/// it, is marked with A's: a record an agent of A then puts there for a
+/// run of B that has none is never read or moved, so B's Undo never
+/// writes its bytes. So too while the database cannot list the projects
+/// (a row of a third project, of another folder, cannot be read): B took
+/// a record, and is marked. Guards the owners' mark in `adopt`
+/// (`mark_folder_moved`).
+#[test]
+fn a_move_by_another_project_marks_the_store_that_took_a_record() {
+    for listed in [true, false] {
+        let folder = unwrap(tempfile::tempdir());
+        let mut c = Case::with(Some(folder.path()));
+        let b = second_project(&c, folder.path());
+        if !listed {
+            let elsewhere = unwrap(tempfile::tempdir());
+            let (other, _) = second_project(&c, elsewhere.path());
+            run_sql(
+                &c,
+                &format!("UPDATE projects SET created_at = 'x' WHERE id = '{other}'"),
+            );
+            assert!(c.store.list_projects().is_err());
+        }
+        let a = act_as(&mut c, b);
+        let run = c.seeded_turn();
+        c.make_legacy();
+        let b = act_as(&mut c, a);
+        // B's first look (no old store then) may have marked A too: as
+        // from before #565, A's store holds no mark.
+        let _ = fs::remove_file(c.ck().dir().join(MOVED));
+        c.turn(|c| c.put("a.css", b"a{}"));
+        assert!(
+            unwrap(is_moved(&c.ck())),
+            "listed {listed}: A's move is done"
+        );
+        let a = act_as(&mut c, b);
+        assert!(
+            holds_record(&c.ck(), &run),
+            "listed {listed}: B's record moved to B"
+        );
+        assert!(
+            unwrap(is_moved(&c.ck())),
+            "listed {listed}: B's store took it: marked"
+        );
+        let (undo, redo) = (c.message(), c.message());
+        plant_forged(&c, &run, &undo, CheckpointState::Done);
+        plant_forged(&c, &run, &redo, CheckpointState::Undone);
+        assert_planted_never_read(&c, &run, &undo, &redo);
+        // B's own turn still undoes.
+        unwrap(c.store.undo_turn(&run, None));
+        assert_eq!(c.read("index.html").as_deref(), Some(&b"<p>before</p>"[..]));
+        act_as(&mut c, a);
+        assert!(!holds_record(&c.ck(), &run), "never in A's store");
+    }
+}
+
+/// Two projects opened from one folder: A's turn moves the old store,
+/// which holds no record of B (B's turns changed no file). B's store, not
+/// there yet, is made and marked with A's: a record an agent of A then
+/// puts there for a run of B is never read or moved, and B's Undo writes
+/// nothing. Guards the mark of every project of the folder
+/// (`mark_folder_moved`) and the store `mark_moved` makes.
+#[test]
+fn a_move_marks_every_project_of_the_folder() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let real = c.seeded_turn();
+    c.make_legacy();
+    let b = second_project(&c, folder.path());
+    let a = act_as(&mut c, b);
+    let (undo, redo) = (c.message(), c.message());
+    assert!(!c.ck().dir().exists(), "B has no store yet");
+    let b = act_as(&mut c, a);
+    c.turn(|c| c.put("a.css", b"a{}"));
+    assert!(unwrap(is_moved(&c.ck())), "A's move is done");
+    for (run, state) in [
+        (&undo, CheckpointState::Done),
+        (&redo, CheckpointState::Undone),
+    ] {
+        plant_forged(&c, &real, run, state);
+        let legacy = Ck::legacy(&c.dir);
+        let mut record = unwrap(read_record(&legacy, run));
+        record.project_id = b.0.clone();
+        plant_record_as(&c, run, &record);
+    }
+    let planted = old_store(&c);
+    act_as(&mut c, b);
+    assert!(unwrap(is_moved(&c.ck())), "B is marked with A");
+    let page = c.read("index.html");
+    for run in [&undo, &redo] {
+        assert!(matches!(
+            c.store.turn_checkpoint(run),
+            Err(StoreError::CheckpointNotFound)
+        ));
+    }
+    assert!(matches!(
+        c.store.undo_turn(&undo, None),
+        Err(StoreError::CheckpointNotFound)
+    ));
+    assert!(matches!(
+        c.store.redo_turn(&redo, None),
+        Err(StoreError::CheckpointNotFound)
+    ));
+    assert_eq!(c.read("index.html"), page, "no forged byte written");
+    assert!(!holds_record(&c.ck(), &undo) && !holds_record(&c.ck(), &redo));
+    assert_eq!(old_store(&c), planted, "the old store is left as it is");
+}
+
+/// Two projects opened from one folder: while a record of B waits in the
+/// old store (a blob that cannot be read now), A's move marks neither A
+/// nor B; once it can be read, the next move takes it and marks both.
+#[cfg(unix)]
+#[test]
+fn a_record_that_waits_marks_no_project_of_the_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    let b = second_project(&c, folder.path());
+    let a = act_as(&mut c, b);
+    let run = c.seeded_turn();
+    let blob = unwrap(read_record(&c.ck(), &run))
+        .changes
+        .iter()
+        .find(|ch| ch.path == "styles.css")
+        .and_then(|ch| ch.before.clone())
+        .unwrap_or_default();
+    c.make_legacy();
+    let blob = folder.path().join(CHECKPOINT_ROOT).join(OBJECTS).join(blob);
+    let mode = |m: u32| unwrap(fs::set_permissions(&blob, fs::Permissions::from_mode(m)));
+    mode(0);
+    if fs::File::open(&blob).is_ok() {
+        mode(0o644);
+        return; // root reads a 000 file: nothing to show
+    }
+    let b = act_as(&mut c, a);
+    c.unmark(); // as from before #565 (B's first look marked A)
+    c.turn(|c| c.put("a.css", b"a{}"));
+    mode(0o644);
+    assert!(!unwrap(is_moved(&c.ck())), "A: a record waits");
+    let a = act_as(&mut c, b);
+    assert!(!holds_record(&c.ck(), &run));
+    assert!(!unwrap(is_moved(&c.ck())), "B: its record waits");
+    let b = act_as(&mut c, a);
+    c.turn(|c| c.put("a2.css", b"a{}"));
+    assert!(unwrap(is_moved(&c.ck())));
+    act_as(&mut c, b);
+    assert!(holds_record(&c.ck(), &run));
+    assert!(unwrap(is_moved(&c.ck())), "B's record moved: marked");
 }
 
 /// A project's own store whose mark cannot be read (a file in its folder's
