@@ -35,6 +35,11 @@ pub struct Asset {
     pub uploaded: bool,
 }
 
+/// What tells one asset from another in the preview: its project and path.
+fn preview_key(a: &Asset) -> String {
+    format!("{}\n{}", a.project_id, a.path)
+}
+
 impl Asset {
     fn src(&self) -> String {
         format!(
@@ -288,6 +293,9 @@ fn LibraryView(
     let preview = RwSignal::new(None::<usize>);
     let chat_prompt = RwSignal::new(String::new());
     let notice = RwSignal::new(None::<Result<String, String>>);
+    // A refused Delete in the preview, by the asset's key: said in the
+    // preview while it shows that asset, the page notice being behind it.
+    let preview_error = RwSignal::new(None::<(String, String)>);
     let upload_ref = NodeRef::<leptos::html::Input>::new();
 
     let visible = Memo::new(move |_| {
@@ -308,6 +316,19 @@ fn LibraryView(
                 .cloned()
                 .collect::<Vec<_>>()
         })
+    });
+    let previewed = Memo::new(move |_| {
+        let i = preview.get()?;
+        visible.with(|l| l.get(i).map(preview_key))
+    });
+    // Another asset shown (or the preview closed): an error said about the
+    // last one goes.
+    Effect::new(move |_| {
+        // Read, not `track`: a Memo nobody read yet never fires.
+        let _ = previewed.get();
+        if preview_error.with_untracked(Option::is_some) {
+            preview_error.set(None);
+        }
     });
     let on_upload = move |ev: web_sys::Event| {
         let files = super::lib_ui::picked_files(&ev);
@@ -481,7 +502,7 @@ fn LibraryView(
         {move || preview.get().and_then(|i| visible.with(|l| l.get(i).cloned())).map(|a| {
             let count = visible.with(Vec::len);
             let i = preview.get_untracked().unwrap_or(0);
-            view! { <AssetPreview asset=a index=i count=count preview=preview on_change=on_change library=screen notice=notice/> }
+            view! { <AssetPreview asset=a index=i count=count preview=preview on_change=on_change library=screen notice=notice error=preview_error previewed=previewed/> }
         })}
     }
 }
@@ -496,9 +517,25 @@ fn AssetPreview(
     /// The library's tasks: a delete only updates the library, and the
     /// preview may be closed or moved on meanwhile.
     library: Tasks,
-    /// The library's notice, where a failed delete says why (#442).
+    /// The library's notice, where a failed delete says why (#442) once
+    /// the preview no longer shows the asset.
     notice: RwSignal<Option<Result<String, String>>>,
+    /// The preview's own error line, by asset key (`preview_key`).
+    error: RwSignal<Option<(String, String)>>,
+    /// The key of the asset the preview shows now, if open.
+    previewed: Memo<Option<String>>,
 ) -> impl IntoView {
+    let key = preview_key(&asset);
+    let shown_error = {
+        let key = key.clone();
+        move || {
+            error.with(|e| {
+                e.as_ref()
+                    .filter(|(k, _)| *k == key)
+                    .map(|(_, m)| m.clone())
+            })
+        }
+    };
     let open_page = super::leave_guard::use_open_after_click();
     let src = asset.src();
     let stage = match asset.kind.as_str() {
@@ -526,7 +563,10 @@ fn AssetPreview(
     };
     let remove = {
         let a = asset.clone();
+        let key = key.clone();
         move |_| {
+            let key = key.clone();
+            error.set(None);
             let path = format!(
                 "/api/projects/{}/files/{}",
                 api::seg(&a.project_id),
@@ -536,7 +576,17 @@ fn AssetPreview(
                 match api::delete::<Value>(&path).await {
                     // Gone already (404) is what was wanted.
                     Err(e) if e.status != 404 => {
-                        notice.set(Some(Err(api::failure(T::DeleteFailed, &e))));
+                        let text = api::failure(T::DeleteFailed, &e);
+                        // Closed or moved on meanwhile: the page says it.
+                        let showing = previewed
+                            .try_get_untracked()
+                            .flatten()
+                            .is_some_and(|k| k == key);
+                        if showing {
+                            error.set(Some((key, text)));
+                        } else {
+                            notice.set(Some(Err(text)));
+                        }
                     }
                     _ => {
                         preview.set(None);
@@ -559,6 +609,7 @@ fn AssetPreview(
                 <div class="dialog-body media-preview-body">
                     {stage}
                     <p class="subtle small">{asset.mime.clone()}" · "{size_label(asset.size)}" · "{ago(asset.mtime as i64)}</p>
+                    {move || shown_error().map(|e| view! { <p class="error-text" role="alert" data-testid="media-preview-error">{e}</p> })}
                 </div>
                 <div class="dialog-foot">
                     <button class="icon-btn" aria-label=t(T::Previous) disabled=index == 0 on:click=move |_| preview.set(Some(index.saturating_sub(1)))>{icon(Glyph::ChevronLeft)}</button>

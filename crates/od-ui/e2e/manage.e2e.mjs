@@ -288,6 +288,8 @@ try {
   await briefedCard.getByTestId('project-card-menu').click();
   await briefedCard.getByTestId('project-rename-item').click();
   await briefedCard.getByTestId('project-rename').fill('Half typed');
+  // The focus elsewhere: the open rename alone holds the chip's cards.
+  await page.getByTestId('project-search').focus();
   // The chip follows the run with no reload: Running, then Done.
   await page.evaluate(() => { window.__noReload = true; });
   const slow = (await post('/api/runs', { agentId: 'claude', projectId: deck.project.id, conversationId: deck.conversationId, message: 'slow please' })).body;
@@ -299,7 +301,18 @@ try {
   assert.equal(await deckCard.getByTestId('project-status').textContent(), 'Done');
   assert.equal(await page.evaluate(() => window.__noReload), true, 'no page reload');
   assert.equal(await briefedCard.getByTestId('project-rename').inputValue(), 'Half typed', 'the typed name stays');
+  assert.equal(await page.getByTestId('project-card').count(), 3, 'the chip\'s cards wait while a rename is open');
   await briefedCard.getByTestId('project-rename').press('Escape');
+  // Nothing held any more (the focus off the cards): the next poll brings
+  // the chip's cards in line with its count, with no click on the chip
+  // (issue-568 review: "Not started 2" over three cards, one of them Done).
+  await until(() => briefedCard.getByTestId('project-card-menu').evaluate((el) => document.activeElement === el), 'the focus back on the card\'s ⋯');
+  await page.getByTestId('project-search').focus();
+  await until(async () => (await page.getByTestId('project-card').count()) === 2 && (await deckCard.count()) === 0, 'the Not started cards follow the poll', 20_000);
+  assert.equal(await count('not-started'), 2);
+  assert.equal(await page.evaluate(() => window.__noReload), true, 'no page reload');
+  await page.getByTestId('filter-all').click();
+  await deckCard.waitFor();
   // One failed read of the states keeps the chips as they were.
   let statusReads = 0;
   const failStatus = (route) => { statusReads += 1; return route.fulfill({ status: 500, body: 'down' }); };
@@ -308,7 +321,6 @@ try {
   assert.equal(await deckCard.getByTestId('project-status').textContent(), 'Done', 'a failed read keeps the chip');
   assert.equal(await count('not-started'), 2, 'a failed read keeps the counts');
   await page.unroute('**/api/project-status', failStatus);
-  await page.getByTestId('filter-all').click();
 
   // ⋯ ▸ Select… by keyboard: its box takes the focus, Shift+Tab reaches
   // the box of the card before (Tea shop is last by name), Space picks it, Esc leaves select mode on that card's ⋯.
@@ -349,6 +361,32 @@ try {
   await page.keyboard.press('Escape');
   await until(async () => (await page.getByTestId('selection-bar').count()) === 0, 'Esc leaves select mode');
   await until(() => isActive(teaMore), 'the focus goes to the card\'s ⋯');
+  // Left from the selection bar (Esc on its Delete, its Cancel), the focus
+  // goes back to the ⋯ of the card that started select mode, not to BODY.
+  const selectFrom = async () => {
+    await teaMore.click();
+    await teaCard.getByTestId('project-select-item').click();
+    await page.getByTestId('selection-bar').getByText('1 selected').waitFor();
+  };
+  await selectFrom();
+  await page.getByTestId('delete-selected').focus();
+  await page.keyboard.press('Escape');
+  await until(async () => (await page.getByTestId('selection-bar').count()) === 0, 'Esc on Delete selected leaves select mode');
+  await until(() => isActive(teaMore), 'Esc from the bar: the focus on the ⋯ that started it');
+  await selectFrom();
+  await page.getByTestId('selection-cancel').focus();
+  await page.keyboard.press('Enter');
+  await until(async () => (await page.getByTestId('selection-bar').count()) === 0, 'Cancel leaves select mode');
+  await until(() => isActive(teaMore), 'Cancel: the focus on the ⋯ that started it');
+  // The question's Cancel gives the focus back to Delete selected.
+  await selectFrom();
+  await page.getByTestId('delete-selected').focus();
+  await page.keyboard.press('Enter');
+  await page.getByTestId('confirm-delete-selected').waitFor();
+  await page.getByTestId('selection-bar').getByRole('button', { name: 'Cancel' }).press('Enter');
+  await until(() => isActive(page.getByTestId('delete-selected')), 'the question\'s Cancel: the focus on Delete selected');
+  await page.keyboard.press('Escape');
+  await until(async () => (await page.getByTestId('selection-bar').count()) === 0, 'Esc leaves select mode at last');
 
   // Import ▾ holds Import ZIP and Open folder.
   await page.getByTestId('import-menu').click();
@@ -481,6 +519,33 @@ try {
   await box.waitFor({ state: 'detached' });
   await until(onMore, 'the focus back on ⋯ after Esc');
   assert.equal(await teaCard.locator('.project-name').textContent(), 'A tea house');
+  // Save, then the window hidden: its frames wait, and the reload builds
+  // the cards again first. The frame that gives the focus back to ⋯ finds
+  // its card gone and does nothing (it used to read the gone card's
+  // NodeRef: a WASM panic).
+  await teaMore.click();
+  await teaCard.getByTestId('project-rename-item').click();
+  await until(() => box.evaluate((el) => document.activeElement === el), 'the Rename box for a held frame');
+  await page.evaluate(() => {
+    window.__heldFrames = [];
+    window.__rAF = window.requestAnimationFrame;
+    window.requestAnimationFrame = (cb) => { window.__heldFrames.push(cb); return window.__heldFrames.length; };
+  });
+  await box.fill('A tea room');
+  const relisted = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/projects' && r.request().method() === 'GET');
+  await box.press('Enter');
+  await relisted;
+  // Built again: the new card's ⋯ takes the focus (`refocus`), with no frame.
+  await until(onMore, 'the cards built again, the focus on the new ⋯');
+  const heldFrames = await page.evaluate(() => {
+    window.requestAnimationFrame = window.__rAF;
+    const frames = window.__heldFrames;
+    frames.forEach((cb) => cb(performance.now()));
+    return frames.length;
+  });
+  assert.ok(heldFrames >= 1, 'the Save asked for a frame');
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  assert.deepEqual(pageErrors.filter((e) => e.includes('panicked')), [], 'a late frame after the cards went panics nowhere');
   results.cardMenuKeys = 'ok';
 
   // Duplicate: the copy's card is told apart from the original's at a
@@ -816,6 +881,14 @@ try {
   await edited.getByTestId('routine-delete-confirm').click();
   await edited.locator('.error-text', { hasText: 'Could not delete' }).waitFor();
   assert.equal((await api('/api/routines')).body.routines.length, 1, 'a refused delete keeps the routine');
+  // The refusal is read out, and the focus goes back to the row's Delete,
+  // not to the page, as the question goes.
+  assert.equal(await edited.getByTestId('routine-row-error').getAttribute('role'), 'alert');
+  await until(() => edited.getByTestId('routine-delete').evaluate((el) => document.activeElement === el), 'the focus back on Delete after a refusal');
+  // Cancel by keyboard gives it back there too.
+  await edited.getByTestId('routine-delete').press('Enter');
+  await edited.getByRole('button', { name: 'Cancel' }).press('Enter');
+  await until(() => edited.getByTestId('routine-delete').evaluate((el) => document.activeElement === el), 'the focus back on Delete after Cancel');
   await page.unroute('**/api/routines/*', refuseDelete);
   await edited.getByTestId('routine-delete').click();
   await edited.getByTestId('routine-delete-confirm').click();

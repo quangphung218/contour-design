@@ -1966,7 +1966,22 @@ try {
   await page.getByTestId('media-kind-all').click();
   await cards.first().locator('.media-thumb').click();
   await page.getByTestId('media-preview').waitFor();
+  // A Delete the daemon refuses says so in the preview, where the user
+  // is, and the preview stays (the page's notice is behind the dialog).
+  const refuseFile = (route) => route.request().method() === 'DELETE'
+    ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom","code":"internal_error"}' })
+    : route.fallback();
+  await page.route('**/api/projects/*/files/**', refuseFile);
+  await page.getByTestId('media-preview').getByRole('button', { name: 'Delete', exact: true }).click();
+  const previewError = page.getByTestId('media-preview').getByTestId('media-preview-error');
+  await previewError.waitFor();
+  assert.equal(await previewError.getAttribute('role'), 'alert');
+  assert.match(await previewError.textContent(), /Could not delete/);
+  assert.equal(await page.locator('[data-testid="media-notice"][role="alert"]').count(), 0, 'said once, in the preview');
+  await page.unroute('**/api/projects/*/files/**', refuseFile);
+  assert.equal(await cards.count(), 2, 'a refused delete keeps the file');
   await page.keyboard.press('Escape');
+  await page.getByTestId('media-preview').waitFor({ state: 'detached' });
   for (const box of await page.getByTestId('media-select').all()) await box.check();
   await page.getByTestId('media-chat-prompt').fill('A tea poster');
   await page.getByTestId('media-chat').click();
