@@ -1404,6 +1404,9 @@ const MAX_CACHED_BLOBS: usize = 1 << 21;
 /// The length and modified time of a manifest's file.
 type ManifestStamp = (u64, std::time::SystemTime);
 
+/// The blob digests a manifest names, as bytes.
+type ManifestBlobs = Arc<Vec<[u8; 32]>>;
+
 /// The blob digests each manifest names, by the manifest's path, for
 /// [`sweep`] (#641): a manifest is named by its own hash and never written
 /// again, so each turn end would read, hash and parse the same files. An
@@ -1415,19 +1418,19 @@ type ManifestStamp = (u64, std::time::SystemTime);
 /// digests: sweep then keeps more blobs, never fewer.
 #[derive(Default)]
 struct BlobCache {
-    by_path: HashMap<PathBuf, (ManifestStamp, Arc<Vec<[u8; 32]>>)>,
+    by_path: HashMap<PathBuf, (ManifestStamp, ManifestBlobs)>,
     blobs: usize,
 }
 
 impl BlobCache {
-    fn get(&self, path: &Path, stamp: ManifestStamp) -> Option<Arc<Vec<[u8; 32]>>> {
+    fn get(&self, path: &Path, stamp: ManifestStamp) -> Option<ManifestBlobs> {
         self.by_path
             .get(path)
             .filter(|(at, _)| *at == stamp)
             .map(|(_, blobs)| Arc::clone(blobs))
     }
 
-    fn put(&mut self, path: PathBuf, stamp: ManifestStamp, blobs: Arc<Vec<[u8; 32]>>) {
+    fn put(&mut self, path: PathBuf, stamp: ManifestStamp, blobs: ManifestBlobs) {
         self.forget(&path);
         if blobs.len() > MAX_CACHED_BLOBS {
             return;
@@ -1491,7 +1494,7 @@ fn cached_in(dir: &Path) -> Vec<PathBuf> {
 /// [`read_manifest`] reads them (hashed again), from [`BlobCache`] while
 /// its file is as it was. The folders above the file are followed for the
 /// stat: a hit only gives digests a read checked before.
-fn manifest_blobs(ck: &Ck, digest: &str) -> Option<Arc<Vec<[u8; 32]>>> {
+fn manifest_blobs(ck: &Ck, digest: &str) -> Option<ManifestBlobs> {
     if !is_digest(digest) {
         return None;
     }
