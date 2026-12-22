@@ -12,10 +12,11 @@ pub mod pptx;
 pub mod pptx_editable;
 mod pptx_notes;
 pub mod renderer;
+mod script_refs;
 pub mod standalone;
 
 pub use renderer::{
-    Capture, CaptureOptions, DeckMode, FrameOptions, FrameSet, ImageFormat, PageFit, RenderError,
-    RenderResult, RenderTarget, Renderer, Slides, fit_page, max_captured_page,
+    Capture, CaptureOptions, DeckMode, FrameOptions, FrameSet, ImageFormat, PageFiles, PageFit,
+    RenderError, RenderResult, RenderTarget, Renderer, Slides, fit_page, max_captured_page,
 };
 pub use standalone::{AssetMeta, AssetSource, Limits, Options, StandaloneError, StandaloneHtml};

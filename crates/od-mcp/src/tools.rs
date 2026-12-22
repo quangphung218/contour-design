@@ -802,10 +802,9 @@ fn local_refs(owner: &str, text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for caps in REF_RE.captures_iter(text) {
         let values: Vec<&str> = match caps.get(7) {
-            Some(srcset) => srcset
-                .as_str()
-                .split(',')
-                .filter_map(|c| c.split_whitespace().next())
+            Some(srcset) => od_contracts::srcset::candidates(srcset.as_str())
+                .into_iter()
+                .map(|c| c.url)
                 .collect(),
             None => (1..=6)
                 .filter_map(|i| caps.get(i))
@@ -1374,6 +1373,9 @@ mod tests {
             local_refs("a.css", "@import 'b.css'; body{background:url(/img/c.png)}"),
             ["b.css", "img/c.png"]
         );
+        // A comma inside a URL does not end it (#664).
+        let html = r#"<img srcset="https://res.example/w_4,h_3/a.jpg 1x, i/w_4,h_3.png 2x">"#;
+        assert_eq!(local_refs("index.html", html), ["i/w_4,h_3.png"]);
     }
 
     #[test]

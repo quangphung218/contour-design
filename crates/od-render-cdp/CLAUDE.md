@@ -9,6 +9,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 - The throwaway profile: mark, abandon, sweep (`src/lib.rs:Profile`).
 - The browser kept running between operations, browser contexts of each operation's own (`src/warm.rs`).
 - Page settle, animations, captures (`src/script.rs`), ffmpeg helpers.
+- The request gate: what a page may load (`src/gate.rs`).
 
 ## Entry points
 - `src/lib.rs:CdpRenderer` (`impl Renderer`), built by od-server in `routes/export`, `routes/media`, `routes/w3`.
@@ -61,8 +62,24 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     - `tests/warm.rs` (`two_exports_start_one_browser`, `a_hung_browser_is_let_go_of_and_the_export_opens_on_a_new_one`,
       `a_browser_let_go_of_under_another_export_quits_when_it_is_done`, `an_export_sees_nothing_of_the_one_before`),
       `src/lib.rs::a_kept_browser_gets_at_most_30_s_to_open_the_page`, `../od-server/tests/shutdown_chrome.rs::sigterm_ends_the_browser_kept_between_exports`
+17. Chrome opens no file but the page. `src/gate.rs` pauses every request: a project file the page asks for is read
+    here through `RenderTarget::files` and answered with its bytes; a document (frame, navigation), another `file://`
+    URL and the network fail. So do `fetch` and `XMLHttpRequest`, for project files too: a page shows its files, its
+    scripts read none (they still read a picture's pixels through a canvas). What a project may give is its source's to
+    say (`../od-server` `LiveSource`), never a path check here. A capture waits for what the gate gave
+    (`Session::arrive`), so call it after each script that may show something new. Waits for files the export already waited for share `FILES_BUDGET`; past it the export
+    fails (`Session::charge`), it never captures an earlier frame's picture.
+    - `tests/page_files.rs`, `tests/no_escape.rs`, `../od-server/tests/export_chrome.rs`,
+      `../od-server/src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`
+18. No script of a rendered page has a way out, past the gate too. The gate does not see WebSocket, WebRTC, or the
+    requests of a sandboxed frame or a popup. The page's policy `connect-src 'none'` (`src/gate.rs:PAGE_CSP`) stops
+    WebSocket. `RENDER_SWITCHES` stop the rest: a proxy with no address, `localhost` included, and
+    `webrtc-ip-handling-policy`. Every path of the renderer gets both.
+    - `tests/no_escape.rs::a_page_has_no_way_out_past_the_gate`, `src/gate.rs::a_script_gets_no_bytes_to_read`
 
 ## Traps
+- A CSS background is in no list a page can wait on: the gate says which pictures it gave, and the page decodes them.
+- A paused request the page dropped meanwhile answers with an error: go on with the next one, never stop the gate.
 - The GitHub macOS runner's Chrome is quarantined, so `open` waits for Gatekeeper forever (#233).
 - A `ps -A` right beside the child launch loses a fast-exiting child's stderr (chromiumoxide 0.9.1 race, still open).
 - A finished animation with fill `none` leaves `getAnimations()`; never `Finish` before MP4 frames.
@@ -72,7 +89,10 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 - A second tab in the first window gets no animation frames: open each extra tab in its own window.
 - MP4 frames of a tab that starts mid-film differ by a pixel: compare frames by PSNR, not bytes.
 - The kept browser's handler runs on the runtime that started it: never share it across runtimes or kill every kept browser process-wide.
-- `host-resolver-rules` stops IP literals too, so only `localhost` shows that the request gate works (`tests/no_escape.rs`).
+- `host-resolver-rules` and the proxy stop IP literals and `localhost` too: a listener that hears nothing does not show
+  that the request gate works. The local files in `tests/no_escape.rs` and `tests/page_files.rs` do.
+- Chrome 159 knows neither the policy `webrtc 'block'` nor the switch `force-webrtc-ip-handling-policy`. Deleting
+  `RTCPeerConnection` in a script of ours misses popups and sandboxed frames.
 
 ## Check
 - Most launch tests run only on macOS. CI runs them in the `chrome-macos` job of `../../.github/workflows/ci.yml`,

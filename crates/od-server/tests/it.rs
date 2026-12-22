@@ -22,6 +22,7 @@ mod design_tokens;
 mod docs_point_to_real_tests;
 mod drafts;
 mod export;
+mod export_chrome;
 mod file_ops;
 mod form_cas;
 mod get_is_safe;

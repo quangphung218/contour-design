@@ -54,6 +54,12 @@
   for (let a = slide; a && !bg; a = a.parentElement) bg = paint(getComputedStyle(a));
   out.background = bg || '#ffffff';
 
+  // Project files the page shows, as `data:` URLs by their `file://` URL
+  // (the renderer sets them): a canvas a `file://` picture was drawn on
+  // cannot be read back.
+  const files = window.__odFiles || {};
+  const inlined = (image) => image.replace(/url\("(file:[^"]+)"\)/g, (m, u) => (files[u] ? `url("${files[u]}")` : m));
+
   const toPng = async (el, r) => {
     const w = Math.max(1, Math.round(r.width * 2)), h = Math.max(1, Math.round(r.height * 2));
     const canvas = document.createElement('canvas');
@@ -99,6 +105,7 @@
           src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone));
         } else {
           src = el.currentSrc || el.src;
+          src = files[src] || src;
           if (/^data:image\/(png|jpeg|gif);base64,/.test(src)) return src;
         }
         const img = new Image();
@@ -244,7 +251,7 @@
         const color = w > 0 && style !== 'none' && style !== 'hidden' ? rgb(cs[`border${s}Color`]) : null;
         return color ? { color, width: w } : null;
       });
-      const url = /url\(["']?(data:image\/(png|jpeg|gif);base64,[^"')]+)["']?\)/.exec(cs.backgroundImage || '');
+      const url = /url\(["']?(data:image\/(png|jpeg|gif);base64,[^"')]+)["']?\)/.exec(inlined(cs.backgroundImage || ''));
       if (fill || sides.some(Boolean)) {
         out.elements.push({ kind: 'shape', ...box(r), fill, sides, radius: parseFloat(cs.borderTopLeftRadius) || 0 });
       }

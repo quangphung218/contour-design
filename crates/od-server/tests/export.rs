@@ -332,6 +332,70 @@ async fn html_export_is_self_contained() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }
 
+/// #661: the file cannot hold what the page's scripts load, and the answer
+/// names those files; a hidden file is not named.
+#[tokio::test]
+async fn an_html_export_names_the_files_its_scripts_load() {
+    let h = harness();
+    let id = deck_project(&h);
+    let uri = format!("/api/projects/{id}/export/html");
+    let export = |name: &'static str| h.post(&uri, json!({ "fileName": name }));
+    let header = od_contracts::missing_files::HEADER;
+    let r = export("index.html").await;
+    assert!(r.headers.get(header).is_none(), "{:?}", r.headers);
+
+    h.file(
+        &id,
+        "site/menu.html",
+        r#"<!doctype html><div id="menu"></div><script>
+const items = [{ t: 'Tea', img: '../img/tea.png' }];
+menu.innerHTML = items.map(i => `<img src="${i.img}">`).join('');
+menu.style.backgroundImage = "url('../img/n%E1%BB%81n.png')";
+extra.src = '../.env.json';
+</script>"#,
+    );
+    h.file(&id, "img/tea.png", solid_png(4, 4, [1, 2, 3]).unwrap());
+    h.file(&id, "img/nền.png", solid_png(4, 4, [1, 2, 3]).unwrap());
+    let project = h.state.store.get_project(&id).unwrap();
+    let dir = h.state.store.project_root(&project).unwrap().dir;
+    std::fs::write(dir.join(".env.json"), "{}").unwrap();
+    let r = export("site/menu.html").await;
+    assert_eq!(r.status, StatusCode::OK);
+    let missing = od_contracts::missing_files::MissingFiles::parse(r.header(header)).unwrap();
+    assert_eq!(missing.files, ["img/nền.png", "img/tea.png"]);
+    assert_eq!(missing.total, 2);
+}
+
+/// #664, both URLs of the issue.
+#[tokio::test]
+async fn an_html_export_takes_a_srcset_url_with_a_comma() {
+    let h = harness();
+    let id = deck_project(&h);
+    let mut refused = Vec::new();
+    for url in [
+        "https://res.cloudinary.com/demo/image/upload/w_400,h_300/a.jpg",
+        "data:image/png;base64,iVBORw0KGgo=",
+    ] {
+        let srcset = format!(r#"srcset="{url} 1x""#);
+        h.file(
+            &id,
+            "photo.html",
+            format!(r#"<img src="img/a.png" {srcset}>"#),
+        );
+        let r = h
+            .post(
+                &format!("/api/projects/{id}/export/html"),
+                json!({ "fileName": "photo.html" }),
+            )
+            .await;
+        let html = String::from_utf8(r.body).unwrap();
+        if !html.contains(&srcset) {
+            refused.push(format!("{} {html}", r.status));
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
 #[tokio::test]
 async fn html_export_errors_map_to_statuses() {
     let h = harness();

@@ -727,6 +727,7 @@ ExportAudioTrack = 1 ścieżka audio
 ExportAudioTracks = ścieżki audio: {0}
 ExportImageScaled = strona ma {0} px wysokości: obraz zmniejszono do {1}%
 ExportImageCut = obraz ucięty na {0} px (strona ma {1} px): wyeksportuj PDF, aby mieć całą stronę
+ExportHtmlMissing = skrypty strony używają plików, których nie ma w tym pliku HTML: {0}. Wyeksportuj ZIP, aby je zachować
 Handoff = Przekazanie
 HandoffOpenFolder = Otwórz folder projektu
 HandoffCopyPrompt = Skopiuj prompt dla agenta programistycznego

@@ -30,6 +30,8 @@ use tower::ServiceExt;
 #[derive(Default)]
 struct Frames {
     seen: Mutex<Vec<(FrameOptions, u32, u32)>>,
+    /// A project file the page's script asks for in every capture.
+    asks: Mutex<Option<String>>,
     /// Runs once during the next capture (a file changed mid-render).
     during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -47,6 +49,9 @@ impl Renderer for Frames {
                 .lock()
                 .unwrap()
                 .push((options, target.width, target.height));
+            if let Some(path) = &*self.asks.lock().unwrap() {
+                let _ = target.files.as_ref().unwrap().source.stat(path);
+            }
             let during = self.during.lock().unwrap().take();
             if let Some(during) = during {
                 during();
@@ -385,6 +390,30 @@ async fn an_mp4_export_hands_over_the_film_rendered_from_the_same_source() {
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.headers.get("x-od-mp4-reused").is_none());
     assert_eq!(renders(), 3);
+}
+
+/// A film whose script loads a project file, there or not, is captured each
+/// time: the key holds the bundled page, not that file (#661).
+#[tokio::test]
+async fn a_film_whose_script_loads_a_file_is_never_reused() {
+    for asked in ["comp/tea.png", "comp/gone.png"] {
+        let h = harness();
+        let id = h.project("Motion");
+        h.file(&id, "comp/index.html", COMPOSITION);
+        h.file(&id, "comp/tea.png", b"png");
+        *h.frames.asks.lock().unwrap() = Some(asked.to_owned());
+        let uri = format!("/api/projects/{id}/export/mp4");
+        for body in [
+            json!({ "fileName": "comp/index.html" }),
+            json!({ "fileName": "comp/index.html", "output": "film.mp4" }),
+            json!({ "fileName": "comp/index.html" }),
+        ] {
+            let res = h.post(&uri, body).await;
+            assert!(res.status.is_success(), "{asked}: {}", res.status);
+            assert!(res.headers.get("x-od-mp4-reused").is_none(), "{asked}");
+        }
+        assert_eq!(h.frames.seen.lock().unwrap().len(), 3, "{asked}");
+    }
 }
 
 /// Perf 01/12: a second download of the same source is the film

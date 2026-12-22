@@ -18,20 +18,23 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use od_contracts::missing_files::{self, MissingFiles};
 use od_contracts::{ErrorCode, Project};
 use od_export::archive::{content_disposition, sanitize_filename, write_zip};
-use od_export::standalone::{self, MAX_ENTRY_BYTES};
+use od_export::standalone::{self, MAX_ASSET_BYTES, MAX_ENTRY_BYTES};
 use od_export::{
-    AssetMeta, AssetSource, CaptureOptions, DeckMode, ImageFormat, Options, RenderError,
+    AssetMeta, AssetSource, CaptureOptions, DeckMode, ImageFormat, Options, PageFiles, RenderError,
     RenderTarget, Renderer, StandaloneError,
 };
 use od_store::StoreError;
 use od_store::files::ProjectRoot;
-use od_store::paths::{is_html_name, validate_project_path};
+use od_store::paths::{assert_visible_for_import, is_html_name, validate_project_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Routes with the Chrome renderer the other export routes share
 /// ([`crate::Platform::renderer`]).
@@ -184,6 +187,8 @@ pub(crate) fn internal(e: impl std::fmt::Display) -> ExportErr {
 /// Reads project files for the standalone bundler.
 struct StoreSource {
     root: ProjectRoot,
+    /// [`Entry::drafts`].
+    drafts: HashSet<String>,
 }
 
 impl AssetSource for StoreSource {
@@ -206,6 +211,67 @@ impl AssetSource for StoreSource {
             .map(|(_, bytes)| bytes)
             .map_err(|e| std::io::Error::other(e.to_string()))
     }
+
+    fn list(&self) -> Vec<String> {
+        match od_store::files::list_files(&self.root) {
+            Ok(files) => files
+                .into_iter()
+                .map(|f| f.name)
+                .filter(|name| !self.drafts.contains(name))
+                .collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "listing the files a page's scripts may load");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// The project's files as a page being rendered asks for them (#661),
+/// whatever path its scripts come up with: only what the project's file list
+/// can show. A hidden file is missing, by its own name or through a link,
+/// and so is all that [`read_page_file`] refuses.
+struct LiveSource {
+    root: ProjectRoot,
+    /// [`Entry::drafts`].
+    drafts: HashSet<String>,
+    /// Set once the page asked for anything: what it shows is then more than
+    /// the bundled page ([`Scratch::is_whole`]).
+    asked: Arc<AtomicBool>,
+}
+
+impl LiveSource {
+    fn find(&self, path: &str) -> Result<od_contracts::ProjectFile, StoreError> {
+        assert_visible_for_import(path, true)?;
+        let (file, _) = od_store::files::stat_file(&self.root, path)?;
+        assert_visible_for_import(&file.name, true)?;
+        if self.drafts.contains(&file.name) {
+            return Err(StoreError::FileNotFound);
+        }
+        Ok(file)
+    }
+}
+
+impl AssetSource for LiveSource {
+    fn stat(&self, path: &str) -> std::io::Result<Option<AssetMeta>> {
+        self.asked.store(true, Ordering::Release);
+        match self.find(path) {
+            Ok(file) => Ok(Some(AssetMeta {
+                mime: file.mime,
+                size: file.size,
+            })),
+            Err(e) => {
+                tracing::debug!(path, error = %e, "the page asked for a file it cannot have");
+                Ok(None)
+            }
+        }
+    }
+
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.find(path)
+            .and_then(|file| read_page_file(&self.root, &file.name, MAX_ASSET_BYTES))
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    }
 }
 
 /// A [`StoreSource`] that keeps every file the bundler reads, with the
@@ -223,7 +289,7 @@ impl AssetSource for Recording {
 
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
         // A template folder is one an agent can write: no FIFO wait.
-        let bytes = read_page_file(&self.inner.root, path)
+        let bytes = read_page_file(&self.inner.root, path, MAX_PAGE_FILE_BYTES)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         self.read
             .borrow_mut()
@@ -237,21 +303,32 @@ impl AssetSource for Recording {
 const MAX_PAGE_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Reads the file `path` under `root` that a page loads, for a copy of the
-/// page (Remix): resolved and checked as the store does (`stat_file`: no
-/// hidden segment, no link out of `root`), then read through
-/// `od_content::nofollow` (a regular file on the opened descriptor, never
-/// waiting on a FIFO, at most [`MAX_PAGE_FILE_BYTES`]).
+/// page (Remix) or its render: resolved and checked as the store does
+/// (`stat_file`: no hidden segment in an imported folder, no link out of
+/// `root`), then read through `od_content::nofollow` at the path that gave
+/// (no link swapped in since on the way there, a regular file on the opened
+/// descriptor, never waiting on a FIFO, at most `limit` bytes).
 ///
 /// # Errors
 /// [`StoreError::FileNotFound`] when it is missing or no regular file, the
 /// store's errors for a path it refuses, I/O errors.
-pub(crate) fn read_page_file(root: &ProjectRoot, path: &str) -> Result<Vec<u8>, StoreError> {
-    let (_, full) = od_store::files::stat_file(root, path)?;
-    match od_content::nofollow::read_file(&full, MAX_PAGE_FILE_BYTES) {
+pub(crate) fn read_page_file(
+    root: &ProjectRoot,
+    path: &str,
+    limit: u64,
+) -> Result<Vec<u8>, StoreError> {
+    let (file, _) = od_store::files::stat_file(root, path)?;
+    read_checked(root, &file.name, limit)
+}
+
+/// The read of [`read_page_file`], at the `path` its check gave: a link
+/// put on the way there since then is not followed.
+fn read_checked(root: &ProjectRoot, path: &str, limit: u64) -> Result<Vec<u8>, StoreError> {
+    match od_content::nofollow::read_file_under(&root.dir, std::path::Path::new(path), limit) {
         Ok(Some(file)) => Ok(file.bytes),
         Ok(None) => Err(StoreError::FileNotFound),
         Err(od_content::nofollow::TreeError::TooLarge) => Err(StoreError::Io(
-            std::io::Error::other(format!("{path} is too large to copy")),
+            std::io::Error::other(format!("{path} is too large")),
         )),
         Err(od_content::nofollow::TreeError::Io(e)) => Err(StoreError::from_read_io(e)),
     }
@@ -271,7 +348,10 @@ pub(crate) fn read_page_file(root: &ProjectRoot, path: &str) -> Result<Vec<u8>, 
 /// error (a stylesheet cycle) gives the files it read until then.
 pub(crate) fn page_files(root: &ProjectRoot, entry: &str, html: &str) -> Vec<(String, Vec<u8>)> {
     let source = Recording {
-        inner: StoreSource { root: root.clone() },
+        inner: StoreSource {
+            root: root.clone(),
+            drafts: HashSet::new(),
+        },
         read: std::cell::RefCell::default(),
     };
     let options = Options {
@@ -351,6 +431,9 @@ pub(crate) struct Entry {
     pub(crate) root: ProjectRoot,
     pub(crate) path: String,
     size: u64,
+    /// Images of comments not sent yet: no part of the project, so a script
+    /// is not given one, nor is one named as missing.
+    drafts: HashSet<String>,
 }
 
 impl Entry {
@@ -395,11 +478,13 @@ pub(crate) async fn resolve_entry(
             };
             let root = s.project_root(&project)?;
             let (file, _) = od_store::files::stat_file(&root, &file_name)?;
+            let drafts = s.unclaimed_draft_uploads(&project.id)?;
             Ok(Entry {
                 project,
                 root,
                 path: file.name,
                 size: file.size,
+                drafts,
             })
         })
         .await?;
@@ -427,6 +512,7 @@ pub(crate) async fn bundle(
 ) -> ExportResult<od_export::StandaloneHtml> {
     let source = StoreSource {
         root: entry.root.clone(),
+        drafts: entry.drafts.clone(),
     };
     let path = entry.path.clone();
     crate::spawn::spawn_blocking_in_span(move || {
@@ -446,12 +532,23 @@ pub(crate) async fn bundle(
 }
 
 /// A bundled copy of the entry in a scratch folder under the data dir,
-/// removed when dropped.
+/// removed when dropped. What its scripts load from the project is read
+/// while it renders ([`LiveSource`]).
 pub(crate) struct Scratch {
     pub(crate) dir: tempfile::TempDir,
     pub(crate) target: RenderTarget,
     /// sha256 of the page written there, the one the renderer loads.
     pub(crate) html_sha: String,
+    asked: Arc<AtomicBool>,
+}
+
+impl Scratch {
+    /// Whether the bundled page was all the render used, so `html_sha`
+    /// stands for what it shows: its scripts asked for no other file, there
+    /// or not.
+    pub(crate) fn is_whole(&self) -> bool {
+        !self.asked.load(Ordering::Acquire)
+    }
 }
 
 pub(crate) async fn scratch(
@@ -464,21 +561,38 @@ pub(crate) async fn scratch(
     // Named after the entry: a page without a <title> gets its file's name
     // as the PDF title, not "index.html".
     let name = entry.filename(None, "html");
+    // In the folder its URLs start from in the project (its own, or its
+    // `<base href>`'s), so `../img/a.png` in a script means the same file;
+    // apart from the frames of a film beside it. A `<base>` that is no
+    // folder a project can have leaves the page at the root.
+    let folder = validate_project_path(&bundled.page_dir).ok();
     crate::spawn::spawn_blocking_in_span(move || {
         std::fs::create_dir_all(&base)?;
         let dir = tempfile::Builder::new()
             .prefix("render-")
             .tempdir_in(&base)?;
-        let path = dir.path().join(name);
+        let root = dir.path().join("page");
+        let folder = folder.map_or_else(|| root.clone(), |f| root.join(f));
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(name);
         let html_sha = crate::cas::tag_of(bundled.html.as_bytes());
         std::fs::write(&path, bundled.html)?;
-        Ok::<_, std::io::Error>((dir, path, html_sha))
+        Ok::<_, std::io::Error>((dir, root, path, html_sha))
     })
     .await
     .map_err(internal)?
     .map_err(internal)
-    .map(|(dir, path, html_sha)| {
+    .map(|(dir, root, path, html_sha)| {
+        let asked = Arc::new(AtomicBool::new(false));
         let mut target = RenderTarget::new(path);
+        target.files = Some(PageFiles {
+            root,
+            source: Arc::new(LiveSource {
+                root: entry.root.clone(),
+                drafts: entry.drafts.clone(),
+                asked: Arc::clone(&asked),
+            }),
+        });
         if let Some(w) = req.width.filter(|w| (1..=7_680).contains(w)) {
             target.width = w;
         }
@@ -489,6 +603,7 @@ pub(crate) async fn scratch(
             dir,
             target,
             html_sha,
+            asked,
         }
     })
 }
@@ -656,6 +771,7 @@ pub async fn export_html(
     let bundled = bundle(&entry, false).await?;
     let filename = entry.filename(req.title.as_deref(), "html");
     let count = bundled.external_dependencies.len().to_string();
+    let missing = MissingFiles::of(bundled.script_files);
     let mut res = attachment("text/html; charset=utf-8", &filename, bundled.html);
     let headers = res.headers_mut();
     headers.insert(
@@ -664,6 +780,11 @@ pub async fn export_html(
     );
     if let Ok(v) = HeaderValue::from_str(&count) {
         headers.insert("x-open-design-external-dependencies", v);
+    }
+    // What the page's scripts load is beside the project, not beside the
+    // file: said, never passed over (#661).
+    if let Some(Ok(v)) = missing.map(|m| HeaderValue::from_str(&m.to_header())) {
+        headers.insert(missing_files::HEADER, v);
     }
     Ok(res)
 }
@@ -865,4 +986,107 @@ pub async fn export_pptx(
         &entry.filename(req.title.as_deref(), "pptx"),
         pptx,
     ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // test helpers fail loudly by design
+mod tests {
+    #[cfg(unix)]
+    use super::read_checked;
+    use super::{AssetSource, HashSet, LiveSource, ProjectRoot};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A folder made a link out of the project between the check of a file in
+    /// it and its read: the read does not go there.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_a_link_after_the_check_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ProjectRoot {
+            dir: tmp.path().join("p"),
+            imported: false,
+        };
+        for folder in ["p/img", "other"] {
+            std::fs::create_dir_all(tmp.path().join(folder)).unwrap();
+            std::fs::write(tmp.path().join(folder).join("tea.png"), folder).unwrap();
+        }
+        let (checked, _) = od_store::files::stat_file(&root, "img/tea.png").unwrap();
+        assert_eq!(read_checked(&root, &checked.name, 100).unwrap(), b"p/img");
+
+        std::fs::rename(root.dir.join("img"), root.dir.join("was")).unwrap();
+        std::os::unix::fs::symlink("../other", root.dir.join("img")).unwrap();
+        let read = read_checked(&root, &checked.name, 100);
+        assert!(read.is_err(), "{:?}", read.map(String::from_utf8));
+    }
+
+    /// What a script may be given (#661): the project's own files, as its
+    /// file list shows them. `imported: false` is a project made in the app,
+    /// whose hidden files the store itself does not refuse.
+    #[test]
+    fn a_script_is_given_only_what_the_file_list_shows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p");
+        for (file, folder) in [
+            ("p/img/tea.png", "p/img"),
+            ("p/.env", "p"),
+            ("p/.git/tea.png", "p/.git"),
+            ("p/comments/draft.png", "p/comments"),
+            ("other/tea.png", "other"),
+        ] {
+            std::fs::create_dir_all(tmp.path().join(folder)).unwrap();
+            std::fs::write(tmp.path().join(file), file).unwrap();
+        }
+        #[cfg(unix)]
+        for (to, link) in [
+            ("img/tea.png", "in.png"),
+            ("../other/tea.png", "out.png"),
+            ("../other", "folder"),
+            (".env", "env.png"),
+        ] {
+            std::os::unix::fs::symlink(to, dir.join(link)).unwrap();
+        }
+        for imported in [false, true] {
+            let source = LiveSource {
+                root: ProjectRoot {
+                    dir: dir.clone(),
+                    imported,
+                },
+                drafts: HashSet::from(["comments/draft.png".to_owned()]),
+                asked: Arc::new(AtomicBool::new(false)),
+            };
+            let given: &[&str] = if cfg!(unix) {
+                &["img/tea.png", "in.png"]
+            } else {
+                &["img/tea.png"]
+            };
+            for path in given {
+                assert_eq!(source.stat(path).unwrap().unwrap().size, 13, "{path}");
+                assert_eq!(source.read(path).unwrap(), b"p/img/tea.png", "{path}");
+            }
+            let outside = tmp.path().join("other/tea.png");
+            for path in [
+                "",
+                ".",
+                "img",
+                "gone.png",
+                ".env",
+                ".git/tea.png",
+                "img/../.env",
+                "comments/draft.png",
+                "../other/tea.png",
+                "..\\other\\tea.png",
+                "img/../../other/tea.png",
+                outside.to_str().unwrap(),
+                "out.png",
+                "folder/tea.png",
+                "env.png",
+                "a\0b.png",
+            ] {
+                assert_eq!(source.stat(path).unwrap(), None, "{path}");
+                assert!(source.read(path).is_err(), "{path}");
+            }
+            assert!(source.asked.load(Ordering::Acquire));
+        }
+    }
 }

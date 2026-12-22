@@ -11,6 +11,7 @@ base64.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 lol_html.workspace = true
+od-contracts.workspace = true
 png.workspace = true
 regex.workspace = true
 serde.workspace = true

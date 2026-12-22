@@ -44,10 +44,14 @@ fn red_local_file(dir: &Path) -> String {
 /// A loopback listener: its port, and how many connections it got. Pages
 /// ask it both by IP literal and as `localhost`. The launch switch
 /// `host-resolver-rules` (`MAP * ~NOTFOUND , EXCLUDE localhost`) already
-/// stops `127.0.0.1` in Chrome 158 (probed), but lets `localhost` through:
-/// only the request gate stops that one.
+/// stops `127.0.0.1` in Chrome 158 (probed), and the proxy with no address
+/// stops `localhost` too.
 fn counting_listener() -> (u16, Arc<AtomicUsize>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    counting_listener_at("127.0.0.1:0")
+}
+
+fn counting_listener_at(address: &str) -> (u16, Arc<AtomicUsize>) {
+    let listener = std::net::TcpListener::bind(address).unwrap();
     let port = listener.local_addr().unwrap().port();
     let hits = Arc::new(AtomicUsize::new(0));
     {
@@ -274,5 +278,70 @@ catch (e) {} return { red }; })()";
         0,
         "the page reached 127.0.0.1:{port}"
     );
+    renderer.close_browsers().await;
+}
+
+/// The ways out the request gate does not see (review of #669): a WebSocket
+/// to `localhost`, WebRTC over UDP (STUN) and TCP (TURN) to this machine and
+/// to its address on the network, and what a sandboxed frame, a process of
+/// its own without the gate, asks for. Nothing arrives at any listener. The
+/// page's policy refuses the WebSocket before the browser's switches would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_has_no_way_out_past_the_gate() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    // The address other machines reach this one at, if it has one: a route
+    // is looked up, nothing is sent.
+    let route = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let own = match route.connect("192.0.2.1:9") {
+        Ok(()) => route.local_addr().unwrap().ip().to_string(),
+        Err(_) => "127.0.0.1".to_owned(),
+    };
+    let udp = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    udp.set_nonblocking(true).unwrap();
+    let stun = udp.local_addr().unwrap().port();
+    let (tcp, turns) = counting_listener_at("0.0.0.0:0");
+    let (web, asks) = counting_listener();
+
+    let out = format!(
+        r#"
+const servers = ['127.0.0.1', 'localhost', '{own}'].flatMap((h) => [
+  {{ urls: `stun:${{h}}:{stun}` }},
+  {{ urls: `turn:${{h}}:{tcp}?transport=tcp`, username: 'u', credential: 'p' }},
+]);
+const pc = new RTCPeerConnection({{ iceServers: servers }});
+pc.createDataChannel('x');
+pc.createOffer().then((o) => pc.setLocalDescription(o));
+new WebSocket('ws://localhost:{web}/out');
+new Image().src = 'http://localhost:{web}/out.png';
+"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let frame = format!("<script>{out}</script>").replace('"', "&quot;");
+    let target = common::write(
+        dir.path(),
+        "index.html",
+        &format!(
+            r#"<!doctype html><section class="slide">x<iframe sandbox="allow-scripts" srcdoc="{frame}"></iframe></section>
+<script>
+window.refused = [];
+addEventListener('securitypolicyviolation', (e) => refused.push(e.effectiveDirective));
+{out}
+</script>"#
+        ),
+    );
+    let refused = renderer
+        .evaluate_slides(
+            &target,
+            "new Promise((done) => setTimeout(() => done(window.refused), 1500))",
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused, [serde_json::json!(["connect-src"])]);
+    let packet = udp.recv_from(&mut [0; 64]);
+    assert!(packet.is_err(), "WebRTC sent UDP: {packet:?}");
+    assert_eq!(turns.load(Ordering::SeqCst), 0, "WebRTC connected over TCP");
+    assert_eq!(asks.load(Ordering::SeqCst), 0, "the page reached localhost");
     renderer.close_browsers().await;
 }

@@ -120,11 +120,15 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
         mime,
         audio_tracks,
         page_fit,
+        missing_files,
     } = download;
     // A long page that did not fit is said on stderr (#450): stdout keeps
     // the image (`--out -`) or the one JSON line (`--json`).
     if let Some(fit) = page_fit {
         eprintln!("note: {}", fit.describe());
+    }
+    if let Some(missing) = &missing_files {
+        eprintln!("note: {}", missing.describe());
     }
     // `--look` wins over `--out`. No `if let` guard in this `match`: the
     // workspace's `rust-version` does not have them (the `msrv` CI job).
@@ -147,7 +151,7 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
     if json {
         println!(
             "{}",
-            json!({ "path": target, "bytes": bytes.len(), "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit })
+            json!({ "path": target, "bytes": bytes.len(), "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit, "missingFiles": missing_files })
         );
     } else {
         println!(
