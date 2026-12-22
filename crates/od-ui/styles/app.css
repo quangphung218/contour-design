@@ -1349,6 +1349,12 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .zoom-value:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-focus-ring); }
 .zoom-value:disabled { opacity: .5; cursor: not-allowed; }
 .zoom-value.active { background: var(--color-accent-soft); color: var(--color-accent-text); }
+/* The 1360 window and less (#653): tighter gaps, so a tab of 12 characters
+   has room on one row, also with the wider letters of Linux. */
+@container preview (max-width: 960px) {
+  .preview-top > .preview-head { gap: 2px; padding-left: 0; }
+  .preview-top .tab-add { margin-left: 0; }
+}
 /* Narrow preview (1024 windows, chat wide): labels go, icons stay; the
    tool panels float over the page instead of squeezing it. */
 @container preview (max-width: 860px) {
@@ -1377,10 +1383,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
   .preview-head .head-divider, .preview-head .device-width { display: none; }
   .preview-top > .tabs .tab-list > .tab { min-width: 96px; }
   /* Room for a tab of 12 characters with Export on the first row at 1024
-     (#653, #566 review): the zoom's chevron and the head's inset go, and
-     the gaps are tighter. */
-  .preview-top > .preview-head { gap: 2px; padding-left: 0; }
-  .preview-top .tab-add { margin-left: 0; }
+     (#653, #566 review): the zoom's chevron goes. */
   .preview-head .zoom-value > .ico { display: none; }
   /* A 1024 window (#566): the focus toggle goes; Collapse in the chat's ⋯
      makes the same room. */
