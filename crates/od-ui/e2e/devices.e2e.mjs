@@ -238,27 +238,36 @@ async function shortNames(page, name, pid) {
     return { ok: files.every((f) => f.whole && f.high <= 64), files };
   }));
   // The bar is one row from 1024 px, the file column closed (#566).
-  const names = async (ww) => {
+  const names = (oneRow) => async (ww) => {
     const bar = await tabsDrawn(page);
-    return { ok: bar.tabs.every((t) => t.shown === t.name && (!t.active || t.inList)) && (ww < 1024 || bar.rows === 1), ...bar };
+    return { ok: bar.tabs.every((t) => t.shown === t.name && (!t.active || t.inList)) && (!oneRow || ww < 1024 || bar.rows === 1), ...bar };
+  };
+  const show = async (file) => {
+    await openFiles(page);
+    await page.locator(`[data-testid="file-row"][data-path="${file}"]`).click();
+    await page.locator('.tab.active', { hasText: file }).waitFor();
+    await page.getByTestId('show-files').click();
+    await page.getByTestId('files-panel').waitFor({ state: 'detached' });
   };
   // `contact.html` beside `index.html`, then alone in the bar.
-  await openFiles(page);
-  await page.locator('[data-testid="file-row"][data-path="contact.html"]').click();
-  await page.locator('.tab.active', { hasText: 'contact.html' }).waitFor();
-  await page.getByTestId('show-files').click();
-  await page.getByTestId('files-panel').waitFor({ state: 'detached' });
+  await show('contact.html');
   assert.equal(await page.getByTestId('tab').count(), 2, `${name}: two tabs`);
-  await atEachWindow('two tabs', names);
+  await atEachWindow('two tabs', names(true));
   await page.locator('.tab', { hasText: 'index.html' }).locator('.tab-close').click();
   await until(async () => (await page.getByTestId('tab').count()) === 1, `${name}: one tab`);
-  await atEachWindow('contact.html alone', names);
+  await atEachWindow('contact.html alone', names(true));
+  // The widest letters: Export may go to the second row for the name.
+  await show('homepage.htm');
+  await page.locator('.tab', { hasText: 'contact.html' }).locator('.tab-close').click();
+  await until(async () => (await page.getByTestId('tab').count()) === 1, `${name}: homepage.htm alone`);
+  await atEachWindow('homepage.htm alone', names(false));
   assert.deepEqual(cut, [], `${name}: short names cut`);
 }
 
 const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
 
-/** Two turns of the mock agent in project `pid`, then `contact.html`. */
+/** Two turns of the mock agent in project `pid`, then short-named pages and
+ *  enough files for a count of two digits on the Files button. */
 async function seedTurns(pid) {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -275,8 +284,10 @@ async function seedTurns(pid) {
   } finally {
     await browser.close();
   }
-  const r = await fetch(`${BASE}/api/projects/${pid}/files`, json({ name: 'contact.html', content: '<h1>Contact</h1>', overwrite: true }));
-  assert.ok(r.ok, `write contact.html: ${r.status}`);
+  for (const file of ['contact.html', 'homepage.htm', ...Array.from({ length: 8 }, (_, i) => `part-${i}.css`)]) {
+    const r = await fetch(`${BASE}/api/projects/${pid}/files`, json({ name: file, content: file.endsWith('.css') ? '/* x */' : `<h1>${file}</h1>`, overwrite: true }));
+    assert.ok(r.ok, `write ${file}: ${r.status}`);
+  }
 }
 
 async function run(engine, name, pid, turnsPid) {
