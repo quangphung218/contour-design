@@ -86,6 +86,9 @@ pub fn settle(animations: Animations) -> String {
         r#"(async () => {{
   {slides}
   {finish}
+  // An image below the fold would start to load only once the capture
+  // reaches it.
+  for (const img of document.images) if (img.loading === 'lazy') img.loading = 'eager';
   const budget = new Promise((r) => setTimeout(r, 5000));
   const fonts = document.fonts ? document.fonts.ready.catch(() => {{}}) : Promise.resolve();
   const images = Promise.all(Array.from(document.images).map((img) =>
@@ -107,6 +110,39 @@ pub fn settle(animations: Animations) -> String {
         finish_now = animations == Animations::Finish,
     )
 }
+
+/// Waits until the pictures at `urls` are decoded and the fonts are there,
+/// at most `budget`, then two animation frames, so they are drawn. The page
+/// has asked for each already: an `Image` on the same URL joins that load.
+pub fn files_shown(urls: &[&str], budget: std::time::Duration) -> String {
+    format!(
+        r"(async () => {{
+  const budget = new Promise((r) => setTimeout(r, {ms}));
+  const fonts = document.fonts ? document.fonts.ready.catch(() => {{}}) : null;
+  const pictures = {urls}.map((url) => {{
+    const img = new Image();
+    img.src = url;
+    return img.decode().catch(() => {{}});
+  }});
+  await Promise.race([Promise.all([fonts, ...pictures]), budget]);
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+}})()",
+        ms = budget.as_millis(),
+        urls = serde_json::json!(urls),
+    )
+}
+
+/// The `file://` URLs of the pictures the page shows, `<img>` and CSS
+/// background.
+pub const SHOWN_FILES: &str = r#"(() => {
+  const urls = new Set();
+  for (const el of document.querySelectorAll('*')) {
+    if (!el.getClientRects().length) continue;
+    if (el.tagName === 'IMG') urls.add(el.currentSrc || el.src);
+    for (const m of getComputedStyle(el).backgroundImage.matchAll(/url\("(file:[^"]+)"\)/g)) urls.add(m[1]);
+  }
+  return Array.from(urls).filter((u) => u.startsWith('file:'));
+})()"#;
 
 const ACTIVE_CLASSES: &str = r#"["active", "is-active", "current", "present"]"#;
 

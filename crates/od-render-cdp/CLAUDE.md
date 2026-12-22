@@ -9,6 +9,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 - The throwaway profile: mark, abandon, sweep (`src/lib.rs:Profile`).
 - The browser kept running between operations, browser contexts of each operation's own (`src/warm.rs`).
 - Page settle, animations, captures (`src/script.rs`), ffmpeg helpers.
+- The request gate: what a page may load (`src/gate.rs`).
 
 ## Entry points
 - `src/lib.rs:CdpRenderer` (`impl Renderer`), built by od-server in `routes/export`, `routes/media`, `routes/w3`.
@@ -61,8 +62,17 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     - `tests/warm.rs` (`two_exports_start_one_browser`, `a_hung_browser_is_let_go_of_and_the_export_opens_on_a_new_one`,
       `a_browser_let_go_of_under_another_export_quits_when_it_is_done`, `an_export_sees_nothing_of_the_one_before`),
       `src/lib.rs::a_kept_browser_gets_at_most_30_s_to_open_the_page`, `../od-server/tests/shutdown_chrome.rs::sigterm_ends_the_browser_kept_between_exports`
+17. Chrome opens no file but the page. `src/gate.rs` pauses every request: a project file the page asks for is read
+    here through `RenderTarget::files` and answered with its bytes; a document (frame, navigation), another `file://`
+    URL and the network fail. What a project may give is its source's to say (`../od-server` `LiveSource`), never a
+    path check here. A capture waits for what the gate gave (`Session::arrive`), so call it after each script that
+    may show something new.
+    - `tests/page_files.rs`, `tests/no_escape.rs`, `../od-server/tests/export_chrome.rs`,
+      `../od-server/src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`
 
 ## Traps
+- A CSS background is in no list a page can wait on: the gate says which pictures it gave, and the page decodes them.
+- A paused request the page dropped meanwhile answers with an error: go on with the next one, never stop the gate.
 - The GitHub macOS runner's Chrome is quarantined, so `open` waits for Gatekeeper forever (#233).
 - A `ps -A` right beside the child launch loses a fast-exiting child's stderr (chromiumoxide 0.9.1 race, still open).
 - A finished animation with fill `none` leaves `getAnimations()`; never `Finish` before MP4 frames.

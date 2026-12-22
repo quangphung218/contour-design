@@ -19,4 +19,5 @@ mod long_page;
 mod motion_runtime;
 mod motion_templates;
 mod no_escape;
+mod page_files;
 mod pptx_editable;

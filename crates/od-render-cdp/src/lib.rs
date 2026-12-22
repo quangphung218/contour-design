@@ -8,14 +8,17 @@
 //! after a minute without one), with a throwaway profile and DNS for
 //! everything but localhost disabled, loads a file from disk, and closes
 //! the context again.
-//! The page may load nothing but that file (`data:`/`blob:` aside): every
-//! other request, `file://` or network, is failed through CDP `Fetch`.
+//! The page may load nothing but that file (`data:`/`blob:` aside) and the
+//! project files its target allows, whose bytes we read and hand over
+//! (`gate`): every other request, `file://` or network, is failed through
+//! CDP `Fetch`.
 //!
 //! On macOS a browser inside an `.app` bundle is started through
 //! LaunchServices, not as our child (`launch_services`): macOS would charge
 //! what Chrome and its updater do to Contour (App Management prompts).
 
 pub mod ffmpeg;
+mod gate;
 pub mod hyperframes_cli;
 #[cfg(target_os = "macos")]
 mod launch_services;
@@ -24,10 +27,6 @@ mod warm;
 
 use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
-use chromiumoxide::cdp::browser_protocol::fetch::{
-    ContinueRequestParams, EnableParams, EventRequestPaused, FailRequestParams, RequestPattern,
-};
-use chromiumoxide::cdp::browser_protocol::network::ErrorReason;
 use chromiumoxide::cdp::browser_protocol::page::{
     CaptureScreenshotFormat, CaptureScreenshotParams, PrintToPdfParams, Viewport,
 };
@@ -37,6 +36,7 @@ use chromiumoxide::error::CdpError;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
+use gate::{Allowed, Gate};
 use od_export::hyperframes::{MAX_FPS, frame_count};
 use od_export::pptx_editable::SlideLayout;
 use od_export::renderer::{MAX_PAGE_HEIGHT, MAX_SHOT_HEIGHT, fit_page, frame_file_name};
@@ -179,6 +179,12 @@ const SLIDE_MIN_PX: u32 = 320;
 const SLIDE_MAX_PX: u32 = 7_680;
 /// Whole frame capture must finish within 5 minutes (original limit).
 pub const FRAME_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// Longest wait for the project files a page asked for after one script
+/// ([`Session::arrive`]): as long as `script::settle` waits for images.
+const FILES_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many times a page is measured again because files came in meanwhile.
+const SETTLE_ROUNDS: usize = 3;
 
 /// How long a closed browser gets to exit before it is killed.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -448,7 +454,7 @@ impl CdpRenderer {
     async fn open_for(&self, target: &RenderTarget, frames: bool) -> RenderResult<Session> {
         let exe = self.executable()?;
         // Before any browser: a page that is not there is no browser's failure.
-        let url = file_url(&target.html_path)?;
+        let allowed = Allowed::of(target)?;
         let launch_timeout = self.launch_timeout.unwrap_or(LAUNCH_TIMEOUT);
         let step_timeout = self.step_timeout.unwrap_or(STEP_TIMEOUT);
         let idle = self.idle_timeout.unwrap_or(warm::IDLE_TIMEOUT);
@@ -489,7 +495,7 @@ impl CdpRenderer {
                 *deadline.get_or_insert(now - launch_took.unwrap_or_default() + OPEN_TIMEOUT);
             let limit = open_limit(deadline.saturating_duration_since(now), fresh);
             let retire = lease.retirer();
-            let opening = Session::open(lease, &exe, fresh, &url, target, step_timeout);
+            let opening = Session::open(lease, &exe, fresh, &allowed, target, step_timeout);
             // Only a browser that says it failed or stops answering is let go
             // of: another export may be using it, and a page holding up its
             // own tab (a script that never ends) is that page's failure.
@@ -636,9 +642,9 @@ fn failed(context: &str) -> impl Fn(chromiumoxide::error::CdpError) -> RenderErr
 struct Session {
     /// Bound of each [`Session::step`].
     step_timeout: Duration,
-    page: Page,
-    /// Answers paused requests: only the target file goes through.
-    gate: Option<tokio::task::JoinHandle<()>>,
+    tab: Tab,
+    /// What every tab of it may load.
+    allowed: Allowed,
     width: u32,
     height: u32,
     /// The browser and the context the tabs are in; dropped last, after the
@@ -646,19 +652,14 @@ struct Session {
     lease: warm::Lease,
 }
 
-/// One more tab of a [`Session`]'s browser on the same page
+/// A tab of a [`Session`]'s browser on its page, the first one or one more
 /// ([`Session::open_tab`]): MP4 frames are captured in several at once.
 /// It goes with the session's browser context on [`Session::close`];
 /// dropping it stops its request gate.
 struct Tab {
     page: Page,
-    gate: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for Tab {
-    fn drop(&mut self) {
-        self.gate.abort();
-    }
+    /// Answers paused requests; `None` until the page is about to load.
+    gate: Option<Gate>,
 }
 
 /// How a start through LaunchServices went ([`Session::launch_detached`]).
@@ -1059,7 +1060,7 @@ impl Session {
         mut lease: warm::Lease,
         exe: &Path,
         fresh: bool,
-        url: &str,
+        allowed: &Allowed,
         target: &RenderTarget,
         step_timeout: Duration,
     ) -> Result<Self, (RenderError, warm::Lease, Blame)> {
@@ -1098,19 +1099,20 @@ impl Session {
             }
         };
         let mut session = Self {
-            page,
+            tab: Tab { page, gate: None },
+            allowed: allowed.clone(),
             step_timeout,
-            gate: None,
             width: target.width.max(1),
             height: target.height.max(1),
             lease,
         };
         let opened = async {
             session.resize(session.width, session.height).await?;
-            session.gate = Some(Self::only_allow(&session.page, url.to_owned()).await?);
+            session.tab.gate = Some(Gate::over(&session.tab.page, allowed.clone()).await?);
             session
+                .tab
                 .page
-                .goto(url)
+                .goto(allowed.page.as_str())
                 .await
                 .map_err(failed("loading the page"))?;
             Ok(())
@@ -1120,9 +1122,7 @@ impl Session {
             Ok(()) => Ok(session),
             Err(e) => {
                 let e = quit(&session.lease, e);
-                if let Some(gate) = session.gate.take() {
-                    gate.abort();
-                }
+                session.tab.gate = None;
                 let Self { lease, .. } = session;
                 Err((e, lease, Blame::Page))
             }
@@ -1315,46 +1315,10 @@ impl Session {
         }
     }
 
-    /// Pauses every request and lets only `allowed` (the page itself)
-    /// continue, so a bundle cannot pull in local files (`<iframe
-    /// src="file:///…">`) or reach the network by IP literal.
-    async fn only_allow(page: &Page, allowed: String) -> RenderResult<tokio::task::JoinHandle<()>> {
-        let mut paused = page
-            .event_listener::<EventRequestPaused>()
-            .await
-            .map_err(failed("intercepting requests"))?;
-        page.execute(
-            EnableParams::builder()
-                .pattern(RequestPattern::builder().url_pattern("*").build())
-                .build(),
-        )
-        .await
-        .map_err(failed("intercepting requests"))?;
-        let page = page.clone();
-        Ok(tokio::spawn(tracing::Instrument::in_current_span(
-            async move {
-                while let Some(ev) = paused.next().await {
-                    let id = ev.request_id.clone();
-                    let res = if same_file_url(&ev.request.url, &allowed) {
-                        page.execute(ContinueRequestParams::new(id)).await.map(drop)
-                    } else {
-                        tracing::warn!(url = %ev.request.url, "render blocked a request");
-                        page.execute(FailRequestParams::new(id, ErrorReason::BlockedByClient))
-                            .await
-                            .map(drop)
-                    };
-                    if res.is_err() {
-                        break; // the page is gone
-                    }
-                }
-            },
-        )))
-    }
-
     async fn resize(&mut self, width: u32, height: u32) -> RenderResult<()> {
         self.width = width;
         self.height = height;
-        let resizing = self.page.execute(SetDeviceMetricsOverrideParams::new(
+        let resizing = self.tab.page.execute(SetDeviceMetricsOverrideParams::new(
             i64::from(width),
             i64::from(height),
             1.0,
@@ -1364,12 +1328,12 @@ impl Session {
         Ok(())
     }
 
-    /// Opens one more tab on the session's page `url`, as [`Self::open`]
+    /// Opens one more tab on the session's page, as [`Self::open`]
     /// opened the first: loaded at `(width, height)`, same request gate,
     /// each call one [`Self::step`]; in a browser context of its own
     /// ([`warm::Lease::another_context`]), so the page hears nothing of its
     /// other tabs.
-    async fn open_tab(&self, url: &str, (width, height): (u32, u32)) -> RenderResult<Tab> {
+    async fn open_tab(&self, (width, height): (u32, u32)) -> RenderResult<Tab> {
         let context = self
             .step("opening a tab", self.lease.another_context())
             .await?;
@@ -1382,10 +1346,14 @@ impl Session {
             .await?;
         self.size_tab(&page, width, height).await?;
         let tab = Tab {
-            gate: Self::only_allow(&page, url.to_owned()).await?,
+            gate: Some(Gate::over(&page, self.allowed.clone()).await?),
             page,
         };
-        self.step("loading the page", tab.page.goto(url)).await?;
+        self.step(
+            "loading the page",
+            tab.page.goto(self.allowed.page.as_str()),
+        )
+        .await?;
         Ok(tab)
     }
 
@@ -1431,7 +1399,7 @@ impl Session {
 
     /// Runs `js` in the page, awaiting its promise, as one [`Self::step`].
     async fn eval(&self, what: &str, js: &str) -> RenderResult<Value> {
-        self.eval_in(&self.page, what, js).await
+        self.eval_in(&self.tab.page, what, js).await
     }
 
     /// [`Self::eval`] in `page`, this browser's page or one of its tabs.
@@ -1449,15 +1417,86 @@ impl Session {
     /// Waits for fonts, images and two frames, finishing or leaving
     /// `animations`; reports slides and size.
     async fn settle(&self, animations: script::Animations) -> RenderResult<PageInfo> {
-        self.settle_in(&self.page, animations).await
+        self.settle_in(&self.tab, animations).await
     }
 
-    /// [`Self::settle`] in `page`.
-    async fn settle_in(
-        &self,
-        page: &Page,
-        animations: script::Animations,
-    ) -> RenderResult<PageInfo> {
+    /// [`Self::settle`] in `tab`. Measured again when files of the project
+    /// came in meanwhile: a picture gives its box its height.
+    async fn settle_in(&self, tab: &Tab, animations: script::Animations) -> RenderResult<PageInfo> {
+        self.arrive(tab).await?;
+        let mut info = self.measure(&tab.page, animations).await?;
+        for _ in 0..SETTLE_ROUNDS {
+            if !self.arrive(tab).await? {
+                break;
+            }
+            info = self.measure(&tab.page, animations).await?;
+        }
+        Ok(info)
+    }
+
+    /// Waits until the project files `tab` has asked for are there and
+    /// drawn, at most [`FILES_TIMEOUT`]; whether there were any. A CSS
+    /// background is in no list the page could wait on: the gate says what
+    /// it handed over, and the page decodes the same picture (one load, from
+    /// its memory). What one file brings with it (a stylesheet's
+    /// background) is waited for in turn. After every script that may show
+    /// something new.
+    async fn arrive(&self, tab: &Tab) -> RenderResult<bool> {
+        let Some(gate) = tab.gate.as_ref().filter(|g| g.serves) else {
+            return Ok(false);
+        };
+        let deadline = std::time::Instant::now() + FILES_TIMEOUT;
+        let mut waited = std::collections::HashSet::new();
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let Ok(Some(served)) = tokio::time::timeout(left, gate.served()).await else {
+                break;
+            };
+            let new: Vec<gate::Served> = served
+                .into_iter()
+                .filter(|f| waited.insert(f.url.clone()))
+                .collect();
+            if new.is_empty() {
+                break;
+            }
+            let images: Vec<&str> = new
+                .iter()
+                .filter(|f| f.image)
+                .map(|f| f.url.as_str())
+                .collect();
+            self.eval_in(
+                &tab.page,
+                "waiting for the page's files",
+                &script::files_shown(&images, left),
+            )
+            .await?;
+        }
+        Ok(!waited.is_empty())
+    }
+
+    /// Gives the layout script the bytes of the project pictures `page` shows
+    /// (`window.__odFiles`, by URL): it takes a slide's pictures out through
+    /// a canvas, which cannot be read once a `file://` one is drawn on it.
+    async fn hand_over_pictures(&self, page: &Page) -> RenderResult<()> {
+        let what = "reading the slide's pictures";
+        let shown = self.eval_in(page, what, script::SHOWN_FILES).await?;
+        let mut files = serde_json::Map::new();
+        for url in shown.as_array().into_iter().flatten() {
+            if let Some(url) = url.as_str()
+                && let Some(data) = self.allowed.data_url(url).await
+            {
+                files.insert(url.to_owned(), Value::String(data));
+            }
+        }
+        if !files.is_empty() {
+            let js = format!("void (window.__odFiles = {})", Value::Object(files));
+            self.eval_in(page, what, &js).await?;
+        }
+        Ok(())
+    }
+
+    /// One round of [`Self::settle_in`].
+    async fn measure(&self, page: &Page, animations: script::Animations) -> RenderResult<PageInfo> {
         let v = self
             .eval_in(
                 page,
@@ -1485,7 +1524,7 @@ impl Session {
             .clip(clip)
             .from_surface(true)
             .capture_beyond_viewport(beyond);
-        self.shoot(&self.page, params, format).await
+        self.shoot(&self.tab.page, params, format).await
     }
 
     /// One MP4 frame of `page`, the viewport as a PNG compressed for speed:
@@ -1547,9 +1586,7 @@ impl Session {
     /// [`CLOSE_TIMEOUT`] ([`warm::Lease::close`]); the browser keeps running
     /// for the next operation.
     async fn close(mut self) {
-        if let Some(gate) = self.gate.take() {
-            gate.abort();
-        }
+        self.tab.gate = None;
         self.lease.close().await;
     }
 }
@@ -1797,6 +1834,7 @@ impl CdpRenderer {
                     &script::print_slides(s.width, s.height, (DECK_PAGE_WIDTH_IN, paper_height)),
                 )
                 .await?;
+                s.arrive(&s.tab).await?;
                 let css_width = DECK_PAGE_WIDTH_IN * CSS_PX_PER_IN;
                 let scale = (css_width / f64::from(s.width)).clamp(0.1, 2.0);
                 PrintToPdfParams::builder()
@@ -1813,7 +1851,7 @@ impl CdpRenderer {
             } else {
                 PrintToPdfParams::builder().print_background(true).build()
             };
-            s.step("printing", s.page.pdf(params)).await
+            s.step("printing", s.tab.page.pdf(params)).await
         }
         .await;
         s.close().await;
@@ -1885,7 +1923,7 @@ impl CdpRenderer {
             .map_err(|e| RenderError::Failed(format!("{}: {e}", out_dir.display())))?;
         let s = self.open_for(target, true).await?;
         let result = tokio::time::timeout(FRAME_CAPTURE_TIMEOUT, async {
-            let meta = film_ready(&s, &s.page, &options).await?;
+            let meta = film_ready(&s, &s.tab, &options).await?;
             let duration_ms = if options.duration_ms > 0 {
                 options.duration_ms
             } else {
@@ -1911,27 +1949,27 @@ impl CdpRenderer {
             // The other tabs open and settle together; each checks the
             // film's timeline as the first did. Dropped (a failure, the
             // timeout), they stop their gates; the browser closes them.
-            let url = file_url(&target.html_path)?;
             let more = futures_util::future::try_join_all((1..tabs).map(|_| async {
-                let tab = s.open_tab(&url, (s.width, s.height)).await?;
-                film_ready(&s, &tab.page, &options).await?;
+                let tab = s.open_tab((s.width, s.height)).await?;
+                film_ready(&s, &tab, &options).await?;
                 Ok::<_, RenderError>(tab)
             }))
             .await?;
             let (s, fps) = (&s, options.fps);
-            let pages = std::iter::once(&s.page).chain(more.iter().map(|t| &t.page));
+            let all = std::iter::once(&s.tab).chain(&more);
             // Each tab captures its own run of frames, named by their place
             // in the film; the first failure ends the capture.
-            futures_util::future::try_join_all(pages.zip(segments(count, tabs)).map(
-                |(page, run)| async move {
+            futures_util::future::try_join_all(all.zip(segments(count, tabs)).map(
+                |(tab, run)| async move {
                     for i in run {
                         s.eval_in(
-                            page,
+                            &tab.page,
                             &format!("showing frame {}", i + 1),
                             &script::seek_frame(f64::from(i) / f64::from(fps)),
                         )
                         .await?;
-                        let png = s.frame_shot(page).await?;
+                        s.arrive(tab).await?;
+                        let png = s.frame_shot(&tab.page).await?;
                         let path = out_dir.join(frame_file_name(i));
                         tokio::fs::write(&path, png)
                             .await
@@ -1986,19 +2024,18 @@ impl CdpRenderer {
         s: &Session,
         target: &RenderTarget,
         slides: usize,
-        each: for<'p> fn(&'p Session, &'p Page, usize) -> BoxFuture<'p, RenderResult<T>>,
+        each: for<'p> fn(&'p Session, &'p Tab, usize) -> BoxFuture<'p, RenderResult<T>>,
     ) -> RenderResult<Vec<T>> {
         let count = u32::try_from(slides)
             .map_err(|_| RenderError::Failed(format!("{slides} slides are too many")))?;
         let tabs = self.tabs_for(count, slide_tabs);
-        let url = file_url(&target.html_path)?;
         let loaded_at = (target.width.max(1), target.height.max(1));
         let more = futures_util::future::try_join_all((1..tabs).map(|_| async {
             // Loaded at the target's size and then fitted to the slides, as
             // the first tab was: a deck that measures the viewport on load
             // lays out the same in every tab.
-            let tab = s.open_tab(&url, loaded_at).await?;
-            let info = s.settle_in(&tab.page, script::Animations::Finish).await?;
+            let tab = s.open_tab(loaded_at).await?;
+            let info = s.settle_in(&tab, script::Animations::Finish).await?;
             if (s.width, s.height) != loaded_at {
                 s.size_tab(&tab.page, s.width, s.height).await?;
             }
@@ -2011,13 +2048,13 @@ impl CdpRenderer {
             Ok::<_, RenderError>(tab)
         }))
         .await?;
-        let pages = std::iter::once(&s.page).chain(more.iter().map(|t| &t.page));
-        let runs = futures_util::future::try_join_all(pages.zip(segments(count, tabs)).map(
-            |(page, run)| async move {
+        let all = std::iter::once(&s.tab).chain(&more);
+        let runs = futures_util::future::try_join_all(all.zip(segments(count, tabs)).map(
+            |(tab, run)| async move {
                 let mut out = Vec::with_capacity(run.len());
                 for i in run {
                     // In range: `i` < `count`, which came from a usize.
-                    out.push(each(s, page, i as usize).await?);
+                    out.push(each(s, tab, i as usize).await?);
                 }
                 Ok::<_, RenderError>(out)
             },
@@ -2065,6 +2102,7 @@ impl CdpRenderer {
                     &script::show_slide(i, s.width, s.height),
                 )
                 .await?;
+                s.arrive(&s.tab).await?;
                 out.push(
                     s.eval(&format!("running page script on slide {}", i + 1), js)
                         .await?,
@@ -2129,23 +2167,20 @@ impl Renderer for CdpRenderer {
 }
 
 /// Slide `i` of the deck in `page` of `s`, shown alone and captured as a PNG.
-fn slide_image<'p>(
-    s: &'p Session,
-    page: &'p Page,
-    i: usize,
-) -> BoxFuture<'p, RenderResult<Vec<u8>>> {
+fn slide_image<'p>(s: &'p Session, tab: &'p Tab, i: usize) -> BoxFuture<'p, RenderResult<Vec<u8>>> {
     Box::pin(async move {
         s.eval_in(
-            page,
+            &tab.page,
             &format!("showing slide {}", i + 1),
             &script::show_slide(i, s.width, s.height),
         )
         .await?;
+        s.arrive(tab).await?;
         let params = CaptureScreenshotParams::builder()
             .clip(s.viewport_clip(0, s.height))
             .from_surface(true)
             .capture_beyond_viewport(false);
-        s.shoot(page, params, ImageFormat::Png).await
+        s.shoot(&tab.page, params, ImageFormat::Png).await
     })
 }
 
@@ -2153,16 +2188,21 @@ fn slide_image<'p>(
 /// editable PPTX ([`od_export::pptx_editable::LAYOUT_SCRIPT`]).
 fn slide_layout<'p>(
     s: &'p Session,
-    page: &'p Page,
+    tab: &'p Tab,
     i: usize,
 ) -> BoxFuture<'p, RenderResult<SlideLayout>> {
     Box::pin(async move {
+        let page = &tab.page;
         s.eval_in(
             page,
             &format!("showing slide {}", i + 1),
             &script::show_slide(i, s.width, s.height),
         )
         .await?;
+        s.arrive(tab).await?;
+        if tab.gate.as_ref().is_some_and(|g| g.serves) {
+            s.hand_over_pictures(page).await?;
+        }
         let raw = s
             .eval_in(
                 page,
@@ -2178,11 +2218,11 @@ fn slide_layout<'p>(
 /// Settles `page` of `s` for MP4 frames (animations playing) and waits for
 /// the film's timeline: its `{duration, rootId, …}` ([`script::frame_ready`]).
 /// A required root timeline that never registers fails.
-async fn film_ready(s: &Session, page: &Page, options: &FrameOptions) -> RenderResult<Value> {
-    s.settle_in(page, script::Animations::Play).await?;
+async fn film_ready(s: &Session, tab: &Tab, options: &FrameOptions) -> RenderResult<Value> {
+    s.settle_in(tab, script::Animations::Play).await?;
     let meta = s
         .eval_in(
-            page,
+            &tab.page,
             "waiting for the film's timeline",
             &script::frame_ready(options.require_timeline),
         )
