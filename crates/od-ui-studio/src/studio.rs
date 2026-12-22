@@ -2736,10 +2736,10 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             .with(|f| f.iter().any(|f| f.path == path && is_document(f)));
         doc.then_some(Special::Doc(path))
     });
-    // The CSS size the page shown lays out at: the device's, a deck's
+    // The CSS width the page shown lays out at: the device's, a deck's
     // design size, or Desktop's pane at the zoom. None where no page frame
     // shows (code, an image, Markdown, a sketch, a document).
-    let frame_size = move || {
+    let laid_width = Signal::derive(move || {
         if ctx.show_code.get()
             || ctx.preview_stopped.get()
             || shown.with(Option::is_none)
@@ -2750,15 +2750,15 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
         }
         if slide_scale.get().is_some() {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            return Some((SLIDE_SIZE.0 as u32, SLIDE_SIZE.1 as u32));
+            return Some(SLIDE_SIZE.0 as u32);
         }
-        dims.get().or_else(|| {
+        dims.get().map(|(w, _)| w).or_else(|| {
             let (w, h) = stage_size.get();
             let scale = f64::from(zoom.get()) / 100.0;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // pane px
-            (w >= 1.0 && h >= 1.0).then(|| ((w / scale).round() as u32, (h / scale).round() as u32))
+            (w >= 1.0 && h >= 1.0).then(|| (w / scale).round() as u32)
         })
-    };
+    });
     // Rendered pages, images and versions. Built again for another file
     // only: on a reload only the frame (keyed by its URL) is new, and the
     // comment draft and drawing over it stay (QA-095).
@@ -2852,23 +2852,6 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
             && !is_image()
             && special.with(Option::is_none)
     });
-    // What the caption under the stage says: the size the page lays out at
-    // and the zoom it is drawn at, scaled to fit or not (#566).
-    let caption = move || {
-        let (w, h) = frame_size()?;
-        let (pct, fit) = match slide_scale.get() {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few hundred %
-            Some(scale) => ((scale * 100.0).round() as u32, ctx.zoom.get() == 100),
-            None => (
-                zoom.get(),
-                cap.get() == Some(zoom.get()) && zoom.get() != 100,
-            ),
-        };
-        let args = [w.to_string(), h.to_string(), pct.to_string()];
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        Some(tf(if fit { T::LaidOutFit } else { T::LaidOutAt }, &args))
-    };
-    let laid_width = Signal::derive(move || frame_size().map(|(w, _)| w));
     view! {
         <section class="preview" class:presenting=move || ctx.presenting.get() data-testid="preview-pane">
             // One bar: the file tabs and Files, then what acts on the page
@@ -2932,9 +2915,6 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                     <ToolPanel ctx=ctx/>
                 </Show>
             </div>
-            // The size the page lays out at and its zoom, under it (#566;
-            // it was a readout beside the device buttons, #554).
-            {move || caption().map(|text| view! { <p class="frame-caption" data-testid="frame-caption">{text}</p> })}
             // Under the slide, not a third bar over it (designer audit 30/11).
             <DeckBar ctx=ctx/>
             <NotesPanel ctx=ctx/>
