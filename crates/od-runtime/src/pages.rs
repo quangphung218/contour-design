@@ -1,0 +1,446 @@
+//! The project's files an API-key run is sent, and the check its answer
+//! passes before it replaces one (#659). The model has no file tools: it
+//! answers with a whole page, so it can keep only what the request showed
+//! it. A page it was not shown, or one changed since, is never written
+//! over; the run fails and says which.
+
+use crate::artifact::Artifact;
+use od_contracts::{
+    PAGE_CHANGED_CODE, PAGE_NOT_SENT_CODE, PAGE_TOO_LARGE_CODE, PAGE_UNREADABLE_CODE,
+};
+use od_fs::at::Dir;
+use od_fs::nofollow::{TreeError, read_file_under};
+use std::ffi::{OsStr, OsString};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// The largest page sent to a model. The answer holds the whole page
+/// again: 200 kB is some 60,000 tokens, about what a model may put out.
+pub const MAX_PAGE_BYTES: u64 = 200_000;
+
+/// What a page of the project holds, for a request and for the check
+/// before its answer replaces it: one function for both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageRead {
+    Missing,
+    Text(String),
+    TooLarge,
+    /// Something is there that cannot be sent: a link, a FIFO, a folder, a
+    /// file with no read permission, bytes that are not UTF-8.
+    Unreadable,
+}
+
+/// Reads `rel` in the project folder `root`: no link below it followed, no
+/// wait on a FIFO, at most [`MAX_PAGE_BYTES`].
+#[must_use]
+pub fn read_page(root: &Path, rel: &str) -> PageRead {
+    match read_file_under(root, Path::new(rel), MAX_PAGE_BYTES) {
+        Ok(Some(file)) => {
+            String::from_utf8(file.bytes).map_or(PageRead::Unreadable, PageRead::Text)
+        }
+        // Not opened: nothing there, or something that is no regular file.
+        Ok(None) => match std::fs::symlink_metadata(root.join(rel)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PageRead::Missing,
+            _ => PageRead::Unreadable,
+        },
+        Err(TreeError::TooLarge) => PageRead::TooLarge,
+        Err(TreeError::Io(_)) => PageRead::Unreadable,
+    }
+}
+
+/// A page as the request shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentPage {
+    /// Its path in the project, spelled as on disk.
+    pub path: String,
+    /// The identifier the request gives for it. A block that carries it
+    /// replaces `path`, in a folder or named as no identifier can be.
+    pub identifier: String,
+    /// The file name that block gets ([`od_contracts::artifact`]).
+    pub block_name: String,
+    pub text: String,
+}
+
+impl SentPage {
+    /// Whether `a` is a new version of this page: by its identifier, or by
+    /// the page's own path, which a model may give in its place.
+    fn is_answered_by(&self, a: &Artifact) -> bool {
+        self.block_name == a.file_name
+            || od_contracts::name_key(a.identifier.trim()) == od_contracts::name_key(&self.path)
+    }
+}
+
+/// Why a page is not replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageRefusal {
+    /// `error.code`.
+    pub code: &'static str,
+    /// The page.
+    pub path: String,
+}
+
+impl PageRefusal {
+    /// The refusal of a page [`read_page`] could not give (`None`: it did,
+    /// or there is none).
+    #[must_use]
+    pub fn of(path: &str, read: &PageRead) -> Option<Self> {
+        let code = match read {
+            PageRead::TooLarge => PAGE_TOO_LARGE_CODE,
+            PageRead::Unreadable => PAGE_UNREADABLE_CODE,
+            PageRead::Missing | PageRead::Text(_) => return None,
+        };
+        Some(Self {
+            code,
+            path: path.to_owned(),
+        })
+    }
+
+    /// The refusal in English (the CLI, the log); the UI words `code`.
+    #[must_use]
+    pub fn message(&self) -> String {
+        let page = &self.path;
+        match self.code {
+            PAGE_TOO_LARGE_CODE => format!(
+                "{page} is too large to send to the model, so Contour did not replace it. Split \
+                 the page, or use a coding agent for it."
+            ),
+            PAGE_CHANGED_CODE => format!(
+                "{page} changed while the model answered, so Contour kept your version. Retry to \
+                 send the model the new one."
+            ),
+            PAGE_NOT_SENT_CODE => format!(
+                "The answer would replace {page}, which the model did not see, so Contour kept \
+                 it. Name {page} in your message and send it again."
+            ),
+            _ => format!(
+                "Contour cannot read {page} to send it to the model, so it did not replace the \
+                 page."
+            ),
+        }
+    }
+}
+
+/// What an API-key run knows of the project's pages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pages {
+    pub sent: Vec<SentPage>,
+    /// The page the request is about cannot be sent: the run ends before
+    /// it asks the provider.
+    pub refused: Option<PageRefusal>,
+}
+
+/// Why an answer was not written.
+#[derive(Debug)]
+pub enum WriteError {
+    Refused(PageRefusal),
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for WriteError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// A block's file, ready beside the page it replaces.
+struct Staged<'a> {
+    dir: Dir,
+    tmp: OsString,
+    name: OsString,
+    rel: String,
+    /// What the page held when it was sent; `None`: no such page.
+    was: Option<&'a str>,
+    placed: bool,
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        if !self.placed {
+            let _ = self.dir.remove_file(&self.tmp);
+        }
+    }
+}
+
+impl Staged<'_> {
+    /// Refuses unless the page still holds what the model was sent.
+    fn check(&self, root: &Path) -> Result<(), WriteError> {
+        let now = read_page(root, &self.rel);
+        let code = match (&now, self.was) {
+            (PageRead::Missing, None) => return Ok(()),
+            (PageRead::Text(now), Some(was)) if now == was => return Ok(()),
+            (_, Some(_)) => PAGE_CHANGED_CODE,
+            (_, None) => PAGE_NOT_SENT_CODE,
+        };
+        Err(self.refused(code))
+    }
+
+    fn refused(&self, code: &'static str) -> WriteError {
+        WriteError::Refused(PageRefusal {
+            code,
+            path: self.rel.clone(),
+        })
+    }
+
+    fn place(&mut self) -> Result<(), WriteError> {
+        if self.was.is_some() {
+            self.dir.rename(&self.tmp, &self.dir, &self.name)?;
+        } else {
+            match self.dir.rename_new(&self.tmp, &self.dir, &self.name) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(self.refused(PAGE_NOT_SENT_CODE));
+                }
+                // exFAT and some network shares have no such rename (it
+                // moved nothing): the check just before says none is there.
+                Err(_) => self.dir.rename(&self.tmp, &self.dir, &self.name)?,
+                Ok(()) => {}
+            }
+        }
+        self.placed = true;
+        Ok(())
+    }
+}
+
+/// Writes each artifact into the project folder `root`: over a page only
+/// while it holds what the model was sent, else as a new file. Every file
+/// is ready and checked before the first one is put in place, whole, by a
+/// rename. Returns the paths written, project-relative.
+///
+/// Not through `od_store::files`: what that writes is the app's, and
+/// "Undo this turn" leaves it; this is the turn's own work.
+///
+/// # Errors
+/// [`WriteError::Refused`] with nothing written, when a page there was not
+/// sent or changed since; I/O errors.
+pub fn write(
+    root: &Path,
+    artifacts: &[Artifact],
+    sent: &[SentPage],
+) -> Result<Vec<String>, WriteError> {
+    let mut staged = Vec::with_capacity(artifacts.len());
+    for a in artifacts {
+        let page = sent
+            .iter()
+            .find(|p| p.is_answered_by(a) && !staged.iter().any(|s: &Staged<'_>| s.rel == p.path));
+        let rel = page.map_or_else(
+            // `Index.html` there is the page `index.html` would replace.
+            || od_store::paths::as_on_disk(root, &a.file_name),
+            |p| p.path.clone(),
+        );
+        let (dir, name) = Dir::parent_of(root, Path::new(&rel))?;
+        let name = name.to_owned();
+        let tmp = OsString::from(format!(".od-tmp-{}", uuid::Uuid::new_v4().simple()));
+        // A rename asks nothing of the file it replaces: one made read-only
+        // stays, and the rest of its permissions go on.
+        let old = dir.open_read(&name).and_then(|f| f.metadata());
+        let old = old.ok().map(|m| m.permissions());
+        if old.as_ref().is_some_and(std::fs::Permissions::readonly) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
+        let mut file = dir.new_file(&tmp)?;
+        let one = Staged {
+            dir,
+            tmp,
+            name,
+            rel,
+            was: page.map(|p| p.text.as_str()),
+            placed: false,
+        };
+        file.write_all(a.content.as_bytes())?;
+        if let Some(old) = old {
+            file.set_permissions(old)?;
+        }
+        file.sync_data()?;
+        drop(file);
+        staged.push(one);
+    }
+    for one in &staged {
+        one.check(root)?;
+    }
+    let mut written = Vec::with_capacity(staged.len());
+    for one in &mut staged {
+        // Again right before the rename: an agent or an editor may have
+        // written it while the ones before were put in place.
+        one.check(root)?;
+        one.place()?;
+        written.push(one.rel.clone());
+    }
+    Ok(written)
+}
+
+/// `path` under the project folder, as a `Write` call names it.
+pub(crate) fn full_path(root: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .map(OsStr::new)
+        .fold(root.to_path_buf(), |at, seg| at.join(seg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::artifact::extract;
+
+    fn page(identifier: &str, content: &str) -> Vec<Artifact> {
+        extract(&format!(
+            "<artifact identifier=\"{identifier}\" type=\"text/html\">{content}</artifact>"
+        ))
+    }
+
+    fn sent(path: &str, identifier: &str, text: &str) -> SentPage {
+        SentPage {
+            path: path.into(),
+            identifier: identifier.into(),
+            block_name: format!("{identifier}.html"),
+            text: text.into(),
+        }
+    }
+
+    fn code(res: Result<Vec<String>, WriteError>) -> &'static str {
+        match res {
+            Err(WriteError::Refused(r)) => r.code,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_page_is_replaced_only_while_it_holds_what_was_sent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("index.html"), "old").unwrap();
+        let shown = [sent("index.html", "index", "old")];
+        assert_eq!(
+            write(root, &page("index", "new"), &shown).unwrap(),
+            ["index.html"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("index.html")).unwrap(),
+            "new"
+        );
+        // It holds "new" now, the model saw "old".
+        assert_eq!(
+            code(write(root, &page("index", "newer"), &shown)),
+            PAGE_CHANGED_CODE
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("index.html")).unwrap(),
+            "new"
+        );
+        std::fs::remove_file(root.join("index.html")).unwrap();
+        assert_eq!(
+            code(write(root, &page("index", "newer"), &shown)),
+            PAGE_CHANGED_CODE
+        );
+        assert!(names(root).is_empty(), "no temp file stays");
+    }
+
+    #[test]
+    fn a_page_not_sent_is_kept_and_nothing_else_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("About.html"), "mine").unwrap();
+        let mut both = page("index", "new");
+        both.extend(page("about", "blind"));
+        assert_eq!(code(write(root, &both, &[])), PAGE_NOT_SENT_CODE);
+        assert_eq!(names(root), ["About.html"]);
+        assert_eq!(
+            std::fs::read_to_string(root.join("About.html")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[test]
+    fn a_page_in_a_folder_is_replaced_where_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("site")).unwrap();
+        std::fs::write(root.join("site/My Page.htm"), "old").unwrap();
+        let shown = [sent("site/My Page.htm", "my-page", "old")];
+        assert_eq!(
+            write(root, &page("my-page", "new"), &shown).unwrap(),
+            ["site/My Page.htm"]
+        );
+        // By its path, as a model may name it.
+        let shown = [sent("site/My Page.htm", "my-page", "new")];
+        assert_eq!(
+            write(root, &page("site/My Page.htm", "newer"), &shown).unwrap(),
+            ["site/My Page.htm"]
+        );
+        assert_eq!(names(root), ["site"]);
+        assert_eq!(names(&root.join("site")), ["My Page.htm"]);
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_sent_is_not_a_missing_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert_eq!(read_page(root, "index.html"), PageRead::Missing);
+        let limit = usize::try_from(MAX_PAGE_BYTES).unwrap();
+        std::fs::write(root.join("index.html"), "x".repeat(limit)).unwrap();
+        assert!(matches!(read_page(root, "index.html"), PageRead::Text(_)));
+        std::fs::write(root.join("index.html"), "x".repeat(limit + 1)).unwrap();
+        assert_eq!(read_page(root, "index.html"), PageRead::TooLarge);
+        std::fs::write(root.join("index.html"), [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(read_page(root, "index.html"), PageRead::Unreadable);
+        std::fs::remove_file(root.join("index.html")).unwrap();
+        std::fs::create_dir(root.join("index.html")).unwrap();
+        assert_eq!(read_page(root, "index.html"), PageRead::Unreadable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_page_keeps_its_permissions_and_a_read_only_one_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.html");
+        let chmod =
+            |m| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+        std::fs::write(&path, "old").unwrap();
+        chmod(0o640);
+        let put = |was: &str| {
+            let shown = [sent("index.html", "index", was)];
+            write(tmp.path(), &page("index", "new"), &shown)
+        };
+        put("old").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+        chmod(0o440);
+        assert!(matches!(put("new"), Err(WriteError::Io(_))));
+        assert_eq!(names(tmp.path()), ["index.html"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn neither_reads_nor_writes_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("index.html"), "keep me").unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let link = |to: &Path, at: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        link(&outside.join("index.html"), "index.html");
+        link(&outside, "site");
+        for rel in ["index.html", "site/index.html"] {
+            assert_eq!(read_page(&root, rel), PageRead::Unreadable, "{rel}");
+        }
+        assert_eq!(
+            code(write(&root, &page("index", "new"), &[])),
+            PAGE_NOT_SENT_CODE
+        );
+        let shown = [sent("site/index.html", "index", "keep me")];
+        assert!(write(&root, &page("index", "new"), &shown).is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("index.html")).unwrap(),
+            "keep me"
+        );
+        assert_eq!(names(&outside), ["index.html"]);
+    }
+}

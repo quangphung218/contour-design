@@ -38,6 +38,7 @@ pub fn launch_spec(
         env,
         project_id: None,
         byok: None,
+        pages: od_runtime::pages::Pages::default(),
         mcp: od_runtime::McpLaunch::default(),
         next_step_key: None,
     }

@@ -325,6 +325,7 @@ async fn test_agent(
         env,
         project_id: None,
         byok,
+        pages: od_runtime::pages::Pages::default(),
         mcp: McpLaunch::default(),
         next_step_key: None,
     });

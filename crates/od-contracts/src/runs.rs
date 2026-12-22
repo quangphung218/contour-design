@@ -195,6 +195,27 @@ pub const DAEMON_RESTART_CODE: &str = "DAEMON_RESTART";
 /// when the turn is opened again (QA-114).
 pub const APP_QUIT_CODE: &str = "APP_QUIT";
 
+/// `error.code` of a run whose answer stopped at the model's output limit
+/// (#660). No file is written from a part of an answer.
+pub const OUTPUT_LIMIT_CODE: &str = "OUTPUT_LIMIT";
+
+/// `error.code` of a run whose provider ended the answer before it was
+/// complete (#660).
+pub const REPLY_CUT_CODE: &str = "REPLY_CUT";
+
+/// `error.code` of an API-key run that would replace a page too large to
+/// send to the model (#659); `params`: the page. So are the three below.
+pub const PAGE_TOO_LARGE_CODE: &str = "PAGE_TOO_LARGE";
+
+/// The page cannot be read (a link, no permission, not UTF-8 text).
+pub const PAGE_UNREADABLE_CODE: &str = "PAGE_UNREADABLE";
+
+/// The page changed while the model answered.
+pub const PAGE_CHANGED_CODE: &str = "PAGE_CHANGED";
+
+/// The answer names a page of the project the model was not sent.
+pub const PAGE_NOT_SENT_CODE: &str = "PAGE_NOT_SENT";
+
 /// Why a run failed, as surfaced on `end.failureCategory`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -252,6 +273,12 @@ pub struct RunEndPayload {
     pub failure_category: Option<FailureCategory>,
     #[serde(default)]
     pub error: Option<String>,
+    /// The `code` and `params` of the [`RunErrorPayload`] it ended on, for
+    /// the UI to word `error` in the user's language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_params: Vec<String>,
 }
 
 /// `error` payload.
@@ -260,6 +287,9 @@ pub struct RunErrorPayload {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// What the text of `code` names (a file), in its order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
 }
 
 /// `stdout` / `stderr` payload.

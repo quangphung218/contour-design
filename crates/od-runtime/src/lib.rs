@@ -19,6 +19,7 @@ pub mod env;
 pub mod guard;
 pub mod in_flight;
 pub mod login_path;
+pub mod pages;
 pub mod parse;
 pub mod process;
 pub mod stage;

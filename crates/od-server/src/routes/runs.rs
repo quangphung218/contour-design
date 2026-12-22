@@ -2,6 +2,7 @@
 //! list; agent detection.
 
 use crate::error::{ApiErr, ApiJson, ApiResult};
+use crate::routes::byok_pages;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -277,6 +278,8 @@ async fn end_unlaunched(
         retryable: false,
         failure_category,
         error: error.map(str::to_owned),
+        error_code: None,
+        error_params: Vec::new(),
     });
     // Only now: until the run is terminal a shutdown must find the Stop.
     state.runs.pending_cancels().remove(run.id());
@@ -354,6 +357,8 @@ struct Prepared {
     critique: bool,
     /// The prompt asks the agent to look at its render (`--look`).
     look: bool,
+    /// The pages an API-key run was sent.
+    pages: od_runtime::pages::Pages,
 }
 
 /// Design Jury for this run (spec 1.5): a skill that requires it or opts
@@ -482,7 +487,7 @@ async fn prepare_and_launch(
     let prepared = state
         .blocking(move |s| {
             let root = s.project_root(&project2)?;
-            let cwd = root.dir;
+            let cwd = root.dir.clone();
             let prior = s.list_messages(&conversation)?;
             s.begin_turn(&NewTurn {
                 conversation_id: &conversation,
@@ -596,6 +601,12 @@ async fn prepare_and_launch(
                 reads_images: look,
             });
             let critique = critique.is_some() && session_mode == od_contracts::SessionMode::Design;
+            let is_api_run = def.stream_format == od_runtime::def::StreamFormat::Byok;
+            let instructions = if is_api_run {
+                prompt::without_image_reading(&instructions)
+            } else {
+                instructions
+            };
             let stable_hash = prompt::stable_hash(&instructions);
             let cwd_str = cwd.to_string_lossy().into_owned();
 
@@ -607,16 +618,48 @@ async fn prepare_and_launch(
                     && st.cwd.as_deref() == Some(cwd_str.as_str())
                     && st.last_message_id == latest
             });
+            // An API-key model reads no file: it gets the pages as they are
+            // on the disk now, once (#659).
+            let shown = if is_api_run {
+                let entry = project2.metadata.as_ref();
+                byok_pages::for_turn(
+                    &root,
+                    entry.and_then(|m| m.entry_file.as_deref()),
+                    &req2,
+                    &byok_pages::answered(&prior),
+                    // Ask and Plan replace no page.
+                    session_mode == od_contracts::SessionMode::Design,
+                )
+            } else {
+                byok_pages::TurnPages::default()
+            };
             // A keep turn's row (#602) is no agent's turn and tells the
             // agent nothing: as after an undo, it reads the files as they
             // are. Its role is not `assistant`, so `latest` (the resume
             // key) never names it either.
-            let turns: Vec<TranscriptTurn<'_>> = prior
+            let said: Vec<(bool, std::borrow::Cow<'_, str>)> = prior
                 .iter()
                 .filter(|m| m.role != MessageRole::Keep)
-                .map(|m| TranscriptTurn {
-                    assistant: m.role == MessageRole::Assistant,
-                    content: &m.content,
+                .map(|m| {
+                    let assistant = m.role == MessageRole::Assistant;
+                    let content = if assistant {
+                        // Before the transcript cuts a long message: a cut
+                        // block could not be told from prose.
+                        od_contracts::artifact::replace_blocks(&m.content, |name| {
+                            let page = shown.of_block(name)?;
+                            Some(format!("[An earlier version of {page} was here.]"))
+                        })
+                    } else {
+                        m.content.as_str().into()
+                    };
+                    (assistant, content)
+                })
+                .collect();
+            let turns: Vec<TranscriptTurn<'_>> = said
+                .iter()
+                .map(|(assistant, content)| TranscriptTurn {
+                    assistant: *assistant,
+                    content,
                 })
                 .collect();
             let transcript = prompt::transcript(&turns);
@@ -628,10 +671,15 @@ async fn prepare_and_launch(
                 &req2.comment_attachments,
             )?;
             let request = prompt::with_comment_attachments(&req2.message, &sent);
-            let turn = prompt::next_steps_block(&next_step_key, req2.locale.as_deref());
+            let mut turn = prompt::next_steps_block(&next_step_key, req2.locale.as_deref());
+            if is_api_run {
+                let key = uuid::Uuid::new_v4().simple().to_string();
+                let block = prompt::api_run_block(&key, &shown.shown(), &shown.not_shown);
+                turn = format!("{block}\n\n---\n{turn}");
+            }
             let full = prompt::compose_user_message(
                 Some(&instructions),
-                Some(&cwd_str),
+                (!is_api_run).then_some(cwd_str.as_str()),
                 Some(&transcript),
                 Some(&turn),
                 &request,
@@ -687,6 +735,7 @@ async fn prepare_and_launch(
                 byok,
                 critique,
                 look,
+                pages: shown.pages,
             })
         })
         .await?;
@@ -764,6 +813,7 @@ async fn prepare_and_launch(
                 env,
                 project_id: Some(project.id.clone()),
                 byok: prepared.byok,
+                pages: prepared.pages,
                 mcp: mcp.launch,
                 next_step_key: Some(key_for_launch),
             }))
