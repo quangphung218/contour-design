@@ -152,10 +152,34 @@ async fn a_draft_image_ships_only_once_a_comment_takes_it() {
         "not copied by Duplicate: {dup}"
     );
 
+    // A page whose script loads it: the HTML export does not name it.
+    let script = format!("<script>new Image().src = '{img}'</script>");
+    let res = d
+        .post(
+            &format!("/api/projects/{project}/files"),
+            &json!({"name": "script.html", "content": script}),
+        )
+        .await;
+    assert_eq!(res.status().as_u16(), 200);
+    let missing = async || {
+        let res = d
+            .post(
+                &format!("/api/projects/{project}/export/html"),
+                &json!({"fileName": "script.html"}),
+            )
+            .await;
+        assert_eq!(res.status().as_u16(), 200);
+        res.headers()
+            .get(od_contracts::missing_files::HEADER)
+            .map(|v| v.to_str().unwrap().to_owned())
+    };
+    assert_eq!(missing().await, None, "not named by an HTML export");
+
     assert_eq!(
         comment(&d, &project, &conversation, "index.html", &[&img]).await,
         200
     );
+    assert!(missing().await.unwrap().contains(&img));
     assert!(
         zip_names(&d, &project).await.contains(&img),
         "the comment's now"

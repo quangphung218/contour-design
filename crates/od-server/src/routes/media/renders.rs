@@ -14,9 +14,10 @@
 //! A film downloaded (not saved into the project) is kept too, in
 //! `mp4-cache/` of the data folder, by its key and this app's version: an
 //! export of the same source again hands it over (perf 01/12: 22.5 s → a
-//! file read). The renderer loads nothing but the bundled page
-//! (`od-render-cdp` `only_allow`), so the key holds every asset the film
-//! uses. The folder is kept under [`FILM_CACHE_BYTES`], the film used
+//! file read). The key holds every asset the film uses: the renderer loads
+//! nothing but the bundled page and what its scripts ask of the project
+//! (`od-render-cdp` `gate`), and a film that asked for such a file gets no
+//! key (`Scratch::is_whole`), so it is rendered each time. The folder is kept under [`FILM_CACHE_BYTES`], the film used
 //! longest ago going first; films of a deleted project stay until then.
 
 use crate::cas::tag_of;
@@ -34,7 +35,8 @@ use std::time::{Duration, SystemTime};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Record {
     /// [`render_key`] of the render that wrote it; `None` when what it
-    /// mixed is not known for sure (a track changed during the render):
+    /// shows or mixes is not known for sure (a script loaded project files,
+    /// a track changed during the render):
     /// still a film of `source`, never handed over.
     #[serde(default)]
     pub key: Option<String>,
@@ -52,6 +54,7 @@ type Book = BTreeMap<String, Record>;
 static BOOK_LOCK: Mutex<()> = Mutex::new(());
 
 /// The key of a render: what decides every frame and sample of the film.
+/// `v2`: films of `v1` lack the pictures their scripts load (#661).
 /// `html_sha` is the sha256 of the bundled page the renderer loads (all
 /// scripts, styles and images inlined); `audio` is [`audio_digest`].
 pub(crate) fn render_key(html_sha: &str, fps: u32, comp: &Composition, audio: &str) -> String {
@@ -60,7 +63,7 @@ pub(crate) fn render_key(html_sha: &str, fps: u32, comp: &Composition, audio: &s
         .map_or_else(|| "measured".to_owned(), |ms| ms.to_string());
     tag_of(
         format!(
-            "od-mp4-render v1\nhtml {html_sha}\nfps {fps}\nsize {}x{}\nduration {duration}\naudio {audio}\n",
+            "od-mp4-render v2\nhtml {html_sha}\nfps {fps}\nsize {}x{}\nduration {duration}\naudio {audio}\n",
             comp.width, comp.height
         )
         .as_bytes(),
@@ -429,7 +432,7 @@ mod tests {
         // The films recorded in a project are handed over after an update.
         assert_eq!(
             render_key("aa", 30, &comp(), "none"),
-            "20bab0acff6adf8694cac8f7c9bd81ccf31ef6de7613953b04d624c71eeb6550"
+            "a3269a16d1fe4c310f5ba1fd4b2b9b1e92709f4acb7550f90ea407a52c26ae29"
         );
     }
     use od_export::hyperframes::Composition;

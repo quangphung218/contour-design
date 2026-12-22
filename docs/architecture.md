@@ -41,7 +41,7 @@ Guards between them:
 | `od-content` | index of skills, templates, design systems, craft, plugins; prompt assembly | contracts, fs |
 | `od-fs` | file access in folders an agent can write: no link followed, no FIFO waited on (`nofollow`); one lock per user root, tagged read and compare-and-write, crash-safe remove and put of a tree (install, replace, restore) and start-up `recover` (`user_store`); a user's file or folder moved to the system trash, no link followed (`trash`, #449) | none |
 | `od-preview` | bridge injection, CSP, preview scopes, file watcher events, lint | contracts, render-cdp, store |
-| `od-export` | browser-free export (HTML, ZIP, PDF/PPTX from images), `Renderer` trait | none |
+| `od-export` | browser-free export (HTML, ZIP, PDF/PPTX from images), `Renderer` trait | contracts |
 | `od-render-cdp` | `Renderer` over CDP with the installed Chrome; ffmpeg | export |
 | `od-term` | PTY terminal tabs | job |
 | `od-automation` | local cron routines | none |
@@ -144,6 +144,11 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
   → `open_for` → `crates/od-render-cdp/src/warm.rs:Pool::lease` (the browser kept running, or
   `Session::launch` (`find_chrome`)). Then `Session::open` makes a browser context and tab of the export's own.
   The browser quits after 60 s without an export, and on `AppState::shutdown`.
+- A project file that a script of the page loads: Chrome opens no file but the page.
+  `crates/od-render-cdp/src/gate.rs:Gate` stops the request. The server reads the file from the project
+  (`crates/od-server/src/routes/export/mod.rs:LiveSource`), and the gate answers with its bytes.
+- A standalone HTML file cannot hold what scripts load. `crates/od-export/src/script_refs.rs` finds those files,
+  and the `x-od-missing-files` header names them for the toast and `od export`.
 
 ## State: where it lives, who writes it
 

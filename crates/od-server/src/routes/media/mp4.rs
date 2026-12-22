@@ -56,7 +56,8 @@ fn bad(code: ErrorCode, status: StatusCode, message: impl Into<String>) -> Expor
 /// mixed into one AAC stream as long as the captured film; none leaves
 /// the MP4 picture only. Also the film's [`renders::render_key`]: `None`
 /// when an audio track could not be read or changed during the render, so
-/// what was mixed is not known for sure.
+/// what was mixed is not known for sure, and when the page's scripts asked
+/// for project files, which the key does not hold (#661).
 ///
 /// # Errors
 /// Renderer and ffmpeg failures, I/O.
@@ -100,7 +101,7 @@ pub(crate) async fn render_mp4(
     }
     let sound_after = audio_now(audio).await;
     let key = sound_before
-        .filter(|before| sound_after.as_ref() == Some(before))
+        .filter(|before| sound_after.as_ref() == Some(before) && scratch.is_whole())
         .map(|sound| renders::render_key(&scratch.html_sha, fps, comp, &sound));
     Ok(Rendered {
         bytes,
