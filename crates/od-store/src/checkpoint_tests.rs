@@ -945,60 +945,241 @@ fn a_project_deleted_while_its_checkpoint_is_taken_waits_for_it() {
     }
 }
 
+/// Holds this thread's [`clock`] until dropped: only [`pass`] moves it.
+struct HeldClock;
+
+impl HeldClock {
+    fn new() -> Self {
+        CLOCK.with(|c| c.set(Some(Instant::now())));
+        Self
+    }
+}
+
+impl Drop for HeldClock {
+    fn drop(&mut self) {
+        CLOCK.with(|c| c.set(None));
+    }
+}
+
+/// The names the project's baseline holds.
+fn in_baseline(c: &Case) -> Vec<String> {
+    let mut names: Vec<String> = read_baseline(&c.ck())
+        .files
+        .into_iter()
+        .map(|e| e.path)
+        .collect();
+    names.sort();
+    names
+}
+
+/// A project whose id is no plain name has no store in the data folder:
+/// it is refused before the old store in its folder is looked at, so
+/// `located` never reads that one unasked for the mark (#655). No such row
+/// is made by the app; one written by hand, its folder opened by another
+/// project whose agent planted a record there.
+#[test]
+fn a_project_with_no_plain_id_reads_no_old_store() {
+    let folder = unwrap(tempfile::tempdir());
+    let mut c = Case::with(Some(folder.path()));
+    c.put("a.css", b"a{}");
+    let run = c.begin();
+    c.put("a.css", b"b{}");
+    c.end(&run);
+    // One still running, as a daemon that died leaves it.
+    let cut = c.begin();
+    forget_open(&c.dir, &cut);
+    c.make_legacy();
+    let planted = c.dir.join(CHECKPOINT_ROOT).join(TURNS);
+    let planted = planted.join(format!("{cut}.json"));
+    let was = unwrap(fs::read(&planted));
+    unwrap(c.store.with_conn(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+        conn.execute("UPDATE projects SET id = 'a/b' WHERE id = ?1", [&c.project])?;
+        conn.execute(
+            "UPDATE conversations SET project_id = 'a/b' WHERE project_id = ?1",
+            [&c.project],
+        )?;
+        Ok(())
+    }));
+    assert_eq!(unwrap(c.store.project_of_run(&run)), "a/b");
+    assert!(c.store.store_of("a/b").is_none());
+    let point = Point {
+        run_id: run.clone(),
+        side: PointSide::Before,
+    };
+    let refused = |what: &str, err: Option<StoreError>| {
+        assert!(
+            matches!(err, Some(StoreError::ProjectNotFound)),
+            "{what}: {err:?}"
+        );
+    };
+    let s = &c.store;
+    refused("turn_checkpoint", s.turn_checkpoint(&run).err());
+    refused("changed", s.turn_checkpoint_changed(&run).err());
+    refused("side", s.turn_side_file(&run, "a.css", false).err());
+    refused("points", s.turn_points(&run).err());
+    refused("point", s.points_diff(&run, &point, &point).err());
+    refused("plan", s.keep_point_plan(&run, &point).err());
+    refused("keep", s.keep_point(&run, &point, None).err());
+    refused("undo", s.undo_turn(&run, None).err());
+    s.settle_interrupted_checkpoint(&cut);
+    assert_eq!(unwrap(fs::read(&planted)), was, "the start-up wrote there");
+    assert_eq!(c.read("a.css").as_deref(), Some(&b"b{}"[..]));
+}
+
 /// A project whose start does not fit in the budget gets a checkpoint in
 /// a few turns: what each start read stays the baseline, the next reads
 /// the rest; no start reads past the budget (#525 🔴 2). Timed: the read
 /// and each blob's sync; not the one sync of the `objects` folder and the
-/// record writes after it.
+/// record writes after it. On a held clock: on a loaded Windows runner a
+/// start once spent its 400 real ms before its first new file.
 #[test]
 fn a_project_too_large_for_one_start_gets_its_checkpoint_in_a_few_turns() {
+    let _clock = HeldClock::new();
     let budget = Duration::from_millis(400);
+    let read_takes = Duration::from_millis(50);
     let mut c = Case::new();
     c.store = c.store.with_checkpoint_budget(budget);
     let names: Vec<String> = (0..30).map(|i| format!("f{i:02}.css")).collect();
     for name in &names {
         c.put(name, name.as_bytes());
         age(&c, name);
-        // Each file takes 50 ms to read: about 8 in one start.
-        read_hook::arm(&c.dir.join(name), || {
-            std::thread::sleep(Duration::from_millis(50));
-        });
+        read_hook::arm(&c.dir.join(name), move || pass(read_takes));
     }
-    // Each turn must add to the baseline; how many it reads depends on the
-    // machine (about 8 here, 2–3 on a loaded CI Mac), so the turns are many.
-    let mut got = None;
-    let mut read = read_baseline(&c.ck()).files.len();
-    for turn in 0..40 {
+    // 8 files of 50 ms fill 400 ms: 8, 16, 24, then all 30.
+    for turn in 0..4 {
         BUDGETED.with(|t| t.set(Duration::ZERO));
-        let at = Instant::now();
         let run = c.begin();
-        let took = at.elapsed();
         let spent = BUDGETED.with(std::cell::Cell::get);
         assert!(
-            spent < budget + Duration::from_secs(2),
-            "turn {turn}: the start read for {spent:?} ({took:?} with the lock, flush and writes)"
+            spent <= budget + read_takes,
+            "turn {turn}: the start read for {spent:?}, past its budget by more than one file"
         );
-        c.put(&format!("n{turn}.txt"), b"new");
+        c.put("new.txt", format!("{turn}").as_bytes());
         c.end(&run);
-        if unwrap(c.store.turn_checkpoint(&run)).state == CheckpointState::Done {
-            got = Some(turn);
-            break;
+        let cp = unwrap(c.store.turn_checkpoint(&run));
+        if turn < 3 {
+            assert_eq!(cp.state, CheckpointState::None, "turn {turn}");
+            assert_eq!(cp.reason.as_deref(), Some(NoCheckpoint::Slow.as_str()));
+            assert_eq!(in_baseline(&c), names[..8 * (turn + 1)], "turn {turn}");
+        } else {
+            assert_eq!(cp.state, CheckpointState::Done, "turn {turn}");
         }
-        let now = read_baseline(&c.ck()).files.len();
-        assert!(
-            now > read,
-            "turn {turn}: the baseline stayed at {read} files"
-        );
-        read = now;
     }
     for name in &names {
         read_hook::disarm(&c.dir.join(name));
     }
-    let got = got.unwrap_or_else(|| panic!("no checkpoint in 40 turns"));
-    assert!(
-        got >= 1,
-        "one start read all 30: the test no longer needs turns"
-    );
+}
+
+/// A start cut short keeps every file the baseline holds that did not
+/// change, those after the file it stopped at too: else a turn that
+/// changes a slow file early in name order makes a large project start
+/// over, and it never gets a checkpoint.
+#[test]
+fn a_start_cut_short_keeps_what_earlier_starts_read() {
+    let _clock = HeldClock::new();
+    let mut c = Case::new();
+    c.store = c.store.with_checkpoint_budget(Duration::from_millis(400));
+    let names: Vec<String> = (0..10).map(|i| format!("f{i:02}.css")).collect();
+    for name in &names {
+        c.put(name, name.as_bytes());
+        age(&c, name);
+    }
+    let run = c.begin();
+    c.end(&run);
+    assert_eq!(in_baseline(&c), names);
+    // Two files change, each 300 ms to read: one start reads the first.
+    for name in &names[..2] {
+        c.put(name, b"changed since");
+        age(&c, name);
+        read_hook::arm(&c.dir.join(name), || pass(Duration::from_millis(300)));
+    }
+    let run = c.begin();
+    c.end(&run);
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(cp.state, CheckpointState::None, "both fit: nothing is cut");
+    let mut kept = names.clone();
+    kept.remove(1);
+    assert_eq!(in_baseline(&c), kept, "only the file not read is missing");
+    // The next start reads that one alone.
+    let run = c.begin();
+    c.put("f05.css", b"by the turn");
+    c.end(&run);
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(cp.state, CheckpointState::Done, "{:?}", cp.reason);
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("f05.css").as_deref(), Some(&b"f05.css"[..]));
+    for name in &names[..2] {
+        read_hook::disarm(&c.dir.join(name));
+    }
+}
+
+/// A start cut short keeps no file whose stamp cannot be trusted (changed
+/// within 2 s of the baseline, a disk with coarse times): saved again under
+/// the new baseline's later time its old digest would pass for the file's,
+/// and an Undo would put back other bytes.
+#[test]
+fn a_start_cut_short_keeps_no_file_with_a_stamp_not_to_be_trusted() {
+    let _clock = HeldClock::new();
+    let mut c = Case::new();
+    c.store = c.store.with_checkpoint_budget(Duration::from_millis(400));
+    c.put("aged.css", b"a{}");
+    age(&c, "aged.css");
+    c.put("fresh.css", b"b{}");
+    let run = c.begin();
+    c.end(&run);
+    assert_eq!(in_baseline(&c), ["aged.css", "fresh.css"]);
+    WALK_TAKES.with(|t| t.set(Duration::from_secs(1)));
+    let run = c.begin();
+    WALK_TAKES.with(|t| t.set(Duration::ZERO));
+    c.end(&run);
+    assert_eq!(in_baseline(&c), ["aged.css"]);
+}
+
+/// Out of time before the first file (a slow walk, a machine that stood
+/// still), a start loses nothing the baseline holds, but a file changed
+/// since: its old bytes are not what the project holds.
+#[test]
+fn a_start_out_of_time_at_once_loses_no_unchanged_file() {
+    let _clock = HeldClock::new();
+    let mut c = Case::new();
+    for name in ["a.css", "b.css", "c.css"] {
+        c.put(name, name.as_bytes());
+        age(&c, name);
+    }
+    let run = c.begin();
+    c.end(&run);
+    c.store = c.store.with_checkpoint_budget(Duration::from_millis(400));
+    // The walk is over the budget: no saved blob is looked at (one is gone
+    // here), so a start with no file to read has no checkpoint either.
+    let blob = unwrap(
+        read_baseline(&c.ck())
+            .files
+            .into_iter()
+            .find(|e| e.path == "b.css")
+            .ok_or("no b.css"),
+    )
+    .digest;
+    unwrap(fs::remove_file(c.ck().dir().join(OBJECTS).join(blob)));
+    WALK_TAKES.with(|t| t.set(Duration::from_secs(1)));
+    let run = c.begin();
+    c.end(&run);
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(cp.reason.as_deref(), Some(NoCheckpoint::Slow.as_str()));
+    assert_eq!(in_baseline(&c), ["a.css", "b.css", "c.css"]);
+    c.put("a.css", b"changed since");
+    let run = c.begin();
+    WALK_TAKES.with(|t| t.set(Duration::ZERO));
+    c.end(&run);
+    let cp = unwrap(c.store.turn_checkpoint(&run));
+    assert_eq!(cp.reason.as_deref(), Some(NoCheckpoint::Slow.as_str()));
+    assert_eq!(in_baseline(&c), ["b.css", "c.css"]);
+    // The next start in time reads again what has no blob.
+    let run = c.begin();
+    c.put("b.css", b"by the turn");
+    c.end(&run);
+    unwrap(c.store.undo_turn(&run, None));
+    assert_eq!(c.read("b.css").as_deref(), Some(&b"b.css"[..]));
 }
 
 /// A start that reads new files flushes `objects` once, before its record
@@ -1233,6 +1414,7 @@ fn a_sync_that_fails_keeps_the_checkpoint() {
 /// reads fewer files, and the next turns read the rest, as with a slow read.
 #[test]
 fn a_blobs_sync_is_spent_from_the_budget() {
+    let _clock = HeldClock::new();
     let budget = Duration::from_millis(400);
     let mut c = Case::new();
     c.store = c.store.with_checkpoint_budget(budget);
@@ -1253,10 +1435,10 @@ fn a_blobs_sync_is_spent_from_the_budget() {
         "20 syncs of 100 ms fit in 400 ms"
     );
     assert_eq!(cp.reason.as_deref(), Some(NoCheckpoint::Slow.as_str()));
+    // 0, 100 … 400 ms: the fifth is the last to start in the budget.
     let read = read_baseline(&c.ck()).files.len();
-    assert!((1..20).contains(&read), "{read} files read");
-    assert!(spent >= budget, "the syncs were not timed: {spent:?}");
-    assert!(spent < budget + Duration::from_secs(2), "{spent:?}");
+    assert_eq!(read, 5, "files read");
+    assert_eq!(spent, Duration::from_millis(500), "the syncs' time");
 }
 
 /// A blob a crash left short (not synced one by one) under its digest's

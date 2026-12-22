@@ -39,6 +39,8 @@ od-workspace-hack.workspace = true
 # Its own integration tests (`tests/`) build it with `test-trash`.
 od-store = { workspace = true, features = ["test-trash"] }
 od-testkit.workspace = true
+# `tests/legacy_store.rs` reads the code as tokens.
+proc-macro2 = "1.0.107"
 proptest.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
