@@ -117,6 +117,12 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "an HTML attribute name, not a file",
     ),
     (
+        "crates/od-export/src/script_refs.rs",
+        "l.eq_ignore_ascii_case(ext)",
+        Rule::FoldedCompare,
+        "a file extension in a fixed list (`png`), not a file",
+    ),
+    (
         "crates/od-preview/src/lint.rs",
         "a.eq_ignore_ascii_case(name)",
         Rule::FoldedCompare,

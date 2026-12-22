@@ -15,7 +15,7 @@ expect() {
 }
 
 expect "a crate and its direct dependents" "od-job od-mcp-client od-runtime od-term" crates/od-job/src/lib.rs
-expect "only direct dependents, not theirs" "od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio" crates/od-contracts/src/lib.rs
+expect "only direct dependents, not theirs" "od-cli od-content od-contracts od-export od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio" crates/od-contracts/src/lib.rs
 expect "a crate nothing depends on, and the crates whose UI scans read it" "od-ui od-ui-core od-ui-model" crates/od-ui/src/app.rs
 expect "od-ui-core: its dependents, and od-ui-model whose scan reads it" "od-ui od-ui-core od-ui-library od-ui-model od-ui-studio" crates/od-ui-core/src/api.rs
 expect "the desktop app" "od-desktop" apps/desktop/src/main.rs
@@ -50,7 +50,7 @@ guards="od-store:name_key od-server:it:cors_sites od-server:it:reference_downloa
 expect_ci "ci: od-ui pulls in only the crates whose UI scans read it, not od-store" \
   "packages=od-ui od-ui-core od-ui-model | doc-packages=od-ui od-ui-core od-ui-model | guards=$guards | macos-packages=od-ui od-ui-core od-ui-model" crates/od-ui/src/app.rs
 expect_ci "ci: od-contracts pulls in every crate that depends on it, however far (od-desktop); macOS only the direct ones" \
-  "packages=od-cli od-content od-contracts od-desktop od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio | doc-packages=od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio | guards= | macos-packages=od-cli od-content od-contracts od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio" \
+  "packages=od-cli od-content od-contracts od-desktop od-export od-mcp od-preview od-render-cdp od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio | doc-packages=od-cli od-content od-contracts od-export od-mcp od-preview od-render-cdp od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio | guards= | macos-packages=od-cli od-content od-contracts od-export od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio" \
   crates/od-contracts/src/lib.rs
 expect_ci "ci: od-store reaches od-desktop through od-server" \
   "packages=od-cli od-desktop od-mcp od-preview od-runtime od-server od-store | doc-packages=od-cli od-mcp od-preview od-runtime od-server od-store | guards= | macos-packages=od-cli od-desktop od-mcp od-preview od-runtime od-server od-store" \
