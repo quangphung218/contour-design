@@ -184,6 +184,7 @@ pub fn Presenter() -> impl IntoView {
                 BridgeMsg::SlideState {
                     active: i,
                     count: n,
+                    ..
                 },
             ) => {
                 let early = unannounced.get_value();

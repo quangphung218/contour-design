@@ -1746,7 +1746,7 @@ impl StudioCtx {
                     None => bridge::post_main(&pb::slide_state_request()),
                 }
             }
-            (Source::Main, BridgeMsg::SlideState { active, count }) => {
+            (Source::Main, BridgeMsg::SlideState { active, count, .. }) => {
                 let path = self.active_untracked();
                 // Every way the file reloads (live reload, a manual save, an
                 // upload, a restore) comes here: a report before this load's
