@@ -250,7 +250,13 @@ pub enum BridgeMsg {
     #[serde(rename = "od:export-fit")]
     ExportFit(ExportFit),
     #[serde(rename = "od:slide-state")]
-    SlideState { active: u32, count: u32 },
+    SlideState {
+        active: u32,
+        count: u32,
+        /// Of the [`Slide::asked`] this answers; none for any other move.
+        #[serde(default, rename = "requestId")]
+        request_id: Option<u32>,
+    },
     #[serde(rename = "od:esc")]
     Esc,
     #[serde(rename = "od:select")]
@@ -358,6 +364,15 @@ impl Slide {
         if let Some(i) = index {
             m["index"] = json!(i);
         }
+        m
+    }
+
+    /// [`Self::message`], answered by the `od:slide-state` with this
+    /// `request_id`.
+    #[must_use]
+    pub fn asked(self, request_id: u32) -> Value {
+        let mut m = self.message();
+        m["requestId"] = json!(request_id);
         m
     }
 }
@@ -513,7 +528,16 @@ mod tests {
             ),
             Some(BridgeMsg::SlideState {
                 active: 2,
-                count: 5
+                count: 5,
+                request_id: None
+            })
+        );
+        assert_eq!(
+            BridgeMsg::decode(r#"{"type":"od:slide-state","active":2,"count":5,"requestId":7}"#),
+            Some(BridgeMsg::SlideState {
+                active: 2,
+                count: 5,
+                request_id: Some(7)
             })
         );
         assert_eq!(
@@ -632,6 +656,10 @@ mod tests {
         assert_eq!(
             Slide::Go(4).message(),
             json!({"type": "od:slide", "action": "go", "index": 4, "protocolVersion": 1})
+        );
+        assert_eq!(
+            Slide::Go(4).asked(9),
+            json!({"type": "od:slide", "action": "go", "index": 4, "protocolVersion": 1, "requestId": 9})
         );
         assert_eq!(Slide::Next.message()["action"], "next");
         assert!(Slide::Next.message().get("index").is_none());
