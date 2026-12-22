@@ -730,6 +730,7 @@ ExportAudioTrack = 1 hangsáv
 ExportAudioTracks = {0} hangsáv
 ExportImageScaled = az oldal {0} px magas: a kép {1}%-ra kicsinyítve
 ExportImageCut = a kép {0} px-nél levágva (az oldal {1} px): a teljes oldalhoz exportáljon PDF-et
+ExportHtmlMissing = az oldal szkriptjei olyan fájlokat használnak, amelyek nincsenek ebben a HTML-fájlban: {0}. A megtartásukhoz exportáljon ZIP-et
 Handoff = Átadás
 HandoffOpenFolder = Projektmappa megnyitása
 HandoffCopyPrompt = Prompt másolása kódoló agentnek

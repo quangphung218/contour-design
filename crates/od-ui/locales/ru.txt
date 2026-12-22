@@ -730,6 +730,7 @@ ExportAudioTrack = 1 аудиодорожка
 ExportAudioTracks = аудиодорожек: {0}
 ExportImageScaled = высота страницы {0} px: изображение уменьшено до {1}%
 ExportImageCut = изображение обрезано на {0} px (страница {1} px): для всей страницы экспортируйте PDF
+ExportHtmlMissing = скрипты страницы используют файлы, которых нет в этом HTML-файле: {0}. Экспортируйте ZIP, чтобы сохранить их
 Handoff = Передача
 HandoffOpenFolder = Открыть папку проекта
 HandoffCopyPrompt = Скопировать промпт для кодового агента

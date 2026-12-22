@@ -822,7 +822,7 @@ try {
   const tryExport = async (testid, file) => {
     await page.locator('.tab', { hasText: file }).locator('.tab-name').click();
     await page.getByTestId('export').click();
-    await page.getByTestId(testid.startsWith('export-pptx') ? 'export-powerpoint' : 'export-image').click();
+    if (testid !== 'export-html') await page.getByTestId(testid.startsWith('export-pptx') ? 'export-powerpoint' : 'export-image').click();
     const dl = page.waitForEvent('download', { timeout: 60_000 }).catch(() => null);
     await page.getByTestId(testid).click();
     const status = page.getByTestId('export-status');
@@ -850,6 +850,21 @@ try {
     async () => /page is 30,379 px tall: image scaled to 66% to fit/.test(await page.getByTestId('export-status').textContent()),
     'the toast names the scale',
   );
+  // An HTML export names the project files its scripts load, which the file
+  // does not hold (#661); a page without such a script exports with no note.
+  const pageBefore = await fileText('index.html');
+  assert.match(await tryExport('export-html', 'index.html'), /^download index\.html/);
+  assert.doesNotMatch(await page.getByTestId('export-status').textContent(), /not in this HTML file/);
+  await write('img/menu.png', '<svg/>');
+  await write('index.html', `<!doctype html><h1 id="title">Tea house</h1><div id="menu"></div><script>menu.innerHTML = '<img src="img/menu.png">'</script>`);
+  assert.match(await tryExport('export-html', 'index.html'), /^download index\.html/);
+  await until(
+    async () => /files that are not in this HTML file: img\/menu\.png\. Export ZIP/.test(await page.getByTestId('export-status').textContent()),
+    'the toast names the file missing',
+  );
+  await write('index.html', pageBefore);
+  await fetch(`${BASE}/api/projects/${pid}/files/img%2Fmenu.png`, { method: 'DELETE' });
+  results.exportHtmlMissing = 'named';
   results.exportPptxEditable = await tryExport('export-pptx-editable', 'deck.html');
   results.exportPptxImages = await tryExport('export-pptx', 'deck.html');
   assert.ok(/download index\.webp|Chrome/.test(results.exportWebp), results.exportWebp);

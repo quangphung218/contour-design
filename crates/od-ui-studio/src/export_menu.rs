@@ -661,11 +661,12 @@ async fn run_export(
                 body["imageFormat"] = json!("webp");
             }
             // An MP4 says how many audio tracks it mixes; a long page's
-            // image whether it was scaled or cut (#450).
-            let header = if kind == "image" {
-                od_contracts::page_fit::HEADER
-            } else {
-                "x-od-audio-tracks"
+            // image whether it was scaled or cut (#450); an HTML file what
+            // its scripts load and it does not hold (#661).
+            let header = match kind {
+                "image" => od_contracts::page_fit::HEADER,
+                "html" => od_contracts::missing_files::HEADER,
+                _ => "x-od-audio-tracks",
             };
             api::post_bytes_with_header(&format!("{base}/export/{kind}"), &body, header).await
         }
@@ -688,10 +689,10 @@ async fn run_export(
     };
     match saved {
         Ok(Some(saved)) => {
-            let note = if matches!(format, Format::Png | Format::Jpeg | Format::Webp) {
-                page_fit_note(note_header.as_deref())
-            } else {
-                audio_note(note_header.and_then(|n| n.trim().parse().ok()))
+            let note = match format {
+                Format::Png | Format::Jpeg | Format::Webp => page_fit_note(note_header.as_deref()),
+                Format::Html => missing_files_note(note_header.as_deref()),
+                _ => audio_note(note_header.and_then(|n| n.trim().parse().ok())),
             };
             mark_exported(base).await;
             Some(Ok(format!("{}{note}", tf(T::Exported, &[&saved]))))
@@ -783,9 +784,26 @@ fn page_fit_note(header: Option<&str>) -> String {
     }
 }
 
+/// How many missing files the toast names; the rest is a count.
+const MISSING_NAMED: usize = 3;
+
+/// What the export toast adds when the page's scripts load project files an
+/// HTML export does not hold (#661): the
+/// [`od_contracts::missing_files::HEADER`] in words; nothing when absent.
+fn missing_files_note(header: Option<&str>) -> String {
+    use od_contracts::missing_files::MissingFiles;
+    header
+        .and_then(MissingFiles::parse)
+        .map_or_else(String::new, |m| {
+            format!(" · {}", tf(T::ExportHtmlMissing, &[&m.list(MISSING_NAMED)]))
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DesignMd, audio_note, design_md_state, page_fit_note, toast_expired};
+    use super::{
+        DesignMd, audio_note, design_md_state, missing_files_note, page_fit_note, toast_expired,
+    };
     use od_contracts::{FileKind, ProjectFile};
 
     fn file(path: &str, mtime: f64) -> ProjectFile {
@@ -875,6 +893,17 @@ mod tests {
         assert!(
             cut.contains("40,000 px") && cut.contains("100,000 px") && cut.contains("PDF"),
             "{cut}"
+        );
+    }
+
+    #[test]
+    fn an_html_export_names_the_files_it_does_not_hold() {
+        assert_eq!(missing_files_note(None), "");
+        assert_eq!(missing_files_note(Some("garbage")), "");
+        let note = missing_files_note(Some("total=5; files=img/tea.png,b.png,c.png,d.png"));
+        assert!(
+            note.contains("img/tea.png, b.png, c.png +2") && note.contains("ZIP"),
+            "{note}"
         );
     }
 
