@@ -226,8 +226,16 @@ async function shortNames(page, name, pid) {
     }
     await page.setViewportSize({ width: 1440, height: 900 });
   };
+  // ⋯ ends every card, also the one of a turn that wrote no file, which
+  // has no Compare and no Undo (#656 review).
+  await until(async () => (await page.locator('.turn-card').count()) === 3, `${name}: three turn cards`);
+  await atEachWindow('⋯ at the end of its card', () => page.locator('.turn-card').evaluateAll((cards) => {
+    const gaps = cards.map((card) => Math.round(card.getBoundingClientRect().right - card.querySelector('[data-testid="turn-more"]').getBoundingClientRect().right));
+    const actions = cards.map((card) => card.querySelectorAll('[data-testid="compare-turn"]').length);
+    return { ok: gaps.every((g) => g >= 0 && g <= 8) && actions.join() === '1,1,0', gaps, actions };
+  }));
   await atEachWindow('turn cards', () => page.locator('.turn-card').evaluateAll((cards) => {
-    const files = cards.map((card) => {
+    const files = cards.filter((card) => card.querySelector('.turn-card-file')).map((card) => {
       const file = card.querySelector('.turn-card-file');
       const [f, line, c] = [file, file.closest('.turn-card-sub'), card].map((e) => e.getBoundingClientRect());
       return {
@@ -237,10 +245,10 @@ async function shortNames(page, name, pid) {
     });
     return { ok: files.every((f) => f.whole && f.high <= 64), files };
   }));
-  // The bar is one row from 1024 px, the file column closed (#566).
+  // The bar is one row from `oneRow` px, the file column closed (#566).
   const names = (oneRow) => async (ww) => {
     const bar = await tabsDrawn(page);
-    return { ok: bar.tabs.every((t) => t.shown === t.name && (!t.active || t.inList)) && (!oneRow || ww < 1024 || bar.rows === 1), ...bar };
+    return { ok: bar.tabs.every((t) => t.shown === t.name && (!t.active || t.inList)) && (ww < oneRow || bar.rows === 1), ...bar };
   };
   const show = async (file) => {
     await openFiles(page);
@@ -252,21 +260,23 @@ async function shortNames(page, name, pid) {
   // `contact.html` beside `index.html`, then alone in the bar.
   await show('contact.html');
   assert.equal(await page.getByTestId('tab').count(), 2, `${name}: two tabs`);
-  await atEachWindow('two tabs', names(true));
+  await atEachWindow('two tabs', names(1024));
   await page.locator('.tab', { hasText: 'index.html' }).locator('.tab-close').click();
   await until(async () => (await page.getByTestId('tab').count()) === 1, `${name}: one tab`);
-  await atEachWindow('contact.html alone', names(true));
-  // The widest letters: Export may go to the second row for the name.
+  await atEachWindow('contact.html alone', names(1024));
+  // The widest letters: one row from 1100 px; at 1024 px Export may go to
+  // the second row for the name.
   await show('homepage.htm');
   await page.locator('.tab', { hasText: 'contact.html' }).locator('.tab-close').click();
   await until(async () => (await page.getByTestId('tab').count()) === 1, `${name}: homepage.htm alone`);
-  await atEachWindow('homepage.htm alone', names(false));
+  await atEachWindow('homepage.htm alone', names(1100));
   assert.deepEqual(cut, [], `${name}: short names cut`);
 }
 
 const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
 
-/** Two turns of the mock agent in project `pid`, then short-named pages and
+/** Three turns of the mock agent in project `pid` (one file, several, none),
+ *  then short-named pages and
  *  enough files for a count of two digits on the Files button. */
 async function seedTurns(pid) {
   const browser = await chromium.launch({ headless: true });
@@ -276,7 +286,7 @@ async function seedTurns(pid) {
     const composer = page.getByTestId('composer');
     await composer.waitFor({ timeout: 60_000 });
     const turns = page.getByTestId('assistant-msg');
-    for (const [i, text] of ['make the page', 'turnfiles please'].entries()) {
+    for (const [i, text] of ['make the page', 'turnfiles please', 'artifact-lint'].entries()) {
       await composer.fill(text);
       await composer.press('Enter');
       await until(async () => (await turns.count()) === i + 1 && (await turns.last().getAttribute('data-state')) === 'succeeded', `turn ${i + 1} done`, 30_000);
@@ -667,7 +677,7 @@ try {
     const r = await fetch(`${BASE}/api/projects/${pid}/files`, json({ name: file, content, overwrite: true }));
     assert.ok(r.ok, `write ${file}: ${r.status}`);
   }
-  // #653: a project with two finished turns, one file and several.
+  // #653: a project with three finished turns: one file, several, none.
   const turnsPid = (await (await fetch(`${BASE}/api/projects`, json({ name: 'Turns' }))).json()).project.id;
   await seedTurns(turnsPid);
   for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) await run(engine, name, pid, turnsPid);

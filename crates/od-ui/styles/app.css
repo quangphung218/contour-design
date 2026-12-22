@@ -1044,7 +1044,9 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
   .turn-result.turn-card { column-gap: var(--space-1); }
   .turn-card > .turn-thumb { width: 48px; height: 32px; }
   .turn-card > .turn-thumb .turn-thumb-frame { width: 2000%; height: 2000%; transform: scale(0.05); }
-  .turn-card > .turn-card-num { display: none; }
+  /* Empty but in its column: a card with no Compare put ⋯ there, in the
+     middle of the card (#656 review). */
+  .turn-card > .turn-card-num { visibility: hidden; font-size: 0; }
   .turn-card > .btn.small { padding-inline: var(--space-1-5); }
 }
 /* Undone: the preview dimmed, a dashed edge, the words in the tertiary
@@ -1353,7 +1355,13 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
    has room on one row, also with the wider letters of Linux. */
 @container preview (max-width: 960px) {
   .preview-top > .preview-head { gap: 2px; padding-left: 0; }
+  /* The buttons beside the tabs hold their own space; the tabs keep theirs
+     (the list takes its gap from the bar). */
+  .preview-top > .tabs { gap: 0; }
+  .preview-top .tab-list { gap: 2px; }
   .preview-top .tab-add { margin-left: 0; }
+  .preview-top .tab-list > .tab.short .tab-name { padding-right: 2px; }
+  .preview-top .files-count { padding: 0 3px; }
 }
 /* Narrow preview (1024 windows, chat wide): labels go, icons stay; the
    tool panels float over the page instead of squeezing it. */
