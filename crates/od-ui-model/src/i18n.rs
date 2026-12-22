@@ -1804,6 +1804,14 @@ messages! {
     ClearMarks => "Clear", "Bỏ chọn";
     RunFailed => "Failed", "Lỗi";
     RunFailedHint => "See the message above, then retry or check the agent in Settings.", "Xem thông báo ở trên, rồi thử lại hoặc kiểm tra agent trong Cài đặt.";
+    RunOutputLimit => "The answer was cut at the model's output limit, so no file was written. Ask for a shorter page, or choose a model with a higher limit.", "Câu trả lời bị cắt vì chạm giới hạn output của model nên không có file nào được ghi. Yêu cầu trang ngắn hơn, hoặc chọn model có giới hạn cao hơn.";
+    RunReplyCut => "The provider ended the answer before it was complete, so no file was written.", "Provider ngắt câu trả lời khi chưa xong nên không có file nào được ghi.";
+    RunPageTooLarge => "{0} is too large to send to the model, so Contour did not replace it. Split the page, or use a coding agent for it.", "{0} quá lớn để gửi cho model nên Contour không thay trang này. Tách nhỏ trang, hoặc dùng coding agent.";
+    RunPageUnreadable => "Contour cannot read {0} to send it to the model, so it did not replace the page.", "Contour không đọc được {0} để gửi cho model nên không thay trang này.";
+    RunPageChanged => "{0} changed while the model answered, so Contour kept your version. Retry to send the model the new one.", "{0} đã thay đổi trong lúc model trả lời nên Contour giữ bản của bạn. Bấm Thử lại để gửi bản mới cho model.";
+    RunPageNotSent => "The answer would replace {0}, which the model did not see, so Contour kept it. Name {0} in your message and send it again.", "Câu trả lời sẽ thay {0}, trang mà model chưa được xem, nên Contour giữ nguyên trang. Nêu tên {0} trong tin nhắn rồi gửi lại.";
+    ArtifactInAnswer => "Code in the answer: {0}", "Mã trong câu trả lời: {0}";
+    ArtifactNotSaved => "Not saved: {0}", "Chưa lưu: {0}";
     RunAppClosedHint => "Lost the connection to Contour, so this turn was cut off. Retry once it is back.", "Mất kết nối với Contour nên lượt này bị ngắt. Bấm Thử lại khi đã kết nối lại.";
     RunQuitHint => "Contour was quit while this turn ran, so it stopped here. Files it already wrote are kept.", "Contour đã thoát khi lượt này đang chạy nên lượt dừng tại đây. Các file đã ghi vẫn được giữ.";
     NextSteps => "Next", "Tiếp theo";

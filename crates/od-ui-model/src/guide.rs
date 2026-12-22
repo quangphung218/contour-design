@@ -107,10 +107,25 @@ pub fn activity(turn: &AssistantTurn) -> Activity {
     }
     match turn.blocks.last() {
         Some(Block::Tool(call)) if call.result.is_none() => tool_activity(call),
-        Some(Block::Text(text)) if !text.trim().is_empty() => Activity::Replying,
+        Some(Block::Text(text)) if !text.trim().is_empty() => {
+            page_in_reply(text).map_or(Activity::Replying, |(file, bytes)| Activity::Streaming {
+                file,
+                bytes,
+                edit: false,
+            })
+        }
         Some(Block::Thinking(_)) => Activity::Thinking,
         _ => Activity::Waiting,
     }
+}
+
+/// The file an `<artifact>` block still streaming at the end of `text`
+/// becomes, and its bytes so far: the chat hides the block, so this line is
+/// what shows that the page grows.
+fn page_in_reply(text: &str) -> Option<(String, u64)> {
+    let open = od_contracts::artifact::blocks(text).open?;
+    let bytes = text.len() - open.content?;
+    Some((open.file_name?, u64::try_from(bytes).unwrap_or(0)))
 }
 
 fn tool_activity(call: &crate::chat::ToolCall) -> Activity {
@@ -428,7 +443,8 @@ pub fn copy_text(turn: &AssistantTurn) -> String {
 
 fn asks_questions(turn: &AssistantTurn) -> bool {
     turn.blocks.iter().any(|b| match b {
-        Block::Text(text) => question_form::split(text)
+        // As the chat shows it: a form inside a page asks nothing here.
+        Block::Text(text) => question_form::split(&crate::chat::readable_prose(text))
             .iter()
             .any(|s| !matches!(s, question_form::Segment::Text(_))),
         _ => false,
@@ -443,6 +459,32 @@ fn is_page(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #663: the page a reply holds is hidden, so the status line says it
+    /// grows; a form inside it asks the user nothing.
+    #[test]
+    fn a_page_in_the_reply_is_told_as_a_file_being_written() {
+        let open = "Here.\n<artifact identifier=\"index\" type=\"text/html\"><h1>\u{e9}<question-form>{}</question-form>";
+        let turn = |text: &str| {
+            let mut t = AssistantTurn::new();
+            t.state = TurnState::Running;
+            t.blocks = vec![Block::Text(text.into())];
+            t
+        };
+        assert_eq!(
+            activity(&turn(open)),
+            Activity::Streaming {
+                file: "index.html".into(),
+                bytes: 39,
+                edit: false
+            }
+        );
+        let mut whole = turn(&format!("{open}</artifact> Done."));
+        assert_eq!(activity(&whole), Activity::Replying);
+        whole.state = TurnState::Succeeded;
+        assert!(!asks_questions(&whole));
+        assert_eq!(copy_text(&whole), "Here.\n\nDone.");
+    }
     use crate::chat::{Todo, ToolCall};
 
     fn turn(state: TurnState, blocks: Vec<Block>) -> AssistantTurn {

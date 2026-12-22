@@ -2021,6 +2021,8 @@ fn turn_and_run_ended_on_disk(data: &std::path::Path, run_id: &str, status: RunS
         retryable: false,
         failure_category: None,
         error: None,
+        error_code: None,
+        error_params: Vec::new(),
     });
     let state = store.data_dir().runs_dir().join(run_id).join("state.json");
     let text = std::fs::read_to_string(&state).unwrap();

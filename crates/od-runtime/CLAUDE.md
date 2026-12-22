@@ -75,6 +75,16 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    - `src/engine.rs::a_run_whose_task_panics_still_ends_failed`, `::a_panic_after_the_end_adds_nothing`,
      `::a_panic_with_the_agent_running_stops_its_group`
 
+11. An API-key run replaces only a page its request held, and only while the page holds those bytes (`src/pages.rs`, #659).
+   `LaunchSpec::pages` says what was sent, or that the run must end before the provider is asked. Every block is checked
+   before the first is written, and again right before its rename. Not through `od_store::files`: "Undo this turn" leaves what the app writes.
+   - `src/pages.rs::a_page_is_replaced_only_while_it_holds_what_was_sent`, `::a_page_not_sent_is_kept_and_nothing_else_is_written`,
+     `::a_page_saved_during_the_write_is_kept`,
+     `::neither_reads_nor_writes_through_a_link`, `../od-server/tests/byok_pages.rs`
+12. An API-key answer that did not come whole fails the run and writes no file (`src/byok.rs:SseDecoder::verdict`, #660):
+   the output limit, a body with no end, a block left open. The error has a `code` the UI words.
+   - `tests/engine_m6.rs::a_byok_answer_cut_short_fails_and_writes_no_file`, `::a_byok_answer_that_never_started_is_asked_again`
+
 ## Traps
 - An agent's shell can turn any project path into a link; writing through it changes files outside the project (#206).
 - An ACP agent that says `loadSession: false` (Gemini CLI 0.24) answers `session/load` with "Method not found";

@@ -321,6 +321,7 @@ pub async fn generate(
         env,
         project_id: None,
         byok: None,
+        pages: od_runtime::pages::Pages::default(),
         // A design system draft runs without the user's external MCP servers.
         mcp: McpLaunch::default(),
         next_step_key: None,

@@ -133,6 +133,15 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
       `tests/runs.rs::a_keep_row_tells_the_agent_nothing_and_keeps_its_session`,
       `tests/old_data_dir.rs::a_chat_from_before_keep_rows_opens_and_takes_one`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
 
+25. An API-key turn's request holds the pages it may replace as they are on the disk now, each once
+    (`src/routes/byok_pages.rs`, #659): earlier versions leave the transcript, never the stored message. The files
+    earlier answers wrote come from their `artifact-<n>` calls, never from the block's name (`about-us` wrote
+    `About Us.html`); a page named in the message is compared by `name_key`, in any folder. A Design turn ends before
+    the provider is asked only when the page it would replace cannot be sent, or none can; any other goes unsent.
+    - `tests/byok_pages.rs::a_page_changed_by_hand_since_the_last_turn_is_sent_as_it_is_now`,
+      `::a_page_that_cannot_be_sent_is_never_replaced`, `::a_page_and_its_stylesheet_are_replaced_together`,
+      `::the_next_turn_finds_the_page_the_last_one_wrote`, `::a_large_page_to_look_at_does_not_stop_the_turn`
+
 ## Traps
 - A refusal the user reads gets its own `ErrorCode` and `params` (`ApiErr::with`); the UI words it. A plain
   `bad_request(format!(…))` shows English in the translated UI. Never put a library's error text in `params`.

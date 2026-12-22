@@ -36,13 +36,32 @@ pub fn decode_frame(event: &str, data: &str) -> RunFrame {
             if e.code.as_deref() == Some(od_contracts::DAEMON_RESTART_CODE) {
                 RunFrame::AppClosed
             } else {
-                RunFrame::Error(e.message)
+                RunFrame::Error(error_text(e.code.as_deref(), &e.params, e.message))
             }
         }),
         "end" => serde_json::from_str(data).map(RunFrame::End),
         _ => return RunFrame::Ignored,
     };
     decoded.unwrap_or(RunFrame::Ignored)
+}
+
+/// What the user reads of a run's error: its `code` in their language
+/// (#659, #660), else the daemon's or agent's own `message`.
+fn error_text(code: Option<&str>, params: &[String], message: String) -> String {
+    use crate::i18n::{T, t, tf};
+    let page = |key| match params.first() {
+        Some(page) => tf(key, &[page]),
+        None => message.clone(),
+    };
+    match code {
+        Some(od_contracts::OUTPUT_LIMIT_CODE) => t(T::RunOutputLimit).to_owned(),
+        Some(od_contracts::REPLY_CUT_CODE) => t(T::RunReplyCut).to_owned(),
+        Some(od_contracts::PAGE_TOO_LARGE_CODE) => page(T::RunPageTooLarge),
+        Some(od_contracts::PAGE_UNREADABLE_CODE) => page(T::RunPageUnreadable),
+        Some(od_contracts::PAGE_CHANGED_CODE) => page(T::RunPageChanged),
+        Some(od_contracts::PAGE_NOT_SENT_CODE) => page(T::RunPageNotSent),
+        _ => message,
+    }
 }
 
 /// The error a run ended with, as the chat shows it. None for a run
@@ -56,7 +75,12 @@ pub fn end_error(end: &RunEndPayload) -> Option<String> {
     ) {
         return None;
     }
-    end.error.clone().filter(|e| !e.is_empty())
+    let error = end.error.clone().filter(|e| !e.is_empty())?;
+    Some(error_text(
+        end.error_code.as_deref(),
+        &end.error_params,
+        error,
+    ))
 }
 
 /// What a finished run's whole SSE log (`GET /api/runs/:id/events`) says
@@ -148,6 +172,30 @@ mod tests {
         );
         let ok = "event: end\ndata: {\"status\":\"succeeded\",\"code\":0,\"terminalAt\":1}\n\n";
         assert_eq!(run_record(ok), RunRecord::default());
+    }
+
+    /// #659, #660: the same words live (`error`, `end`) and from the log of
+    /// a turn reopened, in the user's language; the file is named.
+    #[test]
+    fn a_coded_error_is_worded_for_the_user() {
+        use crate::i18n::{T, t, tf};
+        let cases = [
+            ("OUTPUT_LIMIT", t(T::RunOutputLimit).to_owned()),
+            ("REPLY_CUT", t(T::RunReplyCut).to_owned()),
+            ("PAGE_TOO_LARGE", tf(T::RunPageTooLarge, &["a.html"])),
+            ("PAGE_UNREADABLE", tf(T::RunPageUnreadable, &["a.html"])),
+            ("PAGE_CHANGED", tf(T::RunPageChanged, &["a.html"])),
+            ("PAGE_NOT_SENT", tf(T::RunPageNotSent, &["a.html"])),
+            ("NEWER_CODE", "raw words".to_owned()),
+        ];
+        for (code, want) in cases {
+            let error = format!(r#"{{"message":"raw words","code":"{code}","params":["a.html"]}}"#);
+            assert_eq!(decode_frame("error", &error), RunFrame::Error(want.clone()));
+            let log = format!(
+                "event: end\ndata: {{\"status\":\"failed\",\"code\":null,\"terminalAt\":1,\"error\":\"raw words\",\"errorCode\":\"{code}\",\"errorParams\":[\"a.html\"]}}\n\n"
+            );
+            assert_eq!(run_record(&log).error, Some(want));
+        }
     }
 
     #[test]
