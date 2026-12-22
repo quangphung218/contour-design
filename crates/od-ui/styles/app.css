@@ -1367,7 +1367,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 }
 @container preview (max-width: 760px) {
   /* The file column open beside the chat (#566): Export is its icon, and
-     the size under the preview stands for the one beside Desktop. */
+     the width beside Desktop goes: the button's tip and name keep it (#658). */
   .preview-actions [data-testid="export"] .btn-label, .preview-head .device-width { display: none; }
   /* With the tool ⋯ on the bar, History goes into it: Export stays on the
      first row, at the right (#566 review). */

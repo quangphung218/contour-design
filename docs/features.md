@@ -168,7 +168,7 @@ The middle pane shows the design in a sandboxed iframe. The iframe reloads when 
 - **Preview / Code** toggle, with syntax highlighting.
 - Device sizes (Desktop, Tablet, Mobile), zoom, and reload.
   **Desktop** lays the page out at 1280 px. In a narrower pane, Contour scales the page down to fit, never up.
-  The line under the preview gives the layout size and the zoom.
+  The zoom button in the bar gives the zoom.
 - Screenshot to the clipboard or to the chat.
 - **Comment** mode: pin a comment on an element. Contour attaches it to the next turn.
   The Comments tab shows anchored, stale, and lost comments, with images.

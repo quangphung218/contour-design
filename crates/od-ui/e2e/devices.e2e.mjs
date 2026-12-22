@@ -102,8 +102,14 @@ async function inner(page) {
 }
 
 const device = (page, name) => page.getByRole('radiogroup', { name: 'Device' }).getByRole('radio', { name }).click();
-/** A `W × H` text shown under the bar, outside the frame: none (#658). */
-const renderSize = (page) => page.getByTestId('preview-pane').getByText(/\d{3,4} × \d{3,4}/).count();
+/** How many texts in the preview pane, outside the frame, say `W × H` (#658). */
+const renderSizeLines = (page) => page.getByTestId('preview-pane').getByText(/\d{3,4} × \d{3,4}/).count();
+/** The width in the Desktop button's name ("Desktop 1280"): the page's own. */
+const saysWidth = async (page) => {
+  const said = await page.getByRole('radiogroup', { name: 'Device' }).getByRole('radio', { name: /^Desktop/ }).getAttribute('aria-label');
+  const { w } = await inner(page);
+  return Math.abs(Number(said.replace('Desktop ', '')) - w) <= 1 || `"${said}" on a page ${w} px wide`;
+};
 /** The stage's content width: its padding and the side chat's gutter out. */
 const contentWidth = (page) => page.locator('.preview-stage').evaluate((el) => {
   const cs = getComputedStyle(el);
@@ -375,6 +381,7 @@ async function run(engine, name, pid, turnsPid) {
         await settled(page, w, `${dev} to settle`);
         assert.equal(await scrolls(page), false, `${name} ${ww}×${wh} ${dev}: the fitted frame overflows the stage`);
         assert.ok(Math.abs((await zoomLabel(page)) - (await drawn(page, w))) <= 1, `${name} ${ww}×${wh} ${dev}: the label is not the size drawn`);
+        assert.equal(await renderSizeLines(page), 0, `${name} ${ww}×${wh} ${dev}: a render size line (#658)`);
       }
       // Desktop: 1280 wide at least.
       await device(page, 'Desktop');
@@ -382,7 +389,7 @@ async function run(engine, name, pid, turnsPid) {
         const s = await inner(page);
         return s.w >= 1280 || `${s.w}×${s.h}`;
       }, `${name} ${ww}×${wh} Desktop: at least 1280 wide`);
-      assert.equal(await renderSize(page), 0, `${name} ${ww}×${wh}: a render size line (#658)`);
+      assert.equal(await renderSizeLines(page), 0, `${name} ${ww}×${wh}: a render size line (#658)`);
     }
 
     // --- #566: at 1360 × 860 with the chat open, Desktop lays out at 1280
@@ -408,6 +415,7 @@ async function run(engine, name, pid, turnsPid) {
       const s = await inner(page);
       return (stage >= 1280 && Math.abs(s.w - stage) <= 1 && (await zoomLabel(page)) === 100) || `${s.w} in ${stage}, ${await zoomLabel(page)}%`;
     }, `${name}: Desktop on a wide stage is the stage's width at 100%`);
+    await until(() => saysWidth(page), `${name}: the Desktop button says a wide stage's width`);
 
     // --- #566: the chat hidden, the side chat's button shows; #554: it is
     // not over the frame, Desktop or Tablet.
@@ -515,6 +523,8 @@ async function run(engine, name, pid, turnsPid) {
     await page.locator('[data-testid="file-row"][data-path="deck.html"]').click();
     await until(async () => (await page.getByTestId('deck-counter').textContent()) === '1 / 2', `${name}: deck ready`);
     await until(async () => { const s = await inner(page); return (s.w === 1920 && s.h === 1080) || `${s.w}×${s.h}`; }, `${name}: the deck's size`);
+    await until(() => saysWidth(page), `${name}: the Desktop button says the deck's width`);
+    assert.equal(await renderSizeLines(page), 0, `${name}: a render size line on a deck (#658)`);
     {
       // Scaled once, to the stage: the slide box fills its width or height.
       const [box, stage] = [await page.locator('.frame-zoom').boundingBox(), await page.locator('.preview-stage').boundingBox()];

@@ -10,7 +10,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Removed
 
-- Studio: the line below the preview about its render size and scale; the zoom button still shows the zoom (#658).
+- Studio: the line below the preview with its render size and scale; the zoom button still shows the zoom (#667).
 
 ### Fixed
 
