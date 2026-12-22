@@ -188,15 +188,21 @@ pub fn seed_draft(draft: &str, seed: &str) -> String {
 
 /// Assistant prose as the user reads it: without the Design Jury protocol,
 /// which the theater shows instead (`<CRITIQUE_RUN>` to its end, or to the
-/// end of the text while it still streams), and without the `<od-next>`
-/// markers, which the chips under the turn show.
+/// end of the text while it still streams), without the `<od-next>`
+/// markers, which the chips under the turn show, and without the
+/// `<artifact>` blocks, which become files (#663). The stored message keeps
+/// them all.
 #[must_use]
-pub fn readable_prose(text: &str) -> std::borrow::Cow<'_, str> {
+pub fn readable_prose<'a>(text: &'a str) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
-    match od_contracts::next_step::strip(text) {
-        Cow::Borrowed(t) => without_jury_protocol(t),
-        Cow::Owned(t) => Cow::Owned(without_jury_protocol(&t).into_owned()),
-    }
+    let then = |text: Cow<'a, str>, f: fn(&str) -> Cow<'_, str>| match text {
+        Cow::Borrowed(t) => f(t),
+        Cow::Owned(t) => Cow::Owned(f(&t).into_owned()),
+    };
+    // The blocks first: a page can hold the other markers as its own text.
+    let text = then(text.into(), od_contracts::artifact::strip);
+    let text = then(text, od_contracts::next_step::strip);
+    then(text, without_jury_protocol)
 }
 
 fn without_jury_protocol(text: &str) -> std::borrow::Cow<'_, str> {
@@ -484,6 +490,29 @@ impl AssistantTurn {
             // Usage, turn ends, raw lines, loop warnings: nothing to show.
             _ => {}
         }
+    }
+
+    /// The files the blocks of `text` name that this turn, now over, did
+    /// not write: an answer cut or stopped, a page it may not replace, an
+    /// agent whose blocks are no files. The chat hides the blocks, so it
+    /// offers their content here (name, content). The daemon writes every
+    /// block of an answer or none, each as a call `artifact-<n>`.
+    #[must_use]
+    pub fn unsaved_files(&self, text: &str) -> Vec<(String, String)> {
+        let written = |b: &Block| matches!(b, Block::Tool(c) if c.id.starts_with("artifact-"));
+        if self.state.is_live() || self.blocks.iter().any(written) {
+            return Vec::new();
+        }
+        let found = od_contracts::artifact::blocks(text);
+        let whole = found.whole.into_iter().map(|b| (b.file_name, b.content));
+        let open = found
+            .open
+            .and_then(|o| Some((o.file_name?, o.content?..text.len())));
+        whole
+            .chain(open)
+            .map(|(name, content)| (name, text[content].trim().to_owned()))
+            .filter(|(_, content)| !content.is_empty())
+            .collect()
     }
 
     /// All assistant prose, concatenated (for question forms and copy).
@@ -1601,6 +1630,65 @@ mod tests {
             "Make the logo bigger\nAdd a dark mode"
         );
         assert_eq!(seed_draft("  indented", "x"), "  indented\nx");
+    }
+
+    /// #663: a page in the answer never reads as chat text: while it
+    /// streams, when the turn is done, and when the project is opened again.
+    #[test]
+    fn an_artifact_block_never_shows_as_prose() {
+        let answer = "Here it is.\n<artifact identifier=\"index\" type=\"text/html\" title=\"T\"><!doctype html><h1>Hi</h1><question-form>x</question-form></artifact>\nTell me what to change.\n<od-next key=\"k1234567\" value=\"Add\"/>";
+        let prose = |turn: &AssistantTurn| match turn.blocks.as_slice() {
+            [Block::Text(text)] => readable_prose(text).into_owned(),
+            other => panic!("{other:?}"),
+        };
+        let mut turn = AssistantTurn::new();
+        for c in answer.chars() {
+            turn.apply(RunFrame::Agent(AgentEvent::TextDelta { delta: c.into() }));
+            let shown = prose(&turn);
+            for html in ["<artifact ", "doctype", "<h1", "question-form"] {
+                assert!(!shown.contains(html), "{shown:?}");
+            }
+        }
+        assert_eq!(prose(&turn), "Here it is.\n\nTell me what to change.");
+        let [Block::Text(kept)] = turn.blocks.as_slice() else {
+            panic!("one text block");
+        };
+        assert_eq!(kept, answer, "the turn keeps the block");
+    }
+
+    /// A block is hidden for good only when its file was written; else the
+    /// turn offers what it held.
+    #[test]
+    fn a_block_that_became_no_file_is_offered() {
+        let whole = "Hi <artifact identifier=\"index\" type=\"text/html\"><h1>A</h1></artifact>";
+        let cut = "Hi <artifact identifier=\"index\" type=\"text/html\"><h1>A";
+        let offers = |text: &str, state, written: bool| {
+            let mut t = AssistantTurn::new();
+            t.apply(RunFrame::Agent(AgentEvent::TextDelta {
+                delta: text.into(),
+            }));
+            if written {
+                t.apply(RunFrame::Agent(AgentEvent::ToolUse {
+                    id: "artifact-1".into(),
+                    name: "Write".into(),
+                    input: serde_json::json!({"file_path": "/p/index.html"}),
+                }));
+            }
+            t.state = state;
+            t.unsaved_files(text)
+        };
+        let page = |html: &str| vec![("index.html".to_owned(), html.to_owned())];
+        assert_eq!(offers(whole, TurnState::Running, false), []);
+        assert_eq!(offers(whole, TurnState::Succeeded, true), []);
+        assert_eq!(
+            offers(whole, TurnState::Succeeded, false),
+            page("<h1>A</h1>")
+        );
+        assert_eq!(offers(whole, TurnState::Failed, false), page("<h1>A</h1>"));
+        assert_eq!(offers(cut, TurnState::Running, false), []);
+        assert_eq!(offers(cut, TurnState::Failed, false), page("<h1>A"));
+        assert_eq!(offers(cut, TurnState::Canceled, false), page("<h1>A"));
+        assert_eq!(offers("Hi", TurnState::Succeeded, false), []);
     }
 
     #[test]
