@@ -29,7 +29,9 @@ const TEA: [u8; 3] = [20, 160, 60];
 const RED: [u8; 3] = [255, 0, 0];
 
 /// Gives every path a file and records what it was asked. A path with
-/// `slow` in it takes 400 ms, one with `slower` 1.2 s.
+/// `slow` in it takes 400 ms, one with `slower` 1.2 s. A picture `seq/N.png`
+/// has the colour [`of_frame`] gives `N`; one with `large` in its name has
+/// 30 MiB.
 #[derive(Default)]
 struct Any(Mutex<Vec<String>>);
 
@@ -41,6 +43,7 @@ impl AssetSource for Any {
             "png" => ("image/png", 100),
             "css" => ("text/css", 100),
             "js" => ("text/javascript", 100),
+            "woff2" => ("font/woff2", 100),
             _ => ("text/html", 100),
         };
         Ok(Some(AssetMeta {
@@ -54,15 +57,36 @@ impl AssetSource for Any {
             let ms = if path.contains("slower") { 1_200 } else { 400 };
             std::thread::sleep(Duration::from_millis(ms));
         }
+        let frame = path
+            .strip_prefix("seq/")
+            .and_then(|p| p.strip_suffix(".png"))
+            .map(|n| of_frame(n.parse().unwrap()));
         Ok(match path.rsplit_once('.').unwrap().1 {
+            _ if frame.is_some() => solid_png(40, 40, frame.unwrap()).unwrap(),
+            "png" if path.contains("large") => {
+                // What comes after a PNG's end is not read.
+                let mut png = solid_png(40, 40, TEA).unwrap();
+                png.resize(30 << 20, 0);
+                png
+            }
             "png" if path.contains("red") => solid_png(40, 40, RED).unwrap(),
             "png" => solid_png(40, 40, TEA).unwrap(),
             // One file that brings another.
             "css" => b"#late{background-image:url(../img/slow-late.png)}".to_vec(),
+            "js" if path.contains("module") => b"window.moduleRan = true; export {}".to_vec(),
+            "woff2" => std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../od-ui/vendor/fonts/Geist-Variable.woff2"
+            ))?,
             "js" => b"pic.style.backgroundImage = 'url(img/slow-js.png)'".to_vec(),
             _ => b"<body style='margin:0;background:rgb(255,0,0)'>".to_vec(),
         })
     }
+}
+
+/// A colour of its own for each of 1000 frames, 20 or more from the next.
+fn of_frame(n: usize) -> [u8; 3] {
+    [n % 10, n / 10 % 10, n / 100].map(|d| u8::try_from(20 + 23 * d).unwrap())
 }
 
 /// `html` as `index.html` of a project of [`Any`] files.
@@ -388,34 +412,158 @@ async fn a_page_that_never_stops_asking_exports_in_time() {
     renderer.close_browsers().await;
 }
 
-/// Every frame asks for another file, 400 ms in the reading: the export
-/// waits for them until its budget is spent, all frames together, then
-/// captures what is there.
+/// The frames of `film` that show another picture than their own
+/// (`seq/N.png`).
+fn stale(frames: &Path, count: usize) -> Vec<usize> {
+    (0..count)
+        .filter(|&n| {
+            let png = std::fs::read(frames.join(frame_file_name(u32::try_from(n).unwrap())));
+            common::pixel(&png.unwrap(), 50, 50)
+                .iter()
+                .zip(of_frame(n))
+                .any(|(a, b)| a.abs_diff(b) > 8)
+        })
+        .collect()
+}
+
+/// A film with a picture of its own in every frame waits for all of them,
+/// whatever its budget: 57 of 420 frames once showed the picture of an
+/// earlier one, and the export said it worked (review of #669).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_export_waits_for_files_within_one_budget() {
+async fn a_film_with_a_picture_per_frame_shows_each() {
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
     let (target, options) = film(
         dir.path(),
-        1,
-        "seek = (n) => { pic.style.backgroundImage = `url(img/slow-${n}.png)`; };",
+        6,
+        "seek = (n) => { pic.style.backgroundImage = `url(seq/${n}.png)`; };",
     );
-    let shown = async |renderer: &od_render_cdp::CdpRenderer, out: &str| {
-        let out = dir.path().join(out);
-        renderer
-            .render_frames(&target, options, &out)
-            .await
-            .unwrap();
-        (0..10)
-            .map(|i| count(&std::fs::read(out.join(frame_file_name(i))).unwrap(), TEA) == 10_000)
-            .collect::<Vec<bool>>()
+    let short = renderer
+        .clone()
+        .with_frame_tabs(2)
+        .with_files_budget(Duration::from_millis(1));
+    let out = dir.path().join("frames");
+    short.render_frames(&target, options, &out).await.unwrap();
+    assert_eq!(stale(&out, 60), [0; 0], "frames with another's picture");
+    renderer.close_browsers().await;
+}
+
+/// One picture under a new query in every frame, 400 ms in the reading: the
+/// waits for it share one budget, and the export then fails and says why
+/// instead of leaving frames behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_that_loads_one_file_again_and_again_fails_past_its_budget() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
     };
-    let one_tab = renderer.clone().with_frame_tabs(1);
-    assert_eq!(shown(&one_tab, "all").await, [true; 10]);
-    let short = one_tab.with_files_budget(Duration::from_millis(1_500));
-    let some = shown(&short, "some").await;
-    assert!(some[0] && !some[9], "{some:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let (target, options) = film(
+        dir.path(),
+        3,
+        "seek = (n) => { pic.style.backgroundImage = `url(img/slow.png?t=${n})`; };",
+    );
+    let short = renderer
+        .clone()
+        .with_frame_tabs(1)
+        .with_files_budget(Duration::from_millis(1_500));
+    let failed = short
+        .render_frames(&target, options, &dir.path().join("frames"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(failed.contains("the same files again"), "{failed}");
+    renderer.close_browsers().await;
+}
+
+/// The accessibility check sees each slide with its pictures there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slide_is_checked_once_its_slow_files_are_there() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let target = slow_deck(dir.path(), "img/slow-back-N.png", "img/slow-add-N.png", 0);
+    let widths = renderer
+        .evaluate_slides(
+            &target,
+            "document.querySelector('.slide.active img').naturalWidth",
+        )
+        .await
+        .unwrap();
+    assert_eq!(widths, [40, 40, 40]);
+    renderer.close_browsers().await;
+}
+
+/// Three pictures of 30 MiB on one slide: each is under the limit of a
+/// file, all of them together were too much for one call to the browser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_editable_slide_takes_several_large_pictures() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (target, _) = page(
+        dir.path(),
+        &format!(
+            r#"<!doctype html>{STYLE}<section class="slide" style="width:1280px;height:720px"></section><script>
+document.querySelector('.slide').innerHTML = [0, 1, 2].map((i) => `<img src="large-${{i}}.png">`).join('');
+</script>"#
+        ),
+    );
+    let layouts = renderer.extract_layouts(&target).await.unwrap();
+    let pictures = layouts[0]
+        .elements
+        .iter()
+        .filter(|e| matches!(e, Element::Image { src, .. } if src.len() > 30 << 20))
+        .count();
+    assert_eq!(pictures, 3);
+    renderer.close_browsers().await;
+}
+
+/// What a page shows and runs loads; what its script would read does not
+/// (as in the preview): a script of a design from elsewhere must not get at
+/// the project's files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_shows_its_files_and_its_scripts_read_none() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (target, source) = page(
+        dir.path(),
+        &format!(
+            r#"<!doctype html>{STYLE}<section class="slide"><div id="late"></div></section><script>
+onload = () => {{
+  const add = (tag, set) => document.head.append(Object.assign(document.createElement(tag), set));
+  add('link', {{ rel: 'stylesheet', href: 'css/a.css' }});
+  add('script', {{ type: 'module', src: 'module.js' }});
+  late.append(Object.assign(new Image(), {{ src: 'tea.png' }}));
+  window.font = new FontFace('Own', 'url(own.woff2)').load().then(() => 'loaded', String);
+}};
+</script>"#
+        ),
+    );
+    let js = "(async () => {
+const got = {};
+got.fetch = await fetch('read-fetch.js').then((r) => r.text(), () => null);
+got.xhr = await new Promise((done) => {
+  const x = new XMLHttpRequest();
+  x.onload = () => done(x.responseText); x.onerror = () => done(null);
+  x.open('GET', 'read-xhr.js'); x.send();
+});
+got.image = document.querySelector('img').naturalWidth;
+got.css = getComputedStyle(late).backgroundImage.includes('slow-late.png');
+got.module = window.moduleRan === true;
+got.font = await window.font;
+return got; })()";
+    let got = renderer.evaluate_slides(&target, js).await.unwrap();
+    let want = serde_json::json!({
+        "fetch": null, "xhr": null, "image": 40, "css": true, "module": true, "font": "loaded",
+    });
+    assert_eq!(got, [want]);
+    let asked = source.0.lock().unwrap().clone();
+    assert!(!asked.iter().any(|p| p.contains("read-")), "{asked:?}");
     renderer.close_browsers().await;
 }

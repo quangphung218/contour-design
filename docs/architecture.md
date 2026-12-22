@@ -147,6 +147,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 - A project file that a script of the page loads: Chrome opens no file but the page.
   `crates/od-render-cdp/src/gate.rs:Gate` stops the request. The server reads the file from the project
   (`crates/od-server/src/routes/export/mod.rs:LiveSource`), and the gate answers with its bytes.
+  A script cannot read these files with `fetch`, and it cannot connect to the network.
 - A standalone HTML file cannot hold what scripts load. `crates/od-export/src/script_refs.rs` finds those files,
   and the `x-od-missing-files` header names them for the toast and `od export`.
 

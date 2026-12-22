@@ -3,13 +3,21 @@
 //! ([`PageFiles`]), and every other request fails. The browser opens no
 //! file but the page: a link swapped in between, a `file://` URL of the
 //! user's own or a network address has nothing to reach (#661).
+//!
+//! A project file is there to be shown, not to be read by a script: `fetch`
+//! and `XMLHttpRequest` get nothing ([`is_shown`]), and the page has the
+//! preview's `connect-src 'none'` ([`PAGE_CSP`]). A script can still read a
+//! picture's pixels through a canvas, so no way out may be left either:
+//! what this gate never sees (WebSocket, WebRTC, the requests of a
+//! sandboxed frame or a popup) the browser's own switches stop
+//! (`RENDER_SWITCHES`).
 
 use crate::{failed, file_url, percent_decode, same_file_url};
 use base64::Engine;
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::fetch::{
-    ContinueRequestParams, EnableParams, EventRequestPaused, FailRequestParams,
-    FulfillRequestParams, HeaderEntry, RequestId, RequestPattern,
+    ContinueRequestParams, ContinueResponseParams, EnableParams, EventRequestPaused,
+    FailRequestParams, FulfillRequestParams, HeaderEntry, RequestId, RequestPattern, RequestStage,
 };
 use chromiumoxide::cdp::browser_protocol::network::{ErrorReason, ResourceType};
 use chromiumoxide::error::CdpError;
@@ -19,6 +27,22 @@ use od_export::{AssetSource, RenderResult, RenderTarget};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+
+/// The policy every rendered page gets, as the preview's has it
+/// (`od-preview`, `PREVIEW_CSP`): its scripts connect to nothing. Its frames,
+/// popups and workers inherit it.
+const PAGE_CSP: &str = "connect-src 'none'";
+
+/// Whether a file asked for as `kind` is one the page shows or runs. A
+/// document is not: the export is of this page, wherever its scripts would
+/// go, and a frame is embedded by the bundle. Neither is what a script
+/// would read (`fetch` comes as `Xhr` too).
+fn is_shown(kind: &ResourceType) -> bool {
+    !matches!(
+        kind,
+        ResourceType::Document | ResourceType::Fetch | ResourceType::Xhr
+    )
+}
 
 /// What a page may load.
 #[derive(Clone)]
@@ -130,6 +154,14 @@ impl Gate {
         page.execute(
             EnableParams::builder()
                 .pattern(RequestPattern::builder().url_pattern("*").build())
+                // The page once more, when it is read: for its policy.
+                .pattern(
+                    RequestPattern::builder()
+                        .url_pattern("*")
+                        .resource_type(ResourceType::Document)
+                        .request_stage(RequestStage::Response)
+                        .build(),
+                )
                 .build(),
         )
         .await
@@ -185,13 +217,21 @@ async fn answer(
 ) -> Result<Option<Served>, CdpError> {
     let id: RequestId = event.request_id.clone();
     let url = &event.request.url;
+    // The page was read (only a document pauses here): it gets its policy.
+    if let Some(status) = event.response_status_code {
+        let mut response = ContinueResponseParams::new(id);
+        response.response_code = Some(status);
+        let mut headers = event.response_headers.clone().unwrap_or_default();
+        headers.push(HeaderEntry::new("Content-Security-Policy", PAGE_CSP));
+        response.response_headers = Some(headers);
+        page.execute(response).await?;
+        return Ok(None);
+    }
     if same_file_url(url, &allowed.page) {
         page.execute(ContinueRequestParams::new(id)).await?;
         return Ok(None);
     }
-    // No other document: the export is of this page, wherever its scripts
-    // would go, and a frame is embedded by the bundle.
-    if event.resource_type != ResourceType::Document
+    if is_shown(&event.resource_type)
         && let Some(Read { mime, base64 }) = allowed.read(url).await
     {
         let mut response = FulfillRequestParams::new(id, 200);
@@ -211,7 +251,20 @@ async fn answer(
 
 #[cfg(test)]
 mod tests {
-    use super::path_under;
+    use super::{ResourceType, is_shown, path_under};
+
+    /// The page's policy stops `fetch` before the gate does, so a page
+    /// cannot show that the gate refuses it too.
+    #[test]
+    fn a_script_gets_no_bytes_to_read() {
+        use ResourceType::{Document, Fetch, Font, Image, Script, Stylesheet, Xhr};
+        for kind in [Document, Fetch, Xhr] {
+            assert!(!is_shown(&kind), "{kind:?}");
+        }
+        for kind in [Font, Image, Script, Stylesheet] {
+            assert!(is_shown(&kind), "{kind:?}");
+        }
+    }
 
     #[test]
     fn a_url_under_the_root_gives_its_project_path() {

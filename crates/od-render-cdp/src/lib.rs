@@ -48,7 +48,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Environment variable naming the browser executable.
@@ -135,6 +135,13 @@ const RENDER_SWITCHES: &[(&str, Option<&str>)] = &[
         "host-resolver-rules",
         Some("MAP * ~NOTFOUND , EXCLUDE localhost"),
     ),
+    // Nor by what the request gate never sees: WebRTC, and the requests of
+    // a sandboxed frame or a popup. Everything goes through a proxy that
+    // has no address, localhost too (`<-loopback>`), and WebRTC sends no
+    // UDP past it. The switch is this one: `force-webrtc-…` does nothing.
+    ("proxy-server", Some("http://blocked.invalid:1")),
+    ("proxy-bypass-list", Some("<-loopback>")),
+    ("webrtc-ip-handling-policy", Some("disable_non_proxied_udp")),
     ("no-first-run", None),
     ("no-default-browser-check", None),
     ("disable-sync", None),
@@ -184,10 +191,11 @@ pub const FRAME_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Longest wait for the project files a page asked for after one script
 /// ([`Session::arrive`]): as long as `script::settle` waits for images.
 const FILES_TIMEOUT: Duration = Duration::from_secs(5);
-/// Longest wait for such files in one export, all its scripts, slides,
-/// frames and tabs together. Then it captures what is there: a page that
-/// asks for more with every frame must not take a film to
-/// [`FRAME_CAPTURE_TIMEOUT`].
+/// Longest wait in one export for files it already waited for, all its
+/// scripts, slides, frames and tabs together; the export then fails
+/// ([`Session::charge`]). A film with a picture of its own in each frame
+/// waits as long as those take, within [`FRAME_CAPTURE_TIMEOUT`]; a page that
+/// asks for one file under a new query in every frame does not.
 const FILES_BUDGET: Duration = Duration::from_secs(60);
 /// How many times a page is measured again because files came in meanwhile.
 const SETTLE_ROUNDS: usize = 3;
@@ -385,8 +393,8 @@ impl CdpRenderer {
         self
     }
 
-    /// Waits at most `budget` in one export for the project files its page
-    /// loads, instead of [`FILES_BUDGET`]. For tests.
+    /// Waits at most `budget` in one export for files it already waited for,
+    /// instead of [`FILES_BUDGET`]. For tests.
     #[must_use]
     pub fn with_files_budget(mut self, budget: Duration) -> Self {
         self.files_budget = Some(budget);
@@ -519,7 +527,10 @@ impl CdpRenderer {
             // own tab (a script that never ends) is that page's failure.
             let (error, browser_failed) = match tokio::time::timeout(limit, opening).await {
                 Ok(Ok(mut session)) => {
-                    session.files_left = Mutex::new(self.files_budget.unwrap_or(FILES_BUDGET));
+                    session.waits = Mutex::new(Waits {
+                        files: HashSet::new(),
+                        left: self.files_budget.unwrap_or(FILES_BUDGET),
+                    });
                     return Ok(session);
                 }
                 Ok(Err((e, _, _))) if fresh => return Err(e),
@@ -658,6 +669,14 @@ fn failed(context: &str) -> impl Fn(chromiumoxide::error::CdpError) -> RenderErr
     move |e| RenderError::Failed(format!("{context}: {e}"))
 }
 
+/// The waits of one export for its project's files.
+struct Waits {
+    /// Every file waited for, as a URL without query.
+    files: HashSet<String>,
+    /// What is left of [`FILES_BUDGET`].
+    left: Duration,
+}
+
 /// One page of a browser kept running ([`warm`]), in a browser context of
 /// the operation's own, closed with every tab of it on [`Session::close`].
 struct Session {
@@ -666,8 +685,8 @@ struct Session {
     tab: Tab,
     /// What every tab of it may load.
     allowed: Allowed,
-    /// What is left of [`FILES_BUDGET`], for all its tabs.
-    files_left: Mutex<Duration>,
+    /// What its tabs waited for, together.
+    waits: Mutex<Waits>,
     width: u32,
     height: u32,
     /// The browser and the context the tabs are in; dropped last, after the
@@ -1124,7 +1143,10 @@ impl Session {
         let mut session = Self {
             tab: Tab { page, gate: None },
             allowed: allowed.clone(),
-            files_left: Mutex::new(FILES_BUDGET),
+            waits: Mutex::new(Waits {
+                files: HashSet::new(),
+                left: FILES_BUDGET,
+            }),
             step_timeout,
             width: target.width.max(1),
             height: target.height.max(1),
@@ -1462,9 +1484,9 @@ impl Session {
     }
 
     /// Waits until the project files `tab` has asked for are there and
-    /// drawn, at most [`FILES_TIMEOUT`] and what is left of the export's
-    /// [`FILES_BUDGET`]; which files, as URLs without query. A CSS
-    /// background is in no list the page could wait on: the gate says what
+    /// drawn, at most [`FILES_TIMEOUT`]; which files, as URLs without query.
+    /// Fails when the export waited too long for the same ones
+    /// ([`Self::charge`]). A CSS background is in no list the page could wait on: the gate says what
     /// it handed over, and the page decodes the same picture (one load, from
     /// its memory). What one file brings with it (a stylesheet's
     /// background) is waited for in turn; the same file under one more query
@@ -1477,7 +1499,7 @@ impl Session {
             return Ok(files);
         };
         let started = std::time::Instant::now();
-        let limit = FILES_TIMEOUT.min(*self.files_left());
+        let limit = FILES_TIMEOUT;
         let mut waited = HashSet::new();
         loop {
             let left = limit.saturating_sub(started.elapsed());
@@ -1510,16 +1532,30 @@ impl Session {
             }
         }
         if !files.is_empty() {
-            let mut left = self.files_left();
-            *left = left.saturating_sub(started.elapsed());
+            self.charge(&files, started.elapsed())?;
         }
         Ok(files)
     }
 
-    fn files_left(&self) -> MutexGuard<'_, Duration> {
-        self.files_left
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Takes a wait of `spent` for `files` out of [`FILES_BUDGET`], unless
+    /// it brought a file new to the export: those run out by themselves.
+    /// Fails once nothing is left: going on without the wait would capture
+    /// a film with pictures of earlier frames in it.
+    fn charge(&self, files: &HashSet<String>, spent: Duration) -> RenderResult<()> {
+        let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = waits.files.len();
+        waits.files.extend(files.iter().cloned());
+        if waits.files.len() > before {
+            return Ok(());
+        }
+        waits.left = waits.left.saturating_sub(spent);
+        if waits.left.is_zero() {
+            return Err(RenderError::Failed(
+                "the page loads the same files again and again, and the export cannot wait for them any longer; load each file once in the page's script, or export a shorter film"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Gives the layout script the bytes of the project pictures `page` shows
@@ -1528,17 +1564,17 @@ impl Session {
     async fn hand_over_pictures(&self, page: &Page) -> RenderResult<()> {
         let what = "reading the slide's pictures";
         let shown = self.eval_in(page, what, script::SHOWN_FILES).await?;
-        let mut files = serde_json::Map::new();
+        self.eval_in(page, what, "void (window.__odFiles = {})")
+            .await?;
         for url in shown.as_array().into_iter().flatten() {
-            if let Some(url) = url.as_str()
-                && let Some(data) = self.allowed.data_url(url).await
+            if let Some(name) = url.as_str()
+                && let Some(data) = self.allowed.data_url(name).await
             {
-                files.insert(url.to_owned(), Value::String(data));
+                // One call each: Chrome drops the connection on a call of
+                // some 120 MB, three pictures of 30 MiB.
+                let js = format!("void (window.__odFiles[{url}] = {})", Value::String(data));
+                self.eval_in(page, what, &js).await?;
             }
-        }
-        if !files.is_empty() {
-            let js = format!("void (window.__odFiles = {})", Value::Object(files));
-            self.eval_in(page, what, &js).await?;
         }
         Ok(())
     }
