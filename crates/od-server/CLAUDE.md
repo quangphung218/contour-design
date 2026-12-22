@@ -156,6 +156,8 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
   RFC 7396, so give it its own locked route.
 - `PUT /api/media/config` replaces its whole map and starts from `read_for_write`, never `read`.
 - A new listing or export that ships files must filter draft images.
+- A route that ships a project's files as a ZIP goes through `src/routes/export/mod.rs:ZipPack` and `zip_response`: all files,
+  no draft image, and `x-od-left-out` names what stays out (`tests/export.rs::a_zip_holds_what_the_files_panel_does_not_list`).
 - A new route that copies a bundled page uses `page_files`, not the page alone.
 
 ## Check

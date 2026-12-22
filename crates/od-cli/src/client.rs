@@ -275,6 +275,8 @@ pub struct Download {
     /// `x-od-missing-files` of an HTML export: what the page's scripts load
     /// and the file does not hold.
     pub missing_files: Option<od_contracts::missing_files::MissingFiles>,
+    /// `x-od-left-out` of a ZIP: folders and links it does not hold.
+    pub left_out: Option<od_contracts::left_out::LeftOut>,
 }
 
 fn download(res: Response) -> anyhow::Result<Download> {
@@ -298,6 +300,10 @@ fn download(res: Response) -> anyhow::Result<Download> {
         od_contracts::missing_files::HEADER,
     ))
     .and_then(|v| od_contracts::missing_files::MissingFiles::parse(&v));
+    let left_out = header(reqwest::header::HeaderName::from_static(
+        od_contracts::left_out::HEADER,
+    ))
+    .and_then(|v| od_contracts::left_out::LeftOut::parse(&v));
     Ok(Download {
         bytes: res.bytes()?.to_vec(),
         name,
@@ -305,6 +311,7 @@ fn download(res: Response) -> anyhow::Result<Download> {
         audio_tracks,
         page_fit,
         missing_files,
+        left_out,
     })
 }
 

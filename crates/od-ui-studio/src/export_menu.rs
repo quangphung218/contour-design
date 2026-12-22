@@ -11,6 +11,7 @@ use super::tasks::{self, Tasks};
 use crate::i18n::{T, t, tf};
 use crate::preview_bridge::ExportFit;
 use leptos::prelude::*;
+use od_contracts::file_ops::UI_ZIP_MAX_BYTES;
 use od_contracts::{HandoffResponse, OkResponse};
 use serde_json::json;
 
@@ -634,9 +635,13 @@ async fn run_export(
     name: &str,
 ) -> Option<Result<String, String>> {
     let res = match format {
-        Format::Zip => api::get_bytes(&format!("{base}/archive"))
+        Format::Zip => {
+            api::get_bytes_with_header(
+                &format!("{base}/archive?maxBytes={UI_ZIP_MAX_BYTES}"),
+                od_contracts::left_out::HEADER,
+            )
             .await
-            .map(|b| (b, None)),
+        }
         Format::Markdown => {
             let path = file.unwrap_or_default();
             api::get_bytes(&format!("{base}/raw/{}", api::file_path(&path)))
@@ -692,6 +697,8 @@ async fn run_export(
             let note = match format {
                 Format::Png | Format::Jpeg | Format::Webp => page_fit_note(note_header.as_deref()),
                 Format::Html => missing_files_note(note_header.as_deref()),
+                Format::Zip => zip_left_out(note_header.as_deref())
+                    .map_or_else(String::new, |n| format!(" · {n}")),
                 _ => audio_note(note_header.and_then(|n| n.trim().parse().ok())),
             };
             mark_exported(base).await;
@@ -782,6 +789,14 @@ fn page_fit_note(header: Option<&str>) -> String {
             )
         ),
     }
+}
+
+/// What a ZIP does not hold, in words ([`od_contracts::left_out::HEADER`],
+/// #662); `None` when it holds everything.
+pub(super) fn zip_left_out(header: Option<&str>) -> Option<String> {
+    header
+        .and_then(od_contracts::left_out::LeftOut::parse)
+        .map(|l| tf(T::NotInZip, &[&l.list(MISSING_NAMED)]))
 }
 
 /// How many missing files the toast names; the rest is a count.
@@ -905,6 +920,15 @@ mod tests {
             note.contains("img/tea.png, b.png, c.png +2") && note.contains("ZIP"),
             "{note}"
         );
+    }
+
+    #[test]
+    fn a_zip_names_the_folders_it_does_not_hold() {
+        use super::zip_left_out;
+        assert_eq!(zip_left_out(None), None);
+        assert_eq!(zip_left_out(Some("garbage")), None);
+        let note = zip_left_out(Some("total=5; files=node_modules,.git,venv,lib")).unwrap();
+        assert!(note.contains("node_modules, .git, venv +2"), "{note}");
     }
 
     #[test]

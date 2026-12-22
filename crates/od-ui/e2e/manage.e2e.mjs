@@ -660,6 +660,11 @@ try {
   for (let i = 1; i <= 6; i++) {
     assert.equal((await post(`/api/projects/${lid}/files`, { name: 'index.html', content: `<p>v${i}</p>` })).status, 200);
   }
+  // Folders the files panel hides: the copy holds `vendor`, and names the
+  // `node_modules` it leaves out (#662).
+  for (const name of ['vendor/theme.css', 'node_modules/p/i.js']) {
+    assert.equal((await post(`/api/projects/${lid}/files`, { name, content: 'x' })).status, 200);
+  }
   const versionsOf = async (id) => (await api(`/api/projects/${id}/files/index.html/versions`)).body.versions;
   assert.equal((await versionsOf(lid)).length, 6);
   await page.reload();
@@ -685,10 +690,40 @@ try {
   await until(async () => (await page.getByTestId('project-duplicating').count()) === 0, 'the busy note goes with the answer');
   const copyId = await copyCard.getAttribute('data-project');
   assert.notEqual(copyId, lid);
+  await page.getByTestId('projects-notice').getByText('Not in the copy: node_modules', { exact: true }).waitFor();
+  assert.equal((await api(`/api/projects/${copyId}/raw/vendor/theme.css`)).status, 200, 'the copy holds vendor/');
+  assert.equal((await api(`/api/projects/${copyId}/raw/node_modules/p/i.js`)).status, 404);
   const renameBox = copyCard.getByTestId('project-rename');
   assert.equal(await renameBox.inputValue(), `Copy of ${longName}`);
   await until(() => renameBox.evaluate((el) => document.activeElement === el), 'the Rename box of the copy to have the focus');
   assert.equal(await page.locator('[data-testid="project-card"][data-fresh]').count(), 1, 'only the copy is marked');
+  // Projects left while the daemon copies: the copy's Studio says what the
+  // copy does not hold, once it opens.
+  let releaseLate;
+  const lateHeld = new Promise((r) => { releaseLate = r; });
+  let lateId;
+  const late = await page.context().newPage();
+  await late.route('**/duplicate', async (route) => {
+    const res = await route.fetch();
+    lateId = (await res.json()).project.id;
+    await lateHeld;
+    await route.fulfill({ response: res });
+  });
+  await late.goto(BASE + '/projects');
+  const lateCard = late.locator(`[data-testid="project-card"][data-project="${lid}"]`);
+  await lateCard.getByTestId('project-card-menu').click();
+  const answered = late.waitForResponse('**/duplicate');
+  await lateCard.getByRole('menuitem', { name: 'Duplicate' }).click();
+  await until(async () => Boolean(lateId), 'the late copy made');
+  await late.locator('a[href="/"]').first().click();
+  await late.waitForURL(BASE + '/');
+  releaseLate();
+  await answered;
+  await until(() => late.evaluate((id) => sessionStorage.getItem(`od.copy-note.${id}`) !== null, lateId), 'the note kept');
+  await late.goto(`${BASE}/projects/${lateId}`);
+  await late.getByTestId('notice').getByText('Not in the copy: node_modules', { exact: true }).waitFor();
+  await late.close();
+  assert.equal((await api(`/api/projects/${lateId}`, { method: 'DELETE' })).status, 200);
   // A second copy is numbered: no two cards read alike.
   assert.equal((await post(`/api/projects/${lid}/duplicate`, {})).body.project.name, `Copy of ${longName} (2)`);
   // Typing replaces the selected name; Enter saves and the mark goes.

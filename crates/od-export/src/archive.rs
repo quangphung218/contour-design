@@ -40,10 +40,17 @@ fn is_compressed(name: &str) -> bool {
 /// Writes `entries` (`zip name`, file on disk) as a ZIP to `out`.
 ///
 /// # Errors
-/// I/O or zip errors; a file vanishing mid-archive is an error.
+/// I/O or zip errors. A file deleted since the list was made is left out: it
+/// is no longer there to pack (a build tool writes `dist` again).
 pub fn write_zip<W: Write>(out: W, entries: &[(String, PathBuf)]) -> io::Result<W> {
     let mut zip = ZipWriter::new_stream(out);
     for (name, path) in entries {
+        // Opened before its entry starts: an entry cannot be taken back.
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
         let method = if is_compressed(name) {
             zip::CompressionMethod::Stored
         } else {
@@ -51,10 +58,10 @@ pub fn write_zip<W: Write>(out: W, entries: &[(String, PathBuf)]) -> io::Result<
         };
         let options = SimpleFileOptions::default()
             .compression_method(method)
-            .large_file(std::fs::metadata(path)?.len() >= u64::from(u32::MAX));
+            .large_file(file.metadata()?.len() >= u64::from(u32::MAX));
         zip.start_file(name.as_str(), options)
             .map_err(io::Error::other)?;
-        io::copy(&mut File::open(path)?, &mut zip)?;
+        io::copy(&mut file, &mut zip)?;
     }
     Ok(zip.finish().map_err(io::Error::other)?.into_inner())
 }
@@ -146,6 +153,17 @@ mod tests {
             .unwrap();
         assert_eq!(html, "<h1>hi</h1>");
         assert_eq!(zip.by_name("img/a.png").unwrap().size(), 64);
+    }
+
+    #[test]
+    fn a_file_deleted_meanwhile_is_left_out_and_the_zip_is_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.css"), "b{}").unwrap();
+        let entries = ["a.js", "b.css"].map(|n| (n.to_owned(), dir.path().join(n)));
+        let sink = write_zip(Sink(Vec::new()), &entries).unwrap();
+        let zip = zip::ZipArchive::new(Cursor::new(sink.0)).unwrap();
+        let names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+        assert_eq!(names, ["b.css"]);
     }
 
     #[test]

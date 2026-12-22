@@ -778,8 +778,8 @@ impl Store {
         Ok(())
     }
 
-    /// Copies every visible file and every page's version history (not the
-    /// chat) into a new managed project, named `name` or `Copy of <name>`,
+    /// Copies the project's files ([`files::files_to_copy`]) under their own
+    /// names and every page's version history (not the chat) into a new managed project, named `name` or `Copy of <name>`,
     /// with ` (2)`, ` (3)`… added when a project has that name already.
     ///
     /// # Errors
@@ -813,25 +813,7 @@ impl Store {
         // Images of comments not sent yet are no part of the project.
         let drafts = self.unclaimed_draft_uploads(id)?;
         let copy = |target_root: &ProjectRoot, _: &mut CreateProjectRequest| {
-            let mut copied = Vec::new();
-            let mut names = files::StagedNames::default();
-            for file in files::list_files(&source_root)?
-                .into_iter()
-                .filter(|f| !drafts.contains(&f.name))
-            {
-                self.keep_going()?;
-                let (_, bytes) = files::read_file(&source_root, &file.name)?;
-                files::write_file_staged(
-                    target_root,
-                    &mut names,
-                    &file.name,
-                    &bytes,
-                    file.artifact_manifest.as_ref(),
-                )?;
-                copied.push(file.name);
-                #[cfg(test)]
-                test_hooks::file_copied(self);
-            }
+            let copied = self.copy_files(&source_root, target_root, &drafts)?;
             self.keep_going()?;
             // The pages' version history comes along; the chat does not.
             let _guard = self.versions_guard();
@@ -842,7 +824,7 @@ impl Store {
             )?;
             Ok(copied)
         };
-        let (project, conversation_id, copied_files) =
+        let (project, conversation_id, (copied_files, left_out)) =
             self.create_staged(req, true, Naming::FreeCopy, copy)?;
         if let Err(err) = self.mark_usage(&project.id, crate::usage::UsageMark::Copied) {
             let _ = self.delete_project_permanently(&project.id);
@@ -852,7 +834,67 @@ impl Store {
             project,
             conversation_id,
             copied_files,
+            left_out: od_contracts::left_out::LeftOut::of(left_out.into_names()),
         })
+    }
+
+    /// The files of a duplicate, but the images in `drafts`, into the
+    /// staged `target`: the names copied, and what was left out.
+    fn copy_files(
+        &self,
+        source: &ProjectRoot,
+        target: &ProjectRoot,
+        drafts: &std::collections::HashSet<String>,
+    ) -> Result<(Vec<String>, files::LeftPaths)> {
+        let list = files::files_to_copy(source)?;
+        // Before the first byte: `target` or `build` can hold gigabytes.
+        files::room_for(&target.dir, list.bytes())?;
+        #[cfg(test)]
+        test_hooks::listed(&source.dir);
+        let mut left = list.left_out;
+        let mut copied = Vec::new();
+        let mut names = files::StagedNames::default();
+        for file in list.files {
+            if drafts.contains(&file.name) {
+                continue;
+            }
+            self.keep_going()?;
+            let bytes = match files::read_file(source, &file.name) {
+                Ok((_, bytes)) => bytes,
+                // Deleted since the list was made (a build tool writes `dist`
+                // again): no longer the project's. One still there has a name
+                // no project path can be (`a\b.css`): told.
+                Err(
+                    StoreError::FileNotFound
+                    | StoreError::InvalidPath
+                    | StoreError::ReservedPath
+                    | StoreError::HiddenSegment,
+                ) => {
+                    if fs::symlink_metadata(source.dir.join(&file.name)).is_ok() {
+                        left.files.push(file.name);
+                    }
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
+            let manifest = file.artifact_manifest.as_ref();
+            match files::write_file_staged(target, &mut names, &file.name, &bytes, manifest) {
+                Ok(_) => copied.push(file.name),
+                // `Logo.png` beside `logo.png`, or a file `Vendor` beside
+                // the folder `vendor` (Linux): one name for the app, so the
+                // second is told, never written over the first.
+                Err(StoreError::FileExists) => left.files.push(file.name),
+                Err(StoreError::BadRequest(_) | StoreError::Io(_))
+                    if names.as_on_disk(&file.name) != file.name =>
+                {
+                    left.files.push(file.name);
+                }
+                Err(err) => return Err(err),
+            }
+            #[cfg(test)]
+            test_hooks::file_copied(self);
+        }
+        Ok((copied, left))
     }
 
     pub(crate) fn root_for(&self, project_id: &str) -> Result<ProjectRoot> {
@@ -2158,6 +2200,8 @@ pub(crate) mod test_hooks {
         static STOP_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
         /// Files it copied after the daemon asked it to stop.
         static COPIED_AFTER_STOP: Cell<usize> = const { Cell::new(0) };
+        /// A file of the source deleted once its files are listed.
+        static DELETE_LISTED: Cell<Option<&'static str>> = const { Cell::new(None) };
     }
 
     /// A duplicate on this thread asks the store to stop after `files`
@@ -2165,6 +2209,18 @@ pub(crate) mod test_hooks {
     pub(crate) fn stop_after(files: usize) {
         STOP_AFTER.with(|s| s.set(Some(files)));
         COPIED_AFTER_STOP.with(|c| c.set(0));
+    }
+
+    /// The next duplicate on this thread finds `file` deleted after it
+    /// listed it (a build tool that writes `dist` again).
+    pub(crate) fn delete_once_listed(file: &'static str) {
+        DELETE_LISTED.with(|d| d.set(Some(file)));
+    }
+
+    pub(super) fn listed(source: &std::path::Path) {
+        if let Some(file) = DELETE_LISTED.with(Cell::take) {
+            let _ = std::fs::remove_file(source.join(file));
+        }
     }
 
     pub(crate) fn copied_after_stop() -> usize {

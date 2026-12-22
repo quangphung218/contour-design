@@ -116,3 +116,18 @@ fn a_copy_stops_at_the_file_after_the_stop() {
     );
     assert_eq!(folders(tmp.path()), before);
 }
+
+/// A file deleted between the list and its read (a build tool writes `dist`
+/// again) is no longer the project's: the copy is made without it.
+#[test]
+fn a_file_deleted_once_listed_fails_no_copy() {
+    let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let s = store(tmp.path());
+    let id = source(&s, 3);
+    test_hooks::delete_once_listed("p1.html");
+    let copy = s
+        .duplicate_project(&id, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(copy.copied_files.len(), 2);
+    assert_eq!(copy.left_out, None, "it is in neither project");
+}

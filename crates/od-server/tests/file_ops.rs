@@ -316,6 +316,93 @@ async fn a_selection_zip_holds_exactly_the_chosen_files() {
     }
 }
 
+/// #662: a folder ticked in the files panel goes in whole, the folders the
+/// panel does not list too, and what stays out is named.
+#[tokio::test]
+async fn a_selection_zip_takes_a_folder_whole() {
+    let big = "b".repeat(2_000);
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let id = project(
+        &app,
+        &[
+            ("index.html", "i"),
+            ("site/index.html", "s"),
+            ("site/vendor/a.css", "a{}"),
+            ("site/node_modules/p/i.js", "x"),
+            ("site2/b.css", "b{}"),
+            ("big/b.txt", big.as_str()),
+        ],
+    )
+    .await;
+    let zip = |files: serde_json::Value| {
+        let app = app.clone();
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/projects/{id}/archive/selection"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "files": files, "maxBytes": 1_000 }).to_string(),
+            ))
+            .unwrap();
+        async move { app.oneshot(req).await.unwrap() }
+    };
+    // A file ticked beside its folder goes in once.
+    let res = zip(json!(["site/", "site/index.html", "index.html"])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let left = res.headers()[od_contracts::left_out::HEADER]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(left, "total=1; files=site/node_modules");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let zip_file = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let names: Vec<String> = zip_file
+        .file_names()
+        .map(|n| n.unwrap().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["index.html", "site/index.html", "site/vendor/a.css"]
+    );
+    for (files, status) in [
+        (json!(["nope/"]), StatusCode::NOT_FOUND),
+        (json!(["index.html/"]), StatusCode::NOT_FOUND),
+        (json!(["../"]), StatusCode::BAD_REQUEST),
+        (json!(["../x/"]), StatusCode::BAD_REQUEST),
+        (json!([".open-design/"]), StatusCode::BAD_REQUEST),
+        // Over the limit sent with it, by a folder or a file ticked.
+        (json!(["big/"]), StatusCode::PAYLOAD_TOO_LARGE),
+        (json!(["big/b.txt"]), StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        assert_eq!(zip(files.clone()).await.status(), status, "{files}");
+    }
+
+    // An empty folder holds nothing; a link out of the project is named,
+    // and nothing behind it goes in.
+    let dir = tmp.path().join("data/projects").join(&id);
+    std::fs::create_dir(dir.join("empty")).unwrap();
+    let mut cells = vec![("empty/", None)];
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        std::fs::write(outside.join("sub/secret.txt"), "s").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+        cells.push(("linked/", Some("total=1; files=linked")));
+        cells.push(("linked/sub/", Some("total=1; files=linked")));
+    }
+    for (folder, left) in cells {
+        let res = zip(json!([folder])).await;
+        assert_eq!(res.status(), StatusCode::OK, "{folder}");
+        let named = res.headers().get(od_contracts::left_out::HEADER);
+        assert_eq!(named.map(|v| v.to_str().unwrap()), left, "{folder}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let zip_file = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+        assert_eq!(zip_file.len(), 0, "{folder}");
+    }
+}
+
 #[tokio::test]
 async fn a_saved_template_shows_in_the_catalogue() {
     let tmp = tempfile::tempdir().unwrap();

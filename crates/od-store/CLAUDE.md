@@ -61,6 +61,12 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `tests/name_key.rs` (scan), `../od-contracts/tests/name_key_prop.rs`
 13. A duplicate copies every page history as it is, never the chat, and follows no link; a duplicate or ZIP import is
     built off the list in `projects/.copying-<id>` and listed only once complete; start-up sweeps what a crash left.
+    It takes `files::files_to_copy`, never `list_files`: a page loads files from folders the panel hides (`vendor`, #662).
+    What it leaves out goes to the user as `leftOut` (never the app's own folders), and each file keeps its exact name.
+    The disk's room is checked before the first byte; a file deleted once listed is skipped, never a failed copy.
+    - `tests/duplicate.rs::a_copy_holds_what_the_files_panel_does_not_list_and_names_what_it_leaves_out`,
+      `::a_link_is_left_out_of_the_copy_and_named`, `::a_second_file_of_one_name_is_never_written_over_the_first`,
+      `::a_copy_larger_than_the_disk_is_refused_before_it_starts`, `src/staged_tests.rs::a_file_deleted_once_listed_fails_no_copy`
     - `tests/duplicate.rs` (`a_project_made_staged_is_listed_only_once_complete`, `copies_cut_short_by_a_crash_are_swept`),
       `src/staged_tests.rs`, `../od-server/tests/shutdown_copy.rs`
 14. A comment on a slide stands on the page it was made on (`page_digest`); that page is always in the file's history

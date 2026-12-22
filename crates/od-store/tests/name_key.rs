@@ -105,6 +105,13 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
          again after `canonicalize`",
     ),
     (
+        "crates/od-store/src/paths.rs",
+        "dir.eq_ignore_ascii_case(name)",
+        Rule::FoldedCompare,
+        "a folder a copy leaves out by its ASCII name (`node_modules`): a \
+         class of names, not whether one is taken",
+    ),
+    (
         "crates/od-content/src/design_kit/tokens_io.rs",
         "k.eq_ignore_ascii_case(want)",
         Rule::FoldedCompare,

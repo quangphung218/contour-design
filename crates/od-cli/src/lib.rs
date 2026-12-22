@@ -588,6 +588,9 @@ fn project(client: &Client, cmd: ProjectCommand, json: bool) -> anyhow::Result<(
                 &DuplicateProjectRequest { name },
                 DUPLICATE_TIMEOUT,
             )?;
+            if let Some(left) = &res.left_out {
+                eprintln!("note: not in the copy: {}", left.list(left.paths.len()));
+            }
             if json {
                 return print_json(&res);
             }

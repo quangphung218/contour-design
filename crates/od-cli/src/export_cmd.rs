@@ -121,6 +121,7 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
         audio_tracks,
         page_fit,
         missing_files,
+        left_out,
     } = download;
     // A long page that did not fit is said on stderr (#450): stdout keeps
     // the image (`--out -`) or the one JSON line (`--json`).
@@ -129,6 +130,9 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
     }
     if let Some(missing) = &missing_files {
         eprintln!("note: {}", missing.describe());
+    }
+    if let Some(left) = &left_out {
+        eprintln!("note: not in the ZIP: {}", left.list(left.paths.len()));
     }
     // `--look` wins over `--out`. No `if let` guard in this `match`: the
     // workspace's `rust-version` does not have them (the `msrv` CI job).
@@ -151,7 +155,7 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
     if json {
         println!(
             "{}",
-            json!({ "path": target, "bytes": bytes.len(), "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit, "missingFiles": missing_files })
+            json!({ "path": target, "bytes": bytes.len(), "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit, "missingFiles": missing_files, "leftOut": left_out })
         );
     } else {
         println!(
