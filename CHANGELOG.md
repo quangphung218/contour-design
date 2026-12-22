@@ -12,6 +12,8 @@ All notable changes to Contour are recorded here. The format follows
 
 - Studio: a short file name such as `index.html` shows whole in its tab and on the turn card from 900 px wide (#653).
 - Compare always shows the slide buttons for a deck, and quick slide changes no longer jump back to an earlier slide (#654).
+- Image, PDF, PPTX and MP4 exports show project pictures that scripts add. An HTML export names the files it cannot hold (#661).
+- HTML export accepts a `srcset` whose image address holds a comma, such as a Cloudinary or `data:` URL (#664).
 
 ## [0.2.0-beta.94] - 2026-12-18
 
