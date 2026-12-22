@@ -424,8 +424,8 @@ try {
   await page.getByTestId('deck-present').click();
   await until(async () => (await page.getByTestId('preview-pane').getAttribute('class')).includes('presenting'), 'present mode');
   // The slide has the window: no bar over it (#566 put the tabs, History
-  // and Export in one bar), no caption under it.
-  for (const id of ['tabs', 'history', 'export', 'frame-caption']) {
+  // and Export in one bar).
+  for (const id of ['tabs', 'history', 'export']) {
     assert.equal(await page.getByTestId(id).isVisible(), false, `${id} shown while presenting`);
   }
   await page.keyboard.press('End');

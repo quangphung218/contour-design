@@ -1276,9 +1276,6 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 /* Desktop chosen says the width it lays out at (#566). */
 .device-width { margin-left: var(--space-1); color: var(--color-text-secondary); font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .view-as { margin-left: var(--space-0-5, 2px); }
-/* Under the stage: the size the page lays out at and its zoom (#566). */
-.frame-caption { flex: none; margin: 0; padding: 0 var(--space-4) var(--space-2); color: var(--color-text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.preview.presenting .frame-caption { display: none; }
 /* `.tabs` scrolls sideways (components.css); here only the tab list does,
    so a swipe over the bar's empty part leaves it in place (#423). */
 .preview-top > .tabs { overflow: clip; }

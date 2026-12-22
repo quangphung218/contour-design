@@ -7,9 +7,9 @@
 //   the stage scrolling; + is off only at the largest step and says so (#553);
 // - Desktop lays the page out at 1280 px at least: a narrower stage shows
 //   it scaled to fit, a wider one at its own width, never enlarged (#566);
-// - the caption under the stage says the size the page lays out at and its
-//   zoom, and shows nowhere no page frame shows (code view); a deck shows
-//   its 1920×1080 (#554, #566);
+// - no line under the stage says the render size or the scale (#658); the
+//   device switch shows nowhere no page frame shows (code view); a deck
+//   lays out at its 1920×1080 (#554, #566);
 // - the side chat's button shows only with the chat column hidden, and
 //   does not cover the frame (#554, #566);
 // - the file column starts closed for 3 files or fewer and stays so when a
@@ -17,7 +17,7 @@
 // - a comment on Desktop scaled to fit lands on the element clicked (#566);
 // - a comment draft on a Phone frame keeps its text and its place when the
 //   frame's scale changes under it;
-// - axe finds no critical or serious violation on the Studio with the size;
+// - axe finds no critical or serious violation on the Studio;
 // - at 900, 1000, 1024, 1100 and 1360 px a file tab shows its whole name while
 //   the tab bar has room; a name is cut only with none left (#619: WebKit
 //   kept the tab list one tab wide, `index.html` read "…tml"). A name of
@@ -102,11 +102,8 @@ async function inner(page) {
 }
 
 const device = (page, name) => page.getByRole('radiogroup', { name: 'Device' }).getByRole('radio', { name }).click();
-/** The caption's size, `W×H` ("Laid out at 1280 × 1000 · 70%"). */
-const sizeText = async (page) => {
-  const m = (await page.getByTestId('frame-caption').innerText()).match(/(\d+) × (\d+)/);
-  return m ? `${m[1]}×${m[2]}` : '';
-};
+/** A `W × H` text shown under the bar, outside the frame: none (#658). */
+const renderSize = (page) => page.getByTestId('preview-pane').getByText(/\d{3,4} × \d{3,4}/).count();
 /** The stage's content width: its padding and the side chat's gutter out. */
 const contentWidth = (page) => page.locator('.preview-stage').evaluate((el) => {
   const cs = getComputedStyle(el);
@@ -375,22 +372,21 @@ async function run(engine, name, pid, turnsPid) {
           const s = await inner(page);
           return (s.w === w && s.h === h && Math.round(s.vh) === h && s.portrait) || JSON.stringify(s);
         }, `${name} ${ww}×${wh} ${dev}: the page at ${w}×${h}, portrait, 100vh = ${h}`);
-        assert.equal(await sizeText(page), `${w}×${h}`, `${name} ${ww}×${wh} ${dev}: size readout`);
         await settled(page, w, `${dev} to settle`);
         assert.equal(await scrolls(page), false, `${name} ${ww}×${wh} ${dev}: the fitted frame overflows the stage`);
         assert.ok(Math.abs((await zoomLabel(page)) - (await drawn(page, w))) <= 1, `${name} ${ww}×${wh} ${dev}: the label is not the size drawn`);
       }
-      // Desktop: 1280 wide at least, the caption the page's own size.
+      // Desktop: 1280 wide at least.
       await device(page, 'Desktop');
       await until(async () => {
         const s = await inner(page);
-        const [w, h] = (await sizeText(page)).split('×').map(Number);
-        return (s.w >= 1280 && Math.abs(w - s.w) <= 1 && Math.abs(h - s.h) <= 1) || `${w}×${h} vs ${s.w}×${s.h}`;
-      }, `${name} ${ww}×${wh} Desktop: at least 1280 wide, the caption the page's size`);
+        return s.w >= 1280 || `${s.w}×${s.h}`;
+      }, `${name} ${ww}×${wh} Desktop: at least 1280 wide`);
+      assert.equal(await renderSize(page), 0, `${name} ${ww}×${wh}: a render size line (#658)`);
     }
 
     // --- #566: at 1360 × 860 with the chat open, Desktop lays out at 1280
-    // and is scaled to fit; the caption and the device button say so.
+    // and is scaled to fit; the zoom and the device button say so.
     await page.setViewportSize({ width: 1360, height: 860 });
     await device(page, 'Desktop');
     await until(async () => (await inner(page)).w === 1280 || JSON.stringify(await inner(page)), `${name}: Desktop at 1280`);
@@ -401,11 +397,8 @@ async function run(engine, name, pid, turnsPid) {
       const z = await zoomLabel(page);
       assert.ok(z < 100 && Math.abs(z - Math.floor((stage / 1280) * 100)) <= 2, `${name}: Desktop drawn at ${z}% in a ${stage} px stage`);
       assert.equal(await scrolls(page), false, `${name}: Desktop fitted overflows the stage`);
-      const caption = await page.getByTestId('frame-caption').innerText();
-      assert.match(caption, new RegExp(`^Laid out at 1280 × \\d+, scaled to fit · ${z}%$`), `${name}: caption ${caption}`);
       const desk = page.getByRole('radiogroup', { name: 'Device' }).getByRole('radio', { name: 'Desktop 1280' });
       assert.equal(await desk.getAttribute('aria-checked'), 'true');
-      // A narrow bar drops the word, then the width: the caption has it.
     }
     // A wide stage (the chat hidden): the stage's own width, at 100%.
     await page.setViewportSize({ width: 1920, height: 1000 });
@@ -415,7 +408,6 @@ async function run(engine, name, pid, turnsPid) {
       const s = await inner(page);
       return (stage >= 1280 && Math.abs(s.w - stage) <= 1 && (await zoomLabel(page)) === 100) || `${s.w} in ${stage}, ${await zoomLabel(page)}%`;
     }, `${name}: Desktop on a wide stage is the stage's width at 100%`);
-    assert.match(await page.getByTestId('frame-caption').innerText(), /^Laid out at \d+ × \d+ · 100%$/);
 
     // --- #566: the chat hidden, the side chat's button shows; #554: it is
     // not over the frame, Desktop or Tablet.
@@ -510,20 +502,19 @@ async function run(engine, name, pid, turnsPid) {
     await (await zoomItem(page, 'zoom-reset')).click();
     await closeZoom(page);
 
-    // --- #554: no caption and no device switch where no page frame shows;
+    // --- #554: no device switch where no page frame shows;
     // a deck's own size, not 1280 (#566).
     await page.getByTestId('view-code').click();
-    await until(async () => (await page.getByTestId('frame-caption').count()) === 0, `${name}: no size in the code view`);
-    assert.equal(await page.getByRole('radiogroup', { name: 'Device' }).count(), 0, `${name}: device switch in the code view`);
+    await until(async () => (await page.getByRole('radiogroup', { name: 'Device' }).count()) === 0, `${name}: no device switch in the code view`);
     await page.getByTestId('view-preview').click();
-    await page.getByTestId('frame-caption').waitFor();
-    assert.deepEqual(await axe(page), [], `${name}: axe on the Studio with the caption`);
+    await page.getByRole('radiogroup', { name: 'Device' }).waitFor();
+    assert.deepEqual(await axe(page), [], `${name}: axe on the Studio`);
     await device(page, 'Desktop');
     await page.setViewportSize({ width: 1360, height: 860 });
     await openFiles(page);
     await page.locator('[data-testid="file-row"][data-path="deck.html"]').click();
     await until(async () => (await page.getByTestId('deck-counter').textContent()) === '1 / 2', `${name}: deck ready`);
-    await until(async () => (await sizeText(page)) === '1920×1080' || (await sizeText(page)), `${name}: the deck's size`);
+    await until(async () => { const s = await inner(page); return (s.w === 1920 && s.h === 1080) || `${s.w}×${s.h}`; }, `${name}: the deck's size`);
     {
       // Scaled once, to the stage: the slide box fills its width or height.
       const [box, stage] = [await page.locator('.frame-zoom').boundingBox(), await page.locator('.preview-stage').boundingBox()];
