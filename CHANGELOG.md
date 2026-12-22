@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Compare always shows the slide buttons for a deck, and quick slide changes no longer jump back to an earlier slide (#654).
+
 ## [0.2.0-beta.94] - 2026-12-18
 
 ### Highlights
