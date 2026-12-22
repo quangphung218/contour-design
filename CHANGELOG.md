@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- Studio: the line below the preview with its render size and scale; the zoom button still shows the zoom (#667).
+
 ### Fixed
 
 - Studio: a short file name such as `index.html` shows whole in its tab and on the turn card from 900 px wide (#653).
