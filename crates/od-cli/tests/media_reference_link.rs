@@ -321,10 +321,13 @@ fn a_host_that_does_not_resolve_is_told_as_no_network() {
     let tmp = tempfile::tempdir().unwrap();
     let log = tmp.path().join("args.txt");
     let fake = script(tmp.path(), FAKE);
-    // `.invalid` never resolves (RFC 6761).
+    // A label of more than 63 bytes is no DNS name (RFC 1035): the resolver
+    // refuses it without asking the network. Some providers' DNS answers
+    // every unknown name, `.invalid` too, with an address of their own.
+    let link = format!("https://{}.invalid/watch?v=1", "a".repeat(64));
     let out = od(
         tmp.path(),
-        &["media", "reference", "https://video.invalid/watch?v=1"],
+        &["media", "reference", link.as_str()],
         &[
             ("OD_YTDLP_PATH", fake.to_str().unwrap()),
             ("FAKE_YTDLP_LOG", log.to_str().unwrap()),

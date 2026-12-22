@@ -18,10 +18,12 @@
 // - a comment draft on a Phone frame keeps its text and its place when the
 //   frame's scale changes under it;
 // - axe finds no critical or serious violation on the Studio with the size;
-// - at 900, 1000, 1100 and 1360 px a file tab shows its whole name while
+// - at 900, 1000, 1024, 1100 and 1360 px a file tab shows its whole name while
 //   the tab bar has room; a name is cut only with none left (#619: WebKit
-//   kept the tab list one tab wide, `index.html` read "…tml"). The bar at
-//   900 and 1000 px goes to test-results/devices-tabs-*.png.
+//   kept the tab list one tab wide, `index.html` read "…tml"). A name of
+//   12 characters or less is whole with no room left too, alone or among
+//   other tabs, and so is the file's name on a turn card (#653). The bar
+//   at 900 and 1000 px goes to test-results/devices-tabs-*.png.
 //
 // Run through ./run.sh (builds the bundle and `od` first).
 
@@ -167,7 +169,8 @@ async function axe(page) {
 
 /** The Studio's file tabs as drawn: each part of a name that is cut or gone
  *  reads "…". `room` is the free width left in the tab bar after its last
- *  control: a tab may cut its name only when it is 0 (#619). */
+ *  control: a tab may cut a long name only when it is 0 (#619). `rows` is
+ *  how many rows the whole bar takes. */
 const tabsDrawn = (page) => page.getByTestId('tabs').evaluate((bar) => {
   const cs = getComputedStyle(bar);
   const inner = bar.getBoundingClientRect().right - parseFloat(cs.paddingRight);
@@ -177,7 +180,10 @@ const tabsDrawn = (page) => page.getByTestId('tabs').evaluate((bar) => {
     .filter((c) => c.classList.contains('spacer'))
     .reduce((n, c) => n + c.getBoundingClientRect().width - (parseFloat(getComputedStyle(c).minWidth) || 0), 0);
   const list = bar.querySelector('[data-testid="tab-list"]');
+  const box = list.getBoundingClientRect();
+  const mids = [...bar.parentElement.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 0).map((r) => r.top + r.height / 2);
   return {
+    rows: Math.max(...mids) - Math.min(...mids) > 16 ? 2 : 1,
     room: Math.round(inner - Math.max(...shown.map((c) => c.getBoundingClientRect().right)) + spare),
     list: Math.round(list.getBoundingClientRect().width),
     tabs: [...list.querySelectorAll('[data-testid="tab"]')].map((t) => {
@@ -190,14 +196,111 @@ const tabsDrawn = (page) => page.getByTestId('tabs').evaluate((bar) => {
         })
         .join('')
         .replace(/…+/g, '…');
-      return { name: label.textContent, shown, w: Math.round(t.getBoundingClientRect().width) };
+      const r = t.getBoundingClientRect();
+      return {
+        name: label.textContent, shown, w: Math.round(r.width),
+        active: t.classList.contains('active'), inList: r.left >= box.left - 1 && r.right <= box.right + 1,
+      };
     }),
   };
 });
 
+const NAME_WINDOWS = [[900, 600], [1000, 700], [1024, 768], [1100, 800], [1360, 860]];
+/** The names a tab never cuts (`workspace::short_tab`). */
+const isShort = (name) => [...name].length <= 12;
+
+/** #653: with a turn's cards in the chat, at every window size a short name
+ *  is whole on its card and in its tab, alone or beside another tab. */
+async function shortNames(page, name, pid) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${BASE}/projects/${pid}`);
+  await page.getByTestId('tab').first().waitFor();
+  await until(async () => (await page.locator('.turn-card .turn-card-file').count()) === 2, `${name}: two turn cards`);
+  const cut = [];
+  const atEachWindow = async (what, read) => {
+    for (const [ww, wh] of NAME_WINDOWS) {
+      await page.setViewportSize({ width: ww, height: wh });
+      let last;
+      await until(async () => (last = await read(ww)).ok || JSON.stringify(last), what, 3000)
+        .catch(() => cut.push(`${ww}×${wh} ${what}: ${JSON.stringify(last)}`));
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  };
+  // ⋯ ends every card, also the one of a turn that wrote no file, which
+  // has no Compare and no Undo (#656 review).
+  await until(async () => (await page.locator('.turn-card').count()) === 3, `${name}: three turn cards`);
+  await atEachWindow('⋯ at the end of its card', () => page.locator('.turn-card').evaluateAll((cards) => {
+    const gaps = cards.map((card) => Math.round(card.getBoundingClientRect().right - card.querySelector('[data-testid="turn-more"]').getBoundingClientRect().right));
+    const actions = cards.map((card) => card.querySelectorAll('[data-testid="compare-turn"]').length);
+    return { ok: gaps.every((g) => g >= 0 && g <= 8) && actions.join() === '1,1,0', gaps, actions };
+  }));
+  await atEachWindow('turn cards', () => page.locator('.turn-card').evaluateAll((cards) => {
+    const files = cards.filter((card) => card.querySelector('.turn-card-file')).map((card) => {
+      const file = card.querySelector('.turn-card-file');
+      const [f, line, c] = [file, file.closest('.turn-card-sub'), card].map((e) => e.getBoundingClientRect());
+      return {
+        name: file.textContent, w: file.clientWidth, needs: file.scrollWidth, high: Math.round(c.height),
+        whole: file.scrollWidth <= file.clientWidth && f.right <= line.right + 0.5 && line.right <= c.right,
+      };
+    });
+    return { ok: files.every((f) => f.whole && f.high <= 64), files };
+  }));
+  // The bar is one row from `oneRow` px, the file column closed (#566).
+  const names = (oneRow) => async (ww) => {
+    const bar = await tabsDrawn(page);
+    return { ok: bar.tabs.every((t) => t.shown === t.name && (!t.active || t.inList)) && (ww < oneRow || bar.rows === 1), ...bar };
+  };
+  const show = async (file) => {
+    await openFiles(page);
+    await page.locator(`[data-testid="file-row"][data-path="${file}"]`).click();
+    await page.locator('.tab.active', { hasText: file }).waitFor();
+    await page.getByTestId('show-files').click();
+    await page.getByTestId('files-panel').waitFor({ state: 'detached' });
+  };
+  // `contact.html` beside `index.html`, then alone in the bar.
+  await show('contact.html');
+  assert.equal(await page.getByTestId('tab').count(), 2, `${name}: two tabs`);
+  await atEachWindow('two tabs', names(1024));
+  await page.locator('.tab', { hasText: 'index.html' }).locator('.tab-close').click();
+  await until(async () => (await page.getByTestId('tab').count()) === 1, `${name}: one tab`);
+  await atEachWindow('contact.html alone', names(1024));
+  // The widest letters: one row from 1100 px; at 1024 px Export may go to
+  // the second row for the name.
+  await show('homepage.htm');
+  await page.locator('.tab', { hasText: 'contact.html' }).locator('.tab-close').click();
+  await until(async () => (await page.getByTestId('tab').count()) === 1, `${name}: homepage.htm alone`);
+  await atEachWindow('homepage.htm alone', names(1100));
+  assert.deepEqual(cut, [], `${name}: short names cut`);
+}
+
 const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
 
-async function run(engine, name, pid) {
+/** Three turns of the mock agent in project `pid` (one file, several, none),
+ *  then short-named pages and
+ *  enough files for a count of two digits on the Files button. */
+async function seedTurns(pid) {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+    await page.goto(`${BASE}/projects/${pid}`);
+    const composer = page.getByTestId('composer');
+    await composer.waitFor({ timeout: 60_000 });
+    const turns = page.getByTestId('assistant-msg');
+    for (const [i, text] of ['make the page', 'turnfiles please', 'artifact-lint'].entries()) {
+      await composer.fill(text);
+      await composer.press('Enter');
+      await until(async () => (await turns.count()) === i + 1 && (await turns.last().getAttribute('data-state')) === 'succeeded', `turn ${i + 1} done`, 30_000);
+    }
+  } finally {
+    await browser.close();
+  }
+  for (const file of ['contact.html', 'homepage.htm', ...Array.from({ length: 8 }, (_, i) => `part-${i}.css`)]) {
+    const r = await fetch(`${BASE}/api/projects/${pid}/files`, json({ name: file, content: file.endsWith('.css') ? '/* x */' : `<h1>${file}</h1>`, overwrite: true }));
+    assert.ok(r.ok, `write ${file}: ${r.status}`);
+  }
+}
+
+async function run(engine, name, pid, turnsPid) {
   const browser = await engine.launch({ headless: true });
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
@@ -214,9 +317,10 @@ async function run(engine, name, pid) {
     // --- #619: with room in the tab bar, a tab shows its whole name, down
     // to the narrowest window. WebKit read the list's `flex-basis: content`
     // as its width, one tab's room: `index.html` read "…tml" at 1000 px.
+    // #653: a short name is whole with no room too ("…x.html" at 1000 px).
     await page.getByTestId('tab').first().waitFor();
     const cut = [];
-    for (const [ww, wh] of [[900, 600], [1000, 700], [1100, 800], [1360, 860]]) {
+    for (const [ww, wh] of NAME_WINDOWS) {
       await page.setViewportSize({ width: ww, height: wh });
       let bar;
       const whole = await until(async () => {
@@ -225,8 +329,9 @@ async function run(engine, name, pid) {
       }, 'whole names', 3000).then(() => true, () => false);
       log(name, `${ww}×${wh}`, JSON.stringify(bar));
       if (ww <= 1000) await page.getByTestId('tabs').screenshot({ path: `${OUT}devices-tabs-${name}-${ww}.png` });
-      // A name may be cut only with no room left in the bar.
+      // A long name may be cut, only with no room left in the bar.
       if (!whole && bar.room > 1) cut.push(`${ww}×${wh}: a name cut with ${bar.room} px free ${JSON.stringify(bar)}`);
+      for (const t of bar.tabs) if (isShort(t.name) && t.shown !== t.name) cut.push(`${ww}×${wh}: ${t.name} reads ${t.shown}`);
       if (!bar.tabs.some((t) => t.name === 'index.html')) cut.push(`${ww}×${wh}: no index.html tab ${JSON.stringify(bar)}`);
     }
     assert.deepEqual(cut, [], `${name}: tabs cut with room in the bar`);
@@ -555,6 +660,8 @@ async function run(engine, name, pid) {
     assert.ok(draft.y >= heading.y - 4 && draft.y <= heading.y + heading.height + 160,
       `${name}: the draft moved off its element (draft ${JSON.stringify(draft)}, title ${JSON.stringify(heading)})`);
 
+    await shortNames(page, name, turnsPid);
+
     assert.deepEqual(errors, [], `${name}: page errors`);
     log(name, 'ok');
   } finally {
@@ -570,7 +677,10 @@ try {
     const r = await fetch(`${BASE}/api/projects/${pid}/files`, json({ name: file, content, overwrite: true }));
     assert.ok(r.ok, `write ${file}: ${r.status}`);
   }
-  for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) await run(engine, name, pid);
+  // #653: a project with three finished turns: one file, several, none.
+  const turnsPid = (await (await fetch(`${BASE}/api/projects`, json({ name: 'Turns' }))).json()).project.id;
+  await seedTurns(turnsPid);
+  for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) await run(engine, name, pid, turnsPid);
 } finally {
   daemon.kill('SIGTERM');
   await new Promise((r) => (daemon.exitCode !== null ? r() : daemon.once('exit', r)));

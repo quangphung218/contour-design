@@ -234,6 +234,16 @@ const TAB_END: usize = 8;
 /// Most chars of the differing part kept whole; the rest may shrink.
 const TAB_KEEP: usize = 12;
 
+/// Most chars of a name its tab never cuts (#653): `index.html` is read
+/// whole at every window width.
+const TAB_SHORT: usize = 12;
+
+/// Whether the tab of `name` keeps its width in a narrow bar.
+#[must_use]
+pub fn short_tab(name: &str) -> bool {
+    name.chars().count() <= TAB_SHORT
+}
+
 /// `name` split for its tab among `others`, the names of the other tabs.
 #[must_use]
 pub fn tab_parts(name: &str, others: &[&str]) -> TabParts {
@@ -290,6 +300,16 @@ pub fn tab_parts(name: &str, others: &[&str]) -> TabParts {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_of_12_chars_or_less_is_short() {
+        use super::short_tab;
+        assert!(short_tab("index.html"));
+        assert!(short_tab("contact.html"));
+        assert!(!short_tab("products.html"));
+        // Chars, not bytes.
+        assert!(short_tab("giới-thiệu.m"));
+    }
+
     #[test]
     fn a_tab_keeps_the_part_of_its_name_that_differs() {
         use super::tab_parts;
