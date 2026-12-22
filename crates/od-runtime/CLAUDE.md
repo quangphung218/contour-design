@@ -77,8 +77,9 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 
 11. An API-key run replaces only a page its request held, and only while the page holds those bytes (`src/pages.rs`, #659).
    `LaunchSpec::pages` says what was sent, or that the run must end before the provider is asked. Every block is checked
-   before the first is written. Not through `od_store::files`: "Undo this turn" leaves what the app writes.
+   before the first is written, and again right before its rename. Not through `od_store::files`: "Undo this turn" leaves what the app writes.
    - `src/pages.rs::a_page_is_replaced_only_while_it_holds_what_was_sent`, `::a_page_not_sent_is_kept_and_nothing_else_is_written`,
+     `::a_page_saved_during_the_write_is_kept`,
      `::neither_reads_nor_writes_through_a_link`, `../od-server/tests/byok_pages.rs`
 12. An API-key answer that did not come whole fails the run and writes no file (`src/byok.rs:SseDecoder::verdict`, #660):
    the output limit, a body with no end, a block left open. The error has a `code` the UI words.

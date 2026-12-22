@@ -260,7 +260,7 @@ async fn a_page_that_cannot_be_sent_is_never_replaced() {
         let (_, events) = c
             .turn("what is this?", json!({ "sessionMode": mode }))
             .await;
-        assert_eq!(refusal(&events).0, "PAGE_NOT_SENT", "{mode}");
+        assert_eq!(refusal(&events).0, "PAGE_UNREADABLE", "{mode}");
         let prompt = p.prompt(n);
         assert!(prompt.contains("could not be shown to you: `index.html`"));
         assert!(!prompt.contains("secret"));
@@ -311,6 +311,85 @@ async fn a_page_the_model_was_not_sent_is_kept() {
     assert_eq!(end_of(&events)["status"], "succeeded");
     assert!(p.prompt(1).contains("\n<h1>About</h1>\n"));
     assert_eq!(c.page("about.html"), "<h1>Seen</h1>");
+}
+
+/// The turn after one that replaced a page whose block is not called as the
+/// file: the page is sent as it is now, not as it was answered, and the same
+/// block replaces that file, never a new one.
+#[tokio::test]
+async fn the_next_turn_finds_the_page_the_last_one_wrote() {
+    for (path, id) in [
+        ("About Us.html", "about-us"),
+        ("site/about.html", "about"),
+        ("Giới thiệu.html", "gi-i-thi-u"),
+    ] {
+        let c = case().await;
+        std::fs::write(c.dir.join("index.html"), "<h1>Home</h1>").unwrap();
+        std::fs::create_dir_all(c.dir.join(path).parent().unwrap()).unwrap();
+        std::fs::write(c.dir.join(path), "<h1>One</h1>").unwrap();
+        let p = provider(vec![
+            (block(id, "<h1>Two</h1>"), None),
+            (block(id, "<h1>Three</h1>"), None),
+        ])
+        .await;
+        c.uses(&p).await;
+        c.turn(&format!("make {path} darker"), json!({})).await;
+        assert_eq!(c.page(path), "<h1>Two</h1>", "{path}");
+        std::fs::write(c.dir.join(path), "<h1>By hand</h1>").unwrap();
+        let (_, events) = c.turn("make the title bigger", json!({})).await;
+        assert_eq!(end_of(&events)["status"], "succeeded", "{path}");
+        let prompt = p.prompt(1);
+        assert_eq!(prompt.matches("<h1>By hand</h1>").count(), 1, "{path}");
+        assert!(
+            !prompt.contains("<h1>Two</h1>"),
+            "{path}: the version answered"
+        );
+        assert!(prompt.contains(&format!("File: `{path}`, identifier: `{id}`")));
+        assert_eq!(c.page(path), "<h1>Three</h1>");
+        assert_eq!(c.page("index.html"), "<h1>Home</h1>");
+        for new in [format!("{id}.html"), "about.html".into()] {
+            assert!(!c.dir.join(&new).exists(), "{path}: {new} was made");
+        }
+    }
+}
+
+/// A large page to look at does not stop a turn about another one, and a
+/// new page can be made beside a large one.
+#[tokio::test]
+async fn a_large_page_to_look_at_does_not_stop_the_turn() {
+    let c = case().await;
+    let big = format!("<!doctype html>{}", "x".repeat(200_001));
+    std::fs::write(c.dir.join("index.html"), "<h1>Home</h1>").unwrap();
+    std::fs::write(c.dir.join("ref.html"), &big).unwrap();
+    let p = provider(vec![
+        (block("index", "<h1>Like it</h1>"), None),
+        (block("ref", "<h1>Blind</h1>"), None),
+        (block("contact", "<h1>Contact</h1>"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let attached = json!({"attachments": ["ref.html"]});
+    let (_, events) = c
+        .turn("make index.html look like the attached page", attached)
+        .await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert!(
+        p.prompt(0)
+            .contains("could not be shown to you: `ref.html`")
+    );
+    assert_eq!(c.page("index.html"), "<h1>Like it</h1>");
+    // The answer names it all the same: kept, and told why.
+    let (_, events) = c.turn("restyle, take ideas from ref.html", json!({})).await;
+    assert_eq!(
+        refusal(&events),
+        ("PAGE_TOO_LARGE".into(), json!(["ref.html"]))
+    );
+    std::fs::write(c.dir.join("index.html"), &big).unwrap();
+    let ask = "create a new page contact.html, leave index.html alone";
+    let (_, events) = c.turn(ask, json!({})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert_eq!(c.page("contact.html"), "<h1>Contact</h1>");
+    assert!(c.page("index.html") == big && c.page("ref.html") == big);
 }
 
 /// Two turns that each answer with a page and its stylesheet: the second

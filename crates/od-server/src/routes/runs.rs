@@ -620,14 +620,19 @@ async fn prepare_and_launch(
             });
             // An API-key model reads no file: it gets the pages as they are
             // on the disk now, once (#659).
+            let answers = if is_api_run {
+                byok_pages::answers(&root.dir, &prior)
+            } else {
+                Vec::new()
+            };
             let shown = if is_api_run {
                 let entry = project2.metadata.as_ref();
                 byok_pages::for_turn(
                     &root,
                     entry.and_then(|m| m.entry_file.as_deref()),
                     &req2,
-                    &byok_pages::answered(&prior),
-                    // Ask and Plan replace no page.
+                    &answers,
+                    // A question goes on without the page it cannot send.
                     session_mode == od_contracts::SessionMode::Design,
                 )
             } else {
@@ -646,7 +651,7 @@ async fn prepare_and_launch(
                         // Before the transcript cuts a long message: a cut
                         // block could not be told from prose.
                         od_contracts::artifact::replace_blocks(&m.content, |name| {
-                            let page = shown.of_block(name)?;
+                            let page = shown.of_block(&answers, &m.id, name)?;
                             Some(format!("[An earlier version of {page} was here.]"))
                         })
                     } else {

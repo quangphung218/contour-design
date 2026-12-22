@@ -1421,7 +1421,7 @@ fn write_artifacts(
         )
     };
     let paths: Vec<PathBuf> = match pages {
-        Some(pages) => pages::write(cwd, &artifacts, &pages.sent)
+        Some(pages) => pages::write(cwd, &artifacts, pages)
             .map_err(|e| match e {
                 pages::WriteError::Refused(refusal) => (refusal.message(), Cause::page(&refusal)),
                 pages::WriteError::Io(e) => failed(e),

@@ -124,6 +124,9 @@ impl PageRefusal {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pages {
     pub sent: Vec<SentPage>,
+    /// Pages the request says it could not show: an answer that would
+    /// replace one ends with that cause.
+    pub unsent: Vec<PageRefusal>,
     /// The page the request is about cannot be sent: the run ends before
     /// it asks the provider.
     pub refused: Option<PageRefusal>,
@@ -150,6 +153,8 @@ struct Staged<'a> {
     rel: String,
     /// What the page held when it was sent; `None`: no such page.
     was: Option<&'a str>,
+    /// The `error.code` when there is one the model was not sent.
+    unsent: &'static str,
     placed: bool,
 }
 
@@ -169,7 +174,7 @@ impl Staged<'_> {
             (PageRead::Missing, None) => return Ok(()),
             (PageRead::Text(now), Some(was)) if now == was => return Ok(()),
             (_, Some(_)) => PAGE_CHANGED_CODE,
-            (_, None) => PAGE_NOT_SENT_CODE,
+            (_, None) => self.unsent,
         };
         Err(self.refused(code))
     }
@@ -181,13 +186,21 @@ impl Staged<'_> {
         })
     }
 
+    /// Puts the file in place, checked again right before: an agent or an
+    /// editor may have written the page since the first check.
+    fn put(&mut self, root: &Path) -> Result<(), WriteError> {
+        self.check(root)?;
+        self.place()
+    }
+
+    /// Over the page the model was sent; as a new file, over nothing.
     fn place(&mut self) -> Result<(), WriteError> {
         if self.was.is_some() {
             self.dir.rename(&self.tmp, &self.dir, &self.name)?;
         } else {
             match self.dir.rename_new(&self.tmp, &self.dir, &self.name) {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    return Err(self.refused(PAGE_NOT_SENT_CODE));
+                    return Err(self.refused(self.unsent));
                 }
                 // exFAT and some network shares have no such rename (it
                 // moved nothing): the check just before says none is there.
@@ -209,16 +222,34 @@ impl Staged<'_> {
 /// "Undo this turn" leaves it; this is the turn's own work.
 ///
 /// # Errors
-/// [`WriteError::Refused`] with nothing written, when a page there was not
-/// sent or changed since; I/O errors.
+/// [`WriteError::Refused`] when a page there was not sent or changed since,
+/// with nothing written (but the files put in place before one that changed
+/// during the write); I/O errors.
 pub fn write(
     root: &Path,
     artifacts: &[Artifact],
-    sent: &[SentPage],
+    pages: &Pages,
 ) -> Result<Vec<String>, WriteError> {
+    let mut staged = stage(root, artifacts, pages)?;
+    for one in &staged {
+        one.check(root)?;
+    }
+    for one in &mut staged {
+        one.put(root)?;
+    }
+    Ok(staged.iter().map(|one| one.rel.clone()).collect())
+}
+
+/// Each artifact's file, written beside the place it goes to.
+fn stage<'a>(
+    root: &Path,
+    artifacts: &[Artifact],
+    pages: &'a Pages,
+) -> Result<Vec<Staged<'a>>, WriteError> {
     let mut staged = Vec::with_capacity(artifacts.len());
     for a in artifacts {
-        let page = sent
+        let page = pages
+            .sent
             .iter()
             .find(|p| p.is_answered_by(a) && !staged.iter().any(|s: &Staged<'_>| s.rel == p.path));
         let rel = page.map_or_else(
@@ -236,6 +267,7 @@ pub fn write(
         if old.as_ref().is_some_and(std::fs::Permissions::readonly) {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
         }
+        let unsent = pages.unsent.iter().find(|u| u.path == rel);
         let mut file = dir.new_file(&tmp)?;
         let one = Staged {
             dir,
@@ -243,6 +275,7 @@ pub fn write(
             name,
             rel,
             was: page.map(|p| p.text.as_str()),
+            unsent: unsent.map_or(PAGE_NOT_SENT_CODE, |u| u.code),
             placed: false,
         };
         file.write_all(a.content.as_bytes())?;
@@ -253,18 +286,7 @@ pub fn write(
         drop(file);
         staged.push(one);
     }
-    for one in &staged {
-        one.check(root)?;
-    }
-    let mut written = Vec::with_capacity(staged.len());
-    for one in &mut staged {
-        // Again right before the rename: an agent or an editor may have
-        // written it while the ones before were put in place.
-        one.check(root)?;
-        one.place()?;
-        written.push(one.rel.clone());
-    }
-    Ok(written)
+    Ok(staged)
 }
 
 /// `path` under the project folder, as a `Write` call names it.
@@ -292,6 +314,64 @@ mod tests {
             block_name: format!("{identifier}.html"),
             text: text.into(),
         }
+    }
+
+    fn write(
+        root: &Path,
+        artifacts: &[Artifact],
+        sent: &[SentPage],
+    ) -> Result<Vec<String>, WriteError> {
+        super::write(root, artifacts, &shown(sent))
+    }
+
+    fn shown(sent: &[SentPage]) -> Pages {
+        Pages {
+            sent: sent.to_vec(),
+            ..Pages::default()
+        }
+    }
+
+    /// A page saved after the files were checked, right before its own goes
+    /// in place, stays: changed, and made where there was none.
+    #[test]
+    fn a_page_saved_during_the_write_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let path = root.join("index.html");
+        let refused = |res: Result<(), WriteError>| code(res.map(|()| Vec::new()));
+        std::fs::write(&path, "old").unwrap();
+        let was = shown(&[sent("index.html", "index", "old")]);
+        let mut staged = stage(root, &page("index", "new"), &was).unwrap();
+        staged[0].check(root).unwrap();
+        std::fs::write(&path, "saved").unwrap();
+        assert_eq!(refused(staged[0].put(root)), PAGE_CHANGED_CODE);
+        drop(staged);
+        std::fs::remove_file(&path).unwrap();
+
+        // Between the last check and the rename.
+        let none = Pages::default();
+        let mut staged = stage(root, &page("index", "new"), &none).unwrap();
+        staged[0].check(root).unwrap();
+        std::fs::write(&path, "made").unwrap();
+        assert_eq!(refused(staged[0].place()), PAGE_NOT_SENT_CODE);
+        drop(staged);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "made");
+        assert_eq!(names(root), ["index.html"]);
+    }
+
+    /// The user reads why the model did not see the page, not to name it.
+    #[test]
+    fn a_page_that_could_not_be_sent_is_kept_with_its_cause() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("ref.html"), "mine").unwrap();
+        let pages = Pages {
+            unsent: PageRefusal::of("ref.html", &PageRead::TooLarge)
+                .into_iter()
+                .collect(),
+            ..Pages::default()
+        };
+        let res = super::write(tmp.path(), &page("ref", "blind"), &pages);
+        assert_eq!(code(res), PAGE_TOO_LARGE_CODE);
     }
 
     fn code(res: Result<Vec<String>, WriteError>) -> &'static str {
