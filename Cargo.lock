@@ -4540,6 +4540,7 @@ dependencies = [
  "od-store",
  "od-testkit",
  "od-workspace-hack",
+ "proc-macro2",
  "proptest",
  "rusqlite",
  "serde",
