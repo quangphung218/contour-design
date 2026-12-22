@@ -66,7 +66,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     here through `RenderTarget::files` and answered with its bytes; a document (frame, navigation), another `file://`
     URL and the network fail. What a project may give is its source's to say (`../od-server` `LiveSource`), never a
     path check here. A capture waits for what the gate gave (`Session::arrive`), so call it after each script that
-    may show something new.
+    may show something new. All waits of one export share `FILES_BUDGET`, and one file under new queries is waited
+    for once per call, so a page that asks without end still exports in time.
     - `tests/page_files.rs`, `tests/no_escape.rs`, `../od-server/tests/export_chrome.rs`,
       `../od-server/src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`
 

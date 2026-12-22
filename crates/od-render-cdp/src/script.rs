@@ -114,7 +114,7 @@ pub fn settle(animations: Animations) -> String {
 /// Waits until the pictures at `urls` are decoded and the fonts are there,
 /// at most `budget`, then two animation frames, so they are drawn. The page
 /// has asked for each already: an `Image` on the same URL joins that load.
-pub fn files_shown(urls: &[&str], budget: std::time::Duration) -> String {
+pub fn files_shown(urls: &[String], budget: std::time::Duration) -> String {
     format!(
         r"(async () => {{
   const budget = new Promise((r) => setTimeout(r, {ms}));

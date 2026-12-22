@@ -45,9 +45,10 @@ use od_export::{
     RenderResult, RenderTarget, Renderer, Slides,
 };
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// Environment variable naming the browser executable.
@@ -183,6 +184,11 @@ pub const FRAME_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Longest wait for the project files a page asked for after one script
 /// ([`Session::arrive`]): as long as `script::settle` waits for images.
 const FILES_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest wait for such files in one export, all its scripts, slides,
+/// frames and tabs together. Then it captures what is there: a page that
+/// asks for more with every frame must not take a film to
+/// [`FRAME_CAPTURE_TIMEOUT`].
+const FILES_BUDGET: Duration = Duration::from_secs(60);
 /// How many times a page is measured again because files came in meanwhile.
 const SETTLE_ROUNDS: usize = 3;
 
@@ -316,6 +322,8 @@ pub struct CdpRenderer {
     frame_tabs: Option<usize>,
     /// Replaces [`warm::IDLE_TIMEOUT`] ([`Self::with_idle_timeout`]).
     idle_timeout: Option<Duration>,
+    /// Replaces [`FILES_BUDGET`] ([`Self::with_files_budget`]).
+    files_budget: Option<Duration>,
     /// The browsers kept running, shared by clones.
     pool: Arc<warm::Pool>,
 }
@@ -331,6 +339,7 @@ impl CdpRenderer {
             launch_timeout: None,
             frame_tabs: None,
             idle_timeout: None,
+            files_budget: None,
             pool: Arc::default(),
         }
     }
@@ -345,6 +354,7 @@ impl CdpRenderer {
             launch_timeout: None,
             frame_tabs: None,
             idle_timeout: None,
+            files_budget: None,
             pool: Arc::default(),
         }
     }
@@ -372,6 +382,14 @@ impl CdpRenderer {
     #[must_use]
     pub fn with_launch_timeout(mut self, limit: Duration) -> Self {
         self.launch_timeout = Some(limit);
+        self
+    }
+
+    /// Waits at most `budget` in one export for the project files its page
+    /// loads, instead of [`FILES_BUDGET`]. For tests.
+    #[must_use]
+    pub fn with_files_budget(mut self, budget: Duration) -> Self {
+        self.files_budget = Some(budget);
         self
     }
 
@@ -500,7 +518,10 @@ impl CdpRenderer {
             // of: another export may be using it, and a page holding up its
             // own tab (a script that never ends) is that page's failure.
             let (error, browser_failed) = match tokio::time::timeout(limit, opening).await {
-                Ok(Ok(session)) => return Ok(session),
+                Ok(Ok(mut session)) => {
+                    session.files_left = Mutex::new(self.files_budget.unwrap_or(FILES_BUDGET));
+                    return Ok(session);
+                }
                 Ok(Err((e, _, _))) if fresh => return Err(e),
                 Err(_) if fresh => return Err(too_slow()),
                 Ok(Err((e, lease, blame))) => {
@@ -645,6 +666,8 @@ struct Session {
     tab: Tab,
     /// What every tab of it may load.
     allowed: Allowed,
+    /// What is left of [`FILES_BUDGET`], for all its tabs.
+    files_left: Mutex<Duration>,
     width: u32,
     height: u32,
     /// The browser and the context the tabs are in; dropped last, after the
@@ -1101,6 +1124,7 @@ impl Session {
         let mut session = Self {
             tab: Tab { page, gate: None },
             allowed: allowed.clone(),
+            files_left: Mutex::new(FILES_BUDGET),
             step_timeout,
             width: target.width.max(1),
             height: target.height.max(1),
@@ -1421,57 +1445,81 @@ impl Session {
     }
 
     /// [`Self::settle`] in `tab`. Measured again when files of the project
-    /// came in meanwhile: a picture gives its box its height.
+    /// new to the page came in meanwhile: a picture gives its box its
+    /// height.
     async fn settle_in(&self, tab: &Tab, animations: script::Animations) -> RenderResult<PageInfo> {
-        self.arrive(tab).await?;
+        let mut known = self.arrive(tab).await?;
         let mut info = self.measure(&tab.page, animations).await?;
         for _ in 0..SETTLE_ROUNDS {
-            if !self.arrive(tab).await? {
+            let came = self.arrive(tab).await?;
+            if came.is_subset(&known) {
                 break;
             }
+            known.extend(came);
             info = self.measure(&tab.page, animations).await?;
         }
         Ok(info)
     }
 
     /// Waits until the project files `tab` has asked for are there and
-    /// drawn, at most [`FILES_TIMEOUT`]; whether there were any. A CSS
+    /// drawn, at most [`FILES_TIMEOUT`] and what is left of the export's
+    /// [`FILES_BUDGET`]; which files, as URLs without query. A CSS
     /// background is in no list the page could wait on: the gate says what
     /// it handed over, and the page decodes the same picture (one load, from
     /// its memory). What one file brings with it (a stylesheet's
-    /// background) is waited for in turn. After every script that may show
-    /// something new.
-    async fn arrive(&self, tab: &Tab) -> RenderResult<bool> {
+    /// background) is waited for in turn; the same file under one more query
+    /// brings nothing new, so a page that asks for `a.png?1`, `a.png?2`… in
+    /// every frame ends the wait. After every script that may show something
+    /// new.
+    async fn arrive(&self, tab: &Tab) -> RenderResult<HashSet<String>> {
+        let mut files = HashSet::new();
         let Some(gate) = tab.gate.as_ref().filter(|g| g.serves) else {
-            return Ok(false);
+            return Ok(files);
         };
-        let deadline = std::time::Instant::now() + FILES_TIMEOUT;
-        let mut waited = std::collections::HashSet::new();
+        let started = std::time::Instant::now();
+        let limit = FILES_TIMEOUT.min(*self.files_left());
+        let mut waited = HashSet::new();
         loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = limit.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                break;
+            }
             let Ok(Some(served)) = tokio::time::timeout(left, gate.served()).await else {
                 break;
             };
-            let new: Vec<gate::Served> = served
-                .into_iter()
-                .filter(|f| waited.insert(f.url.clone()))
-                .collect();
-            if new.is_empty() {
+            let mut more = false;
+            let mut images = Vec::new();
+            for file in served {
+                let bare = file.url.split(['?', '#']).next().unwrap_or_default();
+                more |= files.insert(bare.to_owned());
+                if waited.insert(file.url.clone()) && file.image {
+                    images.push(file.url);
+                }
+            }
+            if !more && images.is_empty() {
                 break;
             }
-            let images: Vec<&str> = new
-                .iter()
-                .filter(|f| f.image)
-                .map(|f| f.url.as_str())
-                .collect();
             self.eval_in(
                 &tab.page,
                 "waiting for the page's files",
-                &script::files_shown(&images, left),
+                &script::files_shown(&images, limit.saturating_sub(started.elapsed())),
             )
             .await?;
+            if !more {
+                break;
+            }
         }
-        Ok(!waited.is_empty())
+        if !files.is_empty() {
+            let mut left = self.files_left();
+            *left = left.saturating_sub(started.elapsed());
+        }
+        Ok(files)
+    }
+
+    fn files_left(&self) -> MutexGuard<'_, Duration> {
+        self.files_left
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Gives the layout script the bytes of the project pictures `page` shows
