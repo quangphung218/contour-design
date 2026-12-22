@@ -1502,6 +1502,7 @@ RunPageTooLarge = {0} modele gönderilemeyecek kadar büyük, bu yüzden Contour
 RunPageUnreadable = Contour, modele göndermek için {0} dosyasını okuyamıyor, bu yüzden sayfayı değiştirmedi.
 RunPageChanged = Model yanıt verirken {0} değişti, bu yüzden Contour sizin sürümünüzü korudu. Yeni sürümü modele göndermek için yeniden deneyin.
 RunPageNotSent = Yanıt, modelin görmediği {0} dosyasını değiştirecekti, bu yüzden Contour onu korudu. Mesajınızda {0} adını yazıp yeniden gönderin.
+ArtifactInAnswer = Yanıttaki kod: {0}
 ArtifactNotSaved = Kaydedilmedi: {0}
 RunAppClosedHint = Contour ile bağlantı koptu, bu tur yarıda kaldı. Bağlantı gelince yeniden deneyin.
 RunQuitHint = Bu tur çalışırken Contour kapatıldı, bu yüzden burada durdu. Zaten yazılan dosyalar korunur.

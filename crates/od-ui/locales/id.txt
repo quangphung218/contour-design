@@ -1503,6 +1503,7 @@ RunPageTooLarge = {0} terlalu besar untuk dikirim ke model, jadi Contour tidak m
 RunPageUnreadable = Contour tidak dapat membaca {0} untuk dikirim ke model, jadi halaman tidak diganti.
 RunPageChanged = {0} berubah saat model menjawab, jadi Contour mempertahankan versi Anda. Coba lagi untuk mengirim versi baru ke model.
 RunPageNotSent = Jawaban akan mengganti {0}, yang tidak dilihat model, jadi Contour mempertahankannya. Sebutkan {0} dalam pesan Anda dan kirim lagi.
+ArtifactInAnswer = Kode dalam jawaban: {0}
 ArtifactNotSaved = Tidak disimpan: {0}
 RunAppClosedHint = Koneksi ke Contour terputus, jadi giliran ini terhenti. Coba lagi setelah tersambung.
 RunQuitHint = Contour ditutup saat giliran ini berjalan, jadi berhenti di sini. File yang sudah ditulis tetap disimpan.

@@ -1503,6 +1503,7 @@ RunPageTooLarge = {0} は大きすぎてモデルに送信できないため、C
 RunPageUnreadable = Contour は {0} を読み取ってモデルに送信できないため、ページを置き換えませんでした。
 RunPageChanged = モデルの回答中に {0} が変更されたため、Contour は変更後の内容を残しました。再試行すると新しい内容をモデルに送信します。
 RunPageNotSent = この回答は、モデルが見ていない {0} を置き換えるものだったため、Contour は元のまま残しました。メッセージに {0} を書いて、もう一度送信してください。
+ArtifactInAnswer = 回答内のコード: {0}
 ArtifactNotSaved = 未保存: {0}
 RunAppClosedHint = Contour との接続が切れたため、このターンは中断されました。接続が戻ったら再試行してください。
 RunQuitHint = このターンの実行中に Contour が終了したため、ここで停止しました。書き込み済みのファイルは残っています。

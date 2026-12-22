@@ -1503,6 +1503,7 @@ RunPageTooLarge = A(z) {0} túl nagy ahhoz, hogy a modell megkapja, ezért a Con
 RunPageUnreadable = A Contour nem tudja beolvasni a(z) {0} fájlt, hogy elküldje a modellnek, ezért nem cserélte le az oldalt.
 RunPageChanged = A(z) {0} megváltozott, miközben a modell válaszolt, ezért a Contour a te változatodat tartotta meg. Próbáld újra, hogy a modell az újat kapja meg.
 RunPageNotSent = A válasz lecserélné a(z) {0} fájlt, amelyet a modell nem látott, ezért a Contour megtartotta. Nevezd meg a(z) {0} fájlt az üzenetedben, és küldd el újra.
+ArtifactInAnswer = Kód a válaszban: {0}
 ArtifactNotSaved = Nincs mentve: {0}
 RunAppClosedHint = Megszakadt a kapcsolat a Contourral, ezért ez a kör félbemaradt. Próbáld újra, ha visszajött.
 RunQuitHint = A Contour bezárult, miközben ez a kör futott, ezért itt leállt. A már megírt fájlok megmaradnak.

@@ -77,8 +77,9 @@ those tests' doc comments.
 
 16. An `<artifact>` block never shows as chat text (#663): `chat::readable_prose` reads blocks with the reader the engine
     writes files with (`od_contracts::artifact`). A block that became no file is offered in a closed row
-    (`AssistantTurn::unsaved_files`). The stored message keeps the blocks.
-    - `../od-ui-model/src/chat.rs::an_artifact_block_never_shows_as_prose`, `::a_block_that_became_no_file_is_offered`;
+    (`AssistantTurn::unsaved_files`), but not one that repeats a file the agent wrote with its own tool. The stored message keeps the blocks.
+    - `../od-ui-model/src/chat.rs::an_artifact_block_never_shows_as_prose`, `::a_block_that_became_no_file_is_offered`,
+      `::a_file_the_agent_wrote_itself_is_not_unsaved`;
       e2e `e2e/byok.e2e.mjs`
 
 ## Traps

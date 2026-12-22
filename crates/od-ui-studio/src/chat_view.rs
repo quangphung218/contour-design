@@ -2010,7 +2010,13 @@ fn UnsavedFiles(turn: RwSignal<AssistantTurn>, text: String) -> impl IntoView {
     let ctx = expect_context::<StudioCtx>();
     let tasks = Tasks::here();
     let files = Memo::new(move |_| turn.with(|t| t.unsaved_files(&text)));
+    let used_tools = Memo::new(move |_| turn.with(AssistantTurn::used_tools));
     move || {
+        let label = if used_tools.get() {
+            T::ArtifactInAnswer
+        } else {
+            T::ArtifactNotSaved
+        };
         files
             .get()
             .into_iter()
@@ -2026,7 +2032,7 @@ fn UnsavedFiles(turn: RwSignal<AssistantTurn>, text: String) -> impl IntoView {
                 };
                 view! {
                     <details class="run-log" data-testid="unsaved-file">
-                        <summary>{icon(Glyph::Code)}{tf(T::ArtifactNotSaved, &[&name])}{icon(Glyph::ChevronDown)}</summary>
+                        <summary>{icon(Glyph::Code)}{tf(label, &[&name])}{icon(Glyph::ChevronDown)}</summary>
                         <button class="btn ghost small" on:click=copy>{icon(Glyph::Duplicate)}{t(T::Copy)}</button>
                         <pre class="run-log-text">{code}</pre>
                     </details>

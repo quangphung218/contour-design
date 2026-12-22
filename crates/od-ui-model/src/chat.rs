@@ -496,13 +496,24 @@ impl AssistantTurn {
     /// not write: an answer cut or stopped, a page it may not replace, an
     /// agent whose blocks are no files. The chat hides the blocks, so it
     /// offers their content here (name, content). The daemon writes every
-    /// block of an answer or none, each as a call `artifact-<n>`.
+    /// block of an answer or none, each as a call `artifact-<n>`. A block
+    /// that repeats a file the agent wrote with its own tool is left out.
     #[must_use]
     pub fn unsaved_files(&self, text: &str) -> Vec<(String, String)> {
         let written = |b: &Block| matches!(b, Block::Tool(c) if c.id.starts_with("artifact-"));
         if self.state.is_live() || self.blocks.iter().any(written) {
             return Vec::new();
         }
+        let key =
+            |path: &str| od_contracts::name_key(path.rsplit(['/', '\\']).next().unwrap_or(path));
+        let own: Vec<String> = self
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Tool(c) if c.result == Some(false) => c.path.as_deref().map(key),
+                _ => None,
+            })
+            .collect();
         let found = od_contracts::artifact::blocks(text);
         let whole = found.whole.into_iter().map(|b| (b.file_name, b.content));
         let open = found
@@ -511,8 +522,15 @@ impl AssistantTurn {
         whole
             .chain(open)
             .map(|(name, content)| (name, text[content].trim().to_owned()))
-            .filter(|(_, content)| !content.is_empty())
+            .filter(|(name, content)| !content.is_empty() && !own.contains(&key(name)))
             .collect()
+    }
+
+    /// Whether the agent called a tool in this turn: it writes its files
+    /// itself, so a block in its answer is code it shows, not a lost page.
+    #[must_use]
+    pub fn used_tools(&self) -> bool {
+        self.blocks.iter().any(|b| matches!(b, Block::Tool(_)))
     }
 
     /// All assistant prose, concatenated (for question forms and copy).
@@ -1689,6 +1707,34 @@ mod tests {
         assert_eq!(offers(cut, TurnState::Failed, false), page("<h1>A"));
         assert_eq!(offers(cut, TurnState::Canceled, false), page("<h1>A"));
         assert_eq!(offers("Hi", TurnState::Succeeded, false), []);
+    }
+
+    /// Claude writes `gamma.html` with its own tool, then repeats it in a
+    /// block (a recorded turn): nothing there is unsaved.
+    #[test]
+    fn a_file_the_agent_wrote_itself_is_not_unsaved() {
+        let recording = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../od-runtime/tests/fixtures/golden/claude-2.1.259-partial-same-turn-echo.events.jsonl"
+        );
+        let mut turn = AssistantTurn::new();
+        for line in std::fs::read_to_string(recording).unwrap().lines() {
+            turn.apply(crate::events::decode_frame("agent", line));
+        }
+        turn.state = TurnState::Succeeded;
+        let text = turn.text();
+        assert!(text.contains("<artifact type=\"text/html\" title=\"Gamma\">"));
+        assert_eq!(turn.unsaved_files(&text), []);
+        assert!(turn.used_tools());
+        // Not when that write failed, or was cut before its result.
+        for result in [Some(true), None] {
+            for b in &mut turn.blocks {
+                if let Block::Tool(c) = b {
+                    c.result = result;
+                }
+            }
+            assert_eq!(turn.unsaved_files(&text).len(), 1, "{result:?}");
+        }
     }
 
     #[test]

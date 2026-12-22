@@ -1812,6 +1812,7 @@ messages! {
     RunPageUnreadable => "Contour cannot read {0} to send it to the model, so it did not replace the page.", "Contour không đọc được {0} để gửi cho model nên không thay trang này.";
     RunPageChanged => "{0} changed while the model answered, so Contour kept your version. Retry to send the model the new one.", "{0} đã thay đổi trong lúc model trả lời nên Contour giữ bản của bạn. Bấm Thử lại để gửi bản mới cho model.";
     RunPageNotSent => "The answer would replace {0}, which the model did not see, so Contour kept it. Name {0} in your message and send it again.", "Câu trả lời sẽ thay {0}, trang mà model chưa được xem, nên Contour giữ nguyên trang. Nêu tên {0} trong tin nhắn rồi gửi lại.";
+    ArtifactInAnswer => "Code in the answer: {0}", "Mã trong câu trả lời: {0}";
     ArtifactNotSaved => "Not saved: {0}", "Chưa lưu: {0}";
     RunAppClosedHint => "Lost the connection to Contour, so this turn was cut off. Retry once it is back.", "Mất kết nối với Contour nên lượt này bị ngắt. Bấm Thử lại khi đã kết nối lại.";
     RunQuitHint => "Contour was quit while this turn ran, so it stopped here. Files it already wrote are kept.", "Contour đã thoát khi lượt này đang chạy nên lượt dừng tại đây. Các file đã ghi vẫn được giữ.";
