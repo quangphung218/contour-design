@@ -12,6 +12,9 @@ All notable changes to Contour are recorded here. The format follows
 
 - Studio: a short file name such as `index.html` shows whole in its tab and on the turn card from 900 px wide (#653).
 - Compare always shows the slide buttons for a deck, and quick slide changes no longer jump back to an earlier slide (#654).
+- Send the current page on the disk to an API-key model, and never replace a page the model did not see (#659).
+- Mark an API-key turn as failed, with the cause and Retry, when the provider cuts the answer (#660).
+- Hide page code in the chat while an answer streams, when it is done and after a reload (#663).
 
 ## [0.2.0-beta.94] - 2026-12-18
 
