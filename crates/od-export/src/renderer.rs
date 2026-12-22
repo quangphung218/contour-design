@@ -2,8 +2,10 @@
 //! layout engine goes through [`Renderer`]. The daemon does not know what is
 //! underneath (`od-render-cdp` drives Chrome; tests use a fake).
 
+use crate::standalone::AssetSource;
 use futures_util::future::BoxFuture;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Default capture size: 1920×1080, the deck stage of the original app.
 pub const DEFAULT_WIDTH: u32 = 1920;
@@ -132,13 +134,37 @@ impl ImageFormat {
     }
 }
 
-/// A self-contained HTML file on disk to load (see `standalone`), plus the
+/// The project files a page may load while it renders: what its scripts add
+/// (`innerHTML`, `style.backgroundImage`) is in no bundle (#661).
+#[derive(Clone)]
+pub struct PageFiles {
+    /// The folder on disk that stands for the project's: the page lies in it
+    /// where it lies in the project, so its relative URLs name the same
+    /// files. Nothing but the page needs to be there.
+    pub root: PathBuf,
+    /// Reads a file by project path. The renderer hands it whatever path the
+    /// page asks for, `..` included: refusing one outside the project is the
+    /// source's.
+    pub source: Arc<dyn AssetSource + Send + Sync>,
+}
+
+impl std::fmt::Debug for PageFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageFiles")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An HTML file on disk to load (bundled, see `standalone`), plus the
 /// viewport to lay it out in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct RenderTarget {
     pub html_path: PathBuf,
     pub width: u32,
     pub height: u32,
+    /// What the page may load besides itself; `None`: nothing.
+    pub files: Option<PageFiles>,
 }
 
 impl RenderTarget {
@@ -148,6 +174,7 @@ impl RenderTarget {
             html_path,
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
+            files: None,
         }
     }
 }

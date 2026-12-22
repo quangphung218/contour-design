@@ -383,3 +383,128 @@ fn defaults_match_spec() {
         (2 << 20, 2_500, 50 << 20, 100 << 20)
     );
 }
+
+fn page(html: &str) -> Mem {
+    Mem::default()
+        .with("deck/index.html", "text/html", html)
+        .with("deck/img/tea.png", "image/png", PNG)
+        .with("deck/img/w_4,h_3.png", "image/png", PNG)
+}
+
+/// #664: a URL in `srcset` ends at white space. A Cloudinary URL and a
+/// `data:` image stay whole, and a local file with a comma is embedded.
+#[test]
+fn a_srcset_url_may_hold_a_comma() {
+    const CLOUDINARY: &str = "https://res.cloudinary.com/demo/image/upload/w_400,h_300/a.jpg";
+    let out = bundle(
+        &page(&format!(
+            r#"<img src="img/tea.png" srcset="{CLOUDINARY} 1x">"#
+        )),
+        &Options::default(),
+    )
+    .unwrap();
+    assert!(
+        out.html.contains(&format!(r#"srcset="{CLOUDINARY} 1x""#)),
+        "{}",
+        out.html
+    );
+    assert_eq!(out.external_dependencies, [CLOUDINARY]);
+
+    let data = "data:image/png;base64,iVBORw0KGgo=";
+    let out = bundle(
+        &page(&format!(
+            r#"<picture><source srcset="{data} 1x, img/tea.png 2x,img/w_4,h_3.png 3x"></picture>"#
+        )),
+        &Options::default(),
+    )
+    .unwrap();
+    let png = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(PNG)
+    );
+    assert!(
+        out.html
+            .contains(&format!(r#"srcset="{data} 1x, {png} 2x, {png} 3x""#)),
+        "{}",
+        out.html
+    );
+}
+
+/// [`Mem`] that also lists its files, as a project does.
+struct Listed(Mem);
+
+impl AssetSource for Listed {
+    fn stat(&self, path: &str) -> std::io::Result<Option<AssetMeta>> {
+        self.0.stat(path)
+    }
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.0.read(path)
+    }
+    fn list(&self) -> Vec<String> {
+        self.0.0.keys().cloned().collect()
+    }
+}
+
+fn script_files(src: Mem, options: &Options) -> Vec<String> {
+    let html = String::from_utf8(src.0["deck/index.html"].1.clone()).unwrap();
+    standalone::bundle("deck/index.html", &html, &Listed(src), options)
+        .unwrap()
+        .script_files
+}
+
+/// #661: a file a script loads is not in the output; every kind of script
+/// the page has is read for the files it names.
+#[test]
+fn files_the_scripts_load_are_reported() {
+    let strict = Options::default();
+    for html in [
+        "<script>m.innerHTML = `<img src='img/tea.png'>`</script>",
+        r#"<script type="module">pic.src = "img/tea.png";</script>"#,
+        r#"<script type="application/json">{"img":"img/tea.png"}</script>"#,
+        r#"<script src="js/menu.js"></script>"#,
+        r#"<script type="module" src="js/app.js"></script>"#,
+        r#"<button onclick="pic.src=&quot;img/tea.png&quot;">x</button>"#,
+        r#"<img data-src="img/tea.png">"#,
+        r#"<base href="img/"><script>pic.src = 'tea.png'</script>"#,
+        r#"<iframe src="frames/one.html"></iframe>"#,
+    ] {
+        let src = page(html)
+            .with(
+                "deck/js/menu.js",
+                "text/javascript",
+                "pic.src = 'img/tea.png'",
+            )
+            .with("deck/js/app.js", "text/javascript", "import './deep.js';")
+            .with(
+                "deck/js/deep.js",
+                "text/javascript",
+                "pic.src = 'img/tea.png'",
+            )
+            .with(
+                "deck/frames/one.html",
+                "text/html",
+                "<script>pic.src = '../img/tea.png'</script>",
+            );
+        assert_eq!(script_files(src, &strict), ["deck/img/tea.png"], "{html}");
+    }
+}
+
+#[test]
+fn a_page_whose_scripts_load_nothing_reports_nothing() {
+    let strict = Options::default();
+    for html in [
+        r#"<img src="img/tea.png"><script>let n = 1;</script>"#,
+        r#"<script type="application/ld+json">{"image":"img/tea.png"}</script>"#,
+        r#"<p title="img/tea.png">img/tea.png</p>"#,
+    ] {
+        assert_eq!(script_files(page(html), &strict), [""; 0], "{html}");
+    }
+    // The modules of the import map are in the output.
+    assert_eq!(script_files(fixture(), &strict), [""; 0]);
+    let lenient = Options {
+        lenient: true,
+        ..strict
+    };
+    let named = page("<script>pic.src = 'img/tea.png'</script>");
+    assert_eq!(script_files(named, &lenient), [""; 0]);
+}

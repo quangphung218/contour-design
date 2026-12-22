@@ -8,14 +8,19 @@
 //!   through one generated import map, so module cycles keep working.
 //! - Remote (`http:`, `https:`, `//`) references stay external and are listed
 //!   in a JSON manifest inside the output.
+//! - A path in a script stays as written: the script may show it, compare
+//!   it or build on it. The project files scripts name are reported
+//!   instead ([`StandaloneHtml::script_files`]).
 //!
 //! Limits (spec 4.2): entry 2 MiB, 2,500 graph nodes, 50 MiB per asset,
 //! 100 MiB output. Exceeding one is [`StandaloneError::LimitExceeded`], which
 //! the HTTP layer maps to 413.
 
+use crate::script_refs::ScriptRefs;
 use base64::Engine;
 use lol_html::html_content::{ContentType, Element};
 use lol_html::{RewriteStrSettings, element, rewrite_str, text};
+use od_contracts::srcset::{Candidate, candidates};
 use regex::Regex;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -81,6 +86,13 @@ pub trait AssetSource {
     /// # Errors
     /// I/O errors.
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>>;
+
+    /// Every file there is, by project path, to find the ones the page's
+    /// scripts name ([`StandaloneHtml::script_files`]). None by default:
+    /// then none is reported.
+    fn list(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -130,6 +142,15 @@ pub struct StandaloneHtml {
     pub external_dependencies: Vec<String>,
     /// Number of distinct project files embedded.
     pub embedded: usize,
+    /// Project files the page's scripts name by path, which the output does
+    /// not hold under that path: a script that loads one finds nothing
+    /// (#661). Sorted. Found by reading the scripts, not running them, so
+    /// one may be named and not needed. Empty when lenient.
+    pub script_files: Vec<String>,
+    /// The project folder the page's relative URLs start from: its own, or
+    /// the one its `<base href>` names, which `html` no longer has. No `/`
+    /// at its end; empty for the project's root.
+    pub page_dir: String,
 }
 
 /// Bundles `html` (the content of project file `entry_path`) into one file.
@@ -161,6 +182,8 @@ pub fn bundle(
         cache: HashMap::new(),
         modules: BTreeMap::new(),
         external: Vec::new(),
+        scripts: ScriptRefs::default(),
+        page_dir: dir_of(&entry).to_owned(),
         stack: vec![entry.clone()],
         output_budget: entry_bytes,
     };
@@ -179,8 +202,15 @@ pub fn bundle(
     }
     bundler.external.sort();
     bundler.external.dedup();
+    let script_files = if bundler.scripts.is_empty() {
+        Vec::new()
+    } else {
+        bundler.scripts.found_in(&source.list(), &bundler.nodes)
+    };
     Ok(StandaloneHtml {
         html,
+        script_files,
+        page_dir: bundler.page_dir,
         external_dependencies: bundler.external,
         embedded: bundler.nodes.len() - 1,
     })
@@ -191,7 +221,7 @@ pub fn bundle(
 
 /// Collapses `.`/`..` in a `/`-separated project path. `None` when it climbs
 /// above the project root.
-fn normalize(path: &str) -> Option<String> {
+pub(crate) fn normalize(path: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     for seg in path.split('/') {
         match seg {
@@ -234,7 +264,7 @@ fn percent_decode(raw: &str) -> String {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Reference {
+pub(crate) enum Reference {
     /// Nothing to do (`#frag`, `data:`, `javascript:`, empty).
     Keep,
     External(String),
@@ -250,7 +280,7 @@ static SCHEME_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Classifies `raw` as written in a file whose directory is `base_dir`.
-fn classify(raw: &str, base_dir: &str) -> std::result::Result<Reference, String> {
+pub(crate) fn classify(raw: &str, base_dir: &str) -> std::result::Result<Reference, String> {
     let value = raw.trim();
     if value.is_empty() || value.starts_with('#') {
         return Ok(Reference::Keep);
@@ -319,6 +349,11 @@ struct Bundler<'a> {
     /// path → processed module data URL; `None` while in progress.
     modules: BTreeMap<String, Option<String>>,
     external: Vec<String>,
+    /// What the scripts of the page name; left empty when lenient.
+    scripts: ScriptRefs,
+    /// The folder a script's paths are relative to: the page's own, or its
+    /// `<base>`'s, not the script file's.
+    page_dir: String,
     /// Chain of files being processed, for error messages and CSS cycles.
     stack: Vec<String>,
     output_budget: u64,
@@ -351,6 +386,13 @@ impl Bundler<'_> {
             });
         }
         Ok(())
+    }
+
+    /// Notes the project files `js`, a script of this page, may load.
+    fn scan_script(&mut self, js: &str) {
+        if !self.options.lenient {
+            self.scripts.scan(js, &self.page_dir);
+        }
     }
 
     /// Stats and reads one local file. `Ok(None)`: missing and lenient.
@@ -430,7 +472,10 @@ impl Bundler<'_> {
                 let nested = self.nested_html(path, &html)?;
                 data_url("text/html;charset=utf-8", nested.as_bytes())
             }
-            AssetKind::ClassicScript => data_url("text/javascript", &bytes),
+            AssetKind::ClassicScript => {
+                self.scan_script(&String::from_utf8_lossy(&bytes));
+                data_url("text/javascript", &bytes)
+            }
             _ => data_url(
                 if mime.is_empty() {
                     "application/octet-stream"
@@ -461,6 +506,8 @@ impl Bundler<'_> {
             cache: std::mem::take(&mut self.cache),
             modules: BTreeMap::new(),
             external: Vec::new(),
+            scripts: std::mem::take(&mut self.scripts),
+            page_dir: dir_of(path).to_owned(),
             stack: std::mem::take(&mut self.stack),
             output_budget: self.output_budget,
         });
@@ -470,6 +517,7 @@ impl Bundler<'_> {
         self.nodes = std::mem::take(&mut inner.nodes);
         self.cache = std::mem::take(&mut inner.cache);
         self.stack = std::mem::take(&mut inner.stack);
+        self.scripts = std::mem::take(&mut inner.scripts);
         self.output_budget = inner.output_budget;
         self.external.truncate(saved_external);
         self.external.append(&mut inner.external);
@@ -491,7 +539,9 @@ impl Bundler<'_> {
         self.stack.push(path.to_owned());
         let out = self.rewrite_module(&js, dir_of(path));
         self.stack.pop();
-        let url = data_url("text/javascript", out?.as_bytes());
+        let out = out?;
+        self.scan_script(&out);
+        let url = data_url("text/javascript", out.as_bytes());
         self.charge(url.len())?;
         self.modules.insert(path.to_owned(), Some(url.clone()));
         Ok(Some(url))
@@ -558,14 +608,7 @@ impl Bundler<'_> {
     fn rewrite_srcset(&mut self, srcset: &str, base_dir: &str) -> Result<Option<String>> {
         let mut changed = false;
         let mut parts = Vec::new();
-        for candidate in srcset.split(',') {
-            let candidate = candidate.trim();
-            if candidate.is_empty() {
-                continue;
-            }
-            let (url, descriptor) = candidate
-                .split_once(char::is_whitespace)
-                .map_or((candidate, ""), |(u, d)| (u, d.trim()));
+        for Candidate { url, descriptor } in candidates(srcset) {
             let url = match self.embed_ref(url, base_dir, AssetKind::Raw)? {
                 Some(new) => {
                     changed = true;
@@ -737,6 +780,7 @@ fn rewrite_html(
     let script_buf = RefCell::new(String::new());
     let head_seen = RefCell::new(false);
     let inline_module = RefCell::new(false);
+    let inline_scanned = RefCell::new(false);
     let _ = depth;
 
     let fail = |err: StandaloneError| -> Box<dyn std::error::Error + Send + Sync> {
@@ -780,6 +824,7 @@ fn rewrite_html(
                 } else {
                     dir_of(&path).to_owned()
                 };
+                cell.borrow_mut().page_dir.clone_from(&dir);
                 *base_dir.borrow_mut() = dir;
             }
             el.remove();
@@ -885,10 +930,23 @@ fn rewrite_html(
                 && el
                     .get_attribute("type")
                     .is_some_and(|t| t.trim().eq_ignore_ascii_case("module"));
+            // Data the browser itself reads names files for others.
+            *inline_scanned.borrow_mut() = !el.has_attribute("src")
+                && !el.get_attribute("type").is_some_and(|t| {
+                    let t = t.trim().to_ascii_lowercase();
+                    ["importmap", "speculationrules", "application/ld+json"].contains(&t.as_str())
+                });
             Ok(())
         }),
         text!("script", |t| {
             if !*inline_module.borrow() {
+                if *inline_scanned.borrow() {
+                    script_buf.borrow_mut().push_str(t.as_str());
+                    if t.last_in_text_node() {
+                        let js = std::mem::take(&mut *script_buf.borrow_mut());
+                        cell.borrow_mut().scan_script(&js);
+                    }
+                }
                 return Ok(());
             }
             script_buf.borrow_mut().push_str(t.as_str());
@@ -896,6 +954,7 @@ fn rewrite_html(
                 let js = std::mem::take(&mut *script_buf.borrow_mut());
                 let dir = base_dir.borrow().clone();
                 let new = cell.borrow_mut().rewrite_module(&js, &dir).map_err(fail)?;
+                cell.borrow_mut().scan_script(&new);
                 t.replace(&new, ContentType::Html);
             } else {
                 t.remove();
@@ -903,6 +962,24 @@ fn rewrite_html(
             Ok(())
         }),
     ];
+    if !cell.borrow().options.lenient {
+        // Handlers written in attributes, and the `data-src` a script copies
+        // into `src` later: neither is a load the walk embeds.
+        handlers.push(element!("*", |el| {
+            for attr in el.attributes() {
+                let name = attr.name();
+                if name.starts_with("on") || name.starts_with("data-") {
+                    let value = attr
+                        .value()
+                        .replace("&quot;", "\"")
+                        .replace("&#39;", "'")
+                        .replace("&amp;", "&");
+                    cell.borrow_mut().scan_script(&value);
+                }
+            }
+            Ok(())
+        }));
+    }
     for (selector, attr, kind) in URL_ATTRS {
         let (attr, kind) = (*attr, *kind);
         let set_attr = &set_attr;
