@@ -9,7 +9,7 @@
 //! `byok` (written `0600` by the daemon) and is only ever sent to the
 //! configured endpoint.
 
-use od_contracts::{AgentEvent, FailureCategory};
+use od_contracts::{AgentEvent, FailureCategory, OUTPUT_LIMIT_CODE, REPLY_CUT_CODE};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -32,8 +32,19 @@ pub const SYSTEM_PROMPT: &str = "You are running inside Contour without tools: y
 read or write files or run commands. Answer with exactly one \
 <artifact identifier=\"index\" type=\"text/html\" title=\"...\"> ... </artifact> block that \
 contains a complete, self-contained HTML document (all CSS and JavaScript inline, no external \
-dependencies). One or two plain sentences before the block are fine. Do not wrap the artifact \
-in Markdown code fences.";
+dependencies). When the message shows a current page and you change it, use the identifier given \
+with that page instead of \"index\". One or two plain sentences before the block are fine. Do not \
+wrap the artifact in Markdown code fences. Files the user attached, images included, reach you \
+as names only: you cannot see what they hold, so never describe or copy it; say so when the \
+request depends on it.";
+
+/// What the user reads when an answer stops at the model's output limit.
+const OUTPUT_LIMIT: &str = "The answer was cut at the model's output limit, so no file was \
+written. Ask for a shorter page, or choose a model with a higher limit.";
+
+/// What the user reads when the provider ends an answer early.
+const REPLY_CUT: &str = "The provider ended the answer before it was complete, so no file was \
+written.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByokProtocol {
@@ -268,6 +279,8 @@ pub struct ByokRequest {
 pub struct ByokFailure {
     pub category: FailureCategory,
     pub message: String,
+    /// `error.code`, for a cause the UI words itself.
+    pub code: Option<&'static str>,
 }
 
 impl ByokFailure {
@@ -275,6 +288,24 @@ impl ByokFailure {
         Self {
             category,
             message: message.into(),
+            code: None,
+        }
+    }
+
+    /// The answer stopped at the model's output limit: the same request
+    /// would stop there again, so it is not retried on its own.
+    fn output_limit() -> Self {
+        Self {
+            code: Some(OUTPUT_LIMIT_CODE),
+            ..Self::new(FailureCategory::AgentError, OUTPUT_LIMIT)
+        }
+    }
+
+    /// The provider ended the answer before it was complete.
+    pub(crate) fn reply_cut() -> Self {
+        Self {
+            code: Some(REPLY_CUT_CODE),
+            ..Self::new(FailureCategory::Transient, REPLY_CUT)
         }
     }
 }
@@ -350,7 +381,8 @@ impl ByokRequest {
 /// `usage`. Dropping the future aborts the request.
 ///
 /// # Errors
-/// HTTP, transport or in-stream provider errors, classified.
+/// HTTP, transport or in-stream provider errors, classified; an answer that
+/// stopped at the output limit or before its end (#660), after its `usage`.
 pub async fn stream(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<(), ByokFailure> {
     if req.config.protocol == ByokProtocol::Azure
         && req
@@ -429,7 +461,7 @@ pub async fn stream(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<()
         }
     }
     let _ = tx.send(decoder.usage_event()).await;
-    Ok(())
+    decoder.verdict()
 }
 
 /// Cuts one SSE event (up to a blank line) off the front of `buf`.
@@ -622,6 +654,21 @@ impl SseDecoder {
         Ok(())
     }
 
+    /// Whether the answer came whole, once the body ended: a provider says
+    /// why it stopped, or at least that it did (`[DONE]`, `message_stop`).
+    ///
+    /// # Errors
+    /// The output limit; a body that ended with neither.
+    pub fn verdict(&self) -> Result<(), ByokFailure> {
+        match self.stop_reason.as_deref() {
+            Some("length" | "max_tokens" | "model_context_window_exceeded") => {
+                Err(ByokFailure::output_limit())
+            }
+            None if !self.finished => Err(ByokFailure::reply_cut()),
+            _ => Ok(()),
+        }
+    }
+
     /// The closing `usage` event.
     #[must_use]
     pub fn usage_event(&self) -> AgentEvent {
@@ -629,11 +676,10 @@ impl SseDecoder {
             usage: (!self.usage.is_empty()).then(|| Value::Object(self.usage.clone())),
             cost_usd: None,
             duration_ms: None,
-            stop_reason: Some(
-                self.stop_reason
-                    .clone()
-                    .unwrap_or_else(|| "end_turn".to_owned()),
-            ),
+            stop_reason: self
+                .stop_reason
+                .clone()
+                .or_else(|| self.finished.then(|| "end_turn".to_owned())),
             is_error: false,
         }
     }

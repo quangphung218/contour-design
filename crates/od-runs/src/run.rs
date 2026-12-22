@@ -226,6 +226,8 @@ impl Run {
             retryable: true,
             failure_category: Some(od_contracts::FailureCategory::DaemonRestart),
             error: Some("daemon restarted".to_owned()),
+            error_code: None,
+            error_params: Vec::new(),
         });
         Ok((run, Restored::Interrupted(orphan)))
     }
@@ -334,6 +336,7 @@ impl Run {
             &RunErrorPayload {
                 message: message.to_owned(),
                 code: code.map(str::to_owned),
+                params: Vec::new(),
             },
         )
     }

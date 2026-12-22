@@ -75,6 +75,13 @@ those tests' doc comments.
     - `../od-ui-model/src/comment_board.rs::a_load_across_a_local_change_is_dropped_and_read_again`, `tests/comment_writes.rs` (scan);
       e2e `e2e/preview.e2e.mjs` ("commentReadAcrossChange")
 
+16. An `<artifact>` block never shows as chat text (#663): `chat::readable_prose` reads blocks with the reader the engine
+    writes files with (`od_contracts::artifact`). A block that became no file is offered in a closed row
+    (`AssistantTurn::unsaved_files`), but not one that repeats a file the agent wrote with its own tool. The stored message keeps the blocks.
+    - `../od-ui-model/src/chat.rs::an_artifact_block_never_shows_as_prose`, `::a_block_that_became_no_file_is_offered`,
+      `::a_file_the_agent_wrote_itself_is_not_unsaved`;
+      e2e `e2e/byok.e2e.mjs`
+
 ## Traps
 - A late result (`spawn_then` UI part) closes or opens something only if a token taken at the start still matches,
   never the current mode.

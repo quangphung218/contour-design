@@ -140,6 +140,15 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
       `tests/media.rs::a_film_whose_script_loads_a_file_is_never_reused`,
       `tests/export.rs::an_html_export_names_the_files_its_scripts_load`
 
+25. An API-key turn's request holds the pages it may replace as they are on the disk now, each once
+    (`src/routes/byok_pages.rs`, #659): earlier versions leave the transcript, never the stored message. The files
+    earlier answers wrote come from their `artifact-<n>` calls, never from the block's name (`about-us` wrote
+    `About Us.html`); a page named in the message is compared by `name_key`, in any folder. A Design turn ends before
+    the provider is asked only when the page it would replace cannot be sent, or none can; any other goes unsent.
+    - `tests/byok_pages.rs::a_page_changed_by_hand_since_the_last_turn_is_sent_as_it_is_now`,
+      `::a_page_that_cannot_be_sent_is_never_replaced`, `::a_page_and_its_stylesheet_are_replaced_together`,
+      `::the_next_turn_finds_the_page_the_last_one_wrote`, `::a_large_page_to_look_at_does_not_stop_the_turn`
+
 ## Traps
 - A refusal the user reads gets its own `ErrorCode` and `params` (`ApiErr::with`); the UI words it. A plain
   `bad_request(format!(…))` shows English in the translated UI. Never put a library's error text in `params`.

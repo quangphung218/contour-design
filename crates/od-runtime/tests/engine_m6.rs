@@ -540,6 +540,120 @@ async fn byok_openai_compatible_streams_chat_completions() {
     );
 }
 
+/// An answer that stopped before its end (#660) is a failed run that says
+/// why, writes nothing, and keeps what the provider counted. Each protocol,
+/// each way: the output limit, and a body that just ends.
+#[tokio::test]
+async fn a_byok_answer_cut_short_fails_and_writes_no_file() {
+    let whole =
+        r#"<artifact identifier=\"index\" type=\"text/html\"><p>Half a page</p></artifact>"#;
+    let half = r#"<artifact identifier=\"index\" type=\"text/html\"><p>Half a pa"#;
+    let openai = |text: &str, end: &str| {
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\n{end}"
+        )
+    };
+    let anthropic = |text: &str, end: &str| {
+        format!(
+            "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n{end}"
+        )
+    };
+    let length = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+    let stopped = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    let max_tokens = sse(&[
+        (
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}"#,
+        ),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ]);
+    let (o, a) = (ByokProtocol::OpenAi, ByokProtocol::Anthropic);
+    let limit = Some("OUTPUT_LIMIT");
+    let cut = Some("REPLY_CUT");
+    for (i, (protocol, body, code)) in [
+        (o, openai(half, length), limit),
+        // The page closed, the model still had more to say.
+        (o, openai(whole, length), limit),
+        (o, openai(half, ""), cut),
+        (o, openai(whole, ""), cut),
+        // Says it ended well, inside the page.
+        (o, openai(half, stopped), cut),
+        // No `[DONE]`, as some compatible servers: whole all the same.
+        (o, openai(whole, stopped), None),
+        (a, anthropic(half, &max_tokens), limit),
+        (a, anthropic(whole, &max_tokens), limit),
+        (a, anthropic(half, ""), cut),
+        (a, anthropic(whole, ""), cut),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = Harness::new();
+        let (base, server) = fake_provider(vec![("200 OK", body)]).await;
+        let config = ByokConfig {
+            protocol,
+            api_key: "sk-test".into(),
+            base_url: Some(base),
+            model: Some("m".into()),
+            max_tokens: None,
+            api_version: None,
+        };
+        let spec = byok_spec(&h, &format!("byok-cut-{i}"), config);
+        let run = spec.run.clone();
+        let outcome = h.engine.launch(spec).await.unwrap();
+        server.await.unwrap();
+        let end = run.end_payload().unwrap();
+        assert_eq!(end.error_code.as_deref(), code, "{i}: {end:?}");
+        assert_eq!(h.project.join("index.html").exists(), code.is_none(), "{i}");
+        let events = events_of(&run).await;
+        let errors: Vec<&Value> = events
+            .iter()
+            .filter(|e| e.event == "error")
+            .map(|e| &e.data)
+            .collect();
+        if code.is_some() {
+            assert_eq!(outcome.status, RunStatus::Failed, "{i}");
+            assert!(end.retryable, "{i}");
+            assert_eq!(errors.len(), 1, "{i}: {errors:?}");
+            assert_eq!(errors[0]["code"].as_str(), code, "{i}");
+        } else {
+            assert_eq!(outcome.status, RunStatus::Succeeded, "{i}");
+            assert!(errors.is_empty(), "{i}: {errors:?}");
+        }
+        assert_eq!(agent_events(&events, "usage").len(), 1, "{i}");
+    }
+}
+
+/// A body that ends before a single word of the answer is asked again, as
+/// any dropped connection.
+#[tokio::test]
+async fn a_byok_answer_that_never_started_is_asked_again() {
+    let h = Harness::new();
+    let empty = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n";
+    let (base, server) = fake_provider(vec![
+        ("200 OK", empty.to_owned()),
+        ("200 OK", anthropic_answer()),
+    ])
+    .await;
+    let config = ByokConfig {
+        protocol: ByokProtocol::Anthropic,
+        api_key: "sk-test".into(),
+        base_url: Some(base),
+        model: None,
+        max_tokens: None,
+        api_version: None,
+    };
+    let outcome = h
+        .engine
+        .launch(byok_spec(&h, "byok-empty", config))
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
+    // Before the provider: with no second request it waits for one.
+    assert!(h.project.join("index.html").exists(), "the second answer");
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn byok_azure_streams_from_a_deployment() {
     let h = Harness::new();

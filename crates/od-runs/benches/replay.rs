@@ -36,6 +36,8 @@ fn replay_50k(c: &mut Criterion) {
         retryable: false,
         failure_category: None,
         error: None,
+        error_code: None,
+        error_params: Vec::new(),
     });
     drop(runs);
     let mut group = c.benchmark_group("runs");

@@ -9,9 +9,10 @@ use crate::def::{
 };
 use crate::guard::{ToolLoopGuard, ToolLoopLimits, Verdict};
 use crate::in_flight::InFlightGate;
+use crate::pages::{PageRefusal, Pages};
 use crate::parse::{SessionContext, StreamParser, parser_for};
 use crate::process::{self, KILL_GRACE, SpawnSpec};
-use crate::{artifact, detect, turn_files};
+use crate::{artifact, detect, pages, turn_files};
 use od_contracts::{
     AgentEvent, FailureCategory, RUN_PROTOCOL_VERSION, RunChunkPayload, RunEndPayload,
     RunErrorPayload, RunRetryPayload, RunStartPayload, RunStatus, sse,
@@ -161,6 +162,9 @@ pub struct LaunchSpec {
     pub project_id: Option<String>,
     /// Provider settings for [`crate::def::BYOK`]; ignored by CLI runtimes.
     pub byok: Option<ByokConfig>,
+    /// The project's pages an API-key run was sent: its answer replaces
+    /// no other ([`crate::pages`]). CLI runtimes read the files themselves.
+    pub pages: Pages,
     /// External MCP servers for this run (see [`McpLaunch`]).
     pub mcp: McpLaunch,
     /// The key of this turn's follow-up markers (`<od-next>`), shown only
@@ -257,6 +261,8 @@ impl RunTask {
                 retryable: true,
                 failure_category: None,
                 error: Some(PANIC_ERROR.to_owned()),
+                error_code: None,
+                error_params: Vec::new(),
             });
         }
         engine.active().remove(run.id());
@@ -854,15 +860,20 @@ impl RunEngine {
             let mut attempt = attempt;
             if attempt.failure.is_none()
                 && matches!(def.stream_format, StreamFormat::Plain | StreamFormat::Byok)
-                && let Err(message) = write_artifacts(run, &spec.cwd, &mut attempt)
             {
-                run.emit_error(&message, None);
-                attempt.failure = Some((FailureCategory::AgentError, message));
+                let pages = is_byok.then_some(&spec.pages);
+                if let Err((message, cause)) = write_artifacts(run, &spec.cwd, pages, &mut attempt)
+                {
+                    run.emit_json(sse::ERROR, &cause.payload(&message));
+                    attempt.cause = cause;
+                    attempt.failure = Some((FailureCategory::AgentError, message));
+                }
             }
             let mut f = match attempt.failure {
                 Some((category, message)) => Finish::failed(category, message, attempt.exit_code),
                 None => Finish::succeeded(attempt.exit_code),
             };
+            f.cause = attempt.cause;
             f.signal = attempt.signal;
             f.session_id = session;
             f.resumed = resume.is_some();
@@ -1105,6 +1116,15 @@ impl RunEngine {
             ));
             return att;
         };
+        // Before the request: no answer can keep a page it does not show.
+        if let Some(refusal) = &spec.pages.refused {
+            att.fail_with(
+                FailureCategory::AgentError,
+                refusal.message(),
+                Cause::page(refusal),
+            );
+            return att;
+        }
         let (tx, mut rx) = mpsc::channel::<AgentEvent>(256);
         let mut task = tokio::spawn(byok::stream(
             ByokRequest {
@@ -1154,17 +1174,28 @@ impl RunEngine {
             }
         }
         let failure = match result {
+            // Said to be whole, but it stops inside its page (#660).
+            Some(Ok(Ok(()))) | None
+                if od_contracts::artifact::blocks(&att.text_parts.concat())
+                    .open
+                    .is_some_and(|open| open.content.is_some()) =>
+            {
+                Some(byok::ByokFailure::reply_cut())
+            }
             Some(Ok(Ok(()))) | None => None,
-            Some(Ok(Err(f))) => Some((f.category, f.message)),
-            Some(Err(join)) => Some((FailureCategory::AgentError, join.to_string())),
-        };
-        if let Some((category, message)) = failure {
-            att.error_text.push_str(&message);
-            att.held_errors.push(RunErrorPayload {
-                message: message.clone(),
+            Some(Ok(Err(f))) => Some(f),
+            Some(Err(join)) => Some(byok::ByokFailure {
+                category: FailureCategory::AgentError,
+                message: join.to_string(),
                 code: None,
-            });
-            att.failure = Some((category, message));
+            }),
+        };
+        if let Some(f) = failure {
+            let cause = Cause {
+                code: f.code.map(str::to_owned),
+                params: Vec::new(),
+            };
+            att.fail_with(f.category, f.message, cause);
         } else {
             att.failure = att.classify_exit(true);
         }
@@ -1195,6 +1226,7 @@ impl RunEngine {
                     att.held_errors.push(RunErrorPayload {
                         message: message.clone(),
                         code: code.clone(),
+                        params: Vec::new(),
                     });
                     continue;
                 }
@@ -1374,10 +1406,31 @@ async fn write_stdin(active: &Active, lines: Vec<String>) {
 
 /// Splits the answer's `<artifact>` blocks into files in `cwd` and reports
 /// each as a `Write` tool call, so the chat and `artifactPaths` see them.
-fn write_artifacts(run: &Run, cwd: &Path, att: &mut Attempt) -> Result<(), String> {
+/// `pages`: what an API-key run was sent, the only pages it may replace.
+fn write_artifacts(
+    run: &Run,
+    cwd: &Path,
+    pages: Option<&Pages>,
+    att: &mut Attempt,
+) -> Result<(), (String, Cause)> {
     let artifacts = artifact::extract(&att.text_parts.concat());
-    let paths = artifact::persist(cwd, &artifacts)
-        .map_err(|e| format!("could not write the artifact into the project: {e}"))?;
+    let failed = |e: std::io::Error| {
+        (
+            format!("could not write the artifact into the project: {e}"),
+            Cause::default(),
+        )
+    };
+    let paths: Vec<PathBuf> = match pages {
+        Some(pages) => pages::write(cwd, &artifacts, pages)
+            .map_err(|e| match e {
+                pages::WriteError::Refused(refusal) => (refusal.message(), Cause::page(&refusal)),
+                pages::WriteError::Io(e) => failed(e),
+            })?
+            .iter()
+            .map(|rel| pages::full_path(cwd, rel))
+            .collect(),
+        None => artifact::persist(cwd, &artifacts).map_err(failed)?,
+    };
     for (i, (a, path)) in artifacts.iter().zip(paths).enumerate() {
         let path = path.to_string_lossy().into_owned();
         let id = format!("artifact-{}", i + 1);
@@ -1468,6 +1521,31 @@ pub fn stream_json_user_line(text: &str) -> String {
     line
 }
 
+/// What the UI words a failure from: the `code` and `params` of its
+/// `error` and `end`. Empty for a message shown as it is.
+#[derive(Debug, Clone, Default)]
+struct Cause {
+    code: Option<String>,
+    params: Vec<String>,
+}
+
+impl Cause {
+    fn page(refusal: &PageRefusal) -> Self {
+        Self {
+            code: Some(refusal.code.to_owned()),
+            params: vec![refusal.path.clone()],
+        }
+    }
+
+    fn payload(&self, message: &str) -> RunErrorPayload {
+        RunErrorPayload {
+            message: message.to_owned(),
+            code: self.code.clone(),
+            params: self.params.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Attempt {
     canceled: bool,
@@ -1486,6 +1564,8 @@ struct Attempt {
     exit_code: Option<i32>,
     signal: Option<String>,
     failure: Option<(FailureCategory, String)>,
+    /// Of `failure`.
+    cause: Cause,
     /// Spaces `tool_in_flight` updates in time.
     in_flight: InFlightGate,
     /// Tool calls without a result yet: the silence allowed grows by
@@ -1496,6 +1576,14 @@ struct Attempt {
 }
 
 impl Attempt {
+    /// Fails the attempt; its error is held until the attempt ends.
+    fn fail_with(&mut self, category: FailureCategory, message: String, cause: Cause) {
+        self.error_text.push_str(&message);
+        self.held_errors.push(cause.payload(&message));
+        self.failure = Some((category, message));
+        self.cause = cause;
+    }
+
     fn push_stderr(&mut self, line: &str) {
         self.stderr_tail.push_str(line);
         self.stderr_tail.push('\n');
@@ -1629,6 +1717,7 @@ struct Finish {
     signal: Option<String>,
     category: Option<FailureCategory>,
     error: Option<String>,
+    cause: Cause,
     session_id: Option<String>,
     resumed: bool,
     resume_failed: bool,
@@ -1643,6 +1732,7 @@ impl Finish {
             signal: None,
             category: None,
             error: None,
+            cause: Cause::default(),
             session_id: None,
             resumed: false,
             resume_failed: false,
@@ -1767,6 +1857,8 @@ fn finish(run: &Run, f: Finish, text_parts: &[String]) -> RunOutcome {
         retryable: f.status == RunStatus::Failed,
         failure_category: f.category,
         error: f.error,
+        error_code: f.cause.code,
+        error_params: f.cause.params,
     });
     RunOutcome {
         status: f.status,
@@ -1819,6 +1911,7 @@ mod tests {
             env: vec![("PATH".into(), path.as_os_str().to_owned())],
             project_id: None,
             byok: None,
+            pages: Pages::default(),
             mcp: McpLaunch::default(),
             next_step_key: None,
         });

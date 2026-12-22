@@ -28,6 +28,8 @@ fn end(status: RunStatus) -> RunEndPayload {
         retryable: false,
         failure_category: None,
         error: None,
+        error_code: None,
+        error_params: Vec::new(),
     }
 }
 

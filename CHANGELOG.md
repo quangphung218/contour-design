@@ -18,6 +18,9 @@ All notable changes to Contour are recorded here. The format follows
 - Compare always shows the slide buttons for a deck, and quick slide changes no longer jump back to an earlier slide (#654).
 - Image, PDF, PPTX and MP4 exports show project pictures that scripts add. An HTML export names the files it cannot hold (#661).
 - HTML export accepts a `srcset` whose image address holds a comma, such as a Cloudinary or `data:` URL (#664).
+- Send the current page on the disk to an API-key model, and never replace a page the model did not see (#659).
+- Mark an API-key turn as failed, with the cause and Retry, when the provider cuts the answer (#660).
+- Hide page code in the chat while an answer streams, when it is done and after a reload (#663).
 
 ## [0.2.0-beta.94] - 2026-12-18
 

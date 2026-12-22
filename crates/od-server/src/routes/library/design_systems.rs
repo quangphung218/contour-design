@@ -1878,6 +1878,7 @@ pub(crate) async fn launch(
         env,
         project_id: None,
         byok: None,
+        pages: od_runtime::pages::Pages::default(),
         mcp: McpLaunch::default(),
         next_step_key: None,
     });

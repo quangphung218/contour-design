@@ -1963,9 +1963,12 @@ pub(super) fn render_block(
         return ().into_any();
     }
     match block {
-        Block::Text(text) => question_form::split(&crate::chat::readable_prose(&text))
+        Block::Text(text) => {
+            let prose = question_form::split(&crate::chat::readable_prose(&text))
             .into_iter()
             .map(|seg| match seg {
+                // An answer that is only its page shows no empty box.
+                Segment::Text(t) if t.trim().is_empty() => ().into_any(),
                 Segment::Text(t) => {
                     view! { <div class="md" inner_html=markdown::to_html(&t)></div> }.into_any()
                 }
@@ -1980,8 +1983,9 @@ pub(super) fn render_block(
                         .into_any()
                 }
             })
-            .collect_view()
-            .into_any(),
+            .collect_view();
+            view! { {prose}<UnsavedFiles turn=turn text=text/> }.into_any()
+        }
         Block::Thinking(text) => view! {
             <details class="thinking">
                 <summary>{icon(Glyph::Thinking)}{t(T::Thinking)}{icon(Glyph::ChevronDown)}</summary>
@@ -1995,6 +1999,46 @@ pub(super) fn render_block(
         }
         Block::Error(message) => view! { <div class="msg-error" role="alert">{icon(Glyph::Warning)}<span>{message}</span></div> }.into_any(),
         Block::Steered(text) => view! { <div class="steered">{icon(Glyph::ArrowRight)}{tf(T::Steered, &[&text])}</div> }.into_any(),
+    }
+}
+
+/// The files an answer held that were not written
+/// ([`AssistantTurn::unsaved_files`]): closed rows that open on the code,
+/// with Copy, so a page paid for is not lost.
+#[component]
+fn UnsavedFiles(turn: RwSignal<AssistantTurn>, text: String) -> impl IntoView {
+    let ctx = expect_context::<StudioCtx>();
+    let tasks = Tasks::here();
+    let files = Memo::new(move |_| turn.with(|t| t.unsaved_files(&text)));
+    let used_tools = Memo::new(move |_| turn.with(AssistantTurn::used_tools));
+    move || {
+        let label = if used_tools.get() {
+            T::ArtifactInAnswer
+        } else {
+            T::ArtifactNotSaved
+        };
+        files
+            .get()
+            .into_iter()
+            .map(|(name, code)| {
+                let copied = code.clone();
+                let copy = move |_| {
+                    let code = copied.clone();
+                    tasks.spawn(async move {
+                        if super::lib_ui::copy_text(&code).await.is_ok() {
+                            ctx.notice.set(Some(t(T::CopiedMessage).to_owned()));
+                        }
+                    });
+                };
+                view! {
+                    <details class="run-log" data-testid="unsaved-file">
+                        <summary>{icon(Glyph::Code)}{tf(label, &[&name])}{icon(Glyph::ChevronDown)}</summary>
+                        <button class="btn ghost small" on:click=copy>{icon(Glyph::Duplicate)}{t(T::Copy)}</button>
+                        <pre class="run-log-text">{code}</pre>
+                    </details>
+                }
+            })
+            .collect_view()
     }
 }
 

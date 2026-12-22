@@ -6,6 +6,7 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
+mod byok_pages;
 mod common;
 #[path = "common/scan.rs"]
 mod scan;

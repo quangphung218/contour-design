@@ -330,6 +330,10 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - **Two execution profiles** [D `docs/architecture.md` §4]:
   - Runtimes with file tools (Claude, Codex…): the agent writes files into the project itself; the preview follows the files.
   - Plain or BYOK runtimes without tools: the model returns **one** complete `<artifact>` block; the host splits it out and writes it as a file.
+    - The chat hides the block. When the host writes no file for it, the chat offers its code in a closed row.
+    - A BYOK request holds the current page from the disk, once, framed as data. A later turn sends the file the last answer wrote, whatever its name. A page over 200,000 bytes, or one that cannot be read, stops a Design turn that would replace it. Any other such page is named as not shown.
+    - The host replaces a page only while it holds the bytes that it sent. A page that it did not send is never replaced.
+    - An answer that the output limit cuts, or that ends early, is a failed turn. The host writes no file from it.
 
 ### 2.5 MCP server `od mcp`
 
