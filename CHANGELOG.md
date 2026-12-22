@@ -11,6 +11,7 @@ All notable changes to Contour are recorded here. The format follows
 ### Fixed
 
 - Studio: a short file name such as `index.html` shows whole in its tab and on the turn card from 900 px wide (#653).
+- Compare always shows the slide buttons for a deck, and quick slide changes no longer jump back to an earlier slide (#654).
 
 ## [0.2.0-beta.94] - 2026-12-18
 

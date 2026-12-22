@@ -18,7 +18,7 @@ window, so a page cannot drive itself through the protocol.
 
 | type | fields | effect |
 |---|---|---|
-| `od:slide` | `action`: `next` `prev` `first` `last` `go`; `index` (0-based, for `go`); `protocolVersion?` | Moves the deck, then replies `od:slide-state` |
+| `od:slide` | `action`: `next` `prev` `first` `last` `go`; `index` (0-based, for `go`); `protocolVersion?`; `requestId?` (a number) | Moves the deck, then replies `od:slide-state` with the same `requestId` |
 | `od:slide-state-request` | | Replies `od:slide-state` |
 | `od:select-mode` | `enabled` | Turns hover/click selection on or off |
 | `od:snapshot` | `requestId`; `fullPage?`; `format?`: `svg` (default) or `png` | Replies `od:snapshot-result` |
@@ -43,7 +43,7 @@ window, so a page cannot drive itself through the protocol.
 |---|---|---|
 | `od:ready` | `protocolVersion`, `capabilities` | Each document load (DOMContentLoaded) |
 | `od:deck-ready` | `protocolVersion`, `capabilities`, `count` | Slides found |
-| `od:slide-state` | `protocolVersion`, `active` (0-based), `count` | After a command, and whenever the visible slide changes |
+| `od:slide-state` | `protocolVersion`, `active` (0-based), `count`; `requestId` when it answers an `od:slide` that had one | After a command, and whenever the visible slide changes |
 | `od:esc` | | Escape pressed inside the preview |
 | `od:hover`, `od:select` | `odId`, `selector`, `tag`, `text`, `rect`; `od:select` also `label` (the text as laid out, blocks apart) | Selection mode |
 | `od:snapshot-result` | `requestId`, `width`, `height` (CSS px), `scale` (device px per CSS px of a PNG: `devicePixelRatio`, capped), `format`, `dataUrl` (or `error`, `rasterError`) | After `od:snapshot`, within 3 s |
@@ -73,7 +73,7 @@ window, so a page cannot drive itself through the protocol.
   stops at 25 findings (`MAX_PER_RULE`); its last one then has `more: true`, shown as "25+". Only what
   renders is checked. Keep it ASCII (non-ASCII as `\u` escapes) and free of the closing script tag.
 
-- **Deck**: slides are top-level matches of `[data-od-slide], .slide, .reveal .slides > section`. A bare `.slide` inside an ARIA carousel (`aria-roledescription="carousel"` or `"slide"`) or a carousel library's box (`.carousel`, `.swiper`, `.slider`, `.splide`, `.glide`, `.slick-slider`, `.embla`, `.flickity-slider`) is not a slide, and bare `.slide`s make a deck only when they fill the page: one slide (layout size, before transforms) at least half the viewport wide, and a slide, the box holding them, or the slides stacked together at least half the page tall. Otherwise there is no `od:deck-ready`, and `od:slide` / `od:slide-state-request` do nothing. The active slide is the one marked `active`/`is-active`/`current`/`present`/`aria-current`/`data-active`, else the one covering most of the viewport. Navigation presses keys the deck already understands (Home, End, arrows), one step at a time; a deck that ignores keys is scrolled to the target slide.
+- **Deck**: slides are top-level matches of `[data-od-slide], .slide, .reveal .slides > section`. A bare `.slide` inside an ARIA carousel (`aria-roledescription="carousel"` or `"slide"`) or a carousel library's box (`.carousel`, `.swiper`, `.slider`, `.splide`, `.glide`, `.slick-slider`, `.embla`, `.flickity-slider`) is not a slide, and bare `.slide`s make a deck only when they fill the page: one slide (layout size, before transforms) at least half the viewport wide, and a slide, the box holding them, or the slides stacked together at least half the page tall. A frame with no size yet (1 px, or not displayed) is not judged: the bridge looks again when it gets one. Otherwise there is no `od:deck-ready`, and `od:slide` / `od:slide-state-request` do nothing. The active slide is the one marked `active`/`is-active`/`current`/`present`/`aria-current`/`data-active`, else the one covering most of the viewport. Navigation presses keys the deck already understands (Home, End, arrows), one step at a time; a deck that ignores keys is scrolled to the target slide.
 - **Selection**: an element is named by its nearest `data-od-id`; without one, by a `tag:nth-of-type()` path from the nearest tagged ancestor or `html`.
 - **Locate**: `querySelector` on each stored selector, `getBoundingClientRect` in viewport pixels, so the host can draw comment pins where the element is now.
 - **Inspect**: computed style of a fixed property list. An override is an inline `style.setProperty`; the bridge keeps the inline value it replaced, so a reset restores the element exactly. The host writes overrides back to the source with `POST /api/projects/:id/source-edits`, sending the tag and text (`expectTag`, `expectText`) the element had, so a path a script shifted onto another element is refused (409). The text leaves out `script`/`style` code, as the source check does.

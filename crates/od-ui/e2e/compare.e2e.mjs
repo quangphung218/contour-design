@@ -6,7 +6,10 @@
 // from inside a frame). Overlay lays B over A (split or opacity); Source
 // lists the lines added and removed with line numbers and folds unchanged
 // runs. Esc closes, from the dialog or from inside a frame; arrows inside
-// the dialog move no slide of the deck behind it. Restore A from the
+// the dialog move no slide of the deck behind it. The slide buttons show
+// too when the frames load before their box is measured, and when a
+// frame's first deck messages are lost (#654); a frame that loads late, or
+// whose report comes late, pulls neither back. Restore A from the
 // compare view writes and answers as Restore in the list: the same
 // version note, and the same refusal over a page that is not UTF-8.
 // Chromium and WebKit (the desktop's WKWebView runs the frames' scripts);
@@ -54,9 +57,11 @@ async function stays(fn, label, ms = 600) {
   }
 }
 
-const DECK = (two, four) => `<!doctype html><html><head><meta charset="utf-8"><style>
+// `speaks`: the deck also reports its slide itself, on its first paint and
+// at every step, as the framework's decks do.
+const DECK = (two, four, speaks = false) => `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;font:40px system-ui}.slide{display:none;width:100vw;height:100vh;padding:40px;box-sizing:border-box}
-.slide.active{display:block}
+.slide.active{display:block}.slide::after{content:'';display:block;height:400px}
 </style></head><body>
 <section class="slide active"><h1>One</h1></section>
 <section class="slide"><h1>${two}</h1></section>
@@ -64,13 +69,14 @@ body{margin:0;font:40px system-ui}.slide{display:none;width:100vw;height:100vh;p
 <section class="slide"><h1>${four}</h1></section>
 <script>
 var i = 0, s = [].slice.call(document.querySelectorAll('.slide'));
-function show(n) { i = Math.max(0, Math.min(s.length - 1, n)); s.forEach(function (e, k) { e.classList.toggle('active', k === i); }); }
+function show(n) { i = Math.max(0, Math.min(s.length - 1, n)); s.forEach(function (e, k) { e.classList.toggle('active', k === i); });${speaks ? " parent.postMessage({ type: 'od:slide-state', active: i, count: s.length }, '*');" : ''} }
 addEventListener('keydown', function (e) {
   if (e.key === 'ArrowRight') show(i + 1);
   if (e.key === 'ArrowLeft') show(i - 1);
   if (e.key === 'Home') show(0);
   if (e.key === 'End') show(s.length - 1);
 });
+${speaks ? 'show(0);' : ''}
 </script></body></html>`;
 
 // A page five screens tall; B a line changed and a block more.
@@ -79,6 +85,44 @@ body{margin:0;font:16px system-ui}p{height:200px;margin:0}
 </style></head><body>
 ${Array.from({ length: 20 }, (_, i) => `<p>Row ${i + 1}${i === 9 ? ` ${word}` : ''}</p>`).join('\n')}${more ? '\n<p>Row more</p>' : ''}
 </body></html>`;
+
+// #654, both off until a step turns them on. `__lateBox`: the compare box
+// is measured only that many ms after its frames could load (a slow
+// machine), so they load 1 px tall. `__loseFirst`: a compare frame's
+// first `od:deck-ready` and first `od:slide-state` never reach the app.
+// `__lateA`: frame A's slide reports reach it that many ms late.
+const faults = () => {
+  if (window.top !== window) return;
+  const Real = window.ResizeObserver;
+  window.ResizeObserver = class extends Real {
+    constructor(cb) {
+      super((entries, obs) => {
+        const late = window.__lateBox && entries.some((e) => e.target.matches('.compare-box'));
+        if (late) setTimeout(() => cb(entries, obs), window.__lateBox);
+        else cb(entries, obs);
+      });
+    }
+  };
+  // Registered before the app's own listener, so it can keep a message from it.
+  window.__lost = [];
+  window.addEventListener('message', (e) => {
+    const type = e.data && e.data.type;
+    if (window.__lateA && type === 'od:slide-state' && !e.late
+      && document.querySelector('[data-testid="compare-frame-a"]')?.contentWindow === e.source) {
+      e.stopImmediatePropagation();
+      window.__heldA = e.data.active;
+      const again = new MessageEvent('message', { data: e.data, source: e.source });
+      again.late = true;
+      setTimeout(() => window.dispatchEvent(again), window.__lateA);
+      return;
+    }
+    if (!window.__loseFirst || (type !== 'od:deck-ready' && type !== 'od:slide-state')) return;
+    const frame = [...document.querySelectorAll('.compare-frame')].find((f) => f.contentWindow === e.source);
+    if (!frame || window.__lost.filter((t) => t === frame.dataset.testid + type).length > 0) return;
+    window.__lost.push(frame.dataset.testid + type);
+    e.stopImmediatePropagation();
+  });
+};
 
 const data = mkdtempSync(join(tmpdir(), 'od-e2e-compare-'));
 const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
@@ -104,6 +148,8 @@ try {
   await write('long.html', LONG('pear', true));
   await write('deck.html', DECK('Two', 'Four'));
   await write('deck.html', DECK('Two changed', 'Four changed'));
+  await write('speaks.html', DECK('Two', 'Four', true));
+  await write('speaks.html', DECK('Two changed', 'Four changed', true));
   await write('page.html', '<!doctype html><h1 id="t">Page one</h1>');
   await write('page.html', '<!doctype html><h1 id="t">Page two</h1>');
 
@@ -111,6 +157,7 @@ try {
     browser = await engine.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await context.addInitScript(filesOpen);
+    await context.addInitScript(faults);
     await context.route('**/*', (route) => {
       const url = new URL(route.request().url());
       if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['data:', 'blob:', 'about:'].includes(url.protocol)) {
@@ -251,6 +298,82 @@ try {
     await page.keyboard.press('Escape');
     await closed();
     results[`${name}.deck`] = 'linked slides, [ ], no arrows behind';
+
+    // 5b. #654: the slide buttons show, and move both frames, when the
+    // frames load before their box is measured, then when each frame's
+    // first deck messages are lost.
+    const deckAgain = async (label) => {
+      await page.getByTestId('compare-open').click();
+      await dialog.waitFor();
+      await until(async () => (await at.textContent({ timeout: 500 })) === '1 / 4', `${label}: slide buttons`);
+      await page.getByTestId('compare-next').click();
+      await both('Two', 'Two changed', `${label}: next moves both`);
+      await page.getByTestId('compare-tab-side').focus();
+      await page.keyboard.press('Escape');
+      await closed();
+    };
+    await page.evaluate(() => { window.__lateBox = 1500; });
+    await deckAgain('box measured late');
+    await page.evaluate(() => { window.__lateBox = 0; window.__loseFirst = true; });
+    await deckAgain('first messages lost');
+    const lost = await page.evaluate(() => { window.__loseFirst = false; return window.__lost; });
+    assert.equal(lost.length, 4, `both frames lost both messages: ${lost}`);
+    results[`${name}.deckLate`] = 'measured late, first messages lost';
+
+    // 5c. A frame's word from before a move takes neither frame back: A's
+    // reports half a second late, and B loading once A is two slides on.
+    await page.getByTestId('compare-open').click();
+    await dialog.waitFor();
+    await until(async () => (await at.textContent()) === '1 / 4', 'late reports: slide buttons');
+    await until(async () => await page.getByTestId('compare-next-change').isEnabled(), 'late reports: changed slides');
+    await page.evaluate(() => { window.__lateA = 500; });
+    await page.getByTestId('compare-tab-side').focus();
+    await page.keyboard.press(']');
+    await both('Two', 'Two changed', 'late reports: first ]');
+    // A said it is on slide 2, and the app has not heard it yet.
+    await until(async () => await page.evaluate(() => window.__heldA === 1), 'late reports: A reported');
+    await page.keyboard.press(']');
+    await both('Four', 'Four changed', 'late reports: second ]');
+    await stays(async () => (await shows(frameA, 'Four')) && (await shows(frameB, 'Four changed')) && (await at.textContent()) === '4 / 4',
+      'a late report took the frames back', 1200);
+    await page.evaluate(() => { window.__lateA = 0; });
+    // A slide the user moves in a frame still moves the other.
+    await frameA.locator('.slide.active h1').click();
+    await page.keyboard.press('ArrowLeft');
+    await both('Three', 'Three', 'B follows a move made in A');
+    await until(async () => (await at.textContent()) === '3 / 4', 'the buttons follow a move made in A');
+    await page.keyboard.press('Escape');
+    await closed();
+    await version(1).getByTestId('version-compare').uncheck();
+    for (const file of ['deck.html', 'speaks.html']) {
+      let release;
+      const held = new Promise((r) => { release = r; });
+      const list = await versions(file);
+      const newest = list.find((v) => v.current).id;
+      const holdB = async (route) => { await held; await route.continue(); };
+      const isB = (url) => url.pathname.endsWith(`/versions/${newest}`) && url.searchParams.has('compare');
+      await page.route(isB, holdB);
+      await row(file).click();
+      await until(async () => (await page.getByTestId('deck-counter').textContent()) === '1 / 4', `${file} shown`);
+      await version(1).getByTestId('version-compare').check();
+      await page.getByTestId('compare-open').click();
+      await dialog.waitFor();
+      await until(async () => (await at.textContent()) === '1 / 4', `${file}: A alone`);
+      await page.getByTestId('compare-next').click();
+      await page.getByTestId('compare-next').click();
+      await until(async () => shows(frameA, 'Three'), `${file}: A two slides on`);
+      assert.equal(await page.getByTestId('compare-frame-b').count(), 0, 'B still held');
+      release();
+      await both('Three', 'Three', `${file}: B comes to A's slide`);
+      await stays(async () => (await shows(frameA, 'Three')) && (await shows(frameB, 'Three')) && (await at.textContent()) === '3 / 4',
+        `${file}: B loading late took A back`, 1200);
+      await page.unroute(isB, holdB);
+      await page.getByTestId('compare-tab-side').focus();
+      await page.keyboard.press('Escape');
+      await closed();
+      await version(1).getByTestId('version-compare').uncheck();
+    }
+    results[`${name}.deckOrder`] = 'late report, late frame, a deck that speaks';
 
     if (name === 'chromium') {
       // 6. Restore A from the compare view: as Restore in the list.

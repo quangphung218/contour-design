@@ -29,6 +29,13 @@ pub fn in_step(active: u32, count: u32, want: u32) -> bool {
     active == want.min(count.saturating_sub(1))
 }
 
+/// Whether a frame's report is news of where it is: nothing asked of it is
+/// still to be answered, or this is the answer to the last of it.
+#[must_use]
+pub fn settled(asked: Option<u32>, answers: Option<u32>) -> bool {
+    asked.is_none() || asked == answers
+}
+
 /// The width a frame lays its page out at and the scale it is drawn at,
 /// in a box `box_w` px wide: the device's width (Desktop: the box, at
 /// least [`DESKTOP_WIDTH`], as the preview), scaled down to fit, never up.
@@ -163,6 +170,10 @@ pub struct Linked {
     counts: [RwSignal<Option<u32>>; 2],
     pub slide: RwSignal<u32>,
     changed: Memo<Option<Vec<u32>>>,
+    /// The last move each frame was asked for, until it answers.
+    asked: [StoredValue<Option<u32>>; 2],
+    /// The id of the last move asked of either frame.
+    last_id: StoredValue<u32>,
 }
 
 impl Linked {
@@ -181,6 +192,8 @@ impl Linked {
             counts: [RwSignal::new(None), RwSignal::new(None)],
             slide: RwSignal::new(0),
             changed,
+            asked: [StoredValue::new(None), StoredValue::new(None)],
+            last_id: StoredValue::new(0),
         };
         let messages = window_event_listener(leptos::ev::message, move |ev| {
             let Some((side, msg)) = (0..2).find_map(|side| {
@@ -199,14 +212,25 @@ impl Linked {
                 }
                 BridgeMsg::DeckReady { count } => {
                     linked.counts[side].set(Some(count));
-                    linked.post(side, &Slide::Go(linked.slide.get_untracked()).message());
+                    linked.place(side);
                 }
-                BridgeMsg::SlideState { active, count } => {
+                BridgeMsg::SlideState {
+                    active,
+                    count,
+                    request_id,
+                } => {
                     linked.counts[side].set(Some(count));
+                    // On its way to a slide asked for: what it says before
+                    // it answers is from where it was, not the user's move.
+                    let asked = linked.asked[side].get_value();
+                    if !settled(asked, request_id) {
+                        return;
+                    }
+                    linked.asked[side].set_value(None);
                     // The user moved this frame's deck itself: the other follows.
                     if !in_step(active, count, linked.slide.get_untracked()) {
                         linked.slide.set(active);
-                        linked.post(other, &Slide::Go(active).message());
+                        linked.place(other);
                     }
                 }
                 BridgeMsg::Esc => on_esc.run(()),
@@ -242,6 +266,16 @@ impl Linked {
         self.slide.set(0);
     }
 
+    /// Asks side `side`'s frame for the shared slide. Its answer shows the
+    /// slide buttons too, so asked on every load: a lost `od:deck-ready`
+    /// does not hide them (#654). A page that is no deck answers nothing.
+    fn place(self, side: usize) {
+        self.last_id.update_value(|id| *id = id.wrapping_add(1));
+        let id = self.last_id.get_value();
+        self.asked[side].set_value(Some(id));
+        self.post(side, &Slide::Go(self.slide.get_untracked()).asked(id));
+    }
+
     fn post(self, side: usize, msg: &serde_json::Value) {
         if let Some(f) = frame_of(self.frames[side]) {
             bridge::post(&f, msg);
@@ -251,7 +285,7 @@ impl Linked {
     fn go(self, i: u32) {
         self.slide.set(i);
         for side in 0..2 {
-            self.post(side, &Slide::Go(i).message());
+            self.place(side);
         }
     }
 
@@ -309,6 +343,7 @@ pub fn CompareFrame(
             srcdoc=srcdoc
             style=move || format!("{}{}", fit.style(), modes.overlay(side))
             node_ref=linked.frames[side]
+            on:load=live(move |_| linked.place(side))
         ></iframe>
     }
 }
@@ -536,6 +571,16 @@ mod tests {
         assert!(in_step(4, 8, 4));
         assert!(!in_step(3, 8, 4));
         assert!(!in_step(1, 3, 5));
+    }
+
+    #[test]
+    fn a_frame_on_its_way_is_heard_only_when_it_answers() {
+        assert!(settled(None, None));
+        assert!(settled(None, Some(3)));
+        assert!(settled(Some(4), Some(4)));
+        // Where it was before the move, and the answer to the move before.
+        assert!(!settled(Some(4), None));
+        assert!(!settled(Some(4), Some(3)));
     }
 
     /// #599: the frames lay out at the Studio's device width, scaled down

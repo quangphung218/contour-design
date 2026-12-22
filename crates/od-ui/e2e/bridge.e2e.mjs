@@ -652,6 +652,65 @@ async function runDeckIdle(name) {
   }
 }
 
+// Whether a page is a deck, told by its size, when the frame has none as it
+// loads (#654): 1 px tall (the compare dialog before it is measured) or not
+// displayed (its Source tab). A deck is found once the frame has a size; a
+// page is not one before nor after. A page looked at in full stays a page
+// when the frame narrows to a phone. [frame at load, frame after, count
+// that `od:deck-ready` says, null for no deck].
+const sizedPages = {
+  deck: `<style>body{margin:0}.slide{display:none;width:100vw;height:100vh}.slide.active{display:block}.slide div{height:400px}</style>
+<section class="slide active"><div>One</div></section><section class="slide"><div>Two</div></section>`,
+  landing: `<style>body{margin:0}header{min-height:100vh}main{height:1200px}.track{display:flex;overflow:hidden}.slide{flex:0 0 100%;height:260px}</style>
+<header>Hero</header><div class="track"><div class="slide">A</div><div class="slide">B</div></div><main>Menu</main>`,
+  cards: `<style>body{margin:0}.track{display:flex;overflow:hidden;height:100vh}.slide{flex:0 0 300px;height:90vh}</style>
+<div class="track"><div class="slide">A</div><div class="slide">B</div></div>`,
+};
+const FULL = 'width:1280px;height:700px';
+const sizeCases = [
+  ['deck', 'width:1280px;height:1px', FULL, 2],
+  ['landing', 'width:1280px;height:1px', FULL, null],
+  ['deck', `${FULL};display:none`, FULL, 2],
+  ['landing', `${FULL};display:none`, FULL, null],
+  ['cards', FULL, 'width:390px;height:700px', null],
+];
+
+async function runDeckSize(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
+    await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="margin:0"></body>' }));
+    await page.goto('http://size.test/host.html');
+    const got = [];
+    for (const [doc, before, after] of sizeCases) {
+      const html = `<!doctype html><html><head><script data-od-key="K">${bridge}</script></head><body>${sizedPages[doc]}</body></html>`;
+      got.push(await page.evaluate(async ([html, before, after]) => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const frame = document.createElement('iframe');
+        const decks = [];
+        const heard = (e) => { if (e.source === frame.contentWindow && e.data.type === 'od:deck-ready') decks.push(e.data.count); };
+        addEventListener('message', heard);
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.style.cssText = `border:0;${before}`;
+        const loaded = new Promise((r) => { frame.onload = r; });
+        frame.srcdoc = html;
+        document.body.append(frame);
+        await loaded;
+        await wait(300);
+        const atLoad = decks.length;
+        frame.style.cssText = `border:0;${after}`;
+        for (let i = 0; i < 20 && decks.length === 0; i++) await wait(50);
+        removeEventListener('message', heard);
+        frame.remove();
+        return { atLoad, decks };
+      }, [html, before, after]));
+    }
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
 // The accessibility check through the bridge (#527), as the app's panel
 // runs it without Chrome: a page with one fault per rule (controls at the
 // browser's size are no small targets) and a deck whose
@@ -1168,6 +1227,7 @@ try {
     results[name] = await runEngine(name);
     results[name].fonts = await runFonts(name);
     results[name].deckIdle = await runDeckIdle(name);
+    results[name].deckSize = await runDeckSize(name);
     results[name].a11y = await runA11y(name);
     results[name].mark = await runMark(name);
     results[name].targetGrid = await runTargetGrid(name);
@@ -1189,6 +1249,10 @@ try {
     assert.deepEqual(idle.moved, [1], `${name} the deck strip moved by its style`);
     assert.deepEqual(idle.whileHidden, { states: [], rects: 0 }, `${name} the bridge read the deck while hidden`);
     assert.deepEqual(idle.shownAgain, [2], `${name} shown again, the move is reported once`);
+    sizeCases.forEach(([doc, before, after, count], i) => {
+      assert.deepEqual(results[name].deckSize[i], { atLoad: 0, decks: count === null ? [] : [count] },
+        `${name} ${doc} loaded at ${before}, then ${after}`);
+    });
     const a11y = results[name].a11y;
     assert.deepEqual(a11y['/page.html'], {
       key: 'K',

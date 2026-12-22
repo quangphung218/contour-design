@@ -262,6 +262,8 @@
   var driving = 0;
   var lastReported = -1;
   var deckAnnounced = false;
+  // The last look for a deck came before the frame had a size.
+  var deckUndecided = false;
 
   function inCarousel(el) {
     if (el.matches(EXPLICIT_SLIDE_SELECTOR)) return false;
@@ -275,6 +277,12 @@
     return { w: r.width, h: r.height };
   }
 
+  // The host has not given the frame a size yet (1 px tall, or not
+  // displayed): nothing can be said of how its slides fill it.
+  function unsized() {
+    return window.innerWidth <= 1 || window.innerHeight <= 1;
+  }
+
   // A deck fills the page: its slides (or the box holding them) are at least
   // half the page tall and half the viewport wide. A carousel strip inside a
   // long landing page is neither.
@@ -282,6 +290,8 @@
     for (var i = 0; i < list.length; i++) {
       if (list[i].matches(EXPLICIT_SLIDE_SELECTOR)) return true;
     }
+    deckUndecided = unsized();
+    if (deckUndecided) return false;
     var vw = window.innerWidth;
     var vh = window.innerHeight;
     var d = document.documentElement;
@@ -379,14 +389,20 @@
     return seen < 0 ? 0 : seen;
   }
 
-  function reportState(force) {
+  // `requestId`: of the `od:slide` this answers, if it had one.
+  function reportState(force, requestId) {
     if (!deckAnnounced) return;
     var list = slides();
     if (!list.length) return;
     var active = activeIndex(list);
     if (!force && active === lastReported) return;
     lastReported = active;
-    post('od:slide-state', { protocolVersion: PROTOCOL_VERSION, active: active, count: list.length });
+    post('od:slide-state', {
+      protocolVersion: PROTOCOL_VERSION,
+      active: active,
+      count: list.length,
+      requestId: requestId
+    });
   }
 
   function pressKey(key) {
@@ -475,7 +491,7 @@
     });
   }
 
-  function navigate(action, index) {
+  function navigate(action, index, requestId) {
     if (!deckAnnounced) return;
     var list = slides();
     if (!list.length) return;
@@ -495,7 +511,7 @@
     step(target, list.length, function () {
       waitStable(function () {
         driving--;
-        reportState(true);
+        reportState(true, requestId);
       });
     });
   }
@@ -2690,7 +2706,7 @@
       case 'od:slide':
         e.stopImmediatePropagation();
         if (data.protocolVersion != null && data.protocolVersion !== PROTOCOL_VERSION) return;
-        navigate(data.action, data.index);
+        navigate(data.action, data.index, data.requestId);
         break;
       case 'od:slide-state-request':
         reportState(true);
@@ -2809,6 +2825,13 @@
     announceDeck();
     announceExportFit();
     watchForDeck();
+  });
+
+  // A frame that loaded with no size: look again once it has one (#654).
+  // Only then: a page looked at in full is not made a deck by a narrower
+  // window (a strip of cards on a phone's width).
+  window.addEventListener('resize', function () {
+    if (deckUndecided && !deckAnnounced) announceDeck();
   });
 
   // Slides that render after `load` (fetched content, a framework's first
