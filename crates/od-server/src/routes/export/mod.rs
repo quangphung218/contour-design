@@ -318,8 +318,13 @@ pub(crate) fn read_page_file(
     limit: u64,
 ) -> Result<Vec<u8>, StoreError> {
     let (file, _) = od_store::files::stat_file(root, path)?;
-    let real = std::path::Path::new(&file.name);
-    match od_content::nofollow::read_file_under(&root.dir, real, limit) {
+    read_checked(root, &file.name, limit)
+}
+
+/// The read of [`read_page_file`], at the `path` its check gave: a link
+/// put on the way there since then is not followed.
+fn read_checked(root: &ProjectRoot, path: &str, limit: u64) -> Result<Vec<u8>, StoreError> {
+    match od_content::nofollow::read_file_under(&root.dir, std::path::Path::new(path), limit) {
         Ok(Some(file)) => Ok(file.bytes),
         Ok(None) => Err(StoreError::FileNotFound),
         Err(od_content::nofollow::TreeError::TooLarge) => Err(StoreError::Io(
@@ -986,9 +991,34 @@ pub async fn export_pptx(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // test helpers fail loudly by design
 mod tests {
+    #[cfg(unix)]
+    use super::read_checked;
     use super::{AssetSource, HashSet, LiveSource, ProjectRoot};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A folder made a link out of the project between the check of a file in
+    /// it and its read: the read does not go there.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_a_link_after_the_check_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ProjectRoot {
+            dir: tmp.path().join("p"),
+            imported: false,
+        };
+        for folder in ["p/img", "other"] {
+            std::fs::create_dir_all(tmp.path().join(folder)).unwrap();
+            std::fs::write(tmp.path().join(folder).join("tea.png"), folder).unwrap();
+        }
+        let (checked, _) = od_store::files::stat_file(&root, "img/tea.png").unwrap();
+        assert_eq!(read_checked(&root, &checked.name, 100).unwrap(), b"p/img");
+
+        std::fs::rename(root.dir.join("img"), root.dir.join("was")).unwrap();
+        std::os::unix::fs::symlink("../other", root.dir.join("img")).unwrap();
+        let read = read_checked(&root, &checked.name, 100);
+        assert!(read.is_err(), "{:?}", read.map(String::from_utf8));
+    }
 
     /// What a script may be given (#661): the project's own files, as its
     /// file list shows them. `imported: false` is a project made in the app,
