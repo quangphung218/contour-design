@@ -2461,7 +2461,7 @@ fn TabsBar(ctx: StudioCtx) -> impl IntoView {
                         let close = path.clone();
                         let close_key = path.clone();
                         view! {
-                            <div class="tab" class:active=active role="presentation" data-testid="tab" title=path.clone()>
+                            <div class="tab" class:active=active class:short=crate::workspace::short_tab(&name) role="presentation" data-testid="tab" title=path.clone()>
                                 <button class="tab-name" role="tab" aria-selected=active.to_string() aria-keyshortcuts="Delete Backspace"
                                     on:click=move |_| ctx.open_file(&open)
                                     on:keydown=move |ev| if is_delete_key(&ev) { ev.prevent_default(); ctx.tabs.update(|t| t.close(&close_key)); }
