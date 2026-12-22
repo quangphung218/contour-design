@@ -28,7 +28,7 @@ use od_export::{
     RenderTarget, Renderer, StandaloneError,
 };
 use od_store::StoreError;
-use od_store::files::ProjectRoot;
+use od_store::files::{LeftPaths, ProjectRoot};
 use od_store::paths::{assert_visible_for_import, is_html_name, validate_project_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -725,15 +725,25 @@ pub async fn archive(
 }
 
 /// What a ZIP of a project, or of some of it, holds.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct ZipPack {
-    /// Project path to its place on disk and size.
-    files: BTreeMap<String, (std::path::PathBuf, u64)>,
-    /// What it leaves out, for the user ([`od_store::files::LeftPaths`]).
-    left_out: Vec<String>,
+    root: ProjectRoot,
+    /// Project path to its size.
+    files: BTreeMap<String, u64>,
+    /// What it leaves out, for the user.
+    left_out: LeftPaths,
 }
 
 impl ZipPack {
+    /// Nothing yet of the project in `root`.
+    pub(crate) fn new(root: ProjectRoot) -> Self {
+        Self {
+            root,
+            files: BTreeMap::new(),
+            left_out: LeftPaths::default(),
+        }
+    }
+
     /// All of `folders` (validated), or of the project when none is given;
     /// `None` when one of them is not there. Images of comments not sent
     /// yet are no part of it.
@@ -746,7 +756,7 @@ impl ZipPack {
         if folders.iter().any(|f| !root.dir.join(f).is_dir()) {
             return Ok(None);
         }
-        let list = od_store::files::files_to_copy(&root)?;
+        let mut list = od_store::files::files_to_copy(&root)?;
         let drafts = s.unclaimed_draft_uploads(&project.id)?;
         let asked: HashSet<&str> = folders.iter().map(String::as_str).collect();
         // One walk for all of them: a path is in when a folder over it is.
@@ -763,39 +773,50 @@ impl ZipPack {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             })
         };
-        Ok(Some(Self {
-            files: list
-                .files
-                .into_iter()
-                .filter(|f| inside(&f.name) && !drafts.contains(&f.name))
-                .map(|f| {
-                    let path = root.dir.join(&f.name);
-                    (f.name, (path, f.size))
-                })
-                .collect(),
-            left_out: list
-                .left_out
-                .into_names()
-                .into_iter()
-                .filter(|l| inside(l) || around(l))
-                .collect(),
-        }))
+        let mut pack = Self::new(root);
+        for left in [&mut list.left_out.files, &mut list.left_out.folders] {
+            left.retain(|l| inside(l) || around(l));
+        }
+        pack.left_out = list.left_out;
+        for f in list.files {
+            if inside(&f.name) && !drafts.contains(&f.name) {
+                pack.add(f.name, f.size)?;
+            }
+        }
+        Ok(Some(pack))
     }
 
-    /// Adds one file asked for by its own name.
-    pub(crate) fn add(&mut self, name: String, path: std::path::PathBuf, size: u64) {
-        self.files.insert(name, (path, size));
+    /// Adds one file by its project path. It is opened once now: nothing can
+    /// be told once the ZIP is on its way, so one that cannot be read is left
+    /// out and named here.
+    pub(crate) fn add(&mut self, name: String, size: u64) -> Result<(), StoreError> {
+        match od_store::files::open_to_copy(&self.root, &name) {
+            Ok(Some(_)) => {
+                self.files.insert(name, size);
+            }
+            // Deleted meanwhile: no longer the project's.
+            Ok(None) if !od_store::files::is_there(&self.root, &name) => {}
+            Ok(None) => self.leave(name),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => self.leave(name),
+            Err(e) => return Err(StoreError::from_read_io(e)),
+        }
+        Ok(())
+    }
+
+    /// Names `name` as left out.
+    pub(crate) fn leave(&mut self, name: String) {
+        self.left_out.files.push(name);
     }
 
     /// Refuses, before the first byte, files of more than `max` bytes
     /// together (the UI holds a ZIP in memory), naming the largest part.
     pub(crate) fn fits(&self, max: Option<u64>) -> Result<(), ApiErr> {
-        let total: u64 = self.files.values().map(|(_, size)| size).sum();
+        let total: u64 = self.files.values().sum();
         let Some(max) = max.filter(|max| total > *max) else {
             return Ok(());
         };
         let mut parts: BTreeMap<&str, u64> = BTreeMap::new();
-        for (name, (_, size)) in &self.files {
+        for (name, size) in &self.files {
             *parts
                 .entry(name.split('/').next().unwrap_or(name))
                 .or_default() += size;
@@ -821,10 +842,14 @@ impl ZipPack {
 /// name cut (the folder it is a ZIP of), with what it leaves out in
 /// [`od_contracts::left_out::HEADER`].
 pub(crate) fn zip_response(filename: &str, pack: ZipPack, strip: usize) -> Response {
-    let ZipPack { files, left_out } = pack;
-    let entries: Vec<(String, std::path::PathBuf)> = files
-        .into_iter()
-        .map(|(name, (path, _))| (name[strip..].to_owned(), path))
+    let ZipPack {
+        root,
+        files,
+        left_out,
+    } = pack;
+    let entries: Vec<(String, String)> = files
+        .into_keys()
+        .map(|name| (name[strip..].to_owned(), name))
         .collect();
     let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(8);
     crate::spawn::spawn_blocking_in_span(move || {
@@ -832,7 +857,10 @@ pub(crate) fn zip_response(filename: &str, pack: ZipPack, strip: usize) -> Respo
             tx: tx.clone(),
             buf: Vec::with_capacity(CHUNK),
         };
-        match write_zip(writer, &entries) {
+        // Opened as the client reads, so with no link followed: one put there
+        // since the pack was made would send a file from outside the project.
+        let open = |name: &String| od_store::files::open_to_copy(&root, name);
+        match write_zip(writer, &entries, open) {
             Ok(mut w) => {
                 let _ = w.flush();
             }
@@ -846,7 +874,8 @@ pub(crate) fn zip_response(filename: &str, pack: ZipPack, strip: usize) -> Respo
         rx.recv().await.map(|item| (item, rx))
     });
     let mut res = attachment("application/zip", filename, Body::from_stream(stream));
-    let left_out = LeftOut::of(left_out).map(|l| HeaderValue::from_str(&l.to_header()));
+    let left_out =
+        LeftOut::of(left_out.into_names()).map(|l| HeaderValue::from_str(&l.to_header()));
     if let Some(Ok(v)) = left_out {
         res.headers_mut().insert(left_out::HEADER, v);
     }

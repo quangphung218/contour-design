@@ -22,7 +22,7 @@ All notable changes to Contour are recorded here. The format follows
 - Send the current page on the disk to an API-key model, and never replace a page the model did not see (#659).
 - Mark an API-key turn as failed, with the cause and Retry, when the provider cuts the answer (#660).
 - Hide page code in the chat while an answer streams, when it is done and after a reload (#663).
-- Duplicate and Export ZIP keep folders such as `vendor`, `dist` and `build`, and name each folder they leave out (#662).
+- Duplicate and Export ZIP keep folders such as `vendor`, `dist` and `build`, and name each file or folder they leave out (#662).
 - Keep the files already read when a large project's turn starts out of time, so Undo comes back in fewer turns (#670).
 
 ## [0.2.0-beta.94] - 2026-12-18

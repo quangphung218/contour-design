@@ -414,6 +414,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   - Duplicate and ZIP do not use that list (#662). They copy every visible file, also from folders that the listing skips (`vendor`, `dist`, `build`, `out`, `target`).
     - They leave out hidden files and folders, `node_modules`, `__pycache__`, `venv`, and links.
     - They name each folder and link that they leave out. They do not name the app's own folders (`.od*` and the reserved folders).
+    - They name each file and folder that cannot be read, and they copy the rest.
     - A file deleted during the copy is left out. If the disk has no room for the copy, Duplicate is refused before it starts.
     - The UI asks for a ZIP of at most 1 GB of files. A larger one is refused and names the largest folder. `od export` has no limit.
   - `<file>.artifact.json`: artifact manifest for the entry file, hidden from the listing. Contains:

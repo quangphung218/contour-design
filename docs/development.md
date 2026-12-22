@@ -578,8 +578,8 @@ summary lists them. These crates are:
 - The crates whose tests read a changed file outside their folder
   (`content/`, `bridges/`, the READMEs).
 - If a `.rs` file under `crates/` or `apps/` changes: the test files of
-  other crates that scan all crate sources (`name_key`, `cors_sites`,
-  `reference_downloads`, `stdio_entry`).
+  other crates that scan all crate sources (`name_key`, `list_files_sites`,
+  `cors_sites`, `reference_downloads`, `stdio_entry`).
 
 A change to `Cargo.toml`, `Cargo.lock`, `.cargo/`, or `.config/nextest.toml`
 runs every crate. Every push to `main`, the nightly, and the tags also run

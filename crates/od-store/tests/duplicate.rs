@@ -931,6 +931,13 @@ fn a_file_whose_name_the_copy_cannot_take_is_named() {
         let name = std::ffi::OsStr::from_bytes(b"c\xff.css");
         fs::write(dir.join("vendor").join(name), "x").unwrap();
         expected.push("vendor/c\u{fffd}.css");
+        // A folder so named: its files would have no path that opens them.
+        let folder = dir
+            .join("vendor")
+            .join(std::ffi::OsStr::from_bytes(b"d\xff"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.css"), "x").unwrap();
+        expected.push("vendor/d\u{fffd}");
     }
     expected.sort_unstable();
     let copy = store.duplicate_project(&id, None).unwrap();
@@ -989,4 +996,66 @@ fn a_copy_of_a_page_with_spaces_keeps_its_history_and_manifest() {
     assert_eq!(made.versions.len(), versions);
     let (file, _) = store.read_file(&copy.project.id, page).unwrap();
     assert_eq!(file.artifact_kind.as_deref(), Some("html"));
+}
+
+#[cfg(unix)]
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A folder or file this user cannot read (a database's data a container
+/// left in `build`) is named, and the rest is copied.
+#[cfg(unix)]
+#[test]
+fn a_copy_names_what_it_cannot_read_and_holds_the_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Locked");
+    let dir = dir_of(&store, &id);
+    for name in [
+        "index.html",
+        "build/app.js",
+        "build/x.js",
+        "build/pgdata/base",
+        "build/names/y.js",
+    ] {
+        put(&dir, name);
+    }
+    let locked = [
+        ("build/x.js", 0o000),
+        ("build/pgdata", 0o000),
+        // Its names can be listed, none of its files opened.
+        ("build/names", 0o444),
+    ];
+    for (name, to) in locked {
+        mode(&dir.join(name), to);
+    }
+    let copy = store.duplicate_project(&id, None);
+    for (name, _) in locked {
+        mode(&dir.join(name), 0o755);
+    }
+    let copy = copy.unwrap();
+    let mut copied = copy.copied_files;
+    copied.sort();
+    assert_eq!(copied, ["build/app.js", "index.html"]);
+    assert_eq!(
+        copy.left_out.unwrap().paths,
+        ["build/names/y.js", "build/pgdata", "build/x.js"]
+    );
+
+    // Nothing of the project itself can be read, or listed in the panel:
+    // an error, of reading and not of writing.
+    put(&dir, "docs/a.md");
+    for (name, list) in [("", false), ("docs", true)] {
+        mode(&dir.join(name), 0o000);
+        let err = if list {
+            store.list_files(&id).map(drop)
+        } else {
+            store.duplicate_project(&id, None).map(drop)
+        };
+        mode(&dir.join(name), 0o755);
+        let err = err.unwrap_err();
+        assert!(matches!(err, StoreError::NoReadPermission), "{err:?}");
+    }
 }

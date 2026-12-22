@@ -859,24 +859,31 @@ impl Store {
                 continue;
             }
             self.keep_going()?;
-            let bytes = match files::read_file(source, &file.name) {
-                Ok((_, bytes)) => bytes,
+            // A name no project path can be (`a\b.css`): told.
+            if validate_project_path(&file.name).ok().as_deref() != Some(file.name.as_str()) {
+                left.files.push(file.name);
+                continue;
+            }
+            let mut bytes = Vec::new();
+            match files::open_to_copy(source, &file.name) {
+                Ok(Some(mut open)) => {
+                    std::io::Read::read_to_end(&mut open, &mut bytes)
+                        .map_err(StoreError::from_read_io)?;
+                }
                 // Deleted since the list was made (a build tool writes `dist`
-                // again): no longer the project's. One still there has a name
-                // no project path can be (`a\b.css`): told.
-                Err(
-                    StoreError::FileNotFound
-                    | StoreError::InvalidPath
-                    | StoreError::ReservedPath
-                    | StoreError::HiddenSegment,
-                ) => {
-                    if fs::symlink_metadata(source.dir.join(&file.name)).is_ok() {
+                // again): no longer the project's. Made a link: told.
+                Ok(None) => {
+                    if files::is_there(source, &file.name) {
                         left.files.push(file.name);
                     }
                     continue;
                 }
-                Err(err) => return Err(err),
-            };
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    left.files.push(file.name);
+                    continue;
+                }
+                Err(err) => return Err(StoreError::from_read_io(err)),
+            }
             let manifest = file.artifact_manifest.as_ref();
             match files::write_file_staged(target, &mut names, &file.name, &bytes, manifest) {
                 Ok(_) => copied.push(file.name),
@@ -2200,8 +2207,8 @@ pub(crate) mod test_hooks {
         static STOP_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
         /// Files it copied after the daemon asked it to stop.
         static COPIED_AFTER_STOP: Cell<usize> = const { Cell::new(0) };
-        /// A file of the source deleted once its files are listed.
-        static DELETE_LISTED: Cell<Option<&'static str>> = const { Cell::new(None) };
+        /// Run on the source's folder once its files are listed.
+        static ONCE_LISTED: Cell<Option<fn(&std::path::Path)>> = const { Cell::new(None) };
     }
 
     /// A duplicate on this thread asks the store to stop after `files`
@@ -2211,15 +2218,15 @@ pub(crate) mod test_hooks {
         COPIED_AFTER_STOP.with(|c| c.set(0));
     }
 
-    /// The next duplicate on this thread finds `file` deleted after it
-    /// listed it (a build tool that writes `dist` again).
-    pub(crate) fn delete_once_listed(file: &'static str) {
-        DELETE_LISTED.with(|d| d.set(Some(file)));
+    /// The next duplicate on this thread runs `change` on the source's
+    /// folder after it listed its files.
+    pub(crate) fn once_listed(change: fn(&std::path::Path)) {
+        ONCE_LISTED.with(|d| d.set(Some(change)));
     }
 
     pub(super) fn listed(source: &std::path::Path) {
-        if let Some(file) = DELETE_LISTED.with(Cell::take) {
-            let _ = std::fs::remove_file(source.join(file));
+        if let Some(change) = ONCE_LISTED.with(Cell::take) {
+            change(source);
         }
     }
 

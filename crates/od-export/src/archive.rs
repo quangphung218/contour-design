@@ -3,7 +3,6 @@
 
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::PathBuf;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -37,19 +36,24 @@ fn is_compressed(name: &str) -> bool {
     )
 }
 
-/// Writes `entries` (`zip name`, file on disk) as a ZIP to `out`.
+/// Writes `entries` (`zip name`, what `open` takes) as a ZIP to `out`. Each
+/// is opened only when its turn comes, long after the list was made when the
+/// client reads slowly: so `open` says what may be read, following no link
+/// put there meanwhile. An entry it has no file for is left out (a build tool
+/// writes `dist` again).
 ///
 /// # Errors
-/// I/O or zip errors. A file deleted since the list was made is left out: it
-/// is no longer there to pack (a build tool writes `dist` again).
-pub fn write_zip<W: Write>(out: W, entries: &[(String, PathBuf)]) -> io::Result<W> {
+/// I/O or zip errors, and `open`'s.
+pub fn write_zip<W: Write, T>(
+    out: W,
+    entries: &[(String, T)],
+    open: impl Fn(&T) -> io::Result<Option<File>>,
+) -> io::Result<W> {
     let mut zip = ZipWriter::new_stream(out);
-    for (name, path) in entries {
+    for (name, at) in entries {
         // Opened before its entry starts: an entry cannot be taken back.
-        let mut file = match File::open(path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
+        let Some(mut file) = open(at)? else {
+            continue;
         };
         let method = if is_compressed(name) {
             zip::CompressionMethod::Stored
@@ -123,6 +127,10 @@ mod tests {
     use super::*;
     use std::io::{Cursor, Read};
 
+    fn open(path: &std::path::PathBuf) -> io::Result<Option<File>> {
+        Ok(File::open(path).ok())
+    }
+
     /// A sink without `Seek`, like the HTTP body channel.
     struct Sink(Vec<u8>);
     impl Write for Sink {
@@ -144,7 +152,7 @@ mod tests {
             ("index.html".to_owned(), dir.path().join("index.html")),
             ("img/a.png".to_owned(), dir.path().join("a.png")),
         ];
-        let sink = write_zip(Sink(Vec::new()), &entries).unwrap();
+        let sink = write_zip(Sink(Vec::new()), &entries, open).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(sink.0)).unwrap();
         let mut html = String::new();
         zip.by_name("index.html")
@@ -160,7 +168,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("b.css"), "b{}").unwrap();
         let entries = ["a.js", "b.css"].map(|n| (n.to_owned(), dir.path().join(n)));
-        let sink = write_zip(Sink(Vec::new()), &entries).unwrap();
+        let sink = write_zip(Sink(Vec::new()), &entries, open).unwrap();
         let zip = zip::ZipArchive::new(Cursor::new(sink.0)).unwrap();
         let names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
         assert_eq!(names, ["b.css"]);

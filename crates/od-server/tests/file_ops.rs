@@ -403,6 +403,154 @@ async fn a_selection_zip_takes_a_folder_whole() {
     }
 }
 
+/// Asks for a ZIP: a `GET` of `/archive`, or a `POST` of the selection.
+#[cfg(unix)]
+async fn zip_of(
+    app: &Router,
+    id: &str,
+    files: Option<serde_json::Value>,
+) -> axum::response::Response {
+    let req = Request::builder();
+    let req = match files {
+        None => req
+            .uri(format!("/api/projects/{id}/archive"))
+            .body(Body::empty()),
+        Some(files) => req
+            .method("POST")
+            .uri(format!("/api/projects/{id}/archive/selection"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "files": files }).to_string())),
+    };
+    app.clone().oneshot(req.unwrap()).await.unwrap()
+}
+
+/// What the ZIP says it leaves out, and its files with their text.
+#[cfg(unix)]
+async fn unzip(res: axum::response::Response) -> (String, Vec<(String, String)>) {
+    assert_eq!(res.status(), StatusCode::OK);
+    let left = res.headers().get(od_contracts::left_out::HEADER);
+    let left = left.map_or("", |v| v.to_str().unwrap()).to_owned();
+    // Not cut: the body ends, and the ZIP has its directory.
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let mut files = Vec::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        let name = file.name().unwrap().into_owned();
+        files.push((name, String::from_utf8_lossy(&bytes).into_owned()));
+    }
+    (left, files)
+}
+
+/// A folder and a file this user cannot read are named before the first
+/// byte, and the ZIP holds the rest, whole.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_zip_names_what_it_cannot_read_and_is_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let files = [
+        ("index.html", "i"),
+        ("build/app.js", "a"),
+        ("build/x.js", "x"),
+        ("build/pgdata/base", "b"),
+    ];
+    let id = project(&app, &files).await;
+    let dir = tmp.path().join("data/projects").join(&id);
+    let mode = |m| {
+        for name in ["build/x.js", "build/pgdata"] {
+            let to = std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(dir.join(name), to).unwrap();
+        }
+    };
+    let both = "total=2; files=build/pgdata,build/x.js";
+    for (files, left, names) in [
+        (None, both, &["build/app.js", "index.html"][..]),
+        (Some(json!(["build/"])), both, &["build/app.js"]),
+        // Ticked with its folder, and in a folder that cannot be opened.
+        (
+            Some(json!(["build/", "build/x.js"])),
+            both,
+            &["build/app.js"],
+        ),
+        (
+            Some(json!(["build/pgdata/base", "index.html"])),
+            "total=1; files=build/pgdata/base",
+            &["index.html"],
+        ),
+    ] {
+        mode(0o000);
+        let res = zip_of(&app, &id, files.clone()).await;
+        let (said, held) = unzip(res).await;
+        mode(0o755);
+        assert_eq!(said, left, "{files:?}");
+        let held: Vec<&str> = held.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(held, names, "{files:?}");
+    }
+}
+
+/// A file, or the folder it is in, made a link out of the project while the
+/// client reads the ZIP: nothing behind the link is sent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_put_in_while_the_zip_is_read_sends_nothing_from_outside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("z.css"), "SECRET").unwrap();
+    for selection in [false, true] {
+        let files = [
+            ("css/z.css", "plain"),
+            ("top.css", "plain"),
+            ("z.html", "z"),
+        ];
+        let id = project(&app, &files).await;
+        let dir = tmp.path().join("data/projects").join(&id);
+        // First in the ZIP, stored as it is: larger than what waits to be
+        // sent, so the next file is not opened before the body is read.
+        std::fs::write(dir.join("a.png"), vec![0; 8 << 20]).unwrap();
+        let ask = selection.then(|| json!(["a.png", "css/", "top.css", "z.html"]));
+        let res = zip_of(&app, &id, ask).await;
+        std::fs::remove_file(dir.join("top.css")).unwrap();
+        std::os::unix::fs::symlink(outside.join("z.css"), dir.join("top.css")).unwrap();
+        std::fs::remove_dir_all(dir.join("css")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("css")).unwrap();
+        let (_, held) = unzip(res).await;
+        assert!(held.iter().all(|(_, text)| text != "SECRET"), "{selection}");
+        let held: Vec<&str> = held.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(held, ["a.png", "z.html"], "{selection}");
+    }
+}
+
+/// Linux: a folder whose name is no UTF-8 has no path that opens its files:
+/// it is named, not dropped without a word.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_zip_names_a_folder_whose_name_is_no_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let app = router(state(tmp.path()));
+    let id = project(&app, &[("vendor/ok.css", "ok")]).await;
+    let dir = tmp.path().join("data/projects").join(&id);
+    let folder = dir
+        .join("vendor")
+        .join(std::ffi::OsStr::from_bytes(b"d\xff"));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.css"), "x").unwrap();
+    for ask in [None, Some(json!(["vendor/"]))] {
+        let res = zip_of(&app, &id, ask).await;
+        let left = res.headers()[od_contracts::left_out::HEADER].clone();
+        let left = od_contracts::left_out::LeftOut::parse(left.to_str().unwrap()).unwrap();
+        assert_eq!(left.paths, ["vendor/d\u{fffd}"]);
+        let (_, held) = unzip(res).await;
+        assert_eq!(held, [("vendor/ok.css".to_owned(), "ok".to_owned())]);
+    }
+}
+
 #[tokio::test]
 async fn a_saved_template_shows_in_the_catalogue() {
     let tmp = tempfile::tempdir().unwrap();

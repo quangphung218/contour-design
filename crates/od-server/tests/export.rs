@@ -397,6 +397,26 @@ async fn an_html_export_names_a_script_file_in_a_hidden_folder() {
     let missing = r.header(od_contracts::missing_files::HEADER);
     let missing = od_contracts::missing_files::MissingFiles::parse(missing).unwrap();
     assert_eq!(missing.files, ["vendor/tea.png"]);
+
+    // A folder no one may read says nothing against the others.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        h.file(&id, "build/pgdata/base", "x");
+        let dir = h.state.store.data_dir().projects_dir().join(&id);
+        let mode = |m| {
+            let to = std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(dir.join("build/pgdata"), to).unwrap();
+        };
+        mode(0o000);
+        let r = h.post(&url, json!({"fileName": "index.html"})).await;
+        mode(0o755);
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(
+            r.header(od_contracts::missing_files::HEADER),
+            "total=1; files=vendor/tea.png"
+        );
+    }
 }
 
 #[tokio::test]

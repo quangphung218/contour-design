@@ -382,6 +382,13 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
         "the one call of `fate`, on the spelled name, after a row with no \
          ident whose name differs on disk is told another file",
     ),
+    (
+        "crates/od-store/src/store.rs",
+        "fn copy_files( if validate_project_path(&file.name)",
+        Rule::UnspelledName,
+        "a name the listing just read from the disk: asks only whether a \
+         project path can be so named",
+    ),
 ];
 
 /// Crates the scan leaves out, with why: no code that ships runs them,

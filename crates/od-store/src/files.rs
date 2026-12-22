@@ -166,7 +166,8 @@ impl CopyList {
 /// ([`is_app_dir_name`]).
 #[derive(Debug, Default)]
 pub struct LeftPaths {
-    /// Links, and files whose name the copy cannot take.
+    /// Links, files whose name the copy cannot take, and files and folders
+    /// this user cannot read.
     pub files: Vec<String>,
     /// Folders left out by name ([`is_uncopied_dir_name`]).
     pub folders: Vec<String>,
@@ -179,6 +180,8 @@ impl LeftPaths {
     pub fn into_names(mut self) -> Vec<String> {
         let hidden = |f: &str| f.rsplit('/').next().is_some_and(|n| n.starts_with('.'));
         self.files.sort();
+        // One asked for by itself and with its folder.
+        self.files.dedup();
         self.folders
             .sort_by(|a, b| hidden(a).cmp(&hidden(b)).then_with(|| a.cmp(b)));
         self.files.append(&mut self.folders);
@@ -189,7 +192,8 @@ impl LeftPaths {
 /// Every file a copy of the project must hold: what [`list_files`] lists,
 /// and the folders it does not show (`vendor`, `dist`, `build`…), whose
 /// files a page can load (#662). Hidden files stay out, and no link is
-/// followed, as in the listing.
+/// followed, as in the listing. A folder that cannot be read is left out
+/// and named; a file is opened only to be copied ([`open_to_copy`]).
 ///
 /// # Errors
 /// As [`list_files`].
@@ -198,6 +202,24 @@ pub fn files_to_copy(root: &ProjectRoot) -> Result<CopyList> {
     collect(&root.dir, "", &mut list.files, Some(&mut list.left_out))?;
     newest_first(&mut list.files);
     Ok(list)
+}
+
+/// Opens `name` of a [`CopyList`] to copy it, long after the listing as may
+/// be: no link put there since, at any level, is followed. `None` when no
+/// regular file has that name now.
+///
+/// # Errors
+/// The open's; `PermissionDenied` for a file this user cannot read, which a
+/// copy leaves out and names.
+pub fn open_to_copy(root: &ProjectRoot, name: &str) -> std::io::Result<Option<fs::File>> {
+    od_fs::at::open_regular(&root.dir, Path::new(name))
+}
+
+/// Whether anything (a link too) has the path `name` now: what a copy
+/// cannot take is then told, not taken for deleted.
+#[must_use]
+pub fn is_there(root: &ProjectRoot, name: &str) -> bool {
+    fs::symlink_metadata(root.dir.join(name)).is_ok()
 }
 
 /// Whether the disk of `dir` has room for `bytes` more; a disk that does
@@ -234,7 +256,16 @@ fn collect(
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err.into()),
+        // One folder no one may read (a database's data in `build`) stops
+        // no copy of the rest; the project's own does.
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && !rel_dir.is_empty() => {
+            let Some(left) = left_out else {
+                return Err(StoreError::from_read_io(err));
+            };
+            left.files.push(rel_dir.to_owned());
+            return Ok(());
+        }
+        Err(err) => return Err(StoreError::from_read_io(err)),
     };
     for entry in entries {
         let entry = entry?;
@@ -258,6 +289,8 @@ fn collect(
                         left.folders.push(rel);
                     }
                 }
+                // Its files would have no path that opens them (below).
+                Some(left) if entry.file_name().to_str().is_none() => left.files.push(rel),
                 left => collect(&entry.path(), &rel, out, left)?,
             }
             continue;
@@ -275,7 +308,15 @@ fn collect(
         let meta = match entry.metadata() {
             Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err.into()),
+            // A folder that lists its names and opens none of them.
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                let Some(left) = left_out.as_deref_mut() else {
+                    return Err(StoreError::from_read_io(err));
+                };
+                left.files.push(rel);
+                continue;
+            }
+            Err(err) => return Err(StoreError::from_read_io(err)),
         };
         let project_root = project_root_of(dir, rel_dir);
         out.push(describe(&project_root, rel, &meta));
@@ -299,7 +340,11 @@ fn project_root_of(dir: &Path, rel_dir: &str) -> PathBuf {
 /// Path errors, [`StoreError::FileNotFound`] when it is missing or not a
 /// regular file, [`StoreError::NoReadPermission`] when the OS refuses.
 pub fn stat_file(root: &ProjectRoot, name: &str) -> Result<(ProjectFile, PathBuf)> {
-    let full = root.resolve(name)?;
+    let full = root.resolve(name).map_err(|err| match err {
+        // A folder on the way that cannot be opened: nothing is written here.
+        StoreError::NoWritePermission(_) => StoreError::NoReadPermission,
+        err => err,
+    })?;
     let meta = fs::metadata(&full).map_err(StoreError::from_read_io)?;
     if !meta.is_file() {
         return Err(StoreError::FileNotFound);

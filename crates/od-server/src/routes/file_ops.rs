@@ -319,14 +319,17 @@ async fn archive_selection(
                 .collect::<od_store::Result<Vec<_>>>()?;
             // No folder ticked: none to walk ([`ZipPack::of`] takes all).
             let mut pack = if folders.is_empty() {
-                ZipPack::default()
+                ZipPack::new(s.project_root(&project)?)
             } else {
                 ZipPack::of(s, &project, &folders)?.ok_or(StoreError::FileNotFound)?
             };
             for file in files {
                 if !drafts.contains(file.trim_matches('/')) {
-                    let (file, full) = s.stat_file(&id, &file)?;
-                    pack.add(file.name, full, file.size);
+                    match s.stat_file(&id, &file) {
+                        Ok((file, _)) => pack.add(file.name, file.size)?,
+                        Err(StoreError::NoReadPermission) => pack.leave(file),
+                        Err(e) => return Err(e),
+                    }
                 }
             }
             Ok((project.name, pack))
