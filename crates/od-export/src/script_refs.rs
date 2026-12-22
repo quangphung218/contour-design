@@ -51,11 +51,15 @@ pub(crate) struct ScriptRefs {
     dirs: BTreeSet<String>,
     /// Start and end of the paths a script puts together around a value.
     built: BTreeSet<(String, String)>,
+    /// The same for a path that starts with a value too (`${CDN}/${id}.png`,
+    /// `base + '/img/' + id + '.png'`): the start as written, whose folder
+    /// is not known, nor whether it is one of the project.
+    after_value: BTreeSet<(String, String)>,
 }
 
 impl ScriptRefs {
     pub(crate) fn is_empty(&self) -> bool {
-        self.paths.is_empty() && self.built.is_empty()
+        self.paths.is_empty() && self.built.is_empty() && self.after_value.is_empty()
     }
 
     /// Takes in `js`, whose paths are relative to `page_dir`.
@@ -77,10 +81,24 @@ impl ScriptRefs {
         for re in [&*TEMPLATE_RE, &*CONCAT_RE] {
             for caps in re.captures_iter(&js) {
                 let (start, end) = (&caps[1], &caps[2]);
-                if is_loaded(end)
-                    && let Some(start) = resolve_start(start, page_dir)
-                {
-                    self.built.insert((start, bare(end).to_owned()));
+                if !is_loaded(end) {
+                    continue;
+                }
+                let end = bare(end).to_owned();
+                let at = caps.get(1).map_or(0, |m| m.start());
+                if follows_a_value(&js[..at]) {
+                    self.after_value.insert((start.to_owned(), end));
+                    continue;
+                }
+                match resolve_start(start, page_dir) {
+                    // `./${id}.png` in the project's root: any file.
+                    Some(s) if s.is_empty() => {
+                        self.after_value.insert((s, end));
+                    }
+                    Some(s) => {
+                        self.built.insert((s, end));
+                    }
+                    None => {}
                 }
             }
         }
@@ -110,8 +128,9 @@ impl ScriptRefs {
     /// The files of `all` the scripts name, sorted. One of which only the
     /// name and a folder are written apart is left out when `embedded` holds
     /// it: that is the weakest sign, and the page shows the file some other
-    /// way. A path put together is named all the same: what the script asks
-    /// for is not in the export under that path.
+    /// way. So is one that only fits a path of an unknown folder: the script
+    /// may ask a server for it. Any other path put together is named all the
+    /// same: what the script asks for is not in the export under that path.
     pub(crate) fn found_in(&self, all: &[String], embedded: &HashSet<String>) -> Vec<String> {
         let apart = |path: &str| {
             let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -125,9 +144,19 @@ impl ScriptRefs {
                     && path.ends_with(end.as_str())
             })
         };
+        let after_value = |path: &str| {
+            self.after_value.iter().any(|(start, end)| {
+                path.strip_suffix(end.as_str())
+                    .is_some_and(|rest| holds_start(rest, start))
+            })
+        };
         let found: BTreeSet<&String> = all
             .iter()
-            .filter(|p| self.paths.contains(*p) || built(p) || (!embedded.contains(*p) && apart(p)))
+            .filter(|p| {
+                self.paths.contains(*p)
+                    || built(p)
+                    || (!embedded.contains(*p) && (apart(p) || after_value(p)))
+            })
             .collect();
         found.into_iter().cloned().collect()
     }
@@ -143,6 +172,26 @@ fn is_loaded(text: &str) -> bool {
     bare(text)
         .rsplit_once('.')
         .is_some_and(|(_, ext)| LOADED.iter().any(|l| l.eq_ignore_ascii_case(ext)))
+}
+
+/// Whether what comes after `before` in a script goes on from a value:
+/// `${base}` in a template, or `base + '` before a string.
+fn follows_a_value(before: &str) -> bool {
+    before.ends_with('}')
+        || before
+            .strip_suffix(['"', '\'', '`'])
+            .is_some_and(|b| b.trim_end().ends_with('+'))
+}
+
+/// Whether the path `rest` has `start` (`/img/photo-`) somewhere in it: from
+/// a folder on when it starts with `/`.
+fn holds_start(rest: &str, start: &str) -> bool {
+    let tail = start.rsplit("../").next().unwrap_or(start);
+    if start.starts_with('/') || tail.len() < start.len() {
+        format!("/{rest}").contains(&format!("/{}", tail.trim_start_matches('/')))
+    } else {
+        rest.contains(tail)
+    }
 }
 
 /// The start of a path (`img/photo-`) as project paths begin; `None` for
@@ -239,6 +288,51 @@ mod tests {
         assert_eq!(
             found_beside("a.src = 'img/tea.png'", &["deck/img/tea.png"]),
             ["deck/img/tea.png"]
+        );
+    }
+
+    /// The script asks a server for its pictures, the page has its own
+    /// embedded: nothing is missing. One the page does not hold is named,
+    /// as the value may be a folder of the project.
+    #[test]
+    fn a_path_from_an_unknown_folder_names_no_embedded_file() {
+        let embedded = [
+            "deck/img/tea.png",
+            "deck/img/my cup.png",
+            "deck/other/tea.png",
+            "deck/img/photo-1.jpg",
+        ];
+        for js in [
+            "const CDN = 'https://cdn.example'; pic.src = `${CDN}/${id}.png`",
+            "const CDN = 'https://cdn.example'; pic.src = CDN + '/' + id + '.png'",
+            "pic.src = `${CDN}/img/${id}.png`",
+            "pic.src = CDN + \"/img/\" + id + \".png\"",
+            "pic.src = `${CDN}img/w-${w}/${id}.jpg`",
+        ] {
+            assert_eq!(found_beside(js, &embedded), Vec::<String>::new(), "{js}");
+        }
+        for js in [
+            "pic.src = `${base}/img/photo-${i}.jpg`",
+            "pic.src = base + 'img/photo-' + i + '.jpg'",
+            "pic.src = `${base}/../img/photo-${i}.jpg`",
+        ] {
+            assert_eq!(
+                found_beside(js, &embedded),
+                ["deck/img/photo-2.jpg"],
+                "{js}"
+            );
+        }
+        assert_eq!(
+            found_beside("pic.src = `${base}/mg/photo-${i}.jpg`", &[]),
+            Vec::<String>::new()
+        );
+        // The page in the project's root, and any file of it.
+        let mut refs = ScriptRefs::default();
+        refs.scan("pic.src = `./${id}.png`", "");
+        let all = ["a.png".to_owned(), "b.png".to_owned()];
+        assert_eq!(
+            refs.found_in(&all, &HashSet::from(["a.png".to_owned()])),
+            ["b.png"]
         );
     }
 
