@@ -83,7 +83,9 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     - `src/manage.rs::the_status_queries_read_an_index_alone`, `tests/run_status.rs`
 20. Each agent turn that changes a project file keeps a checkpoint in `<data>/checkpoints/<project id>/`, never in the
     project folder, bounded (never a failed run); a file over 25 MB is stamped, not kept. A start's read and the
-    sync of each blob it saves stop at `checkpoints::BUDGET`; never a sync of the whole disk. Each blob is synced before
+    sync of each blob it saves stop at `checkpoints::BUDGET`; never a sync of the whole disk. A start cut short keeps
+    in the baseline every unchanged file earlier starts read, so a large project gets its checkpoint in a few turns.
+    Each blob is synced before
     it takes its name, `objects` once after (with each folder a new folder was made in), before a record names them; a
     failed sync is logged and the checkpoint kept. That `objects` sync and the record writes come on top. Undo/redo
     put back only a file that holds what the other side left, are refused while a run goes, follow no link, and record
@@ -130,6 +132,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `::an_old_store_not_moved_lists_its_turns_with_no_manifest`, `::a_points_frame_finds_a_name_as_the_disk_does`
     - `src/checkpoint_tests.rs` (syncs: `::a_start_syncs_each_new_blob_once_and_its_folders`,
       `::a_blobs_sync_is_spent_from_the_budget`, `::a_sync_that_fails_keeps_the_checkpoint`),
+      (budget, on a held clock: `::a_project_too_large_for_one_start_gets_its_checkpoint_in_a_few_turns`,
+      `::a_start_cut_short_keeps_what_earlier_starts_read`, `::a_start_out_of_time_at_once_loses_no_unchanged_file`),
       `src/race_tests.rs::a_folder_swapped_for_a_link_mid_undo_writes_nothing_in_it`,
       `../od-server/tests/checkpoints.rs`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
     - An old `<project>/.checkpoints/` is moved only through `checkpoints::Store::checkpoint_store` (start, undo, redo):
@@ -149,7 +153,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       (`Store::mark_folder_moved`; a store not there is made for its mark). So does a first look that finds no old
       store: none, a link, a file, or a `turns` that is a link. A start makes its own store before the move, so the
       mark of every project of the folder is there before its agent runs. Once marked, no path reads, lists or
-      moves `<project>/.checkpoints` again (`Store::legacy_of`). No move of another project of the same folder
+      moves `<project>/.checkpoints` again (`Store::legacy_of`, the one way to it: `tests/legacy_store.rs` scans for
+      another, #655). No move of another project of the same folder
       writes a record into a marked store. A mark that cannot be read counts as one. Not marked: any project of the
       folder while a record waits, a project folder not there, a `turns` that cannot be opened now, a project of the
       folder that took no record while the database cannot list the projects. Still open until the mark:
@@ -157,7 +162,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       the old store before the first move, or while a record waits, picks the bytes Undo writes. Turns that an old
       app (a downgrade) keeps there after the mark never move.
       Undo, redo and keep check for a turn going again once they hold the project's lock.
-      `src/checkpoint_tests.rs::an_old_store_planted_after_the_move_is_never_read`,
+      `tests/legacy_store.rs` (scan: `ALLOWED`), `src/checkpoint_tests.rs::a_project_with_no_plain_id_reads_no_old_store`,
+      `::an_old_store_planted_after_the_move_is_never_read`,
       `::an_old_store_moves_once_then_is_never_read`, `::an_old_turns_that_cannot_be_opened_is_not_marked_moved`,
       `::a_record_planted_for_a_marked_project_is_never_moved_by_another`, `::a_mark_that_cannot_be_read_reads_no_old_store`,
       `::a_move_by_another_project_marks_the_store_that_took_a_record`, `::a_move_marks_every_project_of_the_folder`,

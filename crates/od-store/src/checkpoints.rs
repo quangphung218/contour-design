@@ -107,8 +107,9 @@ pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
 /// The most a turn's start may spend reading the project before its run
 /// starts: past it the turn has no checkpoint, and the files read so far
-/// are saved as the baseline, so the next turn reads only the rest (a large
-/// project gets one in a few turns). In it: each saved blob's sync, its own
+/// are saved as the baseline with those it did not reach that earlier
+/// starts read and nothing changed, so the next turn reads only the rest
+/// (a large project gets one in a few turns). In it: each saved blob's sync, its own
 /// bytes only (never the whole disk: another program writing much made that
 /// take seconds, 4.97 s on a CI runner, 14/12); checked between files, so a
 /// start may pass it by one file's read and sync. Not in it: the wait for
@@ -830,7 +831,7 @@ fn test_sync(folder: bool) -> std::io::Result<()> {
     let fails = if folder {
         FOLDER_SYNC_FAILS.with(std::cell::Cell::get)
     } else {
-        std::thread::sleep(SYNC_TAKES.with(std::cell::Cell::get));
+        pass(SYNC_TAKES.with(std::cell::Cell::get));
         BLOB_SYNC_FAILS.with(std::cell::Cell::get)
     };
     if fails {
@@ -942,9 +943,36 @@ struct Copy {
     source: Option<String>,
 }
 
+/// The time a deadline is set by and checked against.
+fn clock() -> Instant {
+    #[cfg(test)]
+    if let Some(at) = CLOCK.with(std::cell::Cell::get) {
+        return at;
+    }
+    Instant::now()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`clock`] on this thread, when a test holds it: only [`pass`] moves
+    /// it, so what a start reads in its budget is the same on every machine.
+    static CLOCK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// Every walk of a project on this thread takes this long.
+    static WALK_TAKES: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// `time` goes by: on the held [`CLOCK`], else for real.
+#[cfg(test)]
+fn pass(time: Duration) {
+    match CLOCK.with(std::cell::Cell::get) {
+        Some(at) => CLOCK.with(|c| c.set(Some(at + time))),
+        None => std::thread::sleep(time),
+    }
+}
+
 /// A deadline no read meets.
 fn far_off() -> Instant {
-    Instant::now() + Duration::from_secs(24 * 3600)
+    clock() + Duration::from_secs(24 * 3600)
 }
 
 /// Hashes what `from` holds, writing it to `to` as it goes. `None` once
@@ -959,7 +987,7 @@ fn hash_copy(
     let mut buf = vec![0u8; CHUNK];
     let mut total = 0u64;
     loop {
-        if Instant::now() > deadline {
+        if clock() > deadline {
             return Err(NoCheckpoint::Slow);
         }
         let n = from.read(&mut buf).map_err(|_| NoCheckpoint::Error)?;
@@ -1110,6 +1138,8 @@ fn take(
         Ok(seen) => seen,
         Err(why) => return Taken::cut(Vec::new(), why),
     };
+    #[cfg(test)]
+    pass(WALK_TAKES.with(std::cell::Cell::get));
     // A file past [`MAX_FILE_BYTES`] is never kept: not counted.
     let total: u64 = seen
         .iter()
@@ -1120,55 +1150,79 @@ fn take(
         return Taken::cut(Vec::new(), NoCheckpoint::TooLarge);
     }
     let cache: HashMap<&str, &Entry> = cache.iter().map(|e| (e.path.as_str(), e)).collect();
-    let mut out = Vec::with_capacity(seen.len());
+    // First what needs no read, for every file: a start cut short below
+    // keeps all the earlier ones read, not only up to where it stopped.
+    // Else a slow file that changes each turn, early in name order, made a
+    // large project start over, and it never got a checkpoint.
+    let mut late = false;
+    let mut files: Vec<(String, Stamp, Option<Entry>)> = Vec::with_capacity(seen.len());
     for (path, stamp) in seen {
-        if Instant::now() > deadline {
-            return Taken::cut(out, NoCheckpoint::Slow);
+        late = late || clock() > deadline;
+        let entry = if stamp.size > MAX_FILE_BYTES {
+            Some(Entry::large(path.clone(), stamp))
+        } else {
+            cache
+                .get(path.as_str())
+                .filter(|e| {
+                    // Once late, its blob is not looked at: the next start
+                    // does, before it takes the entry.
+                    !e.large
+                        && stamp_trusted(&e.stamp, &stamp, cache_at_ns)
+                        && (late
+                            || objects.is_none_or(|o| o.size_of(&e.digest) == Some(stamp.size)))
+                })
+                .map(|e| Entry {
+                    path: path.clone(),
+                    stamp,
+                    digest: e.digest.clone(),
+                    large: false,
+                })
+        };
+        files.push((path, stamp, entry));
+    }
+    let mut cut = late.then_some(NoCheckpoint::Slow);
+    for (path, stamp, entry) in &mut files {
+        if cut.is_some() {
+            break;
         }
-        if stamp.size > MAX_FILE_BYTES {
-            out.push(Entry::large(path, stamp));
+        if entry.is_some() {
             continue;
         }
-        let known = cache.get(path.as_str()).filter(|e| {
-            !e.large
-                && stamp_trusted(&e.stamp, &stamp, cache_at_ns)
-                && objects.is_none_or(|o| o.size_of(&e.digest) == Some(stamp.size))
-        });
-        let read = || match objects {
-            Some(o) => o.keep(project, &path, deadline),
-            None => open_in(project, &path)
+        if clock() > deadline {
+            cut = Some(NoCheckpoint::Slow);
+            break;
+        }
+        let read = match objects {
+            Some(o) => o.keep(project, path, deadline),
+            None => open_in(project, path)
                 .map_err(|_| NoCheckpoint::Error)
                 .and_then(|file| hash_copy(file, None, MAX_FILE_BYTES, deadline)),
         };
-        let digest = match known {
-            Some(e) => e.digest.clone(),
-            None => match read() {
-                Ok(Some(d)) => d,
-                // Grown past the limit since the walk: not kept.
-                Ok(None) => {
-                    out.push(Entry::large(path, stamp));
-                    continue;
-                }
-                // Gone since the walk (an agent's shell): not a file now.
-                Err(NoCheckpoint::Error) if gone(project, &path) => continue,
-                Err(why) => return Taken::cut(out, why),
-            },
-        };
-        out.push(Entry {
-            path,
-            stamp,
-            digest,
-            large: false,
-        });
+        match read {
+            Ok(Some(digest)) => {
+                *entry = Some(Entry {
+                    path: path.clone(),
+                    stamp: *stamp,
+                    digest,
+                    large: false,
+                });
+            }
+            // Grown past the limit since the walk: not kept.
+            Ok(None) => *entry = Some(Entry::large(path.clone(), *stamp)),
+            // Gone since the walk (an agent's shell): not a file now.
+            Err(NoCheckpoint::Error) if gone(project, path) => {}
+            Err(why) => cut = Some(why),
+        }
     }
     Taken {
-        files: out,
-        cut: None,
+        files: files.into_iter().filter_map(|(_, _, e)| e).collect(),
+        cut,
     }
 }
 
-/// What [`take`] read: every file, or (`cut`) those read before it had to
-/// stop, each one's bytes saved all the same.
+/// What [`take`] read: every file, or (`cut`) those the cache still tells
+/// and those read before it had to stop, each one's bytes saved all the
+/// same.
 struct Taken {
     files: Vec<Entry>,
     cut: Option<NoCheckpoint>,
@@ -2033,7 +2087,7 @@ impl Store {
         let _held = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let budget_from = Instant::now();
+        let budget_from = clock();
         let deadline = budget_from + self.checkpoint_budget;
         // The one way to the store: an old one not moved yet stays where
         // it is, and this turn writes nothing, no record either.
@@ -2060,7 +2114,7 @@ impl Store {
                     deadline,
                 );
                 #[cfg(test)]
-                BUDGETED.with(|t| t.set(budget_from.elapsed()));
+                BUDGETED.with(|t| t.set(clock() - budget_from));
                 objects.flush();
                 match taken.cut {
                     None => Ok(taken.files),
@@ -2216,7 +2270,7 @@ impl Store {
                     Some(&objects),
                     &start.files,
                     start.taken_at_ns,
-                    Instant::now() + END_BUDGET,
+                    clock() + END_BUDGET,
                 );
                 objects.flush();
                 taken.cut.map_or(Ok(taken.files), Err)
@@ -2758,7 +2812,7 @@ impl Store {
     /// The project's store for an undo, redo or keep: an old one moved
     /// first ([`Self::checkpoint_store`]), else refused (`slow`, `error`).
     fn store_to_write(&self, project_id: &str, project: &Path) -> Result<Ck> {
-        self.checkpoint_store(project_id, project, Instant::now() + END_BUDGET, false)
+        self.checkpoint_store(project_id, project, clock() + END_BUDGET, false)
             .map_err(|why| {
                 StoreError::TurnNotUndoable(match why {
                     NoCheckpoint::Slow => "slow",
@@ -3131,7 +3185,7 @@ impl Store {
         let (_, target) = point_files(&at, &record, point.side)
             .map_err(|_| StoreError::TurnNotUndoable("point"))?;
         let last = read_baseline(ck);
-        let deadline = Instant::now() + END_BUDGET;
+        let deadline = clock() + END_BUDGET;
         let taken = if save {
             let objects = Objects::open(ck).map_err(|_| StoreError::TurnNotUndoable("error"))?;
             let taken = take(
@@ -3423,6 +3477,12 @@ impl Store {
     /// start-up): the project's store, or the old one in its folder when
     /// only that holds it and it is not moved yet ([`Self::legacy_of`]).
     fn located(&self, project_id: &str, project: &Path, run_id: &str) -> Ck {
+        // Never taken, so no mark is skipped here: `store_of` is `None`
+        // only for an id that is no plain name (`is_safe_id`), whatever is
+        // on the disk (a project with no store yet has its `Ck`). Each
+        // caller got `project` from `root_for` with this id before, and
+        // `get_project` refuses such an id (`ProjectNotFound`), a project
+        // opened from a folder too.
         let Some(ck) = self.store_of(project_id) else {
             return Ck::legacy(project);
         };
@@ -3439,6 +3499,7 @@ impl Store {
     fn legacy_of(&self, project_id: &str, project: &Path) -> Option<Ck> {
         match self.store_of(project_id).map(|ck| is_moved(&ck)) {
             Some(Ok(true) | Err(_)) => None,
+            // `None`: never, as in [`Self::located`].
             Some(Ok(false)) | None => Some(Ck::legacy(project)),
         }
     }
@@ -3520,7 +3581,7 @@ impl Store {
         // Each project a record went to: marked with the one moving.
         let mut owners = BTreeSet::new();
         for run in runs {
-            if Instant::now() > deadline {
+            if clock() > deadline {
                 return Err(NoCheckpoint::Slow);
             }
             // A record that cannot be read now (no permission, too
@@ -4049,7 +4110,7 @@ fn end_keep(ck: &Ck, project: &Path, record: &mut Record) {
         Some(&objects),
         &cache.files,
         cache.taken_at_ns,
-        Instant::now() + END_BUDGET,
+        clock() + END_BUDGET,
     );
     objects.flush();
     if taken.cut.is_some() {
