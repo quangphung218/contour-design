@@ -33,6 +33,7 @@ All notable changes to Contour are recorded here. The format follows
 - Ask and Plan with an API key no longer replace pages (#672).
 - Duplicate and Export ZIP keep folders such as `vendor`, `dist` and `build`, and name each file or folder they leave out (#662).
 - Keep the files already read when a large project's turn starts out of time, so Undo comes back in fewer turns (#670).
+- Duplicate and Export ZIP name each file that is moved or deleted during the copy. `od export` has no time limit for a ZIP (#662).
 
 ## [0.2.0-beta.94] - 2026-12-18
 

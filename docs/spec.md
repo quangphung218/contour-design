@@ -420,12 +420,18 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
     - They leave out hidden files and folders, `node_modules`, `__pycache__`, `venv`, and links.
     - They name each folder and link that they leave out. They do not name the app's own folders (`.od*` and the reserved folders).
     - They name each file and folder that cannot be read, and they copy the rest.
-    - A file deleted during the copy is left out. If the disk has no room for the copy, Duplicate is refused before it starts.
-    - The UI asks for a ZIP of at most 1 GB of files. A larger one is refused and names the largest folder. `od export` has no limit.
+    - They name each file that is moved, renamed or deleted during the copy. The rest is copied.
+      When the ZIP is already on its way, its last entry, `NOT-IN-THIS-ZIP.txt`, names the file.
+      If one folder holds all the files of the ZIP, that entry is in the folder.
+    - If the disk has no room for the copy, Duplicate is refused before it starts.
+    - The UI asks for a ZIP of at most 1 GB of files. A larger one is refused and names the largest folder. `od export` has no limit of size or time.
+    - `od export` writes to a hidden temporary file beside the target (`.od-export-*.part`). The file gets its name only when the export is complete.
+      If the export fails, the old file does not change. If `od` is killed, the temporary file stays. No ZIP or copy takes it.
   - `<file>.artifact.json`: artifact manifest for the entry file, hidden from the listing. Contains:
     - `kind`: html, deck, react-component, markdown-document, svg, diagram, code-snippet, mini-app, design-system;
     - `renderer`, `exports[]`, `status` (streaming, complete, error), `entry`, `title`, `supportingFiles`;
     - metadata up to 16 KB.
+    - Contour does not read a manifest that is a link, that is not a JSON object, or that is larger than 1 MB. Duplicate names it, and also a manifest that has no file beside it.
   - `.file-versions/<first 24 chars of sha256(file name)>/manifest.json` (schemaVersion 2: fileName, currentVersionId, entries, deletedAt) plus content files `NNNN-<id>.<ext>`.
   - `.live-artifacts/<id>/`: written by the original and by Contour before decision #15; kept on disk, never read.
   - `.od-skills/`: skills staged for each run.

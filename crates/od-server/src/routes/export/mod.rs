@@ -792,15 +792,15 @@ impl ZipPack {
     }
 
     /// Adds one file by its project path. It is opened once now: nothing can
-    /// be told once the ZIP is on its way, so one that cannot be read is left
-    /// out and named here.
+    /// be told in a header once the ZIP is on its way, so one that cannot be
+    /// read, or is not there now, is left out and named here.
     pub(crate) fn add(&mut self, name: String, size: u64) -> Result<(), StoreError> {
         match od_store::files::open_to_copy(&self.root, &name) {
             Ok(Some(_)) => {
                 self.files.insert(name, size);
             }
-            // Deleted meanwhile: no longer the project's.
-            Ok(None) if !od_store::files::is_there(&self.root, &name) => {}
+            // Gone since it was listed (its folder may only have a new
+            // name), or a link now.
             Ok(None) => self.leave(name),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => self.leave(name),
             Err(e) => return Err(StoreError::from_read_io(e)),
@@ -1125,9 +1125,37 @@ pub async fn export_pptx(
 mod tests {
     #[cfg(unix)]
     use super::read_checked;
-    use super::{AssetSource, HashSet, LiveSource, ProjectRoot};
+    use super::{AssetSource, HashSet, LiveSource, ProjectRoot, ZipPack};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A listed file not there when it is added (deleted, or its folder
+    /// renamed), or a link by then, itself or its folder: out of the ZIP and
+    /// named in its header.
+    #[test]
+    fn a_zip_names_each_listed_file_it_cannot_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p");
+        std::fs::create_dir_all(dir.join("styles")).unwrap();
+        std::fs::write(dir.join("index.html"), "i").unwrap();
+        std::fs::write(dir.join("styles/z.css"), "z").unwrap();
+        let mut left = vec!["css/z.css", "gone.html"];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("index.html", dir.join("link.html")).unwrap();
+            std::os::unix::fs::symlink("styles", dir.join("linked")).unwrap();
+            left.extend(["link.html", "linked/z.css"]);
+        }
+        let mut pack = ZipPack::new(ProjectRoot {
+            dir,
+            imported: false,
+        });
+        for name in left.iter().chain(&["index.html"]) {
+            pack.add((*name).to_owned(), 1).unwrap();
+        }
+        assert_eq!(pack.files.keys().collect::<Vec<_>>(), ["index.html"]);
+        assert_eq!(pack.left_out.into_names(), left);
+    }
 
     /// A folder made a link out of the project between the check of a file in
     /// it and its read: the read does not go there.

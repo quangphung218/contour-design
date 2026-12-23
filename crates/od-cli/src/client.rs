@@ -11,7 +11,8 @@ use std::time::Duration;
 pub struct Client {
     base: Url,
     http: Http,
-    /// No total timeout: event streams stay open for the whole run.
+    /// No total timeout: event streams stay open for the whole run, and a
+    /// project ZIP has no limit.
     streaming: Http,
 }
 
@@ -43,6 +44,11 @@ pub struct StreamEvent {
 
 impl Client {
     pub fn new(base: &str) -> anyhow::Result<Self> {
+        Self::with_timeout(base, Duration::from_secs(120))
+    }
+
+    /// `timeout`: of a whole request, but a stream or a `GET` download.
+    pub(crate) fn with_timeout(base: &str, timeout: Duration) -> anyhow::Result<Self> {
         let base = Url::parse(base).with_context(|| format!("invalid daemon url {base:?}"))?;
         // In an agent's shell: its run's tool token, so what it writes
         // through the daemon is its turn's (#525). The daemon refuses
@@ -57,7 +63,7 @@ impl Client {
             headers.insert(reqwest::header::AUTHORIZATION, token);
         }
         let http = Http::builder()
-            .timeout(Duration::from_secs(120))
+            .timeout(timeout)
             // Never route loopback calls through a system proxy.
             .no_proxy()
             .default_headers(headers.clone())
@@ -233,7 +239,8 @@ impl Client {
             .json()?)
     }
 
-    /// `GET` a download ([`Download`]).
+    /// `GET` a download ([`Download`]), however long it takes: a ZIP of a
+    /// project of many gigabytes.
     pub fn get_download(
         &self,
         segments: &[&str],
@@ -243,7 +250,7 @@ impl Client {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        download(self.send(self.http.get(url))?)
+        Ok(download(self.send(self.streaming.get(url))?))
     }
 
     /// `POST` JSON, expecting a download back.
@@ -258,13 +265,14 @@ impl Client {
             .post(self.url(segments)?)
             .timeout(Duration::from_secs(600))
             .json(body);
-        download(self.send(req)?)
+        Ok(download(self.send(req)?))
     }
 }
 
-/// A downloaded export.
+/// An export on its way: its headers are here, its body is read by
+/// [`Self::copy_to`], never held whole (a ZIP can be larger than the memory).
 pub struct Download {
-    pub bytes: Vec<u8>,
+    body: Response,
     /// The `Content-Disposition` file name.
     pub name: Option<String>,
     pub mime: String,
@@ -279,7 +287,20 @@ pub struct Download {
     pub left_out: Option<od_contracts::left_out::LeftOut>,
 }
 
-fn download(res: Response) -> anyhow::Result<Download> {
+impl Download {
+    /// Writes the body to `out` as it comes; how many bytes.
+    ///
+    /// # Errors
+    /// `out`'s, or the daemon stopped before the end: what `out` has then is
+    /// not whole.
+    pub fn copy_to(&mut self, out: &mut impl std::io::Write) -> std::io::Result<u64> {
+        let bytes = std::io::copy(&mut self.body, out)?;
+        out.flush()?;
+        Ok(bytes)
+    }
+}
+
+fn download(res: Response) -> Download {
     let header = |name| {
         res.headers()
             .get(name)
@@ -304,15 +325,15 @@ fn download(res: Response) -> anyhow::Result<Download> {
         od_contracts::left_out::HEADER,
     ))
     .and_then(|v| od_contracts::left_out::LeftOut::parse(&v));
-    Ok(Download {
-        bytes: res.bytes()?.to_vec(),
+    Download {
+        body: res,
         name,
         mime,
         audio_tracks,
         page_fit,
         missing_files,
         left_out,
-    })
+    }
 }
 
 /// The file name of a `Content-Disposition` header (`filename*` preferred),

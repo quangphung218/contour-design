@@ -493,7 +493,8 @@ async fn a_zip_names_what_it_cannot_read_and_is_whole() {
 }
 
 /// A file, or the folder it is in, made a link out of the project while the
-/// client reads the ZIP: nothing behind the link is sent.
+/// client reads the ZIP: nothing behind the link is sent, and the ZIP itself
+/// names it (its header is sent already).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_link_put_in_while_the_zip_is_read_sends_nothing_from_outside() {
@@ -521,8 +522,10 @@ async fn a_link_put_in_while_the_zip_is_read_sends_nothing_from_outside() {
         std::os::unix::fs::symlink(&outside, dir.join("css")).unwrap();
         let (_, held) = unzip(res).await;
         assert!(held.iter().all(|(_, text)| text != "SECRET"), "{selection}");
-        let held: Vec<&str> = held.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(held, ["a.png", "z.html"], "{selection}");
+        let names: Vec<&str> = held.iter().map(|(n, _)| n.as_str()).collect();
+        let note = od_export::archive::NOT_IN_ZIP;
+        assert_eq!(names, ["a.png", "z.html", note], "{selection}");
+        assert!(held[2].1.ends_with("\ncss/z.css\ntop.css\n"), "{held:?}");
     }
 }
 
