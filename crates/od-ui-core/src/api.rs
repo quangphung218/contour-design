@@ -199,7 +199,11 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::ArchiveEncrypted => t(Msg::ErrArchiveEncrypted).to_owned(),
         ErrorCode::ArchiveEntryRefused => tf(Msg::ErrArchiveEntryRefused, &[p("name")?]),
         ErrorCode::ArchiveTooManyFiles => tf(Msg::ErrArchiveTooManyFiles, &[p("max")?]),
-        ErrorCode::ArchiveTooLarge => tf(Msg::ErrArchiveTooLarge, &[p("maxMb")?]),
+        // A ZIP to export names what takes the room; one to import cannot.
+        ErrorCode::ArchiveTooLarge => match p("largest") {
+            Some(largest) => tf(Msg::ErrZipTooLarge, &[p("maxMb")?, largest]),
+            None => tf(Msg::ErrArchiveTooLarge, &[p("maxMb")?]),
+        },
         ErrorCode::FileTooLarge => match p("name") {
             Some(name) => tf(Msg::ErrFileTooLarge, &[name, p("maxMb")?]),
             None => tf(Msg::ErrOverLimit, &[p("maxMb")?]),
@@ -488,11 +492,24 @@ pub async fn post_bytes_with_header<B: Serialize>(
 
 /// `GET` returning raw bytes (archive download).
 pub async fn get_bytes(path: &str) -> ApiResult<Vec<u8>> {
+    get_bytes_with_header(path, "")
+        .await
+        .map(|(bytes, _)| bytes)
+}
+
+/// [`get_bytes`] plus the value of response header `header` (`""`: none).
+pub async fn get_bytes_with_header(
+    path: &str,
+    header: &str,
+) -> ApiResult<(Vec<u8>, Option<String>)> {
     let res = Request::get(path).send().await.map_err(network)?;
     if !res.ok() {
         return Err(error_of(path, res).await);
     }
-    res.binary().await.map_err(network)
+    let value = (!header.is_empty())
+        .then(|| res.headers().get(header))
+        .flatten();
+    Ok((res.binary().await.map_err(network)?, value))
 }
 
 /// `GET` returning the body as text (deck source for speaker notes).
@@ -855,6 +872,13 @@ mod tests {
                 &[("maxMb", "100")],
                 "The ZIP is larger than 100 MB.",
                 "File ZIP lớn hơn 100 MB.",
+            ),
+            (
+                C::ArchiveTooLarge,
+                "the files are larger than 1024 MB together",
+                &[("maxMb", "1024"), ("largest", "target")],
+                "The files are larger than 1024 MB together. The largest part is target.",
+                "Tổng dung lượng file lớn hơn 1024 MB. Phần lớn nhất là target.",
             ),
             (
                 C::NamesCollide,

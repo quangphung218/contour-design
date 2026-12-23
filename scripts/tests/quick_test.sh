@@ -46,7 +46,7 @@ expect_ci() {
   got="$("$script" --ci "$@" | tr '\n' '|' | sed 's/|$//; s/|/ | /g')"
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name"; echo "     want: $want"; echo "     got:  $got"; failures=$((failures + 1)); fi
 }
-guards="od-store:name_key od-server:it:cors_sites od-server:it:reference_downloads od-mcp:stdio_entry od-server:it:docs_point_to_real_tests"
+guards="od-store:name_key od-store:list_files_sites od-server:it:cors_sites od-server:it:reference_downloads od-mcp:stdio_entry od-server:it:docs_point_to_real_tests"
 expect_ci "ci: od-ui pulls in only the crates whose UI scans read it, not od-store" \
   "packages=od-ui od-ui-core od-ui-model | doc-packages=od-ui od-ui-core od-ui-model | guards=$guards | macos-packages=od-ui od-ui-core od-ui-model" crates/od-ui/src/app.rs
 expect_ci "ci: od-contracts pulls in every crate that depends on it, however far (od-desktop); macOS only the direct ones" \
@@ -61,7 +61,7 @@ expect_ci "ci: content selects the crates whose tests read it, not their depende
 expect_ci "ci: the desktop app has no library: no doc tests; the source guards run" \
   "packages=od-desktop | doc-packages= | guards=$guards | macos-packages=od-desktop" apps/desktop/src/main.rs
 expect_ci "ci: a guard already in the list is not run twice" \
-  "packages=od-cli od-desktop od-server | doc-packages=od-cli od-server | guards=od-store:name_key od-mcp:stdio_entry | macos-packages=od-cli od-desktop od-server" \
+  "packages=od-cli od-desktop od-server | doc-packages=od-cli od-server | guards=od-store:name_key od-store:list_files_sites od-mcp:stdio_entry | macos-packages=od-cli od-desktop od-server" \
   crates/od-server/src/lib.rs
 expect_ci "ci: a README selects od-runtime, whose test reads it, not its dependents" \
   "packages=od-runtime | doc-packages=od-runtime | guards= | macos-packages=od-runtime" README.md

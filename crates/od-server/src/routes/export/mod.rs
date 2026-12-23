@@ -9,7 +9,7 @@
 
 pub mod active;
 
-use crate::error::ApiErr;
+use crate::error::{ApiErr, ApiResult};
 use crate::state::AppState;
 use active::ActiveContext;
 use axum::body::{Body, Bytes};
@@ -18,6 +18,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use od_contracts::left_out::{self, LeftOut};
 use od_contracts::missing_files::{self, MissingFiles};
 use od_contracts::{ErrorCode, Project};
 use od_export::archive::{content_disposition, sanitize_filename, write_zip};
@@ -27,11 +28,11 @@ use od_export::{
     RenderTarget, Renderer, StandaloneError,
 };
 use od_store::StoreError;
-use od_store::files::ProjectRoot;
+use od_store::files::{LeftPaths, ProjectRoot};
 use od_store::paths::{assert_visible_for_import, is_html_name, validate_project_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -213,8 +214,10 @@ impl AssetSource for StoreSource {
     }
 
     fn list(&self) -> Vec<String> {
-        match od_store::files::list_files(&self.root) {
-            Ok(files) => files
+        // Files the panel hides too: a script may load `vendor/a.png`.
+        match od_store::files::files_to_copy(&self.root) {
+            Ok(list) => list
+                .files
                 .into_iter()
                 .map(|f| f.name)
                 .filter(|name| !self.drafts.contains(name))
@@ -639,9 +642,13 @@ pub(crate) fn attachment(mime: &str, filename: &str, body: impl Into<Body>) -> R
 // Handlers
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ArchiveQuery {
     #[serde(default)]
     root: Option<String>,
+    /// The most bytes of files the client can take ([`ZipPack::fits`]).
+    #[serde(default)]
+    max_bytes: Option<u64>,
 }
 
 /// Forwards ZIP bytes to the response body in 64 KiB chunks.
@@ -682,7 +689,7 @@ pub async fn archive(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<ArchiveQuery>,
-) -> ExportResult<Response> {
+) -> ApiResult<Response> {
     let root_arg = q
         .root
         .as_deref()
@@ -691,57 +698,169 @@ pub async fn archive(
         .filter(|r| !r.is_empty())
         .map(validate_project_path)
         .transpose()?;
-    let prefix = root_arg.clone();
-    let (project, root, files) = state
+    let folders: Vec<String> = root_arg.iter().cloned().collect();
+    let (project, pack) = state
         .blocking(move |s| {
             let project = s.get_project(&id)?;
-            let root = s.project_root(&project)?;
-            let mut files = od_store::files::list_files(&root)?;
-            // Images of comments not sent yet are no part of the project.
-            let drafts = s.unclaimed_draft_uploads(&id)?;
-            files.retain(|f| !drafts.contains(&f.name));
-            Ok((project, root, files))
+            let pack = ZipPack::of(s, &project, &folders)?;
+            Ok((project, pack))
         })
         .await?;
-    let entries: Vec<(String, std::path::PathBuf)> = files
-        .into_iter()
-        .filter_map(|f| {
-            let name = match &prefix {
-                Some(p) => f
-                    .name
-                    .strip_prefix(p.as_str())?
-                    .strip_prefix('/')?
-                    .to_owned(),
-                None => f.name.clone(),
-            };
-            Some((name, root.dir.join(&f.name)))
-        })
-        .collect();
-    if let Some(p) = &prefix
-        && entries.is_empty()
-        && !root.dir.join(p).is_dir()
-    {
+    let Some(pack) = pack else {
         return Err(ApiErr::new(
             StatusCode::NOT_FOUND,
             ErrorCode::FileNotFound,
-            format!("no folder {p} in this project"),
-        )
-        .into());
-    }
-    let base = prefix
+            format!("no folder {} in this project", root_arg.unwrap_or_default()),
+        ));
+    };
+    pack.fits(q.max_bytes)?;
+    let base = root_arg
         .as_deref()
         .and_then(|p| p.rsplit('/').next())
         .unwrap_or(&project.name);
     let base = sanitize_filename(base);
     let filename = format!("{}.zip", if base.is_empty() { "project" } else { &base });
+    let strip = root_arg.map_or(0, |p| p.len() + 1);
+    Ok(zip_response(&filename, pack, strip))
+}
 
+/// What a ZIP of a project, or of some of it, holds.
+#[derive(Debug)]
+pub(crate) struct ZipPack {
+    root: ProjectRoot,
+    /// Project path to its size.
+    files: BTreeMap<String, u64>,
+    /// What it leaves out, for the user.
+    left_out: LeftPaths,
+}
+
+impl ZipPack {
+    /// Nothing yet of the project in `root`.
+    pub(crate) fn new(root: ProjectRoot) -> Self {
+        Self {
+            root,
+            files: BTreeMap::new(),
+            left_out: LeftPaths::default(),
+        }
+    }
+
+    /// All of `folders` (validated), or of the project when none is given;
+    /// `None` when one of them is not there. Images of comments not sent
+    /// yet are no part of it.
+    pub(crate) fn of(
+        s: &od_store::Store,
+        project: &od_contracts::Project,
+        folders: &[String],
+    ) -> Result<Option<Self>, StoreError> {
+        let root = s.project_root(project)?;
+        if folders.iter().any(|f| !root.dir.join(f).is_dir()) {
+            return Ok(None);
+        }
+        let mut list = od_store::files::files_to_copy(&root)?;
+        let drafts = s.unclaimed_draft_uploads(&project.id)?;
+        let asked: HashSet<&str> = folders.iter().map(String::as_str).collect();
+        // One walk for all of them: a path is in when a folder over it is.
+        let inside = |path: &str| {
+            asked.is_empty()
+                || path
+                    .match_indices('/')
+                    .any(|(at, _)| asked.contains(&path[..at]))
+        };
+        // Told too: a folder asked for that is left out, or is in one.
+        let around = |left: &str| {
+            asked.iter().any(|f| {
+                f.strip_prefix(left)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
+        let mut pack = Self::new(root);
+        for left in [&mut list.left_out.files, &mut list.left_out.folders] {
+            left.retain(|l| inside(l) || around(l));
+        }
+        pack.left_out = list.left_out;
+        for f in list.files {
+            if inside(&f.name) && !drafts.contains(&f.name) {
+                pack.add(f.name, f.size)?;
+            }
+        }
+        Ok(Some(pack))
+    }
+
+    /// Adds one file by its project path. It is opened once now: nothing can
+    /// be told once the ZIP is on its way, so one that cannot be read is left
+    /// out and named here.
+    pub(crate) fn add(&mut self, name: String, size: u64) -> Result<(), StoreError> {
+        match od_store::files::open_to_copy(&self.root, &name) {
+            Ok(Some(_)) => {
+                self.files.insert(name, size);
+            }
+            // Deleted meanwhile: no longer the project's.
+            Ok(None) if !od_store::files::is_there(&self.root, &name) => {}
+            Ok(None) => self.leave(name),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => self.leave(name),
+            Err(e) => return Err(StoreError::from_read_io(e)),
+        }
+        Ok(())
+    }
+
+    /// Names `name` as left out.
+    pub(crate) fn leave(&mut self, name: String) {
+        self.left_out.files.push(name);
+    }
+
+    /// Refuses, before the first byte, files of more than `max` bytes
+    /// together (the UI holds a ZIP in memory), naming the largest part.
+    pub(crate) fn fits(&self, max: Option<u64>) -> Result<(), ApiErr> {
+        let total: u64 = self.files.values().sum();
+        let Some(max) = max.filter(|max| total > *max) else {
+            return Ok(());
+        };
+        let mut parts: BTreeMap<&str, u64> = BTreeMap::new();
+        for (name, size) in &self.files {
+            *parts
+                .entry(name.split('/').next().unwrap_or(name))
+                .or_default() += size;
+        }
+        let largest = parts
+            .into_iter()
+            .max_by_key(|(_, size)| *size)
+            .map_or("", |(name, _)| name);
+        let max_mb = max / (1024 * 1024);
+        Err(ApiErr::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ErrorCode::ArchiveTooLarge,
+            format!(
+                "the files are larger than {max_mb} MB together; the largest part is {largest}"
+            ),
+        )
+        .with("maxMb", max_mb)
+        .with("largest", largest))
+    }
+}
+
+/// `pack` as a ZIP streamed to the client, the first `strip` bytes of each
+/// name cut (the folder it is a ZIP of), with what it leaves out in
+/// [`od_contracts::left_out::HEADER`].
+pub(crate) fn zip_response(filename: &str, pack: ZipPack, strip: usize) -> Response {
+    let ZipPack {
+        root,
+        files,
+        left_out,
+    } = pack;
+    let entries: Vec<(String, String)> = files
+        .into_keys()
+        .map(|name| (name[strip..].to_owned(), name))
+        .collect();
     let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(8);
     crate::spawn::spawn_blocking_in_span(move || {
         let writer = ChannelWriter {
             tx: tx.clone(),
             buf: Vec::with_capacity(CHUNK),
         };
-        match write_zip(writer, &entries) {
+        // Opened as the client reads, so with no link followed: one put there
+        // since the pack was made would send a file from outside the project.
+        let open = |name: &String| od_store::files::open_to_copy(&root, name);
+        match write_zip(writer, &entries, open) {
             Ok(mut w) => {
                 let _ = w.flush();
             }
@@ -754,11 +873,13 @@ pub async fn archive(
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
     });
-    Ok(attachment(
-        "application/zip",
-        &filename,
-        Body::from_stream(stream),
-    ))
+    let mut res = attachment("application/zip", filename, Body::from_stream(stream));
+    let left_out =
+        LeftOut::of(left_out.into_names()).map(|l| HeaderValue::from_str(&l.to_header()));
+    if let Some(Ok(v)) = left_out {
+        res.headers_mut().insert(left_out::HEADER, v);
+    }
+    res
 }
 
 pub async fn export_html(

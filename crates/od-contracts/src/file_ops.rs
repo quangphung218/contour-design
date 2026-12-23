@@ -34,10 +34,20 @@ pub struct MoveFolderResponse {
     pub files: usize,
 }
 
-/// `POST archive/selection`: a ZIP of these files, paths kept.
+/// The most bytes of files the UI asks a ZIP of (`maxBytes`): it holds the
+/// whole ZIP in memory to save it, and a browser's WASM memory ends the page
+/// some way past this. `od export` has no such limit.
+pub const UI_ZIP_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// `POST archive/selection`: a ZIP of these files and folders, paths kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ArchiveSelectionRequest {
+    /// A folder ends with `/`: the ZIP takes all of it.
     pub files: Vec<String>,
+    /// Refused (`ARCHIVE_TOO_LARGE`) when the files are larger together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

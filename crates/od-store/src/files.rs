@@ -13,9 +13,9 @@
 
 use crate::error::{Result, StoreError};
 use crate::paths::{
-    as_on_disk, assert_visible_for_import, is_ignored_dir_name, kind_for, mime_for,
-    resolve_safe_real, sanitize_path, through_link, to_project_path, upload_name,
-    validate_project_path,
+    as_on_disk, assert_visible_for_import, is_app_dir_name, is_ignored_dir_name,
+    is_uncopied_dir_name, kind_for, mime_for, resolve_safe_real, sanitize_path, through_link,
+    to_project_path, upload_name, validate_project_path,
 };
 use od_contracts::{ProjectFile, UploadedFile};
 use od_fs::at::{self, Dir};
@@ -133,25 +133,146 @@ fn describe(root: &Path, rel: String, meta: &fs::Metadata) -> ProjectFile {
 /// I/O errors other than a missing project folder.
 pub fn list_files(root: &ProjectRoot) -> Result<Vec<ProjectFile>> {
     let mut out = Vec::new();
-    collect(&root.dir, "", &mut out)?;
-    out.sort_by(|a, b| {
+    collect(&root.dir, "", &mut out, None)?;
+    newest_first(&mut out);
+    Ok(out)
+}
+
+fn newest_first(files: &mut [ProjectFile]) {
+    files.sort_by(|a, b| {
         b.mtime
             .total_cmp(&a.mtime)
             .then_with(|| a.name.cmp(&b.name))
     });
-    Ok(out)
 }
 
-fn collect(dir: &Path, rel_dir: &str, out: &mut Vec<ProjectFile>) -> Result<()> {
+/// What a Duplicate or a ZIP of a project takes ([`files_to_copy`]).
+#[derive(Debug, Default)]
+pub struct CopyList {
+    /// Newest first.
+    pub files: Vec<ProjectFile>,
+    pub left_out: LeftPaths,
+}
+
+impl CopyList {
+    /// The size of its files together.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+/// Paths a copy does not hold, for the user: never the app's own folders
+/// ([`is_app_dir_name`]).
+#[derive(Debug, Default)]
+pub struct LeftPaths {
+    /// Links, files whose name the copy cannot take, and files and folders
+    /// this user cannot read.
+    pub files: Vec<String>,
+    /// Folders left out by name ([`is_uncopied_dir_name`]).
+    pub folders: Vec<String>,
+}
+
+impl LeftPaths {
+    /// The paths, what the user is least likely to expect first, as a
+    /// message names only a few: files, then folders, hidden ones last.
+    #[must_use]
+    pub fn into_names(mut self) -> Vec<String> {
+        let hidden = |f: &str| f.rsplit('/').next().is_some_and(|n| n.starts_with('.'));
+        self.files.sort();
+        // One asked for by itself and with its folder.
+        self.files.dedup();
+        self.folders
+            .sort_by(|a, b| hidden(a).cmp(&hidden(b)).then_with(|| a.cmp(b)));
+        self.files.append(&mut self.folders);
+        self.files
+    }
+}
+
+/// Every file a copy of the project must hold: what [`list_files`] lists,
+/// and the folders it does not show (`vendor`, `dist`, `build`…), whose
+/// files a page can load (#662). Hidden files stay out, and no link is
+/// followed, as in the listing. A folder that cannot be read is left out
+/// and named; a file is opened only to be copied ([`open_to_copy`]).
+///
+/// # Errors
+/// As [`list_files`].
+pub fn files_to_copy(root: &ProjectRoot) -> Result<CopyList> {
+    let mut list = CopyList::default();
+    collect(&root.dir, "", &mut list.files, Some(&mut list.left_out))?;
+    newest_first(&mut list.files);
+    Ok(list)
+}
+
+/// Opens `name` of a [`CopyList`] to copy it, long after the listing as may
+/// be: no link put there since, at any level, is followed. `None` when no
+/// regular file has that name now.
+///
+/// # Errors
+/// The open's; `PermissionDenied` for a file this user cannot read, which a
+/// copy leaves out and names.
+pub fn open_to_copy(root: &ProjectRoot, name: &str) -> std::io::Result<Option<fs::File>> {
+    od_fs::at::open_regular(&root.dir, Path::new(name))
+}
+
+/// Whether anything (a link too) has the path `name` now: what a copy
+/// cannot take is then told, not taken for deleted.
+#[must_use]
+pub fn is_there(root: &ProjectRoot, name: &str) -> bool {
+    fs::symlink_metadata(root.dir.join(name)).is_ok()
+}
+
+/// Whether the disk of `dir` has room for `bytes` more; a disk that does
+/// not say (Windows here) is tried.
+///
+/// # Errors
+/// [`StoreError::StorageFull`].
+pub(crate) fn room_for(dir: &Path, bytes: u64) -> Result<()> {
+    #[cfg(unix)]
+    if let Ok(disk) = nix::sys::statvfs::statvfs(dir) {
+        // Their widths differ by system (u32 blocks on macOS).
+        #[allow(clippy::useless_conversion)]
+        let (blocks, size) = (
+            u64::from(disk.blocks_available()),
+            u64::from(disk.fragment_size()),
+        );
+        if blocks.saturating_mul(size) < bytes {
+            return Err(StoreError::StorageFull);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, bytes);
+    Ok(())
+}
+
+/// Lists `dir` into `out`: for the files panel, or for a copy when
+/// `left_out` is given, which then gets what the copy does not take.
+fn collect(
+    dir: &Path,
+    rel_dir: &str,
+    out: &mut Vec<ProjectFile>,
+    mut left_out: Option<&mut LeftPaths>,
+) -> Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err.into()),
+        // One folder no one may read (a database's data in `build`) stops
+        // no copy of the rest; the project's own does.
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && !rel_dir.is_empty() => {
+            let Some(left) = left_out else {
+                return Err(StoreError::from_read_io(err));
+            };
+            left.files.push(rel_dir.to_owned());
+            return Ok(());
+        }
+        Err(err) => return Err(StoreError::from_read_io(err)),
     };
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
+        // A hidden file is never listed or copied; a hidden folder left out
+        // of a copy is told, below.
+        if name.starts_with('.') && (left_out.is_none() || !entry.file_type()?.is_dir()) {
             continue;
         }
         let rel = if rel_dir.is_empty() {
@@ -161,9 +282,24 @@ fn collect(dir: &Path, rel_dir: &str, out: &mut Vec<ProjectFile>) -> Result<()> 
         };
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            if !is_ignored_dir_name(&name) {
-                collect(&entry.path(), &rel, out)?;
+            match left_out.as_deref_mut() {
+                None if is_ignored_dir_name(&name) => {}
+                Some(left) if is_uncopied_dir_name(&name) => {
+                    if !is_app_dir_name(&name) {
+                        left.folders.push(rel);
+                    }
+                }
+                // Its files would have no path that opens them (below).
+                Some(left) if entry.file_name().to_str().is_none() => left.files.push(rel),
+                left => collect(&entry.path(), &rel, out, left)?,
             }
+            continue;
+        }
+        // A name that is no UTF-8 (Linux) opens nothing by its lossy form.
+        if (file_type.is_symlink() || entry.file_name().to_str().is_none())
+            && let Some(left) = left_out.as_deref_mut()
+        {
+            left.files.push(rel);
             continue;
         }
         if !file_type.is_file() || name.ends_with(ARTIFACT_SUFFIX) {
@@ -172,7 +308,15 @@ fn collect(dir: &Path, rel_dir: &str, out: &mut Vec<ProjectFile>) -> Result<()> 
         let meta = match entry.metadata() {
             Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err.into()),
+            // A folder that lists its names and opens none of them.
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                let Some(left) = left_out.as_deref_mut() else {
+                    return Err(StoreError::from_read_io(err));
+                };
+                left.files.push(rel);
+                continue;
+            }
+            Err(err) => return Err(StoreError::from_read_io(err)),
         };
         let project_root = project_root_of(dir, rel_dir);
         out.push(describe(&project_root, rel, &meta));
@@ -196,7 +340,11 @@ fn project_root_of(dir: &Path, rel_dir: &str) -> PathBuf {
 /// Path errors, [`StoreError::FileNotFound`] when it is missing or not a
 /// regular file, [`StoreError::NoReadPermission`] when the OS refuses.
 pub fn stat_file(root: &ProjectRoot, name: &str) -> Result<(ProjectFile, PathBuf)> {
-    let full = root.resolve(name)?;
+    let full = root.resolve(name).map_err(|err| match err {
+        // A folder on the way that cannot be opened: nothing is written here.
+        StoreError::NoWritePermission(_) => StoreError::NoReadPermission,
+        err => err,
+    })?;
     let meta = fs::metadata(&full).map_err(StoreError::from_read_io)?;
     if !meta.is_file() {
         return Err(StoreError::FileNotFound);
@@ -637,7 +785,7 @@ pub struct StagedNames(std::collections::HashMap<(String, String), String>);
 impl StagedNames {
     /// `rel` with each segment spelled as the first one written of its
     /// [`crate::paths::name_key`] in its folder.
-    fn as_on_disk(&mut self, rel: &str) -> String {
+    pub(crate) fn as_on_disk(&mut self, rel: &str) -> String {
         let mut spelled = String::new();
         for seg in rel.split('/') {
             let key = (spelled.clone(), crate::paths::name_key(seg));
@@ -651,11 +799,14 @@ impl StagedNames {
     }
 }
 
-/// [`write_file`] (overwriting) into a staged project: no sync per file,
-/// the caller flushes the folder once ([`flush_staged`]).
+/// [`create_file_exact_staged`] with the file's artifact manifest: a file
+/// of a project being duplicated. Its name is kept as it is, since the
+/// pages load it by that name (`vendor/@scope/a b.css`, #662).
 ///
 /// # Errors
-/// As [`write_file`].
+/// As [`create_file_exact_staged`]; [`StoreError::FileExists`] for a second
+/// name equal to one written by [`crate::paths::name_key`], never written
+/// over the first.
 pub fn write_file_staged(
     root: &ProjectRoot,
     names: &mut StagedNames,
@@ -664,12 +815,12 @@ pub fn write_file_staged(
     artifact_manifest: Option<&Value>,
 ) -> Result<ProjectFile> {
     assert_visible_for_import(name, root.imported)?;
-    let rel = names.as_on_disk(&sanitize_path(name)?);
+    let exact = names.as_on_disk(&validate_project_path(name)?);
     write_named(
         root,
-        rel,
+        exact,
         bytes,
-        Place::Overwrite,
+        Place::CreateStaged,
         artifact_manifest,
         Durability::Later,
     )
@@ -1215,7 +1366,7 @@ pub fn delete_folder(
         return Err(StoreError::FileNotFound);
     }
     let mut held = Vec::new();
-    collect(&full, &rel, &mut held)?;
+    collect(&full, &rel, &mut held, None)?;
     // Through descriptors from the project, no link on the way or in it
     // followed: a folder above it swapped for a link since the check above
     // is refused, never what the link points at removed or trashed.
@@ -1275,7 +1426,7 @@ pub fn move_folder(
         return Err(StoreError::FileExists);
     }
     let mut held = Vec::new();
-    collect(&source, &from, &mut held)?;
+    collect(&source, &from, &mut held, None)?;
     // Each name through its folder's descriptor, no link on the way
     // followed (the target's folders made where missing).
     if let Some((parent, _)) = to.rsplit_once('/') {

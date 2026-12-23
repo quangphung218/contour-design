@@ -116,7 +116,7 @@ if not ci:
 # Tests that scan the sources of every crate and app (a guard for a whole
 # class of bug), in the crates below the ones that change.
 guards = [
-    ("od-store", "name_key"), ("od-server", "it:cors_sites"),
+    ("od-store", "name_key"), ("od-store", "list_files_sites"), ("od-server", "it:cors_sites"),
     ("od-server", "it:reference_downloads"), ("od-mcp", "stdio_entry"),
     # CLAUDE.md notes name tests in every crate: a renamed test fails here, not on main (#543).
     ("od-server", "it:docs_point_to_real_tests"),

@@ -650,9 +650,16 @@ try {
   const [html] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-html').click()]);
   assert.equal(html.suggestedFilename(), 'index.html');
   assert.match(readFileSync(await html.path(), 'utf8'), /Mock page v1/);
+  // Said in the toast: the folder the ZIP leaves out (#662).
+  for (const name of ['vendor/a.css', 'node_modules/p/i.js']) {
+    const res = await fetch(`${BASE}/api/projects/${new URL(projectUrl).pathname.split("/").pop()}/files`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, content: 'x' }) });
+    assert.equal(res.status, 200, name);
+  }
   await page.getByTestId('export').click();
   const [zip] = await Promise.all([page.waitForEvent('download'), page.getByTestId('export-zip').click()]);
-  assert.equal(readFileSync(await zip.path()).subarray(0, 2).toString(), 'PK');
+  const zipped = readFileSync(await zip.path()).toString('latin1');
+  assert.ok(zipped.startsWith('PK') && zipped.includes('vendor/a.css') && !zipped.includes('p/i.js'), 'the ZIP is whole');
+  await page.getByTestId('export-status').getByText('Not in the ZIP: node_modules').waitFor();
   await page.getByTestId('export').click();
   await page.getByTestId('handoff-copy').click();
   await page.getByTestId('export-status').getByText('Prompt copied').waitFor();

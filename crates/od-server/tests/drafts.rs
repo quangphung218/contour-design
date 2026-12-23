@@ -131,7 +131,8 @@ async fn a_draft_image_ships_only_once_a_comment_takes_it() {
     let selection = d
         .post(
             &format!("/api/projects/{project}/archive/selection"),
-            &json!({"files": ["index.html", img]}),
+            // By its path, and with its folder.
+            &json!({"files": ["index.html", img, "comments/"]}),
         )
         .await;
     assert_eq!(selection.status().as_u16(), 200);

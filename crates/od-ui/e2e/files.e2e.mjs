@@ -982,7 +982,33 @@ try {
   await page.locator('.menu-scrim').click();
   results.vi = 'ok';
 
-  // 15. Duplicate the project from the files panel: it says it is copying
+  // 15. A folder's ZIP, and a ZIP of a ticked folder, hold what the panel
+  // does not list, and name what they leave out (#662).
+  for (const name of ['kit/a.css', 'kit/vendor/lib.css', 'kit/node_modules/p/i.js']) {
+    const res = await fetch(`${BASE}/api/projects/${pid}/files`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, content: 'x' }) });
+    assert.equal(res.status, 200, name);
+  }
+  const kit = page.locator('.file-row', { has: folder('kit') });
+  await kit.waitFor();
+  const saidNotInZip = () => page.getByTestId('notice').getByText('Không có trong ZIP: kit/node_modules', { exact: true });
+  const zipOf = async (click) => {
+    const [zip] = await Promise.all([page.waitForEvent('download'), click()]);
+    await saidNotInZip().waitFor();
+    await page.getByTestId('notice').getByRole('button').click();
+    await until(async () => (await saidNotInZip().count()) === 0, 'the note closed');
+    return readFileSync(await zip.path()).toString('latin1');
+  };
+  await kit.hover();
+  await kit.getByTestId('row-menu').click();
+  let packed = await zipOf(() => page.getByTestId('row-zip-folder').click());
+  assert.ok(packed.includes('vendor/lib.css') && !packed.includes('p/i.js'), 'the ZIP of a folder');
+  await kit.hover();
+  await kit.getByTestId('file-check').check();
+  packed = await zipOf(() => page.getByTestId('selection-zip').click());
+  assert.ok(packed.includes('kit/vendor/lib.css') && !packed.includes('p/i.js'), 'the ZIP of a ticked folder');
+  results.wholeZip = 'ok';
+
+  // 16. Duplicate the project from the files panel: it says it is copying
   // and takes no second click meanwhile (#439); then the copy opens.
   let releaseCopy;
   const copyHeld = new Promise((r) => { releaseCopy = r; });
@@ -1000,6 +1026,14 @@ try {
   await row('index.html').waitFor();
   await page.unroute('**/duplicate');
   assert.equal(copyPosts, 1, 'one copy asked for');
+  // The copy opened with a full load says once what it does not hold.
+  const notInCopy = page.getByTestId('notice').getByText('Không có trong bản sao: kit/node_modules', { exact: true });
+  await notInCopy.waitFor();
+  const copied = await fetch(page.url().replace('/projects/', '/api/projects/') + '/raw/kit/vendor/lib.css');
+  assert.equal(copied.status, 200, 'the copy holds kit/vendor/');
+  await page.reload();
+  await row('index.html').waitFor();
+  assert.equal(await notInCopy.count(), 0, 'said once, not at each load');
   results.duplicate = 'ok';
 
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(' | ')}`);

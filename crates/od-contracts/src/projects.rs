@@ -195,6 +195,9 @@ pub struct DuplicateProjectResponse {
     pub project: Project,
     pub conversation_id: String,
     pub copied_files: Vec<String>,
+    /// What the copy does not hold; absent when it holds everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<crate::left_out::LeftOut>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
