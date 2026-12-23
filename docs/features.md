@@ -37,12 +37,18 @@ This page describes what Contour does, area by area. It is for anyone who wants 
 
 Home has these controls:
 
-- **Output type** tabs on top of the brief box. The row shows Prototype, Slide deck, Motion, and Image.
-  **⋯** shows Website clone, Wireframe, Mobile app, Document, Video, Audio, HyperFrames, and WebGL.
+- **Output type** tabs on top of the brief box. The row shows Prototype, Slide deck, Mobile app, and Motion.
+  **⋯** shows Website clone, Image, Video, and Audio. *API key required* marks a type with no provider key yet.
 - **Start from** picker. It holds the design system, the template, and the working folder.
   It also suggests templates that fit the brief.
 - **"+" menu** and **@ search**. They attach files, plugins, skills, and MCP servers as context.
-- Example cards under the box. Each card shows its output type. Click a card to put its brief in the box.
+- **Start from a template**: cards with a picture, for the output type you picked.
+  Click a card to start from that template. Its sample brief goes in the box if you typed nothing.
+  Press Enter to create. Click the card again, or pick another output type, to remove the template and its sample brief.
+  A brief that you typed stays. **All templates** opens the Templates page.
+  Home shows 4 cards, or 12 before you have a project.
+- Wireframes, documents, and WebGL pages are templates. HyperFrames is a template of the Motion type.
+  To find one, press Cmd/Ctrl+K and type its type or its name.
 - **Continue where you left off**: your recent projects, each with its state.
 
 The left sidebar groups the screens:

@@ -2036,19 +2036,22 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(BASE + '/');
   await page.getByTestId('brief').waitFor();
-  assert.equal(await page.locator('.home-examples').isVisible(), false, 'no squeezed examples on a phone-wide window');
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.locator('.example-prompt').first().waitFor();
-  const cut = await page.evaluate(() => {
-    const box = document.querySelector('.home-examples').getBoundingClientRect();
-    return [...document.querySelectorAll('.example-prompt')]
-      .map((c) => c.getBoundingClientRect())
-      .filter((r) => r.top < box.bottom && (r.right > box.right + 1 || r.bottom > box.bottom + 1)).length;
-  });
-  assert.equal(cut, 0, 'example chips show whole or not at all');
+  // Template cards: two in a row on a phone, four on a wide window, whole.
+  const homeCards = async (width, inRow) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.getByTestId('home-template').first().waitFor();
+    const got = await page.evaluate(() => {
+      const box = document.querySelector('.home-template-grid').getBoundingClientRect();
+      const cards = [...document.querySelectorAll('.home-template-grid .template-card')].map((c) => c.getBoundingClientRect());
+      return { inRow: cards.filter((r) => r.top === cards[0].top).length, cut: cards.filter((r) => r.right > box.right + 1 || r.width < 120).length };
+    });
+    assert.deepEqual(got, { inRow, cut: 0 }, `template cards at ${width} px`);
+  };
+  await homeCards(390, 2);
+  await homeCards(1440, 4);
   const quick = page.getByTestId('quick-menu');
   // The sidebar opens from its rail once the window is wide again: on its
-  // own frame, after the examples show (the CSS answers the width first).
+  // own frame, after the cards show (the CSS answers the width first).
   await until(async () => (await quick.innerText()).includes(await quick.getAttribute('aria-label')), 'open sidebar: the quick menu name contains its visible text');
   results.narrow = 'ok';
 

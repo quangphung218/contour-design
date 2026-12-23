@@ -137,9 +137,10 @@ fn scrolls(overflow: &str) -> bool {
     matches!(overflow.trim(), "auto" | "scroll")
 }
 
-/// A scaled-down still copy of `src`, live only near the view.
+/// A scaled-down still copy of `src`, live only near the view. `loaded`
+/// turns true once the page has loaded.
 #[component]
-pub fn LazyFrame(src: String) -> impl IntoView {
+pub fn LazyFrame(src: String, #[prop(optional)] loaded: Option<RwSignal<bool>>) -> impl IntoView {
     let src = still_url(&src);
     view! {
         <Near>
@@ -149,6 +150,9 @@ pub fn LazyFrame(src: String) -> impl IntoView {
                 src=src.clone()
                 tabindex="-1"
                 title=""
+                on:load=move |_| if let Some(l) = loaded {
+                    let _ = l.try_set(true);
+                }
             ></iframe>
         </Near>
     }

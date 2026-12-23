@@ -25,7 +25,7 @@ Priority levels:
 | Feature | What the user sees | Original app source | Level |
 |---|---|---|---|
 | Home: brief box | Large input; Enter creates a project, opens it, and sends the brief as the first turn | `apps/web/src/components/HomeView.tsx`, `HomeHero.tsx`, `components/composer/*` [S] | P0 |
-| Chip rail (output type) | Row of chips under the input: prototype, deck, document, image, video, HyperFrames, audio… A chip picks the surface, default skill, and project kind | `components/home-hero/chips.ts`, `runtime/home-intent.ts` [S]; glossary `CONTEXT.md` [D] | P0 for prototype and deck, P2 for the rest |
+| Chip rail (output type) | Row of chips: prototype, deck, mobile app, motion, and in a menu website clone, image, video, audio (decision #18: document, wireframe, WebGL and HyperFrames are templates). A chip picks the surface, default skill, and project kind | `components/home-hero/chips.ts`, `runtime/home-intent.ts` [S]; glossary `CONTEXT.md` [D] | P0 for prototype and deck, P2 for the rest |
 | Pick design system at creation | Picker in the composer. Changing the system makes the next render use the new tokens | `components/DesignSystemPicker.tsx` [S] | P0 |
 | Pick starting template | Template picker; the chosen template **replaces** the default skill as the main `skillId` | `components/home-hero/TemplatePicker.tsx`; `docs/modes.md` [D] | P0 |
 | Project list | Grid of projects with cover image and run-status dot. Create, rename, duplicate, delete (with confirmation; a managed project's folder goes to the system trash, an opened folder stays; no trash: asked again, then deleted for good, #449) | `components/DesignsTab.tsx`, `components/project-actions/*` [S] | P0 (cover image P1) |

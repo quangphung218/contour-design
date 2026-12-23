@@ -10,10 +10,11 @@ Contour biến một mô tả thành thiết kế: trang web, prototype, slide d
 
 ## Home
 
-- Các tab loại trên ô brief (Prototype, Slide deck, Motion, Ảnh; thêm loại trong **⋯**) quyết định agent làm gì. Loại media có thêm tỉ lệ, thời lượng, độ phân giải.
+- Các tab loại trên ô brief (Prototype, Slide deck, App mobile, Motion; thêm loại trong **⋯**) quyết định agent làm gì. Loại media có thêm tỉ lệ, thời lượng, độ phân giải.
 - **+** đính file, plugin, skill, MCP server hoặc tài nguyên trong thư viện media. Gõ **@** để nhắc tới các thứ đó ngay trong câu, **/** để gọi lệnh.
 - **Bắt đầu từ** chọn design system, template và thư mục làm việc.
-- Bấm một thẻ ví dụ dưới ô để điền brief. **Làm tiếp việc đang dở** hiện các project gần đây, mỗi project kèm trạng thái.
+- **Bắt đầu từ template** hiện các thẻ theo loại đang chọn. Bấm một thẻ để bắt đầu từ template đó. Cần wireframe, tài liệu hay trang WebGL thì bấm `Cmd/Ctrl+K` rồi gõ tên.
+- **Làm tiếp việc đang dở** hiện các project gần đây, mỗi project kèm trạng thái.
 
 ## Studio
 

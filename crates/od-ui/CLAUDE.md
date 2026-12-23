@@ -81,8 +81,14 @@ those tests' doc comments.
     - `../od-ui-model/src/chat.rs::an_artifact_block_never_shows_as_prose`, `::a_block_that_became_no_file_is_offered`,
       `::a_file_the_agent_wrote_itself_is_not_unsaved`;
       e2e `e2e/byok.e2e.mjs`
+17. On Home the sample brief goes with its template (#665): code that takes the template away calls `drop_template`
+    (`src/app/home.rs`), and both are kept together when Home is left. A brief is a sample only while a template is
+    picked and the text is the `example_prompt` of that very template. With none picked, no code empties the brief,
+    as the user can paste the text of a sample ("Copy prompt" on the Templates page).
+    - `../od-ui-model/src/intent.rs::a_brief_is_a_sample_only_of_the_template_picked`; e2e `e2e/home-types.e2e.mjs`
 
 ## Traps
+- `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.
 - A late result (`spawn_then` UI part) closes or opens something only if a token taken at the start still matches,
   never the current mode.
 - A read that lands while a form is open rebuilds it from disk: keep the button that opens the form off while a read

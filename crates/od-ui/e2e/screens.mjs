@@ -88,7 +88,7 @@ try {
     await shot('home', async () => {
       await page.goto(BASE + '/');
       await until(async () => (await page.locator('[data-testid="template"] option').count()) > 1, 'templates');
-      await page.getByTestId('example-prompt').first().waitFor();
+      await page.getByTestId('home-template').first().waitFor();
       await sleep(1200);
     });
     await shot('home-decks', async () => {

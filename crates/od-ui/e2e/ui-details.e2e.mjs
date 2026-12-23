@@ -343,7 +343,7 @@ try {
   await sleep(1500);
   assert.equal(await placeholder(), still, 'the placeholder changed on its own');
   await page.getByTestId('chip-more').click();
-  await page.locator('[data-testid="chip-option"][data-chip="wireframe"]').click();
+  await page.locator('[data-testid="chip-option"][data-chip="web-clone"]').click();
   assert.equal(await placeholder(), still, 'the placeholder follows the chip');
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));

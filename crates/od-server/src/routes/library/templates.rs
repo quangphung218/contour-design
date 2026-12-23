@@ -17,8 +17,10 @@ use crate::state::AppState;
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use od_content::SkillEntry;
-use od_contracts::{CreateProjectRequest, FileKind, ProjectKind, ProjectMetadata, SkillMode};
+use od_contracts::{
+    CreateProjectRequest, FileKind, ProjectKind, ProjectMetadata, SkillInfo, SkillMode,
+    TemplateType,
+};
 use od_store::{Store, StoreError};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -273,8 +275,8 @@ pub async fn use_template(
     ))
 }
 
-fn kind_of(entry: &SkillEntry) -> Option<ProjectKind> {
-    match entry.info.mode {
+fn kind_of(info: &SkillInfo) -> Option<ProjectKind> {
+    match info.mode {
         SkillMode::Deck => Some(ProjectKind::Deck),
         SkillMode::Prototype | SkillMode::Template => Some(ProjectKind::Prototype),
         SkillMode::Video => Some(ProjectKind::Video),
@@ -282,15 +284,21 @@ fn kind_of(entry: &SkillEntry) -> Option<ProjectKind> {
     }
 }
 
-/// A remixed template's project metadata. A film is set up as Home's
-/// Motion chip sets one up (`od-ui` `intent.rs`): intent `motion-design`
-/// and the HyperFrames video model, so it is filed and run as a film
-/// (QA-034).
-fn remix_metadata(kind: Option<ProjectKind>) -> ProjectMetadata {
+/// A remixed template's project metadata, as Home sets it up (`od-ui-model`
+/// `intent.rs`). A film gets Motion's: intent `motion-design` and the
+/// HyperFrames video model, so it is filed and run as a film (QA-034). A
+/// document, wireframe or WebGL template keeps its type (#665).
+fn remix_metadata(info: &SkillInfo) -> ProjectMetadata {
+    let typed = TemplateType::of(info);
+    let kind = typed.map(TemplateType::kind).or_else(|| kind_of(info));
     let film = kind == Some(ProjectKind::Video);
     ProjectMetadata {
         kind,
-        intent: film.then(|| "motion-design".to_owned()),
+        intent: typed
+            .map(TemplateType::intent)
+            .or(film.then_some("motion-design"))
+            .map(str::to_owned),
+        fidelity: typed.and_then(TemplateType::fidelity).map(str::to_owned),
         entry_file: Some("index.html".to_owned()),
         imported_from: Some("template-remix".to_owned()),
         extra: if film {
@@ -366,7 +374,7 @@ pub async fn remix(
                 .cloned()
         })
         .unwrap_or_else(|| entry.info.name.clone());
-    let kind = kind_of(&entry);
+    let metadata = remix_metadata(&entry.info);
     let skill_id = entry.info.id.clone();
     let (project, conversation_id) = state
         .blocking(move |s| {
@@ -377,7 +385,7 @@ pub async fn remix(
                 skill_id: Some(skill_id),
                 design_system_id: None,
                 pending_prompt: non_empty(body.prompt),
-                metadata: Some(remix_metadata(kind)),
+                metadata: Some(metadata),
                 custom_instructions: None,
                 conversation_id: None,
             };
