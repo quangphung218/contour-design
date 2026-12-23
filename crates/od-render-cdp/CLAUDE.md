@@ -64,12 +64,17 @@ Each invariant names its guard tests; the details live in those tests' doc comme
       `src/lib.rs::a_kept_browser_gets_at_most_30_s_to_open_the_page`, `../od-server/tests/shutdown_chrome.rs::sigterm_ends_the_browser_kept_between_exports`
 17. Chrome opens no file but the page. `src/gate.rs` pauses every request: a project file the page asks for is read
     here through `RenderTarget::files` and answered with its bytes; a document (frame, navigation), another `file://`
-    URL and the network fail. So do `fetch` and `XMLHttpRequest`, for project files too: a page shows its files, its
-    scripts read none (they still read a picture's pixels through a canvas). What a project may give is its source's to
-    say (`../od-server` `LiveSource`), never a path check here. A capture waits for what the gate gave
+    URL and the network fail. So do `fetch` and `XMLHttpRequest`, for project files too: a page shows its files, and
+    its scripts read the text of none but stylesheets (`cssRules`, CSS modules). They also read a picture's pixels
+    through a canvas. Where the page shows a picture, no text is put into it: `Allowed::data_url` and the bundler's
+    `AssetKind::Picture` ask `od_export::image::is_picture`. Not closed: the bundler embeds any file the page itself
+    names elsewhere (`object`, `embed`, `iframe`, `track`, `video`, `audio`, a manifest or preload link, a CSS
+    `url()`), and a script reads that back. What a project may give is its source's to say
+    (`../od-server` `LiveSource`), never a path check here. A capture waits for what the gate gave
     (`Session::arrive`), so call it after each script that may show something new. Waits for files the export already waited for share `FILES_BUDGET`; past it the export
     fails (`Session::charge`), it never captures an earlier frame's picture.
     - `tests/page_files.rs`, `tests/no_escape.rs`, `../od-server/tests/export_chrome.rs`,
+      `../od-export/tests/standalone.rs::only_a_picture_is_embedded_as_one`,
       `../od-server/src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`
 18. No script of a rendered page has a way out, past the gate too. The gate does not see WebSocket, WebRTC, or the
     requests of a sandboxed frame or a popup. The page's policy `connect-src 'none'` (`src/gate.rs:PAGE_CSP`) stops
