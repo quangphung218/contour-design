@@ -29,7 +29,9 @@ const TEA: [u8; 3] = [20, 160, 60];
 const RED: [u8; 3] = [255, 0, 0];
 
 /// Gives every path a file and records what it was asked. A path with
-/// `slow` in it takes 400 ms, one with `slower` 1.2 s. A picture `seq/N.png`
+/// `slow` in it takes 400 ms, one with `slower` 1.2 s, one with `slowest`
+/// 6 s, longer than a still export waits. A picture `seq/N.png`
+/// (or `seq/slow-N.png`)
 /// has the colour [`of_frame`] gives `N`; one with `large` in its name has
 /// 30 MiB.
 #[derive(Default)]
@@ -56,13 +58,17 @@ impl AssetSource for Any {
 
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
         if path.contains("slow") {
-            let ms = if path.contains("slower") { 1_200 } else { 400 };
+            let ms = match path {
+                p if p.contains("slowest") => 6_000,
+                p if p.contains("slower") => 1_200,
+                _ => 400,
+            };
             std::thread::sleep(Duration::from_millis(ms));
         }
         let frame = path
             .strip_prefix("seq/")
             .and_then(|p| p.strip_suffix(".png"))
-            .map(|n| of_frame(n.parse().unwrap()));
+            .map(|n| of_frame(n.trim_start_matches("slow-").parse().unwrap()));
         Ok(match path.rsplit_once('.').unwrap().1 {
             _ if frame.is_some() => solid_png(40, 40, frame.unwrap()).unwrap(),
             "png" if path.contains("large") => {
@@ -416,8 +422,8 @@ async fn a_page_that_never_stops_asking_exports_in_time() {
     renderer.close_browsers().await;
 }
 
-/// The frames of `film` that show another picture than their own
-/// (`seq/N.png`).
+/// The frames of `film` that do not show their own picture (`seq/N.png`):
+/// an earlier frame's, or none.
 fn stale(frames: &Path, count: usize) -> Vec<usize> {
     (0..count)
         .filter(|&n| {
@@ -450,7 +456,102 @@ async fn a_film_with_a_picture_per_frame_shows_each() {
         .with_files_budget(Duration::from_millis(1));
     let out = dir.path().join("frames");
     short.render_frames(&target, options, &out).await.unwrap();
-    assert_eq!(stale(&out, 60), [0; 0], "frames with another's picture");
+    assert_eq!(stale(&out, 60), [0; 0], "frames without their picture");
+    renderer.close_browsers().await;
+}
+
+/// A page whose clock is its own: `requestAnimationFrame` calls back at once,
+/// not when the page draws, as with scripts that render a film frame by
+/// frame. Two frames then pass before the browser has heard which picture
+/// the page needs. A busy machine does the same to any page now and then: 12
+/// of 4800 frames had no picture (frame 40 on Windows CI, #674).
+const OWN_CLOCK: &str = "document.getAnimations = null;
+window.requestAnimationFrame = (f) => { Promise.resolve().then(() => f(0)); return 1; };";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_the_page_asks_for_late_is_in_its_frame() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = format!(
+        "{OWN_CLOCK} seek = (n) => {{ pic.style.backgroundImage = `url(seq/slow-${{n}}.png)`; }};"
+    );
+    let (target, options) = film(dir.path(), 1, &script);
+    let out = dir.path().join("frames");
+    let film = renderer.clone().with_frame_tabs(1);
+    film.render_frames(&target, options, &out).await.unwrap();
+    assert_eq!(stale(&out, 10), [0; 0], "frames without their picture");
+    renderer.close_browsers().await;
+}
+
+/// The same for a deck whose script gives a slide its background once the
+/// slide is shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_the_page_asks_for_late_is_on_its_slide() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let slides = r#"<section class="slide"><div></div></section>"#.repeat(6);
+    let (target, _) = page(
+        dir.path(),
+        &format!(
+            r#"<!doctype html>{STYLE}<style>
+.slide{{display:none;width:1280px;height:720px;background:#fff}} .slide.active{{display:block}}
+</style>{slides}<script>
+{OWN_CLOCK}
+document.querySelectorAll('.slide').forEach((s, i) => {{
+  const show = () => {{
+    if (s.classList.contains('active')) s.firstChild.style.backgroundImage = `url(img/slow-${{i}}.png)`;
+  }};
+  new MutationObserver(show).observe(s, {{ attributes: true }});
+}});
+document.querySelector('.slide').classList.add('active');
+</script>"#
+        ),
+    );
+    let one_tab = renderer.clone().with_frame_tabs(1);
+    let slides = one_tab.render_slides(&target, DeckMode::Deck).await;
+    let shown: Vec<usize> = slides
+        .unwrap()
+        .images
+        .iter()
+        .map(|png| count(png, TEA))
+        .collect();
+    assert_eq!(shown, [10_000; 6], "the background of each");
+    renderer.close_browsers().await;
+}
+
+/// A film waits longer than a still export for a file. One that takes too
+/// long even for a film fails it: no frame is left without its picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_waits_for_a_very_slow_file_or_fails() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (target, options) = film(
+        dir.path(),
+        1,
+        "seek = (n) => { pic.style.backgroundImage = n < 5 ? 'none' : 'url(img/slowest.png)'; };",
+    );
+    let out = dir.path().join("frames");
+    let one_tab = renderer.clone().with_frame_tabs(1);
+    one_tab.render_frames(&target, options, &out).await.unwrap();
+    let shown: Vec<bool> = (0..10)
+        .map(|i| count(&std::fs::read(out.join(frame_file_name(i))).unwrap(), TEA) == 10_000)
+        .collect();
+    let want: Vec<bool> = (0..10).map(|i| i >= 5).collect();
+    assert_eq!(shown, want);
+
+    let failed = one_tab
+        .with_step_timeout(Duration::from_secs(4))
+        .render_frames(&target, options, &dir.path().join("short"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(failed.contains("did not all load within 3 s"), "{failed}");
     renderer.close_browsers().await;
 }
 

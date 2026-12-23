@@ -111,21 +111,43 @@ pub fn settle(animations: Animations) -> String {
     )
 }
 
+/// Loads `marker` as an image, after every file the page needs for how it
+/// is now: whether its answer came within `budget`. Reading the layout makes
+/// the page ask for the pictures and fonts of a style set just before;
+/// otherwise it asks when it next draws. See `gate::Gate::marker`.
+pub fn files_asked(marker: &str, budget: std::time::Duration) -> String {
+    format!(
+        r"(async () => {{
+  if (document.documentElement) document.documentElement.getBoundingClientRect();
+  return await new Promise((r) => {{
+    const img = new Image();
+    img.onload = img.onerror = () => r(true);
+    img.src = {marker};
+    setTimeout(() => r(false), {ms});
+  }});
+}})()",
+        marker = js_str(marker),
+        ms = budget.as_millis(),
+    )
+}
+
 /// Waits until the pictures at `urls` are decoded and the fonts are there,
-/// at most `budget`, then two animation frames, so they are drawn. The page
-/// has asked for each already: an `Image` on the same URL joins that load.
+/// at most `budget`, then two animation frames, so they are drawn; whether
+/// they came within `budget`. The page has asked for each already: an
+/// `Image` on the same URL joins that load.
 pub fn files_shown(urls: &[String], budget: std::time::Duration) -> String {
     format!(
         r"(async () => {{
-  const budget = new Promise((r) => setTimeout(r, {ms}));
+  const budget = new Promise((r) => setTimeout(() => r(false), {ms}));
   const fonts = document.fonts ? document.fonts.ready.catch(() => {{}}) : null;
   const pictures = {urls}.map((url) => {{
     const img = new Image();
     img.src = url;
     return img.decode().catch(() => {{}});
   }});
-  await Promise.race([Promise.all([fonts, ...pictures]), budget]);
+  const came = await Promise.race([Promise.all([fonts, ...pictures]).then(() => true), budget]);
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  return came;
 }})()",
         ms = budget.as_millis(),
         urls = serde_json::json!(urls),
