@@ -4155,7 +4155,7 @@ dependencies = [
 
 [[package]]
 name = "od-automation"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -4172,7 +4172,7 @@ dependencies = [
 
 [[package]]
 name = "od-cli"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "anyhow",
  "axum",
@@ -4205,7 +4205,7 @@ dependencies = [
 
 [[package]]
 name = "od-content"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "arc-swap",
  "criterion",
@@ -4228,7 +4228,7 @@ dependencies = [
 
 [[package]]
 name = "od-contracts"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "caseless",
  "od-testkit",
@@ -4242,7 +4242,7 @@ dependencies = [
 
 [[package]]
 name = "od-desktop"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "anyhow",
  "axum",
@@ -4278,7 +4278,7 @@ dependencies = [
 
 [[package]]
 name = "od-export"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "base64 0.23.1",
  "criterion",
@@ -4300,7 +4300,7 @@ dependencies = [
 
 [[package]]
 name = "od-fs"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "hex",
  "nix 0.32.0",
@@ -4316,7 +4316,7 @@ dependencies = [
 
 [[package]]
 name = "od-job"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "nix 0.32.0",
  "od-workspace-hack",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "od-mcp"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4347,7 +4347,7 @@ dependencies = [
 
 [[package]]
 name = "od-mcp-client"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "base64 0.23.1",
  "nix 0.32.0",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "od-media"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "od-preview"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "chromiumoxide",
  "futures-util",
@@ -4414,7 +4414,7 @@ dependencies = [
 
 [[package]]
 name = "od-render-cdp"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "base64 0.23.1",
  "chromiumoxide",
@@ -4436,7 +4436,7 @@ dependencies = [
 
 [[package]]
 name = "od-runs"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "criterion",
  "od-contracts",
@@ -4451,7 +4451,7 @@ dependencies = [
 
 [[package]]
 name = "od-runtime"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "hex",
  "nix 0.32.0",
@@ -4475,7 +4475,7 @@ dependencies = [
 
 [[package]]
 name = "od-server"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "anyhow",
  "axum",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "od-store"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "hex",
  "nix 0.32.0",
@@ -4555,7 +4555,7 @@ dependencies = [
 
 [[package]]
 name = "od-term"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "nix 0.32.0",
  "od-job",
@@ -4571,7 +4571,7 @@ dependencies = [
 
 [[package]]
 name = "od-testkit"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "caseless",
  "nix 0.32.0",
@@ -4583,7 +4583,7 @@ dependencies = [
 
 [[package]]
 name = "od-ui"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "console_error_panic_hook",
  "gloo-timers",
@@ -4606,7 +4606,7 @@ dependencies = [
 
 [[package]]
 name = "od-ui-core"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "gloo-net 0.8.0",
  "gloo-timers",
@@ -4626,7 +4626,7 @@ dependencies = [
 
 [[package]]
 name = "od-ui-library"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "icu_properties",
  "js-sys",
@@ -4647,7 +4647,7 @@ dependencies = [
 
 [[package]]
 name = "od-ui-model"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "od-content",
  "od-contracts",
@@ -4659,7 +4659,7 @@ dependencies = [
 
 [[package]]
 name = "od-ui-studio"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "gloo-timers",
  "hex",
@@ -4681,7 +4681,7 @@ dependencies = [
 
 [[package]]
 name = "od-workspace-hack"
-version = "0.2.0-beta.94"
+version = "0.2.0-beta.95"
 dependencies = [
  "axum",
  "bitflags 2.13.2",
