@@ -85,6 +85,8 @@ gets a project that starts working.
 | HOME-13 | An address no page answers | — | Open `/nope/page`, Go to Home | Heading "Page not found", a Go to Home button that lands on Home | P2 | auto |
 | HOME-14 | One composer, one row of controls | 1440×900 | Open Home, open "+" | No "Recommended… Start creating" strip, no buttons under the composer; New design system, Create plugin and From folder are in "+"; New design system opens the full create dialog | P2 | auto |
 | HOME-15 | From folder fits a phone | 390×844 | "+" ▸ From folder | The path field is at least 200 px wide | P2 | auto |
+| HOME-18 | Eight output types; the removed ones are templates (#665) | — | Open Home; ⌘K "wireframe", "document", "webgl", "hyperframes"; create | Four tabs, four in the menu; each query opens a template and the project keeps that type | P0 | auto (e2e home-types) |
+| HOME-19 | Template cards follow the type | No project, then one | Pick each type; use Tab, Enter, Space | 12 cards, then 4; pictures load; the sample brief goes with its card; the recent row shows at 1360×860 | P1 | auto (e2e home-types) |
 
 ## 3. Chat with the agent (`chat.qa.mjs`)
 
