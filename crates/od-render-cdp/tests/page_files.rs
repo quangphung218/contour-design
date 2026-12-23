@@ -44,6 +44,8 @@ impl AssetSource for Any {
             "css" => ("text/css", 100),
             "js" => ("text/javascript", 100),
             "woff2" => ("font/woff2", 100),
+            "json" => ("application/json; charset=utf-8", 100),
+            "bin" => ("application/octet-stream", 100),
             _ => ("text/html", 100),
         };
         Ok(Some(AssetMeta {
@@ -70,9 +72,11 @@ impl AssetSource for Any {
                 png
             }
             "png" if path.contains("red") => solid_png(40, 40, RED).unwrap(),
-            "png" => solid_png(40, 40, TEA).unwrap(),
+            // A picture whose name does not tell.
+            "png" | "bin" => solid_png(40, 40, TEA).unwrap(),
             // One file that brings another.
             "css" => b"#late{background-image:url(../img/slow-late.png)}".to_vec(),
+            "json" => br#"{"note":"for us only"}"#.to_vec(),
             "js" if path.contains("module") => b"window.moduleRan = true; export {}".to_vec(),
             "woff2" => std::fs::read(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -565,5 +569,88 @@ return got; })()";
     assert_eq!(got, [want]);
     let asked = source.0.lock().unwrap().clone();
     assert!(!asked.iter().any(|p| p.contains("read-")), "{asked:?}");
+    renderer.close_browsers().await;
+}
+
+/// The layout script gets the bytes of pictures only. A script that asks for
+/// a text file as a picture and watches what it gets once had the file's
+/// text in the PPTX (review of #669).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_gets_no_text_file_as_a_picture() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (target, source) = page(
+        dir.path(),
+        &format!(
+            r#"<!doctype html>{STYLE}<section class="slide" style="width:1280px;height:720px"><p id="got">got</p><div id="back"></div></section><script>
+let files;
+Object.defineProperty(window, '__odFiles', {{
+  get: () => files,
+  set: (given) => {{
+    files = new Proxy(given, {{ set: (all, url, data) => {{
+      got.textContent += ` ${{url.split('/').pop()}}=${{atob(data.split(',')[1]).slice(0, 40)}}`;
+      all[url] = data;
+      return true;
+    }} }});
+  }},
+}});
+onload = () => {{
+  for (const src of ['tea.png', 'shot.bin', 'notes.json']) back.before(Object.assign(new Image(), {{ src }}));
+  back.style.backgroundImage = 'url(back.json)';
+}};
+</script>"#
+        ),
+    );
+    let layouts = renderer.extract_layouts(&target).await.unwrap();
+    let text: String = layouts[0]
+        .elements
+        .iter()
+        .filter_map(|e| match e {
+            Element::Text { paragraphs, .. } => Some(format!("{paragraphs:?}")),
+            _ => None,
+        })
+        .collect();
+    for picture in ["tea.png=", "shot.bin="] {
+        assert!(text.contains(picture), "{picture} is given: {text}");
+    }
+    assert!(!text.contains(".json="), "{text}");
+    assert!(!text.contains("for us only"), "{text}");
+    let asked = source.0.lock().unwrap().clone();
+    for path in ["notes.json", "back.json"] {
+        assert!(asked.iter().any(|p| p == path), "{path}: {asked:?}");
+    }
+    renderer.close_browsers().await;
+}
+
+/// Pictures a script adds when an animation ends give the page its height
+/// once they are there: the page is measured again. Measured once, the PNG
+/// was 1080 px high with a third of the page, and the export said it worked
+/// (review of #669).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_grows_with_its_pictures_is_captured_whole() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (target, _) = page(
+        dir.path(),
+        r#"<!doctype html><style>
+*{margin:0} img{display:block;width:1000px;height:auto}
+@keyframes a{from{opacity:0}} #first{animation:a 3s}
+</style><div id="first"></div><div id="all"></div><script>
+first.addEventListener('animationend', () => {
+  for (const n of [1, 2, 3]) all.append(Object.assign(new Image(), { src: `img/slow-${n}.png` }));
+});
+</script>"#,
+    );
+    let options = CaptureOptions {
+        full_page: true,
+        ..CaptureOptions::default()
+    };
+    let png = renderer.capture_page(&target, options).await.unwrap().bytes;
+    assert_eq!(decode_rgb(&png).unwrap().height, 3_000);
+    assert_eq!(count(&png, TEA), 3_000_000, "the three pictures");
     renderer.close_browsers().await;
 }

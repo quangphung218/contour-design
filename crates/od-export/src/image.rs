@@ -1,4 +1,5 @@
 //! PNG helpers: read dimensions, decode to RGB, stitch slides vertically.
+//! Also whether a file is a picture at all ([`is_picture`]).
 
 use std::io::Cursor;
 
@@ -23,6 +24,35 @@ pub struct Rgb {
     pub height: u32,
     /// `width * height * 3` bytes, row-major.
     pub pixels: Vec<u8>,
+}
+
+/// Whether a file of type `mime` holding `bytes` is a picture. The type comes
+/// from the file's name: one that says nothing (`.bmp`, `.ico`, no extension)
+/// leaves it to how the formats browsers show begin. Text is none, so what
+/// this lets through gives a script no text of a project file.
+#[must_use]
+pub fn is_picture(mime: &str, bytes: &[u8]) -> bool {
+    const STARTS: &[&[u8]] = &[
+        b"\x89PNG\r\n\x1a\n",
+        b"\xff\xd8\xff",
+        b"GIF87a",
+        b"GIF89a",
+        b"\0\0\x01\0", // ICO
+        b"II*\0",      // TIFF
+        b"MM\0*",
+        b"\0\0\0\x0cJXL \r\n\x87\n",
+    ];
+    // AVIF and HEIC; an MP4 has a brand of its own.
+    const BRANDS: &[&[u8]] = &[b"avif", b"avis", b"heic", b"heix", b"mif1", b"msf1"];
+    let at = |from: usize, len: usize| bytes.get(from..from + len).unwrap_or_default();
+    mime.trim_start()
+        .get(..6)
+        .is_some_and(|m| m.eq_ignore_ascii_case("image/"))
+        || STARTS.iter().any(|start| bytes.starts_with(start))
+        || (at(0, 4) == b"RIFF" && at(8, 4) == b"WEBP")
+        // `BM` alone begins a text too; the four reserved bytes do not.
+        || (at(0, 2) == b"BM" && at(6, 4) == [0; 4])
+        || (at(4, 4) == b"ftyp" && BRANDS.contains(&at(8, 4)))
 }
 
 /// Width and height from the IHDR chunk, without decoding pixels.
@@ -151,6 +181,45 @@ mod tests {
     fn size_reads_ihdr() {
         assert_eq!(png_size(&solid_png(7, 3, [1, 2, 3]).unwrap()), Some((7, 3)));
         assert_eq!(png_size(b"not a png"), None);
+    }
+
+    #[test]
+    fn a_picture_is_told_by_its_type_or_its_first_bytes() {
+        for mime in ["image/svg+xml", "image/png; x=y", "IMAGE/PNG"] {
+            assert!(is_picture(mime, b"<svg/>"), "{mime}");
+        }
+        let unnamed = "application/octet-stream";
+        for bytes in [
+            &solid_png(1, 1, [0; 3]).unwrap()[..],
+            b"\xff\xd8\xff\xe0",
+            b"GIF89a\x01\0",
+            b"RIFF\x24\0\0\0WEBPVP8 ",
+            b"BM\x46\0\0\0\0\0\0\0\x36",
+            b"\0\0\x01\0\x01\0",
+            b"\0\0\0\x20ftypavif",
+            b"\0\0\0\x20ftypheic",
+            b"II*\0\x08\0\0\0",
+            b"MM\0*\0\0\0\x08",
+            b"\0\0\0\x0cJXL \r\n\x87\n",
+        ] {
+            assert!(is_picture(unnamed, bytes), "{bytes:?}");
+        }
+        for bytes in [
+            &b""[..],
+            b"BM",
+            b"BMW 320i, 41000 EUR",
+            b"BMI,weight,height",
+            b"GIF",
+            b"RIFF and other words",
+            b"RIFF\x24\0\0\0WAVEfmt ",
+            b"{\"note\":\"for us only\"}",
+            b"\0\0\0\x20ftypisom",
+            b"%PDF-1.7",
+        ] {
+            assert!(!is_picture(unnamed, bytes), "{bytes:?}");
+        }
+        assert!(!is_picture("application/json", b"{}"));
+        assert!(!is_picture("", b"image/png"));
     }
 
     #[test]
