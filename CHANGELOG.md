@@ -8,6 +8,11 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- API-key models: a page shown in Ask is saved as a new page, and the home page stays editable after you ask about others.
+- API-key models: a page you undo can be saved again, and messages say to name a new page with its extension, such as contact.html.
+
 ## [0.2.0-beta.95] - 2026-12-23
 
 ### Highlights

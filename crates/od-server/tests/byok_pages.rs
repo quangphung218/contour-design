@@ -939,7 +939,7 @@ async fn a_new_page_beside_a_large_one_of_its_name_is_made_under_another() {
     let said = events.iter().find(|e| e.event == "error").unwrap();
     let said = said.data["message"].as_str().unwrap();
     assert!(
-        said.contains("If you asked for a new page, give it another name."),
+        said.contains("give it another name with its extension, such as contact.html."),
         "{said}"
     );
     let (_, events) = c
@@ -1191,5 +1191,347 @@ async fn a_page_answered_twice_is_kept() {
         let ask = "make en/about.html darker";
         refused_as(&c, ask, json!({}), "PAGE_NAME_TAKEN", which).await;
         assert_eq!(c.page("en/about.html"), "<h1>E1</h1>");
+    }
+}
+
+fn chat() -> Value {
+    json!({"sessionMode": "chat"})
+}
+
+fn design() -> Value {
+    json!({"sessionMode": "design"})
+}
+
+/// A page shown in Ask under the identifier of a file that is there: the
+/// request does not tell the model to save it as that file.
+#[tokio::test]
+async fn a_new_page_shown_as_a_file_is_called_is_saved_under_another_name() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    let prices = "<h1>Prices</h1>";
+    let p = provider(vec![
+        (block("index", prices), None),
+        (block("pricing", prices), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    c.turn("how could a pricing page look?", chat()).await;
+    let (_, events) = c.turn("save it", design()).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    let prompt = p.prompt(1);
+    assert!(prompt.contains("File: `index.html`, identifier: `index`"));
+    assert!(prompt.contains("Shown as `index`, type: `text/html`"));
+    assert!(!prompt.contains("as a new page, the one it was shown as."));
+    assert!(prompt.contains(
+        "as a new page, the one it was shown as, unless a file above has it or it is taken: \
+         then another one."
+    ));
+    assert_eq!(c.page("index.html"), "<h1>Home</h1>");
+    assert_eq!(c.page("pricing.html"), prices);
+}
+
+/// The pages an Ask turn named leave the project's page its place, whatever
+/// the last answer wrote: by their number, and by their size.
+#[tokio::test]
+async fn pages_named_in_ask_leave_the_projects_page_its_place() {
+    let names = ["a", "b", "c", "d", "e"];
+    let big = "x".repeat(160_000);
+    for (wrote, others, text, ask) in [
+        (
+            None,
+            &names[..],
+            "small",
+            "compare a.html, b.html, c.html, d.html and e.html",
+        ),
+        (
+            Some("team"),
+            &names[..],
+            "small",
+            "compare a.html, b.html, c.html, d.html and e.html",
+        ),
+        (None, &names[..1], &*big, "what does a.html say?"),
+    ] {
+        let c = case().await;
+        c.put("index.html", &format!("<h1>Home</h1>{text}"));
+        for name in others {
+            c.put(&format!("{name}.html"), text);
+        }
+        let mut answers = Vec::new();
+        answers.extend(wrote.map(|name| (block(name, "<h1>Team</h1>"), None)));
+        answers.push(("They are alike.".into(), None));
+        answers.push((block("index", "<h1>Dark</h1>"), None));
+        let p = provider(answers).await;
+        c.uses(&p).await;
+        if let Some(name) = wrote {
+            c.done(&format!("add {name}.html")).await;
+        }
+        c.turn(ask, chat()).await;
+        let (_, events) = c.turn("make the home page darker", design()).await;
+        let end = end_of(&events);
+        assert_eq!(end["status"], "succeeded", "{wrote:?} {ask}: {end}");
+        let last = p.prompt(p.asked() - 1);
+        for name in wrote.into_iter().chain(["index"]) {
+            let file = format!("File: `{name}.html`, identifier: `{name}`");
+            assert!(last.contains(&file), "{ask}: {name}");
+        }
+        assert_eq!(c.page("index.html"), "<h1>Dark</h1>");
+    }
+}
+
+/// The advice for a new page, followed with just the name it shows, works for
+/// each cause that gives it.
+#[tokio::test]
+async fn a_new_page_named_as_the_advice_shows_is_made() {
+    let big = "x".repeat(200_001);
+    let tag = "<h1>Docs</h1><!-- </artifact> -->";
+    let half = "x".repeat(160_000);
+    let post = [("index.html", "<h1>Home</h1>"), ("blog/post.html", "mine")];
+    let two = [("index.html", &*half), ("ref.html", &*half)];
+    let (large, tagged) = ([("index.html", &*big)], [("index.html", tag)]);
+    for (code, files, ask, blind, follow) in [
+        (
+            "PAGE_TOO_LARGE",
+            &large[..],
+            "add a contact page",
+            None,
+            "contact.html",
+        ),
+        // Words written right after the name.
+        (
+            "PAGE_TOO_LARGE",
+            &large[..],
+            "add a contact page",
+            None,
+            "contact.htmlを追加して",
+        ),
+        (
+            "PAGE_TOO_LARGE",
+            &large[..],
+            "add a contact page",
+            None,
+            "contact.html을 추가해 줘",
+        ),
+        (
+            "PAGE_HOLDS_TAG",
+            &tagged[..],
+            "add a contact page",
+            None,
+            "contact.html",
+        ),
+        (
+            "PAGE_NOT_SENT",
+            &post[..],
+            "add a page for blog posts",
+            Some("blog-post"),
+            "contact.html",
+        ),
+        (
+            "PAGES_TOO_LARGE",
+            &two[..],
+            "a page like index.html and ref.html",
+            Some("ref"),
+            "contact.html",
+        ),
+    ] {
+        let c = case().await;
+        for (name, text) in files {
+            c.put(name, text);
+        }
+        let mut answers: Vec<_> = blind.iter().map(|id| (html(id), None)).collect();
+        answers.push((block("contact", "<h1>Contact</h1>"), None));
+        let p = provider(answers).await;
+        c.uses(&p).await;
+        let (_, events) = c.turn(ask, json!({})).await;
+        assert_eq!(refusal(&events).0, code);
+        let said = events.iter().find(|e| e.event == "error").unwrap();
+        let said = said.data["message"].as_str().unwrap();
+        assert!(said.contains("such as contact.html"), "{said}");
+        c.done(follow).await;
+        assert_eq!(c.page("contact.html"), "<h1>Contact</h1>", "{code}");
+        for (name, text) in files {
+            assert_eq!(c.page(name), *text, "{code}");
+        }
+    }
+}
+
+/// A stylesheet called by the path of a page is not its new version.
+#[tokio::test]
+async fn a_stylesheet_called_as_a_page_never_replaces_it() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    let p = provider(vec![(css("index.html", "h1{}"), None)]).await;
+    c.uses(&p).await;
+    let which = json!(["index.html", "index.html"]);
+    refused_as(&c, "darker", json!({}), "PAGE_NAME_TAKEN", which).await;
+    assert_eq!(c.page("index.html"), "<h1>Home</h1>");
+}
+
+/// A block with no identifier and no title: each answer is saved, as a new
+/// page, and the ones there stay.
+#[tokio::test]
+async fn a_block_with_no_name_is_always_a_new_page() {
+    let c = case().await;
+    let bare = |text: &str| format!("<artifact type=\"text/html\"><h1>{text}</h1></artifact>");
+    let p = provider(vec![
+        (bare("One"), None),
+        (bare("Two"), None),
+        (bare("Three"), None),
+        (block("artifact-3", "<h1>Four</h1>"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    c.done("a hero").await;
+    c.done("make it darker").await;
+    c.done("make it lighter").await;
+    let last = p.prompt(2);
+    assert!(last.contains("File: `artifact-2.html`, identifier: `artifact-2`"));
+    let project: Value =
+        c.d.http
+            .get(format!("{}/api/projects/{}", c.d.base, c.project))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    // The preview opens the latest.
+    let shown = project.to_string();
+    assert!(
+        shown.contains("\"entryFile\":\"artifact-3.html\""),
+        "{shown}"
+    );
+    c.done("larger text").await;
+    let top = ["artifact.html", "artifact-2.html", "artifact-3.html"];
+    let texts = top.map(|name| c.page(name));
+    assert_eq!(texts, ["<h1>One</h1>", "<h1>Two</h1>", "<h1>Four</h1>"]);
+    assert_eq!(c.top().len(), 3);
+}
+
+impl Case {
+    async fn undo(&self, run: &str) -> Value {
+        let undo = format!("{}/api/runs/{run}/undo", self.d.base);
+        let undone = self.d.http.post(undo).send().await.unwrap();
+        let undone: Value = undone.json().await.unwrap();
+        assert_eq!(undone["state"], "undone", "{undone}");
+        undone
+    }
+}
+
+/// An Undo leaves a page changed since: it is saved still.
+#[tokio::test]
+async fn a_page_an_undo_left_is_still_saved() {
+    let c = case().await;
+    let both = block("pricing", "<h1>Prices</h1>") + &block("team", "<h1>Team</h1>");
+    let p = provider(vec![
+        (block("pricing", "<h1>Prices</h1>"), None),
+        (both, None),
+        (block("pricing", "<h1>Dark</h1>"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    c.turn("how could it look?", chat()).await;
+    let (run, _) = c.turn("save it", design()).await;
+    c.put("pricing.html", "<h1>By hand</h1>");
+    let undone = c.undo(&run).await;
+    assert_eq!(c.top(), ["pricing.html"]);
+    assert_eq!(undone["skipped"][0]["path"], "pricing.html", "{undone}");
+    c.turn("darker", design()).await;
+    let prompt = p.prompt(2);
+    assert!(prompt.contains("[pricing.html was here. A later answer wrote pricing.html.]"));
+    assert!(prompt.contains("Shown as `team`"), "{prompt}");
+    assert!(prompt.contains("By hand") && !prompt.contains("<h1>Prices</h1>"));
+}
+
+/// A page saved, then taken back by Undo, is in no file: the next request
+/// holds the whole of it, longer than a message of the transcript. So is one
+/// a Design turn made, and one that had replaced a page.
+#[tokio::test]
+async fn a_page_taken_back_by_undo_is_whole_in_the_next_request() {
+    let rows: String = (0..3000).map(|n| format!("<p>row {n}</p>\n")).collect();
+    let page = format!("<!doctype html>\n{rows}<footer>the end</footer>");
+    for (asked, id) in [(true, "pricing"), (false, "pricing"), (true, "index")] {
+        let c = case().await;
+        c.put("index.html", "<h1>Home</h1>");
+        let mut answers = vec![(block(id, &page), None), (block(id, &page), None)];
+        if asked {
+            answers.push((block(id, &page), None));
+        }
+        let p = provider(answers).await;
+        c.uses(&p).await;
+        if asked {
+            c.turn("how could it look?", chat()).await;
+        }
+        let (run, events) = c.turn("save it", design()).await;
+        assert_eq!(end_of(&events)["status"], "succeeded");
+        let file = format!("{id}.html");
+        assert_eq!(c.page(&file), page);
+        c.undo(&run).await;
+        assert_eq!(c.top(), ["index.html"]);
+        assert_eq!(c.page("index.html"), "<h1>Home</h1>");
+
+        let (_, events) = c.turn("save it again", design()).await;
+        assert_eq!(end_of(&events)["status"], "succeeded");
+        let prompt = p.prompt(p.asked() - 1);
+        assert_eq!(prompt.matches(&page).count(), 1, "{asked} {id}");
+        assert!(prompt.contains(&format!("Shown as `{id}`, type: `text/html`")));
+        assert!(!prompt.contains("A later answer wrote"), "{asked} {id}");
+        assert!(!prompt.contains("[truncated"), "{asked} {id}");
+        assert_eq!(c.page(&file), page);
+    }
+}
+
+/// "Save it" after an Ask turn showed a version of a page: that page goes
+/// before the project's, when both do not fit.
+#[tokio::test]
+async fn a_large_page_shown_in_ask_can_still_be_saved() {
+    for (path, id) in [
+        ("a.html", "a"),
+        ("en/about.html", "en-about"),
+        ("en/about.html", "about"),
+    ] {
+        let half = "x".repeat(160_000);
+        let c = case().await;
+        c.put("index.html", &half);
+        c.put(path, &half);
+        let p = provider(vec![
+            (block(id, "<h1>Dark</h1>"), None),
+            (block(path, "<h1>Dark</h1>"), None),
+        ])
+        .await;
+        c.uses(&p).await;
+        c.turn(&format!("how would {path} look in dark?"), chat())
+            .await;
+        let (_, events) = c.turn("save it", design()).await;
+        let end = end_of(&events);
+        assert_eq!(end["status"], "succeeded", "{path} {id}: {end}");
+        assert_eq!(c.page(path), "<h1>Dark</h1>");
+        assert_eq!(c.page("index.html"), half);
+    }
+}
+
+/// A file the user deleted or renamed after the turn that made it is not
+/// sent again whole on every turn: nothing was undone.
+#[tokio::test]
+async fn a_page_the_user_deleted_or_renamed_is_not_sent_again() {
+    for renamed in [false, true] {
+        let c = case().await;
+        c.put("index.html", "<h1>Home</h1>");
+        let rows: String = (0..3000).map(|n| format!("<p>row {n}</p>\n")).collect();
+        let p = provider(vec![
+            (block("pricing", &rows), None),
+            (block("index", "<h1>Dark</h1>"), None),
+        ])
+        .await;
+        c.uses(&p).await;
+        c.done("add pricing.html").await;
+        let page = c.dir.join("pricing.html");
+        if renamed {
+            std::fs::rename(&page, c.dir.join("prices.html")).unwrap();
+        } else {
+            std::fs::remove_file(&page).unwrap();
+        }
+        c.turn("make index.html darker", design()).await;
+        let prompt = p.prompt(1);
+        assert!(!prompt.contains("Shown as `pricing`") && !prompt.contains("row 2999"));
     }
 }
