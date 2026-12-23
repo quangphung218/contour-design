@@ -332,6 +332,8 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   - Plain or BYOK runtimes without tools: the model returns **one** complete `<artifact>` block; the host splits it out and writes it as a file.
     - The chat hides the block. When the host writes no file for it, the chat offers its code in a closed row.
     - A BYOK request holds the current page from the disk, once, framed as data. A later turn sends the file the last answer wrote, whatever its name. A page over 200,000 bytes, or one that cannot be read, stops a Design turn that would replace it. Any other such page is named as not shown.
+    - A CSS, SVG or Markdown file that the message names or attaches is sent in the same way. One request holds at most five files and 300,000 bytes; the first file always goes. When several folders have a file of the name, each one is sent with its path. An answer that gives only the shared name fails, and the message lists the paths.
+    - An Ask or Plan turn writes no file. When its answer holds a block, the chat offers the code and says that it is not saved.
     - The host replaces a page only while it holds the bytes that it sent. A page that it did not send is never replaced.
     - An answer that the output limit cuts, or that ends early, is a failed turn. The host writes no file from it.
 
