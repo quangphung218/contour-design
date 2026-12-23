@@ -7,7 +7,8 @@
 //! A project file is there to be shown, not to be read by a script: `fetch`
 //! and `XMLHttpRequest` get nothing ([`is_shown`]), and the page has the
 //! preview's `connect-src 'none'` ([`PAGE_CSP`]). A script can still read a
-//! picture's pixels through a canvas, so no way out may be left either:
+//! picture's pixels through a canvas and a stylesheet's rules (`cssRules`,
+//! a CSS module), so no way out may be left either:
 //! what this gate never sees (WebSocket, WebRTC, the requests of a
 //! sandboxed frame or a popup) the browser's own switches stop
 //! (`RENDER_SWITCHES`).
@@ -22,6 +23,7 @@ use chromiumoxide::cdp::browser_protocol::fetch::{
 use chromiumoxide::cdp::browser_protocol::network::{ErrorReason, ResourceType};
 use chromiumoxide::error::CdpError;
 use futures_util::StreamExt;
+use od_export::image::is_picture;
 use od_export::standalone::MAX_ASSET_BYTES;
 use od_export::{AssetSource, RenderResult, RenderTarget};
 use std::sync::Arc;
@@ -63,6 +65,7 @@ struct Files {
 struct Read {
     mime: String,
     base64: String,
+    picture: bool,
 }
 
 impl Allowed {
@@ -94,6 +97,7 @@ impl Allowed {
             }
             let bytes = files.source.read(&path).ok()?;
             Some(Read {
+                picture: is_picture(&meta.mime, &bytes),
                 mime: meta.mime,
                 base64: base64::engine::general_purpose::STANDARD.encode(bytes),
             })
@@ -104,9 +108,18 @@ impl Allowed {
     }
 
     /// [`Self::read`] as a `data:` URL, for a script that needs the bytes: a
-    /// canvas a `file://` picture was drawn on cannot be read back.
+    /// canvas a `file://` picture was drawn on cannot be read back. `None`
+    /// for a file that is no picture: the page's scripts see these bytes too.
     pub(crate) async fn data_url(&self, url: &str) -> Option<String> {
-        let Read { mime, base64 } = self.read(url).await?;
+        let Read {
+            mime,
+            base64,
+            picture,
+        } = self.read(url).await?;
+        if !picture {
+            tracing::warn!(url, "shown as a picture, and is none");
+            return None;
+        }
         let mime = mime.split(';').next().unwrap_or_default();
         Some(format!("data:{mime};base64,{base64}"))
     }
@@ -232,7 +245,7 @@ async fn answer(
         return Ok(None);
     }
     if is_shown(&event.resource_type)
-        && let Some(Read { mime, base64 }) = allowed.read(url).await
+        && let Some(Read { mime, base64, .. }) = allowed.read(url).await
     {
         let mut response = FulfillRequestParams::new(id, 200);
         response.response_headers = Some(vec![HeaderEntry::new("Content-Type", mime)]);

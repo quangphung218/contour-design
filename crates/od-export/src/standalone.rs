@@ -11,11 +11,14 @@
 //! - A path in a script stays as written: the script may show it, compare
 //!   it or build on it. The project files scripts name are reported
 //!   instead ([`StandaloneHtml::script_files`]).
+//! - Where the page shows a picture, only a picture is embedded: a script
+//!   could read any other file's text back from the attribute.
 //!
 //! Limits (spec 4.2): entry 2 MiB, 2,500 graph nodes, 50 MiB per asset,
 //! 100 MiB output. Exceeding one is [`StandaloneError::LimitExceeded`], which
 //! the HTTP layer maps to 413.
 
+use crate::image::is_picture;
 use crate::script_refs::ScriptRefs;
 use base64::Engine;
 use lol_html::html_content::{ContentType, Element};
@@ -335,10 +338,17 @@ fn base_mime(mime: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum AssetKind {
     Raw,
+    /// Shown as a picture: a file that is none is left out ([`NOTHING`]).
+    Picture,
     Css,
     Html,
     ClassicScript,
 }
+
+/// Stands for a file the page does not get: it holds nothing. Never written
+/// in a `srcset`, where a comma at a URL's end ends the candidate and its
+/// descriptor would be read as the next URL.
+const NOTHING: &str = "data:,";
 
 struct Bundler<'a> {
     source: &'a dyn AssetSource,
@@ -433,7 +443,7 @@ impl Bundler<'_> {
                 .map(|url| format!("{url}{fragment}"))),
             Err(dep) => {
                 if self.options.lenient {
-                    Ok(Some("data:,".to_owned()))
+                    Ok(Some(NOTHING.to_owned()))
                 } else {
                     Err(StandaloneError::PathOutsideProject { dependency: dep })
                 }
@@ -471,6 +481,10 @@ impl Bundler<'_> {
                 let html = utf8(path, bytes)?;
                 let nested = self.nested_html(path, &html)?;
                 data_url("text/html;charset=utf-8", nested.as_bytes())
+            }
+            // Safari shows a video in an `<img>` too.
+            AssetKind::Picture if !is_picture(&mime, &bytes) && !mime.starts_with("video/") => {
+                NOTHING.to_owned()
             }
             AssetKind::ClassicScript => {
                 self.scan_script(&String::from_utf8_lossy(&bytes));
@@ -609,9 +623,12 @@ impl Bundler<'_> {
         let mut changed = false;
         let mut parts = Vec::new();
         for Candidate { url, descriptor } in candidates(srcset) {
-            let url = match self.embed_ref(url, base_dir, AssetKind::Raw)? {
+            let url = match self.embed_ref(url, base_dir, AssetKind::Picture)? {
                 Some(new) => {
                     changed = true;
+                    if new.starts_with(NOTHING) {
+                        continue; // the browser picks among the others
+                    }
                     new
                 }
                 None => url.to_owned(),
@@ -744,17 +761,17 @@ impl std::error::Error for Failure {}
 
 /// Attributes that load a resource, per element.
 const URL_ATTRS: &[(&str, &str, AssetKind)] = &[
-    ("img", "src", AssetKind::Raw),
+    ("img", "src", AssetKind::Picture),
     ("source", "src", AssetKind::Raw),
     ("video", "src", AssetKind::Raw),
-    ("video", "poster", AssetKind::Raw),
+    ("video", "poster", AssetKind::Picture),
     ("audio", "src", AssetKind::Raw),
     ("track", "src", AssetKind::Raw),
     ("embed", "src", AssetKind::Raw),
     ("object", "data", AssetKind::Raw),
-    ("input", "src", AssetKind::Raw),
-    ("image", "href", AssetKind::Raw),
-    ("image", "xlink:href", AssetKind::Raw),
+    ("input", "src", AssetKind::Picture),
+    ("image", "href", AssetKind::Picture),
+    ("image", "xlink:href", AssetKind::Picture),
     ("iframe", "src", AssetKind::Html),
 ];
 
@@ -767,6 +784,8 @@ const EMBED_LINK_RELS: &[&str] = &[
     "manifest",
     "preload",
 ];
+/// Those of [`EMBED_LINK_RELS`] that name something else than a picture.
+const DATA_LINK_RELS: &[&str] = &["manifest", "preload"];
 
 fn rewrite_html(
     cell: &RefCell<Bundler<'_>>,
@@ -853,7 +872,12 @@ fn rewrite_html(
                 return Ok(());
             }
             if rels.iter().any(|r| EMBED_LINK_RELS.contains(r)) {
-                return set_attr(el, "href", AssetKind::Raw);
+                let kind = if rels.iter().any(|r| DATA_LINK_RELS.contains(r)) {
+                    AssetKind::Raw
+                } else {
+                    AssetKind::Picture
+                };
+                return set_attr(el, "href", kind);
             }
             Ok(())
         }),
