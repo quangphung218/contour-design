@@ -46,6 +46,7 @@ impl AssetSource for Any {
             "woff2" => ("font/woff2", 100),
             "json" => ("application/json; charset=utf-8", 100),
             "bin" => ("application/octet-stream", 100),
+            "txt" => ("text/plain; charset=utf-8", 100),
             _ => ("text/html", 100),
         };
         Ok(Some(AssetMeta {
@@ -77,6 +78,7 @@ impl AssetSource for Any {
             // One file that brings another.
             "css" => b"#late{background-image:url(../img/slow-late.png)}".to_vec(),
             "json" => br#"{"note":"for us only"}"#.to_vec(),
+            "txt" => b"p{content:'for us only'}".to_vec(),
             "js" if path.contains("module") => b"window.moduleRan = true; export {}".to_vec(),
             "woff2" => std::fs::read(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -557,6 +559,14 @@ got.xhr = await new Promise((done) => {
   x.onload = () => done(x.responseText); x.onerror = () => done(null);
   x.open('GET', 'read-xhr.js'); x.send();
 });
+const given = (type) => import(`./read-${type}.json`, { with: { type } }).then((m) => m.default, () => null);
+got.json = await given('json');
+got.text = await given('text');
+got.sheet = await new Promise((done) => {
+  const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'sheet.txt' });
+  link.onload = () => done([...link.sheet.cssRules].map((r) => r.cssText).join()); link.onerror = () => done(null);
+  document.head.append(link);
+});
 got.image = document.querySelector('img').naturalWidth;
 got.css = getComputedStyle(late).backgroundImage.includes('slow-late.png');
 got.module = window.moduleRan === true;
@@ -564,7 +574,7 @@ got.font = await window.font;
 return got; })()";
     let got = renderer.evaluate_slides(&target, js).await.unwrap();
     let want = serde_json::json!({
-        "fetch": null, "xhr": null, "image": 40, "css": true, "module": true, "font": "loaded",
+        "fetch": null, "xhr": null, "json": null, "text": null, "sheet": "", "image": 40, "css": true, "module": true, "font": "loaded",
     });
     assert_eq!(got, [want]);
     let asked = source.0.lock().unwrap().clone();

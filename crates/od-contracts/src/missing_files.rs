@@ -1,6 +1,7 @@
-//! The project files a one-file HTML export does not hold, though the
-//! page's scripts name them (#661): the browser finds nothing beside the
-//! exported file, so those pictures are missing there. The daemon sends
+//! The project files a one-file HTML export does not hold, though the page
+//! uses them: its scripts name them (#661), and the browser finds nothing
+//! beside the exported file; or the page loads one where a file of its type
+//! is of no use (text as a CSS background). The daemon sends
 //! them as the [`HEADER`] of `POST …/export/html`; the UI's export toast
 //! and `od export` name them.
 
@@ -51,7 +52,7 @@ impl MissingFiles {
     #[must_use]
     pub fn describe(&self) -> String {
         format!(
-            "the page's scripts use files that are not in this HTML file: {}; export ZIP to keep them",
+            "the page uses files that are not in this HTML file: {}; export ZIP to keep them",
             self.list(NAMED)
         )
     }

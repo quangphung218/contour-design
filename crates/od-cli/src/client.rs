@@ -272,7 +272,7 @@ pub struct Download {
     pub audio_tracks: Option<u32>,
     /// `x-od-page-fit` of a page image or page-sliced PDF: scaled or cut.
     pub page_fit: Option<od_contracts::page_fit::PageFit>,
-    /// `x-od-missing-files` of an HTML export: what the page's scripts load
+    /// `x-od-missing-files` of an HTML export: what the page uses
     /// and the file does not hold.
     pub missing_files: Option<od_contracts::missing_files::MissingFiles>,
     /// `x-od-left-out` of a ZIP: folders and links it does not hold.

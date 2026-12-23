@@ -1003,7 +1003,7 @@ messages! {
     ExportAudioTracks => "{0} audio tracks", "{0} track âm thanh";
     ExportImageScaled => "page is {0} px tall: image scaled to {1}% to fit", "trang cao {0} px: ảnh thu nhỏ còn {1}% cho vừa";
     ExportImageCut => "image cut at {0} px (page is {1} px): export PDF for the whole page", "ảnh bị cắt ở {0} px (trang cao {1} px): xuất PDF để có cả trang";
-    ExportHtmlMissing => "the page's scripts use files that are not in this HTML file: {0}. Export ZIP to keep them", "script của trang dùng các file không nằm trong file HTML này: {0}. Xuất ZIP để giữ đủ file";
+    ExportHtmlMissing => "the page uses files that are not in this HTML file: {0}. Export ZIP to keep them", "trang dùng các file không nằm trong file HTML này: {0}. Xuất ZIP để giữ đủ file";
     NotInZip => "Not in the ZIP: {0}", "Không có trong ZIP: {0}";
     NotInCopy => "Not in the copy: {0}", "Không có trong bản sao: {0}";
     ExportFailed => "Export failed: {0}", "Xuất không thành công: {0}";

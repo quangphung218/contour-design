@@ -150,6 +150,8 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
   A script cannot read these files with `fetch`, and it cannot connect to the network.
 - A standalone HTML file cannot hold what scripts load. `crates/od-export/src/script_refs.rs` finds those files,
   and the `x-od-missing-files` header names them for the toast and `od export`.
+  Each place of the page gets only a file it can use (`crates/od-export/src/standalone.rs:AssetKind::takes`).
+  The header also names each file that is left out for this reason.
 
 ## State: where it lives, who writes it
 
