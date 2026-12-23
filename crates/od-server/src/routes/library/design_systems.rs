@@ -1036,6 +1036,15 @@ fn package_files(dir: &std::path::Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// A file of [`package_files`], opened for the archive: `None` for one that
+/// is a link by now, or in a folder that is (it would send what is outside).
+fn open_packaged(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+) -> std::io::Result<Option<std::fs::File>> {
+    od_content::at::open_regular(dir, path.strip_prefix(dir).unwrap_or(path))
+}
+
 pub async fn archive(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     let e = entry(&state, &id)?;
     let folder = e
@@ -1049,8 +1058,7 @@ pub async fn archive(State(state): State<AppState>, Path(id): Path<String>) -> A
             .map(|(rel, p)| (format!("{folder}/{rel}"), p))
             .collect::<Vec<_>>();
         od_export::archive::write_zip(Vec::new(), &files, |path: &PathBuf| {
-            let rel = path.strip_prefix(&e.dir).unwrap_or(path);
-            od_content::at::open_regular(&e.dir, rel)
+            open_packaged(&e.dir, path)
         })
     })
     .await
@@ -1954,6 +1962,31 @@ mod tests {
         assert_eq!(super::zip_name("Acme Coff…"), "Acme.zip");
         assert_eq!(super::zip_name("…"), "design-system.zip");
         assert_eq!(super::zip_name("///"), "design-system.zip");
+    }
+
+    /// A file, or its folder, made a link once the archive listed it: what
+    /// it points at is not sent.
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_opens_no_link() {
+        use std::io::Read;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("ds");
+        let outside = tmp.path().join("outside");
+        for folder in [&dir, &outside] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("a.css"), "text").unwrap();
+        }
+        std::os::unix::fs::symlink(outside.join("a.css"), dir.join("link.css")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("assets")).unwrap();
+        for name in ["link.css", "assets/a.css", "gone.css"] {
+            let opened = open_packaged(&dir, &dir.join(name)).unwrap();
+            assert!(opened.is_none(), "{name}");
+        }
+        let mut text = String::new();
+        let mut file = open_packaged(&dir, &dir.join("a.css")).unwrap().unwrap();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "text");
     }
 
     #[test]
