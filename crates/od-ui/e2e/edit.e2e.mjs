@@ -427,6 +427,16 @@ const CASES = {
     await until(async () => !s.file().includes('padding: 30px') && !s.file().includes('rgb(10, 125, 59)'), 'one Undo takes both');
     await sleep(900);
     assert.notEqual(await s.css('.card', 'padding-top'), '30px', 'the page follows the Undo');
+    // Reset all puts back what was tried on every element, and writes nothing.
+    const written = (await s.versions()).length;
+    await s.pick('#title', 'h1');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.pick('.card', 'div');
+    await s.style('padding', '40px');
+    await s.id('style-reset-all').click();
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(17, 17, 17)' && (await s.css('.card', 'padding-top')) === '12px', 'both put back');
+    await until(async () => (await s.id('overrides-count').count()) === 0, 'nothing left after Reset all');
+    assert.equal((await s.versions()).length, written, 'Reset all wrote a version');
   },
 
   /** By the keyboard alone; Esc one step at a time. */
