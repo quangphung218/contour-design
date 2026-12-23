@@ -135,13 +135,18 @@ fn duplicate_now(ctx: StudioCtx, ui: FilesUi, release: super::leave_guard::Relea
     let name = ctx
         .project
         .with_untracked(|p| p.as_ref().map(|p| tf(T::CopyOf, &[&p.name])));
-    ctx.tasks.spawn(async move {
-        match api::post::<_, DuplicateProjectResponse>(
-            &format!("{}/duplicate", ctx.base()),
-            &json!({ "name": name }),
-        )
-        .await
-        {
+    let url = format!("{}/duplicate", ctx.base());
+    ctx.tasks.spawn_then(
+        async move {
+            let res =
+                api::post::<_, DuplicateProjectResponse>(&url, &json!({ "name": name })).await;
+            // For the copy's Studio, even once this one was left.
+            if let Ok(r) = &res {
+                od_ui_core::copy_note::keep(r);
+            }
+            res
+        },
+        move |res| match res {
             Ok(r) => {
                 // A full load: the Studio starts over on the copy. Released
                 // only now: a failed copy stays here, still guarded.
@@ -156,8 +161,8 @@ fn duplicate_now(ctx: StudioCtx, ui: FilesUi, release: super::leave_guard::Relea
                 ui.duplicating.set(false);
                 ctx.notice.set(Some(ctx.failed_to(T::DuplicateFailed, &e)));
             }
-        }
-    });
+        },
+    );
 }
 
 /// "…" in the files panel head.

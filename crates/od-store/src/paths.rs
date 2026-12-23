@@ -32,7 +32,9 @@ pub fn is_reserved_segment(segment: &str) -> bool {
         .any(|reserved| reserved.eq_ignore_ascii_case(segment))
 }
 
-/// Generated, installed or cache trees skipped by listings.
+/// Generated, installed or cache trees skipped by listings. Not what a copy
+/// leaves out ([`is_uncopied_dir_name`]): a page can load files from
+/// `vendor` or `dist`, though the files panel does not show them (#662).
 const IGNORED_DIR_NAMES: [&str; 30] = [
     ".git",
     "node_modules",
@@ -70,6 +72,31 @@ const IGNORED_DIR_NAMES: [&str; 30] = [
 pub fn is_ignored_dir_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     IGNORED_DIR_NAMES.contains(&lower.as_str()) || lower.starts_with("deriveddata-")
+}
+
+/// Folders with a plain name that a Duplicate or a ZIP leaves out: they
+/// are installed or made again by a tool, never a design's own files.
+const UNCOPIED_DIR_NAMES: [&str; 3] = ["node_modules", "__pycache__", "venv"];
+
+/// Whether a Duplicate and a ZIP leave out a folder called `name`: hidden
+/// (`.git`, `.cache`, the app's own `.file-versions`…), or one of
+/// [`UNCOPIED_DIR_NAMES`]. Shorter than [`is_ignored_dir_name`] on purpose:
+/// what is left out is lost with the original (#662).
+#[must_use]
+pub fn is_uncopied_dir_name(name: &str) -> bool {
+    name.starts_with('.')
+        || UNCOPIED_DIR_NAMES
+            .iter()
+            .any(|dir| dir.eq_ignore_ascii_case(name))
+}
+
+/// Whether a folder called `name` holds the app's own data, not the user's
+/// files: [`RESERVED_SEGMENTS`], `.od`, and `.od-…` (the skills staged for
+/// a turn in `.od-skills`). Left out of a copy with no word to the user.
+#[must_use]
+pub fn is_app_dir_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    is_reserved_segment(name) || lower == ".od" || lower.starts_with(".od-")
 }
 
 /// Ids used as a single path segment under a managed directory.

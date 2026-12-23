@@ -1961,6 +1961,13 @@ impl StudioCtx {
         self.project.set(Some(project));
         self.refresh_files();
         self.watch_project();
+        // A copy just made: what it does not hold is said here.
+        if let Some(note) = self
+            .project_id
+            .with_value(|id| od_ui_core::copy_note::take(id))
+        {
+            self.notice.set(Some(note));
+        }
         self.load_w3();
         terminal::restore(self);
 

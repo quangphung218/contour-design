@@ -8,6 +8,7 @@ use od_ui_model::{events, i18n, preview_bridge, settings, turns};
 
 pub mod api;
 pub mod bridge;
+pub mod copy_note;
 pub mod desktop;
 pub mod downloads;
 pub mod drafts;

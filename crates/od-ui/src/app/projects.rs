@@ -108,6 +108,8 @@ struct Page {
     selecting: RwSignal<bool>,
     selected: RwSignal<BTreeSet<String>>,
     error: RwSignal<Option<String>>,
+    /// What an action did: projects deleted, or what a copy does not hold.
+    notice: RwSignal<Option<String>>,
     /// The copy a Duplicate on this page just made: its card opens with
     /// the Rename box, so it is told apart from the original at once.
     /// Cleared when that rename ends (saved or cancelled).
@@ -238,6 +240,7 @@ pub fn Projects() -> impl IntoView {
         selecting: RwSignal::new(false),
         selected: RwSignal::new(BTreeSet::new()),
         error: RwSignal::new(None),
+        notice: RwSignal::new(None),
         fresh: RwSignal::new(None),
         refocus: RwSignal::new(None),
         duplicating: RwSignal::new(BTreeSet::new()),
@@ -269,7 +272,7 @@ pub fn Projects() -> impl IntoView {
     // The projects the trash could not take, selected, wait for the
     // user's word to go for good (#449).
     let bulk_for_good = RwSignal::new(false);
-    let notice = RwSignal::new(None::<String>);
+    let notice = page.notice;
 
     // Search over projects, conversations and messages, debounced.
     let search_seq = StoredValue::new(0u32);
@@ -1228,16 +1231,30 @@ fn ProjectRow(project: Project, page: Page, compact: bool) -> impl IntoView {
         let path = format!("/api/projects/{}/duplicate", api::seg(&key));
         // Named in the user's language; the daemon adds " (2)" when taken.
         let body = json!({ "name": tf(T::CopyOf, &[&saved.get_value()]) });
-        page.tasks.spawn(async move {
-            match api::post::<_, DuplicateProjectResponse>(&path, &body).await {
-                Ok(r) => page.fresh.set(Some(r.project.id)),
-                Err(e) => page.error.set(Some(api::failure(T::DuplicateFailed, &e))),
-            }
-            page.duplicating.update(|d| {
-                d.remove(&key);
-            });
-            page.reload();
-        });
+        page.tasks.spawn_then(
+            async move {
+                let res = api::post::<_, DuplicateProjectResponse>(&path, &body).await;
+                // Kept first: this page may have been left meanwhile, and
+                // the copy's Studio says it then.
+                if let Ok(r) = &res {
+                    od_ui_core::copy_note::keep(r);
+                }
+                res
+            },
+            move |res| {
+                match res {
+                    Ok(r) => {
+                        page.notice.set(od_ui_core::copy_note::take(&r.project.id));
+                        page.fresh.set(Some(r.project.id));
+                    }
+                    Err(e) => page.error.set(Some(api::failure(T::DuplicateFailed, &e))),
+                }
+                page.duplicating.update(|d| {
+                    d.remove(&key);
+                });
+                page.reload();
+            },
+        );
     };
     let delete = move |_| {
         let permanent = for_good.get_untracked();

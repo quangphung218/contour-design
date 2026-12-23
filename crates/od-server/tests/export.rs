@@ -292,6 +292,133 @@ async fn archive_streams_project_and_subfolder() {
     );
 }
 
+/// #662: a ZIP holds the folders the files panel does not list, whole or
+/// of one folder, and names what it leaves out.
+#[tokio::test]
+async fn a_zip_holds_what_the_files_panel_does_not_list() {
+    let h = harness();
+    let id = h.project("Site");
+    for name in [
+        "index.html",
+        "vendor/theme.css",
+        "dist/app.js",
+        "build/app.js",
+        "out/app.js",
+        "site/vendor/a.js",
+        "site/node_modules/p/i.js",
+        "node_modules/p/i.js",
+    ] {
+        h.file(&id, name, name);
+    }
+    let dir = h.state.store.data_dir().projects_dir().join(&id);
+    for name in [".od/a", ".checkpoints/baseline.json", ".git/config"] {
+        std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let outside = h.state.store.data_dir().root().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.css"), "SECRET").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("vendor/link")).unwrap();
+    }
+    let header = od_contracts::left_out::HEADER;
+    let left = |r: &Reply| {
+        let l = od_contracts::left_out::LeftOut::parse(r.header(header)).unwrap();
+        l.paths
+    };
+    let url = format!("/api/projects/{id}/archive");
+
+    let r = h.get(&url).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        zip_names(&r.body),
+        [
+            "build/app.js",
+            "dist/app.js",
+            "index.html",
+            "out/app.js",
+            "site/vendor/a.js",
+            "vendor/theme.css"
+        ]
+    );
+    let mut expected = vec!["node_modules", "site/node_modules", ".git"];
+    if cfg!(unix) {
+        expected.insert(0, "vendor/link");
+    }
+    assert_eq!(left(&r), expected);
+
+    // One folder: its own files, and only what it leaves out itself.
+    let r = h.get(&format!("{url}?root=site")).await;
+    assert_eq!(zip_names(&r.body), ["vendor/a.js"]);
+    assert_eq!(left(&r), ["site/node_modules"]);
+    let r = h.get(&format!("{url}?root=dist")).await;
+    assert_eq!(zip_names(&r.body), ["app.js"]);
+    assert!(!r.headers.contains_key(header), "nothing left out");
+    // A folder that is left out, or in one that is: empty, and said.
+    for root in ["node_modules", "node_modules/p"] {
+        let r = h.get(&format!("{url}?root={root}")).await;
+        assert_eq!(zip_names(&r.body), Vec::<String>::new());
+        assert_eq!(left(&r), ["node_modules"], "{root}");
+    }
+
+    // Larger than the client can take: refused before the first byte, with
+    // what takes the room. No limit asked for, none held (`od export`).
+    h.file(&id, "target/big.bin", vec![7; 4_000]);
+    assert_eq!(h.get(&url).await.status, StatusCode::OK);
+    for (query, status) in [
+        ("?maxBytes=100000", StatusCode::OK),
+        ("?maxBytes=3000", StatusCode::PAYLOAD_TOO_LARGE),
+        ("?root=target&maxBytes=3000", StatusCode::PAYLOAD_TOO_LARGE),
+        ("?root=dist&maxBytes=3000", StatusCode::OK),
+    ] {
+        let r = h.get(&format!("{url}{query}")).await;
+        assert_eq!(r.status, status, "{query}");
+        if status != StatusCode::OK {
+            let error = &r.json()["error"];
+            assert_eq!(error["code"], "ARCHIVE_TOO_LARGE");
+            assert_eq!(error["params"]["largest"], "target");
+        }
+    }
+}
+
+/// The files an HTML export cannot hold are named from the folders the
+/// panel hides too: the ZIP it advises has them (#662).
+#[tokio::test]
+async fn an_html_export_names_a_script_file_in_a_hidden_folder() {
+    let h = harness();
+    let id = h.project("Site");
+    let page = "<body><script>new Image().src = 'vendor/tea.png'</script></body>";
+    h.file(&id, "index.html", page);
+    h.file(&id, "vendor/tea.png", solid_png(4, 4, [9, 9, 9]).unwrap());
+    let url = format!("/api/projects/{id}/export/html");
+    let r = h.post(&url, json!({"fileName": "index.html"})).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let missing = r.header(od_contracts::missing_files::HEADER);
+    let missing = od_contracts::missing_files::MissingFiles::parse(missing).unwrap();
+    assert_eq!(missing.files, ["vendor/tea.png"]);
+
+    // A folder no one may read says nothing against the others.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        h.file(&id, "build/pgdata/base", "x");
+        let dir = h.state.store.data_dir().projects_dir().join(&id);
+        let mode = |m| {
+            let to = std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(dir.join("build/pgdata"), to).unwrap();
+        };
+        mode(0o000);
+        let r = h.post(&url, json!({"fileName": "index.html"})).await;
+        mode(0o755);
+        assert_eq!(r.status, StatusCode::OK);
+        assert_eq!(
+            r.header(od_contracts::missing_files::HEADER),
+            "total=1; files=vendor/tea.png"
+        );
+    }
+}
+
 #[tokio::test]
 async fn html_export_is_self_contained() {
     let h = harness();

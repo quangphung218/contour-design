@@ -15,6 +15,7 @@ pub mod error;
 pub mod file_ops;
 pub mod files;
 pub mod glob;
+pub mod left_out;
 pub mod missing_files;
 pub mod name_order;
 pub mod next_step;

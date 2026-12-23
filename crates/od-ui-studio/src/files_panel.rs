@@ -19,6 +19,7 @@ use super::terminal;
 use crate::file_tree::{self as ft, GROUP_PAGE, Group, Row};
 use crate::i18n::{T, t, tf};
 use leptos::prelude::*;
+use od_contracts::file_ops::UI_ZIP_MAX_BYTES;
 use od_contracts::{
     ArchiveSelectionRequest, CreateFolderRequest, FileKind, FileResponse, FolderResponse,
     FoldersResponse, HandoffResponse, MoveFolderRequest, MoveFolderResponse, OkResponse,
@@ -804,20 +805,34 @@ fn selection_zip_name(project: Option<&str>) -> String {
     )
 }
 
+/// Tells the user what a ZIP just downloaded does not hold.
+fn say_left_out(ctx: StudioCtx, header: Option<&str>) {
+    if let Some(note) = super::export_menu::zip_left_out(header) {
+        ctx.notice.set(Some(note));
+    }
+}
+
 /// What the selection can do: ZIP, move, delete, clear.
 #[component]
 fn SelectionBar(ctx: StudioCtx, ui: FilesUi) -> impl IntoView {
     let zip = move |_| {
-        let items: Vec<String> = ui.selected.get_untracked().into_iter().collect();
-        let files = ctx.files.with_untracked(|all| expand(&items, all));
+        // Folders as they are (`site/`): the daemon knows the files in them
+        // that this panel does not list (#662).
+        let files: Vec<String> = ui.selected.get_untracked().into_iter().collect();
         ctx.tasks.spawn(async move {
-            let req = ArchiveSelectionRequest { files };
-            match api::post_bytes(&format!("{}/archive/selection", ctx.base()), &req).await {
-                Ok(bytes) => {
+            let req = ArchiveSelectionRequest {
+                files,
+                max_bytes: Some(UI_ZIP_MAX_BYTES),
+            };
+            let url = format!("{}/archive/selection", ctx.base());
+            let header = od_contracts::left_out::HEADER;
+            match api::post_bytes_with_header(&url, &req, header).await {
+                Ok((bytes, left_out)) => {
                     let name = ctx.project.with_untracked(|p| {
                         selection_zip_name(p.as_ref().map(|p| p.name.as_str()))
                     });
                     download(&bytes, &name, "application/zip");
+                    say_left_out(ctx, left_out.as_deref());
                     super::downloads::mark_exported(&ctx.base()).await;
                 }
                 Err(e) => ctx.notice.set(Some(ctx.failed_to(T::DownloadFailed, &e))),
@@ -900,10 +915,12 @@ fn RowMenu(ctx: StudioCtx, ui: FilesUi, key: String) -> impl IntoView {
                         close();
                         let dir = d4.clone();
                         ctx.tasks.spawn(async move {
-                            let url = format!("{}/archive?root={}", ctx.base(), api::seg(&dir));
-                            match api::get_bytes(&url).await {
-                                Ok(bytes) => {
+                            let url = format!("{}/archive?root={}&maxBytes={UI_ZIP_MAX_BYTES}", ctx.base(), api::seg(&dir));
+                            let header = od_contracts::left_out::HEADER;
+                            match api::get_bytes_with_header(&url, header).await {
+                                Ok((bytes, left_out)) => {
                                     download(&bytes, &format!("{}.zip", ft::base(&dir)), "application/zip");
+                                    say_left_out(ctx, left_out.as_deref());
                                     super::downloads::mark_exported(&ctx.base()).await;
                                 }
                                 Err(e) => ctx.notice.set(Some(ctx.failed_to(T::DownloadFailed, &e))),

@@ -32,34 +32,19 @@ impl MissingFiles {
     /// (each path percent-encoded, so the value is ASCII).
     #[must_use]
     pub fn to_header(&self) -> String {
-        let files: Vec<String> = self.files.iter().map(|f| encode(f)).collect();
-        format!("total={}; files={}", self.total, files.join(","))
+        to_header(&self.files, self.total)
     }
 
     /// Reads a [`HEADER`] value; `None` for anything else.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        let (total, files) = value.split_once(';')?;
-        let total = total.trim().strip_prefix("total=")?.parse().ok()?;
-        let files: Vec<String> = files
-            .trim()
-            .strip_prefix("files=")?
-            .split(',')
-            .filter(|f| !f.is_empty())
-            .map(decode)
-            .collect::<Option<_>>()?;
-        (!files.is_empty()).then_some(Self { files, total })
+        parse(value).map(|(files, total)| Self { files, total })
     }
 
     /// At most `most` names and how many more: `img/a.png, img/b.png +3`.
     #[must_use]
     pub fn list(&self, most: usize) -> String {
-        let shown = self.files.len().min(most);
-        let mut out = self.files[..shown].join(", ");
-        if self.total > shown {
-            out.push_str(&format!(" +{}", self.total - shown));
-        }
-        out
+        list(&self.files, self.total, most)
     }
 
     /// The note in English, for `od export`.
@@ -70,6 +55,37 @@ impl MissingFiles {
             self.list(NAMED)
         )
     }
+}
+
+/// `total=2; files=a,b`, each path percent-encoded ([`crate::left_out`]
+/// sends its paths the same way).
+pub(crate) fn to_header(files: &[String], total: usize) -> String {
+    let files: Vec<String> = files.iter().map(|f| encode(f)).collect();
+    format!("total={total}; files={}", files.join(","))
+}
+
+/// Reads a [`to_header`] value; `None` for anything else, or no path.
+pub(crate) fn parse(value: &str) -> Option<(Vec<String>, usize)> {
+    let (total, files) = value.split_once(';')?;
+    let total = total.trim().strip_prefix("total=")?.parse().ok()?;
+    let files: Vec<String> = files
+        .trim()
+        .strip_prefix("files=")?
+        .split(',')
+        .filter(|f| !f.is_empty())
+        .map(decode)
+        .collect::<Option<_>>()?;
+    (!files.is_empty()).then_some((files, total))
+}
+
+/// At most `most` of `files`, and how many more there are of `total`.
+pub(crate) fn list(files: &[String], total: usize, most: usize) -> String {
+    let shown = files.len().min(most);
+    let mut out = files[..shown].join(", ");
+    if total > shown {
+        out.push_str(&format!(" +{}", total - shown));
+    }
+    out
 }
 
 fn encode(path: &str) -> String {

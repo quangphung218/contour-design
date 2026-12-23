@@ -750,3 +750,312 @@ fn a_duplicate_copies_no_checkpoint() {
     assert!(!copied.join(".checkpoints").exists());
     assert!(!checkpoints.join(&copy.id).exists());
 }
+
+fn put(dir: &Path, name: &str) {
+    let at = dir.join(name);
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(at, name).unwrap();
+}
+
+/// #662: a page loads files from folders the files panel does not list.
+/// The copy holds them, under their own names; what it does not hold is
+/// named, except the app's own data.
+#[test]
+fn a_copy_holds_what_the_files_panel_does_not_list_and_names_what_it_leaves_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Site");
+    let dir = dir_of(&store, &id);
+    let kept = [
+        "index.html",
+        "vendor/theme.css",
+        "vendor/@scope/a b (1).css",
+        "Vendor2/dist/app.js",
+        "dist/app.js",
+        "build/app.js",
+        "out/app.js",
+        "target/doc/index.html",
+        "debug/log.txt",
+        "coverage/index.html",
+        "DerivedData/x.txt",
+        "site/vendor/app.js",
+    ];
+    let told = [
+        "node_modules/pkg/i.js",
+        "site/node_modules/pkg/i.js",
+        "__pycache__/a.pyc",
+        "site/VENV/bin/python",
+        ".git/config",
+        ".cache/a",
+    ];
+    let the_apps = [
+        ".od/a",
+        "site/.OD/a",
+        ".od-skills/deck/SKILL.md",
+        ".file-versions/x",
+        ".live-artifacts/a/b",
+        ".open-design/mine",
+        ".checkpoints/baseline.json",
+        "site/.checkpoints/baseline.json",
+    ];
+    for name in kept.iter().chain(&told).chain(&the_apps).chain(&[".env"]) {
+        put(&dir, name);
+    }
+    let listed: Vec<String> = store
+        .list_files(&id)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
+    assert_eq!(listed, ["index.html"], "the files panel lists as before");
+
+    let copy = store.duplicate_project(&id, None).unwrap();
+    let to = dir_of(&store, &copy.project.id);
+    for name in kept {
+        assert_eq!(
+            fs::read_to_string(to.join(name)).ok().as_deref(),
+            Some(name),
+            "{name} is not in the copy as it was"
+        );
+    }
+    assert_eq!(copy.copied_files.len(), kept.len());
+    for name in told.iter().chain(&the_apps).chain(&[".env"]) {
+        assert!(!to.join(name).exists(), "{name} was copied");
+    }
+    let left = copy.left_out.unwrap();
+    assert_eq!(
+        left.paths,
+        [
+            "__pycache__",
+            "node_modules",
+            "site/VENV",
+            "site/node_modules",
+            ".cache",
+            ".git"
+        ],
+        "the hidden ones last: a message names only the first few"
+    );
+    // The original has all it had, and a whole copy says nothing.
+    assert!(dir.join("vendor/theme.css").is_file());
+    let plain = project(&store, "Plain");
+    put(&dir_of(&store, &plain), "vendor/a.css");
+    put(&dir_of(&store, &plain), ".od-skills/a");
+    let copy = store.duplicate_project(&plain, None).unwrap();
+    assert_eq!(copy.left_out, None);
+}
+
+/// No link is followed into the copy, in the folders it now takes too: it
+/// is left out and named.
+#[cfg(unix)]
+#[test]
+fn a_link_is_left_out_of_the_copy_and_named() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(&tmp.path().join("data"));
+    let outside = tmp.path().join("outside");
+    put(&outside, "secret.css");
+    let id = project(&store, "Links");
+    let dir = dir_of(&store, &id);
+    put(&dir, "index.html");
+    put(&dir, "vendor/a.css");
+    symlink(&outside, dir.join("dist")).unwrap();
+    symlink(outside.join("secret.css"), dir.join("vendor/b.css")).unwrap();
+    symlink(&outside, dir.join(".hidden")).unwrap();
+    let copy = store.duplicate_project(&id, None).unwrap();
+    let to = dir_of(&store, &copy.project.id);
+    assert!(to.join("vendor/a.css").is_file());
+    for name in ["dist", "vendor/b.css", ".hidden"] {
+        assert!(fs::symlink_metadata(to.join(name)).is_err(), "{name}");
+    }
+    assert_eq!(copy.left_out.unwrap().paths, ["dist", "vendor/b.css"]);
+}
+
+/// Two names the app takes for one file, on a disk that keeps both
+/// (Linux): the second is named, never written over the first.
+#[test]
+fn a_second_file_of_one_name_is_never_written_over_the_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Case");
+    let dir = dir_of(&store, &id);
+    put(&dir, "vendor/Logo.svg");
+    put(&dir, "vendor/logo.svg");
+    if fs::read_dir(dir.join("vendor")).unwrap().count() < 2 {
+        return; // a disk that ignores case holds one file
+    }
+    let copy = store.duplicate_project(&id, None).unwrap();
+    let to = dir_of(&store, &copy.project.id);
+    assert_eq!(copy.copied_files.len(), 1);
+    let first = &copy.copied_files[0];
+    assert_eq!(&fs::read_to_string(to.join(first)).unwrap(), first);
+    let left = copy.left_out.unwrap().paths;
+    assert_eq!(left.len(), 1);
+    assert_ne!(&left[0], first);
+}
+
+/// A file `Vendor` beside the folder `vendor` (Linux): the app cannot hold
+/// both, so one is named and the copy is made.
+#[test]
+fn a_file_named_as_a_folder_beside_it_fails_no_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Case");
+    let dir = dir_of(&store, &id);
+    put(&dir, "index.html");
+    put(&dir, "vendor/a.css");
+    if dir.join("Vendor").exists() {
+        return; // a disk that ignores case has one of them
+    }
+    put(&dir, "Vendor");
+    let copy = store.duplicate_project(&id, None).unwrap();
+    assert_eq!(copy.copied_files.len(), 2);
+    assert_eq!(copy.left_out.unwrap().total, 1);
+}
+
+/// Names no project path can be, in a folder the copy now takes: told,
+/// and the copy is made.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_name_the_copy_cannot_take_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Names");
+    let dir = dir_of(&store, &id);
+    put(&dir, "vendor/ok.css");
+    put(&dir, "vendor/a\\b.css");
+    let mut expected = vec!["vendor/a\\b.css"];
+    // Linux keeps a name that is no UTF-8; macOS refuses it.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"c\xff.css");
+        fs::write(dir.join("vendor").join(name), "x").unwrap();
+        expected.push("vendor/c\u{fffd}.css");
+        // A folder so named: its files would have no path that opens them.
+        let folder = dir
+            .join("vendor")
+            .join(std::ffi::OsStr::from_bytes(b"d\xff"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.css"), "x").unwrap();
+        expected.push("vendor/d\u{fffd}");
+    }
+    expected.sort_unstable();
+    let copy = store.duplicate_project(&id, None).unwrap();
+    assert_eq!(copy.copied_files, ["vendor/ok.css"]);
+    assert_eq!(copy.left_out.unwrap().paths, expected);
+}
+
+/// A copy the disk has no room for is refused before the first byte, and
+/// leaves nothing (#662: `target` or `build` can hold gigabytes).
+#[cfg(unix)]
+#[test]
+fn a_copy_larger_than_the_disk_is_refused_before_it_starts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Large");
+    let dir = dir_of(&store, &id);
+    put(&dir, "target/big.bin");
+    // Sparse: it takes no room itself. A disk that holds no such file has
+    // no way to be asked.
+    let big = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("target/big.bin"))
+        .unwrap();
+    if big.set_len(15 << 40).is_err() {
+        return;
+    }
+    let err = store.duplicate_project(&id, None).unwrap_err();
+    assert!(matches!(err, StoreError::StorageFull), "{err:?}");
+    assert_eq!(store.list_projects().unwrap().len(), 1);
+    assert!(strays(&store, tmp.path()).is_empty());
+}
+
+/// The exact name keeps what goes with it: the page's history and the
+/// file's artifact manifest.
+#[test]
+fn a_copy_of_a_page_with_spaces_keeps_its_history_and_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Spaces");
+    let page = "My Page (1).html";
+    store.create_file_exact(&id, page, b"<p>1</p>").unwrap();
+    store
+        .replace_file(&id, page, b"<p>2</p>", "Edited")
+        .unwrap();
+    let dir = dir_of(&store, &id);
+    fs::write(
+        dir.join(format!("{page}.artifact.json")),
+        br#"{"kind":"html"}"#,
+    )
+    .unwrap();
+    let versions = store.list_versions(&id, page).unwrap().versions.len();
+    assert!(versions > 0);
+    let copy = store.duplicate_project(&id, None).unwrap();
+    assert_eq!(copy.copied_files, [page]);
+    let made = store.list_versions(&copy.project.id, page).unwrap();
+    assert_eq!(made.versions.len(), versions);
+    let (file, _) = store.read_file(&copy.project.id, page).unwrap();
+    assert_eq!(file.artifact_kind.as_deref(), Some("html"));
+}
+
+#[cfg(unix)]
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A folder or file this user cannot read (a database's data a container
+/// left in `build`) is named, and the rest is copied.
+#[cfg(unix)]
+#[test]
+fn a_copy_names_what_it_cannot_read_and_holds_the_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Locked");
+    let dir = dir_of(&store, &id);
+    for name in [
+        "index.html",
+        "build/app.js",
+        "build/x.js",
+        "build/pgdata/base",
+        "build/names/y.js",
+    ] {
+        put(&dir, name);
+    }
+    let locked = [
+        ("build/x.js", 0o000),
+        ("build/pgdata", 0o000),
+        // Its names can be listed, none of its files opened.
+        ("build/names", 0o444),
+    ];
+    for (name, to) in locked {
+        mode(&dir.join(name), to);
+    }
+    let copy = store.duplicate_project(&id, None);
+    for (name, _) in locked {
+        mode(&dir.join(name), 0o755);
+    }
+    let copy = copy.unwrap();
+    let mut copied = copy.copied_files;
+    copied.sort();
+    assert_eq!(copied, ["build/app.js", "index.html"]);
+    assert_eq!(
+        copy.left_out.unwrap().paths,
+        ["build/names/y.js", "build/pgdata", "build/x.js"]
+    );
+
+    // Nothing of the project itself can be read, or listed in the panel:
+    // an error, of reading and not of writing.
+    put(&dir, "docs/a.md");
+    for (name, list) in [("", false), ("docs", true)] {
+        mode(&dir.join(name), 0o000);
+        let err = if list {
+            store.list_files(&id).map(drop)
+        } else {
+            store.duplicate_project(&id, None).map(drop)
+        };
+        mode(&dir.join(name), 0o755);
+        let err = err.unwrap_err();
+        assert!(matches!(err, StoreError::NoReadPermission), "{err:?}");
+    }
+}

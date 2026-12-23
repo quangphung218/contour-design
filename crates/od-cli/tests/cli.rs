@@ -183,6 +183,21 @@ fn project_and_files_commands_round_trip() {
     assert_eq!(dup["project"]["name"], "Copy");
     assert_eq!(dup["copiedFiles"].as_array().unwrap().len(), 2);
 
+    // What a copy and a ZIP leave out is said (#662).
+    od_json(
+        &d,
+        &["files", "write", &id, "node_modules/p.js", "--content", "x"],
+    );
+    let dup = od_json(&d, &["project", "duplicate", &id, "--name", "Copy 2"]);
+    assert_eq!(dup["leftOut"]["paths"], serde_json::json!(["node_modules"]));
+    let zip = std::env::temp_dir().join(format!("{id}.zip"));
+    let args = ["export", &id, "--format", "zip", "--out"];
+    let said = od(&d, &[&args[..], &[zip.to_str().unwrap()]].concat());
+    let _ = std::fs::remove_file(&zip);
+    assert!(said.status.success());
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert!(said.contains("not in the ZIP: node_modules"), "{said}");
+
     od_json(&d, &["files", "delete", &id, "blob.bin"]);
     let missing = od(&d, &["files", "read", &id, "blob.bin"]);
     assert!(!missing.status.success());

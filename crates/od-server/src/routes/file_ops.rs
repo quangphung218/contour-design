@@ -18,7 +18,9 @@
 
 use crate::cas::IfMatch;
 use crate::error::{ApiErr, ApiJson, ApiResult};
-use crate::routes::export::{ExportRequest, ExportResult, attachment, bundle, resolve_entry};
+use crate::routes::export::{
+    ExportRequest, ExportResult, ZipPack, bundle, resolve_entry, zip_response,
+};
 use crate::state::AppState;
 use axum::Router;
 use axum::body::Bytes;
@@ -31,11 +33,12 @@ use od_contracts::{
     MoveFolderRequest, MoveFolderResponse, OfficeSection, OfficeTextResponse, ProjectKind,
     SaveTemplateRequest, SaveTemplateResponse,
 };
-use od_export::archive::{sanitize_filename, write_zip};
+use od_export::archive::sanitize_filename;
+use od_store::StoreError;
+use od_store::paths::validate_project_path;
 use serde::Deserialize;
-use std::path::PathBuf;
 
-/// Most files one selection ZIP takes.
+/// Most files and folders one selection ZIP takes.
 const MAX_SELECTION: usize = 2000;
 
 pub fn routes() -> Router<AppState> {
@@ -283,13 +286,15 @@ async fn move_folder(
     Ok(ApiJson(MoveFolderResponse { folder, files }))
 }
 
-/// A ZIP of the selected files under their project paths, named after the
-/// project. Built in memory: a selection is what a person ticks by hand.
+/// A ZIP of the selected files and folders (`site/`) under their project
+/// paths, named after the project. A folder brings all a project ZIP takes
+/// of it ([`ZipPack`]), files the panel does not list too (#662).
 async fn archive_selection(
     State(state): State<AppState>,
     Path(id): Path<String>,
     ApiJson(req): ApiJson<ArchiveSelectionRequest>,
 ) -> ApiResult<Response> {
+    let max_bytes = req.max_bytes;
     let mut wanted = req.files;
     wanted.sort();
     wanted.dedup();
@@ -298,29 +303,42 @@ async fn archive_selection(
     }
     if wanted.len() > MAX_SELECTION {
         return Err(ApiErr::bad_request(format!(
-            "at most {MAX_SELECTION} files per ZIP"
+            "at most {MAX_SELECTION} files and folders per ZIP"
         )));
     }
-    let (name, zip) = state
+    let (name, pack) = state
         .blocking(move |s| {
             let project = s.get_project(&id)?;
             // Images of comments not sent yet are no part of the project.
             let drafts = s.unclaimed_draft_uploads(&id)?;
-            let entries = wanted
+            let (folders, files): (Vec<_>, Vec<_>) =
+                wanted.into_iter().partition(|f| f.ends_with('/'));
+            let folders = folders
                 .iter()
-                .filter(|f| !drafts.contains(f.trim_matches('/')))
-                .map(|f| {
-                    let (file, full) = s.stat_file(&id, f)?;
-                    Ok((file.name, full))
-                })
-                .collect::<od_store::Result<Vec<(String, PathBuf)>>>()?;
-            let zip = write_zip(Vec::new(), &entries)?;
-            Ok((project.name, zip))
+                .map(|f| validate_project_path(f))
+                .collect::<od_store::Result<Vec<_>>>()?;
+            // No folder ticked: none to walk ([`ZipPack::of`] takes all).
+            let mut pack = if folders.is_empty() {
+                ZipPack::new(s.project_root(&project)?)
+            } else {
+                ZipPack::of(s, &project, &folders)?.ok_or(StoreError::FileNotFound)?
+            };
+            for file in files {
+                if !drafts.contains(file.trim_matches('/')) {
+                    match s.stat_file(&id, &file) {
+                        Ok((file, _)) => pack.add(file.name, file.size)?,
+                        Err(StoreError::NoReadPermission) => pack.leave(file),
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            Ok((project.name, pack))
         })
         .await?;
+    pack.fits(max_bytes)?;
     let base = sanitize_filename(&name);
     let filename = format!("{}.zip", if base.is_empty() { "files" } else { &base });
-    Ok(attachment("application/zip", &filename, zip))
+    Ok(zip_response(&filename, pack, 0))
 }
 
 /// A template id from its name: lowercase ASCII letters, digits and `-`.

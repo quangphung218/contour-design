@@ -69,11 +69,13 @@ fn a_failure_between_the_rename_and_the_commit_leaves_nothing() {
         .unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// A file or a history that cannot be read fails the copy: nothing is
-/// left, the original keeps all it had.
+/// A history that cannot be read fails the copy (a page left without its
+/// versions looks like one that never had any): nothing is left, the
+/// original keeps all it had. A file that cannot is named instead
+/// (`tests/duplicate.rs`).
 #[cfg(unix)]
 #[test]
-fn a_copy_that_cannot_read_a_file_or_a_history_leaves_nothing() {
+fn a_copy_that_cannot_read_a_history_leaves_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let s = store(tmp.path());
@@ -84,18 +86,17 @@ fn a_copy_that_cannot_read_a_file_or_a_history_leaves_nothing() {
         .dir;
     let before = folders(tmp.path());
     let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m));
-    for locked in [dir.join("p1.html"), dir.join(crate::versions::VERSION_ROOT)] {
-        let was = fs::metadata(&locked)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .permissions()
-            .mode();
-        mode(&locked, 0o000).unwrap_or_else(|e| panic!("{e}"));
-        let res = s.duplicate_project(&id, None);
-        mode(&locked, was).unwrap_or_else(|e| panic!("{e}"));
-        assert!(res.is_err(), "{} locked", locked.display());
-        assert_eq!(folders(tmp.path()), before);
-        assert_eq!(s.list_projects().unwrap_or_else(|e| panic!("{e}")).len(), 1);
-    }
+    let locked = dir.join(crate::versions::VERSION_ROOT);
+    let was = fs::metadata(&locked)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .permissions()
+        .mode();
+    mode(&locked, 0o000).unwrap_or_else(|e| panic!("{e}"));
+    let res = s.duplicate_project(&id, None);
+    mode(&locked, was).unwrap_or_else(|e| panic!("{e}"));
+    assert!(res.is_err());
+    assert_eq!(folders(tmp.path()), before);
+    assert_eq!(s.list_projects().unwrap_or_else(|e| panic!("{e}")).len(), 1);
     assert_eq!(s.list_files(&id).unwrap_or_else(|e| panic!("{e}")).len(), 3);
 }
 
@@ -115,4 +116,52 @@ fn a_copy_stops_at_the_file_after_the_stop() {
         "copied on after the stop"
     );
     assert_eq!(folders(tmp.path()), before);
+}
+
+/// A file deleted between the list and its read (a build tool writes `dist`
+/// again) is no longer the project's: the copy is made without it.
+#[test]
+fn a_file_deleted_once_listed_fails_no_copy() {
+    let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let s = store(tmp.path());
+    let id = source(&s, 3);
+    test_hooks::once_listed(|dir| std::fs::remove_file(dir.join("p1.html")).unwrap_or_default());
+    let copy = s
+        .duplicate_project(&id, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(copy.copied_files.len(), 2);
+    assert_eq!(copy.left_out, None, "it is in neither project");
+}
+
+/// A file, or the folder it is in, made a link out of the project after the
+/// list: named, and nothing behind the link is copied.
+#[cfg(unix)]
+#[test]
+fn a_file_made_a_link_once_listed_is_named_not_copied() {
+    let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let s = store(tmp.path());
+    let id = source(&s, 3);
+    s.write_file(&id, "css/z.css", b"plain", false, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    test_hooks::once_listed(|dir| {
+        let swap = || -> std::io::Result<()> {
+            let outside = dir.join("../../outside");
+            std::fs::create_dir(&outside)?;
+            std::fs::write(outside.join("z.css"), "SECRET")?;
+            std::fs::remove_file(dir.join("p1.html"))?;
+            std::os::unix::fs::symlink(outside.join("z.css"), dir.join("p1.html"))?;
+            std::fs::remove_dir_all(dir.join("css"))?;
+            std::os::unix::fs::symlink(&outside, dir.join("css"))
+        };
+        swap().unwrap_or_else(|e| panic!("{e}"));
+    });
+    let copy = s
+        .duplicate_project(&id, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(copy.copied_files.len(), 2);
+    let left = copy.left_out.map(|l| l.paths);
+    assert_eq!(
+        left,
+        Some(vec!["css/z.css".to_owned(), "p1.html".to_owned()])
+    );
 }

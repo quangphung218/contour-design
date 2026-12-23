@@ -1048,7 +1048,10 @@ pub async fn archive(State(state): State<AppState>, Path(id): Path<String>) -> A
             .into_iter()
             .map(|(rel, p)| (format!("{folder}/{rel}"), p))
             .collect::<Vec<_>>();
-        od_export::archive::write_zip(Vec::new(), &files)
+        od_export::archive::write_zip(Vec::new(), &files, |path: &PathBuf| {
+            let rel = path.strip_prefix(&e.dir).unwrap_or(path);
+            od_content::at::open_regular(&e.dir, rel)
+        })
     })
     .await
     .map_err(|err| ApiErr::internal(err.to_string()))?

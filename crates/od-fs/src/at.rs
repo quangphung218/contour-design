@@ -670,6 +670,39 @@ pub fn remove_file(base: &Path, rel: &Path) -> std::io::Result<()> {
     dir.remove_file(name)
 }
 
+/// The regular file `rel` under `base`, opened for reading with no link
+/// followed at any level below `base` ([`Dir::parent_of`],
+/// [`Dir::open_read`]). `None` when no regular file has that path now: gone,
+/// or it or a folder on the way is a link, a FIFO…
+///
+/// # Errors
+/// The open's, a refusal (`PermissionDenied`) first of all.
+pub fn open_regular(base: &Path, rel: &Path) -> std::io::Result<Option<File>> {
+    match Dir::parent_of(base, rel).and_then(|(dir, name)| dir.open_read(name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if no_regular_file(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn no_regular_file(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    if matches!(e.kind(), K::NotFound | K::NotADirectory | K::InvalidInput) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use nix::libc;
+        // A link (`EMLINK` on some systems), a socket.
+        matches!(
+            e.raw_os_error(),
+            Some(libc::ELOOP | libc::EMLINK | libc::ENXIO | libc::EOPNOTSUPP)
+        )
+    }
+    #[cfg(not(unix))]
+    false
+}
+
 /// Renames `from` to `to` (both under `base`), no folder on the way of
 /// either followed; `to`'s folders must be there.
 ///
@@ -958,5 +991,36 @@ mod tests {
                 .unwrap()
                 .is_symlink()
         );
+    }
+
+    /// #662: a file to copy out of the project is opened as itself or not
+    /// at all, whatever it or a folder over it was made since it was listed.
+    #[test]
+    fn a_regular_file_is_opened_through_no_link_at_any_level() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_t, base, out) = setup();
+        let open = |rel: &str| open_regular(&base, Path::new(rel));
+        assert!(open("a/b/f").unwrap().is_some());
+        symlink(out.join("g"), base.join("a/file")).unwrap();
+        symlink(&out, base.join("a/folder")).unwrap();
+        symlink(&out, base.join("top")).unwrap();
+        nix::unistd::mkfifo(&base.join("a/fifo"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        for rel in [
+            "a/file",
+            "a/folder/g",
+            "top/g",
+            "a/fifo",
+            "a/b",
+            "a/no",
+            "no/f",
+            "a/b/f/x",
+            "../g",
+        ] {
+            assert!(open(rel).unwrap().is_none(), "{rel}");
+        }
+        let f = base.join("a/b/f");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = open("a/b/f").unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }

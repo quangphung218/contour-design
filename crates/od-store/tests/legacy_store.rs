@@ -15,6 +15,9 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+mod tokens;
+use tokens::{group, is_ident, is_punct, past_attributes};
+
 const FIX: &str = "Get the old store only through `Store::legacy_of`; it returns `None` once the \
      folder is marked moved (invariant 20). If a new reader really needs it, add it to the list \
      in this test and say why in the PR.";
@@ -146,36 +149,6 @@ fn sites(src: &str) -> Found {
     found
 }
 
-fn is_punct(t: Option<&TokenTree>, c: char) -> bool {
-    matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c)
-}
-
-fn is_ident(t: Option<&TokenTree>, name: &str) -> bool {
-    matches!(t, Some(TokenTree::Ident(i)) if i == name)
-}
-
-/// The tokens of `t`, when it is a group in `delimiter`.
-fn group(t: Option<&TokenTree>, delimiter: Delimiter) -> Option<TokenStream> {
-    match t {
-        Some(TokenTree::Group(g)) if g.delimiter() == delimiter => Some(g.stream()),
-        _ => None,
-    }
-}
-
-/// Where the attribute at `at` ends, and whether it is `#[cfg(test)]`.
-fn attribute(tokens: &[TokenTree], at: usize) -> Option<(usize, bool)> {
-    if !is_punct(tokens.get(at), '#') {
-        return None;
-    }
-    let open = at + 1 + usize::from(is_punct(tokens.get(at + 1), '!'));
-    let inner: Vec<TokenTree> = group(tokens.get(open), Delimiter::Bracket)?
-        .into_iter()
-        .collect();
-    let test = is_ident(inner.first(), "cfg")
-        && group(inner.get(1), Delimiter::Parenthesis).is_some_and(|g| g.to_string() == "test");
-    Some((open + 1, test))
-}
-
 /// Whether the braces of a type hold a `base` and a `prefix`: `Ck`'s own
 /// fields, written out or in short.
 fn names_the_fields(braces: TokenStream) -> bool {
@@ -193,24 +166,8 @@ fn scan(stream: TokenStream, in_fn: &str, found: &mut Found) {
     let mut next_fn: Option<String> = None;
     let mut i = 0;
     while i < tokens.len() {
-        if let Some((mut end, mut test)) = attribute(&tokens, i) {
-            // A doc comment is an attribute too: none is code.
-            while let Some((e, t)) = attribute(&tokens, end) {
-                (end, test) = (e, test || t);
-            }
-            if test {
-                // Up to the item's end. One that ends later (`if … {} else
-                // {}`) has its rest read as code: more is found, never less.
-                while end < tokens.len()
-                    && !is_punct(tokens.get(end), ';')
-                    && !is_punct(tokens.get(end), ',')
-                    && group(tokens.get(end), Delimiter::Brace).is_none()
-                {
-                    end += 1;
-                }
-                end += 1;
-            }
-            i = end;
+        if let Some(after) = past_attributes(&tokens, i) {
+            i = after;
             continue;
         }
         let before = |n: usize| i.checked_sub(n).and_then(|at| tokens.get(at));
