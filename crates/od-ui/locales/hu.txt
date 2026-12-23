@@ -1504,6 +1504,7 @@ RunPageTooLarge = A(z) {0} túl nagy ahhoz, hogy a modell megkapja, ezért a Con
 RunPagesTooLarge = A(z) {0} nem fért be a kérésbe a többi oldal mellé, ezért a Contour megtartotta. Egyszerre egy oldalt kérj, és nevezd meg a(z) {0} fájlt az üzenetedben. Ha új oldalt kértél, adj neki más nevet.
 RunPageNameShared = Több oldal neve is {0}: {1}. A válasz nem mondta meg, melyikről van szó, ezért a Contour egyiket sem módosította. Add meg az egyik elérési útját, vagy adj más nevet az új oldalnak.
 RunPageNameTaken = A válasz neve {0}, ami lehet a(z) {1} új változata vagy egy új oldal, ezért a Contour semmit sem mentett. Próbáld újra, vagy adj más nevet az új oldalnak.
+RunPageHoldsTag = A(z) {0} tartalmazza az <artifact vagy </artifact szöveget, amely a válaszban a fájlokat jelöli, ezért a Contour nem tudja biztonságosan lecserélni. Használj hozzá kódoló ügynököt. Ha új oldalt kértél, adj neki más nevet.
 RunPageUnreadable = A Contour nem tudja beolvasni a(z) {0} fájlt, hogy elküldje a modellnek, ezért nem cserélte le az oldalt.
 RunPageChanged = A(z) {0} megváltozott, miközben a modell válaszolt, ezért a Contour a te változatodat tartotta meg. Próbáld újra, hogy a modell az újat kapja meg.
 RunPageNotSent = A válasz lecserélné a(z) {0} fájlt, amelyet a modell nem látott, ezért a Contour megtartotta. Nevezd meg a(z) {0} fájlt az üzenetedben, és küldd el újra.

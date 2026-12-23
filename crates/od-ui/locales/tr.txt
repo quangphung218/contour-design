@@ -1503,6 +1503,7 @@ RunPageTooLarge = {0} modele gönderilemeyecek kadar büyük, bu yüzden Contour
 RunPagesTooLarge = {0} diğer sayfalarla birlikte isteğe sığmadı, bu yüzden Contour onu korudu. Her seferinde tek bir sayfa isteyin ve mesajınızda {0} adını yazın. Yeni bir sayfa istediyseniz ona başka bir ad verin.
 RunPageNameShared = {0} adında birden fazla sayfa var: {1}. Yanıt hangisi olduğunu belirtmedi, bu yüzden Contour hiçbirini değiştirmedi. Birini yoluyla belirtin veya yeni sayfaya başka bir ad verin.
 RunPageNameTaken = Yanıtın adı {0}. Bu, {1} için yeni bir sürüm de yeni bir sayfa da olabilir, bu yüzden Contour hiçbir şey kaydetmedi. Yeniden deneyin veya yeni sayfaya başka bir ad verin.
+RunPageHoldsTag = {0}, yanıtta dosyaları işaretleyen <artifact veya </artifact metnini içeriyor, bu yüzden Contour onu güvenle değiştiremiyor. Bunun için bir kodlama ajanı kullanın. Yeni bir sayfa istediyseniz ona başka bir ad verin.
 RunPageUnreadable = Contour, modele göndermek için {0} dosyasını okuyamıyor, bu yüzden sayfayı değiştirmedi.
 RunPageChanged = Model yanıt verirken {0} değişti, bu yüzden Contour sizin sürümünüzü korudu. Yeni sürümü modele göndermek için yeniden deneyin.
 RunPageNotSent = Yanıt, modelin görmediği {0} dosyasını değiştirecekti, bu yüzden Contour onu korudu. Mesajınızda {0} adını yazıp yeniden gönderin.

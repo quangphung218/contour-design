@@ -1504,6 +1504,7 @@ RunPageTooLarge = {0} è troppo grande per essere inviato al modello, quindi Con
 RunPagesTooLarge = {0} non entrava nella richiesta insieme alle altre pagine, quindi Contour l'ha mantenuto. Chiedi una pagina alla volta e indica {0} nel messaggio. Se volevi una nuova pagina, dalle un altro nome.
 RunPageNameShared = Più pagine si chiamano {0}: {1}. La risposta non dice quale, quindi Contour non ne ha modificata nessuna. Indicane una con il suo percorso o dai un altro nome a una nuova pagina.
 RunPageNameTaken = La risposta si chiama {0}, che può essere una nuova versione di {1} o una nuova pagina, quindi Contour non ha salvato nulla. Riprova o dai un altro nome a una nuova pagina.
+RunPageHoldsTag = {0} contiene il testo <artifact o </artifact, che contrassegna i file in una risposta, quindi Contour non può sostituirlo in sicurezza. Usa un agente di programmazione. Se volevi una nuova pagina, dalle un altro nome.
 RunPageUnreadable = Contour non riesce a leggere {0} per inviarlo al modello, quindi non ha sostituito la pagina.
 RunPageChanged = {0} è cambiato mentre il modello rispondeva, quindi Contour ha mantenuto la tua versione. Riprova per inviare quella nuova al modello.
 RunPageNotSent = La risposta sostituirebbe {0}, che il modello non ha visto, quindi Contour l'ha mantenuto. Indica {0} nel messaggio e invialo di nuovo.

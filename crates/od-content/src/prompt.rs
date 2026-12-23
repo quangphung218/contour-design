@@ -689,8 +689,9 @@ pub fn api_run_block(key: &str, run: &ApiRun<'_>) -> String {
         if writes {
             out.push_str(
                 " To change one, answer with the whole file, keep everything the user did not ask to \
-                 change, and give the block that file's identifier and type. To make a new one, use an \
-                 identifier not listed here.",
+                 change, and give the block that file's identifier and type, exactly as listed. Answer with \
+                 each file once. To make a new one, use an identifier not listed here, of the letters a-z, \
+                 digits and hyphens. Every block needs an identifier.",
             );
         }
         for p in pages {

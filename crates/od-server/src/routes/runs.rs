@@ -631,6 +631,7 @@ async fn prepare_and_launch(
                     &root,
                     entry.and_then(|m| m.entry_file.as_deref()),
                     &req2,
+                    &prior,
                     &answers,
                     // Ask and Plan write no file: no page stops them.
                     session_mode == od_contracts::SessionMode::Design,
@@ -658,8 +659,8 @@ async fn prepare_and_launch(
                     } else if assistant {
                         // Before the transcript cuts a long message: a cut
                         // block could not be told from prose.
-                        od_contracts::artifact::replace_blocks(&m.content, |name| {
-                            let page = shown.of_block(&answers, &m.id, name)?;
+                        od_contracts::artifact::replace_blocks(&m.content, |name, label| {
+                            let page = shown.of_block(&answers, &m.id, name, label)?;
                             Some(format!("[An earlier version of {page} was here.]"))
                         })
                     } else {

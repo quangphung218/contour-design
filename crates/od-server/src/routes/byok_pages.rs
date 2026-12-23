@@ -5,24 +5,28 @@
 
 use od_content::prompt::{SaidPage, ShownPage, TakenName};
 use od_contracts::artifact::{
-    block_extension, blocks, identifier_for, may_name_a_file, replace_blocks,
+    Block, block_extension, blocks, holds_tag, identifier_for, may_name_a_file, replace_blocks,
 };
-use od_contracts::{ChatRequest, Message, MessageRole, PAGES_TOO_LARGE_CODE, RunStatus, name_key};
+use od_contracts::{
+    ChatRequest, Message, MessageRole, PAGE_HOLDS_TAG_CODE, PAGES_TOO_LARGE_CODE, RunStatus,
+    name_key,
+};
 use od_runtime::pages::{
-    MAX_PAGE_BYTES, PageRead, PageRefusal, Pages, SentPage, SharedName, UnsentPage, read_page,
+    MAX_FILES, MAX_PAGE_BYTES, PageRead, PageRefusal, Pages, SentPage, SharedName, UnsentPage,
+    block_files, has_identifier, name_of, read_page,
 };
 use od_store::files::ProjectRoot;
-use od_store::paths::{as_on_disk, is_html_name, is_ignored_dir_name, validate_project_path};
+use od_store::paths::{as_on_disk, is_html_name, validate_project_path};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Pages in one request; the rest are named as not shown.
 const MAX_PAGES: usize = 5;
 /// Their bytes together, past the first one.
 const MAX_BYTES: usize = 300_000;
-/// Files and folders looked at for the pages a message names.
-const MAX_LISTED: usize = 20_000;
+/// The text of earlier messages read for the files they name.
+const MAX_EARLIER_TEXT: usize = 50_000;
 
 /// What one turn's request says of the project's pages.
 #[derive(Debug, Default)]
@@ -50,7 +54,7 @@ impl TurnPages {
         let shared = self.pages.shared.iter();
         shared
             .map(|s| TakenName {
-                identifier: stem(&s.block_name),
+                identifier: &s.identifier,
                 pages: s.listed(),
             })
             .collect()
@@ -60,32 +64,33 @@ impl TurnPages {
     fn unsent(&mut self, refusal: PageRefusal, answers: &[Answer]) {
         self.not_shown.push(refusal.path.clone());
         self.pages.unsent.push(UnsentPage {
-            block_names: block_names(&refusal.path, earlier_block(answers, &refusal.path)),
+            earlier: labels(answers, &refusal.path),
             refusal,
         });
     }
 
     /// A page that could go, but not beside those already sent.
     fn no_room(&mut self, path: String, answers: &[Answer]) {
-        let refusal = PageRefusal {
-            code: PAGES_TOO_LARGE_CODE,
-            path,
-            paths: Vec::new(),
-        };
-        self.unsent(refusal, answers);
+        self.unsent(PageRefusal::new(PAGES_TOO_LARGE_CODE, &path), answers);
     }
 
-    /// The sent page the block `name` of message `from` was a version of:
-    /// the file it was written to, else (an answer that wrote none) the
-    /// page a block of that name would replace now.
-    pub fn of_block(&self, answers: &[Answer], from: &str, name: &str) -> Option<&str> {
+    /// The sent page the block `name` of message `from`, called `label`, was
+    /// a version of: the file it was written to, else (an answer that wrote
+    /// none) the page such a block would replace now.
+    pub fn of_block(
+        &self,
+        answers: &[Answer],
+        from: &str,
+        name: &str,
+        label: &str,
+    ) -> Option<&str> {
         let wrote = answers
             .iter()
             .find(|a| a.message == from && a.block == name);
         let mut sent = self.pages.sent.iter();
         let page = match wrote {
             Some(a) => sent.find(|p| p.path == a.path),
-            None => sent.find(|p| p.path == name || p.block_name == name),
+            None => sent.find(|p| p.is_answered_by(label, name)),
         };
         page.map(|p| p.path.as_str())
     }
@@ -99,6 +104,8 @@ pub(super) struct Answer {
     message: String,
     /// The file name the block gives ([`blocks`]).
     block: String,
+    /// What the block was called ([`Block::label`]).
+    label: String,
     /// The file, relative to the project folder `root`.
     path: String,
 }
@@ -125,6 +132,7 @@ pub(super) fn answers(root: &Path, prior: &[Message]) -> Vec<Answer> {
             if let Some(path) = path {
                 out.push(Answer {
                     message: m.id.clone(),
+                    label: b.label().trim().to_owned(),
                     block: b.file_name,
                     path: path.replace('\\', "/"),
                 });
@@ -159,7 +167,7 @@ impl Said {
     /// `m` as the transcript shows it, when its answer was only said.
     pub fn told(&self, m: &Message) -> Option<String> {
         let mut any = false;
-        let text = replace_blocks(&m.content, |name| {
+        let text = replace_blocks(&m.content, |name, _| {
             let note = self.notes.get(&(m.id.clone(), name.to_owned()));
             any |= note.is_some();
             note.cloned()
@@ -168,11 +176,22 @@ impl Said {
     }
 }
 
+/// The name a block that wrote no file goes by: that of its file, unless it
+/// is in a script a file name of a block cannot hold (`联系` and `关于` would
+/// both be `artifact.html`).
+fn shown_name(b: &Block) -> String {
+    let label = b.label().trim();
+    if label.is_ascii() {
+        return b.file_name.clone();
+    }
+    let ext = block_extension(&b.file_name).unwrap_or("html");
+    format!("{}.{ext}", name_key(label))
+}
+
 /// The blocks of the answers in `prior` that were [`only_said`]: the latest
 /// of each name, until a later answer writes a file of that name or with
-/// that text. The latest one always goes, up to [`MAX_PAGE_BYTES`]; more of
-/// them only beside the `shown` bytes of the project's files, within the
-/// limits of those.
+/// that text. They go beside the `shown` bytes of the project's files, the
+/// latest first, within the limits of those.
 pub(super) fn said(prior: &[Message], answers: &[Answer], shown: usize) -> Said {
     let mut out = Said::default();
     // What later answers wrote: the block's name, its text, the file.
@@ -185,12 +204,12 @@ pub(super) fn said(prior: &[Message], answers: &[Answer], shown: usize) -> Said 
         }
         let kept = only_said(m);
         for b in blocks(&m.content).whole {
-            let text = m.content[b.content].trim();
-            let name = b.file_name;
+            let text = m.content[b.content.clone()].trim();
+            let name = shown_name(&b);
             if !kept {
                 let answer = answers
                     .iter()
-                    .find(|a| a.message == m.id && a.block == name);
+                    .find(|a| a.message == m.id && a.block == b.file_name);
                 wrote.extend(answer.map(|a| (name, text, a.path.as_str())));
                 continue;
             }
@@ -202,8 +221,8 @@ pub(super) fn said(prior: &[Message], answers: &[Answer], shown: usize) -> Said 
             } else if !seen.insert(name.clone()) {
                 format!("[An earlier version of {name} was here. Contour did not save it.]")
             } else if text.len() as u64 <= MAX_PAGE_BYTES
-                && (out.pages.is_empty()
-                    || (out.pages.len() < MAX_PAGES && bytes + text.len() <= MAX_BYTES))
+                && out.pages.len() < MAX_PAGES
+                && bytes + text.len() <= MAX_BYTES
             {
                 bytes += text.len();
                 out.pages.push(SaidPage {
@@ -221,7 +240,7 @@ pub(super) fn said(prior: &[Message], answers: &[Answer], shown: usize) -> Said 
                      page again in Design mode.]"
                 )
             };
-            out.notes.insert((m.id.clone(), name), note);
+            out.notes.insert((m.id.clone(), b.file_name), note);
         }
     }
     out
@@ -233,18 +252,20 @@ pub(super) fn said(prior: &[Message], answers: &[Answer], shown: usize) -> Said 
 /// page meant when the message is about no other; or when no page at all can
 /// be sent. A page there to look at (an attached one, one named beside
 /// another) only goes unsent, and the engine keeps it ([`Pages::unsent`]).
-/// A turn that does not write (Ask, Plan) goes on in every case.
+/// A turn that does not write (Ask, Plan) goes on in every case. `prior` is
+/// the chat so far, `answers` the files it wrote.
 pub(super) fn for_turn(
     root: &ProjectRoot,
     entry: Option<&str>,
     req: &ChatRequest,
+    prior: &[Message],
     answers: &[Answer],
     writes: bool,
 ) -> TurnPages {
     let mut out = TurnPages::default();
     out.pages.read_only = !writes;
     let mut bytes = 0;
-    let about = candidates(root, entry, req, answers);
+    let about = candidates(root, entry, req, prior, answers);
     for path in about.files {
         let replaced = about.replaced.contains(&path);
         if out.pages.sent.len() == MAX_PAGES && !replaced && can_go_alone(&root.dir, &path) {
@@ -253,44 +274,46 @@ pub(super) fn for_turn(
             continue;
         }
         let read = read_page(&root.dir, &path);
-        let refusal = PageRefusal::of(&path, &read);
+        let refusal = match &read {
+            // Given back in an answer, it would end where the tag is.
+            PageRead::Text(text) if writes && holds_tag(text) => {
+                Some(PageRefusal::new(PAGE_HOLDS_TAG_CODE, &path))
+            }
+            read => PageRefusal::of(&path, read),
+        };
         if writes && refusal.is_some() && replaced {
             out.pages.refused = refusal;
             return out;
         }
-        match read {
-            PageRead::Missing => {}
-            PageRead::Text(text)
-                if out.pages.sent.is_empty()
-                    || (out.pages.sent.len() < MAX_PAGES && bytes + text.len() <= MAX_BYTES) =>
-            {
-                bytes += text.len();
-                let owner =
-                    own_block(&path).is_none_or(|own| about.owners.get(&own) == Some(&path));
-                let earlier = earlier_block(answers, &path);
-                let (identifier, block_name) =
-                    identifier(&root.dir, &path, earlier, &out.pages.sent, owner);
-                out.pages.sent.push(SentPage {
-                    path,
-                    identifier,
-                    block_name,
-                    text,
-                });
-            }
-            PageRead::Text(_) => out.no_room(path, answers),
-            PageRead::TooLarge | PageRead::Unreadable => {
-                if let Some(refusal) = refusal {
-                    out.unsent(refusal, answers);
-                }
-            }
+        if let Some(refusal) = refusal {
+            out.unsent(refusal, answers);
+            continue;
         }
+        let PageRead::Text(text) = read else {
+            continue;
+        };
+        let room = out.pages.sent.len() < MAX_PAGES && bytes + text.len() <= MAX_BYTES;
+        if !out.pages.sent.is_empty() && !room {
+            out.no_room(path, answers);
+            continue;
+        }
+        bytes += text.len();
+        let owner = about.owners.get(&name_of(&path)) == Some(&path);
+        let earlier = earlier_block(answers, &path);
+        out.pages.sent.push(SentPage {
+            identifier: identifier(&root.dir, &path, earlier, &out.pages.sent, owner),
+            earlier: labels(answers, &path),
+            path,
+            text,
+        });
     }
     // When none of its pages went, the cause of the first is said instead.
     out.pages.shared = about.shared;
     let sent = &out.pages.sent;
     // A file at the top called so is the one a block of that name means.
     let top = |s: &SharedName| {
-        let top = as_on_disk(&root.dir, &s.block_name);
+        let ext = block_extension(&s.name).unwrap_or("html");
+        let top = as_on_disk(&root.dir, &format!("{}.{ext}", s.identifier));
         std::fs::symlink_metadata(root.dir.join(top)).is_ok()
     };
     let went = |s: &SharedName| sent.iter().any(|p| s.paths.contains(&p.path));
@@ -315,6 +338,12 @@ fn earlier_block<'a>(answers: &'a [Answer], path: &str) -> Option<&'a str> {
     earlier.map(|a| a.block.as_str())
 }
 
+/// What the blocks that wrote `path` were called.
+fn labels(answers: &[Answer], path: &str) -> Vec<String> {
+    let wrote = answers.iter().filter(|a| a.path == path);
+    wrote.map(|a| a.label.clone()).collect()
+}
+
 /// The files a turn is about.
 #[derive(Debug, Default)]
 struct About {
@@ -324,7 +353,7 @@ struct About {
     replaced: Vec<String>,
     /// The message names a file to make.
     new: bool,
-    /// The one page each block name means when it is just a page's name.
+    /// The one page each name ([`name_of`]) means when it stands alone.
     owners: HashMap<String, String>,
     /// The names that mean several, or a page the user gave or a new one.
     shared: Vec<SharedName>,
@@ -332,13 +361,15 @@ struct About {
 
 /// The files to send, first those the turn is about: the comments' pages,
 /// the attached pages, the files the message names (pages before a drawing
-/// or a stylesheet), the pages the latest answer wrote, the project's page,
+/// or a stylesheet), those the user gave since an answer last wrote a file
+/// ([`given_before`]), the pages the latest answer wrote, the project's page,
 /// the other attached files (a large logo must not take the page's room),
 /// the other files of earlier answers.
 fn candidates(
     root: &ProjectRoot,
     entry: Option<&str>,
     req: &ChatRequest,
+    prior: &[Message],
     answers: &[Answer],
 ) -> About {
     let there = |raw: &str| {
@@ -355,6 +386,9 @@ fn candidates(
     let named = named(&root.dir, &req.message);
     let (html, others): (Vec<String>, Vec<String>) =
         named.pages.into_iter().partition(|p| is_html_name(p));
+    let (text, raw) = given_before(prior);
+    let mut before: Vec<String> = raw.into_iter().filter_map(file).collect();
+    before.extend(self::named(&root.dir, &text).pages);
     // The page meant when none is named.
     let pages = answers.iter().filter(|a| is_html_name(&a.block));
     let latest = pages.clone().next().map(|a| a.message.as_str());
@@ -374,14 +408,17 @@ fn candidates(
         && commented.is_empty()
         && attached.is_empty()
         && !named.new
-        && html.iter().all(|p| p == first)
+        && html
+            .iter()
+            .chain(before.iter().filter(|p| is_html_name(p)))
+            .all(|p| p == first)
         // The page is named, or no other file is that the turn may be about
         // instead; a text or a drawing attached is there to look at.
         && (!html.is_empty() || (others.is_empty() && !beside.iter().any(|p| is_css(p))))
     {
         replaced.push(first.clone());
     }
-    let given: Vec<String> = [&commented, &attached, &html, &others, &beside]
+    let given: Vec<String> = [&commented, &attached, &html, &others, &before, &beside]
         .into_iter()
         .flatten()
         .cloned()
@@ -396,6 +433,7 @@ fn candidates(
         .chain(attached)
         .chain(html)
         .chain(others)
+        .chain(before)
         .chain(meant)
         .chain(beside)
         .chain(rest)
@@ -422,33 +460,54 @@ fn candidates(
     }
 }
 
+/// What the user's messages said and attached since an answer last wrote a
+/// file, the latest first. After an Ask turn, or an answer that was refused,
+/// the user does not name the page again ("save it").
+fn given_before(prior: &[Message]) -> (String, Vec<&str>) {
+    let mut text = String::new();
+    let mut attached = Vec::new();
+    for m in prior.iter().rev() {
+        match m.role {
+            MessageRole::Assistant if m.events.iter().any(|e| e["type"] == "tool_use") => break,
+            MessageRole::User => {
+                attached.extend(m.attachments.iter().map(String::as_str));
+                let said = m.prepared_message.as_ref().unwrap_or(&m.content);
+                if text.len() + said.len() <= MAX_EARLIER_TEXT {
+                    text.push_str(said);
+                    text.push('\n');
+                }
+            }
+            _ => {}
+        }
+    }
+    (text, attached)
+}
+
 fn is_css(path: &str) -> bool {
     block_extension(path) == Some("css")
 }
 
-/// Which page each name means when a block is called just so: the page at
-/// the top, else the only one the latest answer wrote or the preview shows
-/// (`tiers`, in that order), or the only one there is. When that leaves
-/// several, the name is shared. So is that of a page in a folder the user
+/// Which page each name ([`name_of`]) means when a block is called just so:
+/// the page at the top, else the only one the latest answer wrote or the
+/// preview shows (`tiers`, in that order), or the only one there is. When
+/// that leaves several, the name is shared. So is that of a page in a folder the user
 /// gave (the first tier), even one alone: who gives `en/about.html` may also
 /// ask for a new About page, and the two blocks must not be called alike.
 fn names(files: &[String], tiers: &[Vec<String>]) -> (HashMap<String, String>, Vec<SharedName>) {
     let mut called: Vec<(String, Vec<&String>)> = Vec::new();
     for path in files {
-        let Some(block_name) = own_block(path) else {
-            continue;
-        };
-        match called.iter_mut().find(|(name, _)| *name == block_name) {
+        let name = name_of(path);
+        match called.iter_mut().find(|(of, _)| *of == name) {
             Some((_, of)) => of.push(path),
-            None => called.push((block_name, vec![path])),
+            None => called.push((name, vec![path])),
         }
     }
     let mut owners = HashMap::new();
     let mut shared = Vec::new();
-    for (block_name, of) in called {
+    for (name, of) in called {
         let at_top = || of.iter().filter(|p| !p.contains('/'));
         let top = at_top()
-            .find(|p| name_key(p) == name_key(&block_name))
+            .find(|p| name_key(stem(p)) == name_key(&own_identifier(p)))
             .or_else(|| at_top().next());
         let within = |tier: &Vec<String>| -> Vec<&String> {
             of.iter().copied().filter(|p| tier.contains(p)).collect()
@@ -461,11 +520,11 @@ fn names(files: &[String], tiers: &[Vec<String>]) -> (HashMap<String, String>, V
             .unwrap_or_else(|| of.clone());
         match (top, &meant[..]) {
             (Some(owner), _) | (None, [owner]) if top.is_some() || alone => {
-                owners.insert(block_name, (*owner).clone());
+                owners.insert(name, (*owner).clone());
             }
             _ => shared.push(SharedName {
                 name: file_name(meant[0]).to_owned(),
-                block_name,
+                identifier: own_identifier(meant[0]),
                 paths: meant.into_iter().cloned().collect(),
             }),
         }
@@ -492,7 +551,7 @@ fn named(root: &Path, message: &str) -> Named {
         return Named::default();
     }
     let mut text = name_key(message);
-    let files = block_files(root, MAX_LISTED);
+    let files = block_files(root, MAX_FILES);
     let mut keys: Vec<(String, Vec<&String>)> =
         files.iter().map(|f| (name_key(f), vec![f])).collect();
     let whole: HashSet<String> = keys.iter().map(|(key, _)| key.clone()).collect();
@@ -559,68 +618,15 @@ fn find_name(text: &str, key: &str) -> Option<usize> {
     })
 }
 
-/// The files of the project a block can replace ([`block_extension`]), those
-/// nearest its top first: hidden and ignored folders left out, no link
-/// followed, `left` entries read.
-fn block_files(root: &Path, mut left: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut dirs = VecDeque::from([String::new()]);
-    while let Some(dir) = dirs.pop_front() {
-        for e in std::fs::read_dir(root.join(&dir))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if left == 0 {
-                return out;
-            }
-            left -= 1;
-            let (Ok(name), Ok(kind)) = (e.file_name().into_string(), e.file_type()) else {
-                continue;
-            };
-            if name.starts_with('.') {
-                continue;
-            }
-            let rel = if dir.is_empty() {
-                name.clone()
-            } else {
-                format!("{dir}/{name}")
-            };
-            if kind.is_dir() {
-                if !is_ignored_dir_name(&name) {
-                    dirs.push_back(rel);
-                }
-            } else if block_extension(&name).is_some() {
-                out.push(rel);
-            }
-        }
-    }
-    out
-}
-
-/// The file names a block meant for `path` may get: that of the `earlier`
-/// block that wrote it, the page's own, its whole path's.
-fn block_names(path: &str, earlier: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = earlier.map(str::to_owned).into_iter().collect();
-    if let Some(own) = own_block(path) {
-        let ext = block_extension(path).unwrap_or("html");
-        out.extend([own, format!("{}.{ext}", identifier_for(stem(path)))]);
-    }
-    out
-}
-
-/// The file name of a block called as `path`'s file is; `None` when that
-/// name holds nothing an identifier can (`関于.html`): any such page, a new
-/// one too, would get the same.
-fn own_block(path: &str) -> Option<String> {
+/// The identifier made of just the name of `path`'s file; the name itself
+/// when it holds nothing an identifier can (`关于`).
+fn own_identifier(path: &str) -> String {
     let own = stem(file_name(path));
-    own.contains(|c: char| c.is_ascii_alphanumeric()).then(|| {
-        format!(
-            "{}.{}",
-            identifier_for(own),
-            block_extension(path).unwrap_or("html")
-        )
-    })
+    if has_identifier(path) {
+        identifier_for(own)
+    } else {
+        own.to_owned()
+    }
 }
 
 fn file_name(path: &str) -> &str {
@@ -631,37 +637,34 @@ fn stem(path: &str) -> &str {
     path.rsplit_once('.').map_or(path, |(stem, _)| stem)
 }
 
-/// The identifier the answer gives for `path`, and the file name its block
-/// gets: that of the `earlier` block that wrote it, which the model may
-/// give again, else the page's own name; unless a block called so would be
-/// another file of the project. A page that does not own its name
-/// ([`names`]) never gets just that name.
+/// The identifier the answer gives for `path`: that of the `earlier` block
+/// that wrote it, which the model may give again, else the page's own name;
+/// unless a block called so would be another file of the project. A page
+/// that does not own its name ([`names`]) never gets just that name.
 fn identifier(
     root: &Path,
     path: &str,
     earlier: Option<&str>,
     sent: &[SentPage],
     owner: bool,
-) -> (String, String) {
+) -> String {
     let ext = block_extension(path).unwrap_or("html");
     let free = |id: &str| {
         let block = format!("{id}.{ext}");
         let there = as_on_disk(root, &block);
-        !sent.iter().any(|p| p.block_name == block)
+        !sent.iter().any(|p| p.block_name() == block)
             && (there == path || std::fs::symlink_metadata(root.join(there)).is_err())
     };
     let own = identifier_for(stem(file_name(path)));
     let whole = identifier_for(stem(path));
     let numbered = (2..100).map(|n| format!("page-{n}"));
-    let id = earlier
+    earlier
         .map(|block| stem(block).to_owned())
         .into_iter()
         .chain([own.clone(), whole])
         .chain(numbered)
         .find(|id| free(id) && (owner || *id != own))
-        .unwrap_or_else(|| own.clone());
-    let block = format!("{id}.{ext}");
-    (id, block)
+        .unwrap_or(own)
 }
 
 #[cfg(test)]
@@ -690,7 +693,7 @@ mod tests {
     }
 
     fn sent(root: &ProjectRoot, entry: Option<&str>, message: &str) -> Vec<(String, String)> {
-        for_turn(root, entry, &asks(message), &[], true)
+        for_turn(root, entry, &asks(message), &[], &[], true)
             .pages
             .sent
             .into_iter()
@@ -774,6 +777,7 @@ mod tests {
         let wrote = |message: &str, block: &str, path: &str| Answer {
             message: message.into(),
             block: block.into(),
+            label: stem(block).into(),
             path: path.into(),
         };
         let answers = [
@@ -784,32 +788,32 @@ mod tests {
             wrote("m1", "gone.css", "gone.css"),
             wrote("m0", "index.html", "old/index.html"),
         ];
-        let got = for_turn(&root, None, &asks("darker"), &answers, true);
+        let got = for_turn(&root, None, &asks("darker"), &[], &answers, true);
         let sent: Vec<_> = got
             .pages
             .sent
             .iter()
-            .map(|p| (&*p.path, &*p.block_name))
+            .map(|p| (&*p.path, p.block_name()))
             .collect();
         assert_eq!(
             sent,
             [
-                ("About Us.html", "about-us.html"),
-                ("index.html", "index.html"),
-                ("theme.css", "theme.css"),
-                ("site/team.html", "the-team.html"),
-                ("index.css", "index.css"),
+                ("About Us.html", "about-us.html".into()),
+                ("index.html", "index.html".into()),
+                ("theme.css", "theme.css".into()),
+                ("site/team.html", "the-team.html".into()),
+                ("index.css", "index.css".into()),
             ]
         );
         assert_eq!(
-            got.of_block(&answers, "m1", "the-team.html"),
+            got.of_block(&answers, "m1", "the-team.html", "the-team"),
             Some("site/team.html")
         );
-        assert_eq!(got.of_block(&answers, "m1", "gone.css"), None);
+        assert_eq!(got.of_block(&answers, "m1", "gone.css", "gone"), None);
         // A block of that name, but of another file.
-        assert_eq!(got.of_block(&answers, "m0", "index.html"), None);
+        assert_eq!(got.of_block(&answers, "m0", "index.html", "index"), None);
         assert_eq!(
-            got.of_block(&answers, "cut", "about-us.html"),
+            got.of_block(&answers, "cut", "about-us.html", "about-us"),
             Some("About Us.html")
         );
     }
@@ -817,7 +821,7 @@ mod tests {
     #[test]
     fn a_new_project_sends_nothing_and_is_not_refused() {
         let (_tmp, root) = root(&[("notes.txt", "x")]);
-        let got = for_turn(&root, None, &asks("a hero in index.html"), &[], true);
+        let got = for_turn(&root, None, &asks("a hero in index.html"), &[], &[], true);
         assert!(got.pages.sent.is_empty() && got.pages.refused.is_none());
     }
 
@@ -881,7 +885,7 @@ mod tests {
         let big = "x".repeat(usize::try_from(od_runtime::pages::MAX_PAGE_BYTES).unwrap() + 1);
         let turn = |index: &str, req: &ChatRequest, writes: bool| {
             let (_tmp, root) = root(&[("index.html", index), ("ref.html", &big)]);
-            let got = for_turn(&root, None, req, &[], writes);
+            let got = for_turn(&root, None, req, &[], &[], writes);
             let unsent = got.pages.unsent.iter().map(|u| u.refusal.path.clone());
             let unsent: Vec<String> = unsent.collect();
             assert_eq!(unsent, got.not_shown);
@@ -919,19 +923,19 @@ mod tests {
         for req in [&like, &commented] {
             let mut req = req.clone();
             req.message = "darker".into();
-            let got = for_turn(&root, None, &req, &[], true).pages;
+            let got = for_turn(&root, None, &req, &[], &[], true).pages;
             assert_eq!((got.refused, got.unsent.len()), (None, 1));
             assert_eq!(got.sent[0].path, "ref.html");
         }
         // Nothing can be sent.
         std::fs::write(root.dir.join("ref.html"), &big).unwrap();
-        let got = for_turn(&root, None, &like, &[], true).pages;
+        let got = for_turn(&root, None, &like, &[], &[], true).pages;
         assert_eq!(got.refused.unwrap().path, "ref.html");
     }
 
     /// What a turn sends, and what it says it could not, each with why.
     fn split(root: &ProjectRoot, req: &ChatRequest) -> (Vec<String>, Vec<(String, &'static str)>) {
-        let got = for_turn(root, None, req, &[], true);
+        let got = for_turn(root, None, req, &[], &[], true);
         assert_eq!(got.pages.refused, None);
         let unsent: Vec<_> = got.pages.unsent.iter().map(|u| &u.refusal).collect();
         assert!(unsent.iter().map(|r| &r.path).eq(&got.not_shown));
@@ -996,7 +1000,7 @@ mod tests {
         ]);
         assert_eq!(named(&root.dir, "about.html").pages, ["a/about.html"]);
         assert_eq!(
-            block_files(&root.dir, MAX_LISTED),
+            block_files(&root.dir, MAX_FILES),
             ["a/about.html", "a/b/deep.html"]
         );
         // The top holds three entries, `a` two.
@@ -1108,21 +1112,19 @@ mod tests {
     }
 
     /// A page too large to send now is still known by the block that wrote
-    /// it, by its own name and by its path.
+    /// it.
     #[test]
-    fn an_unsent_page_has_every_name_a_block_may_give_it() {
+    fn an_unsent_page_keeps_what_its_block_was_called() {
         let big = "x".repeat(200_001);
         let (_tmp, root) = root(&[("index.html", "x"), ("site/Team A.html", &big)]);
         let answers = [Answer {
             message: "m1".into(),
             block: "the-team.html".into(),
+            label: "The Team".into(),
             path: "site/Team A.html".into(),
         }];
-        let got = for_turn(&root, None, &asks("darker index.html"), &answers, true);
-        assert_eq!(
-            got.pages.unsent[0].block_names,
-            ["the-team.html", "team-a.html", "site-team-a.html"]
-        );
+        let got = for_turn(&root, None, &asks("darker index.html"), &[], &answers, true);
+        assert_eq!(got.pages.unsent[0].earlier, ["The Team"]);
     }
 
     /// Files named for the page never push it out of the request, and named
@@ -1163,7 +1165,7 @@ mod tests {
         let refused = |message: &str, attached: &[&str]| {
             let mut req = asks(message);
             req.attachments = attached.iter().map(|a| (*a).to_owned()).collect();
-            let got = for_turn(&root, None, &req, &[], true).pages;
+            let got = for_turn(&root, None, &req, &[], &[], true).pages;
             got.refused.map(|r| r.path)
         };
         let stopped = Some("index.html".to_owned());
@@ -1176,13 +1178,30 @@ mod tests {
         assert_eq!(refused("make theme.css", &[]), None);
     }
 
-    /// Two pages in scripts an identifier cannot hold are not each other.
+    /// Two names in scripts an identifier cannot hold, or that give the same
+    /// one, are two names; one name in two folders is shared as any other.
     #[test]
-    fn a_name_no_identifier_can_hold_claims_no_block() {
-        assert_eq!(block_names("关于.html", None), Vec::<String>::new());
-        assert_eq!(block_names("Giới thiệu.html", None)[0], "gi-i-thi-u.html");
-        let (owners, shared) = names(&["a/关于.html".into(), "b/联系.html".into()], &[]);
-        assert!(owners.is_empty() && shared.is_empty());
+    fn names_are_told_apart_in_every_script() {
+        let list = |of: &[&str]| -> Vec<String> { of.iter().map(|p| (*p).to_owned()).collect() };
+        for two in [["a/关于.html", "b/联系.html"], ["a/Thơ.html", "b/Thư.html"]] {
+            let (owners, shared) = names(&list(&two), &[]);
+            assert_eq!((owners.len(), shared.len()), (2, 0), "{two:?}");
+        }
+        for (two, taken) in [
+            (["a/关于.html", "b/关于.html"], "关于"),
+            (["a/Thơ.html", "b/thơ.html"], "th"),
+        ] {
+            let (_, shared) = names(&list(&two), &[]);
+            assert_eq!(
+                (&*shared[0].identifier, &shared[0].paths),
+                (taken, &list(&two))
+            );
+        }
+        let (_tmp, root) = root(&[("en/关于.html", "x"), ("vi/关于.html", "x")]);
+        assert_eq!(
+            sent(&root, None, "改 关于.html"),
+            [pair("en/关于.html", "en"), pair("vi/关于.html", "vi")]
+        );
     }
 
     /// Whose name it is: the page at the top, the one just written, the one
@@ -1257,7 +1276,7 @@ mod tests {
     fn the_name_of_a_page_given_in_a_folder_is_taken() {
         let (_tmp, root) = root(&[("index.html", "x"), ("en/about.html", "x")]);
         let turn = |entry: Option<&str>, message: &str| {
-            let got = for_turn(&root, entry, &asks(message), &[], true);
+            let got = for_turn(&root, entry, &asks(message), &[], &[], true);
             let taken = got.taken().into_iter();
             let taken: Vec<_> = taken.map(|t| (t.identifier.to_owned(), t.pages)).collect();
             (got.pages.sent[0].identifier.clone(), taken)
@@ -1276,6 +1295,90 @@ mod tests {
             turn(None, "make en/about.html darker"),
             ("en-about".into(), vec![])
         );
+    }
+
+    fn user(content: &str, attachments: &[&str]) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "id": "u", "conversationId": "c", "role": "user", "content": content,
+            "events": [], "attachments": attachments, "position": 1, "createdAt": 1,
+        }))
+        .unwrap()
+    }
+
+    /// What the user named or attached since an answer last wrote a file is
+    /// sent again, the latest first and after what this message names; its
+    /// name stays taken. It is what the turn may be about: a project page
+    /// too large does not stop it.
+    #[test]
+    fn a_page_given_since_the_last_write_is_sent_again() {
+        let big = "x".repeat(200_001);
+        let (_tmp, root) = root(&[
+            ("index.html", &big),
+            ("old.html", "x"),
+            ("en/about.html", "x"),
+            ("team.html", "x"),
+            ("now.html", "x"),
+        ]);
+        let block = "<artifact identifier=\"a\" type=\"text/html\">x</artifact>";
+        let mut chat = vec![
+            user("fix old.html", &[]),
+            message("m1", block, &["a.html"]),
+            user("how would en/about.html look?", &[]),
+            message("m2", block, &[]),
+            user("and this one?", &["team.html"]),
+            message("m3", "Nice.", &[]),
+        ];
+        let turn = |chat: &[Message], ask: &str| {
+            let got = for_turn(&root, None, &asks(ask), chat, &[], true);
+            let taken = got
+                .taken()
+                .iter()
+                .map(|t| t.identifier.to_owned())
+                .collect();
+            let sent = got.pages.sent.into_iter().map(|p| p.path);
+            (sent.collect(), taken, got.pages.refused.is_some())
+        };
+        let is = |sent: &[&str], taken: &[&str], refused: bool| {
+            let own = |of: &[&str]| -> Vec<String> { of.iter().map(|p| (*p).to_owned()).collect() };
+            (own(sent), own(taken), refused)
+        };
+        assert_eq!(
+            turn(&chat, "save it"),
+            is(&["team.html", "en/about.html"], &["about"], false)
+        );
+        assert_eq!(
+            turn(&chat, "like now.html").0,
+            ["now.html", "team.html", "en/about.html"]
+        );
+        chat.push(message("m4", block, &["b.html"]));
+        assert_eq!(turn(&chat, "darker"), is(&[], &[], true));
+        // A long one is passed over, not one before it.
+        let long = "x ".repeat(MAX_EARLIER_TEXT) + "team.html";
+        let chat = [user("en/about.html", &[]), user(&long, &[])];
+        assert_eq!(turn(&chat, "save it").0, ["en/about.html"]);
+    }
+
+    /// A file that holds the tag of a block goes to a turn that only reads
+    /// it, and stops one that would replace it.
+    #[test]
+    fn a_page_with_an_artifact_tag_is_only_read() {
+        let (_tmp, root) = root(&[("index.html", "<p></artifact></p>")]);
+        let turn = |writes| for_turn(&root, None, &asks("darker"), &[], &[], writes).pages;
+        assert_eq!(turn(false).sent.len(), 1);
+        assert_eq!(turn(true).refused.unwrap().code, PAGE_HOLDS_TAG_CODE);
+    }
+
+    /// Two pages said in one script are not one by the file name they give.
+    #[test]
+    fn pages_said_are_told_apart_in_every_script() {
+        let said_as = |m: &str, id: &str| {
+            let page = format!("<artifact identifier=\"{id}\" type=\"text/html\">{id}</artifact>");
+            message(m, &page, &[])
+        };
+        let prior = [said_as("m1", "关于"), said_as("m2", "联系")];
+        let got = said(&prior, &[], 0);
+        let names: Vec<_> = got.pages.iter().map(|p| &*p.name).collect();
+        assert_eq!(names, ["联系.html", "关于.html"]);
     }
 
     fn message(id: &str, content: &str, wrote: &[&str]) -> Message {
@@ -1350,8 +1453,8 @@ mod tests {
         assert_eq!(got.told(&message("m9", "No block.", &[])), None);
     }
 
-    /// The latest goes whatever the project's files take; the others share
-    /// their limits. One left out is never half there.
+    /// They share the limits of the project's files, the latest first. One
+    /// left out is never half there, and is said to be.
     #[test]
     fn pages_only_said_keep_to_the_limits() {
         let said_with = |id: &str, bytes: usize| {
@@ -1370,7 +1473,10 @@ mod tests {
         let two = [said_with("a", 100_000), said_with("b", 150_000)];
         assert_eq!(sent(&two, 50_000), ["b.html", "a.html"]);
         assert_eq!(sent(&two, 50_001), ["b.html"]);
-        assert_eq!(sent(&two, MAX_BYTES), ["b.html"]);
+        assert_eq!(sent(&two, 150_001), ["a.html"]);
+        assert!(sent(&two, MAX_BYTES).is_empty());
+        let note = told(&two, MAX_BYTES).1;
+        assert!(note.contains("too long to send again"), "{note}");
         let limit = usize::try_from(MAX_PAGE_BYTES).unwrap();
         assert_eq!(sent(&[said_with("a", limit)], 0), ["a.html"]);
         assert!(sent(&[said_with("a", limit + 1)], 0).is_empty());

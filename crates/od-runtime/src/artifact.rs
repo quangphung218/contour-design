@@ -15,6 +15,14 @@ pub struct Artifact {
     pub file_name: String,
 }
 
+impl Artifact {
+    /// What the block is called: its identifier, else its title.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        od_contracts::artifact::label(&self.identifier, &self.title).trim()
+    }
+}
+
 /// Every well-formed block of `text`, in order.
 #[must_use]
 pub fn extract(text: &str) -> Vec<Artifact> {
