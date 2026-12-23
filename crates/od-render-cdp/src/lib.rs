@@ -188,9 +188,15 @@ const SLIDE_MAX_PX: u32 = 7_680;
 /// Whole frame capture must finish within 5 minutes (original limit).
 pub const FRAME_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// Longest wait for the project files a page asked for after one script
-/// ([`Session::arrive`]): as long as `script::settle` waits for images.
+/// Longest wait of a still export for the project files a page asked for
+/// after one script ([`Session::arrive`]): as long as `script::settle` waits
+/// for images. A film waits for [`Session::film_files_timeout`].
 const FILES_TIMEOUT: Duration = Duration::from_secs(5);
+/// The first wait of [`Session::all_asked`] for an answer: far longer than
+/// one takes (some 2 ms), short beside [`FILES_TIMEOUT`].
+const FIRST_ASK: Duration = Duration::from_secs(1);
+/// What a wait for files is called in errors.
+const FILES_STEP: &str = "waiting for the page's files";
 /// Longest wait in one export for files it already waited for, all its
 /// scripts, slides, frames and tabs together; the export then fails
 /// ([`Session::charge`]). A film with a picture of its own in each frame
@@ -667,6 +673,16 @@ pub fn chrome_sandbox_works(exe: &Path) -> bool {
 
 fn failed(context: &str) -> impl Fn(chromiumoxide::error::CdpError) -> RenderError + '_ {
     move |e| RenderError::Failed(format!("{context}: {e}"))
+}
+
+/// What a page is loaded for: whether a file that does not come in time is
+/// left out or fails the export ([`Session::arrive`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Export {
+    /// An image, a PDF or slides.
+    Still,
+    /// MP4 frames.
+    Film,
 }
 
 /// The waits of one export for its project's files.
@@ -1460,6 +1476,21 @@ impl Session {
         Ok(result.value().cloned().unwrap_or(Value::Null))
     }
 
+    /// [`Self::eval_in`], given up after `limit`: `None`. The page's own
+    /// timers do not count: a page may have replaced them.
+    async fn eval_within(
+        &self,
+        page: &Page,
+        what: &str,
+        js: &str,
+        limit: Duration,
+    ) -> RenderResult<Option<Value>> {
+        tokio::time::timeout(limit, self.eval_in(page, what, js))
+            .await
+            .ok()
+            .transpose()
+    }
+
     /// Waits for fonts, images and two frames, finishing or leaving
     /// `animations`; reports slides and size.
     async fn settle(&self, animations: script::Animations) -> RenderResult<PageInfo> {
@@ -1470,10 +1501,14 @@ impl Session {
     /// new to the page came in meanwhile: a picture gives its box its
     /// height.
     async fn settle_in(&self, tab: &Tab, animations: script::Animations) -> RenderResult<PageInfo> {
-        let mut known = self.arrive(tab).await?;
+        let export = match animations {
+            script::Animations::Finish => Export::Still,
+            script::Animations::Play => Export::Film,
+        };
+        let mut known = self.arrive(tab, export).await?;
         let mut info = self.measure(&tab.page, animations).await?;
         for _ in 0..SETTLE_ROUNDS {
-            let came = self.arrive(tab).await?;
+            let came = self.arrive(tab, export).await?;
             if came.is_subset(&known) {
                 break;
             }
@@ -1484,57 +1519,113 @@ impl Session {
     }
 
     /// Waits until the project files `tab` has asked for are there and
-    /// drawn, at most [`FILES_TIMEOUT`]; which files, as URLs without query.
-    /// Fails when the export waited too long for the same ones
-    /// ([`Self::charge`]). A CSS background is in no list the page could wait on: the gate says what
-    /// it handed over, and the page decodes the same picture (one load, from
-    /// its memory). What one file brings with it (a stylesheet's
+    /// drawn; which files, as URLs without query. What is not there after
+    /// [`FILES_TIMEOUT`] is left out of a still export. A film goes on
+    /// waiting while files come in, and fails once none did for
+    /// [`Self::film_files_timeout`]: an MP4 does not show which of its frames
+    /// missed a picture. Fails too when the export waited too long for the
+    /// same files ([`Self::charge`]).
+    ///
+    /// A CSS background is in no list the page could wait on: the gate says
+    /// what it handed over, once every request the page made has its answer
+    /// ([`gate::Gate::marker`]), and the page decodes the same picture (one
+    /// load, from its memory). What one file brings with it (a stylesheet's
     /// background) is waited for in turn; the same file under one more query
     /// brings nothing new, so a page that asks for `a.png?1`, `a.png?2`… in
     /// every frame ends the wait. After every script that may show something
     /// new.
-    async fn arrive(&self, tab: &Tab) -> RenderResult<HashSet<String>> {
+    async fn arrive(&self, tab: &Tab, export: Export) -> RenderResult<HashSet<String>> {
         let mut files = HashSet::new();
         let Some(gate) = tab.gate.as_ref().filter(|g| g.serves) else {
             return Ok(files);
         };
         let started = std::time::Instant::now();
-        let limit = FILES_TIMEOUT;
+        let limit = match export {
+            Export::Still => FILES_TIMEOUT,
+            Export::Film => self.film_files_timeout(),
+        };
+        let left = || match export {
+            Export::Still => limit.saturating_sub(started.elapsed()),
+            Export::Film => limit,
+        };
         let mut waited = HashSet::new();
-        loop {
-            let left = limit.saturating_sub(started.elapsed());
-            if left.is_zero() {
-                break;
+        let all_came = loop {
+            if !self.all_asked(tab, gate, export, left()).await? {
+                break false;
             }
-            let Ok(Some(served)) = tokio::time::timeout(left, gate.served()).await else {
-                break;
-            };
             let mut more = false;
             let mut images = Vec::new();
-            for file in served {
-                let bare = file.url.split(['?', '#']).next().unwrap_or_default();
-                more |= files.insert(bare.to_owned());
+            for file in gate.served() {
+                more |= files.insert(file.bare().to_owned());
                 if waited.insert(file.url.clone()) && file.image {
                     images.push(file.url);
                 }
             }
             if !more && images.is_empty() {
-                break;
+                break true;
             }
-            self.eval_in(
-                &tab.page,
-                "waiting for the page's files",
-                &script::files_shown(&images, limit.saturating_sub(started.elapsed())),
-            )
-            .await?;
+            let js = script::files_shown(&images);
+            let shown = self.eval_within(&tab.page, FILES_STEP, &js, left()).await?;
+            if shown.is_none() {
+                break false;
+            }
             if !more {
-                break;
+                break true;
             }
+        };
+        if !all_came {
+            let secs = limit.as_secs_f64().ceil();
+            if export == Export::Film {
+                return Err(RenderError::Failed(format!(
+                    "the page waited {secs} s for a file that did not load, and the film would miss it; try again, and if it fails again, make the page's pictures smaller"
+                )));
+            }
+            tracing::warn!(secs, "exporting without files that did not load in time");
         }
         if !files.is_empty() {
             self.charge(&files, started.elapsed())?;
         }
         Ok(files)
+    }
+
+    /// Waits until every request `tab`'s page has made so far has its answer
+    /// ([`gate::Gate::marker`]); `false` after `limit`, for a film counted
+    /// from the last file that was new to the page. Asks again after a while,
+    /// each time a longer one: a frame that went away meanwhile never
+    /// answers.
+    async fn all_asked(
+        &self,
+        tab: &Tab,
+        gate: &gate::Gate,
+        export: Export,
+        limit: Duration,
+    ) -> RenderResult<bool> {
+        let mut since = std::time::Instant::now();
+        let mut came = gate.count();
+        let mut turn = FIRST_ASK;
+        loop {
+            let left = limit.saturating_sub(since.elapsed());
+            let Some(marker) = gate.marker().filter(|_| !left.is_zero()) else {
+                return Ok(false);
+            };
+            let js = script::files_asked(&marker);
+            let turn_ends = turn.min(left);
+            let answer = self.eval_within(&tab.page, FILES_STEP, &js, turn_ends);
+            if answer.await?.is_some() {
+                return Ok(true);
+            }
+            turn *= 2;
+            if export == Export::Film && gate.count() > came {
+                came = gate.count();
+                since = std::time::Instant::now();
+            }
+        }
+    }
+
+    /// Longest wait of a film for its page's next file: most of a
+    /// [`Self::step`], so that the reason is told before that ends.
+    fn film_files_timeout(&self) -> Duration {
+        self.step_timeout * 3 / 4
     }
 
     /// Takes a wait of `spent` for `files` out of [`FILES_BUDGET`], unless
@@ -1918,7 +2009,7 @@ impl CdpRenderer {
                     &script::print_slides(s.width, s.height, (DECK_PAGE_WIDTH_IN, paper_height)),
                 )
                 .await?;
-                s.arrive(&s.tab).await?;
+                s.arrive(&s.tab, Export::Still).await?;
                 let css_width = DECK_PAGE_WIDTH_IN * CSS_PX_PER_IN;
                 let scale = (css_width / f64::from(s.width)).clamp(0.1, 2.0);
                 PrintToPdfParams::builder()
@@ -2052,7 +2143,7 @@ impl CdpRenderer {
                             &script::seek_frame(f64::from(i) / f64::from(fps)),
                         )
                         .await?;
-                        s.arrive(tab).await?;
+                        s.arrive(tab, Export::Film).await?;
                         let png = s.frame_shot(&tab.page).await?;
                         let path = out_dir.join(frame_file_name(i));
                         tokio::fs::write(&path, png)
@@ -2186,7 +2277,7 @@ impl CdpRenderer {
                     &script::show_slide(i, s.width, s.height),
                 )
                 .await?;
-                s.arrive(&s.tab).await?;
+                s.arrive(&s.tab, Export::Still).await?;
                 out.push(
                     s.eval(&format!("running page script on slide {}", i + 1), js)
                         .await?,
@@ -2259,7 +2350,7 @@ fn slide_image<'p>(s: &'p Session, tab: &'p Tab, i: usize) -> BoxFuture<'p, Rend
             &script::show_slide(i, s.width, s.height),
         )
         .await?;
-        s.arrive(tab).await?;
+        s.arrive(tab, Export::Still).await?;
         let params = CaptureScreenshotParams::builder()
             .clip(s.viewport_clip(0, s.height))
             .from_surface(true)
@@ -2283,7 +2374,7 @@ fn slide_layout<'p>(
             &script::show_slide(i, s.width, s.height),
         )
         .await?;
-        s.arrive(tab).await?;
+        s.arrive(tab, Export::Still).await?;
         if tab.gate.as_ref().is_some_and(|g| g.serves) {
             s.hand_over_pictures(page).await?;
         }

@@ -252,7 +252,9 @@ fn launches(dir: &Path) -> Vec<String> {
 /// our child. Either way LaunchServices goes first, once; when it ran to
 /// its deadline it counts as a launch: one child launch follows it, with
 /// its whole 30 s well inside the 90 s an export waits. Without
-/// LaunchServices the child gets two.
+/// LaunchServices the child gets two, and what it printed may be missing:
+/// chromiumoxide 0.9 waits for its exit and reads its stderr in one
+/// `select!`, so when both are ready it may take the exit and drop the text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bundled_browser_that_cannot_start_fails_fast_and_is_ended() {
     if std::env::var(NO_SANDBOX_ENV).as_deref() == Ok("1") {
@@ -302,7 +304,10 @@ async fn a_bundled_browser_that_cannot_start_fails_fast_and_is_ended() {
         let msg = err.to_string();
         assert!(msg.contains("cannot start"), "{body}: {msg}");
         if body.contains("boom") {
-            assert!(msg.contains("boom: no display"), "says why: {msg}");
+            let lost = !launch_services()
+                && msg.contains("exited with status")
+                && msg.contains(r#"BrowserStderr("")"#);
+            assert!(lost || msg.contains("boom: no display"), "says why: {msg}");
         }
         eprintln!("{body}: failed in {took:?}");
         let mut expected = vec![ours.clone(); children];

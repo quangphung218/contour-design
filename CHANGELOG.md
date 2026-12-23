@@ -10,6 +10,8 @@ All notable changes to Contour are recorded here. The format follows
 
 ### Fixed
 
+- Exports on a busy computer no longer miss a picture in an MP4 frame or a slide, or cut a page short (#678).
+- MP4 export fails with the reason when a file of a frame does not load in time (#678).
 - API-key models: a page shown in Ask is saved as a new page, and the home page stays editable after you ask about others.
 - API-key models: a page you undo can be saved again, and messages say to name a new page with its extension, such as contact.html.
 
