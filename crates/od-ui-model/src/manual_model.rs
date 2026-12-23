@@ -4,7 +4,9 @@
 //! versions each edit wrote.
 
 use crate::i18n::{T, t, tf};
-use od_contracts::{SourceAttribute, SourceEdit, SourceElementResponse};
+use od_contracts::{
+    ElementPlace, FollowedPlace, SourceAttribute, SourceEdit, SourceElementResponse,
+};
 use std::collections::BTreeMap;
 
 /// What the Content tab offers for the selected element.
@@ -118,6 +120,45 @@ pub struct Step {
     pub label: String,
     pub before: String,
     pub after: String,
+    /// The texts it changed: put in the page before the version comes back,
+    /// so the styles tried around them are told what they go with.
+    pub texts: Vec<TextStep>,
+    /// Where it left the elements other changes are kept for.
+    pub followed: Vec<FollowedPlace>,
+}
+
+impl Step {
+    /// What its undo, or its redo, does to those places: the file is then
+    /// byte for byte what it was before the step, or after it.
+    #[must_use]
+    pub fn moves(&self, undo: bool) -> Vec<FollowedPlace> {
+        let mut out = self.followed.clone();
+        if undo {
+            for f in &mut out {
+                (f.was, f.now) = (f.now, f.now.then(f.was));
+            }
+        }
+        out
+    }
+}
+
+/// A write of the app left the element of `selector`, held at `place`,
+/// where `moves` says.
+pub fn follow_place(moves: &[FollowedPlace], selector: &str, place: &mut Option<ElementPlace>) {
+    let to = moves
+        .iter()
+        .find(|f| f.selector == selector && Some(f.was) == *place);
+    if let Some(f) = to {
+        *place = Some(f.now);
+    }
+}
+
+/// An element's text before and after a [`Step`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextStep {
+    pub selector: String,
+    pub before: String,
+    pub after: String,
 }
 
 /// Undo and redo stacks of the edits made in this panel.
@@ -208,6 +249,12 @@ fn text_same(a: &str, b: &str) -> bool {
     a.trim() == b.trim()
 }
 
+/// `s` as the source check reads a text: runs of blanks are one space.
+#[must_use]
+pub fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn json_same(a: &str, b: &str) -> bool {
     match (
         serde_json::from_str::<serde_json::Value>(a),
@@ -243,6 +290,71 @@ pub fn refreshed(clean: &Drafts, typed: &Drafts, after: &Drafts) -> Drafts {
     }
 }
 
+/// What tells an element from another one its path may name later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Ident {
+    tag: String,
+    attrs: BTreeMap<String, String>,
+    text: String,
+    html: String,
+    place: Option<ElementPlace>,
+    /// The app wrote its style since: the `style` read next is its own.
+    restyled: bool,
+}
+
+impl Ident {
+    fn of(el: &SourceElementResponse) -> Self {
+        Self {
+            tag: el.tag.clone(),
+            attrs: el
+                .attributes
+                .iter()
+                .map(|a| (a.name.clone(), a.value.clone()))
+                .collect(),
+            text: one_line(&el.text),
+            html: el.outer_html.trim().to_owned(),
+            place: el.place,
+            restyled: false,
+        }
+    }
+
+    /// Whether `now`, read later at the same path, is this element. Text
+    /// alone does not say: most pages repeat a "Learn more".
+    fn is(&self, now: &Self) -> bool {
+        let name = |i: &Self, name: &str| i.attrs.get(name).cloned();
+        let named = |n: &str| name(self, n).is_some() && name(self, n) == name(now, n);
+        // Its own name says which one it is, wherever it is.
+        if !(named("data-od-id") || named("id"))
+            && !ElementPlace::same_element(self.place.as_ref(), now.place.as_ref())
+        {
+            return false;
+        }
+        if self.html == now.html {
+            return true;
+        }
+        if self.tag != now.tag {
+            return false;
+        }
+        for n in ["data-od-id", "id"] {
+            match (name(self, n), name(now, n)) {
+                (None, None) => {}
+                (was, is) => return was == is,
+            }
+        }
+        let style = |name: &str| self.restyled && name == "style";
+        let attrs = |i: &Self| -> BTreeMap<String, String> {
+            let mut attrs = i.attrs.clone();
+            attrs.retain(|name, _| !style(name));
+            attrs
+        };
+        self.text == now.text && attrs(self) == attrs(now)
+    }
+}
+
+/// How many earlier forms of an element [`DraftBook`] knows (Undo brings
+/// one back).
+const PAST: usize = 8;
+
 /// The drafts' bookkeeping across reads of the picked element: what each
 /// field held when it was last clean, that is read from the source or just
 /// written to it. Comparing with the source's own form instead kept a field
@@ -251,6 +363,10 @@ pub fn refreshed(clean: &Drafts, typed: &Drafts, after: &Drafts) -> Drafts {
 #[derive(Debug, Clone, Default)]
 pub struct DraftBook {
     clean: Option<Drafts>,
+    /// The element the drafts are typed for, as it is now.
+    ident: Ident,
+    /// As it was before the app's own writes.
+    past: Vec<Ident>,
 }
 
 impl DraftBook {
@@ -262,8 +378,106 @@ impl DraftBook {
             (Some(clean), true) => refreshed(clean, typed, &after),
             _ => after.clone(),
         };
+        if same && self.clean.is_some() && self.is_for(el) {
+            self.keep_past();
+        } else {
+            self.past.clear();
+        }
+        let was = self.ident.place.filter(|_| !self.past.is_empty());
         self.clean = Some(after);
+        self.ident = Ident::of(el);
+        if let (Some(was), Some(now)) = (was, self.ident.place) {
+            self.ident.place = Some(was.then(now));
+        }
         out
+    }
+
+    fn keep_past(&mut self) {
+        if self.past.last() != Some(&self.ident) {
+            self.past.push(self.ident.clone());
+        }
+        if self.past.len() > PAST {
+            self.past.remove(0);
+        }
+    }
+
+    /// The same element with the same content, read at another place (the
+    /// file changed around it).
+    pub fn moved(&mut self, place: ElementPlace) {
+        self.ident.place = Some(self.ident.place.map_or(place, |was| was.then(place)));
+    }
+
+    /// Where the element was when the drafts were typed, or since.
+    #[must_use]
+    pub fn place(&self) -> Option<ElementPlace> {
+        self.ident.place
+    }
+
+    /// The app wrote the file: the element of `selector` is where `moves`
+    /// says ([`follow_place`]).
+    pub fn follow(&mut self, moves: &[FollowedPlace], selector: &str) {
+        follow_place(moves, selector, &mut self.ident.place);
+    }
+
+    /// The tag of the element last read.
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        &self.ident.tag
+    }
+
+    /// Whether `el`, read at the picked element's path, is still the element
+    /// the drafts were typed for. A path names another one once a sibling
+    /// before it is added or deleted (#666). It is the same with the same
+    /// `data-od-id` or `id`; without one, with the same text and attributes,
+    /// at the same place when another element reads the same.
+    #[must_use]
+    pub fn is_for(&self, el: &SourceElementResponse) -> bool {
+        let now = Ident::of(el);
+        self.clean.is_none() || self.ident.is(&now) || self.past.iter().any(|was| was.is(&now))
+    }
+
+    /// The app wrote `edit` to the element: it reads so from now on. Not
+    /// when it read otherwise before: then it was another one's.
+    pub fn wrote(&mut self, edit: &SourceEdit) {
+        let only_style =
+            edit.text.is_none() && edit.attributes.is_empty() && edit.outer_html.is_none();
+        let expected = edit.expect_text.as_deref().map(one_line);
+        if !only_style && expected.is_some_and(|t| t != self.ident.text) {
+            return;
+        }
+        self.keep_past();
+        let ident = &mut self.ident;
+        if let Some(html) = &edit.outer_html {
+            html.trim().clone_into(&mut ident.html);
+            return;
+        }
+        if let Some(text) = &edit.text {
+            ident.text = one_line(text);
+        }
+        for (name, value) in &edit.attributes {
+            match value {
+                Some(v) => ident.attrs.insert(name.clone(), v.clone()),
+                None => ident.attrs.remove(name),
+            };
+        }
+        ident.restyled |= !edit.style.is_empty();
+    }
+
+    /// The text of the element at the drafts' path was changed in the page
+    /// from `before` to `text`: a text field with nothing typed follows, the
+    /// rest stays. An element that did not read `before` is another one.
+    pub fn retext(&mut self, typed: &mut Drafts, before: &str, text: &str) {
+        let Some(clean) = &mut self.clean else {
+            return;
+        };
+        if self.ident.text != one_line(before) {
+            return;
+        }
+        self.ident.text = one_line(text);
+        if text_same(&typed.text, &clean.text) {
+            text.clone_into(&mut typed.text);
+        }
+        text.clone_into(&mut clean.text);
     }
 
     /// True when `typed` holds a change not applied yet: a field differs
@@ -381,6 +595,7 @@ mod tests {
             outer_html: "<p>Fresh</p>".into(),
             text: "Fresh".into(),
             text_only: true,
+            place: None,
         }
     }
 
@@ -422,6 +637,7 @@ mod tests {
             outer_html: html.into(),
             text: text.into(),
             text_only: true,
+            place: None,
         }
     }
 
@@ -617,6 +833,8 @@ mod tests {
             label: format!("e{n}"),
             before: format!("v{n}"),
             after: format!("v{}", n + 1),
+            texts: Vec::new(),
+            followed: Vec::new(),
         };
         let mut h = History::default();
         assert!(h.to_undo().is_none() && h.to_redo().is_none());
@@ -672,5 +890,175 @@ mod tests {
             version_label(&[removed], "Delete element", Some(0)),
             "Delete element · slide 1"
         );
+    }
+
+    /// #666: a path names another element once a sibling is added or
+    /// deleted before it; what was typed for the first is not the other's.
+    #[test]
+    fn drafts_know_the_element_they_were_typed_for() {
+        let el = |tag: &str, attrs: &[(&str, &str)], text: &str| SourceElementResponse {
+            tag: tag.into(),
+            attributes: attrs.iter().map(|(n, v)| attr(n, v)).collect(),
+            outer_html: format!("<{tag} {attrs:?}>{text}</{tag}>"),
+            text: text.into(),
+            text_only: true,
+            place: None,
+        };
+        let book = |el: &SourceElementResponse| {
+            let mut b = DraftBook::default();
+            b.read(&Drafts::default(), el, true);
+            b
+        };
+        let second = book(&el("p", &[("class", "x")], "Second"));
+        assert!(second.is_for(&el("p", &[("class", "x")], "Second")));
+        assert!(!second.is_for(&el("p", &[("class", "x")], "Third")));
+        assert!(!second.is_for(&el("h2", &[("class", "x")], "Second")));
+        // Named: its text may change.
+        let named = book(&el("p", &[("data-od-id", "lead")], "Lead"));
+        assert!(named.is_for(&el("p", &[("data-od-id", "lead")], "New lead")));
+        assert!(!named.is_for(&el("p", &[("data-od-id", "note")], "Lead")));
+        assert!(!named.is_for(&el("p", &[], "Lead")), "named, then not");
+        // Links that read the same: their address says.
+        let more = |href: &str| el("a", &[("href", href)], "Learn more");
+        assert!(!book(&more("2.html")).is_for(&more("3.html")));
+        // Elements alike in all: their place says.
+        let price = |before, after, twin| SourceElementResponse {
+            place: Some(ElementPlace {
+                twin,
+                own: 7,
+                before,
+                after,
+            }),
+            ..el("p", &[], "10 USD")
+        };
+        assert!(
+            !book(&price(1, 2, true)).is_for(&price(3, 4, true)),
+            "both sides changed: not known"
+        );
+        assert!(
+            !book(&price(1, 2, true)).is_for(&price(3, 4, false)),
+            "also with the other one gone"
+        );
+        assert!(book(&price(1, 2, true)).is_for(&price(1, 4, true)));
+        assert!(book(&price(1, 2, true)).is_for(&price(3, 2, false)));
+        assert!(
+            book(&price(1, 2, false)).is_for(&price(3, 4, false)),
+            "no other like it"
+        );
+        // One of two alike when it was typed for, then the only one.
+        let mut only = book(&price(1, 2, true));
+        only.moved(price(1, 4, false).place.unwrap());
+        assert!(!only.is_for(&price(5, 6, false)));
+        // An image has no text: its attributes say.
+        let image = book(&el("img", &[("src", "a.png")], ""));
+        assert!(image.is_for(&el("img", &[("src", "a.png")], "")));
+        assert!(!image.is_for(&el("img", &[("src", "b.png")], "")));
+    }
+
+    /// The app's own write, and its Undo, do not make it another element.
+    #[test]
+    fn an_element_the_app_wrote_is_still_the_same() {
+        let el = |attrs: &[(&str, &str)], text: &str| SourceElementResponse {
+            tag: "a".into(),
+            attributes: attrs.iter().map(|(n, v)| attr(n, v)).collect(),
+            outer_html: format!("<a {attrs:?}>{text}</a>"),
+            text: text.into(),
+            text_only: true,
+            ..SourceElementResponse::default()
+        };
+        let old = el(&[("href", "a.html")], "Old");
+        let mut book = DraftBook::default();
+        let typed = book.read(&Drafts::default(), &old, false);
+        book.wrote(&SourceEdit {
+            text: Some(" New ".into()),
+            attributes: BTreeMap::from([("href".into(), Some("b.html".into()))]),
+            ..SourceEdit::default()
+        });
+        let new = el(&[("href", "b.html")], "New");
+        assert!(book.is_for(&new));
+        assert!(book.is_for(&old), "undone before it was read");
+        book.read(&typed, &new, true);
+        assert!(book.is_for(&old), "undone");
+        assert!(!book.is_for(&el(&[("href", "c.html")], "New")));
+        let styled = el(&[("href", "b.html"), ("style", "color: red")], "New");
+        assert!(!book.is_for(&styled));
+        book.wrote(&SourceEdit {
+            style: BTreeMap::from([("color".into(), Some("red".into()))]),
+            ..SourceEdit::default()
+        });
+        assert!(book.is_for(&styled));
+        book.wrote(&SourceEdit {
+            outer_html: Some("<b>x</b>\n".into()),
+            ..SourceEdit::default()
+        });
+        let html = SourceElementResponse {
+            tag: "b".into(),
+            outer_html: "<b>x</b>".into(),
+            ..SourceElementResponse::default()
+        };
+        assert!(book.is_for(&html));
+    }
+
+    #[test]
+    fn a_text_changed_in_the_page_keeps_the_other_changes_typed() {
+        let el = SourceElementResponse {
+            tag: "p".into(),
+            text: "Old".into(),
+            text_only: true,
+            ..element("x", None)
+        };
+        let mut book = DraftBook::default();
+        let mut typed = book.read(&Drafts::default(), &el, true);
+        typed.attrs = "{\"id\":\"x\"}".into();
+        book.retext(&mut typed, "Old", "New");
+        assert_eq!(typed.text, "New", "nothing typed there: it follows");
+        assert!(book.dirty(&typed), "the attributes are still to apply");
+        let now = SourceElementResponse {
+            text: "New".into(),
+            ..el
+        };
+        assert!(book.is_for(&now));
+        typed.text = "Mine".into();
+        book.retext(&mut typed, "New", "Newer");
+        assert_eq!(typed.text, "Mine");
+        // Another element is at that path: nothing of it is this one's.
+        book.retext(&mut typed, "Third", "Third retyped");
+        assert!(!book.is_for(&SourceElementResponse {
+            text: "Third retyped".into(),
+            outer_html: "<p>Third retyped</p>".into(),
+            ..now
+        }));
+    }
+
+    /// #675 review 3: a write of the app elsewhere, its undo and its redo.
+    #[test]
+    fn a_held_place_goes_with_the_apps_writes_and_back() {
+        let at = |before, twin| ElementPlace {
+            twin,
+            own: 7,
+            before,
+            after: 2,
+        };
+        let step = Step {
+            label: String::new(),
+            before: "v1".into(),
+            after: "v2".into(),
+            texts: Vec::new(),
+            followed: vec![FollowedPlace {
+                selector: "p".into(),
+                was: at(1, false),
+                now: at(9, true),
+            }],
+        };
+        let mut place = Some(at(1, false));
+        follow_place(&step.moves(false), "a", &mut place);
+        assert_eq!(place, Some(at(1, false)), "another element's");
+        follow_place(&step.moves(false), "p", &mut place);
+        assert_eq!(place, Some(at(9, true)));
+        follow_place(&step.moves(true), "p", &mut place);
+        assert_eq!(place, Some(at(1, true)), "told by its place for good");
+        let mut other = Some(at(5, true));
+        follow_place(&step.moves(false), "p", &mut other);
+        assert_eq!(other, Some(at(5, true)), "held at another place");
     }
 }

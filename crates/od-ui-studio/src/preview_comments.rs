@@ -509,10 +509,14 @@ pub fn unsent_files(drafts: &CommentDrafts) -> Vec<String> {
 
 impl StudioCtx {
     /// Files holding work that leaving would lose, sorted: a comment draft
-    /// not sent, a Manual edit change not applied. Tracks what it reads.
+    /// not sent, a change in the edit panel not applied, a style tried and
+    /// not written, a text being typed in the page. Tracks what it reads.
     pub(super) fn unsent_files(self) -> Vec<String> {
         let mut files = self.comment_drafts.with(unsent_files);
-        files.extend(self.tools.manual.unapplied_files(self.active().as_deref()));
+        let shown = self.active();
+        files.extend(self.tools.manual.unapplied_files(shown.as_deref()));
+        files.extend(shown.filter(|_| self.tools.overrides.with(|l| !l.is_empty())));
+        files.extend(self.tools.typing_file());
         files.sort();
         files.dedup();
         files

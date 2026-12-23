@@ -11,9 +11,9 @@
 //!
 //! Who outlines the preview: Find, from "Show in preview" until another
 //! file is shown or the panel closes (then it takes its outline off). The
-//! Comments tab and Inspect are closed first (the tab outlines its own
-//! comment again on each new page); with Manual edit on, the element is
-//! picked in Manual edit instead, which then owns the outline.
+//! Comments tab is closed first (it outlines its own comment again on
+//! each new page); with edit mode on, the element is picked in its panel
+//! instead, which then owns the outline.
 
 use super::icons::{Glyph, icon};
 use super::preview_tools::Tool;
@@ -152,11 +152,10 @@ impl StudioCtx {
     }
 
     /// Shows `path` rendered and outlines `selector` in it once its frame
-    /// is there: Find's own outline, or Manual edit's pick when it is on.
+    /// is there: Find's own outline, or the edit panel's pick in edit mode.
     /// Only an element that holds the match `text` is outlined.
     pub(super) fn show_found(self, path: &str, selector: &str, text: &str) {
-        let tool = self.tools.tool.get_untracked();
-        if matches!(tool, Some(Tool::Comments | Tool::Inspect)) {
+        if self.tools.tool.get_untracked() == Some(Tool::Comments) {
             self.set_tool(None);
         }
         let shown_now =
@@ -259,7 +258,7 @@ pub fn FindPanel(ctx: StudioCtx) -> impl IntoView {
         if mark.after == Some(rev) {
             return;
         }
-        if ctx.tools.tool.get_untracked() == Some(Tool::Manual) {
+        if ctx.tools.tool.get_untracked() == Some(Tool::Edit) {
             find.mark.set(None);
             ctx.manual_select_found(&mark.selector, &mark.text);
             return;

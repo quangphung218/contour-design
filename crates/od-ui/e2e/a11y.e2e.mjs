@@ -45,12 +45,11 @@ async function until(fn, label, timeout = 15_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// Some of the preview's tools wait behind zoom ▾ and ⋯ (designer audit
 // 30/11): `openTool` opens the menu that holds `id` unless it is open,
 // `pickTool` clicks it there, `toolAttr` reads it and closes the menu
 // again (its scrim takes the clicks while it is open).
 const TOOL_MENUS = {
-  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
   'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
 };
 async function openTool(scope, id) {
@@ -898,14 +897,14 @@ try {
     await page.keyboard.press('ArrowRight');
     assert.ok(await tabs.nth(1).evaluate((t) => t === document.activeElement));
   });
-  await check('Inspect: panel takes focus, transparent shows a checker', async () => {
-    await pickTool(page, 'inspect-mode');
+  await check('Edit: panel takes focus, transparent shows a checker', async () => {
+    await pickTool(page, 'edit-mode');
     await page.getByTestId('tool-panel').waitFor();
     await until(() => page.getByTestId('tool-panel').evaluate((p) => p.contains(document.activeElement)), 'focus in the tool panel', 3000);
     await preview(page).locator('#title').click();
-    const swatch = page.getByTestId('inspect-background-color-picker');
+    const swatch = page.getByTestId('manual-style-background-color-picker');
     await until(async () => /transparent/.test(await swatch.getAttribute('class')), 'checker swatch', 5000);
-    await shot(page, 'inspect-1440-light');
+    await shot(page, 'edit-1440-light');
     // The side chat button (the chat hidden, #566) moves beside the tool
     // panel, still on top.
     await page.getByTestId('conversation-menu').click();
@@ -926,7 +925,7 @@ try {
     assert.ok(await onTop(fab), 'side chat button is covered');
     // A narrow preview: History lies over its right side.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await pickTool(page, 'inspect-mode');
+    await pickTool(page, 'edit-mode');
     await page.getByTestId('tool-panel').waitFor({ state: 'detached' });
     await toggleHistory(page);
     await page.getByTestId('versions').waitFor();
@@ -941,8 +940,8 @@ try {
   // 1024: the tool panel sits under the page, the title stays clickable.
   page = await newPage(1024, 768, 'light');
   await openStudio(page);
-  await check('1024: Edit element panel leaves the page clickable', async () => {
-    await pickTool(page, 'manual-edit-mode');
+  await check('1024: the edit panel leaves the page clickable', async () => {
+    await pickTool(page, 'edit-mode');
     await preview(page).locator('#title').click();
     await page.getByTestId('tool-panel').waitFor();
     await sleep(400);

@@ -52,12 +52,11 @@ async function until(fn, label, timeout = 20_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// Some of the preview's tools wait behind zoom ▾ and ⋯ (designer audit
 // 30/11): `openTool` opens the menu that holds `id` unless it is open,
 // `pickTool` clicks it there, `toolAttr` reads it and closes the menu
 // again (its scrim takes the clicks while it is open).
 const TOOL_MENUS = {
-  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
   'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
 };
 async function openTool(scope, id) {
