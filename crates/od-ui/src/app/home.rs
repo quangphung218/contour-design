@@ -171,27 +171,29 @@ pub fn Home() -> impl IntoView {
     // address, so the same pick made again is a change again.
     let query = use_query_map();
     let wanted = Memo::new(move |_| query.with(|q| q.get("template")).filter(|v| !v.is_empty()));
-    let clean_address = navigate.clone();
-    Effect::new(move |_| {
-        let Some(id) = wanted.get() else {
-            return;
-        };
-        let Some(list) = templates.get() else {
-            return;
-        };
-        let find = |id: &str| list.iter().find(|s| s.info.id == id);
-        // The key of an output type Home no longer has: its template.
-        if let Some(s) = find(&id).or_else(|| find(replacement_template(&id)?)) {
-            start_from(s, chip_for_template(s));
+    Effect::new({
+        let navigate = navigate.clone();
+        move |_| {
+            let Some(id) = wanted.get() else {
+                return;
+            };
+            let Some(list) = templates.get() else {
+                return;
+            };
+            let find = |id: &str| list.iter().find(|s| s.info.id == id);
+            // The key of an output type Home no longer has: its template.
+            if let Some(s) = find(&id).or_else(|| find(replacement_template(&id)?)) {
+                start_from(s, chip_for_template(s));
+            }
+            navigate(
+                "/",
+                NavigateOptions {
+                    replace: true,
+                    scroll: false,
+                    ..NavigateOptions::default()
+                },
+            );
         }
-        clean_address(
-            "/",
-            NavigateOptions {
-                replace: true,
-                scroll: false,
-                ..NavigateOptions::default()
-            },
-        );
     });
     // A card: picked, or put back when it was the one picked.
     let pick_card = Callback::new(move |s: SkillSummary| {

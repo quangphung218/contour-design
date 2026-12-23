@@ -48,7 +48,7 @@ const KEPT: &[Kept] = &[
     (
         "app/palette.rs",
         "CommandPalette",
-        3,
+        4,
         "the palette is outside `<Routes>`: the page it leaves holds no listener of the \
          click or key, and the palette closes itself on the next task",
     ),
@@ -67,7 +67,13 @@ const KEPT: &[Kept] = &[
     ),
     ("app/ds_page.rs", "DsDetail", 1, AFTER_AWAIT),
     ("app/home.rs", "FromFolderForm", 1, AFTER_AWAIT),
-    ("app/home.rs", "Home", 1, AFTER_AWAIT),
+    (
+        "app/home.rs",
+        "Home",
+        2,
+        "the new project's Studio, after an `await`; and an effect that takes `?template=` \
+         out of the address once applied: Home stays",
+    ),
     ("app/home.rs", "HomeActions", 1, AFTER_AWAIT),
     ("app/media_page.rs", "LibraryView", 1, AFTER_AWAIT),
     ("app/new_project.rs", "NewProjectPanel", 1, AFTER_AWAIT),
