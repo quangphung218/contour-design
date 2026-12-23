@@ -6,7 +6,8 @@
 use crate::i18n::T;
 use crate::intent::{in_locale, template_name};
 use crate::mention::{translated, words_of};
-use od_contracts::SkillSummary;
+use od_contracts::text_fold::fold;
+use od_contracts::{SkillSummary, TemplateType};
 
 /// What a template is for; the chips above Home's grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -242,6 +243,36 @@ pub fn card_name(s: &SkillSummary) -> String {
         .unwrap_or_else(|| template_name(s))
 }
 
+/// The name of a template's own type (Wireframe, Document, WebGL), which
+/// Home offered as an output type before #665.
+#[must_use]
+pub fn type_label(s: &SkillSummary) -> Option<T> {
+    TemplateType::of(&s.info).map(|k| match k {
+        TemplateType::Wireframe => T::ChipWireframe,
+        TemplateType::Document => T::ChipDocument,
+        TemplateType::WebGl => T::ChipWebGl,
+    })
+}
+
+/// A template's row in the command palette: its type, unless the name says
+/// it already, then the name on its card.
+#[must_use]
+pub fn palette_label(s: &SkillSummary) -> String {
+    let name = card_name(s);
+    match type_label(s).map(crate::i18n::t) {
+        Some(kind) if !fold(&name).contains(&fold(kind)) => format!("{kind} · {name}"),
+        _ => name,
+    }
+}
+
+/// What the command palette finds a template by: its row, its type and
+/// its id ("hyperframes" is the id of "HTML video composition").
+#[must_use]
+pub fn palette_words(s: &SkillSummary) -> String {
+    let kind = type_label(s).map(crate::i18n::t).unwrap_or_default();
+    format!("{} {kind} {}", card_name(s), s.info.id)
+}
+
 /// The long display name a short name stands in for, shown under it.
 /// `None` when the card already shows the display name.
 #[must_use]
@@ -291,8 +322,8 @@ pub fn purposes_of(s: &SkillSummary) -> Vec<Purpose> {
 }
 
 /// Every word of `query` is in the template's names, description, tags,
-/// category, Industry or the labels of the purposes it is filed under, in
-/// the UI's language ("báo cáo" finds the report templates, #448), any
+/// category, Industry, its type ([`type_label`]) or the labels of the
+/// purposes it is filed under, in the UI's language ("báo cáo" finds the report templates, #448), any
 /// order, as a word start. An empty query matches everything.
 #[must_use]
 pub fn matches_query(s: &SkillSummary, query: &str) -> bool {
@@ -312,6 +343,10 @@ pub fn matches_query_with(s: &SkillSummary, query: &str, labels: &[&str]) -> boo
     for p in purposes_of(s) {
         text.push(' ');
         text.push_str(crate::i18n::t(p.label_key()));
+    }
+    if let Some(kind) = type_label(s) {
+        text.push(' ');
+        text.push_str(crate::i18n::t(kind));
     }
     for label in labels {
         text.push(' ');
@@ -407,6 +442,52 @@ mod tests {
             v["shortName"] = serde_json::json!({"en": s, "vi": format!("{s} (vi)")});
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    /// Wireframe, Document and WebGL are found by the name they had as an
+    /// output type, in the UI's language, on the Templates page and in the
+    /// palette (#665).
+    #[test]
+    fn a_removed_type_finds_its_templates_by_name() {
+        use crate::i18n::{Locale, set_locale};
+        let page = |id: &str, name: &str| {
+            let mut s = tpl(id, name, None, &[]);
+            s.info.mode = od_contracts::SkillMode::Prototype;
+            s.info.description = String::new();
+            s
+        };
+        let docs = page("docs-page", "Documentation page");
+        let spec = page("pm-spec", "Product spec (PRD)");
+        let mut globe = page("webgl-data-globe", "Data globe with routes");
+        globe.info.category = Some("webgl".into());
+        let mut wire = page("wireframe-sketch", "Hand-drawn wireframe");
+        wire.info.fidelity = Some(od_contracts::Fidelity::Wireframe);
+        let mut film = page("hyperframes", "HTML video composition");
+        film.info.mode = od_contracts::SkillMode::Video;
+        let found = |s: &SkillSummary, q: &str| {
+            assert!(matches_query(s, q), "Templates: {q} misses {}", s.info.id);
+            assert!(
+                crate::fuzzy::contains_words(q, &palette_words(s)),
+                "palette: {q} misses {}",
+                s.info.id
+            );
+        };
+        set_locale(Locale::En);
+        found(&docs, "document");
+        found(&spec, "document");
+        found(&globe, "webgl");
+        found(&wire, "Wireframe");
+        found(&film, "HyperFrames");
+        assert_eq!(palette_label(&globe), "WebGL · Data globe with routes");
+        assert_eq!(palette_label(&wire), "Hand-drawn wireframe");
+        assert_eq!(palette_label(&docs), "Documentation page");
+        assert_eq!(palette_label(&film), "HTML video composition");
+        set_locale(Locale::Vi);
+        found(&docs, "tài liệu");
+        found(&spec, "tai lieu");
+        assert_eq!(palette_label(&docs), "Tài liệu · Documentation page");
+        set_locale(Locale::En);
+        assert!(!matches_query(&globe, "wireframe"));
     }
 
     #[test]

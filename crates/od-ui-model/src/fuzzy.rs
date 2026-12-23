@@ -66,6 +66,15 @@ pub fn words(query: &str, label: &str) -> Option<i64> {
     Some(score(&joined, label).unwrap_or(0))
 }
 
+/// Whether every word of `query` is in `text`, case and diacritics aside.
+/// No initials ([`words`]): for a long list the user did not ask for by
+/// name, where two letters would find half of it.
+#[must_use]
+pub fn contains_words(query: &str, text: &str) -> bool {
+    let text = fold(text);
+    query.split_whitespace().all(|w| text.contains(&fold(w)))
+}
+
 /// `paths` filtered and ordered for `query`. Files in `recent` (most recent
 /// first) rank above others; with a query they get a bonus instead.
 #[must_use]

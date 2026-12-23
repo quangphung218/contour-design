@@ -163,10 +163,10 @@ try {
   assert.ok(brandStep);
   results.onboardingBrand = 'ok';
 
-  // 2. Home for a new user (#567): the brief box and its examples, no
+  // 2. Home for a new user (#567): the brief box and its template cards, no
   // "Recommended for you" strip competing with it, no tabs, and no recent
   // row (no heading over an empty space) while there is no project.
-  await page.getByTestId('example-prompt').first().waitFor();
+  await page.getByTestId('home-template').first().waitFor();
   assert.equal(await page.getByTestId('recommended').count(), 0, 'a second "start creating" next to the composer');
   assert.equal(await page.getByTestId('home-tabs').count(), 0, 'no Designs / Templates tabs');
   assert.equal((await api('/api/projects')).projects.length, 0, 'no project yet');
@@ -174,12 +174,12 @@ try {
   const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/projects');
   await page.reload();
   await listed;
-  await page.getByTestId('example-prompt').first().waitFor();
+  await page.getByTestId('home-template').first().waitFor();
   assert.equal(await page.getByTestId('recent-projects').count(), 0, 'no recent row with no project');
   // A tab remembered from before #567 changes nothing.
   await page.evaluate(() => localStorage.setItem('od.home.tab', 'designs'));
   await page.reload();
-  await page.getByTestId('example-prompt').first().waitFor();
+  await page.getByTestId('home-template').first().waitFor();
   assert.equal(await page.getByTestId('recent-projects').count(), 0);
   await page.getByTestId('brief').fill('');
   await shot('home-new-user');

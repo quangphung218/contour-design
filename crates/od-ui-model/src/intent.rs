@@ -3,7 +3,8 @@
 
 use crate::i18n::{T, t};
 use od_contracts::{
-    CreateProjectRequest, FilmFormat, ProjectKind, ProjectMetadata, SkillMode, SkillSummary,
+    CreateProjectRequest, FilmFormat, Platform, ProjectKind, ProjectMetadata, SkillMode,
+    SkillSummary, TemplateType,
 };
 use serde_json::{Map, Value, json};
 
@@ -15,16 +16,12 @@ const NAME_CHARS: usize = 60;
 pub enum Chip {
     Prototype,
     WebClone,
-    Wireframe,
     MobileApp,
     Deck,
-    Document,
     Image,
     Video,
     Audio,
     Motion,
-    HyperFrames,
-    WebGl,
 }
 
 /// What the Home media picker asks for a chip.
@@ -71,35 +68,26 @@ pub fn nearest_aspect(width: u32, height: u32) -> Option<&'static str> {
 }
 
 impl Chip {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 8] = [
         Self::Prototype,
         Self::Deck,
-        Self::Motion,
-        Self::Image,
-        Self::WebClone,
-        Self::Wireframe,
         Self::MobileApp,
-        Self::Document,
+        Self::Motion,
+        Self::WebClone,
+        Self::Image,
         Self::Video,
         Self::Audio,
-        Self::HyperFrames,
-        Self::WebGl,
     ];
     /// Shown in the row; the rest sit under "More".
-    pub const PRIMARY: [Self; 4] = [Self::Prototype, Self::Deck, Self::Motion, Self::Image];
+    pub const PRIMARY: [Self; 4] = [Self::Prototype, Self::Deck, Self::MobileApp, Self::Motion];
 
     #[must_use]
     pub fn mode(self) -> SkillMode {
         match self {
-            Self::Prototype
-            | Self::WebClone
-            | Self::Wireframe
-            | Self::MobileApp
-            | Self::Document
-            | Self::WebGl => SkillMode::Prototype,
+            Self::Prototype | Self::WebClone | Self::MobileApp => SkillMode::Prototype,
             Self::Deck => SkillMode::Deck,
             Self::Image => SkillMode::Image,
-            Self::Video | Self::Motion | Self::HyperFrames => SkillMode::Video,
+            Self::Video | Self::Motion => SkillMode::Video,
             Self::Audio => SkillMode::Audio,
         }
     }
@@ -111,7 +99,6 @@ impl Chip {
             SkillMode::Image => ProjectKind::Image,
             SkillMode::Video => ProjectKind::Video,
             SkillMode::Audio => ProjectKind::Audio,
-            _ if self == Self::Document => ProjectKind::Other,
             _ => ProjectKind::Prototype,
         }
     }
@@ -122,16 +109,12 @@ impl Chip {
         match self {
             Self::Prototype => "prototype",
             Self::WebClone => "web-clone",
-            Self::Wireframe => "wireframe",
             Self::MobileApp => "mobile-app",
             Self::Deck => "deck",
-            Self::Document => "document",
             Self::Image => "image",
             Self::Video => "video",
             Self::Audio => "audio",
             Self::Motion => "motion-design",
-            Self::HyperFrames => "hyperframes",
-            Self::WebGl => "webgl",
         }
     }
 
@@ -140,14 +123,10 @@ impl Chip {
         match self {
             Self::Prototype | Self::Deck | Self::Video => &[],
             Self::WebClone => &["web-clone"],
-            Self::Wireframe => &["wireframe-sketch", "wireframe-greybox"],
             Self::MobileApp => &["mobile-app", "wireframe-mobile-flow"],
-            Self::Document => &["doc", "docs-page"],
             Self::Image => &["imagegen", "imagen"],
             Self::Audio => &["speech", "venice-audio-speech"],
             Self::Motion => &["motion-design", "video-hyperframes"],
-            Self::HyperFrames => &["video-hyperframes"],
-            Self::WebGl => &["webgl-experience"],
         }
     }
 
@@ -156,21 +135,14 @@ impl Chip {
     pub fn intent(self) -> Option<&'static str> {
         match self {
             Self::WebClone => Some("web-clone"),
-            Self::Wireframe => Some("wireframe"),
             Self::MobileApp => Some("mobile-app"),
-            Self::Document => Some("document"),
             Self::Motion => Some("motion-design"),
-            Self::WebGl => Some("webgl-experience"),
             _ => None,
         }
     }
 
     fn fidelity(self) -> Option<&'static str> {
-        match self {
-            Self::WebClone => Some("high-fidelity"),
-            Self::Wireframe => Some("wireframe"),
-            _ => None,
-        }
+        (self == Self::WebClone).then_some("high-fidelity")
     }
 
     fn platform(self) -> Option<&'static str> {
@@ -203,7 +175,7 @@ impl Chip {
                 model: Some("video"),
                 ..none
             }),
-            Self::Motion | Self::HyperFrames => Some(MediaSpec {
+            Self::Motion => Some(MediaSpec {
                 aspect: true,
                 durations: VIDEO_SECONDS,
                 ..none
@@ -240,7 +212,7 @@ impl MediaOptions {
         };
         let duration = match chip {
             Chip::Video => Some(5),
-            Chip::Audio | Chip::Motion | Chip::HyperFrames => Some(10),
+            Chip::Audio | Chip::Motion => Some(10),
             _ => None,
         };
         Self {
@@ -341,33 +313,13 @@ impl MediaOptions {
         if let Some(k) = &self.audio_kind {
             extra.insert("audioKind".to_owned(), json!(k));
         }
-        if matches!(chip, Chip::Motion | Chip::HyperFrames) {
+        if chip == Chip::Motion {
             extra.insert("videoModel".to_owned(), json!("hyperframes-html"));
         }
     }
 }
 
 impl Chip {
-    /// Example prompts under the composer (the original's
-    /// `HOME_PROMPT_EXAMPLES`).
-    #[must_use]
-    pub fn examples(self) -> &'static [T] {
-        match self {
-            Self::Prototype => &[T::ExPrototype1, T::ExPrototype2, T::ExPrototype3],
-            Self::WebClone => &[T::ExWebClone1],
-            Self::Wireframe => &[T::ExWireframe1, T::ExWireframe2, T::ExWireframe3],
-            Self::MobileApp => &[T::ExMobile1, T::ExMobile2, T::ExMobile3],
-            Self::Deck => &[T::ExDeck1, T::ExDeck2, T::ExDeck3],
-            Self::Document => &[T::ExDocument1, T::ExDocument2, T::ExDocument3],
-            Self::Image => &[T::ExImage1, T::ExImage2, T::ExImage3],
-            Self::Video => &[T::ExVideo1, T::ExVideo2, T::ExVideo3],
-            Self::Audio => &[T::ExAudio1, T::ExAudio2, T::ExAudio3],
-            Self::Motion => &[T::ExMotion1, T::ExMotion2],
-            Self::HyperFrames => &[T::ExHyperFrames1, T::ExHyperFrames2],
-            Self::WebGl => &[T::ExWebGl1, T::ExWebGl2],
-        }
-    }
-
     /// What Home's title says it creates, with its article ("a slide
     /// deck", "an image"): the chip's entry in `HomeTitleNouns`, else its
     /// label in lower case.
@@ -376,16 +328,12 @@ impl Chip {
         let at = match self {
             Self::Prototype => 0,
             Self::WebClone => 1,
-            Self::Wireframe => 2,
-            Self::MobileApp => 3,
-            Self::Deck => 4,
-            Self::Document => 5,
-            Self::Image => 6,
-            Self::Video => 7,
-            Self::Audio => 8,
-            Self::Motion => 9,
-            Self::HyperFrames => 10,
-            Self::WebGl => 11,
+            Self::MobileApp => 2,
+            Self::Deck => 3,
+            Self::Image => 4,
+            Self::Video => 5,
+            Self::Audio => 6,
+            Self::Motion => 7,
         };
         t(T::HomeTitleNouns)
             .split(',')
@@ -401,16 +349,12 @@ impl Chip {
         match self {
             Self::Prototype => T::ChipPrototype,
             Self::WebClone => T::ChipWebClone,
-            Self::Wireframe => T::ChipWireframe,
             Self::MobileApp => T::ChipMobileApp,
             Self::Deck => T::ChipDeck,
-            Self::Document => T::ChipDocument,
             Self::Image => T::ChipImage,
             Self::Video => T::ChipVideo,
             Self::Audio => T::ChipAudio,
             Self::Motion => T::ChipMotion,
-            Self::HyperFrames => T::ChipHyperFrames,
-            Self::WebGl => T::ChipWebGl,
         }
     }
 }
@@ -495,26 +439,143 @@ pub fn shown_name(info: &od_contracts::SkillInfo) -> String {
         .unwrap_or(words)
 }
 
-/// The chip a template opens under (`/?template=<id>`): a deck under
-/// Deck, a film under Motion (its skill and intent run the render), any
-/// page under Prototype. The chip must list the template
-/// ([`templates_for`]), or the composer drops it.
+/// The chip a template opens under (`/?template=<id>`, the palette): a
+/// deck under Deck, a film under Motion (its skill and intent run the
+/// render), a clip a media model films under Video, a phone page under Mobile app, any other page under Prototype.
+/// The chip must list the template ([`templates_for`]), or the composer
+/// drops it.
 #[must_use]
-pub fn chip_for_template(mode: SkillMode) -> Chip {
-    match mode {
+pub fn chip_for_template(s: &SkillSummary) -> Chip {
+    match s.info.mode {
         SkillMode::Deck => Chip::Deck,
+        SkillMode::Video if s.info.id == CLIP_TEMPLATE => Chip::Video,
         SkillMode::Video => Chip::Motion,
+        SkillMode::Image => Chip::Image,
+        SkillMode::Audio => Chip::Audio,
+        _ if s.info.platform == Some(Platform::Mobile) => Chip::MobileApp,
         _ => Chip::Prototype,
     }
 }
 
-/// Templates offered for a chip (same mode), featured first, then by the
-/// name on the card ([`crate::template_find::card_name`]).
+/// The template that stands in for an output type Home no longer offers
+/// (#665), by the type's old key or the `metadata.intent` it saved.
+#[must_use]
+pub fn replacement_template(old: &str) -> Option<&'static str> {
+    match old {
+        "wireframe" => Some("wireframe-sketch"),
+        "document" => Some("docs-page"),
+        "webgl" | "webgl-experience" => Some("webgl-experience"),
+        "hyperframes" => Some("hyperframes"),
+        _ => None,
+    }
+}
+
+/// Whether `brief` is still the sample text of one of `templates`, as a
+/// pick put it in the box: the next pick may replace it. Read from the text
+/// itself, as the brief is kept when Home is left (`localStorage`).
+#[must_use]
+pub fn is_sample(brief: &str, templates: &[SkillSummary]) -> bool {
+    !brief.trim().is_empty() && templates.iter().any(|t| t.info.example_prompt == brief)
+}
+
+/// Template cards on Home for a user with projects, and for one with none.
+pub const CARDS: usize = 4;
+pub const CARDS_NEW_USER: usize = 12;
+
+/// The one video template a media model films. The others are pages
+/// rendered to MP4: Motion's.
+const CLIP_TEMPLATE: &str = "video-shortform";
+
+impl Chip {
+    /// The templates Home shows first for this type, best first; the
+    /// others of the type come after them.
+    fn first_cards(self) -> &'static [&'static str] {
+        match self {
+            Self::Prototype => &[
+                "saas-landing",
+                "landing-tea-subscription",
+                "landing-architecture-studio",
+                "landing-riso-bike-coop",
+                "dashboard",
+                "docs-page",
+                "wireframe-greybox",
+                "webgl-experience",
+                "pricing-page",
+                "landing-farm-box",
+                "blog-post",
+                "kanban-board",
+            ],
+            Self::Deck => &[
+                "deck-menu-cards",
+                "deck-museum-wall",
+                "deck-field-notebook",
+                "deck-transit-lines",
+                "deck-moodboard-tape",
+                "deck-type-specimen",
+                "deck-departure-board",
+                "deck-star-chart",
+                "deck-lab-notebook",
+                "deck-match-report",
+                "deck-member-ledger",
+                "deck-clinic-flow",
+            ],
+            Self::MobileApp => &[
+                "mobile-app",
+                "mobile-onboarding",
+                "gamified-app",
+                "wireframe-mobile-flow",
+            ],
+            // Films with something to see at any moment of their loop.
+            Self::Motion => &[
+                "motion-kinetic-type",
+                "motion-app-feature-tour",
+                "motion-channel-intro",
+                "motion-countdown",
+            ],
+            Self::WebClone | Self::Image | Self::Video | Self::Audio => &[],
+        }
+    }
+
+    /// Whether Home offers `t` as a card for this type. Narrower than the
+    /// picker ([`templates_for`]), which lists every template of the mode.
+    /// A website clone starts from its address, not from a template.
+    fn offers(self, t: &SkillSummary) -> bool {
+        match self {
+            Self::WebClone => false,
+            _ => chip_for_template(t) == self || self.first_cards().contains(&t.info.id.as_str()),
+        }
+    }
+}
+
+/// The template cards Home shows for `chip`, at most `max`: the chosen
+/// ones first, then those with a picture.
+#[must_use]
+pub fn home_cards(chip: Chip, templates: &[SkillSummary], max: usize) -> Vec<SkillSummary> {
+    let first = chip.first_cards();
+    let mut out: Vec<SkillSummary> = templates_for(chip, templates)
+        .into_iter()
+        .filter(|t| chip.offers(t))
+        .collect();
+    // Stable: the rest keeps the order of the picker.
+    out.sort_by_key(|t| {
+        let at = first.iter().position(|id| *id == t.info.id);
+        (at.unwrap_or(first.len()), !t.has_example)
+    });
+    out.truncate(max);
+    out
+}
+
+/// Templates offered for a chip (same mode; a `template`-mode page counts
+/// as a prototype), featured first, then by the name on the card
+/// ([`crate::template_find::card_name`]).
 #[must_use]
 pub fn templates_for(chip: Chip, templates: &[SkillSummary]) -> Vec<SkillSummary> {
+    let of_chip = |mode: SkillMode| {
+        mode == chip.mode() || (mode == SkillMode::Template && chip.mode() == SkillMode::Prototype)
+    };
     let mut out: Vec<SkillSummary> = templates
         .iter()
-        .filter(|t| t.info.mode == chip.mode())
+        .filter(|t| of_chip(t.info.mode))
         .cloned()
         .collect();
     out.sort_by_cached_key(|t| {
@@ -585,18 +646,31 @@ impl HomeIntent {
                 .or_else(|| home_skill(self.chip, skills)),
             design_system_id: self.design_system_id.clone(),
             pending_prompt: Some(self.brief.trim().to_owned()).filter(|p| !p.is_empty()),
-            metadata: Some(self.metadata()),
+            metadata: Some(self.metadata(skills)),
             ..CreateProjectRequest::default()
         }
     }
 
-    fn metadata(&self) -> ProjectMetadata {
+    /// A template with a type of its own ([`TemplateType`]) says what the
+    /// project is; the chip does for any other. A website clone stays one
+    /// whatever it starts from, and a mobile app keeps its platform.
+    fn metadata(&self, skills: &[SkillSummary]) -> ProjectMetadata {
         let mut extra = Map::new();
         self.media.write(self.chip, &mut extra);
+        let typed = self
+            .template_id
+            .as_ref()
+            .and_then(|id| skills.iter().find(|s| s.info.id == *id))
+            .and_then(|s| TemplateType::of(&s.info))
+            .filter(|_| self.chip != Chip::WebClone);
+        let (kind, intent, fidelity) = match typed {
+            Some(k) => (k.kind(), Some(k.intent()), k.fidelity()),
+            None => (self.chip.kind(), self.chip.intent(), self.chip.fidelity()),
+        };
         ProjectMetadata {
-            kind: Some(self.chip.kind()),
-            intent: self.chip.intent().map(str::to_owned),
-            fidelity: self.chip.fidelity().map(str::to_owned),
+            kind: Some(kind),
+            intent: intent.map(str::to_owned),
+            fidelity: fidelity.map(str::to_owned),
             platform: self.chip.platform().map(str::to_owned),
             linked_dirs: self.linked_dirs.clone(),
             extra,
@@ -616,7 +690,7 @@ mod tests {
         set_locale(Locale::En);
         assert_eq!(Chip::Deck.title_noun(), "a slide deck");
         assert_eq!(Chip::Image.title_noun(), "an image");
-        assert_eq!(Chip::WebGl.title_noun(), "a WebGL scene");
+        assert_eq!(Chip::Motion.title_noun(), "a motion graphic");
         set_locale(Locale::Vi);
         assert_eq!(Chip::Deck.title_noun(), "slide deck");
         set_locale(Locale::En);
@@ -779,17 +853,17 @@ mod tests {
     fn chips_pick_their_own_skill_and_metadata() {
         let skills = vec![
             skill("proto", "prototype", None, &[]),
-            skill("wireframe-sketch", "prototype", None, &[]),
+            skill("mobile-app", "prototype", None, &[]),
             skill("video-hyperframes", "video", None, &[]),
         ];
         assert_eq!(
-            default_skill(Chip::Wireframe, &skills).as_deref(),
-            Some("wireframe-sketch")
+            default_skill(Chip::MobileApp, &skills).as_deref(),
+            Some("mobile-app")
         );
-        // Missing preferred skill: the mode's default.
+        // Missing preferred skill: the mode's default (first by id).
         assert_eq!(
-            default_skill(Chip::WebGl, &skills).as_deref(),
-            Some("proto")
+            default_skill(Chip::WebClone, &skills).as_deref(),
+            Some("mobile-app")
         );
         let intent = HomeIntent {
             brief: "Logo sting".into(),
@@ -809,14 +883,224 @@ mod tests {
             Value::Object(meta.extra),
             json!({ "videoAspect": "16:9", "videoLength": 10, "videoModel": "hyperframes-html" })
         );
-        let doc = HomeIntent {
-            chip: Chip::Document,
-            media: MediaOptions::defaults(Chip::Document),
-            ..intent
+    }
+
+    /// Each of the 8 types makes the project it made before #665.
+    #[test]
+    fn each_type_makes_the_same_project_as_before() {
+        let skills = vec![
+            skill("web-clone", "prototype", None, &[]),
+            skill("mobile-app", "prototype", None, &[]),
+            skill("motion-design", "video", None, &[]),
+            skill("imagegen", "image", None, &[]),
+            skill("speech", "audio", None, &[]),
+        ];
+        let made = |chip: Chip| {
+            let req = HomeIntent {
+                brief: "Tea shop".into(),
+                chip,
+                design_system_id: None,
+                template_id: None,
+                media: MediaOptions::defaults(chip),
+                linked_dirs: Vec::new(),
+            }
+            .create_request(&skills);
+            json!({ "skill": req.skill_id, "meta": req.metadata })
         };
-        let meta = doc.create_request(&skills).metadata.unwrap_or_default();
-        assert_eq!(meta.kind, Some(ProjectKind::Other));
-        assert!(meta.extra.is_empty());
+        let want = [
+            (
+                Chip::Prototype,
+                json!({"skill": null, "meta": {"kind": "prototype"}}),
+            ),
+            (Chip::Deck, json!({"skill": null, "meta": {"kind": "deck"}})),
+            (
+                Chip::MobileApp,
+                json!({"skill": "mobile-app", "meta": {"kind": "prototype", "intent": "mobile-app",
+                    "platform": "mobile"}}),
+            ),
+            (
+                Chip::Motion,
+                json!({"skill": "motion-design", "meta": {"kind": "video", "intent": "motion-design",
+                    "videoAspect": "16:9", "videoLength": 10, "videoModel": "hyperframes-html"}}),
+            ),
+            (
+                Chip::WebClone,
+                json!({"skill": "web-clone", "meta": {"kind": "prototype", "intent": "web-clone",
+                    "fidelity": "high-fidelity"}}),
+            ),
+            (
+                Chip::Image,
+                json!({"skill": "imagegen", "meta": {"kind": "image", "imageAspect": "16:9",
+                    "imageResolution": "2k"}}),
+            ),
+            (
+                Chip::Video,
+                json!({"skill": null, "meta": {"kind": "video", "videoAspect": "16:9",
+                    "videoResolution": "2k", "videoLength": 5}}),
+            ),
+            (
+                Chip::Audio,
+                json!({"skill": "speech", "meta": {"kind": "audio", "audioDuration": 10,
+                    "audioKind": "speech"}}),
+            ),
+        ];
+        assert_eq!(want.each_ref().map(|(c, _)| *c), Chip::ALL);
+        for (chip, want) in want {
+            assert_eq!(made(chip), want, "{chip:?}");
+        }
+    }
+
+    /// The bundled templates, as `GET /api/design-templates` files them.
+    fn bundled() -> Vec<SkillSummary> {
+        let wireframe = |id: &str| {
+            let mut s = skill(id, "prototype", None, &[]);
+            s.info.fidelity = Some(od_contracts::Fidelity::Wireframe);
+            s
+        };
+        let mut globe = skill("webgl-data-globe", "prototype", None, &[]);
+        globe.info.category = Some("webgl".into());
+        vec![
+            wireframe("wireframe-sketch"),
+            wireframe("wireframe-greybox"),
+            wireframe("wireframe-mobile-flow"),
+            globe,
+            skill("webgl-experience", "prototype", None, &[]),
+            skill("docs-page", "prototype", None, &[]),
+            skill("pm-spec", "prototype", None, &[]),
+            skill("saas-landing", "prototype", None, &[]),
+            skill("hyperframes", "video", None, &[]),
+        ]
+    }
+
+    /// Document, Wireframe and WebGL were output types; a project of their
+    /// templates is still one, never a plain Prototype (#665).
+    #[test]
+    fn a_typed_template_keeps_its_type() {
+        let made = |chip: Chip, id: &str| {
+            let req = HomeIntent {
+                brief: "Tea shop".into(),
+                chip,
+                design_system_id: None,
+                template_id: Some(id.into()),
+                media: MediaOptions::defaults(chip),
+                linked_dirs: Vec::new(),
+            }
+            .create_request(&bundled());
+            assert_eq!(req.skill_id.as_deref(), Some(id));
+            serde_json::to_value(req.metadata).unwrap()
+        };
+        let wireframe =
+            json!({"kind": "prototype", "intent": "wireframe", "fidelity": "wireframe"});
+        assert_eq!(made(Chip::Prototype, "wireframe-sketch"), wireframe);
+        let document = json!({"kind": "other", "intent": "document"});
+        assert_eq!(made(Chip::Prototype, "docs-page"), document);
+        assert_eq!(made(Chip::Prototype, "pm-spec"), document);
+        let webgl = json!({"kind": "prototype", "intent": "webgl-experience"});
+        assert_eq!(made(Chip::Prototype, "webgl-experience"), webgl);
+        assert_eq!(made(Chip::Prototype, "webgl-data-globe"), webgl);
+        // A phone wireframe is both; a website clone stays a clone.
+        assert_eq!(
+            made(Chip::MobileApp, "wireframe-mobile-flow"),
+            json!({"kind": "prototype", "intent": "wireframe", "fidelity": "wireframe",
+                "platform": "mobile"})
+        );
+        for id in ["docs-page", "wireframe-sketch"] {
+            assert_eq!(
+                made(Chip::WebClone, id),
+                json!({"kind": "prototype", "intent": "web-clone", "fidelity": "high-fidelity"})
+            );
+        }
+        // Any other template is what the chip says.
+        assert_eq!(
+            made(Chip::Prototype, "saas-landing"),
+            json!({"kind": "prototype"})
+        );
+        // HyperFrames runs as Motion: rendered here, exported as MP4.
+        assert_eq!(
+            made(Chip::Motion, "hyperframes"),
+            json!({"kind": "video", "intent": "motion-design", "videoAspect": "16:9",
+                "videoLength": 10, "videoModel": "hyperframes-html"})
+        );
+    }
+
+    #[test]
+    fn a_removed_type_leads_to_a_template_of_that_type() {
+        let all = bundled();
+        for (old, kind) in [
+            ("wireframe", Some(TemplateType::Wireframe)),
+            ("document", Some(TemplateType::Document)),
+            ("webgl", Some(TemplateType::WebGl)),
+            ("webgl-experience", Some(TemplateType::WebGl)),
+            ("hyperframes", None),
+        ] {
+            let id = replacement_template(old).unwrap();
+            let t = all.iter().find(|s| s.info.id == id).unwrap();
+            assert_eq!(TemplateType::of(&t.info), kind, "{old}");
+            let chip = chip_for_template(t);
+            assert!(
+                templates_for(chip, &all).iter().any(|l| l.info.id == id),
+                "{old}: {chip:?} does not list {id}"
+            );
+        }
+        assert_eq!(replacement_template("prototype"), None);
+        assert_eq!(replacement_template(""), None);
+    }
+
+    #[test]
+    fn home_cards_follow_the_type_with_the_chosen_ones_first() {
+        let mut t = bundled();
+        let pictured = |id: &str, mode: &str| {
+            let mut s = skill(id, mode, None, &[]);
+            s.has_example = true;
+            s
+        };
+        let mut phone = pictured("gamified-app", "prototype");
+        phone.info.platform = Some(Platform::Mobile);
+        t.extend([
+            pictured("aster", "prototype"),
+            phone,
+            pictured("zeta-deck", "deck"),
+            skill("alpha-deck", "deck", None, &[]),
+            pictured("motion-countdown", "video"),
+            pictured("video-shortform", "video"),
+            pictured("image-poster", "image"),
+        ]);
+        let ids = |chip, max| -> Vec<String> {
+            home_cards(chip, &t, max)
+                .into_iter()
+                .map(|s| s.info.id)
+                .collect()
+        };
+        assert_eq!(
+            ids(Chip::Prototype, CARDS),
+            [
+                "saas-landing",
+                "docs-page",
+                "wireframe-greybox",
+                "webgl-experience"
+            ]
+        );
+        // Not chosen: a picture goes before none, a phone page elsewhere.
+        assert_eq!(ids(Chip::Prototype, CARDS_NEW_USER)[4], "aster");
+        assert_eq!(
+            ids(Chip::MobileApp, CARDS),
+            ["gamified-app", "wireframe-mobile-flow"]
+        );
+        assert_eq!(ids(Chip::Deck, CARDS), ["zeta-deck", "alpha-deck"]);
+        assert_eq!(
+            ids(Chip::Motion, CARDS),
+            ["motion-countdown", "hyperframes"]
+        );
+        assert_eq!(ids(Chip::Video, CARDS), ["video-shortform"]);
+        assert_eq!(ids(Chip::Image, CARDS), ["image-poster"]);
+        assert!(ids(Chip::WebClone, CARDS).is_empty());
+        // A card is of a type whose picker lists it, so its name shows.
+        for chip in Chip::ALL {
+            let listed = templates_for(chip, &t);
+            for id in ids(chip, 99) {
+                assert!(listed.iter().any(|l| l.info.id == id), "{chip:?}: {id}");
+            }
+        }
     }
 
     #[test]
@@ -910,29 +1194,52 @@ mod tests {
     }
 
     #[test]
-    fn every_chip_has_examples() {
-        assert!(Chip::ALL.iter().all(|c| !c.examples().is_empty()));
-    }
-
-    #[test]
-    fn a_video_template_opens_under_motion() {
+    fn a_template_opens_under_a_chip_that_lists_it() {
+        let mut phone = skill("mobile-app", "prototype", None, &[]);
+        phone.info.platform = Some(Platform::Mobile);
         let t = vec![
             skill("motion-countdown", "video", None, &[]),
+            skill(CLIP_TEMPLATE, "video", None, &[]),
             skill("deck-a", "deck", None, &[]),
             skill("page-a", "prototype", None, &[]),
+            skill("tracker", "template", None, &[]),
+            skill("image-poster", "image", None, &[]),
+            skill("audio-jingle", "audio", None, &[]),
+            phone,
         ];
-        for s in &t {
-            let chip = chip_for_template(s.info.mode);
-            let listed = templates_for(chip, &t);
+        let want = [
+            Chip::Motion,
+            Chip::Video,
+            Chip::Deck,
+            Chip::Prototype,
+            Chip::Prototype,
+            Chip::Image,
+            Chip::Audio,
+            Chip::MobileApp,
+        ];
+        for (s, want) in t.iter().zip(want) {
+            let chip = chip_for_template(s);
+            assert_eq!(chip, want, "{}", s.info.id);
             assert!(
-                listed.iter().any(|l| l.info.id == s.info.id),
+                templates_for(chip, &t)
+                    .iter()
+                    .any(|l| l.info.id == s.info.id),
                 "{}",
                 s.info.id
             );
         }
-        assert_eq!(chip_for_template(SkillMode::Video), Chip::Motion);
-        assert_eq!(chip_for_template(SkillMode::Deck), Chip::Deck);
-        assert_eq!(chip_for_template(SkillMode::Template), Chip::Prototype);
+    }
+
+    #[test]
+    fn a_sample_brief_is_known_by_its_text() {
+        let mut a = skill("a", "prototype", None, &[]);
+        a.info.example_prompt = "A tea shop page".into();
+        let list = vec![a, skill("b", "prototype", None, &[])];
+        assert!(is_sample("A tea shop page", &list));
+        // Typed, or changed by the user: kept.
+        assert!(!is_sample("A tea shop page, in green", &list));
+        // `b` has no sample text: an empty box is no sample.
+        assert!(!is_sample("", &list));
     }
 
     #[test]

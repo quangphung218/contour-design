@@ -1662,6 +1662,54 @@ async fn contour_examples_preview_and_remix() {
     assert_eq!(seen, 30, "Contour's own gallery examples");
 }
 
+/// Document, Wireframe and WebGL were output types on Home; a Remix of one
+/// of their templates is a project of that type, not a plain Prototype
+/// (#665). Read from the bundled templates, so a frontmatter that stops
+/// saying it fails here.
+#[tokio::test]
+async fn a_remix_keeps_the_type_of_its_template() {
+    let d = daemon().await;
+    for (id, kind, intent, fidelity) in [
+        ("docs-page", "other", json!("document"), Value::Null),
+        ("eng-runbook", "other", json!("document"), Value::Null),
+        ("meeting-notes", "other", json!("document"), Value::Null),
+        ("pm-spec", "other", json!("document"), Value::Null),
+        (
+            "wireframe-sketch",
+            "prototype",
+            json!("wireframe"),
+            json!("wireframe"),
+        ),
+        (
+            "wireframe-mobile-flow",
+            "prototype",
+            json!("wireframe"),
+            json!("wireframe"),
+        ),
+        (
+            "webgl-experience",
+            "prototype",
+            json!("webgl-experience"),
+            Value::Null,
+        ),
+        (
+            "webgl-data-globe",
+            "prototype",
+            json!("webgl-experience"),
+            Value::Null,
+        ),
+        ("saas-landing", "prototype", Value::Null, Value::Null),
+    ] {
+        let path = format!("/api/design-templates/{id}/remix");
+        let (s, v) = call(&d, "POST", &path, None).await;
+        assert_eq!(s, 200, "{id}: {v}");
+        let meta = &v["project"]["metadata"];
+        assert_eq!(meta["kind"], kind, "{id}");
+        assert_eq!(meta["intent"], intent, "{id}");
+        assert_eq!(meta["fidelity"], fidelity, "{id}");
+    }
+}
+
 /// Every Motion template (Industry "Motion") opens in the preview as a
 /// composition `media generate` accepts, and Remix makes a project from it.
 #[tokio::test]

@@ -15,7 +15,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 use od_contracts::{
     CreateProjectResponse, DesignSystemSummary, DesignSystemsResponse, DesignTemplatesResponse,
-    SkillSummary, SkillsResponse,
+    SkillSummary, SkillsResponse, TemplateType,
 };
 
 fn tab_label(tab: PanelTab) -> &'static str {
@@ -241,8 +241,10 @@ pub fn NewProjectPanel(open: RwSignal<bool>) -> impl IntoView {
                         <span>{t(T::Template)}</span>
                         <select data-testid="panel-template" on:change=live(move |ev| {
                             let v = event_target_value(&ev);
-                            let label = templates.get().unwrap_or_default().into_iter().find(|s| s.info.id == v).map(|s| s.info.name);
-                            choice.update(|c| { c.template_id = Some(v).filter(|v| !v.is_empty()); c.template_label = label; });
+                            let picked = templates.get().unwrap_or_default().into_iter().find(|s| s.info.id == v);
+                            let kind = picked.as_ref().and_then(|s| TemplateType::of(&s.info));
+                            let label = picked.map(|s| s.info.name);
+                            choice.update(|c| { c.template_id = Some(v).filter(|v| !v.is_empty()); c.template_label = label; c.template_type = kind; });
                         })>
                             <option value="">{t(T::PickTemplate)}</option>
                             {move || templates.get().unwrap_or_default().into_iter().map(|s| {

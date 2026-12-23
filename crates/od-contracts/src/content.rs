@@ -1,3 +1,4 @@
+use crate::projects::ProjectKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -137,6 +138,63 @@ pub struct SkillInfo {
     /// long `display_name` then reads under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_name: Option<BTreeMap<String, String>>,
+}
+
+/// What a template makes when its mode alone would call it a plain
+/// prototype. Home had an output type for each of these (#665); a project
+/// made from such a template (Home, Remix) gets the metadata that type set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemplateType {
+    Wireframe,
+    Document,
+    WebGl,
+}
+
+/// The bundled templates that make a written document. Nothing in their
+/// frontmatter (copied from OpenDesign) says so.
+const DOCUMENT_TEMPLATES: [&str; 4] = ["docs-page", "eng-runbook", "meeting-notes", "pm-spec"];
+
+impl TemplateType {
+    /// The type of a design template; `None` for one its mode describes.
+    #[must_use]
+    pub fn of(info: &SkillInfo) -> Option<Self> {
+        if !matches!(info.mode, SkillMode::Prototype | SkillMode::Template) {
+            None
+        } else if info.fidelity == Some(Fidelity::Wireframe) {
+            Some(Self::Wireframe)
+        } else if DOCUMENT_TEMPLATES.contains(&info.id.as_str()) {
+            Some(Self::Document)
+        } else if info.category.as_deref() == Some("webgl") || info.id == "webgl-experience" {
+            Some(Self::WebGl)
+        } else {
+            None
+        }
+    }
+
+    /// `metadata.kind` of its projects.
+    #[must_use]
+    pub fn kind(self) -> ProjectKind {
+        match self {
+            Self::Document => ProjectKind::Other,
+            Self::Wireframe | Self::WebGl => ProjectKind::Prototype,
+        }
+    }
+
+    /// `metadata.intent` of its projects.
+    #[must_use]
+    pub fn intent(self) -> &'static str {
+        match self {
+            Self::Wireframe => "wireframe",
+            Self::Document => "document",
+            Self::WebGl => "webgl-experience",
+        }
+    }
+
+    /// `metadata.fidelity` of its projects.
+    #[must_use]
+    pub fn fidelity(self) -> Option<&'static str> {
+        (self == Self::Wireframe).then_some("wireframe")
+    }
 }
 
 /// Listing entry: metadata plus whether a body exists.

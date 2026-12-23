@@ -1,6 +1,6 @@
 //! Home: the brief box (output type tabs, the brief, "Start from" for the
-//! design system and template), example briefs, and recent work with its
-//! state (#567). Templates have their own page.
+//! design system and template), template cards for the type (#665), and
+//! recent work with its state (#567). All templates have their own page.
 
 use super::composer::{
     ContextChips, FilePicker, MentionArea, PENDING_ATTACHMENTS, PENDING_CONTEXT, PlusMenu,
@@ -10,19 +10,22 @@ use super::composer::{
 use super::desktop;
 use super::ds_create::CreateFlow;
 use super::icons::{Glyph, icon};
-use super::lib_ui::{menu_item, query_param};
+use super::lazy_frame::LazyFrame;
+use super::lib_ui::{menu_item, query_param, tint};
 use super::tasks::{Tasks, detached, live};
 use super::{Shell, api};
 use crate::i18n::{T, t, tf};
 use crate::intent::{
-    ASPECTS, AUDIO_KINDS, Chip, HomeIntent, MediaOptions, RESOLUTIONS, chip_for_template,
-    templates_for,
+    ASPECTS, AUDIO_KINDS, CARDS, CARDS_NEW_USER, Chip, HomeIntent, MediaOptions, RESOLUTIONS,
+    chip_for_template, home_cards, is_sample, replacement_template, templates_for,
 };
 use crate::mention::Candidate;
 use crate::settings::AppConfig;
 use crate::template_find;
 use leptos::prelude::*;
-use leptos_router::hooks::use_navigate;
+use leptos_router::NavigateOptions;
+use leptos_router::components::A;
+use leptos_router::hooks::{use_navigate, use_query_map};
 use od_contracts::{CreateProjectResponse, DesignSystemSummary, SkillSummary};
 
 /// `localStorage` keys of the brief and design system not sent yet (the
@@ -87,8 +90,6 @@ pub fn Home() -> impl IntoView {
     let template = RwSignal::new(None::<String>);
     // `?skill=` from the Skills page ("Use"): the project runs that skill.
     let skill_pick = RwSignal::new(query_param("skill"));
-    // `?template=` from the Templates page, applied once the list loads.
-    let wanted_template = StoredValue::new(query_param("template"));
     let working_dir = RwSignal::new(None::<String>);
     // The "+" menu's Home items: the design system dialog, the folder path
     // form (browser only), and the system just created.
@@ -141,35 +142,97 @@ pub fn Home() -> impl IntoView {
         systems,
     } = super::new_project::catalog_resources();
 
+    // The sample brief a template put in the box goes with the template; a
+    // brief typed stays.
+    let sample_in_box = move || {
+        brief.with_untracked(|b| {
+            templates.with_untracked(|l| l.as_ref().is_some_and(|l| is_sample(b, l)))
+        })
+    };
+    // One way in for a card, a `?template=` link and the palette.
+    let start_from = move |s: &SkillSummary, c: Chip| {
+        // A film shows its own ratio and length, else the chip's defaults
+        // as the chip buttons set; never the selects' first options (1:1,
+        // 3 s), which were not sent (QA-055). A template of the type
+        // already picked leaves the options set for it.
+        if c != chip.get_untracked() || s.film.is_some() {
+            media.set(MediaOptions::for_film(c, s.film));
+        }
+        chip.set(c);
+        chip_picked.set(true);
+        template.set(Some(s.info.id.clone()));
+        if brief.with_untracked(|b| b.trim().is_empty()) || sample_in_box() {
+            brief.set(s.info.example_prompt.clone());
+        }
+    };
+    // `?template=` from the Templates page or the palette, applied once the
+    // list loads. Read from the router each time it changes: the palette
+    // opens it on Home too, where nothing mounts again. Then it leaves the
+    // address, so the same pick made again is a change again.
+    let query = use_query_map();
+    let wanted = Memo::new(move |_| query.with(|q| q.get("template")).filter(|v| !v.is_empty()));
+    let clean_address = navigate.clone();
     Effect::new(move |_| {
+        let Some(id) = wanted.get() else {
+            return;
+        };
         let Some(list) = templates.get() else {
             return;
         };
-        let Some(id) = wanted_template.get_value() else {
-            return;
-        };
-        wanted_template.set_value(None);
-        if let Some(s) = list.iter().find(|s| s.info.id == id) {
-            let c = chip_for_template(s.info.mode);
-            chip.set(c);
-            // A film shows its own ratio and length, else the chip's
-            // defaults as the chip buttons set; never the selects' first
-            // options (1:1, 3 s), which were not sent (QA-055).
-            media.set(MediaOptions::for_film(c, s.film));
-            template.set(Some(id));
-            if brief.with_untracked(|b| b.trim().is_empty()) {
-                brief.set(s.info.example_prompt.clone());
+        let find = |id: &str| list.iter().find(|s| s.info.id == id);
+        // The key of an output type Home no longer has: its template.
+        if let Some(s) = find(&id).or_else(|| find(replacement_template(&id)?)) {
+            start_from(s, chip_for_template(s));
+        }
+        clean_address(
+            "/",
+            NavigateOptions {
+                replace: true,
+                scroll: false,
+                ..NavigateOptions::default()
+            },
+        );
+    });
+    // A card: picked, or put back when it was the one picked.
+    let pick_card = Callback::new(move |s: SkillSummary| {
+        if template.with_untracked(|t| t.as_ref() == Some(&s.info.id)) {
+            template.set(None);
+            if sample_in_box() {
+                brief.set(String::new());
             }
+        } else {
+            start_from(&s, chip.get_untracked());
         }
     });
+    // A pick in "Start from": the brief stays, unless it is the sample of
+    // the template picked before.
+    let pick_template = Callback::new(move |id: Option<String>| {
+        if sample_in_box() {
+            let sample = templates.with_untracked(|l| {
+                let s = l
+                    .as_ref()?
+                    .iter()
+                    .find(|s| Some(&s.info.id) == id.as_ref())?;
+                Some(s.info.example_prompt.clone())
+            });
+            brief.set(sample.unwrap_or_default());
+        }
+        template.set(id);
+    });
+
+    // Read once, for the recent row and for how many cards show.
+    let projects = super::projects::recent_projects();
+    let has_projects = Memo::new(move |_| {
+        projects.with(|l| Some(super::projects::recent(l.as_deref()?).is_some()))
+    });
+    let catalogue = media_catalogue();
 
     let chip_templates = Signal::derive(move || -> Option<Vec<SkillSummary>> {
         templates.get().map(|t| templates_for(chip.get(), &t))
     });
 
     // One placeholder, the same whatever the chip: the typed carousel of
-    // example briefs was removed in beta.87 (decision #17); the examples
-    // stay under the composer.
+    // example briefs was removed in beta.87 (decision #17).
     let placeholder = t(T::BriefPlaceholder).to_owned();
 
     let set_chip = move |c: Chip| {
@@ -327,7 +390,7 @@ pub fn Home() -> impl IntoView {
                 </header>
                 <div class="composer-card">
                     // What kind first, then what to say, what to start from, go.
-                    <ChipRow chip=chip picked=chip_picked set_chip=Callback::new(set_chip)/>
+                    <ChipRow chip=chip picked=chip_picked set_chip=Callback::new(set_chip) catalogue=catalogue/>
                     <ContextChips context=context draft=brief/>
                     <UploadTray uploads=uploads ready=uploaded base=Signal::derive(|| None::<String>) on_retry=Callback::new(|_id: String| {})/>
                     <MentionArea
@@ -371,6 +434,7 @@ pub fn Home() -> impl IntoView {
                             templates=chip_templates
                             working_dir=working_dir
                             brief=brief
+                            on_template=pick_template
                         />
                         <span class="spacer"></span>
                         <KeyHints/>
@@ -387,7 +451,7 @@ pub fn Home() -> impl IntoView {
                             }}
                         </button>
                     </div>
-                    <MediaBar chip=chip media=media/>
+                    <MediaBar chip=chip media=media catalogue=catalogue/>
                 </div>
                 <div class="composer-foot">
                     {move || ds_created.get().map(|id| {
@@ -423,10 +487,9 @@ pub fn Home() -> impl IntoView {
                     })}
                 </div>
                 {move || error.get().map(|e| view! { <p class="error-text" role="alert">{e}</p> })}
-                <Examples chip=chip brief=brief brief_ref=brief_ref/>
-                // Recent work with its state; none for a new user. The
-                // templates have their page in the sidebar (#567).
-                <super::projects::RecentStrip/>
+                <TemplateCards chip=chip templates=templates template=template has_projects=has_projects on_pick=pick_card/>
+                // Recent work with its state; none for a new user.
+                <super::projects::RecentStrip projects=projects/>
             </div>
             // Same dialog as the Design systems page: every source, not
             // only a description.
@@ -512,16 +575,12 @@ fn chip_glyph(c: Chip) -> Glyph {
     match c {
         Chip::Prototype => Glyph::Prototype,
         Chip::WebClone => Glyph::Globe,
-        Chip::Wireframe => Glyph::Wireframe,
         Chip::MobileApp => Glyph::Phone,
         Chip::Deck => Glyph::Deck,
-        Chip::Document => Glyph::FileText,
         Chip::Image => Glyph::FileImage,
         Chip::Video => Glyph::Video,
         Chip::Audio => Glyph::Audio,
         Chip::Motion => Glyph::Film,
-        Chip::HyperFrames => Glyph::Play,
-        Chip::WebGl => Glyph::Cube,
     }
 }
 
@@ -533,6 +592,7 @@ fn ChipRow(
     chip: RwSignal<Chip>,
     picked: RwSignal<bool>,
     set_chip: Callback<Chip>,
+    catalogue: LocalResource<MediaCatalogue>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let wrap = NodeRef::<leptos::html::Div>::new();
@@ -579,6 +639,9 @@ fn ChipRow(
                                 aria-checked=move || (chip.get() == c).to_string()
                                 on:click=move |_| { open.set(false); set_chip.run(c); }>
                                 {icon(chip_glyph(c))}{t(c.label_key())}
+                                {move || c.media().and_then(|m| m.model)
+                                    .filter(|surface| catalogue.with(|l| l.as_ref().is_some_and(|l| l.needs_key(surface))))
+                                    .map(|_| view! { <span class="menu-hint" data-testid="chip-needs-key">{t(T::ApiKeyRequired)}</span> })}
                                 <Show when=move || chip.get() == c>
                                     <span class="menu-hint">{icon(Glyph::Check)}</span>
                                 </Show>
@@ -591,29 +654,70 @@ fn ChipRow(
     }
 }
 
-/// Ratio, resolution, duration and audio type for media chips.
-#[component]
-fn MediaBar(chip: RwSignal<Chip>, media: RwSignal<MediaOptions>) -> impl IntoView {
-    // `(surface, id, label)` of the media catalogue.
-    let catalogue = LocalResource::new(|| async {
+/// The media catalogue as Home reads it (`GET /api/media/models`).
+#[derive(Clone, Default)]
+struct MediaCatalogue {
+    /// `(surface, id, label)` of each model.
+    models: Vec<(String, String, String)>,
+    /// The surfaces a provider with a key can make; `None` when the
+    /// catalogue could not be read.
+    ready: Option<Vec<String>>,
+}
+
+impl MediaCatalogue {
+    fn read(v: &serde_json::Value) -> Self {
+        let list = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+        let with_key: Vec<String> = list("providers")
+            .iter()
+            .filter(|p| p["configured"] == true)
+            .filter_map(|p| p["id"].as_str().map(str::to_owned))
+            .collect();
+        let mut models = Vec::new();
+        let mut ready = Vec::new();
+        for m in list("models") {
+            let (Some(surface), Some(id)) = (m["surface"].as_str(), m["id"].as_str()) else {
+                continue;
+            };
+            // Motion's own renderer is no model that films a clip.
+            if id != "hyperframes-html" && with_key.iter().any(|p| m["provider"] == p.as_str()) {
+                ready.push(surface.to_owned());
+            }
+            models.push((
+                surface.to_owned(),
+                id.to_owned(),
+                m["label"].as_str().unwrap_or_default().to_owned(),
+            ));
+        }
+        Self {
+            models,
+            ready: Some(ready),
+        }
+    }
+
+    /// No provider of `surface` has a key yet.
+    fn needs_key(&self, surface: &str) -> bool {
+        self.ready
+            .as_ref()
+            .is_some_and(|r| !r.iter().any(|s| s == surface))
+    }
+}
+
+fn media_catalogue() -> LocalResource<MediaCatalogue> {
+    LocalResource::new(|| async {
         api::get::<serde_json::Value>("/api/media/models")
             .await
-            .map(|v| {
-                v["models"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|m| {
-                        Some((
-                            m["surface"].as_str()?.to_owned(),
-                            m["id"].as_str()?.to_owned(),
-                            m["label"].as_str().unwrap_or_default().to_owned(),
-                        ))
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .map(|v| MediaCatalogue::read(&v))
             .unwrap_or_default()
-    });
+    })
+}
+
+/// Ratio, resolution, duration and audio type for media chips.
+#[component]
+fn MediaBar(
+    chip: RwSignal<Chip>,
+    media: RwSignal<MediaOptions>,
+    catalogue: LocalResource<MediaCatalogue>,
+) -> impl IntoView {
     move || {
         let c = chip.get();
         let spec = c.media()?;
@@ -644,6 +748,7 @@ fn MediaBar(chip: RwSignal<Chip>, media: RwSignal<MediaOptions>) -> impl IntoVie
                         catalogue
                             .get()
                             .unwrap_or_default()
+                            .models
                             .into_iter()
                             .filter(|(s, _, _)| s == surface)
                             .map(|(_, id, label)| (id, label)),
@@ -696,34 +801,89 @@ fn MediaBar(chip: RwSignal<Chip>, media: RwSignal<MediaOptions>) -> impl IntoVie
     }
 }
 
-/// Example briefs for the chosen type, whole and labelled with it; a click
-/// fills the brief. A brief typed already keeps its text and the example
-/// goes on a new line under it (`chat::seed_draft`). The type is not set
-/// again: the examples are the chosen type's, and picking it again would
-/// drop the template and media options chosen for it.
+/// "Start from a template": cards with a picture for the chosen type
+/// ([`home_cards`]), 4, or 12 for a user with no project, and the way to
+/// all templates. Nothing for a website clone: it starts from an address.
 #[component]
-fn Examples(
+fn TemplateCards(
     chip: RwSignal<Chip>,
-    brief: RwSignal<String>,
-    brief_ref: NodeRef<leptos::html::Textarea>,
+    templates: LocalResource<Vec<SkillSummary>>,
+    template: RwSignal<Option<String>>,
+    /// `None` until the projects are read.
+    has_projects: Memo<Option<bool>>,
+    on_pick: Callback<SkillSummary>,
 ) -> impl IntoView {
-    move || {
-        let c = chip.get();
-        view! {
-            <div class="home-examples" role="group" aria-label=t(T::ExamplesTitle)>
-                {c.examples().iter().map(|&k| view! {
-                    <button type="button" class="example-prompt" data-testid="example-prompt" data-chip=c.key() on:click=move |_| {
-                        brief.update(|b| *b = crate::chat::seed_draft(b, t(k)));
-                        if let Some(el) = brief_ref.get_untracked() {
-                            let _ = el.focus();
-                        }
-                    }>
-                        <span class="example-kind">{t(c.label_key())}</span>
-                        <span class="example-text">{t(k)}</span>
-                    </button>
-                }).collect_view()}
-            </div>
-        }
+    // `None` while the templates load.
+    let cards = Memo::new(move |_| -> Option<Vec<SkillSummary>> {
+        let max = if has_projects.get() == Some(false) {
+            CARDS_NEW_USER
+        } else {
+            CARDS
+        };
+        templates.with(|l| Some(home_cards(chip.get(), l.as_ref()?, max)))
+    });
+    let loading = move || cards.with(Option::is_none);
+    let any = Memo::new(move |_| cards.with(|c| c.as_ref().is_none_or(|c| !c.is_empty())));
+    view! {
+        <Show when=move || any.get()>
+            <section class="home-section home-templates" data-testid="home-templates">
+                <div class="section-head">
+                    <h2 id="home-templates-title">{t(T::HomeTemplates)}</h2>
+                    <span class="spacer"></span>
+                    <A href="/templates" attr:class="btn ghost small" attr:data-testid="home-all-templates">
+                        {t(T::AllTemplates)}
+                        {icon(Glyph::ChevronRight)}
+                    </A>
+                </div>
+                <div class="home-template-grid" role="group" aria-labelledby="home-templates-title"
+                    aria-busy=move || loading().to_string()>
+                    <Show when=loading>
+                        {(0..CARDS).map(|_| view! { <div class="skeleton home-template-skeleton" data-testid="home-template-loading"></div> }).collect_view()}
+                    </Show>
+                    // Keyed: 4 cards growing to 12 keep their pictures.
+                    <For each=move || cards.get().unwrap_or_default() key=|s| s.info.id.clone() let:s>
+                        <TemplateCard card=s template=template on_pick=on_pick/>
+                    </For>
+                </div>
+            </section>
+        </Show>
+    }
+}
+
+/// One card: the template's own page as its picture, and its name. Pressed
+/// while it is what the design starts from.
+#[component]
+fn TemplateCard(
+    card: SkillSummary,
+    template: RwSignal<Option<String>>,
+    on_pick: Callback<SkillSummary>,
+) -> impl IntoView {
+    let id = card.info.id.clone();
+    let name = template_name(&card);
+    let picked = {
+        let id = id.clone();
+        Signal::derive(move || template.with(|t| t.as_ref() == Some(&id)))
+    };
+    let cover = format!("cover tint-{}", tint(&id));
+    let picture = card
+        .has_example
+        .then(|| format!("/api/design-templates/{}/example", api::seg(&id)));
+    let loaded = RwSignal::new(false);
+    let waiting = picture.is_some();
+    view! {
+        <button type="button" class="template-card" class:selected=picked data-testid="home-template" data-id=id
+            aria-pressed=move || picked.get().to_string() on:click=move |_| on_pick.run(card.clone())>
+            <span class=cover class:thumb-cover=waiting class:skeleton=move || waiting && !loaded.get() aria-hidden="true">
+                {match picture {
+                    Some(src) => view! { <LazyFrame src=src loaded=loaded/> }.into_any(),
+                    None => view! { <span class="cover-glyph">{icon(Glyph::Grid)}</span> }.into_any(),
+                }}
+                <Show when=move || picked.get()>
+                    <span class="cover-check">{icon(Glyph::Check)}</span>
+                </Show>
+            </span>
+            <span class="template-name">{name}</span>
+        </button>
     }
 }
 
@@ -781,6 +941,7 @@ fn StartFrom(
     templates: Signal<Option<Vec<SkillSummary>>>,
     working_dir: RwSignal<Option<String>>,
     brief: RwSignal<String>,
+    on_template: Callback<Option<String>>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let wrap = NodeRef::<leptos::html::Div>::new();
@@ -926,7 +1087,7 @@ fn StartFrom(
                         }
                         on:change=live(move |ev| {
                             let v = event_target_value(&ev);
-                            template.set(Some(v).filter(|v| !v.is_empty()));
+                            on_template.run(Some(v).filter(|v| !v.is_empty()));
                         })
                     >
                         <option value="">{t(T::DefaultTemplate)}</option>
@@ -953,7 +1114,7 @@ fn StartFrom(
                                 view! {
                                     <button type="button" class="start-from-suggestion" data-testid="template-suggestion" data-id=id.clone()
                                         aria-pressed=move || (template.get().as_deref() == Some(pressed.as_str())).to_string()
-                                        on:click=move |_| template.set(Some(id.clone()))>
+                                        on:click=move |_| on_template.run(Some(id.clone()))>
                                         {template_name(&s)}
                                     </button>
                                 }
@@ -1231,6 +1392,31 @@ mod tests {
             "surface": "web", "source": "built-in", "status": "published", "isEditable": false
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_media_type_needs_a_key_until_a_provider_of_it_has_one() {
+        let list = |key: bool| {
+            MediaCatalogue::read(&serde_json::json!({
+                "models": [
+                    {"id": "gpt-image-2", "label": "GPT Image", "provider": "openai", "surface": "image"},
+                    {"id": "seedance", "label": "Seedance", "provider": "fal", "surface": "video"},
+                    {"id": "hyperframes-html", "label": "Local", "provider": "hyperframes", "surface": "video"},
+                ],
+                "providers": [
+                    {"id": "openai", "configured": key},
+                    {"id": "fal", "configured": false},
+                    {"id": "hyperframes", "configured": true},
+                ],
+            }))
+        };
+        assert!(list(false).needs_key("image"));
+        assert!(!list(true).needs_key("image"));
+        // The film renderer makes no clip: Video still asks for a key.
+        assert!(list(true).needs_key("video"));
+        assert_eq!(list(true).models.len(), 3);
+        // Not read: nothing is claimed.
+        assert!(!MediaCatalogue::default().needs_key("image"));
     }
 
     #[test]
