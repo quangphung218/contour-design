@@ -16,6 +16,10 @@ All notable changes to Contour are recorded here. The format follows
 
 - Studio: the line below the preview with its render size and scale; the zoom button still shows the zoom (#667).
 
+### Changed
+
+- Home: eight output types and template cards with pictures. Wireframe, Document, WebGL and HyperFrames are now templates, also in ⌘K (#665).
+
 ### Fixed
 
 - Studio: a short file name such as `index.html` shows whole in its tab and on the turn card from 900 px wide (#653).
@@ -27,6 +31,9 @@ All notable changes to Contour are recorded here. The format follows
 - Send the current page on the disk to an API-key model, and never replace a page the model did not see (#659).
 - Mark an API-key turn as failed, with the cause and Retry, when the provider cuts the answer (#660).
 - Hide page code in the chat while an answer streams, when it is done and after a reload (#663).
+- An API-key turn sends each CSS, SVG, Markdown or same-named file you name, and saves nothing when the answer does not say which (#672).
+- An API-key turn keeps your page when the answer's name for it is not exact, in every script (#672).
+- Ask and Plan with an API key no longer replace pages (#672).
 - Duplicate and Export ZIP keep folders such as `vendor`, `dist` and `build`, and name each file or folder they leave out (#662).
 - Keep the files already read when a large project's turn starts out of time, so Undo comes back in fewer turns (#670).
 

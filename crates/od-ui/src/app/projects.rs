@@ -1005,15 +1005,12 @@ const RECENT: usize = 6;
 /// Nothing at all until the list comes, and nothing for a user with no
 /// project: no heading over an empty space (#567).
 #[component]
-pub fn RecentStrip() -> impl IntoView {
-    let projects = RwSignal::new(None::<Vec<Project>>);
+pub fn RecentStrip(
+    /// [`recent_projects`].
+    projects: RwSignal<Option<Vec<Project>>>,
+) -> impl IntoView {
     let statuses = RwSignal::new(BTreeMap::<String, manage::Status>::new());
     Tasks::here().spawn(async move {
-        let list = api::get::<ProjectsResponse>("/api/projects")
-            .await
-            .map(|r| r.projects)
-            .unwrap_or_default();
-        projects.set(Some(list));
         statuses.set(manage::fetch_statuses().await.unwrap_or_default());
     });
     // The cards read `projects` only: the states coming in later change
@@ -1046,8 +1043,20 @@ pub fn RecentStrip() -> impl IntoView {
     }
 }
 
+/// Every project, for Home; `None` until read, and after a failed read:
+/// that says nothing about whether the user has projects.
+pub fn recent_projects() -> RwSignal<Option<Vec<Project>>> {
+    let projects = RwSignal::new(None);
+    Tasks::here().spawn(async move {
+        if let Ok(r) = api::get::<ProjectsResponse>("/api/projects").await {
+            projects.set(Some(r.projects));
+        }
+    });
+    projects
+}
+
 /// The projects Home's recent row shows, newest first; none for no project.
-fn recent(list: &[Project]) -> Option<Vec<Project>> {
+pub fn recent(list: &[Project]) -> Option<Vec<Project>> {
     let mut shown = manage::filtered(list, None, "", Sort::Newest);
     shown.truncate(RECENT);
     (!shown.is_empty()).then_some(shown)

@@ -32,10 +32,17 @@ pub const SYSTEM_PROMPT: &str = "You are running inside Contour without tools: y
 read or write files or run commands. Answer with exactly one \
 <artifact identifier=\"index\" type=\"text/html\" title=\"...\"> ... </artifact> block that \
 contains a complete, self-contained HTML document (all CSS and JavaScript inline, no external \
-dependencies). When the message shows a current page and you change it, use the identifier given \
-with that page instead of \"index\". One or two plain sentences before the block are fine. Do not \
+dependencies). When the message shows a current file and you change it, use the identifier and \
+type given with that file instead, one block for each file you change. One or two plain sentences before the block are fine. Do not \
 wrap the artifact in Markdown code fences. Files the user attached, images included, reach you \
-as names only: you cannot see what they hold, so never describe or copy it; say so when the \
+as names only, unless the message shows their text: you cannot see what they hold, so never \
+describe or copy it; say so when the request depends on it.";
+
+/// [`SYSTEM_PROMPT`] of a turn that writes no file (Ask, Plan).
+pub const READ_ONLY_SYSTEM_PROMPT: &str = "You are running inside Contour without tools: you \
+cannot read or write files or run commands, and this turn saves no file. Answer in Markdown \
+prose. Files the user attached, images included, reach you as names only, unless the message \
+shows their text: you cannot see what they hold, so never describe or copy it; say so when the \
 request depends on it.";
 
 /// What the user reads when an answer stops at the model's output limit.
@@ -272,6 +279,8 @@ pub struct ByokRequest {
     /// The run's model; falls back to the configured one, then the default.
     pub model: Option<String>,
     pub prompt: String,
+    /// The turn writes no file: the model is not asked for one.
+    pub read_only: bool,
 }
 
 /// Why a call failed, classified for the retry policy.
@@ -343,12 +352,17 @@ impl ByokRequest {
 
     fn body(&self) -> Value {
         let model = self.model();
+        let system = if self.read_only {
+            READ_ONLY_SYSTEM_PROMPT
+        } else {
+            SYSTEM_PROMPT
+        };
         match self.config.protocol {
             ByokProtocol::Anthropic => json!({
                 "model": model,
                 "max_tokens": self.config.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
                 "stream": true,
-                "system": SYSTEM_PROMPT,
+                "system": system,
                 "messages": [{"role": "user", "content": self.prompt}],
             }),
             ByokProtocol::OpenAi | ByokProtocol::Azure => {
@@ -357,7 +371,7 @@ impl ByokRequest {
                     "stream": true,
                     "stream_options": {"include_usage": true},
                     "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "system", "content": system},
                         {"role": "user", "content": self.prompt},
                     ],
                 });
@@ -714,6 +728,7 @@ mod tests {
             config: cfg.clone(),
             model: None,
             prompt: "hi".to_owned(),
+            read_only: false,
         };
         assert_eq!(
             cfg.url(&req.model()),
@@ -741,6 +756,7 @@ mod tests {
             },
             model: Some("gpt-4o".to_owned()),
             prompt: String::new(),
+            read_only: false,
         };
         assert_eq!(v1.body()["model"], "gpt-4o");
         assert!(!azure_versioned(

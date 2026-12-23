@@ -77,9 +77,15 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 
 11. An API-key run replaces only a page its request held, and only while the page holds those bytes (`src/pages.rs`, #659).
    `LaunchSpec::pages` says what was sent, or that the run must end before the provider is asked. Every block is checked
-   before the first is written, and again right before its rename. Not through `od_store::files`: "Undo this turn" leaves what the app writes.
+   before the first is written, and again right before its rename. One function, `Pages::target`, says what a block is.
+   It replaces a page only when its identifier, as the answer wrote it, is the one the request gave or the page's path
+   (`SentPage::is_answered_by`). One that may mean a file that is there in another way (`may_mean`: a title, another
+   spelling, a page of the project not sent, a page answered twice) is refused and names the file. So is just the name
+   of a page in a folder that the user gave (`SharedName`), unless that page has a block of its own. Any other is a new
+   file under a free name. Never compare `Artifact::file_name`: `联系` and `关于` are both `artifact.html`. A `read_only` turn (Ask, Plan) writes none. Not through `od_store::files`: "Undo this turn" leaves what the app writes.
    - `src/pages.rs::a_page_is_replaced_only_while_it_holds_what_was_sent`, `::a_page_not_sent_is_kept_and_nothing_else_is_written`,
-     `::a_page_saved_during_the_write_is_kept`,
+     `::a_page_saved_during_the_write_is_kept`, `::a_block_replaces_only_what_it_is_called_as`, `::an_answer_for_a_page_not_sent_makes_no_new_file`,
+     `::a_read_only_turn_writes_no_file`, `::the_name_of_a_page_in_a_folder_is_a_new_page_only_beside_its_own_block`,
      `::neither_reads_nor_writes_through_a_link`, `../od-server/tests/byok_pages.rs`
 12. An API-key answer that did not come whole fails the run and writes no file (`src/byok.rs:SseDecoder::verdict`, #660):
    the output limit, a body with no end, a block left open. The error has a `code` the UI words.

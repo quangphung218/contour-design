@@ -107,7 +107,10 @@ export async function seed(base, browser) {
 export function screens(project) {
   const testId = (id) => (p) => p.getByTestId(id).first().waitFor();
   return [
-    ['home', '/', testId('brief')],
+    ['home', '/', async (p) => {
+      await p.getByTestId('brief').waitFor();
+      await p.getByTestId('home-template').first().waitFor();
+    }],
     ['projects', '/projects', (p) => p.locator('.project-card, .project-row').first().waitFor()],
     ['studio', project, async (p) => {
       await p.getByTestId('composer').waitFor();

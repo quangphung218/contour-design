@@ -155,7 +155,7 @@ Weights: 400 body text, 500 buttons and labels, 600 headings. Large headings use
 
 ## Command palette and keyboard shortcuts
 
-- `Cmd/Ctrl+K` opens the command palette (`app/palette.rs`): commands (new project, pages, toggle theme, shortcuts), projects, and in Studio also Studio commands and files. Fuzzy search via `fuzzy::score`. `Cmd/Ctrl+P` remains the file-only quick switcher.
+- `Cmd/Ctrl+K` opens the command palette (`app/palette.rs`): commands (new project, pages, toggle theme, shortcuts), projects, templates (once the user types, after every other match; also by type, such as "wireframe"), and in Studio also Studio commands and files. Fuzzy search via `fuzzy::score`. `Cmd/Ctrl+P` remains the file-only quick switcher.
 - `?` (outside text inputs) opens the shortcuts sheet (`od-ui-studio/src/shortcuts.rs`). When adding a shortcut, also add it to `GROUPS` there.
 - `Cmd/Ctrl+,` opens Settings; `Cmd/Ctrl+B` outside Studio collapses the sidebar (in Studio it hides/shows the file column). In Studio: `Cmd/Ctrl+T` opens the tab launcher, `Ctrl+PageUp/PageDown` and `Cmd/Ctrl+Alt+←/→` switch tabs, `Cmd/Ctrl+Shift+K` copies the handoff prompt, `R` returns to the first slide, `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z` undo/redo strokes (`files_panel::on_studio_key`).
 - Desktop app: the Help menu (Keyboard shortcuts, Command palette, Open data folder) and Settings… send `od:menu` to the page; the app theme also sets the native window theme (`desktop::set_theme`); the window opens on the splash `apps/desktop/static/index.html` while the daemon starts; files dropped onto the window reach the page as HTML5 drops.

@@ -10,10 +10,11 @@ Contour turns a description into a design: pages, prototypes, slide decks, docum
 
 ## Home
 
-- The type tabs on top of the brief box (Prototype, Slide deck, Motion, Image; more under **⋯**) set what the agent makes. Media types show ratio, duration and resolution.
+- The type tabs on top of the brief box (Prototype, Slide deck, Mobile app, Motion; more under **⋯**) set what the agent makes. Media types show ratio, duration and resolution.
 - **+** attaches files, a plugin, a skill, an MCP server or assets from your media library. Type **@** to mention the same things inline, **/** for commands.
 - **Start from** picks the design system, the template and the working folder.
-- Example cards under the box fill the brief with one click. **Continue where you left off** shows your recent projects, each with its state.
+- **Start from a template** shows cards for the type you picked. Click one to start from it. For a wireframe, a document or a WebGL page, press `Cmd/Ctrl+K` and type its name.
+- **Continue where you left off** shows your recent projects, each with its state.
 
 ## Studio
 

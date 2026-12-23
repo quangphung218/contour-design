@@ -124,6 +124,7 @@ specs=(
   "OD_E2E_COMPARE_PORT compare.e2e.mjs"     # + 25; version compare (Chromium and WebKit)
   "OD_E2E_UNDO_PORT undo-turn.e2e.mjs"       # + 27; Undo this turn (#525)
   "OD_E2E_BYOK_PORT byok.e2e.mjs"            # + 31; API-key turns, a stub provider (#659, #660, #663)
+  "OD_E2E_HOME_PORT home-types.e2e.mjs"      # + 32; the eight types, template cards (#665)
   "OD_E2E_DEVICES_PORT devices.e2e.mjs"     # + 28; Phone and Tablet frames (Chromium and WebKit)
   "OD_E2E_EDIT_PORT edit.e2e.mjs"           # + 32; the Edit button (Chromium and WebKit)
 )

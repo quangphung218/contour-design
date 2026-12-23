@@ -15,7 +15,7 @@ use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 use od_contracts::{
     CreateProjectResponse, DesignSystemSummary, DesignSystemsResponse, DesignTemplatesResponse,
-    SkillSummary, SkillsResponse,
+    SkillSummary, SkillsResponse, TemplateType,
 };
 
 fn tab_label(tab: PanelTab) -> &'static str {
@@ -63,6 +63,9 @@ fn generated_name(tab: PanelTab) -> String {
 pub(super) struct Catalog {
     pub skills: LocalResource<Vec<SkillSummary>>,
     pub templates: LocalResource<Vec<SkillSummary>>,
+    /// The templates could not be read: the empty list says nothing about
+    /// which ones there are. Set before the list is there.
+    pub templates_failed: RwSignal<bool>,
     pub systems: LocalResource<Vec<DesignSystemSummary>>,
 }
 
@@ -73,11 +76,11 @@ pub(super) fn catalog_resources() -> Catalog {
             .map(|r| r.skills)
             .unwrap_or_default()
     });
-    let templates = LocalResource::new(|| async {
-        api::get::<DesignTemplatesResponse>("/api/design-templates")
-            .await
-            .map(|r| r.design_templates)
-            .unwrap_or_default()
+    let templates_failed = RwSignal::new(false);
+    let templates = LocalResource::new(move || async move {
+        let read = api::get::<DesignTemplatesResponse>("/api/design-templates").await;
+        let _ = templates_failed.try_set(read.is_err());
+        read.map(|r| r.design_templates).unwrap_or_default()
     });
     let systems = LocalResource::new(|| async {
         api::get::<DesignSystemsResponse>("/api/design-systems")
@@ -88,6 +91,7 @@ pub(super) fn catalog_resources() -> Catalog {
     Catalog {
         skills,
         templates,
+        templates_failed,
         systems,
     }
 }
@@ -103,6 +107,7 @@ pub fn NewProjectPanel(open: RwSignal<bool>) -> impl IntoView {
         skills,
         templates,
         systems,
+        ..
     } = catalog_resources();
     let media_models = LocalResource::new(|| async {
         api::get::<serde_json::Value>("/api/media/models")
@@ -241,8 +246,10 @@ pub fn NewProjectPanel(open: RwSignal<bool>) -> impl IntoView {
                         <span>{t(T::Template)}</span>
                         <select data-testid="panel-template" on:change=live(move |ev| {
                             let v = event_target_value(&ev);
-                            let label = templates.get().unwrap_or_default().into_iter().find(|s| s.info.id == v).map(|s| s.info.name);
-                            choice.update(|c| { c.template_id = Some(v).filter(|v| !v.is_empty()); c.template_label = label; });
+                            let picked = templates.get().unwrap_or_default().into_iter().find(|s| s.info.id == v);
+                            let kind = picked.as_ref().and_then(|s| TemplateType::of(&s.info));
+                            let label = picked.map(|s| s.info.name);
+                            choice.update(|c| { c.template_id = Some(v).filter(|v| !v.is_empty()); c.template_label = label; c.template_type = kind; });
                         })>
                             <option value="">{t(T::PickTemplate)}</option>
                             {move || templates.get().unwrap_or_default().into_iter().map(|s| {

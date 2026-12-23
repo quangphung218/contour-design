@@ -277,8 +277,8 @@ To check the connection, press **Test**.
 
 1. On **Home**, type a brief in the box under *Let's create a prototype*.
    For example, type *"Landing page for a tea shop, warm colours"*.
-2. Optional: pick the output type (**Prototype**, **Slide deck**, **Motion**,
-   or more under **More**), a design system, and a template.
+2. Optional: pick the output type (**Prototype**, **Slide deck**,
+   **Mobile app**, **Motion**, or more under **⋯**), a design system, and a template.
 3. Press **Enter** or **Create**.
 
 **You see:** the Studio, with these parts:

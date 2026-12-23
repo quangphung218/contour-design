@@ -2,7 +2,9 @@
 //! (the original's `NewProjectPanel` `buildMetadata`).
 
 use crate::intent::{Chip, default_skill};
-use od_contracts::{CreateProjectRequest, ProjectKind, ProjectMetadata, SkillSummary};
+use od_contracts::{
+    CreateProjectRequest, ProjectKind, ProjectMetadata, SkillSummary, TemplateType,
+};
 use serde_json::{Map, Value, json};
 
 /// Panel tabs, in the original's order.
@@ -107,6 +109,8 @@ pub struct PanelChoice {
     pub animations: bool,
     pub template_id: Option<String>,
     pub template_label: Option<String>,
+    /// The type of the template picked, when it has one of its own.
+    pub template_type: Option<TemplateType>,
     pub surface: MediaSurface,
     /// A media model id from `GET /api/media/models`; none = default.
     pub media_model: Option<String>,
@@ -131,6 +135,7 @@ impl Default for PanelChoice {
             animations: false,
             template_id: None,
             template_label: None,
+            template_type: None,
             surface: MediaSurface::Image,
             media_model: None,
             aspect: "1:1".to_owned(),
@@ -194,7 +199,12 @@ impl PanelChoice {
                 default_skill(Chip::Deck, skills)
             }
             PanelTab::Template => {
-                meta.kind = Some(ProjectKind::Template);
+                // A Document, Wireframe or WebGL template keeps its type
+                // (#665), as from Home and Remix.
+                let typed = self.template_type;
+                meta.kind = Some(typed.map_or(ProjectKind::Template, TemplateType::kind));
+                meta.intent = typed.map(|t| t.intent().to_owned());
+                meta.fidelity = typed.and_then(TemplateType::fidelity).map(str::to_owned);
                 extra.insert("animations".to_owned(), Value::Bool(self.animations));
                 if let Some(id) = &self.template_id {
                     extra.insert("templateId".to_owned(), json!(id));
@@ -296,6 +306,37 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_template_keeps_its_type_in_the_panel() {
+        let made = |t: TemplateType| {
+            let choice = PanelChoice {
+                tab: PanelTab::Template,
+                template_id: Some("docs-page".into()),
+                template_type: Some(t),
+                ..PanelChoice::default()
+            };
+            let m = meta(&choice.create_request(&[], "x"));
+            assert_eq!(m["templateId"], "docs-page");
+            (
+                m["kind"].clone(),
+                m["intent"].clone(),
+                m["fidelity"].clone(),
+            )
+        };
+        assert_eq!(
+            made(TemplateType::Document),
+            (json!("other"), json!("document"), Value::Null)
+        );
+        assert_eq!(
+            made(TemplateType::Wireframe),
+            (json!("prototype"), json!("wireframe"), json!("wireframe"))
+        );
+        assert_eq!(
+            made(TemplateType::WebGl),
+            (json!("prototype"), json!("webgl-experience"), Value::Null)
+        );
+    }
+
+    #[test]
     fn deck_template_and_media() {
         let deck = PanelChoice {
             tab: PanelTab::Deck,
@@ -320,6 +361,7 @@ mod tests {
         let req = tpl.create_request(&[], "x");
         assert_eq!(req.skill_id.as_deref(), Some("kami-deck"));
         assert_eq!(meta(&req)["templateLabel"], "Saved template");
+        assert_eq!(meta(&req)["kind"], "template");
         let sfx = PanelChoice {
             tab: PanelTab::Media,
             surface: MediaSurface::Audio,

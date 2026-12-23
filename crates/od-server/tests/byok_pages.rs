@@ -17,6 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct Provider {
     base: String,
     prompts: Arc<Mutex<Vec<String>>>,
+    /// The system prompt of each.
+    systems: Arc<Mutex<Vec<String>>>,
 }
 
 type Before = Box<dyn Fn() + Send>;
@@ -26,6 +28,8 @@ async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&prompts);
+    let systems = Arc::new(Mutex::new(Vec::new()));
+    let seen_systems = Arc::clone(&systems);
     tokio::spawn(async move {
         for (answer, before) in answers {
             let (mut sock, _) = listener.accept().await.unwrap();
@@ -50,6 +54,8 @@ async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
             let body: Value = serde_json::from_slice(&body).unwrap();
             let prompt = body["messages"][1]["content"].as_str().unwrap().to_owned();
             seen.lock().unwrap().push(prompt);
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            seen_systems.lock().unwrap().push(system.to_owned());
             if let Some(before) = before {
                 before();
             }
@@ -63,7 +69,11 @@ async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
             sock.shutdown().await.unwrap();
         }
     });
-    Provider { base, prompts }
+    Provider {
+        base,
+        prompts,
+        systems,
+    }
 }
 
 impl Provider {
@@ -80,6 +90,10 @@ fn block(identifier: &str, html: &str) -> String {
     format!(
         "Done.\n<artifact identifier=\"{identifier}\" type=\"text/html\" title=\"T\">{html}</artifact>"
     )
+}
+
+fn css(identifier: &str, text: &str) -> String {
+    format!("<artifact identifier=\"{identifier}\" type=\"text/css\">{text}</artifact>")
 }
 
 struct Case {
@@ -130,6 +144,12 @@ impl Case {
             .settled_messages(&self.project, &self.conversation)
             .await;
         (run.run_id, events)
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        let path = self.dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
 
     fn page(&self, name: &str) -> String {
@@ -254,13 +274,12 @@ async fn a_page_that_cannot_be_sent_is_never_replaced() {
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "secret");
     assert_eq!(p.asked(), 0, "the provider was not asked");
 
-    // Ask and Plan replace nothing: the question goes through, without it,
-    // and an answer that holds a page all the same writes none.
+    // Ask and Plan replace nothing: the question goes through without it.
     for (n, mode) in ["chat", "plan"].into_iter().enumerate() {
         let (_, events) = c
             .turn("what is this?", json!({ "sessionMode": mode }))
             .await;
-        assert_eq!(refusal(&events).0, "PAGE_UNREADABLE", "{mode}");
+        assert_eq!(end_of(&events)["status"], "succeeded", "{mode}");
         let prompt = p.prompt(n);
         assert!(prompt.contains("could not be shown to you: `index.html`"));
         assert!(!prompt.contains("secret"));
@@ -320,7 +339,7 @@ async fn a_page_the_model_was_not_sent_is_kept() {
 async fn the_next_turn_finds_the_page_the_last_one_wrote() {
     for (path, id) in [
         ("About Us.html", "about-us"),
-        ("site/about.html", "about"),
+        ("site/about.html", "site-about"),
         ("Giới thiệu.html", "gi-i-thi-u"),
     ] {
         let c = case().await;
@@ -430,4 +449,747 @@ async fn an_attached_image_is_said_to_be_a_name_only() {
     assert!(prompt.contains("images included, are listed by name only"));
     assert!(!prompt.contains("You can read images attached by the user"));
     assert!(!prompt.contains("absolute path you can read"));
+}
+
+/// Ask and Plan are asked for no page, and one that comes all the same is
+/// not written: the chat keeps the answer, with no file reported. The same
+/// chat in Design writes again.
+#[tokio::test]
+async fn ask_and_plan_write_no_file() {
+    let c = case().await;
+    c.put("index.html", MINE);
+    let both = || {
+        let text = block("index", "<h1>Not asked for</h1>") + &css("theme", "a{}");
+        (text, None)
+    };
+    let p = provider(vec![both(), both(), both()]).await;
+    c.uses(&p).await;
+    for (n, mode) in ["chat", "plan"].into_iter().enumerate() {
+        let (_, events) = c
+            .turn("what is this?", json!({ "sessionMode": mode }))
+            .await;
+        let end = end_of(&events);
+        assert_eq!(end["status"], "succeeded", "{mode}: {end}");
+        assert_eq!(end["artifactPaths"].as_array().map_or(0, Vec::len), 0);
+        assert!(!events.iter().any(|e| e.data["type"] == "tool_use"));
+        assert_eq!(c.page("index.html"), MINE, "{mode}");
+        assert!(!c.dir.join("theme.css").exists(), "{mode}");
+        let system = p.systems.lock().unwrap()[n].clone();
+        assert!(!system.contains("<artifact"), "{mode}: {system}");
+        assert!(system.contains("this turn saves no file"));
+        let prompt = p.prompt(n);
+        assert!(prompt.contains(MINE), "{mode}: the page to talk about");
+        assert!(prompt.contains("do not answer with an `<artifact>` block"));
+        for asked in [
+            "answer with the page in one `<artifact>`",
+            "To change one, answer with the whole file",
+        ] {
+            assert!(!prompt.contains(asked), "{mode}: {asked}");
+        }
+    }
+    let stored = c.d.settled_messages(&c.project, &c.conversation).await;
+    let kept = |m: &&Value| m["content"].as_str().unwrap().contains("Not asked for");
+    assert_eq!(stored.iter().filter(kept).count(), 2, "the chat has both");
+
+    let (_, events) = c.turn("darker", json!({"sessionMode": "design"})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert_eq!(c.page("index.html"), "<h1>Not asked for</h1>");
+    assert_eq!(c.page("theme.css"), "a{}");
+    // "Save the page you showed me": the request still holds it, once.
+    let prompt = p.prompt(2);
+    assert_eq!(prompt.matches("<h1>Not asked for</h1>").count(), 1);
+    assert!(prompt.contains("[index.html was here. Contour saved no file of it;"));
+    assert!(
+        prompt.contains("[An earlier version of index.html was here. Contour did not save it.]")
+    );
+    let system = p.systems.lock().unwrap()[2].clone();
+    assert!(system.contains("Answer with exactly one <artifact"));
+}
+
+/// A stylesheet that was there first: an answer that would replace it unseen
+/// fails, and doing what the message says, or attaching it, sends it.
+#[tokio::test]
+async fn a_stylesheet_named_or_attached_is_sent_and_replaced() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("style.css", "a{order:1}");
+    let p = provider(vec![
+        (css("style", "a{order:0}"), None),
+        (css("style", "a{order:2}"), None),
+        (css("style", "a{order:3}"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let (_, events) = c.turn("make it darker", json!({})).await;
+    assert_eq!(
+        refusal(&events),
+        ("PAGE_NOT_SENT".into(), json!(["style.css"]))
+    );
+    assert_eq!(c.page("style.css"), "a{order:1}");
+    let (_, events) = c.turn("make it darker in style.css", json!({})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert!(p.prompt(1).contains("\na{order:1}\n"));
+    assert!(
+        p.prompt(1)
+            .contains("File: `style.css`, identifier: `style`, type: `text/css`")
+    );
+    assert_eq!(c.page("style.css"), "a{order:2}");
+
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("style.css", "a{order:1}");
+    let p = provider(vec![(css("style", "a{order:3}"), None)]).await;
+    c.uses(&p).await;
+    let attached = json!({"attachments": ["style.css"]});
+    let (_, events) = c.turn("change the colour", attached).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert!(p.prompt(0).contains("\na{order:1}\n"));
+    assert_eq!(c.page("style.css"), "a{order:3}");
+}
+
+/// Two pages too large to go together: the cause says to ask for one at a
+/// time, and that works.
+#[tokio::test]
+async fn a_page_left_out_for_room_is_sent_when_asked_for_alone() {
+    let c = case().await;
+    let page = |name: &str| format!("<h1>{name}</h1>{}", "x".repeat(160_000));
+    c.put("index.html", &page("Home"));
+    c.put("about.html", &page("About"));
+    let two = block("index", "<h1>New home</h1>") + &block("about", "<h1>Blind</h1>");
+    let p = provider(vec![(two, None), (block("about", "<h1>Seen</h1>"), None)]).await;
+    c.uses(&p).await;
+    let (_, events) = c
+        .turn("change the footer in index.html and about.html", json!({}))
+        .await;
+    assert_eq!(
+        refusal(&events),
+        ("PAGES_TOO_LARGE".into(), json!(["about.html"]))
+    );
+    assert!(
+        p.prompt(0)
+            .contains("could not be shown to you: `about.html`")
+    );
+    assert!(c.page("index.html") == page("Home") && c.page("about.html") == page("About"));
+    let (_, events) = c.turn("change the footer in about.html", json!({})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert!(p.prompt(1).contains("<h1>About</h1>"));
+    assert_eq!(c.page("about.html"), "<h1>Seen</h1>");
+}
+
+/// A page name two folders have: the model is sent both with their paths,
+/// and no third file is made, whether both can be sent or not.
+#[tokio::test]
+async fn a_name_in_two_folders_never_makes_a_third_page() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("en/about.html", "<h1>English</h1>");
+    c.put("vi/about.html", "<h1>Vietnamese</h1>");
+    let two = block("en-about", "<h1>E2</h1>") + &block("vi-about", "<h1>V2</h1>");
+    let bare = || block("about", "<h1>Which</h1>");
+    let p = provider(vec![
+        (two, None),
+        (bare(), None),
+        (bare() + &bare(), None),
+        (block("en-about", "<h1>E3</h1>"), None),
+        (bare(), None),
+        (block("vi-about", "<h1>Blind</h1>"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let (_, events) = c.turn("make about.html darker", json!({})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    let prompt = p.prompt(0);
+    for text in [
+        "File: `en/about.html`, identifier: `en-about`",
+        "File: `vi/about.html`, identifier: `vi-about`",
+        "<h1>English</h1>",
+        "<h1>Vietnamese</h1>",
+    ] {
+        assert!(prompt.contains(text), "{text}");
+    }
+    assert_eq!(c.page("en/about.html"), "<h1>E2</h1>");
+    assert_eq!(c.page("vi/about.html"), "<h1>V2</h1>");
+
+    // Just the name could be either, or a new page: nothing is written, and
+    // the pages are named. By its path, as that message says, one is found.
+    for ask in ["create a new page about.html", "make about.html darker"] {
+        let (_, events) = c.turn(ask, json!({})).await;
+        let pages = json!(["about.html", "en/about.html, vi/about.html"]);
+        assert_eq!(refusal(&events), ("PAGE_NAME_SHARED".into(), pages));
+        assert_eq!(c.page("en/about.html"), "<h1>E2</h1>", "{ask}");
+        assert_eq!(c.page("vi/about.html"), "<h1>V2</h1>", "{ask}");
+        for new in ["about.html", "about-2.html"] {
+            assert!(!c.dir.join(new).exists(), "{ask}: {new}");
+        }
+    }
+    let (_, events) = c.turn("make en/about.html darker", json!({})).await;
+    let end = end_of(&events);
+    assert_eq!(end["status"], "succeeded", "{end}");
+    assert_eq!(c.page("en/about.html"), "<h1>E3</h1>");
+    assert_eq!(c.page("vi/about.html"), "<h1>V2</h1>");
+    let big = "x".repeat(200_001);
+    c.put("en/about.html", &big);
+    c.put("vi/about.html", &big);
+    for page in ["en/about.html", "vi/about.html"] {
+        let (_, events) = c.turn("make about.html darker", json!({})).await;
+        assert_eq!(refusal(&events), ("PAGE_TOO_LARGE".into(), json!([page])));
+    }
+    assert!(
+        p.prompt(4)
+            .contains("could not be shown to you: `en/about.html`, `vi/about.html`")
+    );
+    assert!(!c.dir.join("about.html").exists() && !c.dir.join("vi-about.html").exists());
+}
+
+/// A large page whose name is not that of its block: no `about-us.html`
+/// beside it.
+#[tokio::test]
+async fn a_large_page_is_known_by_the_name_of_its_block() {
+    let c = case().await;
+    let big = "x".repeat(200_001);
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("About Us.html", &big);
+    let p = provider(vec![(block("about-us", "<h1>Blind</h1>"), None)]).await;
+    c.uses(&p).await;
+    let (_, events) = c
+        .turn("use the footer of index.html in About Us.html", json!({}))
+        .await;
+    assert_eq!(
+        refusal(&events),
+        ("PAGE_TOO_LARGE".into(), json!(["About Us.html"]))
+    );
+    assert_eq!(c.page("About Us.html"), big);
+    assert!(!c.dir.join("about-us.html").exists());
+}
+
+impl Case {
+    /// The files at the top of the project.
+    fn top(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(&self.dir).unwrap().map(|e| e.unwrap());
+        let mut names: Vec<String> = entries
+            .filter(|e| e.file_type().unwrap().is_file())
+            .map(|e| e.file_name().into_string().unwrap())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A turn that must end well.
+    async fn done(&self, message: &str) {
+        let (_, events) = self.turn(message, json!({})).await;
+        assert_eq!(end_of(&events)["status"], "succeeded", "{message}");
+    }
+}
+
+/// A new page called as one in a folder that an earlier turn changed is a
+/// new page: the one in the folder stays.
+#[tokio::test]
+async fn a_new_page_never_replaces_one_in_a_folder() {
+    let both = || block("en-about", "<h1>E2</h1>") + &block("vi-about", "<h1>V2</h1>");
+    let company = || (block("about", "<h1>Company</h1>"), None);
+
+    // One page of that name, answered by its path.
+    let c = case().await;
+    c.put("en/about.html", "<h1>E1</h1>");
+    let p = provider(vec![
+        (block("en/about.html", "<h1>E2</h1>"), None),
+        company(),
+    ])
+    .await;
+    c.uses(&p).await;
+    c.done("make en/about.html darker").await;
+    c.done("add a separate about page for the company").await;
+    assert_eq!(c.page("en/about.html"), "<h1>E2</h1>");
+    assert_eq!(c.page("about.html"), "<h1>Company</h1>");
+    assert_eq!(c.top(), ["about.html"]);
+
+    // Two of that name; the last turn was about one.
+    let c = case().await;
+    c.put("en/about.html", "<h1>E1</h1>");
+    c.put("vi/about.html", "<h1>V1</h1>");
+    let p = provider(vec![
+        (both(), None),
+        (block("en-about", "<h1>E3</h1>"), None),
+        company(),
+    ])
+    .await;
+    c.uses(&p).await;
+    c.done("make about.html darker").await;
+    c.done("make en/about.html darker").await;
+    c.done("add a new page, About, for the whole company").await;
+    assert_eq!(c.page("en/about.html"), "<h1>E3</h1>");
+    assert_eq!(c.page("vi/about.html"), "<h1>V2</h1>");
+    assert_eq!(c.page("about.html"), "<h1>Company</h1>");
+    assert_eq!(c.top(), ["about.html"]);
+
+    // The start page is gone, the one of `site` is not it. Named beside the
+    // new one, each block goes to its own file, whatever their order.
+    let start = || block("index", "<h1>Start</h1>");
+    let site = || block("site-index", "<h1>S3</h1>");
+    for (ask, answer, then) in [
+        (
+            "add a new start page that links to the site",
+            start(),
+            "<h1>S2</h1>",
+        ),
+        (
+            "add a start page, and link it from site/index.html",
+            start() + &site(),
+            "<h1>S3</h1>",
+        ),
+        (
+            "add a start page, and link it from site/index.html",
+            site() + &start(),
+            "<h1>S3</h1>",
+        ),
+    ] {
+        let c = case().await;
+        c.put("index.html", "<h1>Home</h1>");
+        c.put("site/index.html", "<h1>S1</h1>");
+        let p = provider(vec![
+            (block("site-index", "<h1>S2</h1>"), None),
+            (answer, None),
+        ])
+        .await;
+        c.uses(&p).await;
+        c.done("make site/index.html darker").await;
+        std::fs::remove_file(c.dir.join("index.html")).unwrap();
+        c.done(ask).await;
+        assert_eq!(c.page("site/index.html"), then, "{ask}");
+        assert_eq!(c.page("index.html"), "<h1>Start</h1>", "{ask}");
+        assert_eq!(c.top(), ["index.html"], "{ask}");
+    }
+}
+
+/// The user gives a page in a folder and may ask for a new one of its name:
+/// an answer with just that name is either, so nothing is written and the
+/// cause says so. The request warns the model of it, and doing what the
+/// message says makes both.
+#[tokio::test]
+async fn a_name_that_may_mean_a_page_in_a_folder_is_refused() {
+    let on_page = json!({"commentAttachments": [{
+        "id": "c1", "filePath": "en/about.html", "comment": "darker", "selector": "h1",
+    }]});
+    for (ask, more) in [
+        (
+            "make en/about.html darker, and add a new About page",
+            json!({}),
+        ),
+        ("create a new page about.html", json!({})),
+        (
+            "a new About page like this one",
+            json!({"attachments": ["en/about.html"]}),
+        ),
+        ("do this, and add a new About page", on_page),
+    ] {
+        let c = case().await;
+        c.put("index.html", "<h1>Home</h1>");
+        c.put("en/about.html", "<h1>E1</h1>");
+        let two = block("en-about", "<h1>E2</h1>") + &block("company", "<h1>Company</h1>");
+        let clear = block("about", "<h1>Third</h1>") + &block("en-about", "<h1>E3</h1>");
+        let p = provider(vec![
+            (block("about", "<h1>Which</h1>"), None),
+            (two, None),
+            (clear, None),
+        ])
+        .await;
+        c.uses(&p).await;
+        let (_, events) = c.turn(ask, more).await;
+        let params = json!(["about.html", "en/about.html"]);
+        assert_eq!(
+            refusal(&events),
+            ("PAGE_NAME_TAKEN".into(), params),
+            "{ask}"
+        );
+        assert_eq!(c.page("en/about.html"), "<h1>E1</h1>", "{ask}");
+        assert_eq!(c.top(), ["index.html"], "{ask}");
+        let prompt = p.prompt(0);
+        for text in [
+            "File: `en/about.html`, identifier: `en-about`",
+            "Taken identifiers: `about` (`en/about.html`)",
+        ] {
+            assert!(prompt.contains(text), "{ask}: {text}\n{prompt}");
+        }
+        c.done("make en/about.html darker, and add a page company.html")
+            .await;
+        assert_eq!(c.page("en/about.html"), "<h1>E2</h1>", "{ask}");
+        assert_eq!(c.top(), ["company.html", "index.html"], "{ask}");
+        // The other block is that page's: this one is new.
+        c.done("make en/about.html darker, and add a new About page")
+            .await;
+        assert_eq!(c.page("en/about.html"), "<h1>E3</h1>", "{ask}");
+        assert_eq!(c.page("about.html"), "<h1>Third</h1>", "{ask}");
+    }
+}
+
+/// Code in a Markdown file, whatever its fences say, hides no block after it.
+#[tokio::test]
+async fn a_page_after_a_markdown_file_with_code_is_written_too() {
+    for fence in ["rust,ignore", "js title=\"a\"", "rust", "{.python}"] {
+        let c = case().await;
+        c.put("notes.md", "# Old");
+        c.put("index.html", "<h1>Old</h1>");
+        let notes = format!("# New\n```{fence}\nlet a = 1;\n```\nEnd");
+        let answer = format!(
+            "<artifact identifier=\"notes\" type=\"text/markdown\">{notes}</artifact>\n{}",
+            block("index", "<h1>New</h1>")
+        );
+        let p = provider(vec![(answer, None)]).await;
+        c.uses(&p).await;
+        c.done("fix notes.md and index.html").await;
+        assert_eq!(c.page("notes.md"), notes, "{fence}");
+        assert_eq!(c.page("index.html"), "<h1>New</h1>", "{fence}");
+    }
+}
+
+/// "Save the page you showed me", for a page longer than a message of the
+/// transcript: the request holds the whole of it, once, and once saved no
+/// more. One too long to send is said to be.
+#[tokio::test]
+async fn a_long_page_shown_in_ask_is_whole_in_the_next_request() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    let lines: String = (0..3000).map(|n| format!("<p>row {n}</p>\n")).collect();
+    let page = format!("<!doctype html>\n{lines}<footer>the end</footer>");
+    let p = provider(vec![
+        (block("offer", &page), None),
+        (block("index", "<h1>Home 2</h1>"), None),
+        (block("offer", &page), None),
+        (block("index", "<h1>Home 3</h1>"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let ask = json!({"sessionMode": "chat"});
+    let design = json!({"sessionMode": "design"});
+    c.turn("how could an offer page look?", ask).await;
+    assert_eq!(c.top(), ["index.html"]);
+    // Another turn between the two takes nothing from it.
+    c.turn("make index.html darker", design).await;
+    c.done("save the page you showed me").await;
+    for n in [1, 2] {
+        let prompt = p.prompt(n);
+        assert_eq!(prompt.matches(&page).count(), 1, "request {n}");
+        assert!(prompt.contains("Shown as `offer`, type: `text/html`"));
+        assert!(!prompt.contains("[truncated"), "request {n}");
+    }
+    assert_eq!(c.page("offer.html"), page);
+    std::fs::write(c.dir.join("offer.html"), "<h1>By hand</h1>").unwrap();
+    c.done("make index.html lighter").await;
+    let prompt = p.prompt(3);
+    assert!(!prompt.contains("row 2999"), "saved: not sent again");
+    assert!(prompt.contains("[offer.html was here. A later answer wrote offer.html.]"));
+
+    // Two of them beside a large page: the latest goes, not both.
+    let c = case().await;
+    c.put("index.html", &"x".repeat(160_000));
+    let one = |id: &str, c: &str| (block(id, &c.repeat(50_000)), None);
+    let p = provider(vec![one("a", "yz"), one("b", "vw"), one("b", "vw")]).await;
+    c.uses(&p).await;
+    for _ in 0..2 {
+        c.turn("how could it look?", json!({"sessionMode": "chat"}))
+            .await;
+    }
+    c.turn("save b", json!({"sessionMode": "design"})).await;
+    let prompt = p.prompt(2);
+    assert!(prompt.contains("vwvwvw") && !prompt.contains("yzyzyz"));
+    assert!(prompt.contains("[a.html was here, too long to send again."));
+
+    let c = case().await;
+    let huge = format!("{}<footer>the end</footer>", "x".repeat(200_001));
+    let p = provider(vec![
+        (block("offer", &huge), None),
+        ("I do not have it any more.".into(), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    c.turn("how could it look?", json!({"sessionMode": "chat"}))
+        .await;
+    c.turn(
+        "save the page you showed me",
+        json!({"sessionMode": "design"}),
+    )
+    .await;
+    let prompt = p.prompt(1);
+    assert!(!prompt.contains("xxxx"), "no part of it");
+    assert!(prompt.contains("[offer.html was here, too long to send again."));
+    assert!(prompt.contains("do not save it from memory"));
+}
+
+/// A large page to look at stops a new page called as it is: the message
+/// also says to give the new page another name, and that works.
+#[tokio::test]
+async fn a_new_page_beside_a_large_one_of_its_name_is_made_under_another() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("ref/landing.html", &"x".repeat(200_001));
+    let p = provider(vec![
+        (block("landing", "<h1>Landing</h1>"), None),
+        (block("promo", "<h1>Landing</h1>"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let attached = || json!({"attachments": ["ref/landing.html"]});
+    let ask = "make a landing page in the style of the attached one";
+    let (_, events) = c.turn(ask, attached()).await;
+    assert_eq!(
+        refusal(&events),
+        ("PAGE_TOO_LARGE".into(), json!(["ref/landing.html"]))
+    );
+    let said = events.iter().find(|e| e.event == "error").unwrap();
+    let said = said.data["message"].as_str().unwrap();
+    assert!(
+        said.contains("If you asked for a new page, give it another name."),
+        "{said}"
+    );
+    let (_, events) = c
+        .turn(&format!("{ask}, call it promo.html"), attached())
+        .await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert_eq!(c.page("promo.html"), "<h1>Landing</h1>");
+    assert_eq!(c.top(), ["index.html", "promo.html"]);
+}
+
+/// The files the model did not replace, by name, when the turn was refused;
+/// nothing else is there.
+async fn refused_as(c: &Case, message: &str, more: Value, code: &str, params: Value) {
+    let before = c.top();
+    let (_, events) = c.turn(message, more).await;
+    assert_eq!(refusal(&events), (code.into(), params), "{message}");
+    assert_eq!(c.top(), before, "{message}");
+}
+
+fn html(identifier: &str) -> String {
+    block(identifier, "<h1>New</h1>")
+}
+
+fn titled(title: &str) -> String {
+    format!("<artifact type=\"text/html\" title=\"{title}\"><h1>New</h1></artifact>")
+}
+
+/// Names are compared as they are written, not as the file names they give:
+/// `联系` and `关于` both give `artifact`, `thư` and `Thơ` both `th`. A block
+/// called as no page is one of its own, `made`; every page there stays.
+async fn makes_a_new_page(files: &[&str], ask: &str, answer: String, made: &str) {
+    let c = case().await;
+    for f in files {
+        c.put(f, "mine");
+    }
+    let p = provider(vec![(answer, None)]).await;
+    c.uses(&p).await;
+    let mut top = c.top();
+    c.done(ask).await;
+    for f in files {
+        assert_eq!(c.page(f), "mine", "{f}");
+    }
+    assert!(c.page(made).contains("New"));
+    top.push(made.into());
+    top.sort();
+    assert_eq!(c.top(), top);
+}
+
+#[tokio::test]
+async fn a_new_page_beside_two_in_folders_of_another_script() {
+    let there = ["en/关于.html", "vi/关于.html"];
+    let ask = "改 关于.html, 再加一个联系页";
+    makes_a_new_page(&there, ask, html("联系"), "artifact.html").await;
+}
+
+#[tokio::test]
+async fn a_new_text_beside_one_of_another_script() {
+    let new = "<artifact identifier=\"联系\" type=\"text/markdown\"># New</artifact>";
+    let ask = "看 说明.md, 写一个联系文档";
+    makes_a_new_page(&["说明.md"], ask, new.into(), "artifact.md").await;
+}
+
+#[tokio::test]
+async fn a_new_page_beside_the_projects_page_of_another_script() {
+    let there = ["首页.html"];
+    makes_a_new_page(&there, "加一个联系页", html("联系"), "artifact.html").await;
+}
+
+#[tokio::test]
+async fn a_new_page_that_differs_only_in_its_accents() {
+    makes_a_new_page(&["Thơ.html"], "thêm trang thư", html("thư"), "th.html").await;
+}
+
+#[tokio::test]
+async fn a_new_page_known_only_by_its_title() {
+    let there = ["首页.html"];
+    makes_a_new_page(&there, "加一个联系页", titled("联系"), "artifact.html").await;
+}
+
+/// One made earlier has the file name already: the next one gets another.
+#[tokio::test]
+async fn a_second_new_page_of_another_script() {
+    let there = ["首页.html", "artifact.html"];
+    makes_a_new_page(&there, "再加一个产品页", html("产品"), "artifact-2.html").await;
+}
+
+/// The answer may mean `page` or a new one: `page` stays, nothing is made.
+async fn may_mean(page: &str, ask: &str, answer: String, called: &str) {
+    let c = case().await;
+    c.put(page, "mine");
+    let p = provider(vec![(answer, None)]).await;
+    c.uses(&p).await;
+    let params = json!([called, page]);
+    refused_as(&c, ask, json!({}), "PAGE_NAME_TAKEN", params).await;
+    assert_eq!(c.page(page), "mine");
+}
+
+#[tokio::test]
+async fn the_name_alone_of_a_page_of_another_script_in_a_folder() {
+    let ask = "改 en/关于.html, 再加一个新的关于页";
+    may_mean("en/关于.html", ask, html("关于"), "关于.html").await;
+}
+
+#[tokio::test]
+async fn a_title_that_is_the_name_of_a_page_in_a_folder() {
+    let ask = "make en/about.html darker, and add an About page";
+    may_mean("en/about.html", ask, titled("About"), "about.html").await;
+}
+
+#[tokio::test]
+async fn a_title_that_is_the_name_of_the_projects_page() {
+    may_mean("关于.html", "再加一个页", titled("关于"), "关于.html").await;
+}
+
+#[tokio::test]
+async fn an_identifier_not_spelled_as_the_request_gives_it() {
+    let ask = "make About Us.html darker";
+    may_mean("About Us.html", ask, html("About Us"), "About Us.html").await;
+}
+
+/// `</artifact>` in a file would end the block that gives the file back:
+/// it is never replaced by its first part. The turn says why, and the
+/// other file is still changed.
+#[tokio::test]
+async fn a_file_that_holds_an_artifact_tag_is_never_cut() {
+    let sample = "# Notes\n```html\n<artifact type=\"text/html\">sample</artifact>\n```\nEnd\n";
+    let c = case().await;
+    c.put("notes.md", sample);
+    c.put("index.html", "<h1>Old</h1>");
+    let notes = format!(
+        "<artifact identifier=\"notes\" type=\"text/markdown\">{}</artifact>\n",
+        sample.replace("Notes", "New")
+    );
+    let both = notes.clone() + &block("index", "<h1>New</h1>");
+    let p = provider(vec![
+        (both, None),
+        (block("index", "<h1>New</h1>"), None),
+        (notes, None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let ask = "fix notes.md and index.html";
+    let why = json!(["notes.md"]);
+    refused_as(&c, ask, json!({}), "PAGE_HOLDS_TAG", why).await;
+    assert_eq!(c.page("notes.md"), sample);
+    assert_eq!(c.page("index.html"), "<h1>Old</h1>");
+    c.done(ask).await;
+    assert_eq!(c.page("notes.md"), sample);
+    assert_eq!(c.page("index.html"), "<h1>New</h1>");
+    assert!(
+        p.prompt(1)
+            .contains("could not be shown to you: `notes.md`")
+    );
+}
+
+/// A new file that shows the tag in its code comes whole, and hides no block
+/// after it.
+#[tokio::test]
+async fn a_new_text_with_a_sample_block_comes_whole() {
+    let sample = "# Notes\n```html\n<artifact type=\"text/html\">sample</artifact>\n```\nEnd\n";
+    let c = case().await;
+    let two = format!(
+        "<artifact identifier=\"guide\" type=\"text/markdown\">{sample}</artifact>\n{}",
+        block("index", "<h1>New</h1>")
+    );
+    let p = provider(vec![(two, None)]).await;
+    c.uses(&p).await;
+    c.done("write a guide and a page").await;
+    assert_eq!(c.page("guide.md"), sample);
+    assert_eq!(c.page("index.html"), "<h1>New</h1>");
+}
+
+/// The next message need not name the page again: after an Ask turn, or an
+/// answer that was refused, the page the user gave is still sent.
+#[tokio::test]
+async fn a_page_given_before_an_answer_that_saved_nothing_is_still_sent() {
+    // Ask, then save it.
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("en/about.html", "<h1>E1</h1>");
+    let dark = || block("en-about", "<h1>Dark</h1>");
+    let p = provider(vec![(dark(), None), (dark(), None)]).await;
+    c.uses(&p).await;
+    let ask = json!({"sessionMode": "chat"});
+    c.turn("how would en/about.html look in dark?", ask).await;
+    let design = json!({"sessionMode": "design"});
+    let (_, events) = c.turn("save it", design).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert_eq!(c.page("en/about.html"), "<h1>Dark</h1>");
+    assert_eq!(c.top(), ["index.html"]);
+}
+
+/// The advice of a refusal, followed in the fewest words, works.
+#[tokio::test]
+async fn another_name_for_the_new_page_leaves_the_other_one_its_change() {
+    let dark = || block("en-about", "<h1>Dark</h1>");
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("en/about.html", "<h1>E1</h1>");
+    let p = provider(vec![
+        (block("about", "<h1>Which</h1>"), None),
+        (dark() + &block("company", "<h1>Company</h1>"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let ask = "make en/about.html darker, and add a new About page";
+    let which = json!(["about.html", "en/about.html"]);
+    refused_as(&c, ask, json!({}), "PAGE_NAME_TAKEN", which).await;
+    c.done("call the new page company.html").await;
+    assert_eq!(c.page("en/about.html"), "<h1>Dark</h1>");
+    assert_eq!(c.page("company.html"), "<h1>Company</h1>");
+    assert_eq!(c.top(), ["company.html", "index.html"]);
+}
+
+/// A block called as the path of a page the request did not hold is no new
+/// page beside it; and the advice, to name the page, works.
+#[tokio::test]
+async fn a_block_called_as_a_page_not_sent_makes_no_second_page() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("en/about.html", "<h1>E1</h1>");
+    let dark = || (block("en-about", "<h1>Dark</h1>"), None);
+    let p = provider(vec![dark(), dark()]).await;
+    c.uses(&p).await;
+    let page = json!(["en/about.html"]);
+    refused_as(&c, "darker", json!({}), "PAGE_NOT_SENT", page).await;
+    assert_eq!(c.page("en/about.html"), "<h1>E1</h1>");
+    c.done("en/about.html").await;
+    assert_eq!(c.page("en/about.html"), "<h1>Dark</h1>");
+    assert_eq!(c.top(), ["index.html"]);
+}
+
+/// One page answered twice, by its path and by its identifier: which one
+/// is meant cannot be told, and neither becomes a second page.
+#[tokio::test]
+async fn a_page_answered_twice_is_kept() {
+    for (first, second) in [
+        ("en/about.html", "en-about"),
+        ("en-about", "en-about"),
+        ("en-about", "en/about.html"),
+    ] {
+        let c = case().await;
+        c.put("index.html", "<h1>Home</h1>");
+        c.put("en/about.html", "<h1>E1</h1>");
+        let twice = block(first, "<h1>One</h1>") + &block(second, "<h1>Two</h1>");
+        let p = provider(vec![(twice, None)]).await;
+        c.uses(&p).await;
+        let which = json!(["en-about.html", "en/about.html"]);
+        let ask = "make en/about.html darker";
+        refused_as(&c, ask, json!({}), "PAGE_NAME_TAKEN", which).await;
+        assert_eq!(c.page("en/about.html"), "<h1>E1</h1>");
+    }
 }

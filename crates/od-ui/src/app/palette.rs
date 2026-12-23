@@ -1,5 +1,5 @@
-//! Command palette (Cmd/Ctrl+K): pages, projects, theme, help and, inside a
-//! Studio, its files and commands, behind one fuzzy search. The quick
+//! Command palette (Cmd/Ctrl+K): pages, projects, templates, theme, help
+//! and, inside a Studio, its files and commands, behind one fuzzy search. The quick
 //! switcher (Cmd/Ctrl+P) stays the fast path for files alone.
 
 use super::icons::{Glyph, icon};
@@ -10,8 +10,9 @@ use super::{Shell, api, terminal};
 use crate::fuzzy;
 use crate::i18n::{T, t, tf};
 use crate::settings::Theme;
+use crate::template_find::{palette_label, palette_words};
 use leptos::prelude::*;
-use od_contracts::ProjectsResponse;
+use od_contracts::{DesignTemplatesResponse, ProjectsResponse, SkillSummary};
 
 /// Rows shown at most.
 const MAX_RESULTS: usize = 60;
@@ -26,6 +27,8 @@ enum Action {
     Go(&'static str),
     NewProject,
     Project(String),
+    /// Home, starting from this template.
+    Template(String),
     File(String),
     Theme(Theme),
     Shortcuts,
@@ -45,6 +48,9 @@ struct Command {
     glyph: Glyph,
     /// Shortcut shown on the right.
     keys: Option<String>,
+    /// What finds it instead of its label (a template: its type and id
+    /// too). Such a row comes after every other match.
+    words: Option<String>,
     action: Action,
 }
 
@@ -54,6 +60,7 @@ fn command(group: T, label: impl Into<String>, glyph: Glyph, action: Action) -> 
         label: label.into(),
         glyph,
         keys: None,
+        words: None,
         action,
     }
 }
@@ -67,6 +74,7 @@ fn with_keys(mut c: Command, keys: &str) -> Command {
 fn commands(
     studio: Option<StudioCtx>,
     projects: &[od_contracts::Project],
+    templates: &[SkillSummary],
     typed: bool,
 ) -> Vec<Command> {
     let m = super::shortcuts::modifier();
@@ -188,6 +196,18 @@ fn commands(
             Action::Project(p.id.clone()),
         )
     }));
+    // Templates, as files, only once the user types.
+    if typed {
+        out.extend(templates.iter().map(|s| Command {
+            words: Some(palette_words(s)),
+            ..command(
+                T::NavTemplates,
+                crate::i18n::rebrand(&palette_label(s)).into_owned(),
+                Glyph::Grid,
+                Action::Template(s.info.id.clone()),
+            )
+        }));
+    }
     out
 }
 
@@ -197,16 +217,24 @@ fn filter(query: &str, all: Vec<Command>) -> Vec<Command> {
     if query.trim().is_empty() {
         return all.into_iter().take(MAX_RESULTS).collect();
     }
-    let mut scored: Vec<(i64, usize, Command)> = all
+    let q = query.trim();
+    let mut scored: Vec<(bool, i64, usize, Command)> = all
         .into_iter()
         .enumerate()
-        .filter_map(|(i, c)| fuzzy::words(query.trim(), &c.label).map(|s| (s, i, c)))
+        .filter_map(|(i, c)| {
+            let score = match &c.words {
+                None => fuzzy::words(q, &c.label)?,
+                Some(w) if fuzzy::contains_words(q, w) => fuzzy::score(q, &c.label).unwrap_or(0),
+                Some(_) => return None,
+            };
+            Some((c.words.is_some(), score, i, c))
+        })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
     scored
         .into_iter()
         .take(MAX_RESULTS)
-        .map(|(_, _, c)| c)
+        .map(|(_, _, _, c)| c)
         .collect()
 }
 
@@ -224,10 +252,24 @@ pub fn CommandPalette() -> impl IntoView {
         list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         list
     });
+    let templates = LocalResource::new(|| async {
+        api::get::<DesignTemplatesResponse>("/api/design-templates")
+            .await
+            .map(|r| r.design_templates)
+            .unwrap_or_default()
+    });
     let results = Signal::derive(move || {
         let typed = query.with(|q| !q.trim().is_empty());
-        let all =
-            projects.with(|p| commands(slots.studio.get(), p.as_deref().unwrap_or(&[]), typed));
+        let all = projects.with(|p| {
+            templates.with(|s| {
+                commands(
+                    slots.studio.get(),
+                    p.as_deref().unwrap_or(&[]),
+                    s.as_deref().unwrap_or(&[]),
+                    typed,
+                )
+            })
+        });
         query.with(|q| filter(q, all))
     });
     // Closed on the next task: closing inside a click would drop the
@@ -264,6 +306,10 @@ pub fn CommandPalette() -> impl IntoView {
                 } else {
                     navigate(&path);
                 }
+            }
+            Action::Template(id) => {
+                shell.focus_brief.set(true);
+                navigate(&format!("/?template={}", api::seg(&id)));
             }
             Action::Theme(theme) => {
                 let next = shell.config.get_untracked().map(|mut c| {

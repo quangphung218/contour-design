@@ -25,7 +25,7 @@ Priority levels:
 | Feature | What the user sees | Original app source | Level |
 |---|---|---|---|
 | Home: brief box | Large input; Enter creates a project, opens it, and sends the brief as the first turn | `apps/web/src/components/HomeView.tsx`, `HomeHero.tsx`, `components/composer/*` [S] | P0 |
-| Chip rail (output type) | Row of chips under the input: prototype, deck, document, image, video, HyperFrames, audio… A chip picks the surface, default skill, and project kind | `components/home-hero/chips.ts`, `runtime/home-intent.ts` [S]; glossary `CONTEXT.md` [D] | P0 for prototype and deck, P2 for the rest |
+| Chip rail (output type) | Row of chips: prototype, deck, mobile app, motion, and in a menu website clone, image, video, audio (decision #18: document, wireframe, WebGL and HyperFrames are templates). A chip picks the surface, default skill, and project kind | `components/home-hero/chips.ts`, `runtime/home-intent.ts` [S]; glossary `CONTEXT.md` [D] | P0 for prototype and deck, P2 for the rest |
 | Pick design system at creation | Picker in the composer. Changing the system makes the next render use the new tokens | `components/DesignSystemPicker.tsx` [S] | P0 |
 | Pick starting template | Template picker; the chosen template **replaces** the default skill as the main `skillId` | `components/home-hero/TemplatePicker.tsx`; `docs/modes.md` [D] | P0 |
 | Project list | Grid of projects with cover image and run-status dot. Create, rename, duplicate, delete (with confirmation; a managed project's folder goes to the system trash, an opened folder stays; no trash: asked again, then deleted for good, #449) | `components/DesignsTab.tsx`, `components/project-actions/*` [S] | P0 (cover image P1) |
@@ -332,6 +332,11 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   - Plain or BYOK runtimes without tools: the model returns **one** complete `<artifact>` block; the host splits it out and writes it as a file.
     - The chat hides the block. When the host writes no file for it, the chat offers its code in a closed row.
     - A BYOK request holds the current page from the disk, once, framed as data. A later turn sends the file the last answer wrote, whatever its name. A page over 200,000 bytes, or one that cannot be read, stops a Design turn that would replace it. Any other such page is named as not shown.
+    - A CSS, SVG or Markdown file that the message names or attaches is sent in the same way. One request holds at most five files and 300,000 bytes; the first file always goes. When several folders have a file of the name, each one is sent with its path. The files of earlier messages are sent too, back to the last answer that wrote a file. A file that holds `<artifact` or `</artifact` is not sent to a Design turn: an answer that gives it back would end at that tag.
+    - A block replaces a file only when its identifier is the one that the request gave, or the path of the file. The host compares the names as the answer wrote them, not the file names made from them.
+    - A block that can mean an existing file in another way fails the turn, and the message names the file. Examples are a title, another spelling, a second block for the same file, and the path of a file that was not sent. Just the name of a file in a folder is such a case when the user gave the file. When the answer also holds a block for that file, the other block is a new page.
+    - Every other block is a new file. When its file name exists, it gets a number.
+    - An Ask or Plan turn writes no file. When its answer holds a block, the chat offers the code and says that it is not saved. The next requests hold the whole block until an answer writes it. Such blocks share the limits of the request with the files. A block that does not fit is not sent again, and the model is told so.
     - The host replaces a page only while it holds the bytes that it sent. A page that it did not send is never replaced.
     - An answer that the output limit cuts, or that ends early, is a failed turn. The host writes no file from it.
 
