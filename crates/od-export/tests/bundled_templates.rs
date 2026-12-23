@@ -69,6 +69,7 @@ fn bundled_templates_bundle_or_fail_typed() {
             Ok(out) => {
                 ok += 1;
                 assert!(out.html.len() >= html.len() / 2, "{entry} shrank");
+                assert_eq!(out.left_out, [""; 0], "{}", rel.display());
             }
             Err(StandaloneError::MissingDependency { .. }) => missing += 1,
             Err(e @ (StandaloneError::Io(_) | StandaloneError::InvalidSource { .. })) => {

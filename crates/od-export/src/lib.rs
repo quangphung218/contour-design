@@ -4,6 +4,7 @@
 //! plain text of Office files for the Studio viewer ([`office`]).
 
 pub mod archive;
+mod file_type;
 pub mod hyperframes;
 pub mod image;
 pub mod office;

@@ -11,14 +11,18 @@
 //! - A path in a script stays as written: the script may show it, compare
 //!   it or build on it. The project files scripts name are reported
 //!   instead ([`StandaloneHtml::script_files`]).
-//! - Where the page shows a picture, only a picture is embedded: a script
-//!   could read any other file's text back from the attribute.
+//! - Each place gets only a file it can use ([`AssetKind::takes`]): a script
+//!   could read any other file's text back from there, and it would leave
+//!   with the export unseen. What is left out is reported
+//!   ([`StandaloneHtml::left_out`]).
 //!
 //! Limits (spec 4.2): entry 2 MiB, 2,500 graph nodes, 50 MiB per asset,
 //! 100 MiB output. Exceeding one is [`StandaloneError::LimitExceeded`], which
 //! the HTTP layer maps to 413.
 
-use crate::image::is_picture;
+use crate::file_type::{
+    is_captions, is_css, is_font, is_framed, is_manifest, is_media, is_script, shows_as_picture,
+};
 use crate::script_refs::ScriptRefs;
 use base64::Engine;
 use lol_html::html_content::{ContentType, Element};
@@ -150,6 +154,9 @@ pub struct StandaloneHtml {
     /// (#661). Sorted. Found by reading the scripts, not running them, so
     /// one may be named and not needed. Empty when lenient.
     pub script_files: Vec<String>,
+    /// Project files the page loads where a file of their type is of no
+    /// use, so the output holds them nowhere. Sorted.
+    pub left_out: Vec<String>,
     /// The project folder the page's relative URLs start from: its own, or
     /// the one its `<base href>` names, which `html` no longer has. No `/`
     /// at its end; empty for the project's root.
@@ -182,6 +189,7 @@ pub fn bundle(
         source,
         options: *options,
         nodes: HashSet::from([entry.clone()]),
+        held: HashSet::from([entry.clone()]),
         cache: HashMap::new(),
         modules: BTreeMap::new(),
         external: Vec::new(),
@@ -210,12 +218,15 @@ pub fn bundle(
     } else {
         bundler.scripts.found_in(&source.list(), &bundler.nodes)
     };
+    let mut left_out: Vec<String> = bundler.nodes.difference(&bundler.held).cloned().collect();
+    left_out.sort();
     Ok(StandaloneHtml {
         html,
         script_files,
+        left_out,
         page_dir: bundler.page_dir,
         external_dependencies: bundler.external,
-        embedded: bundler.nodes.len() - 1,
+        embedded: bundler.held.len() - 1,
     })
 }
 
@@ -337,24 +348,67 @@ fn base_mime(mime: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum AssetKind {
-    Raw,
-    /// Shown as a picture: a file that is none is left out ([`NOTHING`]).
+    /// Shown as a picture.
     Picture,
+    /// A `url()` in CSS, but that of an `@import`.
+    CssUrl,
+    /// A stylesheet, linked or imported.
     Css,
-    Html,
+    /// `<video>`, `<audio>` and their `<source>`.
+    Media,
+    /// `<track>`.
+    Captions,
+    /// `<iframe>`: a page is bundled itself.
+    Frame,
+    /// `<object>`, `<embed>`: a page goes as it is.
+    Object,
+    Manifest,
+    Preload,
     ClassicScript,
+}
+
+impl AssetKind {
+    /// Whether a file is of use there. One that is not is left out: the
+    /// page gets [`NOTHING`].
+    fn takes(self, mime: &str, path: &str, bytes: &[u8]) -> bool {
+        match self {
+            Self::Picture => shows_as_picture(mime, bytes),
+            Self::CssUrl => shows_as_picture(mime, bytes) || is_font(mime, bytes),
+            Self::Css => is_css(mime, path),
+            Self::Media => is_media(mime, bytes),
+            Self::Captions => is_captions(bytes),
+            Self::Frame | Self::Object => is_framed(mime, bytes),
+            Self::Manifest => is_manifest(bytes),
+            // Whatever its `as` says: any type a page shows, plays or runs.
+            // Not what a script fetches (`as="fetch"`).
+            Self::Preload => {
+                shows_as_picture(mime, bytes)
+                    || is_font(mime, bytes)
+                    || is_media(mime, bytes)
+                    || is_captions(bytes)
+                    || is_css(mime, path)
+                    || is_script(mime, path)
+            }
+            Self::ClassicScript => is_script(mime, path),
+        }
+    }
 }
 
 /// Stands for a file the page does not get: it holds nothing. Never written
 /// in a `srcset`, where a comma at a URL's end ends the candidate and its
 /// descriptor would be read as the next URL.
 const NOTHING: &str = "data:,";
+/// [`NOTHING`] for a module, which loads as a script type only.
+const NO_MODULE: &str = "data:text/javascript,";
 
 struct Bundler<'a> {
     source: &'a dyn AssetSource,
     options: Options,
     /// Distinct project files visited (graph nodes).
     nodes: HashSet<String>,
+    /// Those of `nodes` the output holds; the others were of no use where
+    /// the page loads them.
+    held: HashSet<String>,
     cache: HashMap<(String, AssetKind), String>,
     /// path → processed module data URL; `None` while in progress.
     modules: BTreeMap<String, Option<String>>,
@@ -459,9 +513,13 @@ impl Bundler<'_> {
         let Some((mime, bytes)) = self.load(path)? else {
             return Ok(None);
         };
-        let is_css = mime == "text/css" || path.ends_with(".css");
+        if !kind.takes(&mime, path, &bytes) {
+            self.cache.insert(key, NOTHING.to_owned());
+            return Ok(Some(NOTHING.to_owned()));
+        }
+        self.held.insert(path.to_owned());
         let url = match kind {
-            AssetKind::Css if is_css => {
+            AssetKind::Css => {
                 if self.stack.iter().any(|p| p == path) {
                     let mut chain = self.stack.clone();
                     chain.push(path.to_owned());
@@ -473,7 +531,7 @@ impl Bundler<'_> {
                 self.stack.pop();
                 data_url("text/css;charset=utf-8", out?.as_bytes())
             }
-            AssetKind::Html if mime == "text/html" && self.stack.len() <= MAX_HTML_DEPTH => {
+            AssetKind::Frame if mime == "text/html" && self.stack.len() <= MAX_HTML_DEPTH => {
                 if self.stack.iter().any(|p| p == path) {
                     // A page framing itself: leave the frame empty.
                     return Ok(Some("about:blank".to_owned()));
@@ -481,10 +539,6 @@ impl Bundler<'_> {
                 let html = utf8(path, bytes)?;
                 let nested = self.nested_html(path, &html)?;
                 data_url("text/html;charset=utf-8", nested.as_bytes())
-            }
-            // Safari shows a video in an `<img>` too.
-            AssetKind::Picture if !is_picture(&mime, &bytes) && !mime.starts_with("video/") => {
-                NOTHING.to_owned()
             }
             AssetKind::ClassicScript => {
                 self.scan_script(&String::from_utf8_lossy(&bytes));
@@ -517,6 +571,7 @@ impl Bundler<'_> {
             source: self.source,
             options: self.options,
             nodes: std::mem::take(&mut self.nodes),
+            held: std::mem::take(&mut self.held),
             cache: std::mem::take(&mut self.cache),
             modules: BTreeMap::new(),
             external: Vec::new(),
@@ -529,6 +584,7 @@ impl Bundler<'_> {
         let mut inner = inner.into_inner();
         let head = inner.head_block();
         self.nodes = std::mem::take(&mut inner.nodes);
+        self.held = std::mem::take(&mut inner.held);
         self.cache = std::mem::take(&mut inner.cache);
         self.stack = std::mem::take(&mut inner.stack);
         self.scripts = std::mem::take(&mut inner.scripts);
@@ -540,14 +596,20 @@ impl Bundler<'_> {
         Ok(insert_head(&body?, &head))
     }
 
+    /// The module's `data:` URL, empty while it is in progress;
+    /// [`NO_MODULE`] for a file that is no script.
     fn embed_module(&mut self, path: &str) -> Result<Option<String>> {
         if let Some(entry) = self.modules.get(path) {
             // In progress (a cycle) or done: the import map resolves it.
             return Ok(entry.clone().or_else(|| Some(String::new())));
         }
-        let Some((_, bytes)) = self.load(path)? else {
+        let Some((mime, bytes)) = self.load(path)? else {
             return Ok(None);
         };
+        if !is_script(&mime, path) {
+            return Ok(Some(NO_MODULE.to_owned()));
+        }
+        self.held.insert(path.to_owned());
         self.modules.insert(path.to_owned(), None);
         let js = utf8(path, bytes)?;
         self.stack.push(path.to_owned());
@@ -571,11 +633,15 @@ impl Bundler<'_> {
             return Ok(None);
         }
         match classify(spec, base_dir) {
-            Ok(Reference::Local { path, .. }) => Ok(self
-                .embed_module(&path)?
-                .map(|_| format!("{PROJECT_MODULE_PREFIX}{path}"))),
+            Ok(Reference::Local { path, .. }) => Ok(self.embed_module(&path)?.map(|url| {
+                if url == NO_MODULE {
+                    url
+                } else {
+                    format!("{PROJECT_MODULE_PREFIX}{path}")
+                }
+            })),
             Ok(_) => Ok(None),
-            Err(_) if self.options.lenient => Ok(Some("data:text/javascript,".to_owned())),
+            Err(_) if self.options.lenient => Ok(Some(NO_MODULE.to_owned())),
             Err(dep) => Err(StandaloneError::PathOutsideProject { dependency: dep }),
         }
     }
@@ -601,8 +667,13 @@ impl Bundler<'_> {
 
     fn rewrite_css(&mut self, css: &str, base_dir: &str) -> Result<String> {
         let css = CSS_COMMENT_RE.replace_all(css, "");
-        let css = replace_all(&CSS_IMPORT_STRING_RE, &css, |caps| {
-            let raw = caps.get(2).map_or("", |m| m.as_str());
+        let css = replace_all(&CSS_IMPORT_RE, &css, |caps| {
+            let raw = caps
+                .iter()
+                .skip(1)
+                .flatten()
+                .next()
+                .map_or("", |m| m.as_str());
             Ok(self
                 .embed_ref(raw, base_dir, AssetKind::Css)?
                 .map(|url| format!("@import url({url})")))
@@ -614,7 +685,7 @@ impl Bundler<'_> {
                 .or_else(|| caps.get(4))
                 .map_or("", |m| m.as_str());
             Ok(self
-                .embed_ref(raw, base_dir, AssetKind::Css)?
+                .embed_ref(raw, base_dir, AssetKind::CssUrl)?
                 .map(|url| format!("url({url})")))
         })
     }
@@ -723,8 +794,12 @@ where
 #[allow(clippy::unwrap_used)] // literal patterns
 static CSS_COMMENT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/").unwrap());
 #[allow(clippy::unwrap_used)]
-static CSS_IMPORT_STRING_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"@import\s+(["'])([^"']+)["']"#).unwrap());
+static CSS_IMPORT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?i)@import\s*(?:["']([^"']+)["']|url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\))"#,
+    )
+    .unwrap()
+});
 #[allow(clippy::unwrap_used)]
 static CSS_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)url\(\s*(?:(")([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)"#).unwrap()
@@ -762,17 +837,17 @@ impl std::error::Error for Failure {}
 /// Attributes that load a resource, per element.
 const URL_ATTRS: &[(&str, &str, AssetKind)] = &[
     ("img", "src", AssetKind::Picture),
-    ("source", "src", AssetKind::Raw),
-    ("video", "src", AssetKind::Raw),
+    ("source", "src", AssetKind::Media),
+    ("video", "src", AssetKind::Media),
     ("video", "poster", AssetKind::Picture),
-    ("audio", "src", AssetKind::Raw),
-    ("track", "src", AssetKind::Raw),
-    ("embed", "src", AssetKind::Raw),
-    ("object", "data", AssetKind::Raw),
+    ("audio", "src", AssetKind::Media),
+    ("track", "src", AssetKind::Captions),
+    ("embed", "src", AssetKind::Object),
+    ("object", "data", AssetKind::Object),
     ("input", "src", AssetKind::Picture),
     ("image", "href", AssetKind::Picture),
     ("image", "xlink:href", AssetKind::Picture),
-    ("iframe", "src", AssetKind::Html),
+    ("iframe", "src", AssetKind::Frame),
 ];
 
 const EMBED_LINK_RELS: &[&str] = &[
@@ -784,8 +859,6 @@ const EMBED_LINK_RELS: &[&str] = &[
     "manifest",
     "preload",
 ];
-/// Those of [`EMBED_LINK_RELS`] that name something else than a picture.
-const DATA_LINK_RELS: &[&str] = &["manifest", "preload"];
 
 fn rewrite_html(
     cell: &RefCell<Bundler<'_>>,
@@ -872,8 +945,10 @@ fn rewrite_html(
                 return Ok(());
             }
             if rels.iter().any(|r| EMBED_LINK_RELS.contains(r)) {
-                let kind = if rels.iter().any(|r| DATA_LINK_RELS.contains(r)) {
-                    AssetKind::Raw
+                let kind = if rels.contains(&"preload") {
+                    AssetKind::Preload
+                } else if rels.contains(&"manifest") {
+                    AssetKind::Manifest
                 } else {
                     AssetKind::Picture
                 };
@@ -902,7 +977,7 @@ fn rewrite_html(
                 Ok(Reference::Keep) => {}
                 Err(dep) => {
                     if cell.borrow().options.lenient {
-                        el.set_attribute("src", "data:text/javascript,")?;
+                        el.set_attribute("src", NO_MODULE)?;
                     } else {
                         return Err(fail(StandaloneError::PathOutsideProject {
                             dependency: dep,

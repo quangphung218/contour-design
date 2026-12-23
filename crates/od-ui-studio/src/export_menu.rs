@@ -802,8 +802,8 @@ pub(super) fn zip_left_out(header: Option<&str>) -> Option<String> {
 /// How many missing files the toast names; the rest is a count.
 const MISSING_NAMED: usize = 3;
 
-/// What the export toast adds when the page's scripts load project files an
-/// HTML export does not hold (#661): the
+/// What the export toast adds when the page uses project files an HTML
+/// export does not hold (#661): the
 /// [`od_contracts::missing_files::HEADER`] in words; nothing when absent.
 fn missing_files_note(header: Option<&str>) -> String {
     use od_contracts::missing_files::MissingFiles;

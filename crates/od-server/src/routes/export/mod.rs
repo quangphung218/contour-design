@@ -32,7 +32,7 @@ use od_store::files::{LeftPaths, ProjectRoot};
 use od_store::paths::{assert_visible_for_import, is_html_name, validate_project_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -528,7 +528,12 @@ pub(crate) async fn bundle(
             lenient,
             ..Options::default()
         };
-        Ok::<_, ExportErr>(standalone::bundle(&path, &html, &source, &options)?)
+        let bundled = standalone::bundle(&path, &html, &source, &options)?;
+        // A render and a page saved as a template have no other word on it.
+        if !bundled.left_out.is_empty() {
+            tracing::warn!(files = ?bundled.left_out, "of no use where the page loads them");
+        }
+        Ok::<_, ExportErr>(bundled)
     })
     .await
     .map_err(internal)?
@@ -892,7 +897,12 @@ pub async fn export_html(
     let bundled = bundle(&entry, false).await?;
     let filename = entry.filename(req.title.as_deref(), "html");
     let count = bundled.external_dependencies.len().to_string();
-    let missing = MissingFiles::of(bundled.script_files);
+    let missing: BTreeSet<String> = bundled
+        .script_files
+        .into_iter()
+        .chain(bundled.left_out)
+        .collect();
+    let missing = MissingFiles::of(missing.into_iter().collect());
     let mut res = attachment("text/html; charset=utf-8", &filename, bundled.html);
     let headers = res.headers_mut();
     headers.insert(
@@ -903,7 +913,8 @@ pub async fn export_html(
         headers.insert("x-open-design-external-dependencies", v);
     }
     // What the page's scripts load is beside the project, not beside the
-    // file: said, never passed over (#661).
+    // file, and what the page has no use for is left out: said, never passed
+    // over (#661).
     if let Some(Ok(v)) = missing.map(|m| HeaderValue::from_str(&m.to_header())) {
         headers.insert(missing_files::HEADER, v);
     }

@@ -135,10 +135,11 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
 25. A render gives a page's scripts only project files the file list shows (`src/routes/export/mod.rs:LiveSource`):
     no hidden file (in a project made in the app too), no link out, no draft image. A film whose page asked for a
     file, there or not, gets no reuse key (`Scratch::is_whole`). An HTML export names the files its scripts load
-    (`x-od-missing-files`).
+    and those left out where the page loads them, as their type is of no use there (`x-od-missing-files`).
     - `src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`, `tests/export_chrome.rs` (real Chrome),
       `tests/media.rs::a_film_whose_script_loads_a_file_is_never_reused`,
-      `tests/export.rs::an_html_export_names_the_files_its_scripts_load`
+      `tests/export.rs::an_html_export_names_the_files_its_scripts_load`,
+      `::an_html_export_holds_no_text_file_the_page_loads_and_names_it`
 
 25. An API-key turn's request holds the pages it may replace as they are on the disk now, each once
     (`src/routes/byok_pages.rs`, #659): earlier versions leave the transcript, never the stored message. The files

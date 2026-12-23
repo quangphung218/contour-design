@@ -8,6 +8,7 @@ use crate::common;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use base64::Engine;
 use futures_util::future::BoxFuture;
 use http_body_util::BodyExt;
 use od_content::ContentRoots;
@@ -491,6 +492,72 @@ extra.src = '../.env.json';
     let missing = od_contracts::missing_files::MissingFiles::parse(r.header(header)).unwrap();
     assert_eq!(missing.files, ["img/nền.png", "img/tea.png"]);
     assert_eq!(missing.total, 2);
+}
+
+/// A file the page loads where its type is of no use stays out of the file,
+/// and the answer names it with those the scripts load, each once. Files the page can
+/// use are in it, though the project knows no type for a font or captions.
+#[tokio::test]
+async fn an_html_export_holds_no_text_file_the_page_loads_and_names_it() {
+    let h = harness();
+    let id = h.project("Site");
+    h.file(
+        &id,
+        "index.html",
+        r#"<!doctype html><style>@font-face{font-family:X;src:url(own.woff2)}
+p{background:url(data/notes.json)}</style><object data="data/plan.md"></object>
+<video><track src="talk.vtt"></video><iframe src="menu.html"></iframe>
+<script>new Image().src = 'tea.png'; fetch('data/plan.md')</script>"#,
+    );
+    let (font, talk) = (&b"wOF2\0\x01\0\0"[..], &b"WEBVTT\n"[..]);
+    h.file(&id, "own.woff2", font);
+    h.file(&id, "talk.vtt", talk);
+    h.file(&id, "menu.html", "<p>menu</p>");
+    h.file(&id, "tea.png", solid_png(4, 4, [1, 2, 3]).unwrap());
+    let texts = [
+        ("data/notes.json", "[\"for us\"]"),
+        ("data/plan.md", "for us"),
+    ];
+    for (path, text) in texts {
+        h.file(&id, path, text);
+    }
+    let r = h
+        .post(
+            &format!("/api/projects/{id}/export/html"),
+            json!({"fileName": "index.html"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        r.header(od_contracts::missing_files::HEADER),
+        "total=3; files=data/notes.json,data/plan.md,tea.png"
+    );
+    let html = String::from_utf8(r.body).unwrap();
+    let encoded = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    for held in [font, talk] {
+        assert!(html.contains(&encoded(held)), "{html}");
+    }
+    assert!(html.contains(r#"<iframe src="data:text/html"#), "{html}");
+    for (path, text) in texts {
+        assert!(!html.contains(&encoded(text.as_bytes())), "{path}: {html}");
+    }
+}
+
+/// A file is named once, whether a tag loads it, a script names it, or both.
+#[tokio::test]
+async fn an_html_export_names_a_missing_file_once() {
+    let h = harness();
+    let id = h.project("Site");
+    h.file(&id, "notes.json", "[]");
+    let tag = r#"<object data="notes.json"></object>"#;
+    let script = "<script>fetch('notes.json')</script>";
+    for page in [tag, script, &format!("{tag}{script}")] {
+        h.file(&id, "index.html", page);
+        let url = format!("/api/projects/{id}/export/html");
+        let r = h.post(&url, json!({"fileName": "index.html"})).await;
+        let header = r.header(od_contracts::missing_files::HEADER);
+        assert_eq!(header, "total=1; files=notes.json", "{page}");
+    }
 }
 
 /// #664, both URLs of the issue.

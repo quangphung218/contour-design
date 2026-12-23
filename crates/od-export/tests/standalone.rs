@@ -530,6 +530,262 @@ fn a_srcset_keeps_the_pictures_beside_what_is_none() {
     }
 }
 
+/// Whether `text`, or a `data:` URL in it at any depth, holds `needle`.
+fn holds(text: &str, needle: &[u8]) -> bool {
+    static BASE64_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"data:[^,\s]*;base64,([A-Za-z0-9+/=]+)").unwrap());
+    let within = |bytes: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    within(text.as_bytes())
+        || BASE64_RE.captures_iter(text).any(|c| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&c[1])
+                .unwrap();
+            within(&bytes) || std::str::from_utf8(&bytes).is_ok_and(|text| holds(text, needle))
+        })
+}
+
+/// What an unnamed type is: `mime_for` of od-store knows no font, caption or
+/// Ogg file.
+const UNKNOWN: &str = "application/octet-stream";
+const SECRET: &str = "for us only";
+
+/// Every place that loads a file but shows no picture, and the files of
+/// [`typed_files`] it takes; it is given all of them.
+fn slots() -> Vec<(&'static str, Vec<&'static str>)> {
+    let style = vec![
+        "tea.png",
+        "shot.jxl",
+        "hand.cur",
+        "tea.svg",
+        "loop.mp4",
+        "own.woff2",
+        "own.woff",
+        "own.ttf",
+        "own.otf",
+        "own.ttc",
+        "own.eot",
+    ];
+    let media = vec!["loop.mp4", "loop.m4v", "loop.ogv", "tune.mp3", "tune.flac"];
+    let frame = vec![
+        "tea.png",
+        "shot.jxl",
+        "hand.cur",
+        "tea.svg",
+        "loop.mp4",
+        "loop.m4v",
+        "loop.ogv",
+        "tune.mp3",
+        "tune.flac",
+        "menu.pdf",
+        "page.html",
+    ];
+    let script = vec!["app.js", "app.ts", "own.js.download", "lib.es6"];
+    vec![
+        (r#"<style>p{background:url("FILE")}</style>"#, style.clone()),
+        (
+            "<style>@font-face{font-family:X;src:url(FILE)}</style>",
+            style.clone(),
+        ),
+        (r#"<p style="cursor:url('FILE'),auto">"#, style.clone()),
+        (r#"<link rel="stylesheet" href="by-url.css">"#, style),
+        (r#"<link rel="stylesheet" href="FILE">"#, vec!["look.css"]),
+        ("<style>@import 'FILE';</style>", vec!["look.css"]),
+        ("<style>@import url(FILE) screen;</style>", vec!["look.css"]),
+        (r#"<style>@IMPORT URL("FILE");</style>"#, vec!["look.css"]),
+        (r#"<video src="FILE"></video>"#, media.clone()),
+        (r#"<audio src="FILE"></audio>"#, media.clone()),
+        (r#"<video><source src="FILE"></video>"#, media),
+        (r#"<video><track src="FILE"></video>"#, vec!["talk.vtt"]),
+        (r#"<iframe src="FILE"></iframe>"#, frame.clone()),
+        (r#"<object data="FILE"></object>"#, frame.clone()),
+        (r#"<embed src="FILE">"#, frame),
+        (
+            r#"<link rel="manifest" href="FILE">"#,
+            vec!["app.webmanifest"],
+        ),
+        (
+            r#"<link rel="preload" as="fetch" href="FILE">"#,
+            vec![
+                "tea.png",
+                "shot.jxl",
+                "hand.cur",
+                "tea.svg",
+                "loop.mp4",
+                "loop.m4v",
+                "loop.ogv",
+                "tune.mp3",
+                "tune.flac",
+                "own.woff2",
+                "own.woff",
+                "own.ttf",
+                "own.otf",
+                "own.ttc",
+                "own.eot",
+                "look.css",
+                "app.js",
+                "app.ts",
+                "own.js.download",
+                "lib.es6",
+                "talk.vtt",
+            ],
+        ),
+        (r#"<script src="FILE"></script>"#, script.clone()),
+        (
+            r#"<script type="module" src="FILE"></script>"#,
+            script.clone(),
+        ),
+        (
+            r#"<script type="module">import "./FILE";</script>"#,
+            script.clone(),
+        ),
+        (
+            r#"<script type="module" src="by-import.js"></script>"#,
+            script,
+        ),
+    ]
+}
+
+/// Name, type as the project gives it, bytes. Each holds a text of its own:
+/// its name.
+fn typed_files() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    let binary = |start: &[u8], name: &str| [start, name.as_bytes()].concat();
+    let eot = [&[0; 8][..], b"\x01\0\x02\0", &[0; 22], b"LP own.eot"].concat();
+    vec![
+        ("tea.png", "image/png", binary(PNG, "tea.png")),
+        ("tea.svg", "image/svg+xml", b"<svg>tea.svg</svg>".to_vec()),
+        ("shot.jxl", UNKNOWN, binary(b"\xff\x0a\xfa\x1f", "shot.jxl")),
+        ("hand.cur", UNKNOWN, binary(b"\0\0\x02\0\x01\0", "hand.cur")),
+        ("loop.mp4", "video/mp4", b"loop.mp4".to_vec()),
+        (
+            "loop.m4v",
+            UNKNOWN,
+            binary(b"\0\0\0\x20ftypM4V ", "loop.m4v"),
+        ),
+        ("loop.ogv", UNKNOWN, binary(b"OggS\0\x02", "loop.ogv")),
+        ("tune.mp3", "audio/mpeg", b"tune.mp3".to_vec()),
+        ("tune.flac", UNKNOWN, binary(b"fLaC\0\0\0\x22", "tune.flac")),
+        ("own.woff2", UNKNOWN, binary(b"wOF2\0\x01\0\0", "own.woff2")),
+        ("own.woff", UNKNOWN, binary(b"wOFFOTTO", "own.woff")),
+        ("own.ttf", UNKNOWN, binary(b"\0\x01\0\0\0\x0c", "own.ttf")),
+        ("own.otf", UNKNOWN, binary(b"OTTO\0\x0c", "own.otf")),
+        ("own.ttc", UNKNOWN, binary(b"ttcf\0\x01", "own.ttc")),
+        ("own.eot", UNKNOWN, eot),
+        ("menu.pdf", "application/pdf", b"%PDF-1.7 menu.pdf".to_vec()),
+        ("page.html", "text/html", b"<p>page.html</p>".to_vec()),
+        ("look.css", "text/css", b"p{content:'look.css'}".to_vec()),
+        ("app.js", "text/javascript", b"'app.js'".to_vec()),
+        ("app.ts", "text/typescript", b"'app.ts'".to_vec()),
+        ("own.js.download", UNKNOWN, b"'own.js.download'".to_vec()),
+        ("lib.es6", UNKNOWN, b"'lib.es6'".to_vec()),
+        (
+            "talk.vtt",
+            UNKNOWN,
+            b"\xef\xbb\xbfWEBVTT - talk.vtt\n".to_vec(),
+        ),
+        (
+            "app.webmanifest",
+            UNKNOWN,
+            br#"{"name":"app.webmanifest","icons":[]}"#.to_vec(),
+        ),
+        // What no place takes. The last ones begin as a font, a film or a
+        // caption file does.
+        (
+            "notes.json",
+            "application/json",
+            format!(r#"{{"name":"{SECRET}"}}"#).into(),
+        ),
+        ("notes.md", "text/markdown", SECRET.into()),
+        ("notes.txt", "text/plain", SECRET.into()),
+        ("notes", UNKNOWN, SECRET.into()),
+        ("notes.csv", UNKNOWN, format!("true,{SECRET}").into()),
+        ("notes.rst", UNKNOWN, format!("ID3 OTTO {SECRET}").into()),
+        ("notes.log", UNKNOWN, format!("WEBVTTS {SECRET}").into()),
+        ("notes.u16", UNKNOWN, format!("\u{0}{SECRET}").into()),
+    ]
+}
+
+fn typed_page(slot: &str, file: &str) -> Mem {
+    let mut src = page(&slot.replace("FILE", file))
+        .with(
+            "deck/by-url.css",
+            "text/css",
+            format!("p{{mask:url({file})}}"),
+        )
+        .with(
+            "deck/by-import.js",
+            "text/javascript",
+            format!("import './{file}';"),
+        );
+    for (name, mime, bytes) in typed_files() {
+        src = src.with(&format!("deck/{name}"), mime, bytes);
+    }
+    src
+}
+
+/// A file is embedded where the page can use it and nowhere else: a script
+/// reads it back there, and its text would leave with the export unseen
+/// (review of #673). One left out is named.
+#[test]
+fn each_place_takes_only_the_files_it_can_use() {
+    for (slot, takes) in slots() {
+        for (name, _, bytes) in typed_files() {
+            for lenient in [false, true] {
+                let options = Options {
+                    lenient,
+                    ..Options::default()
+                };
+                let out = bundle(&typed_page(slot, name), &options).unwrap();
+                let held = holds(&out.html, &bytes);
+                let named = if held {
+                    vec![]
+                } else {
+                    vec![format!("deck/{name}")]
+                };
+                assert_eq!(held, takes.contains(&name), "{slot} {name}: {}", out.html);
+                assert_eq!(out.left_out, named, "{slot} {name}");
+                assert!(!holds(&out.html, SECRET.as_bytes()), "{slot} {name}");
+            }
+        }
+    }
+}
+
+/// A module that is left out is in no import map, however often it is
+/// imported: each import gets the empty module.
+#[test]
+fn a_module_left_out_twice_is_never_named_to_the_import_map() {
+    let html = r#"<script type="module">import a from "./notes.json"; import("./notes.json"); import "./app.js";</script>"#;
+    let out = bundle(&typed_page(html, ""), &Options::default()).unwrap();
+    assert_eq!(
+        out.html.matches("data:text/javascript,\"").count(),
+        2,
+        "{}",
+        out.html
+    );
+    assert!(!out.html.contains("notes.json"), "{}", out.html);
+    assert!(out.html.contains(r#"import "od-project:/deck/app.js""#));
+    assert_eq!(out.left_out, ["deck/notes.json"]);
+}
+
+/// A file is missing only when the output does not hold it anywhere.
+#[test]
+fn a_file_left_out_of_one_place_and_held_by_another_is_not_named() {
+    let strict = Options::default();
+    let html = r#"<img src="talk.vtt"><video><track src="talk.vtt"></video><object data="notes.md"></object><img src="notes.json"><iframe src="in.html"></iframe>"#;
+    let src = typed_page(html, "").with(
+        "deck/in.html",
+        "text/html",
+        r#"<style>p{background:url(notes)}</style><img src="tea.png">"#,
+    );
+    let out = bundle(&src, &strict).unwrap();
+    assert_eq!(
+        out.left_out,
+        ["deck/notes", "deck/notes.json", "deck/notes.md"]
+    );
+    // The captions, the frame and its picture.
+    assert_eq!(out.embedded, 3);
+    assert_eq!(bundle(&fixture(), &strict).unwrap().left_out, [""; 0]);
+}
+
 /// [`Mem`] that also lists its files, as a project does.
 struct Listed(Mem);
 

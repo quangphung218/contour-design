@@ -38,9 +38,11 @@ pub fn is_picture(mime: &str, bytes: &[u8]) -> bool {
         b"GIF87a",
         b"GIF89a",
         b"\0\0\x01\0", // ICO
+        b"\0\0\x02\0", // CUR
         b"II*\0",      // TIFF
         b"MM\0*",
         b"\0\0\0\x0cJXL \r\n\x87\n",
+        b"\xff\x0a", // JPEG XL with no container, as `cjxl` writes it
     ];
     // AVIF and HEIC; an MP4 has a brand of its own.
     const BRANDS: &[&[u8]] = &[b"avif", b"avis", b"heic", b"heix", b"mif1", b"msf1"];
@@ -201,6 +203,8 @@ mod tests {
             b"II*\0\x08\0\0\0",
             b"MM\0*\0\0\0\x08",
             b"\0\0\0\x0cJXL \r\n\x87\n",
+            b"\xff\x0a\xfa\x1f",
+            b"\0\0\x02\0\x01\0",
         ] {
             assert!(is_picture(unnamed, bytes), "{bytes:?}");
         }
