@@ -17,7 +17,7 @@
 
 use lol_html::html_content::{ContentType, Element, EndTag, TextChunk};
 use lol_html::{DocumentContentHandlers, ElementContentHandlers, HtmlRewriter, Selector, Settings};
-use od_contracts::{SourceAttribute, SourceEdit, SourceElementResponse};
+use od_contracts::{ElementPlace, SourceAttribute, SourceEdit, SourceElementResponse};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -206,12 +206,36 @@ pub fn read_element(
         run(html, &target.selector, handlers)?;
     }
     let text_only = target.descendants == 0 && !RAW_TEXT_TAGS.contains(&target.tag.as_str());
+    let place = place(html, &target.tag, (start, end))?;
     Ok(SourceElementResponse {
+        place,
         text: normalize(&decode_entities(&target.text)),
         tag: target.tag,
         attributes: attributes.into_inner(),
         outer_html: html[start..end].to_owned(),
         text_only,
+    })
+}
+
+/// Where the `tag` element at `span` is in the source.
+fn place(html: &str, tag: &str, span: (usize, usize)) -> Result<ElementPlace, PatchError> {
+    let (nth, of) = (Cell::new(0u32), Cell::new(0u32));
+    let handlers = ElementContentHandlers::default().element(|el: &mut Element<'_, '_>| {
+        of.set(of.get() + 1);
+        if el.source_location().bytes().start < span.0 {
+            nth.set(nth.get() + 1);
+        }
+        Ok(())
+    });
+    run(html, tag, handlers)?;
+    // Blanks aside: a twin deeper in the page is indented otherwise.
+    let packed = |s: &str| s.split_whitespace().collect::<String>();
+    let own = packed(&html[span.0..span.1]);
+    let twin = packed(html).matches(&own).nth(1).is_some();
+    Ok(ElementPlace {
+        nth: nth.get(),
+        of: of.get(),
+        twin,
     })
 }
 
@@ -695,6 +719,17 @@ fn decode_entities(s: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// #666: two elements that read the same are told apart by their place.
+    #[test]
+    fn a_read_says_where_an_element_is_and_whether_it_has_a_twin() {
+        let html = "<body><p>10 USD</p><div>\n  <p>10\n USD</p></div><p>12 USD</p></body>";
+        let place = |html: &str, path: &str| read_element(html, path, None, None).unwrap().place;
+        let of = |nth, of, twin| ElementPlace { nth, of, twin };
+        assert_eq!(place(html, "body > p:nth-of-type(1)"), of(0, 3, true));
+        assert_eq!(place(html, "div > p"), of(1, 3, true), "indented");
+        assert_eq!(place(html, "body > p:nth-of-type(2)"), of(2, 3, false));
+    }
 
     const PAGE: &str = "<!doctype html><html><head><title>T</title></head><body>\
 <h1 id=\"title\" style=\"color: red; margin: 0\">Tea &amp; cake</h1>\

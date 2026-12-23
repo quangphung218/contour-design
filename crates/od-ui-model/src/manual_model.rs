@@ -4,7 +4,7 @@
 //! versions each edit wrote.
 
 use crate::i18n::{T, t, tf};
-use od_contracts::{SourceAttribute, SourceEdit, SourceElementResponse};
+use od_contracts::{ElementPlace, SourceAttribute, SourceEdit, SourceElementResponse};
 use std::collections::BTreeMap;
 
 /// What the Content tab offers for the selected element.
@@ -260,6 +260,67 @@ pub fn refreshed(clean: &Drafts, typed: &Drafts, after: &Drafts) -> Drafts {
     }
 }
 
+/// What tells an element from another one its path may name later.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Ident {
+    tag: String,
+    attrs: BTreeMap<String, String>,
+    text: String,
+    html: String,
+    place: ElementPlace,
+    /// The app wrote its style since: the `style` read next is its own.
+    restyled: bool,
+}
+
+impl Ident {
+    fn of(el: &SourceElementResponse) -> Self {
+        Self {
+            tag: el.tag.clone(),
+            attrs: el
+                .attributes
+                .iter()
+                .map(|a| (a.name.clone(), a.value.clone()))
+                .collect(),
+            text: one_line(&el.text),
+            html: el.outer_html.trim().to_owned(),
+            place: el.place,
+            restyled: false,
+        }
+    }
+
+    /// Whether `now`, read later at the same path, is this element. Text
+    /// alone does not say: most pages repeat a "Learn more".
+    fn is(&self, now: &Self) -> bool {
+        let twins = self.place.twin || now.place.twin;
+        if twins && (self.place.nth, self.place.of) != (now.place.nth, now.place.of) {
+            return false;
+        }
+        if self.html == now.html {
+            return true;
+        }
+        if self.tag != now.tag {
+            return false;
+        }
+        for name in ["data-od-id", "id"] {
+            match (self.attrs.get(name), now.attrs.get(name)) {
+                (None, None) => {}
+                (was, is) => return was == is,
+            }
+        }
+        let style = |name: &str| self.restyled && name == "style";
+        let attrs = |i: &Self| -> BTreeMap<String, String> {
+            let mut attrs = i.attrs.clone();
+            attrs.retain(|name, _| !style(name));
+            attrs
+        };
+        self.text == now.text && attrs(self) == attrs(now)
+    }
+}
+
+/// How many earlier forms of an element [`DraftBook`] knows (Undo brings
+/// one back).
+const PAST: usize = 8;
+
 /// The drafts' bookkeeping across reads of the picked element: what each
 /// field held when it was last clean, that is read from the source or just
 /// written to it. Comparing with the source's own form instead kept a field
@@ -268,7 +329,10 @@ pub fn refreshed(clean: &Drafts, typed: &Drafts, after: &Drafts) -> Drafts {
 #[derive(Debug, Clone, Default)]
 pub struct DraftBook {
     clean: Option<Drafts>,
-    tag: String,
+    /// The element the drafts are typed for, as it is now.
+    ident: Ident,
+    /// As it was before the app's own writes.
+    past: Vec<Ident>,
 }
 
 impl DraftBook {
@@ -280,59 +344,80 @@ impl DraftBook {
             (Some(clean), true) => refreshed(clean, typed, &after),
             _ => after.clone(),
         };
+        if same && self.clean.is_some() && self.is_for(el) {
+            self.keep_past();
+        } else {
+            self.past.clear();
+        }
         self.clean = Some(after);
-        self.tag.clone_from(&el.tag);
+        self.ident = Ident::of(el);
         out
+    }
+
+    fn keep_past(&mut self) {
+        if self.past.last() != Some(&self.ident) {
+            self.past.push(self.ident.clone());
+        }
+        if self.past.len() > PAST {
+            self.past.remove(0);
+        }
     }
 
     /// The tag of the element last read.
     #[must_use]
     pub fn tag(&self) -> &str {
-        &self.tag
+        &self.ident.tag
     }
 
     /// Whether `el`, read at the picked element's path, is still the element
     /// the drafts were typed for. A path names another one once a sibling
-    /// before it is added or deleted (#666): it is the same with the same
-    /// `data-od-id` or `id`, else with the same text (with none, the same
-    /// attributes) or the same HTML.
+    /// before it is added or deleted (#666). It is the same with the same
+    /// `data-od-id` or `id`; without one, with the same text and attributes,
+    /// at the same place when another element reads the same.
     #[must_use]
     pub fn is_for(&self, el: &SourceElementResponse) -> bool {
-        let Some(clean) = &self.clean else {
-            return true;
-        };
-        if self.tag != el.tag {
-            return false;
-        }
-        let now = Drafts::of(el);
-        let named = |json: &str, name: &str| {
-            serde_json::from_str::<serde_json::Value>(json)
-                .ok()?
-                .get(name)?
-                .as_str()
-                .map(str::to_owned)
-        };
-        for name in ["data-od-id", "id"] {
-            if let (Some(was), Some(is)) = (named(&clean.attrs, name), named(&now.attrs, name)) {
-                return was == is;
-            }
-        }
-        if clean.html.trim() == now.html.trim() {
-            return true;
-        }
-        if clean.text.trim().is_empty() && now.text.is_empty() {
-            json_same(&clean.attrs, &now.attrs)
-        } else {
-            one_line(&clean.text) == one_line(&now.text)
-        }
+        let now = Ident::of(el);
+        self.clean.is_none() || self.ident.is(&now) || self.past.iter().any(|was| was.is(&now))
     }
 
-    /// The element's text was changed to `text` in the page: a text field
-    /// with nothing typed follows, the rest stays.
-    pub fn retext(&mut self, typed: &mut Drafts, text: &str) {
+    /// The app wrote `edit` to the element: it reads so from now on. Not
+    /// when it read otherwise before: then it was another one's.
+    pub fn wrote(&mut self, edit: &SourceEdit) {
+        let only_style =
+            edit.text.is_none() && edit.attributes.is_empty() && edit.outer_html.is_none();
+        let expected = edit.expect_text.as_deref().map(one_line);
+        if !only_style && expected.is_some_and(|t| t != self.ident.text) {
+            return;
+        }
+        self.keep_past();
+        let ident = &mut self.ident;
+        if let Some(html) = &edit.outer_html {
+            html.trim().clone_into(&mut ident.html);
+            return;
+        }
+        if let Some(text) = &edit.text {
+            ident.text = one_line(text);
+        }
+        for (name, value) in &edit.attributes {
+            match value {
+                Some(v) => ident.attrs.insert(name.clone(), v.clone()),
+                None => ident.attrs.remove(name),
+            };
+        }
+        ident.restyled |= !edit.style.is_empty();
+    }
+
+    /// The text of the element at the drafts' path was changed in the page
+    /// from `before` to `text`: a text field with nothing typed follows, the
+    /// rest stays. An element that did not read `before` is another one.
+    pub fn retext(&mut self, typed: &mut Drafts, before: &str, text: &str) {
         let Some(clean) = &mut self.clean else {
             return;
         };
+        if self.ident.text != one_line(before) {
+            return;
+        }
+        self.ident.text = one_line(text);
         if text_same(&typed.text, &clean.text) {
             text.clone_into(&mut typed.text);
         }
@@ -454,6 +539,7 @@ mod tests {
             outer_html: "<p>Fresh</p>".into(),
             text: "Fresh".into(),
             text_only: true,
+            place: ElementPlace::default(),
         }
     }
 
@@ -495,6 +581,7 @@ mod tests {
             outer_html: html.into(),
             text: text.into(),
             text_only: true,
+            place: ElementPlace::default(),
         }
     }
 
@@ -758,6 +845,7 @@ mod tests {
             outer_html: format!("<{tag} {attrs:?}>{text}</{tag}>"),
             text: text.into(),
             text_only: true,
+            place: ElementPlace::default(),
         };
         let book = |el: &SourceElementResponse| {
             let mut b = DraftBook::default();
@@ -765,20 +853,86 @@ mod tests {
             b
         };
         let second = book(&el("p", &[("class", "x")], "Second"));
-        assert!(
-            second.is_for(&el("p", &[("class", "y")], "Second")),
-            "restyled"
-        );
+        assert!(second.is_for(&el("p", &[("class", "x")], "Second")));
         assert!(!second.is_for(&el("p", &[("class", "x")], "Third")));
         assert!(!second.is_for(&el("h2", &[("class", "x")], "Second")));
         // Named: its text may change.
         let named = book(&el("p", &[("data-od-id", "lead")], "Lead"));
         assert!(named.is_for(&el("p", &[("data-od-id", "lead")], "New lead")));
         assert!(!named.is_for(&el("p", &[("data-od-id", "note")], "Lead")));
+        assert!(!named.is_for(&el("p", &[], "Lead")), "named, then not");
+        // Links that read the same: their address says.
+        let more = |href: &str| el("a", &[("href", href)], "Learn more");
+        assert!(!book(&more("2.html")).is_for(&more("3.html")));
+        // Elements alike in all: their place says.
+        let price = |nth, of, twin| SourceElementResponse {
+            place: ElementPlace { nth, of, twin },
+            ..el("p", &[], "10 USD")
+        };
+        assert!(
+            !book(&price(1, 4, true)).is_for(&price(1, 3, true)),
+            "one before it went"
+        );
+        assert!(
+            !book(&price(0, 2, true)).is_for(&price(0, 1, false)),
+            "it went itself"
+        );
+        assert!(
+            book(&price(1, 4, true)).is_for(&price(1, 4, false)),
+            "the other one was edited"
+        );
+        assert!(
+            book(&price(0, 1, false)).is_for(&price(0, 2, false)),
+            "no other like it"
+        );
         // An image has no text: its attributes say.
         let image = book(&el("img", &[("src", "a.png")], ""));
         assert!(image.is_for(&el("img", &[("src", "a.png")], "")));
         assert!(!image.is_for(&el("img", &[("src", "b.png")], "")));
+    }
+
+    /// The app's own write, and its Undo, do not make it another element.
+    #[test]
+    fn an_element_the_app_wrote_is_still_the_same() {
+        let el = |attrs: &[(&str, &str)], text: &str| SourceElementResponse {
+            tag: "a".into(),
+            attributes: attrs.iter().map(|(n, v)| attr(n, v)).collect(),
+            outer_html: format!("<a {attrs:?}>{text}</a>"),
+            text: text.into(),
+            text_only: true,
+            ..SourceElementResponse::default()
+        };
+        let old = el(&[("href", "a.html")], "Old");
+        let mut book = DraftBook::default();
+        let typed = book.read(&Drafts::default(), &old, false);
+        book.wrote(&SourceEdit {
+            text: Some(" New ".into()),
+            attributes: BTreeMap::from([("href".into(), Some("b.html".into()))]),
+            ..SourceEdit::default()
+        });
+        let new = el(&[("href", "b.html")], "New");
+        assert!(book.is_for(&new));
+        assert!(book.is_for(&old), "undone before it was read");
+        book.read(&typed, &new, true);
+        assert!(book.is_for(&old), "undone");
+        assert!(!book.is_for(&el(&[("href", "c.html")], "New")));
+        let styled = el(&[("href", "b.html"), ("style", "color: red")], "New");
+        assert!(!book.is_for(&styled));
+        book.wrote(&SourceEdit {
+            style: BTreeMap::from([("color".into(), Some("red".into()))]),
+            ..SourceEdit::default()
+        });
+        assert!(book.is_for(&styled));
+        book.wrote(&SourceEdit {
+            outer_html: Some("<b>x</b>\n".into()),
+            ..SourceEdit::default()
+        });
+        let html = SourceElementResponse {
+            tag: "b".into(),
+            outer_html: "<b>x</b>".into(),
+            ..SourceElementResponse::default()
+        };
+        assert!(book.is_for(&html));
     }
 
     #[test]
@@ -792,7 +946,7 @@ mod tests {
         let mut book = DraftBook::default();
         let mut typed = book.read(&Drafts::default(), &el, true);
         typed.attrs = "{\"id\":\"x\"}".into();
-        book.retext(&mut typed, "New");
+        book.retext(&mut typed, "Old", "New");
         assert_eq!(typed.text, "New", "nothing typed there: it follows");
         assert!(book.dirty(&typed), "the attributes are still to apply");
         let now = SourceElementResponse {
@@ -801,7 +955,14 @@ mod tests {
         };
         assert!(book.is_for(&now));
         typed.text = "Mine".into();
-        book.retext(&mut typed, "Newer");
+        book.retext(&mut typed, "New", "Newer");
         assert_eq!(typed.text, "Mine");
+        // Another element is at that path: nothing of it is this one's.
+        book.retext(&mut typed, "Third", "Third retyped");
+        assert!(!book.is_for(&SourceElementResponse {
+            text: "Third retyped".into(),
+            outer_html: "<p>Third retyped</p>".into(),
+            ..now
+        }));
     }
 }

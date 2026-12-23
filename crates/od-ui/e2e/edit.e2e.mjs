@@ -342,6 +342,165 @@ const CASES = {
     assert.ok(s.file().includes('Second words.') && s.file().includes('Third words.'));
   },
 
+  /** Elements that read the same: a change is its own element's (review 1). */
+  async twins(s) {
+    const card = (n) => `<section class="c${n}"><h2>Card ${n}</h2><p><a href="card${n}.html">Learn more</a></p><p>10 USD</p></section>`;
+    s.write('index.html', `<!doctype html><html><head><style>section{padding:12px}</style></head><body>\n${[1, 2, 3, 4].map(card).join('\n')}\n</body></html>`);
+    await s.frame.locator('.c4 a').waitFor();
+    await sleep(500);
+    await s.edit();
+    await s.pick('.c2 a', 'a');
+    await s.id('manual-tab-content').click();
+    await s.id('manual-href').fill('typed-for-2.html');
+    await s.pick('.c2 p:last-child', 'p');
+    await s.id('manual-tab-attributes').click();
+    await s.id('manual-attributes').fill('{"class":"typed-for-2"}');
+    await s.frame.locator('.c1').click({ position: { x: 5, y: 5 } });
+    await s.picked('section');
+    await s.id('manual-delete').click();
+    await until(async () => !s.file().includes('Card 1'), 'the first card deleted');
+    await s.frame.locator('.c1').waitFor({ state: 'detached' });
+    // The third card is where the second was.
+    await s.pick('.c3 a', 'a');
+    await s.id('manual-doubt').waitFor();
+    for (const tab of ['content', 'attributes', 'html']) {
+      await s.id(`manual-tab-${tab}`).click();
+      assert.ok(await s.id(`manual-apply-${tab}`).isDisabled(), `${tab}: Apply waits for the answer`);
+    }
+    await s.pick('.c3 p:last-child', 'p');
+    await s.id('manual-doubt').waitFor();
+    // Retyped in the page: the question stays.
+    await s.retype('.c3 p:last-child');
+    await s.page.keyboard.type('30 USD');
+    await s.page.keyboard.press('Enter');
+    await s.has('30 USD');
+    await s.frame.locator('.c3 p:last-child', { hasText: '30 USD' }).waitFor();
+    await sleep(900);
+    await s.id('manual-doubt').waitFor();
+    await s.id('manual-tab-attributes').click();
+    assert.ok(await s.id('manual-apply-attributes').isDisabled(), 'still waits after a text retyped');
+    assert.ok(!s.file().includes('typed-for-2'), 'nothing written to the third card');
+    await s.id('manual-doubt-discard').click();
+    await s.id('manual-doubt').waitFor({ state: 'detached' });
+    // The app's own writes do not make it another element.
+    await s.pick('.c4 a', 'a');
+    await s.id('manual-tab-attributes').click();
+    await s.id('manual-attributes').fill('{"href":"card4.html","class":"kept"}');
+    await s.id('manual-tab-content').click();
+    await s.id('manual-href').fill('new4.html');
+    await s.id('manual-apply-content').click();
+    await s.has('new4.html');
+    await sleep(900);
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-apply-style').click();
+    await s.has('color: rgb(1, 2, 3)');
+    await sleep(900);
+    assert.equal(await s.id('manual-doubt').count(), 0, 'asked about its own writes');
+    await s.id('manual-tab-attributes').click();
+    assert.match(await s.id('manual-attributes').inputValue(), /kept/);
+  },
+
+  /** A text typed before the load's edit key came, then another file. */
+  async early(s) {
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    await s.edit();
+    const key = await s.hold(/\/edit-keys\//);
+    await s.open('index.html');
+    await key.sent();
+    await s.retype('#title');
+    await s.page.keyboard.type('Typed early');
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    await sleep(300);
+    key.release();
+    await s.has('>Typed early</h1>');
+    await sleep(500);
+    assert.equal(s.writes.length, 1, 'written once');
+    assert.equal(s.file('other.html'), OTHER);
+  },
+
+  /** Apply pressed right after a value typed; the outlines; the mode off. */
+  async tried(s) {
+    await s.edit();
+    await s.pick('.card', 'div');
+    const apply = s.id('manual-apply-style');
+    await apply.scrollIntoViewIfNeeded();
+    await s.id('manual-style-padding').fill('30px');
+    await apply.scrollIntoViewIfNeeded();
+    const at = await apply.boundingBox();
+    await s.page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await s.page.mouse.down();
+    await sleep(90);
+    await s.page.mouse.up();
+    await s.has('padding: 30px');
+    await until(async () => (await s.id('overrides-count').count()) === 0, 'nothing left to write');
+    await sleep(900);
+    // The outlines follow the element.
+    await s.pick('#title', 'h1');
+    await s.style('font-size', '60px');
+    await until(() => s.frame.locator('#title').evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const boxes = [...document.querySelectorAll('[data-od-bridge-ui]')].filter((b) => b.style.display === 'block').map((b) => b.getBoundingClientRect());
+      return (boxes.length > 0 && boxes.every((b) => Math.abs(b.height - r.height) < 1.5 && Math.abs(b.top - r.top) < 1.5)) || JSON.stringify([r.height, ...boxes.map((b) => b.height)]);
+    }), 'the outlines around the larger title');
+    // The mode off: the page still shows the style, and a line says so.
+    await s.id('edit-mode').click();
+    await s.id('styles-unsaved').waitFor();
+    assert.equal(await s.css('#title', 'font-size'), '60px');
+    await s.id('styles-unsaved-edit').click();
+    await s.id('manual-edit-panel').waitFor();
+    assert.equal(await s.id('styles-unsaved').count(), 0);
+    await s.id('edit-mode').click();
+    await s.id('styles-unsaved-reset').click();
+    await s.id('styles-unsaved').waitFor({ state: 'detached' });
+    await until(async () => (await s.css('#title', 'font-size')) !== '60px', 'the size put back');
+  },
+
+  /** A selection dragged out of the text typed in picks nothing. */
+  async dragout(s) {
+    await s.edit();
+    await s.retype('.leaf');
+    await s.picked('p');
+    const leaf = await s.frame.locator('.leaf').boundingBox();
+    const card = await s.frame.locator('.card').boundingBox();
+    await s.page.mouse.move(leaf.x + 30, leaf.y + leaf.height / 2);
+    await s.page.mouse.down();
+    await s.page.mouse.move(card.x + 60, card.y + card.height - 3, { steps: 6 });
+    await s.page.mouse.up();
+    await sleep(300);
+    await s.picked('p');
+    await s.typing('.leaf');
+    await s.page.keyboard.press('Escape');
+    await s.frame.locator('#title').click();
+    await s.picked('h1');
+  },
+
+  /** Apply by the keyboard: the focus stays in the panel. */
+  async focused(s) {
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await s.id('manual-tab-content').click();
+    await s.id('manual-text').fill('By keyboard');
+    await s.id('manual-apply-content').focus();
+    await s.page.keyboard.press('Enter');
+    await s.has('>By keyboard</h1>');
+    await sleep(1200);
+    assert.equal(await s.focus(), 'manual-apply-content');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-apply-style').focus();
+    await s.page.keyboard.press('Enter');
+    await s.has('rgb(1, 2, 3)');
+    await sleep(1200);
+    // Nothing left to apply: its button is off.
+    assert.equal(await s.focus(), 'manual-tab-style');
+    await s.id('manual-undo').focus();
+    await s.page.keyboard.press('Enter');
+    await until(async () => !s.file().includes('rgb(1, 2, 3)'), 'undone');
+    await sleep(1200);
+    assert.equal(await s.focus(), 'manual-undo');
+  },
+
   /** An upload and a delete that answer once another element is picked. */
   async late(s) {
     await s.edit();
@@ -524,6 +683,40 @@ const cut = (page) => page.evaluate(() => {
   return out;
 });
 
+/** Small windows: the page keeps its size, and a text not written is said
+ * where it is seen (`waitFor` takes one scrolled out of view as visible). */
+async function small(browser, name) {
+  for (const [width, height] of [[1280, 720], [900, 600]]) {
+    const at = `${name} ${width}x${height}`;
+    const s = await studio(browser, { width, height });
+    const widths = async () => (await s.page.locator('.preview-stage').boundingBox()).width;
+    if (width === 1280) {
+      if (await s.id('files-panel').isVisible()) await s.id('show-files').click();
+      await sleep(400);
+      const before = await widths();
+      await s.edit();
+      assert.ok(Math.abs((await widths()) - before) < 2, `${at}: the page shrank from ${before} to ${await widths()}`);
+    } else {
+      await s.edit();
+    }
+    await s.retype('#title');
+    await s.page.keyboard.type('Mine');
+    s.write('index.html', s.file().replace('Tea house', 'The agent has it'));
+    await s.page.keyboard.press('Enter');
+    for (const id of ['text-edit-failed', 'text-edit-retry', 'text-edit-discard']) {
+      await s.id(id).waitFor();
+      const seen = await s.id(id).evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!top && (el.contains(top) || top.contains(el));
+      });
+      assert.ok(seen, `${at}: ${id} is out of view`);
+    }
+    await s.page.screenshot({ path: `${OUT}edit-failed-text-${name}-${width}.png` });
+    await s.context.close();
+  }
+}
+
 /** The panel at the default and the smallest window, in both languages. */
 async function looks(browser, name) {
   for (const [locale, colorScheme] of [['vi', 'light'], ['en', 'dark']]) {
@@ -591,6 +784,12 @@ try {
       await browser.close();
     }
   }));
+  if (!ONLY || ONLY === 'small') {
+    for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
+      const browser = await engine.launch();
+      await small(browser, name).catch((e) => failed.push(`${name} small: ${e.stack}`)).finally(() => browser.close());
+    }
+  }
   if (!ONLY || ONLY === 'looks') {
     for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
       const browser = await engine.launch();

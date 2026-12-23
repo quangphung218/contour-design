@@ -410,7 +410,7 @@ try {
   await shot('manual-edit-html');
   await panel.getByTestId('manual-html').fill('<p>a</p><p>b</p>');
   await panel.getByTestId('manual-apply-html').click();
-  await panel.getByTestId('manual-error').getByText('exactly one element', { exact: false }).waitFor();
+  await page.getByTestId('manual-error').getByText('exactly one element', { exact: false }).waitFor();
 
   // Image: upload a new one; its src is the stored file, relative to the page.
   await layer(IMG).click();
@@ -437,7 +437,7 @@ try {
   await write('page.html', now.replace('Hi there', 'Changed by the agent'));
   await frame.locator('h1', { hasText: 'Changed by the agent' }).waitFor();
   await page.getByTestId('manual-undo').click();
-  await panel.getByTestId('manual-error').getByText('file changed since', { exact: false }).waitFor();
+  await page.getByTestId('manual-error').getByText('file changed since', { exact: false }).waitFor();
   assert.ok((await fileText('page.html')).includes('Changed by the agent'), 'the newer change stays');
   const versions = (await api('/files/page.html/versions')).versions;
   // Each manual version says what it changed (no deck: no slide).

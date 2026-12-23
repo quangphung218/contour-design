@@ -93,6 +93,9 @@ pub struct Manual {
     /// change was typed for, or its text changed: the user says which
     /// before anything of it is written.
     doubt: RwSignal<bool>,
+    /// The control of the panel that had the focus when a write began: the
+    /// panel is drawn again after it ([`Self::give_focus_back`]).
+    focused: StoredValue<Option<String>>,
     /// Changes not applied that are not in the fields, by file: they come
     /// back with their element or file, and the leave guard lists them.
     kept: RwSignal<BTreeMap<String, KeptFile>>,
@@ -148,6 +151,7 @@ impl Manual {
             uploaded: StoredValue::new(Vec::new()),
             uploading: StoredValue::new(None),
             doubt: RwSignal::new(false),
+            focused: StoredValue::new(None),
             kept: RwSignal::new(BTreeMap::new()),
         }
     }
@@ -443,15 +447,19 @@ impl Manual {
         self.doubt.set(false);
     }
 
-    /// The text of `selector` in `file` changed in the page, or back: what
-    /// is typed for it stays that element's.
-    pub(super) fn retext(self, file: &str, shown: bool, selector: &str, text: &str) {
+    /// The text of `selector` in `file` changed in the page from `before`,
+    /// or back: what is typed for it stays that element's. What is typed
+    /// for another one (`doubt`) is still the other's.
+    pub(super) fn retext(self, file: &str, shown: bool, selector: &str, before: &str, text: &str) {
         if self.in_fields(shown, selector) {
-            let mut typed = self.drafts();
-            let was = typed.clone();
-            self.book.update_value(|b| b.retext(&mut typed, text));
-            if typed != was {
-                self.set_drafts(typed);
+            if !self.doubt.get_untracked() {
+                let mut typed = self.drafts();
+                let was = typed.clone();
+                self.book
+                    .update_value(|b| b.retext(&mut typed, before, text));
+                if typed != was {
+                    self.set_drafts(typed);
+                }
             }
             self.element.update(|e| {
                 if let Some(Ok(el)) = e {
@@ -462,7 +470,71 @@ impl Manual {
         }
         self.change_kept(file, |k| {
             for e in k.elements.iter_mut().filter(|e| e.selected == selector) {
-                e.book.retext(&mut e.drafts, text);
+                e.book.retext(&mut e.drafts, before, text);
+            }
+        });
+    }
+
+    /// The app wrote `edits` to `file`: what is typed for those elements is
+    /// still theirs.
+    fn wrote(self, file: &str, shown: bool, edits: &[SourceEdit]) {
+        for edit in edits {
+            if self.in_fields(shown, &edit.selector) {
+                if !self.doubt.get_untracked() {
+                    self.book.update_value(|b| b.wrote(edit));
+                }
+            } else {
+                self.change_kept(file, |k| {
+                    for e in k
+                        .elements
+                        .iter_mut()
+                        .filter(|e| e.selected == edit.selector)
+                    {
+                        e.book.wrote(edit);
+                    }
+                });
+            }
+        }
+    }
+
+    /// A write begins: notes the control of the panel with the focus.
+    fn keep_focus(self) {
+        let testid = document()
+            .active_element()
+            .filter(|el| {
+                el.closest("[data-testid=tool-panel]")
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+            .and_then(|el| el.get_attribute("data-testid"));
+        self.focused.set_value(testid);
+    }
+
+    /// The panel was drawn again: the focus, if it went to the page's body,
+    /// goes back to the control it was on, or to the open tab while that
+    /// control is off. `last`: nothing more is drawn after this.
+    fn give_focus_back(self, last: bool) {
+        let Some(testid) = self.focused.get_value() else {
+            return;
+        };
+        if last {
+            self.focused.set_value(None);
+        }
+        request_animation_frame(move || {
+            use wasm_bindgen::JsCast;
+            let lost = document()
+                .active_element()
+                .is_none_or(|el| el.tag_name() == "BODY" || el.has_attribute("disabled"));
+            if !lost {
+                return;
+            }
+            let find = |css: &str| document().query_selector(css).ok().flatten();
+            let to = find(&format!("[data-testid=\"{testid}\"]:not(:disabled)"))
+                .or_else(|| find("[data-testid=tool-panel] [role=tab][aria-selected=true]"))
+                .or_else(|| find("[data-testid=tool-panel]"));
+            if let Some(el) = to.and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
+                let _ = el.focus();
             }
         });
     }
@@ -678,13 +750,13 @@ impl StudioCtx {
             let same = m
                 .element
                 .with_untracked(|was| matches!((was, &res), (Some(Ok(a)), Ok(b)) if a == b));
-            if same {
-                return;
+            if !same {
+                if let Ok(el) = &res {
+                    m.fill(el);
+                }
+                let _ = m.element.try_set(Some(res));
             }
-            if let Ok(el) = &res {
-                m.fill(el);
-            }
-            let _ = m.element.try_set(Some(res));
+            m.give_focus_back(true);
         });
     }
 
@@ -722,6 +794,7 @@ impl StudioCtx {
         if edits.is_empty() || m.busy.get_untracked() {
             return;
         }
+        m.keep_focus();
         m.busy.set(true);
         m.error.set(None);
         let file_now = file.clone();
@@ -770,9 +843,9 @@ impl StudioCtx {
             if holds && sends.try_update_value(|s| s.end(&session)) == Some(true) {
                 super::drafts::release(&base, &session);
             }
-            (res, turn)
+            (res, req.edits, turn)
         };
-        self.tasks.spawn_then(work, move |(res, turn)| {
+        self.tasks.spawn_then(work, move |(res, edits, turn)| {
             // Another file shown meanwhile: the panel, its history and its
             // selection are that file's; only `file`'s kept draft follows.
             let shown = self.active_untracked().as_deref() == Some(file.as_str());
@@ -787,6 +860,7 @@ impl StudioCtx {
                         m.record(&label, &r, texts);
                     }
                     tools.saved(&r.file.path, r.version.version);
+                    m.wrote(&file, shown, &edits);
                     m.written(&file, shown, &selector, part, &sent);
                     m.uploaded
                         .update_value(|u| u.retain(|p| !claim.contains(p)));
@@ -803,6 +877,8 @@ impl StudioCtx {
             after(ok, shown);
             m.busy.set(false);
             drop(turn);
+            // Written: the element is read again.
+            m.give_focus_back(!ok || m.selected.with_untracked(Option::is_none));
         });
     }
 
@@ -917,6 +993,9 @@ impl StudioCtx {
 
     fn manual_save_attributes(self) {
         let m = self.tools.manual;
+        if m.doubt.get_untracked() {
+            return;
+        }
         let Some(Ok(el)) = m.element.get_untracked() else {
             return;
         };
@@ -932,6 +1011,9 @@ impl StudioCtx {
     }
 
     fn manual_save_html(self) {
+        if self.tools.manual.doubt.get_untracked() {
+            return;
+        }
         let html = self.tools.manual.html.get_untracked();
         self.manual_edit(
             |e| e.outer_html = Some(html),
@@ -970,6 +1052,7 @@ impl StudioCtx {
         if m.busy.get_untracked() {
             return;
         }
+        m.keep_focus();
         m.busy.set(true);
         m.error.set(None);
         // A text typed in the page just now is the last step: it first.
@@ -984,9 +1067,13 @@ impl StudioCtx {
         // and is put back on the version.
         let show = move |file: &str, texts: &[mm::TextStep], undo: bool| {
             for s in texts {
-                let text = if undo { &s.before } else { &s.after };
+                let (was, text) = if undo {
+                    (&s.after, &s.before)
+                } else {
+                    (&s.before, &s.after)
+                };
                 bridge::post_main(&pb::text_set(&s.selector, text));
-                m.retext(file, true, &s.selector, text);
+                m.retext(file, true, &s.selector, was, text);
             }
         };
         let work = async move {
@@ -1053,6 +1140,7 @@ impl StudioCtx {
             }
             m.busy.set(false);
             drop(turn);
+            m.give_focus_back(m.selected.with_untracked(Option::is_none));
             if shown {
                 self.reload_preview();
             }
@@ -1217,6 +1305,10 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
     let can_redo = move || m.history.with(|h| h.to_redo().is_some());
     view! {
         {panel_head(ctx, t(T::Edit).to_owned())}
+        // Above what scrolls: a write that failed must be seen, as the page
+        // still shows the text typed.
+        {move || m.error.get().map(|e| view! { <p class="error-text small manual-error" role="alert" data-testid="manual-error">{e}</p> })}
+        <super::preview_tools::ToolStatus ctx=ctx/>
         <div class="tool-body manual-edit" data-testid="manual-edit-panel">
             <section class="manual-section">
                 <button
@@ -1276,8 +1368,6 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                     .into_any()
                 }
             }}
-            {move || m.error.get().map(|e| view! { <p class="error-text small" role="alert" data-testid="manual-error">{e}</p> })}
-            <super::preview_tools::ToolStatus ctx=ctx/>
             <div class="manual-footer">
                 <button class="icon-btn" aria-label=t(T::ManualUndo) data-tip=t(T::ManualUndo) data-testid="manual-undo"
                     disabled=move || m.busy.get() || !can_undo() on:click=move |_| ctx.manual_history(true)>
@@ -1436,12 +1526,6 @@ fn StyleActions(ctx: StudioCtx) -> impl IntoView {
     let m = tools.manual;
     let pending = move || tools.overrides.with(Vec::len);
     view! {
-        {move || match pending() {
-            0 => None,
-            n => Some(view! {
-                <p class="muted small" data-testid="overrides-count">{tf(T::UnsavedOverrides, &[&n.to_string()])}</p>
-            }),
-        }}
         <div class="row wrap style-actions">
             <button class="btn small ghost" data-testid="style-reset-all" disabled=move || m.busy.get() || pending() == 0
                 on:click=move |_| ctx.reset_all_overrides()>
@@ -1456,6 +1540,14 @@ fn StyleActions(ctx: StudioCtx) -> impl IntoView {
                 {t(T::ManualApply)}
             </button>
         </div>
+        // Below the buttons: it comes when a field loses the focus to a press
+        // on Apply, and would move Apply from under that press.
+        {move || match pending() {
+            0 => None,
+            n => Some(view! {
+                <p class="muted small" data-testid="overrides-count">{tf(T::UnsavedOverrides, &[&n.to_string()])}</p>
+            }),
+        }}
         {move || tools.extracted.get().filter(|c| !c.is_empty()).map(|css| view! {
             <pre class="extracted" data-testid="style-css">{css}</pre>
         })}
@@ -1514,6 +1606,7 @@ mod forget_tests {
             outer_html: "<p class=\"lead\">was</p>".to_owned(),
             text: "was".to_owned(),
             text_only: true,
+            place: od_contracts::ElementPlace::default(),
         }
     }
 
@@ -1721,6 +1814,31 @@ mod forget_tests {
             m.put_aside(Some("a.html"));
             m.drop_element("a.html", "h1");
             assert!(m.unapplied_files(Some("a.html")).is_empty(), "let go");
+        });
+    }
+
+    /// While the panel asks whose change it holds, a text retyped in the
+    /// page is the other element's: the change and the question stay.
+    #[test]
+    fn a_text_retyped_during_the_question_does_not_answer_it() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let m = Manual::new();
+            picked(m, "was");
+            m.attrs.set("{\"class\": \"typed\"}".to_owned());
+            let mut other = lead();
+            other.attributes = vec![od_contracts::SourceAttribute {
+                name: "class".to_owned(),
+                value: "other".to_owned(),
+            }];
+            other.outer_html = "<p>was</p>".to_owned();
+            m.fill(&other);
+            assert!(m.doubt.get_untracked());
+            m.retext("a.html", true, "p.lead", "was", "retyped");
+            assert!(m.doubt.get_untracked());
+            assert_eq!(m.text.get_untracked(), "was", "not the other's text");
+            m.retext("b.html", false, "p.lead", "was", "retyped");
+            assert_eq!(m.text.get_untracked(), "was");
         });
     }
 

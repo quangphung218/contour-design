@@ -107,6 +107,8 @@ pub struct Tools {
     /// load, shared with the task that asks for its key: that task writes
     /// them even if the Studio is left meanwhile.
     early_text_edits: StoredValue<EarlyEdits, LocalStorage>,
+    /// The early edits of the load `typing` is in, when it is not `sure`.
+    typing_early: StoredValue<EarlyEdits, LocalStorage>,
     /// Text edits the source did not take, kept to try again (QA-087).
     pub failed_text: RwSignal<Vec<FailedText>>,
     /// The text being typed in the page, as it is now.
@@ -353,6 +355,7 @@ impl Tools {
             claimed_kid: StoredValue::new(String::new()),
             edit_key: StoredValue::new(None),
             early_text_edits: StoredValue::new_local(EarlyEdits::default()),
+            typing_early: StoredValue::new_local(EarlyEdits::default()),
             failed_text: RwSignal::new(Vec::new()),
             typing: RwSignal::new(None),
             text_writes: RwSignal::new(0),
@@ -943,14 +946,12 @@ impl StudioCtx {
                 .await
                 .ok()
                 .map(|r| r.key);
-            // A newer load took over: this one's key and edits are void.
-            // With the Studio gone (`None`), none did.
+            // A newer load took over: this one's key is void, but what was
+            // typed in it is written. With the Studio gone (`None`), none did.
             let current = || tools.frame_kid.try_get_value().is_none_or(|k| k == kid);
             let mut saved = Vec::new();
             let mut turn = None;
-            if let Some(key) = &key
-                && current()
-            {
+            if let Some(key) = &key {
                 // Only with a text to write: a slow write of the page left
                 // does not keep this one's panel waiting for its key.
                 if !early.borrow().is_empty() {
@@ -960,43 +961,49 @@ impl StudioCtx {
                 }
                 saved = write_early_text(&base, key, &label, &early, tools.failed_text).await;
             }
-            if key.is_none() && current() {
-                // Whose they are cannot be told: the reload they hold comes.
-                early.take();
-            }
-            (key.filter(|_| current()), saved, turn)
+            // Typed while the ones before were written, or, with no key,
+            // edits that cannot be told whose they are: the reload they hold
+            // comes.
+            let mut rest = early.take();
+            rest.retain(|e| key.is_some() && keyed(e.key.as_deref(), key.as_deref()));
+            (key.filter(|_| current()), saved, rest, turn)
         };
-        self.tasks.spawn_then(work, move |(key, saved, turn)| {
-            for (req, around, res) in saved {
-                self.text_saved(&req, &around, res);
-            }
-            if let Some(key) = key {
-                // The text being typed: the bridge's, or a page script's.
-                if tools.typing.with_untracked(Option::is_some) {
-                    tools.typing.update(|t| {
-                        t.take_if(|t| !keyed(t.edit.key.as_deref(), Some(&key)));
-                        if let Some(t) = t {
-                            t.sure = true;
-                        }
-                    });
+        self.tasks
+            .spawn_then(work, move |(key, saved, rest, turn)| {
+                for (req, around, res) in saved {
+                    self.text_saved(&req, &around, res);
                 }
-                tools.edit_key.set_value(Some(key));
-                let waits = tools.key_waits.try_update_value(std::mem::take);
-                waits.into_iter().flatten().for_each(std::task::Waker::wake);
-                // Typed while the ones before were written.
-                for e in tools.early_text_edits.with_value(|l| l.take()) {
-                    self.write_text_edit(&e);
+                for e in rest {
+                    if let Some(file) = e.doc.clone() {
+                        self.put_text(file, &e);
+                    }
                 }
-            }
-            drop(turn);
-            self.release_reload();
-            if let Some(i) = tools.inspected.get_untracked() {
-                bridge::post_main(&pb::inspect(&i.selector));
-            }
-            manual();
-            // Its answer counts only with the key.
-            self.check_a11y();
-        });
+                if let Some(key) = key {
+                    // The text being typed: the bridge's, or a page script's.
+                    if tools.typing.with_untracked(Option::is_some) {
+                        tools.typing.update(|t| {
+                            t.take_if(|t| !keyed(t.edit.key.as_deref(), Some(&key)));
+                            if let Some(t) = t {
+                                t.sure = true;
+                            }
+                        });
+                    }
+                    tools.edit_key.set_value(Some(key));
+                    let waits = tools.key_waits.try_update_value(std::mem::take);
+                    waits.into_iter().flatten().for_each(std::task::Waker::wake);
+                    for e in tools.early_text_edits.with_value(|l| l.take()) {
+                        self.write_text_edit(&e);
+                    }
+                }
+                drop(turn);
+                self.release_reload();
+                if let Some(i) = tools.inspected.get_untracked() {
+                    bridge::post_main(&pb::inspect(&i.selector));
+                }
+                manual();
+                // Its answer counts only with the key.
+                self.check_a11y();
+            });
     }
 
     /// Handles the tool messages of the main frame; `false` for others.
@@ -1128,6 +1135,11 @@ impl StudioCtx {
             && edit.doc.is_some()
             && edit.doc == self.active_untracked()
         {
+            if !sure {
+                tools
+                    .typing_early
+                    .set_value(tools.early_text_edits.get_value());
+            }
             tools.typing.set(Some(Typing {
                 edit: edit.clone(),
                 sure,
@@ -1227,11 +1239,16 @@ impl StudioCtx {
         }
         let typing = tools.typing.try_update(Option::take).flatten();
         tools.held_reload.set_value(false);
-        if let Some(Typing { edit, sure: true }) = typing
+        if let Some(Typing { edit, sure }) = typing
             && edit.text != edit.before
             && let Some(file) = edit.doc.clone()
         {
-            self.put_text(file, &edit);
+            if sure {
+                self.put_text(file, &edit);
+            } else {
+                // Its load's key is on its way, and tells whose text it is.
+                tools.typing_early.with_value(|l| l.borrow_mut().push(edit));
+            }
         }
         self.take_waiting_step();
     }
@@ -1308,7 +1325,9 @@ impl StudioCtx {
         self.tools
             .change_overrides(&file, shown, |list| reprint(list, &e.prints));
         // The panel shows this element, or keeps a change typed for it.
-        self.tools.manual.retext(&file, shown, &e.selector, &e.text);
+        self.tools
+            .manual
+            .retext(&file, shown, &e.selector, &before, &e.text);
         self.save_text(file, vec![text_edit(e, before)], Around::of(e));
     }
 
@@ -1389,12 +1408,19 @@ impl StudioCtx {
         let shown = active.as_deref() == Some(req.file.as_str());
         let m = self.tools.manual;
         match &res {
-            Ok(r) if shown => m.record(t(T::VersionText), r, text_steps(&req.edits)),
-            Ok(_) => {}
+            Ok(r) => {
+                // Not told yet when typed early, or when tried again.
+                for e in text_steps(&req.edits) {
+                    m.retext(&req.file, shown, &e.selector, &e.before, &e.after);
+                }
+                if shown {
+                    m.record(t(T::VersionText), r, text_steps(&req.edits));
+                }
+            }
             // The source keeps the text before.
             Err(_) => {
                 for e in text_steps(&req.edits) {
-                    m.retext(&req.file, shown, &e.selector, &e.before);
+                    m.retext(&req.file, shown, &e.selector, &e.after, &e.before);
                 }
             }
         }
@@ -1733,6 +1759,18 @@ pub fn ToolHints(ctx: StudioCtx) -> impl IntoView {
         // the page from under the second click of a double one.
         <Show when=move || tools.tool.get() != Some(Tool::Edit)>
             <ToolStatus ctx=ctx/>
+            // The page still shows the styles tried: they are not written.
+            {move || match tools.overrides.with(Vec::len) {
+                0 => None,
+                n => Some(view! {
+                    <p class="tool-status" role="status" data-testid="styles-unsaved">
+                        {icon(Glyph::Info)}
+                        <span class="grow">{tf(T::UnsavedOverrides, &[&n.to_string()])}</span>
+                        <button class="btn small" data-testid="styles-unsaved-edit" on:click=move |_| ctx.toggle_tool(Tool::Edit)>{t(T::Edit)}</button>
+                        <button class="btn small ghost" data-testid="styles-unsaved-reset" on:click=move |_| ctx.reset_all_overrides()>{t(T::ResetAll)}</button>
+                    </p>
+                }),
+            }}
         </Show>
     }
 }
@@ -1783,10 +1821,11 @@ pub fn ToolPanel(ctx: StudioCtx) -> impl IntoView {
             }
             _ => return None,
         };
+        let edit = tools.tool.get() == Some(Tool::Edit);
         let panel = NodeRef::<leptos::html::Aside>::new();
         super::focus::focus_while_open(panel, |_| None);
         Some(view! {
-            <aside class="versions tool-panel" data-testid="tool-panel" tabindex="-1" node_ref=panel>
+            <aside class="versions tool-panel" class:edit-panel=edit data-testid="tool-panel" tabindex="-1" node_ref=panel>
                 {body}
             </aside>
         })

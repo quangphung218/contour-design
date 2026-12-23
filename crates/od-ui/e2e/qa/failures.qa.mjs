@@ -201,7 +201,7 @@ test('FAIL-05', 'Manual edit: an edit that could not be written keeps the text, 
   const brk = await breakApi(page, (u, r) => u.pathname === projectPath(id, '/source-edits') && r.method() === 'POST');
   const panel = await editTitle(page);
   await panel.getByTestId('manual-apply-content').click();
-  const error = panel.getByTestId('manual-error');
+  const error = page.getByTestId('manual-error');
   await error.waitFor();
   const said = await error.innerText();
   assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Tiêu đề mới', 'the typed text was lost');

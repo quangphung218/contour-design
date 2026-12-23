@@ -339,6 +339,20 @@ pub struct SourceElementResponse {
     pub text: String,
     /// No child elements: its text can be edited in place.
     pub text_only: bool,
+    #[serde(default)]
+    pub place: ElementPlace,
+}
+
+/// Where an element is in the source: what tells it from one that reads
+/// the same, once a change of the file made its path name the other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElementPlace {
+    /// Elements of its tag before it, and in the whole file.
+    pub nth: u32,
+    pub of: u32,
+    /// Another element has the same HTML, blanks aside.
+    pub twin: bool,
 }
 
 /// Outcome of the deliverable check (spec 1.2, P1).

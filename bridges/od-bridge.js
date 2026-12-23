@@ -1500,7 +1500,10 @@
     };
   }
 
+  var overlayOn = null;
+
   function showOverlay(el) {
+    overlayOn = el;
     if (!overlay) {
       overlay = document.createElement('div');
       overlay.setAttribute('data-od-bridge-ui', '');
@@ -1670,11 +1673,30 @@
         marked.scrollIntoView({ block: tall ? 'start' : 'center', inline: 'nearest' });
       } catch (_) {}
     }
+    if (watchMark) watchMark();
     drawMark();
   }
 
   document.addEventListener('scroll', drawMark, { capture: true, passive: true });
   window.addEventListener('resize', drawMark);
+
+  // Both outlines again, where their elements are now: a style tried, a text
+  // or an image that came moved them (a transition: at each of its steps).
+  function redrawOutlines() {
+    drawMark();
+    if (overlayOn && overlayOn.isConnected) showOverlay(overlayOn);
+  }
+  if (typeof ResizeObserver === 'function') {
+    var outlineSizes = new ResizeObserver(redrawOutlines);
+    var watchedMark = null;
+    var watchMark = function () {
+      if (watchedMark === marked) return;
+      if (watchedMark) outlineSizes.unobserve(watchedMark);
+      watchedMark = marked;
+      if (marked) outlineSizes.observe(marked);
+    };
+    outlineSizes.observe(document.documentElement);
+  }
 
   // ---------------------------------------------------------------------
   // Layers: the body's element tree for manual edit, depth first, without
@@ -2325,6 +2347,7 @@
     }
     own[prop].value = String(value);
     el.style.setProperty(prop, own[prop].value);
+    redrawOutlines();
   }
 
   function resetOverride(selector, prop) {
@@ -2340,6 +2363,7 @@
       delete own[p];
     });
     if (!Object.keys(own).length) delete overrides[selector];
+    redrawOutlines();
   }
 
   // An element named by its own data-od-id keeps that name whatever a
@@ -2507,12 +2531,17 @@
     return !!editing && !!target && target.nodeType === 1 && editing.el.contains(target);
   }
 
+  // The last press began in the text being typed: let go outside it, a
+  // selection dragged out, its click is on the element around both.
+  var pressedInText = false;
+
   function onEditPress(e) {
     if (!editMode || !e.isTrusted) return;
     e.stopImmediatePropagation();
     var inside = typingIn(e.target);
     switch (e.type) {
       case 'mousedown':
+        pressedInText = inside;
         if (inside) return;
         finishEdit();
         // A field would open its list or take the focus: it is picked only.
@@ -2527,7 +2556,7 @@
       case 'click': {
         e.preventDefault();
         // The second click of a double one picks nothing new.
-        var el = inside || e.detail > 1 ? null : pickTarget(e.target);
+        var el = inside || pressedInText || e.detail > 1 ? null : pickTarget(e.target);
         if (el) pick(el);
         return;
       }
