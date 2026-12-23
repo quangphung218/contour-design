@@ -217,6 +217,10 @@ pub const PAGE_UNREADABLE_CODE: &str = "PAGE_UNREADABLE";
 /// the name, the pages.
 pub const PAGE_NAME_SHARED_CODE: &str = "PAGE_NAME_SHARED";
 
+/// The answer gives just the name of a page in a folder the user gave: a new
+/// version of it, or a new page; `params`: the name, the page.
+pub const PAGE_NAME_TAKEN_CODE: &str = "PAGE_NAME_TAKEN";
+
 /// The page changed while the model answered.
 pub const PAGE_CHANGED_CODE: &str = "PAGE_CHANGED";
 

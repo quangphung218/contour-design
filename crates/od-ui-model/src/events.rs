@@ -53,15 +53,17 @@ fn error_text(code: Option<&str>, params: &[String], message: String) -> String 
         Some(page) => tf(key, &[page]),
         None => message.clone(),
     };
+    let named = |key| match params {
+        [name, pages] => tf(key, &[name, pages]),
+        _ => message.clone(),
+    };
     match code {
         Some(od_contracts::OUTPUT_LIMIT_CODE) => t(T::RunOutputLimit).to_owned(),
         Some(od_contracts::REPLY_CUT_CODE) => t(T::RunReplyCut).to_owned(),
         Some(od_contracts::PAGE_TOO_LARGE_CODE) => page(T::RunPageTooLarge),
         Some(od_contracts::PAGES_TOO_LARGE_CODE) => page(T::RunPagesTooLarge),
-        Some(od_contracts::PAGE_NAME_SHARED_CODE) => match params {
-            [name, pages] => tf(T::RunPageNameShared, &[name, pages]),
-            _ => message,
-        },
+        Some(od_contracts::PAGE_NAME_TAKEN_CODE) => named(T::RunPageNameTaken),
+        Some(od_contracts::PAGE_NAME_SHARED_CODE) => named(T::RunPageNameShared),
         Some(od_contracts::PAGE_UNREADABLE_CODE) => page(T::RunPageUnreadable),
         Some(od_contracts::PAGE_CHANGED_CODE) => page(T::RunPageChanged),
         Some(od_contracts::PAGE_NOT_SENT_CODE) => page(T::RunPageNotSent),
@@ -184,20 +186,22 @@ mod tests {
     #[test]
     fn a_shared_name_is_said_with_its_pages() {
         use crate::i18n::{T, tf};
-        let error = |params: &str| {
-            decode_frame(
-                "error",
-                &format!(r#"{{"message":"raw","code":"PAGE_NAME_SHARED","params":{params}}}"#),
-            )
-        };
-        assert_eq!(
-            error(r#"["a.html","en/a.html, vi/a.html"]"#),
-            RunFrame::Error(tf(
-                T::RunPageNameShared,
-                &["a.html", "en/a.html, vi/a.html"]
-            ))
-        );
-        assert_eq!(error(r#"["a.html"]"#), RunFrame::Error("raw".into()));
+        for (code, key) in [
+            ("PAGE_NAME_SHARED", T::RunPageNameShared),
+            ("PAGE_NAME_TAKEN", T::RunPageNameTaken),
+        ] {
+            let error = |params: &str| {
+                decode_frame(
+                    "error",
+                    &format!(r#"{{"message":"raw","code":"{code}","params":{params}}}"#),
+                )
+            };
+            assert_eq!(
+                error(r#"["a.html","en/a.html, vi/a.html"]"#),
+                RunFrame::Error(tf(key, &["a.html", "en/a.html, vi/a.html"]))
+            );
+            assert_eq!(error(r#"["a.html"]"#), RunFrame::Error("raw".into()));
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 // page changed by hand is what the next request holds. An answer cut at the
 // output limit is a failed turn that says why, in English and Vietnamese,
 // and Retry sends it again. An Ask turn saves no file: a page in its answer
-// is offered as not saved. Every request leaving loopback is blocked and
+// is offered as not saved, and the next request holds it until it is saved. Every request leaving loopback is blocked and
 // fails the test.
 //
 // Port: OD_E2E_PORT + 31 (or OD_E2E_BYOK_PORT). Run through ./run.sh.
@@ -209,6 +209,22 @@ try {
     if (when === 'live') await open();
   }
   assert.equal(await raw(), html('Kept'), 'the page stays');
+
+  log('6. the page of the Ask turn is in the next requests until it is saved');
+  await page.getByTestId('mode-picker').click();
+  await mode.locator('[data-mode="design"]').click();
+  await mode.locator('[role="menu"]').waitFor({ state: 'detached' });
+  answers.push({ parts: [HEAD, html('Asked'), '</artifact>'], finish: 'stop' });
+  await send('save the page you showed me');
+  await state(before + 2, 'succeeded');
+  assert.equal(prompts.at(-1).split(html('Asked')).length, 2, 'the request holds it once');
+  assert.equal(await raw(), html('Asked'));
+  const later = html('Edited after');
+  assert.ok((await fetch(`${BASE}/api/projects/${project.id}/files`, json({ name: 'index.html', content: later, overwrite: true }))).ok);
+  answers.push({ parts: [HEAD, html('Last'), '</artifact>'], finish: 'stop' });
+  await send('darker');
+  await state(before + 3, 'succeeded');
+  assert.ok(prompts.at(-1).includes(later) && !prompts.at(-1).includes(html('Asked')), 'saved: not sent again');
 
   assert.deepEqual(external, [], 'nothing leaves loopback');
   assert.deepEqual(pageErrors, []);

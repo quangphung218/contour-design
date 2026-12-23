@@ -6,8 +6,8 @@
 
 use crate::artifact::Artifact;
 use od_contracts::{
-    PAGE_CHANGED_CODE, PAGE_NAME_SHARED_CODE, PAGE_NOT_SENT_CODE, PAGE_TOO_LARGE_CODE,
-    PAGE_UNREADABLE_CODE, PAGES_TOO_LARGE_CODE,
+    PAGE_CHANGED_CODE, PAGE_NAME_SHARED_CODE, PAGE_NAME_TAKEN_CODE, PAGE_NOT_SENT_CODE,
+    PAGE_TOO_LARGE_CODE, PAGE_UNREADABLE_CODE, PAGES_TOO_LARGE_CODE,
 };
 use od_fs::at::Dir;
 use od_fs::nofollow::{TreeError, read_file_under};
@@ -59,9 +59,6 @@ pub struct SentPage {
     pub identifier: String,
     /// The file name that block gets ([`od_contracts::artifact`]).
     pub block_name: String,
-    /// The file name of a block called just as the page is, when that can
-    /// mean no other (`about.html` for `en/about.html`, sent as `en-about`).
-    pub also: Option<String>,
     pub text: String,
 }
 
@@ -93,8 +90,9 @@ impl UnsentPage {
     }
 }
 
-/// A name several pages in folders have, and the request was about: a block
-/// called just so could be a new version of any of them.
+/// The name of a page in a folder that the user gave this turn, or that
+/// several such pages have: a block called just so could be a new version of
+/// any of them, or a new page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedName {
     /// The name of the pages (`about.html`).
@@ -109,9 +107,29 @@ impl SharedName {
         self.block_name == a.file_name || names_path(a, &self.name)
     }
 
+    /// Whether one of its pages has no block of its own in the answer. When
+    /// each has one, the block of just the name is a new page.
+    fn is_open(&self, sent: &[SentPage], artifacts: &[Artifact]) -> bool {
+        let answered = |path: &String| {
+            let mut sent = sent.iter().filter(|p| p.path == *path);
+            sent.any(|p| artifacts.iter().any(|a| p.is_answered_by(a)))
+        };
+        !self.paths.iter().all(answered)
+    }
+
+    /// The pages in one line, some of them when they are many.
+    #[must_use]
+    pub fn listed(&self) -> String {
+        listed(&self.paths)
+    }
+
     fn refusal(&self) -> PageRefusal {
         PageRefusal {
-            code: PAGE_NAME_SHARED_CODE,
+            code: if self.paths.len() == 1 {
+                PAGE_NAME_TAKEN_CODE
+            } else {
+                PAGE_NAME_SHARED_CODE
+            },
             path: self.name.clone(),
             paths: self.paths.clone(),
         }
@@ -120,6 +138,14 @@ impl SharedName {
 
 /// Paths a refusal lists.
 const MAX_LISTED: usize = 5;
+
+fn listed(paths: &[String]) -> String {
+    let mut list = paths[..paths.len().min(MAX_LISTED)].join(", ");
+    if paths.len() > MAX_LISTED {
+        list.push_str(", …");
+    }
+    list
+}
 
 /// Why a page is not replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,11 +180,7 @@ impl PageRefusal {
     pub fn params(&self) -> Vec<String> {
         let mut out = vec![self.path.clone()];
         if !self.paths.is_empty() {
-            let mut list = self.paths[..self.paths.len().min(MAX_LISTED)].join(", ");
-            if self.paths.len() > MAX_LISTED {
-                list.push_str(", …");
-            }
-            out.push(list);
+            out.push(listed(&self.paths));
         }
         out
     }
@@ -170,11 +192,18 @@ impl PageRefusal {
         match self.code {
             PAGE_TOO_LARGE_CODE => format!(
                 "{page} is too large to send to the model, so Contour did not replace it. Split \
-                 the page, or use a coding agent for it."
+                 the page, or use a coding agent for it. If you asked for a new page, give it \
+                 another name."
             ),
             PAGES_TOO_LARGE_CODE => format!(
                 "{page} did not fit in the request beside the other pages, so Contour kept it. \
-                 Ask for one page at a time, and name {page} in your message."
+                 Ask for one page at a time, and name {page} in your message. If you asked for a \
+                 new page, give it another name."
+            ),
+            PAGE_NAME_TAKEN_CODE => format!(
+                "The answer is called {page}, which can be a new version of {} or a new page, so \
+                 Contour saved nothing. Retry, or give a new page another name.",
+                listed(&self.paths)
             ),
             PAGE_NAME_SHARED_CODE => format!(
                 "Several pages are called {page}: {}. The answer did not say which one it is, so \
@@ -336,10 +365,7 @@ fn stage<'a>(
     for a in artifacts {
         let left = |p: &&SentPage| !staged.iter().any(|s: &Staged<'_>| s.rel == p.path);
         let mut sent = pages.sent.iter().filter(left);
-        let mut called = pages.sent.iter().filter(left);
-        let page = sent
-            .find(|p| p.is_answered_by(a))
-            .or_else(|| called.find(|p| p.also.as_ref() == Some(&a.file_name)));
+        let page = sent.find(|p| p.is_answered_by(a));
         let rel = page.map_or_else(
             // `Index.html` there is the page `index.html` would replace.
             || od_store::paths::as_on_disk(root, &a.file_name),
@@ -347,6 +373,7 @@ fn stage<'a>(
         );
         if page.is_none()
             && let Some(shared) = pages.shared.iter().find(|s| s.is_answered_by(a))
+            && shared.is_open(&pages.sent, artifacts)
         {
             return Err(WriteError::Refused(shared.refusal()));
         }
@@ -414,7 +441,6 @@ mod tests {
             path: path.into(),
             identifier: identifier.into(),
             block_name: format!("{identifier}.html"),
-            also: None,
             text: text.into(),
         }
     }
@@ -518,23 +544,49 @@ mod tests {
         assert_eq!(code(put("team")), PAGE_NOT_SENT_CODE);
     }
 
-    /// Just the page's name, which no other sent page's identifier is.
+    /// Just the name of a page in a folder is that page or a new one: no
+    /// answer, until each page of the name has a block of its own.
     #[test]
-    fn a_page_is_also_known_by_its_own_name() {
+    fn the_name_of_a_page_in_a_folder_is_a_new_page_only_beside_its_own_block() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        for dir in ["en", "x"] {
+        for dir in ["en", "vi"] {
             std::fs::create_dir(root.join(dir)).unwrap();
             std::fs::write(root.join(dir).join("about.html"), "old").unwrap();
         }
-        let mut en = sent("en/about.html", "en-about", "old");
-        en.also = Some("about.html".into());
-        let put = |sent: &[SentPage]| write(root, &page("about", "new"), sent).unwrap();
-        // Given to another page as its identifier: that one.
-        let other = sent("x/about.html", "about", "old");
-        assert_eq!(put(&[en.clone(), other]), ["x/about.html"]);
-        assert_eq!(put(&[en]), ["en/about.html"]);
-        assert_eq!(names(root), ["en", "x"]);
+        let pages = |of: &[&str]| Pages {
+            sent: of
+                .iter()
+                .map(|d| sent(&format!("{d}/about.html"), &format!("{d}-about"), "old"))
+                .collect(),
+            shared: vec![SharedName {
+                name: "about.html".into(),
+                block_name: "about.html".into(),
+                paths: of.iter().map(|d| format!("{d}/about.html")).collect(),
+            }],
+            ..Pages::default()
+        };
+        let put = |ids: &[&str], pages: &Pages| {
+            let answer: Vec<Artifact> = ids.iter().flat_map(|id| page(id, "old")).collect();
+            super::write(root, &answer, pages)
+        };
+        let (one, two) = (pages(&["en"]), pages(&["en", "vi"]));
+        assert_eq!(code(put(&["about"], &one)), PAGE_NAME_TAKEN_CODE);
+        assert_eq!(
+            code(put(&["about", "en-about"], &two)),
+            PAGE_NAME_SHARED_CODE
+        );
+        assert_eq!(names(root), ["en", "vi"]);
+        for ids in [["about", "en-about"], ["en/about.html", "about"]] {
+            let mut wrote = put(&ids, &one).unwrap();
+            wrote.sort();
+            assert_eq!(wrote, ["about.html", "en/about.html"]);
+            std::fs::remove_file(root.join("about.html")).unwrap();
+        }
+        assert_eq!(
+            put(&["about", "en-about", "vi-about"], &two).unwrap().len(),
+            3
+        );
     }
 
     /// The pages are named, five of them at most.
