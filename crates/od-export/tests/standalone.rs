@@ -430,6 +430,106 @@ fn a_srcset_url_may_hold_a_comma() {
     );
 }
 
+/// A file that is no picture is not embedded where the page shows one: a
+/// script would read its text back from the attribute, and the text would be
+/// in the export (review of #669). A picture is, whatever its type says.
+#[test]
+fn only_a_picture_is_embedded_as_one() {
+    let encoded = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let secret = br#"{"note":"for us only"}"#;
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg'/>";
+    for slot in [
+        r#"<img src="FILE">"#,
+        r#"<video poster="FILE"></video>"#,
+        r#"<input type="image" src="FILE">"#,
+        r#"<svg><image href="FILE"/></svg>"#,
+        r#"<svg><image xlink:href="FILE"/></svg>"#,
+        r#"<link rel="shortcut icon" href="FILE">"#,
+        r#"<link rel="apple-touch-icon" href="FILE">"#,
+        r#"<link rel="mask-icon" href="FILE">"#,
+    ] {
+        for lenient in [false, true] {
+            let options = Options {
+                lenient,
+                ..Options::default()
+            };
+            let html = |file: &str| {
+                let src = page(&slot.replace("FILE", file))
+                    .with("deck/notes.json", "application/json", secret)
+                    .with("deck/page.html", "text/html", secret)
+                    .with("deck/data", "application/octet-stream", secret)
+                    .with("deck/shot", "application/octet-stream", PNG)
+                    .with("deck/tea.svg", "image/svg+xml", svg)
+                    .with("deck/loop.mp4", "video/mp4", b"film".to_vec());
+                bundle(&src, &options).unwrap().html
+            };
+            for file in ["notes.json", "page.html", "data"] {
+                let out = html(file);
+                assert!(!out.contains(&encoded(secret)), "{slot} {file}: {out}");
+                assert!(out.contains(r#"="data:,"#), "{slot} {file}: {out}");
+            }
+            for (file, bytes) in [
+                ("img/tea.png", PNG),
+                ("shot", PNG),
+                ("tea.svg", svg.as_bytes()),
+                // Safari shows it.
+                ("loop.mp4", b"film"),
+            ] {
+                let out = html(file);
+                assert!(out.contains(&encoded(bytes)), "{slot} {file}: {out}");
+            }
+        }
+    }
+}
+
+/// A candidate that is left out takes none of the others with it: `data:,`
+/// in its place would end at its comma, and its descriptor would be the next
+/// URL.
+#[test]
+fn a_srcset_keeps_the_pictures_beside_what_is_none() {
+    let lenient = Options {
+        lenient: true,
+        ..Options::default()
+    };
+    let png = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(PNG)
+    );
+    for tag in ["img", "source"] {
+        // The last leaves the project.
+        for other in ["notes.json", "notes.json#x", "../../notes.json"] {
+            for (srcset, want) in [
+                (
+                    format!("{other} 400w, img/tea.png 800w"),
+                    vec![(png.as_str(), "800w")],
+                ),
+                (
+                    format!("img/tea.png 1x, {other} 2x, img/tea.png 3x"),
+                    vec![(png.as_str(), "1x"), (png.as_str(), "3x")],
+                ),
+                (format!("{other} 1x"), vec![]),
+            ] {
+                let src = page(&format!(r#"<{tag} srcset="{srcset}">"#)).with(
+                    "deck/notes.json",
+                    "application/json",
+                    "{}",
+                );
+                let out = bundle(&src, &lenient).unwrap().html;
+                let written = out
+                    .split_once("srcset=\"")
+                    .and_then(|(_, rest)| rest.split_once('"'))
+                    .unwrap()
+                    .0;
+                let got: Vec<_> = od_contracts::srcset::candidates(written)
+                    .iter()
+                    .map(|c| (c.url, c.descriptor))
+                    .collect();
+                assert_eq!(got, want, "{srcset}: {written}");
+            }
+        }
+    }
+}
+
 /// [`Mem`] that also lists its files, as a project does.
 struct Listed(Mem);
 
