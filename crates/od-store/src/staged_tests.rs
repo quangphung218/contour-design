@@ -118,8 +118,9 @@ fn a_copy_stops_at_the_file_after_the_stop() {
     assert_eq!(folders(tmp.path()), before);
 }
 
-/// A file deleted between the list and its read (a build tool writes `dist`
-/// again) is no longer the project's: the copy is made without it.
+/// A file not there between the list and its read (a build tool writes
+/// `dist` again) fails no copy and is named: the user may delete the
+/// original, trusting the copy.
 #[test]
 fn a_file_deleted_once_listed_fails_no_copy() {
     let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -130,7 +131,33 @@ fn a_file_deleted_once_listed_fails_no_copy() {
         .duplicate_project(&id, None)
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(copy.copied_files.len(), 2);
-    assert_eq!(copy.left_out, None, "it is in neither project");
+    let left = copy.left_out.map(|l| l.paths);
+    assert_eq!(left, Some(vec!["p1.html".to_owned()]));
+}
+
+/// A folder given a new name between the list and its read: its files are in
+/// the project still and not in the copy, so each is named.
+#[test]
+fn the_files_of_a_folder_renamed_once_listed_are_named() {
+    let tmp = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let s = store(tmp.path());
+    let id = source(&s, 3);
+    for name in ["css/a.css", "css/z.css"] {
+        s.write_file(&id, name, b"plain", false, None)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    test_hooks::once_listed(|dir| {
+        std::fs::rename(dir.join("css"), dir.join("styles")).unwrap_or_else(|e| panic!("{e}"));
+    });
+    let copy = s
+        .duplicate_project(&id, None)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(copy.copied_files.len(), 3);
+    let left = copy.left_out.map(|l| l.paths);
+    assert_eq!(
+        left,
+        Some(vec!["css/a.css".to_owned(), "css/z.css".to_owned()])
+    );
 }
 
 /// A file, or the folder it is in, made a link out of the project after the

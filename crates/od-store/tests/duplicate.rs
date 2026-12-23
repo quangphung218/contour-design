@@ -1059,3 +1059,77 @@ fn a_copy_names_what_it_cannot_read_and_holds_the_rest() {
         assert!(matches!(err, StoreError::NoReadPermission), "{err:?}");
     }
 }
+
+/// What goes beside a page as its manifest is the project's own bytes: a
+/// link is never read for it, in the copy or in the files panel, and a FIFO
+/// holds nobody up. A sidecar the copy does not hold is named, one with no
+/// file beside it too.
+#[cfg(unix)]
+#[test]
+fn a_sidecar_that_is_no_file_of_the_project_is_never_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = open(tmp.path());
+    let id = project(&store, "Sidecars");
+    let dir = dir_of(&store, &id);
+    let pages = [
+        "big.html",
+        "bad.html",
+        "build/fifo.html",
+        "build/linked.html",
+        "index.html",
+        "linked.html",
+    ];
+    for page in pages {
+        put(&dir, page);
+    }
+    let outside = tmp.path().join("outside.json");
+    fs::write(&outside, br#"{"kind":"FAKE-SECRET"}"#).unwrap();
+    let side = |page: &str| dir.join(format!("{page}.artifact.json"));
+    for page in ["linked.html", "build/linked.html"] {
+        std::os::unix::fs::symlink(&outside, side(page)).unwrap();
+    }
+    nix::unistd::mkfifo(&side("build/fifo.html"), nix::sys::stat::Mode::S_IRWXU).unwrap();
+    fs::write(side("bad.html"), "[1]").unwrap();
+    fs::write(side("notes"), br#"{"kind":"html"}"#).unwrap();
+    let big = format!(r#"{{"kind":"html","title":"{}"}}"#, "x".repeat(1 << 20));
+    fs::write(side("big.html"), big).unwrap();
+    fs::write(side("index.html"), br#"{"kind":"html"}"#).unwrap();
+
+    // In a thread: a FIFO waited on would hold the test for good.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let from = id.clone();
+    std::thread::spawn(move || {
+        let listed = store.list_files(&from).unwrap();
+        let copy = store.duplicate_project(&from, None).unwrap();
+        let _ = tx.send((store, listed, copy));
+    });
+    let (store, listed, copy) = rx
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("it waits on the FIFO");
+
+    for file in listed {
+        let kind = (file.name == "index.html").then_some("html");
+        assert_eq!(file.artifact_kind.as_deref(), kind, "{}", file.name);
+    }
+    let mut copied = copy.copied_files;
+    copied.sort();
+    let mut all = pages.to_vec();
+    all.sort_unstable();
+    assert_eq!(copied, all);
+    let to = dir_of(&store, &copy.project.id);
+    let held: Vec<_> = pages
+        .iter()
+        .filter(|p| to.join(format!("{p}.artifact.json")).exists())
+        .collect();
+    assert_eq!(held, [&"index.html"]);
+    assert_eq!(
+        copy.left_out.unwrap().paths,
+        [
+            "bad.html.artifact.json",
+            "big.html.artifact.json",
+            "build/linked.html.artifact.json",
+            "linked.html.artifact.json",
+            "notes.artifact.json",
+        ]
+    );
+}

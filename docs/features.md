@@ -86,6 +86,8 @@ To delete several projects at once, choose **Select** in the **⋯** menu of a c
 - **Duplicate** and **Export ZIP** take every visible file, also from folders that the file panel does not show, such as `vendor` and `dist`.
   They leave out links, hidden folders, `node_modules`, `__pycache__` and `venv`. A message names what they leave out.
   They also leave out hidden files, such as `.env`, without a message.
+  They also name a file that is moved, renamed or deleted during the copy.
+  In a ZIP, that name can be in the file `NOT-IN-THIS-ZIP.txt`.
   In the app, a ZIP takes at most 1 GB of files. For a larger project, use `od export <project-id> --format zip`.
 - **Import ZIP** (**Import ▾** on Projects, or File ▸ Import ZIP…): a Claude Design export becomes a project.
   Contour detects its entry HTML file. A ZIP can have at most 5,000 files, 25 MB for each file, and 100 MB in total.

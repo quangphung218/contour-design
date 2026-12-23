@@ -853,6 +853,8 @@ impl Store {
         test_hooks::listed(&source.dir);
         let mut left = list.left_out;
         let mut copied = Vec::new();
+        // The sidecars made again, each from its file's manifest.
+        let mut sidecars = std::collections::HashSet::new();
         let mut names = files::StagedNames::default();
         for file in list.files {
             if drafts.contains(&file.name) {
@@ -870,12 +872,11 @@ impl Store {
                     std::io::Read::read_to_end(&mut open, &mut bytes)
                         .map_err(StoreError::from_read_io)?;
                 }
-                // Deleted since the list was made (a build tool writes `dist`
-                // again): no longer the project's. Made a link: told.
+                // Not there since the list was made: deleted, its folder
+                // renamed (it is in the project still), or made a link.
+                // Which one cannot be known, so it is always told.
                 Ok(None) => {
-                    if files::is_there(source, &file.name) {
-                        left.files.push(file.name);
-                    }
+                    left.files.push(file.name);
                     continue;
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -886,7 +887,12 @@ impl Store {
             }
             let manifest = file.artifact_manifest.as_ref();
             match files::write_file_staged(target, &mut names, &file.name, &bytes, manifest) {
-                Ok(_) => copied.push(file.name),
+                Ok(_) => {
+                    if manifest.is_some() {
+                        sidecars.insert(format!("{}{}", file.name, files::ARTIFACT_SUFFIX));
+                    }
+                    copied.push(file.name);
+                }
                 // `Logo.png` beside `logo.png`, or a file `Vendor` beside
                 // the folder `vendor` (Linux): one name for the app, so the
                 // second is told, never written over the first.
@@ -901,6 +907,9 @@ impl Store {
             #[cfg(test)]
             test_hooks::file_copied(self);
         }
+        // One with no file beside it, too large, or no JSON object.
+        let lost = std::mem::take(&mut left.sidecars).into_iter();
+        left.files.extend(lost.filter(|s| !sidecars.contains(s)));
         Ok((copied, left))
     }
 
