@@ -34,13 +34,15 @@ You need these items:
    ```
 
 2. **Review the changelog.** Make sure that each user-visible change since the
-   last release is under `## [Unreleased]` in [CHANGELOG.md](../CHANGELOG.md).
-   The groups are Added, Changed, Fixed, Removed, and Security. Each change has
-   one short line (CONTRIBUTING.md; `scripts/changelog-lint.sh`).
+   last release has a file `changelog.d/<slug>.<group>.md`, for example
+   `changelog.d/export-timeout.fixed.md`. Each change has one short line
+   ([Changelog lines](../CONTRIBUTING.md#changelog-lines)). To check the files,
+   run `scripts/changelog-lint.sh`.
 
-   Optional: add a `### Highlights` block at the top of the section. Put in it
-   2–4 bullets that users care about most. Each bullet is a bold name and one
-   sentence. The bullets go first in the release text ([Release text](#release-text)).
+   Optional: write the highlights to a file `changelog.d/<slug>.highlights.md`
+   on the release branch, before step 3. Put in it 2–4 bullets that users care
+   about most. Each bullet is a bold name and one sentence. The bullets go first
+   in the release text ([Release text](#release-text)).
 
 3. **Bump the version** on a release branch:
 
@@ -52,9 +54,16 @@ You need these items:
    The command does these changes:
 
    - It rewrites the workspace version and refreshes `Cargo.lock`.
-   - It turns `## [Unreleased]` into `## [0.2.0] - <today>`, with a new empty
-     Unreleased above it.
+   - It adds the section `## [0.2.0] - <today>` to
+     [CHANGELOG.md](../CHANGELOG.md), below an empty `## [Unreleased]`.
+   - It moves the lines of all files in `changelog.d/` into that section, with
+     any lines that are under `## [Unreleased]`. The groups are Highlights,
+     Added, Changed, Removed, Fixed, and Security, in this order.
+   - It deletes the files that it moved. `changelog.d/README.md` stays.
    - It updates the compare links at the bottom.
+
+   If a step fails, the command puts all files back. Fix the problem and run
+   the command again.
 
    Check the notes that it prints:
 
@@ -334,7 +343,7 @@ the patch version, and tag:
 
 ```bash
 git switch -c hotfix/v0.2.1 v0.2.0
-# fix, commit (fix(<scope>): …), add a CHANGELOG entry under Unreleased
+# fix, commit (fix(<scope>): …), add changelog.d/<slug>.fixed.md
 make version V=0.2.1
 git commit -am "build(release): v0.2.1"
 git tag -a v0.2.1 -m "Contour v0.2.1" && git push origin hotfix/v0.2.1 v0.2.1

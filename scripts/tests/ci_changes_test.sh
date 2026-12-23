@@ -16,7 +16,7 @@ git -C "$repo" config user.email test@example.test
 git -C "$repo" config user.name test
 git -C "$repo" config commit.gpgsign false
 mkdir -p "$repo/crates/od-server/src" "$repo/crates/od-render-cdp/src" "$repo/crates/od-ui/src" \
-  "$repo/apps/desktop" "$repo/docs" "$repo/content/skills/a"
+  "$repo/apps/desktop" "$repo/docs" "$repo/content/skills/a" "$repo/changelog.d"
 cat > "$repo/Cargo.toml" <<'EOF'
 [workspace]
 members = ["crates/*"]
@@ -58,6 +58,9 @@ printf 'pub fn r() {}\n' > "$repo/crates/od-render-cdp/src/lib.rs"
 printf 'pub fn ui() {}\n' > "$repo/crates/od-ui/src/lib.rs"
 printf '# Docs\n' > "$repo/docs/a.md"
 printf '# Skill\n' > "$repo/content/skills/a/SKILL.md"
+printf '# Changelog lines\n' > "$repo/changelog.d/README.md"
+printf -- '- A fix (#1).\n' > "$repo/changelog.d/a.fixed.md"
+printf -- '- Một dòng (#2).\n' > "$repo/changelog.d/sửa lỗi.added.md"
 git -C "$repo" add -A
 git -C "$repo" commit -qm base
 root="$(git -C "$repo" rev-parse HEAD)"
@@ -100,6 +103,9 @@ expect "make version output is version-only" "kind=version windows=false chrome=
 
 change version-docs; bump; printf '# Docs\nmore\n' > "$repo/docs/a.md"; commit
 expect "a version bump with a docs edit is version-only" "kind=version windows=false chrome=false"
+
+change version-fragments; bump; git -C "$repo" rm -q changelog.d/a.fixed.md "changelog.d/sửa lỗi.added.md"; commit
+expect "a version bump that deletes the changelog.d files it gathered is version-only" "kind=version windows=false chrome=false"
 
 change version-notes; bump; printf -- '- Notes reworded.\n' >> "$repo/CHANGELOG.md"; commit
 expect "release notes edited in the bump stay version-only" "kind=version windows=false chrome=false"
@@ -151,6 +157,15 @@ expect "other Markdown under crates/ stays code" "$NONE_CODE"
 
 change changelog; printf -- '- Another.\n' >> "$repo/CHANGELOG.md"; commit
 expect "a CHANGELOG line alone is docs" "kind=docs windows=false chrome=false"
+
+change fragment; printf -- '- Another (#3).\n' > "$repo/changelog.d/b.changed.md"; printf -- '- Hai (#4).\n' > "$repo/changelog.d/thêm một.fixed.md"; commit
+expect "files in changelog.d alone are docs" "kind=docs windows=false chrome=false"
+
+change fragment-gone; git -C "$repo" rm -q changelog.d/a.fixed.md; commit
+expect "deleting a changelog.d file alone is docs" "kind=docs windows=false chrome=false"
+
+change fragment-code; printf -- '- Another (#3).\n' > "$repo/changelog.d/b.changed.md"; printf 'pub fn a() { }\n' > "$repo/crates/od-server/src/lib.rs"; commit
+expect "a changelog.d file beside a code change is code" "$NONE_CODE"
 
 change skill; printf '# Skill 2\n' > "$repo/content/skills/a/SKILL.md"; commit
 expect "Markdown under content/ is code (the content tests read it)" "$NONE_CODE"

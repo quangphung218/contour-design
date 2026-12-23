@@ -30,6 +30,10 @@ jobs:
       # No removed feature named in a guide, a README or the UI
       # (scripts/stale-names.txt); the pre-push hook runs it too.
       - run: scripts/stale-names.sh
+      # The entries of the next release, one file per pull request
+      # (CONTRIBUTING.md, "Changelog lines").
+      - name: changelog.d file names and lines
+        run: scripts/changelog-lint.sh
       - run: make test-scripts
       # install-action no longer ships actionlint (its cargo-binstall fallback
       # finds no such crate), so take the upstream release, checksum pinned.
@@ -63,7 +67,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/commitlint.sh "$BASE" "$HEAD"
-      - name: CHANGELOG lines under [Unreleased]
+      - name: CHANGELOG.md gets entries only in a release
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}

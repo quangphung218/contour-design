@@ -11,6 +11,7 @@
 # reworded instead.
 
 allow CHANGELOG.md                # the history: what each release removed
+allow changelog.d/**              # the same lines before the release gathers them
 allow docs/parity.md              # scores each original feature, removed ones too
 allow docs/decisions.md           # decisions #15, #16, #17 remove these
 allow docs/qa/**                  # QA records of past builds, as they ran
