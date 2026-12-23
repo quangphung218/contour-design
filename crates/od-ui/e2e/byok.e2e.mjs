@@ -83,7 +83,7 @@ try {
   });
   assert.equal(saved.status, 200);
   const { project } = await (await fetch(`${BASE}/api/projects`, json({ name: 'Key Shop' }))).json();
-  const raw = async () => (await fetch(`${BASE}/api/projects/${project.id}/raw/index.html`)).text();
+  const raw = async (name = 'index.html') => (await fetch(`${BASE}/api/projects/${project.id}/raw/${name}`)).text();
 
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -185,10 +185,17 @@ try {
   for (const when of ['live', 'after a reload']) {
     await until(async () => (await errors.count()) === 1
       && (await errors.innerText()).includes('index.html quá lớn để gửi cho model'), `the cause ${when}`);
+    assert.match(await errors.innerText(), /đặt tên khác có đuôi file cho trang đó, ví dụ contact\.html/, `the advice ${when}`);
     if (when === 'live') { await open(); await state(turns + 1, 'failed'); }
   }
   assert.equal(await raw(), big, 'the page stays');
   assert.equal(prompts.length, 4, 'the provider was not asked');
+  // The advice, followed with just the name it shows, makes the new page.
+  answers.push({ parts: [HEAD.replace('identifier="index"', 'identifier="contact"'), html('Contact'), '</artifact>'], finish: 'stop' });
+  await send('contact.html');
+  await state(turns + 2, 'succeeded');
+  assert.equal(await raw('contact.html'), html('Contact'), 'the new page is made');
+  assert.equal(await raw(), big, 'the large page stays');
 
   log('5. a page in the answer of an Ask turn is not saved, and the chat says so');
   assert.ok((await fetch(`${BASE}/api/projects/${project.id}/files`, json({ name: 'index.html', content: html('Kept'), overwrite: true }))).ok);

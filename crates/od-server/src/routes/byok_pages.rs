@@ -5,16 +5,17 @@
 
 use od_content::prompt::{SaidPage, ShownPage, TakenName};
 use od_contracts::artifact::{
-    Block, block_extension, blocks, holds_tag, identifier_for, may_name_a_file, replace_blocks,
+    Block, block_extension, blocks, holds_tag, identifier_for, may_name_a_file,
 };
 use od_contracts::{
-    ChatRequest, Message, MessageRole, PAGE_HOLDS_TAG_CODE, PAGES_TOO_LARGE_CODE, RunStatus,
-    name_key,
+    ChatRequest, CheckpointState, Message, MessageRole, PAGE_HOLDS_TAG_CODE, PAGES_TOO_LARGE_CODE,
+    RunStatus, name_key,
 };
 use od_runtime::pages::{
     MAX_FILES, MAX_PAGE_BYTES, PageRead, PageRefusal, Pages, SentPage, SharedName, UnsentPage,
     block_files, has_identifier, name_of, read_page,
 };
+use od_store::Store;
 use od_store::files::ProjectRoot;
 use od_store::paths::{as_on_disk, is_html_name, validate_project_path};
 use std::cmp::Reverse;
@@ -152,7 +153,7 @@ fn only_said(m: &Message) -> bool {
         && !m.events.iter().any(|e| e["type"] == "tool_use")
 }
 
-/// The pages the chat showed and no file holds, for the next request.
+/// The pages the chat showed and no file holds now, for the next request.
 #[derive(Debug, Default)]
 pub(super) struct Said {
     /// Sent whole beside the project's files: the transcript cuts a long
@@ -164,16 +165,25 @@ pub(super) struct Said {
 }
 
 impl Said {
-    /// `m` as the transcript shows it, when its answer was only said.
-    pub fn told(&self, m: &Message) -> Option<String> {
-        let mut any = false;
-        let text = replace_blocks(&m.content, |name, _| {
-            let note = self.notes.get(&(m.id.clone(), name.to_owned()));
-            any |= note.is_some();
-            note.cloned()
-        });
-        any.then(|| text.into_owned())
+    /// What the transcript says in place of the block `block` of `message`.
+    pub fn note(&self, message: &str, block: &str) -> Option<String> {
+        let of = (message.to_owned(), block.to_owned());
+        self.notes.get(&of).cloned()
     }
+}
+
+/// Whether something is at `path` of the project folder `root`.
+pub(super) fn is_there(root: &Path, path: &str) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let found = std::fs::symlink_metadata(root.join(as_on_disk(root, path)));
+    !matches!(found, Err(e) if matches!(e.kind(), NotFound | NotADirectory))
+}
+
+/// Whether "Undo this turn" took back what the turn of `m` wrote to `path`.
+pub(super) fn is_undone(store: &Store, m: &Message, path: &str) -> bool {
+    let turn = m.run_id.as_deref();
+    let turn = turn.and_then(|id| store.turn_checkpoint(id).ok());
+    turn.is_some_and(|t| t.state == CheckpointState::Undone && t.undone.iter().any(|p| p == path))
 }
 
 /// The name a block that wrote no file goes by: that of its file, unless it
@@ -188,17 +198,26 @@ fn shown_name(b: &Block) -> String {
     format!("{}.{ext}", name_key(label))
 }
 
-/// The blocks of the answers in `prior` that were [`only_said`]: the latest
-/// of each name, until a later answer writes a file of that name or with
-/// that text. They go beside the `shown` bytes of the project's files, the
-/// latest first, within the limits of those.
-pub(super) fn said(prior: &[Message], answers: &[Answer], shown: usize) -> Said {
+/// The blocks of the answers in `prior` that were [`only_said`], or whose new
+/// file an Undo removed: the latest of each name, until a later answer writes
+/// a file of that name or with that text, one that is `there` still and not
+/// `undone`. They go beside the `shown` bytes of the project's files, the
+/// latest first, within the limits of those. A file the user deleted or
+/// renamed does not bring back the page of a turn that wrote it.
+pub(super) fn said(
+    prior: &[Message],
+    answers: &[Answer],
+    shown: usize,
+    there: impl Fn(&str) -> bool,
+    undone: impl Fn(&Message, &str) -> bool,
+) -> Said {
     let mut out = Said::default();
     // What later answers wrote: the block's name, its text, the file.
     let mut wrote: Vec<(String, &str, &str)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut bytes = shown;
-    for m in prior.iter().rev() {
+    let first_said = prior.iter().position(only_said).unwrap_or(prior.len());
+    for (at, m) in prior.iter().enumerate().rev() {
         if m.role != MessageRole::Assistant {
             continue;
         }
@@ -206,20 +225,36 @@ pub(super) fn said(prior: &[Message], answers: &[Answer], shown: usize) -> Said 
         for b in blocks(&m.content).whole {
             let text = m.content[b.content.clone()].trim();
             let name = shown_name(&b);
+            let mut gone = false;
             if !kept {
                 let answer = answers
                     .iter()
                     .find(|a| a.message == m.id && a.block == b.file_name);
-                wrote.extend(answer.map(|a| (name, text, a.path.as_str())));
-                continue;
+                let Some(answer) = answer else { continue };
+                let there = there(&answer.path);
+                // Read only when it matters: each asks the store.
+                let undone = (!there || at > first_said) && undone(m, &answer.path);
+                if there && !undone {
+                    wrote.push((name, text, &answer.path));
+                    continue;
+                }
+                gone = !there && undone;
+                if !gone {
+                    continue;
+                }
             }
-            let written = wrote
+            let saved = wrote
                 .iter()
                 .find(|(block, new, path)| *block == name || *new == text || *path == name);
-            let note = if let Some((.., path)) = written {
+            let (unsaved, why) = if gone {
+                ("Its file is gone", "Its file is gone")
+            } else {
+                ("Contour saved no file of it", "Contour did not save it")
+            };
+            let note = if let Some((.., path)) = saved {
                 format!("[{name} was here. A later answer wrote {path}.]")
             } else if !seen.insert(name.clone()) {
-                format!("[An earlier version of {name} was here. Contour did not save it.]")
+                format!("[An earlier version of {name} was here. {why}.]")
             } else if text.len() as u64 <= MAX_PAGE_BYTES
                 && out.pages.len() < MAX_PAGES
                 && bytes + text.len() <= MAX_BYTES
@@ -230,12 +265,12 @@ pub(super) fn said(prior: &[Message], answers: &[Answer], shown: usize) -> Said 
                     text: text.to_owned(),
                 });
                 format!(
-                    "[{name} was here. Contour saved no file of it; its whole text is under \
+                    "[{name} was here. {unsaved}; its whole text is under \
                      \"Pages you showed earlier\".]"
                 )
             } else {
                 format!(
-                    "[{name} was here, too long to send again. Contour saved no file of it and you \
+                    "[{name} was here, too long to send again. {unsaved} and you \
                      do not have its text: do not save it from memory. Tell the user to ask for the \
                      page again in Design mode.]"
                 )
@@ -361,10 +396,12 @@ struct About {
 
 /// The files to send, first those the turn is about: the comments' pages,
 /// the attached pages, the files the message names (pages before a drawing
-/// or a stylesheet), those the user gave since an answer last wrote a file
-/// ([`given_before`]), the pages the latest answer wrote, the project's page,
-/// the other attached files (a large logo must not take the page's room),
-/// the other files of earlier answers.
+/// or a stylesheet), those an Ask turn showed a version of, the page the
+/// latest answer wrote and the project's page (what a message that names none
+/// is about: "save it", or "darker"), the others the user gave since an
+/// answer last wrote a file ([`given_before`]: many of them must not take the
+/// room of these two), the other pages the latest answer wrote, the other
+/// attached files (nor must a large logo), the other files of earlier answers.
 fn candidates(
     root: &ProjectRoot,
     entry: Option<&str>,
@@ -389,6 +426,10 @@ fn candidates(
     let (text, raw) = given_before(prior);
     let mut before: Vec<String> = raw.into_iter().filter_map(file).collect();
     before.extend(self::named(&root.dir, &text).pages);
+    let shown = last_said(prior);
+    let (asked, before): (Vec<String>, Vec<String>) = before
+        .into_iter()
+        .partition(|p| shown.iter().any(|b| is_version(b, p)));
     // The page meant when none is named.
     let pages = answers.iter().filter(|a| is_html_name(&a.block));
     let latest = pages.clone().next().map(|a| a.message.as_str());
@@ -410,7 +451,7 @@ fn candidates(
         && !named.new
         && html
             .iter()
-            .chain(before.iter().filter(|p| is_html_name(p)))
+            .chain(asked.iter().chain(&before).filter(|p| is_html_name(p)))
             .all(|p| p == first)
         // The page is named, or no other file is that the turn may be about
         // instead; a text or a drawing attached is there to look at.
@@ -418,13 +459,16 @@ fn candidates(
     {
         replaced.push(first.clone());
     }
-    let given: Vec<String> = [&commented, &attached, &html, &others, &before, &beside]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
+    let given: Vec<String> = [
+        &commented, &attached, &html, &others, &asked, &before, &beside,
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
     let work = meant.first().cloned();
     let (latest, cover) = meant.split_at(wrote);
+    let project = cover.first().cloned();
     let tiers = [given, latest.to_vec(), cover.to_vec()];
     let rest = answers.iter().filter_map(|a| file(&a.path));
     let mut files: Vec<String> = Vec::new();
@@ -433,6 +477,9 @@ fn candidates(
         .chain(attached)
         .chain(html)
         .chain(others)
+        .chain(asked)
+        .chain(work.clone())
+        .chain(project)
         .chain(before)
         .chain(meant)
         .chain(beside)
@@ -481,6 +528,27 @@ fn given_before(prior: &[Message]) -> (String, Vec<&str>) {
         }
     }
     (text, attached)
+}
+
+/// The blocks of the latest answer that was [`only_said`], if no answer wrote
+/// a file since: what "save it" is about.
+fn last_said(prior: &[Message]) -> Vec<Block> {
+    let mut since = prior
+        .iter()
+        .rev()
+        .take_while(|m| !m.events.iter().any(|e| e["type"] == "tool_use"));
+    let last = since.find(|m| m.role == MessageRole::Assistant && only_said(m));
+    last.map(|m| blocks(&m.content).whole).unwrap_or_default()
+}
+
+/// Whether the block `b` of an Ask turn is called as `path`: by it, or by an
+/// identifier a request gives it ([`identifier`]).
+fn is_version(b: &Block, path: &str) -> bool {
+    let called = stem(&b.file_name);
+    block_extension(&b.file_name) == block_extension(path)
+        && (name_key(b.label().trim()) == name_key(path)
+            || called == identifier_for(stem(path))
+            || called == identifier_for(stem(file_name(path))))
 }
 
 fn is_css(path: &str) -> bool {
@@ -591,10 +659,13 @@ fn named(root: &Path, message: &str) -> Named {
             out.pages.push(f.clone());
         }
     }
-    let split = |c: char| c.is_whitespace() || "`'\"()[]<>{},;:!?@*“”‘’«»".contains(c);
+    let split = |c: char| {
+        c.is_whitespace()
+            || "`'\"()[]<>{},;:!?@*“”‘’«»。、，；：！？「」『』（）《》【】".contains(c)
+    };
     let page = out.pages.iter().any(|p| is_html_name(p));
     out.new = text.split(split).any(|word| {
-        let word = word.trim_end_matches('.').trim_start_matches("./");
+        let word = to_extension(word.trim_end_matches('.').trim_start_matches("./"));
         // A text not there, beside a page that is, is no page to make.
         (is_html_name(word) || (!page && block_extension(word).is_some()))
             && validate_project_path(word).is_ok()
@@ -602,19 +673,37 @@ fn named(root: &Path, message: &str) -> Named {
     out
 }
 
+/// `word` without what a script with no spaces writes right after the
+/// extension of a file name (`contact.htmlを`, `contact.html页面`).
+fn to_extension(word: &str) -> &str {
+    let mut ends = word.match_indices('.').map(|(dot, _)| {
+        let ext = &word[dot + 1..];
+        let len = ext.find(|c: char| !c.is_ascii_alphanumeric());
+        dot + 1 + len.unwrap_or(ext.len())
+    });
+    let end = ends.find(|end| {
+        block_extension(&word[..*end]).is_some() && !word[*end..].starts_with(is_word_letter)
+    });
+    &word[..end.unwrap_or(word.len())]
+}
+
+/// A letter of a script written with spaces between its words, or what joins
+/// the parts of a name.
+fn is_word_letter(c: char) -> bool {
+    "-_./".contains(c)
+        || (c.is_alphanumeric() && (c < '\u{500}' || ('\u{1e00}'..'\u{2000}').contains(&c)))
+}
+
 /// Where `text` holds `key` as a whole name, not as the end or the start of
 /// a longer one (`about.html` in `site/about.html`, `x.html.bak`).
 fn find_name(text: &str, key: &str) -> Option<usize> {
-    // A letter of a script written with spaces between its words.
-    let letter =
-        |c: char| c.is_alphanumeric() && (c < '\u{500}' || ('\u{1e00}'..'\u{2000}').contains(&c));
     text.match_indices(key).map(|(at, _)| at).find(|at| {
         let before = &text[..*at];
         let before = before.strip_suffix("./").unwrap_or(before);
         let after = &text[at + key.len()..];
         let after = after.strip_prefix('.').unwrap_or(after);
-        !before.ends_with(|c| letter(c) || "-_./".contains(c))
-            && !after.starts_with(|c| letter(c) || "-_".contains(c))
+        !before.ends_with(is_word_letter)
+            && !after.starts_with(|c| is_word_letter(c) && !"./".contains(c))
     })
 }
 
@@ -670,6 +759,7 @@ fn identifier(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use od_contracts::artifact::replace_blocks;
 
     fn root(files: &[(&str, &str)]) -> (tempfile::TempDir, ProjectRoot) {
         let tmp = tempfile::tempdir().unwrap();
@@ -1085,6 +1175,27 @@ mod tests {
             ["index.html", "css/My Style.css"]
         );
         assert!(named(&small.dir, "make theme.css").new);
+        // The name of a new page, in scripts that write words right after it.
+        for ask in [
+            "contact.html",
+            "add contact.html.",
+            "contact.htmlを追加して",
+            "contact.html을 추가해 줘",
+            "新建contact.html页面",
+            "添加 contact.html。",
+            "请添加「contact.html」",
+            "新建contact.html页面v1.2",
+        ] {
+            assert!(named(&small.dir, ask).new, "{ask}");
+        }
+        for ask in [
+            "contact.html.bak",
+            "contact.html-old",
+            "contact.htmls",
+            "index.htmlを",
+        ] {
+            assert!(!named(&small.dir, ask).new, "{ask}");
+        }
 
         let page = "x".repeat(160_000);
         let (_tmp, large) = root(&[("index.html", &page), ("logo.svg", &page)]);
@@ -1376,7 +1487,7 @@ mod tests {
             message(m, &page, &[])
         };
         let prior = [said_as("m1", "关于"), said_as("m2", "联系")];
-        let got = said(&prior, &[], 0);
+        let got = said(&prior, &[], 0, |_| true, |_, _| false);
         let names: Vec<_> = got.pages.iter().map(|p| &*p.name).collect();
         assert_eq!(names, ["联系.html", "关于.html"]);
     }
@@ -1399,13 +1510,24 @@ mod tests {
         .unwrap()
     }
 
+    /// `m` as the transcript shows it.
+    fn as_told(said: &Said, m: &Message) -> String {
+        replace_blocks(&m.content, |name, _| said.note(&m.id, name)).into_owned()
+    }
+
     /// The names of the pages said and sent whole, and what the transcript
     /// says in place of the last answer's block.
     fn told(prior: &[Message], shown: usize) -> (Vec<String>, String) {
-        let got = said(prior, &answers(Path::new("/p"), prior), shown);
+        let got = said(
+            prior,
+            &answers(Path::new("/p"), prior),
+            shown,
+            |_| true,
+            |_, _| false,
+        );
         let last = prior.iter().rfind(|m| only_said(m)).unwrap();
         let names = got.pages.iter().map(|p| p.name.clone()).collect();
-        (names, got.told(last).unwrap())
+        (names, as_told(&got, last))
     }
 
     /// A page only said is sent whole until an answer writes it: under its
@@ -1445,12 +1567,52 @@ mod tests {
             offer.clone(),
             message("m3", &page("offer", "<p>2</p>"), &[]),
         ];
-        let got = said(&prior, &[], 0);
+        let got = said(&prior, &[], 0, |_| true, |_, _| false);
         assert_eq!(got.pages.len(), 1);
         assert_eq!(got.pages[0].text, "<p>2</p>");
-        let old = got.told(&prior[0]).unwrap();
+        let old = as_told(&got, &prior[0]);
         assert!(old.contains("[An earlier version of offer.html was here."));
-        assert_eq!(got.told(&message("m9", "No block.", &[])), None);
+        assert_eq!(got.note("m9", "offer.html"), None);
+    }
+
+    /// A block shown in Ask is a version of the page it is called as, not of
+    /// another type of file of that name.
+    #[test]
+    fn a_block_shown_in_ask_is_a_version_of_its_own_page() {
+        let of = |id: &str, kind: &str, path: &str| {
+            let text = format!("<artifact identifier=\"{id}\" type=\"{kind}\">x</artifact>");
+            is_version(&blocks(&text).whole[0], path)
+        };
+        for id in ["en-about", "about", "en/about.html"] {
+            assert!(of(id, "html", "en/about.html"), "{id}");
+            assert!(!of(id, "css", "en/about.html"), "{id}");
+        }
+        assert!(!of("team", "html", "en/about.html"));
+        assert!(of("关于.html", "html", "关于.html"));
+    }
+
+    /// A page an Undo removed is sent whole again, the latest of its name; one
+    /// shown in Ask also when its file is gone in another way, or is there as
+    /// it was before the turn.
+    #[test]
+    fn a_page_whose_file_was_taken_back_is_not_saved() {
+        let page = |text: &str| {
+            format!("Hi.\n<artifact identifier=\"offer\" type=\"text/html\">{text}</artifact>")
+        };
+        let prior = [
+            message("m1", &page("asked"), &[]),
+            message("m2", &page("saved"), &["offer.html"]),
+        ];
+        let written = answers(Path::new("/p"), &prior);
+        let sent = |there: bool, undone: bool| {
+            let got = said(&prior, &written, 0, |_| there, |_, _| undone);
+            let texts: Vec<_> = got.pages.iter().map(|p| p.text.clone()).collect();
+            (texts, got.note("m2", "offer.html").is_some())
+        };
+        assert_eq!(sent(true, false), (vec![], false));
+        assert_eq!(sent(true, true), (vec!["asked".into()], false));
+        assert_eq!(sent(false, true), (vec!["saved".into()], true));
+        assert_eq!(sent(false, false), (vec!["asked".into()], false));
     }
 
     /// They share the limits of the project's files, the latest first. One
@@ -1464,9 +1626,9 @@ mod tests {
             message(id, &page, &[])
         };
         let sent = |prior: &[Message], shown: usize| {
-            let got = said(prior, &[], shown);
+            let got = said(prior, &[], shown, |_| true, |_, _| false);
             for m in prior {
-                assert!(!got.told(m).unwrap().contains("xx"));
+                assert!(!as_told(&got, m).contains("xx"));
             }
             got.pages.into_iter().map(|p| p.name).collect::<Vec<_>>()
         };
