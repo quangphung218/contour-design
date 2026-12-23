@@ -22,6 +22,7 @@ All notable changes to Contour are recorded here. The format follows
 - Compare always shows the slide buttons for a deck, and quick slide changes no longer jump back to an earlier slide (#654).
 - Image, PDF, PPTX and MP4 exports show project pictures that scripts add. An HTML export names the files it cannot hold (#661).
 - Text of a project file that a page loads as a picture no longer gets into PPTX, HTML and other exports (#669).
+- Exports leave out a file whose type is wrong for its place, such as JSON in a CSS `url()`; HTML export names it (#673).
 - Scripts of an exported page can no longer reach the network or `localhost` through WebSocket or WebRTC (#669).
 - HTML export accepts a `srcset` whose image address holds a comma, such as a Cloudinary or `data:` URL (#664).
 - Send the current page on the disk to an API-key model, and never replace a page the model did not see (#659).
