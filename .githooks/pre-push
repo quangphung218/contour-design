@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The checks that turned pull requests red after the push, each a few
 # seconds here (review-rate 23/11, CI reds 01-03/12): commit messages,
-# CHANGELOG lines and placement, rustfmt, removed feature names
+# changelog.d files and CHANGELOG.md, rustfmt, removed feature names
 # (scripts/stale-names.sh), cargo-deny (a yanked crate turns it red with no
 # change of ours), and when the branch touches them: doc links, licenses and
 # the workspace hack after a dependency change, the tests of changed scripts,
@@ -43,8 +43,8 @@ run() {
   "$@" || { echo "pre-push: failed: $*" >&2; echo "pre-push:   fix: $fix" >&2; fail=1; }
 }
 run "reword it on a new branch: CLAUDE.md, Before you push" scripts/commitlint.sh "$base" HEAD
-run "edit the CHANGELOG.md line it names" scripts/changelog-lint.sh
-run "move the line under ## [Unreleased]" scripts/changelog-placement.sh "$base" HEAD
+run "edit or rename the changelog.d/ file it names (CONTRIBUTING.md, Changelog lines)" scripts/changelog-lint.sh
+run "move the line to changelog.d/<slug>.<group>.md, as it says above" scripts/changelog-placement.sh "$base" HEAD
 run "cargo fmt --all" cargo fmt --all --check
 run "the lines it lists: reword, or allow the file in scripts/stale-names.txt" scripts/stale-names.sh
 if cargo deny --version > /dev/null 2>&1; then

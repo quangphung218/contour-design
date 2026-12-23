@@ -607,6 +607,7 @@ changes:
 - The `[workspace.package]` version in `Cargo.toml`.
 - The same old → new version of the workspace packages in `Cargo.lock`.
 - `CHANGELOG.md` with the section of the new version.
+- The files of `changelog.d/`, which `make version` deletes.
 - Docs.
 
 If the diff has one byte more, it runs as code. For example: a dependency,

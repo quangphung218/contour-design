@@ -5,8 +5,9 @@
 #   kind=version   only what `make version` writes (scripts/version.sh): the
 #                  [workspace.package] version in Cargo.toml, the same
 #                  version of the workspace packages in Cargo.lock, a
-#                  CHANGELOG.md with the new section; docs may change beside
-#                  them. Nothing else: version.sh never writes
+#                  CHANGELOG.md with the new section, the changelog.d/
+#                  files it gathered deleted; docs may change beside them.
+#                  Nothing else: version.sh never writes
 #                  apps/desktop/tauri.conf.json (it refuses a "version"
 #                  there), so a change to it is code.
 #                  The tag build runs every test before the release.

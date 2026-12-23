@@ -29,6 +29,8 @@ const cache = new Map();
 const anchorsOf = (f) => cache.get(f) || (cache.set(f, slugs(f)), cache.get(f));
 let bad = 0, checked = 0;
 for (const file of process.argv.slice(1)) {
+  // Deleted, not committed yet: `make version` deletes the changelog.d files.
+  if (!fs.existsSync(file)) continue;
   const text = fs.readFileSync(file, "utf8").replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
   const links = [...text.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g), ...text.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
   for (const link of links) {

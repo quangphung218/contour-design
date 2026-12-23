@@ -37,14 +37,8 @@ Run these targets before you open a pull request:
 
 Also:
 
-- If a user can see the change, add a line under `## [Unreleased]` in
-  [CHANGELOG.md](CHANGELOG.md). The line has these rules:
-  - Write one line of 25 words or fewer.
-  - Start with a verb and end with the PR number. For example: "Fail exports
-    within a minute when Chrome quits, instead of waiting forever (#270)."
-  - Put the details in the pull request.
-
-  `scripts/changelog-lint.sh` checks the line.
+- If a user can see the change, add a file to `changelog.d/`
+  ([Changelog lines](#changelog-lines)). Do not edit `CHANGELOG.md`.
 - If a command, flag, or behaviour changes, update the README or `docs/`.
 - Write docs in the style of [docs/writing-style.md](docs/writing-style.md).
   Check them with `scripts/check-doc-sentences.py`.
@@ -59,6 +53,38 @@ Also:
   around a decision. Propose a change to it in the pull request description.
 - Do not let the app reach the network, except the agent or provider that the
   user configured. The e2e suite blocks every request that leaves loopback.
+
+## Changelog lines
+
+Each pull request writes its changelog lines to a file of its own. Two pull
+requests then never change the same lines. `make version` moves the lines of
+all files into [CHANGELOG.md](CHANGELOG.md) and deletes the files.
+
+Name the file `changelog.d/<slug>.<group>.md`:
+
+- `<slug>` is a short name for the change, for example your branch name.
+- `<group>` is `added`, `changed`, `removed`, `fixed`, `security`, or
+  `highlights`. A release uses `highlights` for its 2–4 most important changes.
+
+For example, `changelog.d/export-timeout.fixed.md` contains this line:
+
+```markdown
+- Fail exports within a minute when Chrome quits, instead of waiting forever (#270).
+```
+
+The lines have these rules:
+
+- Start each line with `- `. Write only such lines in the file.
+- Write one line of 25 words or fewer for each change.
+- Start with a verb and end with the PR number.
+- Put the details in the pull request.
+- Write a link as a full `https://` address. A relative link breaks when the
+  line moves to `CHANGELOG.md`.
+
+If a pull request changes two groups, add two files. `scripts/changelog-lint.sh`
+checks the file names and the lines. `scripts/changelog-placement.sh` fails when
+a pull request that is not a release adds a line to `CHANGELOG.md`. Each check
+prints how to fix the problem.
 
 ## Commit messages
 
@@ -75,7 +101,7 @@ failure, it prints the command that fixes it.
 The hook runs these checks on every push:
 
 - commitlint.
-- The CHANGELOG checks.
+- The changelog checks (`changelog.d/` and `CHANGELOG.md`).
 - `cargo fmt --all --check`.
 - Removed feature names (`scripts/stale-names.sh`).
 - `cargo deny check` (needs cargo-deny).

@@ -25,7 +25,7 @@ the release notes as it is.
 
 - [ ] `make quick` passes, and `make check` for Rust changes (fmt, clippy `-D warnings`, tests)
 - [ ] The e2e specs this change touches pass locally (`crates/od-ui/e2e/run.sh <name>.e2e.mjs`); CI runs the rest
-- [ ] `CHANGELOG.md` has a line under `[Unreleased]` for a user-visible change
+- [ ] A user-visible change has a file `changelog.d/<slug>.<group>.md`, e.g. `changelog.d/export-timeout.fixed.md`; `CHANGELOG.md` is not edited
 - [ ] `scripts/commitlint.sh origin/main HEAD` passes
 - [ ] Invariants touched are listed below, from each changed crate's `CLAUDE.md`, with the guard tests run
 - [ ] Docs updated (README, `docs/`, [docs/STATUS.md](../docs/STATUS.md)) when behaviour, commands or what works changed

@@ -18,7 +18,7 @@
 ## Before you push (each item cost a CI round in Nov 2026)
 
 - Commit messages: run `scripts/commitlint.sh origin/main HEAD` before the first push. Header ≤ 72; a body line that starts with `word:` is read as a footer (`footer-leading-blank`). Fixing a pushed message needs a new branch (`checkout -B <new> origin/main && merge --squash <old>`), as force-push is blocked.
-- User-visible change: add a CHANGELOG.md line (CONTRIBUTING.md).
+- User-visible change: add `changelog.d/<slug>.<group>.md`, e.g. `changelog.d/export-timeout.fixed.md` with `- Fail exports within a minute when Chrome quits (#270).` Do not edit CHANGELOG.md (CONTRIBUTING.md, Changelog lines).
 - Code under `cfg(target_os = …)`: CI runs clippy on Linux and Windows too; gate helpers with `cfg(any(target_os = "…", test))`.
 - Dependency bumps: `make licenses` (needs `OPEN_DESIGN=~/Documents/GitHub/open-design`); `cargo deny check` for advisories.
 - Tests: run only the e2e specs you touched locally (`crates/od-ui/e2e`); the full suite is CI's job. Wait on conditions (`waitFor`, `expect.poll`), never fixed sleeps; e2e runs 3 specs in parallel on CI.
