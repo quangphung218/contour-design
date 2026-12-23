@@ -24,6 +24,7 @@ All notable changes to Contour are recorded here. The format follows
 - Mark an API-key turn as failed, with the cause and Retry, when the provider cuts the answer (#660).
 - Hide page code in the chat while an answer streams, when it is done and after a reload (#663).
 - An API-key turn sends each CSS, SVG, Markdown or same-named file you name, and saves nothing when the answer does not say which (#672).
+- An API-key turn keeps your page when the answer's name for it is not exact, in every script (#672).
 - Ask and Plan with an API key no longer replace pages (#672).
 - Duplicate and Export ZIP keep folders such as `vendor`, `dist` and `build`, and name each file or folder they leave out (#662).
 - Keep the files already read when a large project's turn starts out of time, so Undo comes back in fewer turns (#670).
