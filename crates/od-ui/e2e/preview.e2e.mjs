@@ -51,12 +51,11 @@ async function until(fn, label, timeout = 10_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// Some of the preview's tools wait behind zoom ▾ and ⋯ (designer audit
 // 30/11): `openTool` opens the menu that holds `id` unless it is open,
 // `pickTool` clicks it there, `toolAttr` reads it and closes the menu
 // again (its scrim takes the clicks while it is open).
 const TOOL_MENUS = {
-  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
   'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
 };
 async function openTool(scope, id) {
@@ -75,6 +74,12 @@ async function toolAttr(scope, id, attr) {
   } finally {
     if (await scope.locator('.menu-scrim').count()) await scope.keyboard.press('Escape');
   }
+}
+
+/** The edit panel's layer list, closed each time edit mode starts. */
+async function openLayers(panel) {
+  await panel.getByTestId('manual-layers-toggle').click();
+  await panel.getByTestId('manual-layers').waitFor();
 }
 
 /** `fn` holds for `ms`: what must not happen after an answer lands. */
@@ -326,9 +331,10 @@ try {
   await row('page.html').click();
   await page.getByTestId('view-preview').click();
   await frame.locator('h1', { hasText: 'Hello tea' }).waitFor();
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   const layer = (selector) => panel.locator(`[data-testid="manual-layer"][title="${selector.replace(/"/g, '\\"')}"]`);
+  await openLayers(panel);
   await layer(H1).waitFor();
   assert.equal(await layer(LEAD).getAttribute('data-kind'), 'text');
   assert.equal(await layer(IMG).getAttribute('data-kind'), 'image');
@@ -339,6 +345,7 @@ try {
   // Content: text of a text element, picked by a click in the preview.
   await frame.locator('h1').click();
   await element.and(page.locator('[data-tag="h1"]')).waitFor();
+  await panel.getByTestId('manual-tab-content').click();
   await panel.getByTestId('manual-text').fill('Hi there');
   await panel.getByTestId('manual-apply-content').click();
   await waitSource('<h1>Hi there</h1>', 'text written');
@@ -408,6 +415,10 @@ try {
   // Image: upload a new one; its src is the stored file, relative to the page.
   await layer(IMG).click();
   await element.and(page.locator('[data-tag="img"]')).waitFor();
+  // The refused HTML is kept with its element until it is let go.
+  await panel.getByTestId('manual-other').waitFor();
+  await panel.getByTestId('manual-other-discard').click();
+  await panel.getByTestId('manual-others').waitFor({ state: 'detached' });
   await panel.getByTestId('manual-tab-content').click();
   await panel.getByTestId('manual-image-input').setInputFiles({ name: 'new-logo.png', mimeType: 'image/png', buffer: PNG });
   await waitSource('src="assets/new-logo.png"', 'image swapped');
@@ -433,7 +444,7 @@ try {
   const labelled = versions.filter((v) => v.source === 'manual' && ['Text', 'Content', 'Style', 'Attributes', 'HTML', 'Delete element'].includes(v.label) || /^Image → /.test(v.label));
   assert.ok(labelled.length >= 7, `manual versions: ${versions.map((v) => v.label)}`);
   results.manualDelete = 'deleted; undo over a newer change refused (409)';
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
 
   // 4. Comments tab: a comment with an image, its anchor moving then lost.
   await page.getByTestId('comment-mode').click();
@@ -622,7 +633,7 @@ try {
   // is applied there only.
   await write('draft.html', DRAFT);
   await frame.locator('#pick').waitFor();
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   await frame.locator('#pick').click();
   await element.and(page.locator('[data-tag="p"]')).waitFor();
   await panel.getByTestId('manual-tab-content').click();
@@ -690,7 +701,7 @@ try {
   await stays(async () => (await element.count()) === 1, "other.html's pick cleared by draft.html's delete");
   assert.ok(await page.getByTestId('manual-undo').isDisabled(), "other.html offers to undo draft.html's delete");
   results.manualLate = 'an undo and a delete answering after a switch leave the file shown alone';
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
 
   // Comments on a deck: sent with the slide they were picked on, the box
   // shown over that slide only; within the deck and across decks.
@@ -928,7 +939,7 @@ addEventListener('keydown', function (e) {
   results.commentSending = 'Cancel off, Escape kept, no second send after a switch, image kept; Add waits for an image uploading';
 
   // A deck keeps the slide shown over a manual save: an image uploaded
-  // (Manual edit), a text edit in place (Edit text) and a version restored
+  // (the edit panel), a text typed in place and a version restored
   // each write the file and reload the preview; it stays on slide 4. The
   // deck speaks the deck protocol itself, as the agent's deck framework
   // (DECK_FRAMEWORK_DIRECTIVE.md) does: its script posts slide 0 as it
@@ -993,7 +1004,7 @@ paint();
     assert.deepEqual(seen.filter((e) => !/:(4 \/ 5|ABSENT)$/.test(e)), [], `${label}: no other slide shown on the way: ${seen}`);
   };
   // Upload an image in Manual edit.
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   await frame.locator('.slide.active img').click();
   await element.and(page.locator('[data-tag="img"]')).waitFor();
   await panel.getByTestId('manual-tab-content').click();
@@ -1003,12 +1014,12 @@ paint();
   await until(async () => (await fileText('five.html')).includes('src="assets/slide-four.png"'), 'deck image swapped');
   await reloaded('upload');
   await keeps('upload');
-  await pickTool(page, 'manual-edit-mode');
-  // Edit text in place.
+  await pickTool(page, 'edit-mode');
+  // A text typed in place.
   await pickTool(page, 'edit-mode');
   await frame.locator('body').evaluate(() => { window.__beforeSave = true; });
   await watchCounter();
-  await frame.getByRole('heading', { name: 'Five 4' }).click();
+  await frame.getByRole('heading', { name: 'Five 4' }).dblclick();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('Five 4 edited');
   await page.keyboard.press('Enter');
@@ -1579,9 +1590,10 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await desk.locator('[data-testid="file-row"][data-path="reload.html"]').click();
   const deskPage = desk.frameLocator('iframe[data-testid="preview"]');
   await deskPage.locator('h1').waitFor();
-  await pickTool(desk, 'manual-edit-mode');
+  await pickTool(desk, 'edit-mode');
   await until(async () => {
     await deskPage.locator('h1').click();
+    await desk.getByTestId('manual-tab-content').click({ timeout: 2000 });
     return (await desk.getByTestId('manual-text').count()) > 0;
   }, 'the manual edit picks the heading', 15_000);
   // The panel settles after the pick; type once the field keeps it.
@@ -1621,9 +1633,10 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await until(async () => (await answers()).at(-1) === 'close_answer go', 'with nothing unsaved the close goes at once');
   assert.equal(await desk.getByTestId('leave-dialog').count(), 0, 'no question with nothing unsaved');
   // A manual edit typed: the shell is told, a quit asks.
-  await pickTool(desk, 'manual-edit-mode');
+  await pickTool(desk, 'edit-mode');
   await until(async () => {
     await deskPage.locator('h1').click();
+    await desk.getByTestId('manual-tab-content').click({ timeout: 2000 });
     return (await desk.getByTestId('manual-text').count()) > 0;
   }, 'the manual edit picks the heading again', 15_000);
   await until(async () => {
@@ -1996,7 +2009,7 @@ const loop = setInterval(() => { fake(); window.open('https://example.com/loop-'
   await fetch(`${BASE}/api/app-config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ locale: 'vi' }) });
   await page.reload();
   await row('page.html').click();
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   await page.getByTestId('manual-edit-panel').getByText('Bấm một phần tử trên preview hoặc chọn một layer.').waitFor();
   assert.match(await toolAttr(page, 'comments-tab', 'text'), /^Mọi bình luận/);
   await shot('manual-edit-vi');

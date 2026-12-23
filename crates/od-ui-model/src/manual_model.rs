@@ -118,6 +118,17 @@ pub struct Step {
     pub label: String,
     pub before: String,
     pub after: String,
+    /// The texts it changed: put in the page before the version comes back,
+    /// so the styles tried around them are told what they go with.
+    pub texts: Vec<TextStep>,
+}
+
+/// An element's text before and after a [`Step`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextStep {
+    pub selector: String,
+    pub before: String,
+    pub after: String,
 }
 
 /// Undo and redo stacks of the edits made in this panel.
@@ -208,6 +219,12 @@ fn text_same(a: &str, b: &str) -> bool {
     a.trim() == b.trim()
 }
 
+/// `s` as the source check reads a text: runs of blanks are one space.
+#[must_use]
+pub fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn json_same(a: &str, b: &str) -> bool {
     match (
         serde_json::from_str::<serde_json::Value>(a),
@@ -251,6 +268,7 @@ pub fn refreshed(clean: &Drafts, typed: &Drafts, after: &Drafts) -> Drafts {
 #[derive(Debug, Clone, Default)]
 pub struct DraftBook {
     clean: Option<Drafts>,
+    tag: String,
 }
 
 impl DraftBook {
@@ -263,7 +281,62 @@ impl DraftBook {
             _ => after.clone(),
         };
         self.clean = Some(after);
+        self.tag.clone_from(&el.tag);
         out
+    }
+
+    /// The tag of the element last read.
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+
+    /// Whether `el`, read at the picked element's path, is still the element
+    /// the drafts were typed for. A path names another one once a sibling
+    /// before it is added or deleted (#666): it is the same with the same
+    /// `data-od-id` or `id`, else with the same text (with none, the same
+    /// attributes) or the same HTML.
+    #[must_use]
+    pub fn is_for(&self, el: &SourceElementResponse) -> bool {
+        let Some(clean) = &self.clean else {
+            return true;
+        };
+        if self.tag != el.tag {
+            return false;
+        }
+        let now = Drafts::of(el);
+        let named = |json: &str, name: &str| {
+            serde_json::from_str::<serde_json::Value>(json)
+                .ok()?
+                .get(name)?
+                .as_str()
+                .map(str::to_owned)
+        };
+        for name in ["data-od-id", "id"] {
+            if let (Some(was), Some(is)) = (named(&clean.attrs, name), named(&now.attrs, name)) {
+                return was == is;
+            }
+        }
+        if clean.html.trim() == now.html.trim() {
+            return true;
+        }
+        if clean.text.trim().is_empty() && now.text.is_empty() {
+            json_same(&clean.attrs, &now.attrs)
+        } else {
+            one_line(&clean.text) == one_line(&now.text)
+        }
+    }
+
+    /// The element's text was changed to `text` in the page: a text field
+    /// with nothing typed follows, the rest stays.
+    pub fn retext(&mut self, typed: &mut Drafts, text: &str) {
+        let Some(clean) = &mut self.clean else {
+            return;
+        };
+        if text_same(&typed.text, &clean.text) {
+            text.clone_into(&mut typed.text);
+        }
+        text.clone_into(&mut clean.text);
     }
 
     /// True when `typed` holds a change not applied yet: a field differs
@@ -617,6 +690,7 @@ mod tests {
             label: format!("e{n}"),
             before: format!("v{n}"),
             after: format!("v{}", n + 1),
+            texts: Vec::new(),
         };
         let mut h = History::default();
         assert!(h.to_undo().is_none() && h.to_redo().is_none());
@@ -672,5 +746,62 @@ mod tests {
             version_label(&[removed], "Delete element", Some(0)),
             "Delete element · slide 1"
         );
+    }
+
+    /// #666: a path names another element once a sibling is added or
+    /// deleted before it; what was typed for the first is not the other's.
+    #[test]
+    fn drafts_know_the_element_they_were_typed_for() {
+        let el = |tag: &str, attrs: &[(&str, &str)], text: &str| SourceElementResponse {
+            tag: tag.into(),
+            attributes: attrs.iter().map(|(n, v)| attr(n, v)).collect(),
+            outer_html: format!("<{tag} {attrs:?}>{text}</{tag}>"),
+            text: text.into(),
+            text_only: true,
+        };
+        let book = |el: &SourceElementResponse| {
+            let mut b = DraftBook::default();
+            b.read(&Drafts::default(), el, true);
+            b
+        };
+        let second = book(&el("p", &[("class", "x")], "Second"));
+        assert!(
+            second.is_for(&el("p", &[("class", "y")], "Second")),
+            "restyled"
+        );
+        assert!(!second.is_for(&el("p", &[("class", "x")], "Third")));
+        assert!(!second.is_for(&el("h2", &[("class", "x")], "Second")));
+        // Named: its text may change.
+        let named = book(&el("p", &[("data-od-id", "lead")], "Lead"));
+        assert!(named.is_for(&el("p", &[("data-od-id", "lead")], "New lead")));
+        assert!(!named.is_for(&el("p", &[("data-od-id", "note")], "Lead")));
+        // An image has no text: its attributes say.
+        let image = book(&el("img", &[("src", "a.png")], ""));
+        assert!(image.is_for(&el("img", &[("src", "a.png")], "")));
+        assert!(!image.is_for(&el("img", &[("src", "b.png")], "")));
+    }
+
+    #[test]
+    fn a_text_changed_in_the_page_keeps_the_other_changes_typed() {
+        let el = SourceElementResponse {
+            tag: "p".into(),
+            text: "Old".into(),
+            text_only: true,
+            ..element("x", None)
+        };
+        let mut book = DraftBook::default();
+        let mut typed = book.read(&Drafts::default(), &el, true);
+        typed.attrs = "{\"id\":\"x\"}".into();
+        book.retext(&mut typed, "New");
+        assert_eq!(typed.text, "New", "nothing typed there: it follows");
+        assert!(book.dirty(&typed), "the attributes are still to apply");
+        let now = SourceElementResponse {
+            text: "New".into(),
+            ..el
+        };
+        assert!(book.is_for(&now));
+        typed.text = "Mine".into();
+        book.retext(&mut typed, "Newer");
+        assert_eq!(typed.text, "Mine");
     }
 }

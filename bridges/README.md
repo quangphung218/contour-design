@@ -20,7 +20,7 @@ window, so a page cannot drive itself through the protocol.
 |---|---|---|
 | `od:slide` | `action`: `next` `prev` `first` `last` `go`; `index` (0-based, for `go`); `protocolVersion?`; `requestId?` (a number) | Moves the deck, then replies `od:slide-state` with the same `requestId` |
 | `od:slide-state-request` | | Replies `od:slide-state` |
-| `od:select-mode` | `enabled` | Turns hover/click selection on or off |
+| `od:select-mode` | `enabled`, `exact?` | Turns hover/click selection on or off; with `exact` the element under the pointer is named, not the nearest `data-od-id` |
 | `od:snapshot` | `requestId`; `fullPage?`; `format?`: `svg` (default) or `png` | Replies `od:snapshot-result` |
 | `od:size-request` | | Replies `od:size` |
 | `od:locate` | `items`: `[{id, selector}]` (≤ 500) | Replies `od:located`, and again after every scroll or resize until the next `od:locate` |
@@ -29,7 +29,9 @@ window, so a page cannot drive itself through the protocol.
 | `od:inspect-reset` | `selector?`, `prop?` | Undoes overrides of one property, one element, or (no `selector`) all |
 | `od:inspect-replay` | `items`: `[{selector, prop, value, tag, text}]` | Sets overrides again (the host replays its unsaved ones after a reload), only on an element that still has `tag` and `text` (`tag` alone when the selector ends in the element's own `[data-od-id]`); replies `od:inspect-replay-skipped` for the rest |
 | `od:inspect-extract` | | Replies `od:inspect-overrides` |
-| `od:edit-mode` | `enabled`, `doc` | Text-edit mode on or off for the host's file `doc` |
+| `od:edit-mode` | `enabled`, `doc` | Edit mode on or off for the host's file `doc`; off, it ends a text being typed |
+| `od:text-start` | `selector` | Types in the element's text, as a double-click on it does |
+| `od:text-set` | `selector`, `text` | Shows a text the host writes to the source; replies `od:text-prints` |
 | `od:palette` | `id`: `coral` `electric` `acid-forest` `risograph` `mono-noir`, or `null` | Recolors the page, or restores it; replies `od:palette-state` |
 | `od:tweaks-request` | | Replies `od:tweaks` |
 | `od:tweak-set` | `id`, `value` | Sets a declared tweak |
@@ -54,7 +56,11 @@ window, so a page cannot drive itself through the protocol.
 | `od:inspect-result` | `key`, `selector`, `tag`, `text`, `rect`, `styles` (computed), `overrides`, `textOnly`; or `key`, `selector`, `missing: true` | After `od:inspect`, `od:inspect-set`, `od:inspect-reset` |
 | `od:inspect-replay-skipped` | `items`: `[{selector, prop}]` | Overrides `od:inspect-replay` left out; the host drops them |
 | `od:inspect-overrides` | `items`: `[{selector, prop, value}]`, `css` | After `od:inspect-extract` |
-| `od:text-edit` | `key`, `selector`, `odId`, `tag`, `before`, `text`, `doc` | A text edit was committed (Enter or blur) and changed the text |
+| `od:text-edit` | `key`, `selector`, `odId`, `tag`, `before`, `text`, `doc`, `printsBefore`, `prints` | A text edit ended (Enter, Esc or blur) and changed the text; `prints`: `[{selector, text}]` of the overridden elements around it |
+| `od:text-typing` | `key`, `active`, `selector`, `before`, `text`, `doc` | A text edit started, changed or ended (`active: false`) |
+| `od:text-prints` | `key`, `prints` | After `od:text-set` |
+| `od:text-refused` | | A double-click, or Enter, on an element that is not text alone |
+| `od:edit-esc` | | Escape pressed in edit mode with no text being typed |
 | `od:palette-state` | `id` (or `null`) | After `od:palette` |
 | `od:tweaks` | `tweaks`: the valid declared tweaks (may be empty) | Each document load, and after `od:tweaks-request` |
 | `od:a11y-result` | `key`, `requestId`, `findings`: `[{severity, id, message, fix, snippet, selector, measure, slide}]` (≤ 200; `slide` 1-based, the deck's slide holding the element, else `null`), `error` (or `null`) | After `od:a11y-check` |
@@ -77,7 +83,7 @@ window, so a page cannot drive itself through the protocol.
 - **Selection**: an element is named by its nearest `data-od-id`; without one, by a `tag:nth-of-type()` path from the nearest tagged ancestor or `html`.
 - **Locate**: `querySelector` on each stored selector, `getBoundingClientRect` in viewport pixels, so the host can draw comment pins where the element is now.
 - **Inspect**: computed style of a fixed property list. An override is an inline `style.setProperty`; the bridge keeps the inline value it replaced, so a reset restores the element exactly. The host writes overrides back to the source with `POST /api/projects/:id/source-edits`, sending the tag and text (`expectTag`, `expectText`) the element had, so a path a script shifted onto another element is refused (409). The text leaves out `script`/`style` code, as the source check does.
-- **Text edit**: only text-only elements (no child elements; not `script`, `style`, form fields) become `contenteditable="plaintext-only"` on click. Enter or leaving the element commits, Esc restores. The host writes the text back with `expectText` = the text before, so a source that moved on is refused (409), never overwritten. The host takes an edit only while its text tool is on and for the file it named in `od:edit-mode` (the artifact's scripts share the bridge's window). Only a trusted (real) click starts an edit.
+- **Edit mode**: a click posts `od:select` in the click itself. A double-click on a text-only element (no child elements; not `script`, `style`, form fields) makes it `contenteditable="plaintext-only"`. Enter, Esc or leaving the element commits. While the mode is on, window capture listeners stop every real press before the page's own handlers, so a link opens nothing and a button runs nothing; keys are stopped only while a text is typed. Only trusted (real) events count: what a page script dispatches passes, and starts no edit. The host writes the text back with `expectText` = the text before, so a source that moved on is refused (409), never overwritten. It takes an edit only for the file it named in `od:edit-mode`, while the mode is on or a text was being typed (the artifact's scripts share the bridge's window). While `od:text-typing` is active the host reloads nothing; if the frame goes first, the host writes the text itself.
 - **Edit key**: the artifact's scripts share the bridge's window, so they can post anything the bridge can. The host loads the frame with `raw?bridge=1&key=<id>`; the daemon puts a fresh secret on the bridge's own tag (`data-od-key`) for the first load of `<id>` only, and the bridge takes and removes it before any author script runs. The host claims the key once (`POST /api/projects/:id/edit-keys/<id>`, refused to `Origin: null`) and acts on `od:text-edit` and `od:inspect-result` only when they carry it. Keyed messages are built as one literal and posted directly, so no setter an author put on `Object.prototype` sees them.
 - **Layers**: the body's elements depth first, without `script`/`style`/`template`/`noscript`, `br`, the bridge's UI, and visible leaves smaller than 4px; `hidden` is inherited from a hidden ancestor. SVG and `select` contents are not listed. The host shows them as the manual-edit layer tree and reads the picked one from the source (`POST /api/projects/:id/source-element`).
 - **Palette**: each chromatic color (computed `color`, `background-color`, `border-color`, `fill`, `stroke`, plus custom properties declared on `:root`/`html`/`body`) takes the preset's hue and keeps its lightness, and its saturation above a floor; grays, near-black and near-white stay. `mono-noir` drops saturation. Every change is recorded and undone on the next swap.

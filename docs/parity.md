@@ -178,7 +178,7 @@ The first c4-depth run FAILED at step 1 ("timed out waiting for German Home link
 | 77 | Studio-preview | Comments tab, board, stale/lost anchor status, attach images to comments | 50 | 50 | 100 | `crates/od-ui-studio/src/comments_panel.rs:55-230` Comments tab (count, attach, resolve, delete), anchor stale `:175`/lost `:178`, images `:195,297`, `crates/od-ui-model/src/comment_board.rs`; e2e preview step 4; `shots/c1/comments-tab-light.png` |
 | 78 | Studio-preview | Draw/Mark (pen, box, text, undo/redo) | 50 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:1282-1305` pen, box, text, undo, redo, clear; e2e files step 13 |
 | 79 | Studio-preview | Manual edit (layers, Content/Style/Attributes/Html, style controls, image upload, delete element) | 50 | 50 | 100 | `crates/od-ui-studio/src/manual_edit.rs:498-731` layers, tabs Content/Style/Attributes/Html, image upload `:604`, delete element `:545`, undo/redo `:536,540`; opened from `preview_tools.rs:650`; e2e preview step 3; `shots/c1/manual-edit-attributes-light.png` |
-| 80 | Studio-preview | Inspect panel | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:717` |
+| 80 | Studio-preview | Inspect panel | 100 | 100 | 100 | the Style tab of the edit panel since #666: `crates/od-ui-studio/src/manual_edit.rs` `StyleTab` |
 | 81 | Studio-preview | Tweaks | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:911` |
 | 82 | Studio-preview | Palette swap, 5 presets | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:662` |
 | 83 | Studio-preview | Anti-slop lint | 100 | 100 | 100 | `crates/od-ui-studio/src/preview_tools.rs:625,942-969` |

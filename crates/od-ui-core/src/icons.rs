@@ -86,7 +86,6 @@ glyphs! {
     Home => "home-5-line",
     Image => "image-2-line",
     Info => "information-line",
-    Inspect => "cursor-line",
     Jury => "scales-3-line",
     Keyboard => "keyboard-line",
     Language => "translate-2",

@@ -455,7 +455,7 @@ pub struct StudioCtx {
     pub preview_tools_open: RwSignal<bool>,
     /// Read through [`Self::viewed`]: it may be another file's.
     viewing: RwSignal<Option<ViewedVersion>>,
-    /// Inspect, text edit, draw, tweaks, palette, lint (spec 1.2).
+    /// Edit mode, draw, tweaks, palette, lint (spec 1.2).
     pub tools: Tools,
     /// Mode of the open conversation, sent with each run.
     pub session_mode: RwSignal<SessionMode>,
@@ -636,7 +636,7 @@ impl StudioCtx {
 
     /// Files and folders renamed or moved in the app (`moves`, in order):
     /// what the Studio keeps by path follows them at once, in one go: the
-    /// comment drafts and their images, Manual edit changes not applied
+    /// comment drafts and their images, the edit panel's changes not applied
     /// (QA-097), the tabs (renamed in place, the shown one still shown,
     /// with its tool state), the recent files, the slide to come back to,
     /// a text edit not written, the files attached to the next message,
@@ -715,6 +715,7 @@ impl StudioCtx {
                 }
             });
         }
+        tools.typing_moved(to);
         if self.comments.with_untracked(|c| {
             c.iter().any(|c| {
                 to(&c.file_path).is_some() || c.attachments.iter().any(|a| to(&a.path).is_some())
@@ -892,8 +893,13 @@ impl StudioCtx {
     }
 
     /// Reloads the preview frame. In the desktop app the page's dialogs
-    /// show again, though the user blocked them before (QA-068).
+    /// show again, though the user blocked them before (QA-068). Not while
+    /// a text is being typed in the page, or between the clicks of a double
+    /// one: the reload comes once that ended (#666).
     pub fn reload_preview(self) {
+        if self.holds_reload() {
+            return;
+        }
         self.preview_rev.update(|r| *r = r.wrapping_add(1));
         super::desktop::reset_dialog_gate();
     }
@@ -1713,6 +1719,7 @@ impl StudioCtx {
                     bridge::post_main(&pb::select_mode(true, false));
                 }
                 self.pin_rects.set(HashMap::new());
+                self.rescue_typing();
                 self.frame_ready.update(|n| *n = n.wrapping_add(1));
                 self.tools_ready();
             }
@@ -1795,10 +1802,9 @@ impl StudioCtx {
             (Source::Main, BridgeMsg::Select(picked)) => {
                 if self.comment_mode.get_untracked() {
                     self.pick_for_comment(picked);
-                } else if self.tools.tool.get_untracked() == Some(Tool::Inspect) {
-                    self.inspect(&picked.selector);
-                } else if self.tools.tool.get_untracked() == Some(Tool::Manual) {
-                    self.manual_select(&picked.selector);
+                } else if self.tools.tool.get_untracked() == Some(Tool::Edit) {
+                    self.tools.pressed();
+                    self.manual_select(&picked.selector, false);
                 }
             }
             (Source::Thumb(i), BridgeMsg::DeckReady { .. }) => {
@@ -1865,6 +1871,13 @@ impl StudioCtx {
             self.tabs.update(|t| t.cycle(!ev.shift_key()));
             return;
         }
+        // Esc in a field of the edit panel goes to the panel, where the next
+        // one steps back; what is typed stays (and a style is set).
+        if key == "Escape" && is_editing(ev) && !ev.is_composing() && in_edit_panel(ev) {
+            ev.prevent_default();
+            super::focus::focus_testid_next_frame("tool-panel");
+            return;
+        }
         if self.switcher_open.get_untracked() || is_editing(ev) || in_modal(ev) {
             return;
         }
@@ -1873,6 +1886,8 @@ impl StudioCtx {
                 self.presenting.set(false);
             } else if self.comment_mode.get_untracked() {
                 self.set_comment_mode(false);
+            } else if self.tools.tool.get_untracked() == Some(Tool::Edit) {
+                self.edit_back(false);
             } else if self.tools.tool.get_untracked().is_some() {
                 self.set_tool(None);
             }
@@ -2105,6 +2120,15 @@ fn in_modal(ev: &web_sys::KeyboardEvent) -> bool {
         .is_some()
 }
 
+/// Whether the key comes from inside the edit panel.
+fn in_edit_panel(ev: &web_sys::KeyboardEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .and_then(|el| el.closest("[data-testid=manual-edit-panel]").ok().flatten())
+        .is_some()
+}
+
 /// Whether `target` is a text field (input, textarea, editable, terminal).
 pub(super) fn is_editing_target(target: Option<web_sys::EventTarget>) -> bool {
     use wasm_bindgen::JsCast;
@@ -2239,7 +2263,7 @@ pub fn Studio() -> impl IntoView {
     super::deck::sync_deck(ctx);
     super::composer::keep_draft(ctx.draft, ctx.chat, ctx.project_id, ctx.conversation_id);
     // Leaving the Studio asks while any file has a comment not sent or a
-    // Manual edit change not applied, and names the files.
+    // change of the page not written, and names the files.
     super::leave_guard::guard_leaving(Callback::new(move |()| ctx.unsent_files()));
     super::preview_comments::forget_gone_drafts(ctx);
     // The images of drafts go with this page, whichever way it goes: the
@@ -2827,6 +2851,8 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                     // the leave guard lost count (QA-033). A new iframe's
                     // first load adds none.
                     <For each=frame_url key=|u: &String| u.clone() let:url>
+                        // Gone with a text being typed in it: written.
+                        {on_cleanup(move || ctx.rescue_typing())}
                         <iframe
                             class="preview-frame"
                             data-testid="preview"

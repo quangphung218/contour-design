@@ -5,7 +5,7 @@ Paths below are relative to this folder. Each invariant names its guard tests; t
 those tests' doc comments.
 
 ## Owns
-- Every screen: Home, Studio (chat, preview, files, comments, Manual edit), Settings, Library.
+- Every screen: Home, Studio (chat, preview, files, comments, edit mode), Settings, Library.
 - Client state: the shared config copy (`Shell.config`), unsent drafts, window turns.
 - Talks to the daemon over `/api/*` and SSE only (`../od-ui-core/src/api.rs`), and to Tauri via `../od-ui-core/src/desktop.rs`.
 - The state with no browser (chat turns, settings, i18n, mention, …) lives in `../od-ui-model/src`, a crate with no
@@ -14,7 +14,7 @@ those tests' doc comments.
 - The app is four crates, so cargo builds them side by side (#581). `../od-ui-core/src`: what every screen uses
   (`Shell`, `api`, `sse`, `tasks`, `visible`, `icons`, `lib_ui`, `focus`, `menu_scrim`, `leave_guard`, `drafts`,
   `downloads`, `native_shell`). `../od-ui-studio/src`: the Studio (chat, composer, preview and its tools, files,
-  comments, Manual edit). `../od-ui-library/src`: the Library screens (`plugins_page`, `ds_page`, `ds_create`,
+  comments, edit mode). `../od-ui-library/src`: the Library screens (`plugins_page`, `ds_page`, `ds_create`,
   `media_page`, `manage`). Studio and Library use only od-ui-core, never each other. Here: router, mount, Home,
   Settings, onboarding, palette. `src/app/mod.rs` imports their modules, so `super::api` in `src/app` still works.
   The Studio's app-wide state (`studio`, `exports`) is `od_ui_studio::AppSlots`, beside `Shell`.
@@ -57,8 +57,13 @@ those tests' doc comments.
    anchors picked on the page it reads, and takes the daemon's answer for them.
    - `../od-ui-studio/src/preview_comments.rs::a_draft_keeps_the_page_it_was_picked_on_and_sends_it`, `::a_draft_follows_its_slide_moved_to_another_place`,
      `::a_draft_of_another_page_is_not_moved_with_the_slides`; e2e `e2e/preview.e2e.mjs` ("deckDraftPage")
-10. A late Manual edit write, read or upload lands on its own file after a switch.
-    - `../od-ui-studio/src/manual_edit.rs::a_write_that_lands_after_a_switch_cleans_its_own_file_only`
+10. A change in the edit panel belongs to its element of its file (#666): another pick, Esc, a file switch or the mode
+    off keeps it (`Manual::put_aside`), a late write, read or upload lands on that element, and it is not applied to an
+    element that took the path (`DraftBook::is_for`). Styles tried stay with their file and go with the text the source has.
+    - `../od-ui-studio/src/manual_edit.rs::a_write_that_lands_after_a_switch_cleans_its_own_file_only`,
+      `::another_element_keeps_the_change_typed_for_this_one`, `::an_image_lands_on_the_element_it_was_picked_for`,
+      `../od-ui-model/src/manual_model.rs::drafts_know_the_element_they_were_typed_for`,
+      `../od-ui-studio/src/preview_tools.rs::a_text_edit_keeps_the_styles_tried_around_it`; e2e `e2e/edit.e2e.mjs`
 11. Only the composer's Send takes the draft's files, comments and chips; a turn a button writes goes through `send_prepared`.
     - `tests/prepared_turns.rs` (scan), `../od-ui-studio/src/chat_view.rs::a_retry_sends_the_request_and_shows_the_name_again`
 12. A window nobody sees does no work: repeated work goes through `../od-ui-core/src/visible.rs:every`, a loop waits with
@@ -81,6 +86,10 @@ those tests' doc comments.
     - `../od-ui-model/src/chat.rs::an_artifact_block_never_shows_as_prose`, `::a_block_that_became_no_file_is_offered`,
       `::a_file_the_agent_wrote_itself_is_not_unsaved`;
       e2e `e2e/byok.e2e.mjs`
+17. A text typed in the page reaches its file once: no reload of the frame while it is typed, on its way, or between two
+    clicks (`StudioCtx::holds_reload`); a frame that goes first hands it over (`rescue_typing`). Source writes and undos
+    go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
+    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving")
 
 ## Traps
 - A late result (`spawn_then` UI part) closes or opens something only if a token taken at the start still matches,

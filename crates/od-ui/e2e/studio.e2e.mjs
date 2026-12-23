@@ -55,12 +55,11 @@ async function until(fn, label, timeout = 10_000) {
   throw new Error(`timed out waiting for ${label}`);
 }
 
-// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// Some of the preview's tools wait behind zoom ▾ and ⋯ (designer audit
 // 30/11): `openTool` opens the menu that holds `id` unless it is open,
 // `pickTool` clicks it there, `toolAttr` reads it and closes the menu
 // again (its scrim takes the clicks while it is open).
 const TOOL_MENUS = {
-  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
   'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
 };
 async function openTool(scope, id) {
@@ -510,16 +509,6 @@ try {
     assert.ok(top.length <= 20, `${top.length} controls in the preview's top 140 px: ${top.join(', ')}`);
     const [bar, body] = await Promise.all([page.getByTestId('deck-bar').boundingBox(), page.locator('.preview-body').boundingBox()]);
     assert.ok(bar.y >= body.y + body.height - 1, 'the deck bar sits under the slide');
-    // Edit ▾ from the keyboard: the first tool takes the focus, Esc
-    // closes the menu only and gives the focus back to its button.
-    await page.getByTestId('edit-menu').focus();
-    await page.keyboard.press('Enter');
-    await until(async () => (await page.evaluate(() => document.activeElement?.dataset?.testid)) === 'inspect-mode', 'the first tool focused');
-    await page.keyboard.press('ArrowDown');
-    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.testid), 'edit-mode');
-    await page.keyboard.press('Escape');
-    await page.getByTestId('edit-menu-list').waitFor({ state: 'detached' });
-    await until(async () => (await page.evaluate(() => document.activeElement?.dataset?.testid)) === 'edit-menu', 'focus back on Edit');
     // ⋯ from the keyboard: Down goes past the palette to the screenshots
     // (#400 review: it stopped on the palette), whose name shows whole.
     await page.getByTestId('tool-more').focus();
@@ -884,16 +873,16 @@ try {
   await page.getByTestId('show-chat').click();
   await fab.waitFor({ state: 'detached' });
   // Esc from a button of the panel closes the panel only: the open tool
-  // (here Inspect) stays, as the Studio's own Esc would close it.
-  await pickTool(page, 'inspect-mode');
+  // (here Edit) stays, as the Studio's own Esc would close it.
+  await pickTool(page, 'edit-mode');
   await page.getByTestId('tool-panel').waitFor();
   await openSide();
   await page.getByTestId('side-chat-close').focus();
   await page.keyboard.press('Escape');
   await sidePanel.waitFor({ state: 'detached' });
   assert.equal(await page.getByTestId('tool-panel').count(), 1, 'Esc in the side chat closed the tool panel');
-  assert.equal(await toolAttr(page, 'inspect-mode', 'aria-checked'), 'true', 'Esc in the side chat left Inspect');
-  await pickTool(page, 'inspect-mode');
+  assert.equal(await toolAttr(page, 'edit-mode', 'aria-pressed'), 'true', 'Esc in the side chat left edit mode');
+  await pickTool(page, 'edit-mode');
   await page.getByTestId('tool-panel').waitFor({ state: 'detached' });
   results.sideChat = 'ok';
 
@@ -1146,24 +1135,24 @@ try {
   await pickTool(page, 'tweaks-toggle');
   results.tweaks = 'ok';
 
-  // Inspect: override color and font size, reset one, extract, save.
+  // The Style tab: override color and font size, reset one, extract, save.
   const title = frame.locator('#title');
-  await pickTool(page, 'inspect-mode');
+  await pickTool(page, 'edit-mode');
   await page.waitForTimeout(150);
   await title.click();
-  await page.getByTestId('inspect-color').waitFor();
-  await page.getByTestId('inspect-color').fill('rgb(10, 125, 59)');
-  await page.getByTestId('inspect-color').press('Tab');
+  await page.getByTestId('manual-style-color').waitFor();
+  await page.getByTestId('manual-style-color').fill('rgb(10, 125, 59)');
+  await page.getByTestId('manual-style-color').press('Tab');
   await until(async () => (await css(title, 'color')) === 'rgb(10, 125, 59)', 'inspect color');
   const sizeBefore = await css(title, 'font-size');
-  await page.getByTestId('inspect-font-size').fill('48px');
-  await page.getByTestId('inspect-font-size').press('Tab');
+  await page.getByTestId('manual-style-font-size').fill('48px');
+  await page.getByTestId('manual-style-font-size').press('Tab');
   await until(async () => (await css(title, 'font-size')) === '48px', 'inspect font size');
-  await page.getByTestId('inspect-reset-font-size').click();
+  await page.getByTestId('manual-style-reset-font-size').click();
   await until(async () => (await css(title, 'font-size')) === sizeBefore, 'font size reset');
-  await page.getByTestId('inspect-extract').click();
-  await page.getByTestId('inspect-css').getByText('color: rgb(10, 125, 59);').waitFor();
-  assert.doesNotMatch(await page.getByTestId('inspect-css').textContent(), /font-size/);
+  await page.getByTestId('style-extract').click();
+  await page.getByTestId('style-css').getByText('color: rgb(10, 125, 59);').waitFor();
+  assert.doesNotMatch(await page.getByTestId('style-css').textContent(), /font-size/);
   // Edit keys come back late from here on, so the text edit below is typed
   // before its load's key is in: it is still written (it was dropped on a
   // slow CI runner).
@@ -1171,7 +1160,7 @@ try {
     await sleep(1000);
     await r.continue();
   });
-  await page.getByTestId('inspect-save').click();
+  await page.getByTestId('manual-apply-style').click();
   await page.getByTestId('tool-status').getByText('index.html').waitFor();
   // "Saved to index.html" belongs to that file: another tab does not show it.
   const openFile = async (query, name) => {
@@ -1188,17 +1177,15 @@ try {
   let history = await (await fetch(`${BASE}/api/projects/${pid}/files/index.html/versions`)).json();
   let latest = history.versions[history.versions.length - 1];
   assert.equal(latest.source, 'manual');
-  // A style saved from Inspect says so, in the UI's language (Vietnamese
+  // A style saved from the panel says so, in the UI's language (Vietnamese
   // since the step above); index.html is no deck: no slide.
   assert.ok(['Style', 'Kiểu'].includes(latest.label), latest.label);
-  await pickTool(page, 'inspect-mode');
-  results.inspect = 'ok';
+  results.styles = 'ok';
 
   // Text edit in place, written back as another manual version.
   await until(async () => (await css(title, 'color')) === 'rgb(10, 125, 59)', 'reloaded with saved style');
-  await pickTool(page, 'edit-mode');
-  await page.waitForTimeout(150);
-  await title.click();
+  await title.dblclick();
+  await frame.locator('#title[contenteditable]').waitFor();
   await page.keyboard.type('Tea house');
   await page.keyboard.press('Enter');
   await until(async () => indexOnDisk().includes('style="color: rgb(10, 125, 59)">Tea house</h1>'), 'text saved to source');

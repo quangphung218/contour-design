@@ -306,12 +306,12 @@ Contour downloads it with yt-dlp ([details](features.md#media)).
 
 **You see:** the next turn of the agent. The preview loads again with the change.
 
-**Change it yourself.** Open **Edit** in the bar above the preview. It has two
-modes:
+**Change it yourself.** Press **Edit** in the bar above the preview.
 
-- **Edit text**: click a text and type.
-- **Edit element**: a layer tree and Content, Style, Attributes, and HTML
-  panels.
+- Click an element to pick it. The panel shows its style, content, attributes,
+  and HTML.
+- Double-click a text to type in it. Press Enter or Esc to save it.
+- Try styles on more than one element, then press **Apply** once.
 
 **You see:** the change in the preview immediately. Contour writes it back
 to the source file.

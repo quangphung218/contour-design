@@ -19,7 +19,8 @@ Contour biến một mô tả thành thiết kế: trang web, prototype, slide d
 
 - Chat bên trái, preview ở giữa, file bên phải. Nút **Files** trên thanh tab ẩn hoặc hiện cột file. Project có từ 3 file trở xuống thì cột này ẩn lúc mở.
 - **Desktop** dựng trang ở bề rộng 1280 px rồi thu nhỏ cho vừa preview hẹp hơn. Nút zoom trên thanh công cụ ghi mức zoom.
-- Thanh trên preview có Bình luận, Soi phần tử, Sửa chữ, Vẽ, Tweaks, Bảng màu và Lint. Bình luận được đính vào tin nhắn kế tiếp.
+- Muốn tự sửa trang, bấm **Sửa** trên preview. Bấm một phần tử để đổi kiểu hoặc nội dung. Bấm đúp vào chữ để gõ lại.
+- Thanh trên preview còn có Bình luận, Vẽ, Tweaks, Bảng màu và Lint. Bình luận được đính vào tin nhắn kế tiếp.
 - **Export** lưu HTML, ZIP, PDF, ảnh, PowerPoint, MP4 hoặc Markdown.
 - **Design Jury** chấm thiết kế qua nhiều vòng trước khi giao. Bật trong menu ⋯ của chat. Bấm **Ngắt** (hoặc Esc) để dừng; vòng tốt nhất đến lúc đó được giao. **Xem lại** phát lại một lần chấm đã xong.
 - Khi agent tạo ảnh, âm thanh hay video, một dòng trong chat hiện từng mục khi nó được tạo.

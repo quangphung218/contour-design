@@ -103,8 +103,18 @@ pub struct Skipped {
     pub prop: String,
 }
 
-/// Text changed in the preview (`od:text-edit`).
+/// The text an element with an unsaved override holds, as the source check
+/// prints it (`plainText` in the bridge).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Print {
+    pub selector: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// Text changed in the preview (`od:text-edit`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TextEdit {
     /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
     #[serde(default)]
@@ -116,6 +126,12 @@ pub struct TextEdit {
     /// The file the host named when it turned edit mode on.
     #[serde(default)]
     pub doc: Option<String>,
+    /// What the elements with an override around this one read before the
+    /// edit, and now.
+    #[serde(default)]
+    pub prints_before: Vec<Print>,
+    #[serde(default)]
+    pub prints: Vec<Print>,
 }
 
 /// Reply to `od:snapshot`: an SVG or PNG data URL, or an error.
@@ -279,6 +295,31 @@ pub enum BridgeMsg {
     },
     #[serde(rename = "od:text-edit")]
     TextEdit(TextEdit),
+    /// The text being typed in the page, on each change of it; `active` is
+    /// false once the typing ended.
+    #[serde(rename = "od:text-typing")]
+    TextTyping {
+        #[serde(default)]
+        active: bool,
+        #[serde(flatten)]
+        edit: TextEdit,
+    },
+    /// The overridden elements around a text the host set
+    /// ([`text_set`]), with what they read now.
+    #[serde(rename = "od:text-prints")]
+    TextPrints {
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        prints: Vec<Print>,
+    },
+    /// A double-click (or Enter) on an element that holds no text of its
+    /// own alone: an image, a box of other elements.
+    #[serde(rename = "od:text-refused")]
+    TextRefused,
+    /// Esc in the page in edit mode, with no text being typed.
+    #[serde(rename = "od:edit-esc")]
+    EditEsc,
     #[serde(rename = "od:tweaks")]
     Tweaks {
         #[serde(default)]
@@ -405,9 +446,9 @@ pub fn layers_request() -> Value {
 }
 
 /// Host → bridge: selection mode on or off. A click picks the nearest
-/// element with `data-od-id` (comments, inspect: a comment sticks to the
-/// part the agent named), or with `exact` the element under the pointer
-/// (manual edit: the text clicked must be the one edited).
+/// element with `data-od-id` (comments: a comment sticks to the part the
+/// agent named), or with `exact` the element under the pointer (edit mode:
+/// the text clicked must be the one edited).
 #[must_use]
 pub fn select_mode(enabled: bool, exact: bool) -> Value {
     json!({ "type": "od:select-mode", "enabled": enabled, "exact": enabled && exact })
@@ -462,11 +503,25 @@ pub fn inspect_extract() -> Value {
     json!({ "type": "od:inspect-extract" })
 }
 
-/// Host → bridge: text-edit mode on or off for the file `doc`, which the
-/// bridge echoes in its `od:text-edit`.
+/// Host → bridge: edit mode on or off for the file `doc`, which the bridge
+/// echoes in its `od:text-edit`. While it is on the page's own handlers see
+/// no real press, and a double-click on a text types in it.
 #[must_use]
 pub fn edit_mode(enabled: bool, doc: Option<&str>) -> Value {
     json!({ "type": "od:edit-mode", "enabled": enabled, "doc": doc })
+}
+
+/// Host → bridge: type in `selector`'s text, as a double-click on it does.
+#[must_use]
+pub fn text_start(selector: &str) -> Value {
+    json!({ "type": "od:text-start", "selector": selector })
+}
+
+/// Host → bridge: show `text` in `selector`, which the host writes to the
+/// source from its panel; answered by `od:text-prints`.
+#[must_use]
+pub fn text_set(selector: &str, text: &str) -> Value {
+    json!({ "type": "od:text-set", "selector": selector, "text": text })
 }
 
 /// Palette presets the bridge knows, in menu order.
@@ -624,7 +679,51 @@ mod tests {
                 before: "A".into(),
                 text: "B".into(),
                 doc: Some("a.html".into()),
+                ..TextEdit::default()
             }))
+        );
+        assert_eq!(
+            BridgeMsg::decode(
+                r#"{"type":"od:text-typing","key":"k1","active":true,"selector":"h1","before":"A","text":"AB","doc":"a.html"}"#
+            ),
+            Some(BridgeMsg::TextTyping {
+                active: true,
+                edit: TextEdit {
+                    key: Some("k1".into()),
+                    selector: "h1".into(),
+                    before: "A".into(),
+                    text: "AB".into(),
+                    doc: Some("a.html".into()),
+                    ..TextEdit::default()
+                }
+            })
+        );
+        // The end of the typing names nothing.
+        assert!(matches!(
+            BridgeMsg::decode(
+                r#"{"type":"od:text-typing","key":"k1","active":false,"selector":"","before":"","text":"","doc":null}"#
+            ),
+            Some(BridgeMsg::TextTyping { active: false, .. })
+        ));
+        assert_eq!(
+            BridgeMsg::decode(
+                r#"{"type":"od:text-prints","key":"k1","prints":[{"selector":".card","text":"Hi"}]}"#
+            ),
+            Some(BridgeMsg::TextPrints {
+                key: Some("k1".into()),
+                prints: vec![Print {
+                    selector: ".card".into(),
+                    text: "Hi".into()
+                }]
+            })
+        );
+        assert_eq!(
+            BridgeMsg::decode(r#"{"type":"od:text-refused"}"#),
+            Some(BridgeMsg::TextRefused)
+        );
+        assert_eq!(
+            BridgeMsg::decode(r#"{"type":"od:edit-esc"}"#),
+            Some(BridgeMsg::EditEsc)
         );
         assert_eq!(
             BridgeMsg::decode(

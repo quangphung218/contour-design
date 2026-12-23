@@ -116,6 +116,18 @@ export function screens(project) {
         await p.frameLocator('[data-testid="preview"]').locator('#title').waitFor();
       }
     }],
+    // Edit mode with an element picked (#666): the panel's Style tab.
+    ['studio-edit', project, async (p) => {
+      if (await p.getByTestId('studio-switch').isVisible()) return;
+      const title = p.frameLocator('[data-testid="preview"]').locator('#title');
+      await title.waitFor();
+      if (!(await p.getByTestId('manual-edit-panel').isVisible())) await p.getByTestId('edit-mode').click();
+      await until(async () => {
+        if (await p.getByTestId('manual-element').count()) return true;
+        await title.click();
+        return false;
+      }, 'the title picked');
+    }],
     // The Compare dialog of the seeded turn (#599), open over the Studio.
     ['turn-compare', project, async (p) => {
       await p.getByTestId('assistant-msg').first().waitFor();

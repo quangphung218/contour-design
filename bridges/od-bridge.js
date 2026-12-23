@@ -1413,11 +1413,11 @@
   if (NESTED) return;
 
   // ---------------------------------------------------------------------
-  // Selection: hover and click elements for comments and inspect. Elements
+  // Selection: hover and click elements for comments and edit mode. Elements
   // are named by the nearest `data-od-id`, else by a structural selector.
   // ---------------------------------------------------------------------
   var selectMode = false;
-  // Manual edit: pick the element under the pointer, not the nearest
+  // Edit mode: pick the element under the pointer, not the nearest
   // `data-od-id` around it (its text is what the user wants to edit;
   // `selectorFor` still names it from that `data-od-id`).
   var selectExact = false;
@@ -1529,7 +1529,7 @@
   }
 
   document.addEventListener('mousemove', function (e) {
-    if (!selectMode) return;
+    if (!selectMode || editing) return;
     var el = pickTarget(e.target);
     if (!el || el === hovered || el === overlay) return;
     hovered = el;
@@ -1538,24 +1538,29 @@
   }, { capture: true, passive: true });
 
   document.addEventListener('mouseleave', function () {
-    if (!selectMode) return;
+    if (!selectMode || editing) return;
     hovered = null;
     showOverlay(null);
   }, true);
 
   document.addEventListener('scroll', function () {
-    if (selectMode) showOverlay(hovered);
+    if (selectMode) showOverlay(editing ? editing.el : hovered);
   }, { capture: true, passive: true });
 
+  function pick(el) {
+    var picked = describe(el);
+    picked.label = labelText(el);
+    post('od:select', picked);
+  }
+
+  // Edit mode has its own click (`onEditPress`).
   document.addEventListener('click', function (e) {
-    if (!selectMode) return;
+    if (!selectMode || editMode) return;
     var el = pickTarget(e.target);
     if (!el) return;
     e.preventDefault();
     e.stopPropagation();
-    var picked = describe(el);
-    picked.label = labelText(el);
-    post('od:select', picked);
+    pick(el);
   }, true);
 
   // ---------------------------------------------------------------------
@@ -2377,45 +2382,105 @@
   }
 
   // ---------------------------------------------------------------------
-  // Text edit: in edit mode a click on a text-only element makes it
-  // editable; Enter or leaving it commits, Esc restores. The host writes
-  // the change back to the source.
+  // Edit mode (#666): one press picks the element at once (`od:select`), a
+  // double one makes a text-only element editable in place. Enter, Esc or
+  // leaving it commits; the host writes the change back to the source. The
+  // page's own handlers see no real press meanwhile (a link opens nothing, a
+  // button runs nothing), nor a key while a text is typed. Every listener is
+  // on the window, first of all, so no page listener runs before it. What a
+  // page script dispatches itself passes: a carousel keeps turning.
   // ---------------------------------------------------------------------
   var editMode = false;
   var editDoc = null; // the host's file, echoed with each edit
   var editing = null;
+  var FORM_FIELD = /^(SELECT|OPTION|INPUT|TEXTAREA|AUDIO|VIDEO)$/;
 
-  function finishEdit(commit) {
+  // The elements with an unsaved override that hold `el` (or are it), with
+  // the text the source check reads in them now: a text edit changes it, and
+  // the override is put back only on an element that reads as it says.
+  function printsAround(el) {
+    var out = [];
+    Object.keys(overrides).forEach(function (sel) {
+      var holder = find(sel);
+      if (holder && holder.contains(el)) out.push({ selector: sel, text: plainText(holder) });
+    });
+    return out;
+  }
+
+  // What was typed so far, for the host: it holds a reload of this page back
+  // meanwhile, and writes the text itself if this page goes first.
+  function reportTyping() {
+    var cur = editing;
+    postKeyed({
+      type: 'od:text-typing',
+      key: EDIT_KEY,
+      active: !!cur,
+      selector: cur ? cur.selector : '',
+      before: cur ? cur.before : '',
+      text: cur ? cur.el.textContent || '' : '',
+      doc: cur ? cur.doc : null
+    });
+  }
+
+  function finishEdit() {
     var cur = editing;
     if (!cur) return;
     editing = null;
     var el = cur.el;
+    if (cur.gone) cur.gone.disconnect();
     el.removeAttribute('contenteditable');
+    if (cur.select) el.style.setProperty('-webkit-user-select', cur.select.was, cur.select.priority);
     showOverlay(null);
-    if (!commit) {
-      el.textContent = cur.before;
-      return;
-    }
     var text = el.textContent || '';
-    if (text === cur.before) return;
-    postKeyed({
-      type: 'od:text-edit',
-      key: EDIT_KEY,
-      selector: cur.selector,
-      odId: el.getAttribute('data-od-id'),
-      tag: el.tagName.toLowerCase(),
-      before: cur.before,
-      text: text,
-      doc: cur.doc
-    });
+    if (text !== cur.before) {
+      postKeyed({
+        type: 'od:text-edit',
+        key: EDIT_KEY,
+        selector: cur.selector,
+        odId: el.getAttribute('data-od-id'),
+        tag: el.tagName.toLowerCase(),
+        before: cur.before,
+        text: text,
+        doc: cur.doc,
+        printsBefore: cur.prints,
+        prints: printsAround(el)
+      });
+    }
+    reportTyping();
   }
 
+  // `false` when `el` holds no text of its own alone.
   function startEdit(el) {
-    if (editing && editing.el === el) return;
-    finishEdit(true);
-    editing = { el: el, before: el.textContent || '', selector: selectorFor(el), doc: editDoc };
+    if (!editMode || !isTextOnly(el)) return false;
+    if (editing && editing.el === el) return true;
+    finishEdit();
+    editing = {
+      el: el,
+      before: el.textContent || '',
+      selector: selectorFor(el),
+      doc: editDoc,
+      prints: printsAround(el),
+      select: null,
+      gone: null
+    };
+    // WebKit types nothing into text that cannot be selected (a button's).
+    if (getComputedStyle(el).getPropertyValue('-webkit-user-select') === 'none') {
+      editing.select = {
+        was: el.style.getPropertyValue('-webkit-user-select'),
+        priority: el.style.getPropertyPriority('-webkit-user-select')
+      };
+      el.style.setProperty('-webkit-user-select', 'text', 'important');
+    }
     el.setAttribute('contenteditable', 'plaintext-only');
+    // Taken out by a script of the page: no focusout comes.
+    if (typeof MutationObserver === 'function') {
+      editing.gone = new MutationObserver(function () {
+        if (editing && !editing.el.isConnected) finishEdit();
+      });
+      editing.gone.observe(document, { childList: true, subtree: true });
+    }
     showOverlay(el);
+    window.focus();
     el.focus();
     try {
       var range = document.createRange();
@@ -2424,46 +2489,150 @@
       sel.removeAllRanges();
       sel.addRange(range);
     } catch (_) {}
+    reportTyping();
+    return true;
   }
 
   function setEditMode(on, doc) {
+    if (!on) finishEdit();
     editMode = !!on;
     editDoc = typeof doc === 'string' ? doc : null;
-    if (!editMode) finishEdit(true);
   }
 
-  // Only a real click starts an edit: a script's synthetic one does not.
-  document.addEventListener('click', function (e) {
-    if (!editMode || selectMode || !e.isTrusted) return;
-    if (editing && editing.el.contains(e.target)) return;
-    if (!isTextOnly(e.target)) return;
+  function inButton(el) {
+    return !!el.closest('button, summary');
+  }
+
+  function typingIn(target) {
+    return !!editing && !!target && target.nodeType === 1 && editing.el.contains(target);
+  }
+
+  function onEditPress(e) {
+    if (!editMode || !e.isTrusted) return;
+    e.stopImmediatePropagation();
+    var inside = typingIn(e.target);
+    switch (e.type) {
+      case 'mousedown':
+        if (inside) return;
+        finishEdit();
+        // A field would open its list or take the focus: it is picked only.
+        if (e.target && FORM_FIELD.test(e.target.tagName)) {
+          e.preventDefault();
+          window.focus();
+        }
+        return;
+      case 'dragstart':
+        if (!inside) e.preventDefault();
+        return;
+      case 'click': {
+        e.preventDefault();
+        // The second click of a double one picks nothing new.
+        var el = inside || e.detail > 1 ? null : pickTarget(e.target);
+        if (el) pick(el);
+        return;
+      }
+      case 'dblclick':
+        if (inside) return;
+        e.preventDefault();
+        if (!startEdit(e.target)) post('od:text-refused', {});
+        return;
+      case 'auxclick':
+      case 'submit':
+        e.preventDefault();
+        return;
+      default:
+    }
+  }
+  ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'dragstart',
+    'submit'].forEach(function (type) {
+    window.addEventListener(type, onEditPress, true);
+  });
+  ['touchstart', 'touchend'].forEach(function (type) {
+    window.addEventListener(type, onEditPress, { capture: true, passive: true });
+  });
+
+  // The element a key acts on: the one with the focus, unless it is the
+  // page itself or a field that takes the key as text.
+  function keyTarget() {
+    var at = document.activeElement;
+    if (!at || at === document.body || at === document.documentElement) return null;
+    return at;
+  }
+
+  function onEditKey(e) {
+    if (!editMode || !e.isTrusted) return;
+    var down = e.type === 'keydown';
+    if (editing) {
+      e.stopImmediatePropagation();
+      // An input method's own Enter or Esc ends its word, not the edit
+      // (WebKit says 229 on the key that ended it).
+      if (!down || e.isComposing || e.keyCode === 229) return;
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape') {
+        e.preventDefault();
+        finishEdit();
+      } else if (e.key === ' ' && inButton(editing.el)) {
+        // A button takes Space as a press.
+        e.preventDefault();
+        document.execCommand('insertText', false, ' ');
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.stopImmediatePropagation();
+      if (down) post('od:edit-esc', {});
+      return;
+    }
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    var at = keyTarget();
+    if (at && (FORM_FIELD.test(at.tagName) || at.isContentEditable)) return;
+    // Space with nothing focused scrolls, or moves a deck on.
+    if (!at && (e.key === ' ' || !marked)) return;
+    e.stopImmediatePropagation();
     e.preventDefault();
-    e.stopPropagation();
-    startEdit(e.target);
+    if (!down) return;
+    // Enter picks what has the focus; on the one picked, it types in it.
+    if (!at || at === marked) {
+      if (!startEdit(marked)) post('od:text-refused', {});
+    } else {
+      pick(at);
+    }
+  }
+  ['keydown', 'keypress', 'keyup'].forEach(function (type) {
+    window.addEventListener(type, onEditKey, true);
+  });
+
+  window.addEventListener('input', function (e) {
+    if (!typingIn(e.target)) return;
+    showOverlay(editing.el);
+    reportTyping();
   }, true);
 
-  document.addEventListener('keydown', function (e) {
-    if (!editing) return;
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      finishEdit(true);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      finishEdit(false);
-    }
-  }, true);
+  // Text the host is writing from its panel, shown at once: the overrides
+  // around it are told the text they hold from now on.
+  function setText(selector, text) {
+    var el = find(selector);
+    // Also one emptied before: it gets its text back.
+    if (!el || el.children.length) return;
+    el.textContent = String(text);
+    postKeyed({ type: 'od:text-prints', key: EDIT_KEY, prints: printsAround(el) });
+  }
 
   // Hidden (screen locked or off with Contour in front: no focusout), the
   // host may swap this page for its still after a while: keep what was typed
   // as a blur would (#389).
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden && editing) finishEdit(true);
+    if (document.hidden) finishEdit();
   });
+  // WebKit takes the focus off a button as soon as the caret is in it, and
+  // the typing goes on: there only the frame losing the focus ends it (or a
+  // press elsewhere, `onEditPress`).
   document.addEventListener('focusout', function (e) {
-    if (editing && e.target === editing.el) finishEdit(true);
+    if (editing && e.target === editing.el && !inButton(editing.el)) finishEdit();
   }, true);
+  window.addEventListener('blur', function (e) {
+    if (e.target === window) finishEdit();
+  });
 
   // ---------------------------------------------------------------------
   // Palette: recolor the page in one of five presets. Chromatic colors
@@ -2757,6 +2926,12 @@
         break;
       case 'od:edit-mode':
         setEditMode(data.enabled, data.doc);
+        break;
+      case 'od:text-start':
+        if (!startEdit(find(String(data.selector || '')))) post('od:text-refused', {});
+        break;
+      case 'od:text-set':
+        setText(String(data.selector || ''), data.text);
         break;
       case 'od:palette':
         applyPalette(typeof data.id === 'string' ? data.id : null);
