@@ -10,7 +10,11 @@
 # A directory (changelog.d) holds the lines of the next release, one file per
 # pull request, which scripts/version.sh gathers. Each entry in it must:
 #   - be a regular file named <slug>.<group>.md, the group one of $groups,
-#   - hold at least one bullet, and nothing but bullets and blank lines.
+#     without a character that git quotes (", \, control): ci-changes.sh reads
+#     a quoted name as code, and the release PR would run every job,
+#   - hold at least one bullet, and nothing but bullets and blank lines,
+#   - link only to https:// addresses: a relative link breaks when the line
+#     moves from changelog.d/ to CHANGELOG.md.
 # README.md (it keeps the directory in git) and .DS_Store are skipped.
 # Usage: scripts/changelog-lint.sh [FILE|DIRECTORY…]
 #   (default: CHANGELOG.md changelog.d)
@@ -40,6 +44,16 @@ lint_lines() {
     } else if (only && text !~ /[^[:space:][:punct:]]/) {
       printf "%s:%d: an entry with no text\n", file, NR
       bad++
+    }
+    if (only) {
+      gsub(/`[^`]*`/, "", text)
+      while (match(text, /\]\([ \t]*<?|(src|href)="/)) {
+        text = substr(text, RSTART + RLENGTH)
+        if (text !~ /^https?:\/\//) {
+          printf "%s:%d: a relative link breaks in CHANGELOG.md; use an https:// address\n", file, NR
+          bad++
+        }
+      }
     }
     next
   }
@@ -78,12 +92,12 @@ lint_dir() {
     known=0
     for group in $groups; do
       case "$name" in
-        .* | *$'\n'*) ;;
+        .* | *[\"\\[:cntrl:]]*) ;;
         *".$group.md") known=1 ;;
       esac
     done
     if [ "$known" -eq 0 ]; then
-      echo "$f: the name must be <slug>.<group>.md, the group one of: $groups"
+      echo "$f: the name must be <slug>.<group>.md, the group one of: $groups (no \", \\ or control character)"
       bad=1
     fi
     lint_lines "$f" 1 || bad=1

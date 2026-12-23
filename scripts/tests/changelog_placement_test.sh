@@ -66,6 +66,21 @@ expect 1 "a release branch still fails a bullet in an older section"
 echo "x" > other && git add other && git commit -qm other
 expect 0 "a branch that does not touch the CHANGELOG passes"
 
+release() { # the release section, and a file that came in after it
+  mkdir -p changelog.d && echo '# Changelog lines' > changelog.d/README.md
+  perl -0pi -e 's/## \[Unreleased\]\n/## [Unreleased]\n\n## [0.2.1] - 2026-11-21\n\n### Fixed\n\n- A line (#3).\n/' CHANGELOG.md
+}
+release && git add . && git commit -qm release
+expect 0 "a release with only README.md left in changelog.d passes"
+
+release && echo '- Late (#6).' > "changelog.d/đến muộn.fixed.md" && git add . && git commit -qm late
+expect 1 "a release with a file left in changelog.d fails"
+if grep -qF "changelog.d/đến muộn.fixed.md: not in the notes of 0.2.1" out; then echo "ok:   and names the file"; else echo "FAIL: the file is not named"; cat out; failures=$((failures + 1)); fi
+
+release && echo '- For the next release (#6).' > changelog.d/next.fixed.md && git add . && git commit -qm hotfix && git tag v0.2.1
+expect 0 "a hotfix already tagged, merged back beside files of the next release, passes"
+git tag -d v0.2.1 > /dev/null
+
 "$check" no-such-commit HEAD > out 2>&1; rc=$?
 if [ "$rc" -ne 0 ]; then echo "ok: a base that is not in the clone fails"; else echo "FAIL: a base that is not in the clone passed"; failures=$((failures + 1)); fi
 

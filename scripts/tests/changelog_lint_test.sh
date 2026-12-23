@@ -82,7 +82,8 @@ printf -- '- 修正 (#1).\n' > "$d/v1.2.fixed.md"
 touch "$d/.DS_Store"
 expect 0 "every group passes; a name with a space, Unicode or dots, CRLF, no final newline" "$d"
 
-for name in a.fix.md a.Fixed.md a.md fixed.md .fixed.md a.fixed.txt a.fixed "a.added changed.md"; do
+for name in a.fix.md a.Fixed.md a.md fixed.md .fixed.md a.fixed.txt a.fixed "a.added changed.md" \
+  'q"x.fixed.md' 'q\x.fixed.md' $'q\tx.fixed.md' $'q\nx.fixed.md'; do
   fresh
   printf -- '- Do a thing (#1).\n' > "$d/$name"
   expect 1 "the name $name fails" "$d"
@@ -110,6 +111,13 @@ line_fails "a bullet without text fails" $'- (#1).\n- A short entry (#1).\n'
 line_fails "a stop marker does not end the check in a file" $'- A short entry (#1).\n<!-- changelog-lint: stop -->\n- Another (#2).\n'
 line_fails "an entry over 25 words, without a final newline, fails" "- $(printf 'word %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26)"
 says "a b.fixed.md:1: 26 words (max 25)"
+
+line_fails "a relative link in a file fails" '- See [release](../docs/release.md) (#1).'
+says "a relative link breaks in CHANGELOG.md"
+line_fails "a relative link after a full one fails" '- See [a](https://a.test/) and [b](docs/b.md) (#1).'
+fresh
+printf -- '- See [a](https://a.test/x), `[b](c)` and [d](<https://d.test>) (#1).\n' > "$d/a.fixed.md"
+expect 0 "a full link and a link in code pass" "$d"
 
 fresh
 mkdir "$d/sub.fixed.md"

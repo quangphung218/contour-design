@@ -39,15 +39,20 @@ You need these items:
    ([Changelog lines](../CONTRIBUTING.md#changelog-lines)). To check the files,
    run `scripts/changelog-lint.sh`.
 
-   Optional: write the highlights to a file `changelog.d/<slug>.highlights.md`
-   on the release branch, before step 3. Put in it 2–4 bullets that users care
-   about most. Each bullet is a bold name and one sentence. The bullets go first
-   in the release text ([Release text](#release-text)).
-
-3. **Bump the version** on a release branch:
+3. **Bump the version** on a release branch. Make the branch:
 
    ```bash
    git switch -c release/v0.2.0
+   ```
+
+   Optional: write the highlights to a file `changelog.d/<slug>.highlights.md`.
+   Put in it 2–4 bullets that users care about most. Each bullet is a bold name
+   and one sentence. The bullets go first in the release text
+   ([Release text](#release-text)).
+
+   Then bump the version:
+
+   ```bash
    make version V=0.2.0
    ```
 
@@ -84,6 +89,10 @@ You need these items:
    ```bash
    git commit -am "build(release): v0.2.0"
    ```
+
+   If you merge `main` into the branch after the bump, `changelog.d/` can get
+   new files. CI then fails and names them. Move their lines into the new
+   section of `CHANGELOG.md`, then delete the files.
 
 6. **Tag the merge commit** on `main` and push the tag:
 

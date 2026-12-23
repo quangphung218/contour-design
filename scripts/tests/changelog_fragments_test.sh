@@ -20,8 +20,8 @@ git config commit.gpgsign false
 git config core.attributesFile /dev/null
 
 mkdir -p changelog.d scripts apps/desktop bin
-cp "$here/../../changelog.d/README.md" changelog.d/
-cp "$here/../version.sh" "$here/../changelog-lint.sh" "$here/../changelog-placement.sh" scripts/
+echo '# Changelog lines' > changelog.d/README.md
+cp "$here/../check-links.sh" "$here/../version.sh" "$here/../changelog-lint.sh" "$here/../changelog-placement.sh" scripts/
 printf '[workspace.package]\nversion = "0.1.0"\n' > Cargo.toml
 echo lock > Cargo.lock
 echo '{}' > apps/desktop/tauri.conf.json
@@ -52,6 +52,8 @@ check "two lines added to CHANGELOG.md conflict (no merge=union)" '[ $rc -eq 1 ]
 # A release while pr-b is open: its line stays for the next release.
 branch release
 PATH="$repo/bin:$PATH" scripts/version.sh 0.2.0 > "$out" 2>&1; rc=$?
+scripts/check-links.sh >> "$out" 2>&1; links=$?
+check "the link check reads the tree before the release is committed" '[ $links -eq 0 ]'
 commit release
 check "the release gathers and deletes the file" '[ $rc -eq 0 ] && grep -qF -- "- Fix the first thing (#2)." CHANGELOG.md && [ "$(git ls-files changelog.d)" = changelog.d/README.md ]'
 scripts/changelog-placement.sh main release > "$out" 2>&1; rc=$?

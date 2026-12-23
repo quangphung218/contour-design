@@ -78,6 +78,8 @@ The lines have these rules:
 - Write one line of 25 words or fewer for each change.
 - Start with a verb and end with the PR number.
 - Put the details in the pull request.
+- Write a link as a full `https://` address. A relative link breaks when the
+  line moves to `CHANGELOG.md`.
 
 If a pull request changes two groups, add two files. `scripts/changelog-lint.sh`
 checks the file names and the lines. `scripts/changelog-placement.sh` fails when
