@@ -144,6 +144,41 @@ async fn a_change_started_on_an_older_page_is_not_written_to_a_twin() {
     assert!(old["place"].is_null() && old["text"] == "30 USD", "{old}");
 }
 
+/// #675 review 3: a write says where it leaves the elements other changes
+/// are kept for, if they were still the same right before it.
+#[tokio::test]
+async fn a_write_says_where_the_held_elements_are_now() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let html = "<html><body><h2>One</h2><p>10</p><p>10</p></body></html>";
+    write(&d, &project, "index.html", html).await;
+    let at = |step: &str| format!("html > body:nth-of-type(1) > {step}");
+    let post = |route: &str, body: Value| {
+        let (d, url) = (&d, format!("/api/projects/{project}/{route}"));
+        async move { status_and_json(d.post(&url, &body).await).await }
+    };
+    let second = at("p:nth-of-type(2)");
+    let read = json!({"file": "index.html", "selector": second});
+    let (_, el) = post("source-element", read.clone()).await;
+    let mut other = el["place"].clone();
+    other["own"] = json!(1);
+    let (status, done) = post(
+        "source-edits",
+        json!({"file": "index.html",
+            "edits": [{"selector": at("h2:nth-of-type(1)"), "text": "Two"}],
+            "held": [{"selector": second, "place": el["place"]},
+                {"selector": second, "place": other}]}),
+    )
+    .await;
+    assert_eq!(status, 200, "{done}");
+    let (_, now) = post("source-element", read).await;
+    assert_ne!(now["place"], el["place"]);
+    assert_eq!(
+        done["followed"],
+        json!([{"selector": second, "was": el["place"], "now": now["place"]}])
+    );
+}
+
 #[tokio::test]
 async fn source_edits_write_back_as_manual_versions() {
     let d = daemon().await;

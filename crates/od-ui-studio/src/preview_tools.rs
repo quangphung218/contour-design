@@ -20,8 +20,9 @@ use crate::sketch_model::{History, Pen, Stroke};
 use leptos::prelude::*;
 use od_contracts::{
     ContentEncoding, DeliverableResponse, DeliverableValidation, ElementPlace, FileKind,
-    FileResponse, LintFinding, LintResponse, LintSeverity, SourceEdit, SourceEditRequest,
-    SourceEditResponse, SourceElementRequest, SourceElementResponse, WriteFileRequest,
+    FileResponse, FollowedPlace, HeldPlace, LintFinding, LintResponse, LintSeverity, SourceEdit,
+    SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
+    WriteFileRequest,
 };
 use od_ui_model::turns::{Turn, Turns};
 use std::cell::{Cell, RefCell};
@@ -371,7 +372,7 @@ impl Placed {
         overrides.retain(|o| !self.gone.contains(&o.selector));
         for o in overrides.iter_mut() {
             if let Some(place) = self.at.get(&o.selector) {
-                o.place = Some(*place);
+                o.place = Some(o.place.map_or(*place, |was| was.then(*place)));
             }
         }
         before - overrides.len()
@@ -524,8 +525,11 @@ impl Tools {
 
     /// The app wrote the page the frame shows: the frame shows what the
     /// write left. Not when another write came between.
-    pub(super) fn page_written(self, r: &SourceEditResponse) {
-        if !r.tag.is_empty() && self.page.with_value(|page| *page == r.tag_before) {
+    /// Nor when elements went or were replaced: the frame shows them until
+    /// it loads again, and its paths name others in the file.
+    pub(super) fn page_written(self, r: &SourceEditResponse, edits: &[SourceEdit]) {
+        let same_paths = edits.iter().all(|e| !e.remove && e.outer_html.is_none());
+        if same_paths && !r.tag.is_empty() && self.page.with_value(|page| *page == r.tag_before) {
             self.page.set_value(r.tag.clone());
         }
     }
@@ -896,8 +900,9 @@ async fn write_early_text(
     claimed: &EditKeyResponse,
     label: &str,
     early: &EarlyEdits,
-    failed: RwSignal<Vec<FailedText>>,
+    ctx: StudioCtx,
 ) -> Vec<TextWritten> {
+    let failed = ctx.tools.failed_text;
     let path = format!("{base}/source-edits");
     let mut out = Vec::new();
     // The source the page typed in shows, moved on by these writes.
@@ -922,16 +927,19 @@ async fn write_early_text(
                 None => read_place(base, &page, &file, &e.selector).await,
             };
             let req = SourceEditRequest {
+                held: ctx.held_places(&file),
                 file,
                 edits: vec![text_edit(&e, before, place)],
                 label: Some(label.to_owned()),
                 claim: Vec::new(),
             };
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
-            if let Ok(r) = &res
-                && r.tag_before == page
-            {
-                page.clone_from(&r.tag);
+            if let Ok(r) = &res {
+                if r.tag_before == page {
+                    page.clone_from(&r.tag);
+                }
+                // The next one is sent before these are told (`text_saved`).
+                ctx.follow_places(&req.file, &r.followed);
             }
             out.push((req, Around::of(&e), res));
         }
@@ -1168,7 +1176,7 @@ impl StudioCtx {
                     mine.ready().await;
                     turn = Some(mine);
                 }
-                saved = write_early_text(&base, claimed, &label, &early, tools.failed_text).await;
+                saved = write_early_text(&base, claimed, &label, &early, self).await;
             }
             // Typed while the ones before were written, or, with no key,
             // edits that cannot be told whose they are: the reload they hold
@@ -1271,6 +1279,76 @@ impl StudioCtx {
         if !list.is_empty() {
             bridge::post_main(&pb::inspect_replay(&list));
         }
+    }
+
+    /// The elements of `file` that changes not written are kept for, with
+    /// their places: a write says where it leaves them. None once the
+    /// Studio is gone.
+    pub(super) fn held_places(self, file: &str) -> Vec<HeldPlace> {
+        let tools = self.tools;
+        if tools.page.try_get_value().is_none() {
+            return Vec::new();
+        }
+        let shown = self.active_untracked().as_deref() == Some(file);
+        let mut held = tools.manual.held(file, shown);
+        if shown {
+            tools.overrides.with_untracked(|list| {
+                held.extend(list.iter().map(|o| (o.selector.clone(), o.place)));
+            });
+        }
+        tools.failed_text.with_untracked(|list| {
+            let here = list.iter().filter(|f| f.file == file);
+            held.extend(here.map(|f| (f.selector.clone(), f.place)));
+        });
+        tools.marks.with_value(|marks| {
+            let here = marks.iter().filter(|m| m.file == file);
+            held.extend(here.map(|m| (m.selector.clone(), m.place.get())));
+        });
+        let mut out: Vec<HeldPlace> = Vec::new();
+        for (selector, place) in held {
+            let Some(place) = place else { continue };
+            let one = HeldPlace { selector, place };
+            if !out.contains(&one) {
+                out.push(one);
+            }
+        }
+        out
+    }
+
+    /// A write of the app left the elements held in `file` where `moves`
+    /// says. Two writes in a row, one before and one after an element, are
+    /// then no reason to take it for another one.
+    pub(super) fn follow_places(self, file: &str, moves: &[FollowedPlace]) {
+        let tools = self.tools;
+        if moves.is_empty() || tools.page.try_get_value().is_none() {
+            return;
+        }
+        let shown = self.active_untracked().as_deref() == Some(file);
+        tools.manual.follow(file, shown, moves);
+        if shown && tools.overrides.with_untracked(|l| !l.is_empty()) {
+            tools.overrides.update(|list| {
+                for o in list {
+                    mm::follow_place(moves, &o.selector, &mut o.place);
+                }
+            });
+        }
+        if tools
+            .failed_text
+            .with_untracked(|l| l.iter().any(|f| f.file == file))
+        {
+            tools.failed_text.update(|list| {
+                for f in list.iter_mut().filter(|f| f.file == file) {
+                    mm::follow_place(moves, &f.selector, &mut f.place);
+                }
+            });
+        }
+        tools.marks.with_value(|marks| {
+            for m in marks.iter().filter(|m| m.file == file) {
+                let mut place = m.place.get();
+                mm::follow_place(moves, &m.selector, &mut place);
+                m.place.set(place);
+            }
+        });
     }
 
     /// A text begins to be typed in `selector`: where it is in the source
@@ -1709,6 +1787,7 @@ impl StudioCtx {
             edits,
             label: Some(label),
             claim: Vec::new(),
+            held: Vec::new(),
         };
         let path = format!("{}/source-edits", self.base());
         let writes = self.tools.text_writes;
@@ -1723,6 +1802,7 @@ impl StudioCtx {
                     e.expect_place = mark.get();
                 }
             }
+            req.held = self.held_places(&req.file);
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
             (req, res, turn)
         };
@@ -1746,7 +1826,8 @@ impl StudioCtx {
         let m = self.tools.manual;
         match &res {
             Ok(r) => {
-                self.tools.page_written(r);
+                self.tools.page_written(r, &req.edits);
+                self.follow_places(&req.file, &r.followed);
                 // Read while this write was on its way: its place then was
                 // not known.
                 if shown
@@ -3262,6 +3343,7 @@ mod tests {
                 }],
                 label: None,
                 claim: Vec::new(),
+                held: Vec::new(),
             };
             let texts = || {
                 tools
@@ -3299,15 +3381,12 @@ mod tests {
         }
     }
 
-    fn at(nth: u32, of: u32) -> ElementPlace {
+    fn at(own: u64, before: u64, after: u64) -> ElementPlace {
         ElementPlace {
-            nth,
-            of,
             twin: true,
-            before: 100 * of + nth,
-            after: 200 * of + nth,
-            near_before: 100 * of + nth,
-            near_after: 200 * of + nth,
+            own,
+            before,
+            after,
         }
     }
 
@@ -3327,25 +3406,34 @@ mod tests {
             let gone = placed.settle(&mut list);
             (gone, placed.wait.len(), list.first().and_then(|o| o.place))
         };
-        let card_added_below = ElementPlace {
-            of: 5,
-            after: 1,
-            ..at(1, 4)
-        };
-        assert_eq!(land(Some(at(1, 4)), Some(at(1, 3))), (1, 0, None));
-        assert_eq!(land(None, Some(at(1, 3))), (1, 0, None), "never known");
+        let was = at(1, 2, 3);
+        for (now, what) in [
+            (at(1, 8, 9), "both sides changed"),
+            (at(7, 2, 9), "it went, or one was added right before it"),
+            (at(7, 8, 3), "the same from the other side"),
+        ] {
+            assert_eq!(land(Some(was), Some(now)), (1, 0, None), "{what}");
+            // Its twin changed too: still not told by its text.
+            let now = ElementPlace { twin: false, ..now };
+            assert_eq!(land(Some(was), Some(now)), (1, 0, None), "{what}");
+        }
+        assert_eq!(land(None, Some(was)), (1, 0, None), "never known");
+        for now in [at(1, 2, 9), at(1, 8, 3)] {
+            assert_eq!(land(Some(was), Some(now)), (0, 0, Some(now)));
+            let alone = ElementPlace { twin: false, ..now };
+            assert_eq!(
+                land(Some(was), Some(alone)),
+                (0, 0, Some(now)),
+                "told by its place for good"
+            );
+        }
         assert_eq!(
-            land(Some(at(1, 4)), Some(card_added_below)),
-            (0, 0, Some(card_added_below)),
-            "it stays, at its place now"
-        );
-        assert_eq!(
-            land(Some(at(1, 4)), None),
-            (0, 1, Some(at(1, 4))),
+            land(Some(was), None),
+            (0, 1, Some(was)),
             "the page is older than the file: later"
         );
-        let edits = style_edits(&[tried(Some(at(1, 4)))]);
-        assert_eq!(edits[0].expect_place, Some(at(1, 4)));
+        let edits = style_edits(&[tried(Some(was))]);
+        assert_eq!(edits[0].expect_place, Some(was));
     }
 
     /// An Undo while the page still loads: the page does not say how the
@@ -3517,7 +3605,7 @@ mod tests {
 
     #[test]
     fn a_failed_text_edit_is_kept_and_still_expects_the_source_text() {
-        let place = Some(at(1, 4));
+        let place = Some(at(1, 2, 3));
         let edit = |selector: &str, before: &str, text: &str| SourceEdit {
             selector: selector.into(),
             text: Some(text.into()),

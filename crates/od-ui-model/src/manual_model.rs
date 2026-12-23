@@ -4,7 +4,9 @@
 //! versions each edit wrote.
 
 use crate::i18n::{T, t, tf};
-use od_contracts::{ElementPlace, SourceAttribute, SourceEdit, SourceElementResponse};
+use od_contracts::{
+    ElementPlace, FollowedPlace, SourceAttribute, SourceEdit, SourceElementResponse,
+};
 use std::collections::BTreeMap;
 
 /// What the Content tab offers for the selected element.
@@ -121,6 +123,34 @@ pub struct Step {
     /// The texts it changed: put in the page before the version comes back,
     /// so the styles tried around them are told what they go with.
     pub texts: Vec<TextStep>,
+    /// Where it left the elements other changes are kept for.
+    pub followed: Vec<FollowedPlace>,
+}
+
+impl Step {
+    /// What its undo, or its redo, does to those places: the file is then
+    /// byte for byte what it was before the step, or after it.
+    #[must_use]
+    pub fn moves(&self, undo: bool) -> Vec<FollowedPlace> {
+        let mut out = self.followed.clone();
+        if undo {
+            for f in &mut out {
+                (f.was, f.now) = (f.now, f.now.then(f.was));
+            }
+        }
+        out
+    }
+}
+
+/// A write of the app left the element of `selector`, held at `place`,
+/// where `moves` says.
+pub fn follow_place(moves: &[FollowedPlace], selector: &str, place: &mut Option<ElementPlace>) {
+    let to = moves
+        .iter()
+        .find(|f| f.selector == selector && Some(f.was) == *place);
+    if let Some(f) = to {
+        *place = Some(f.now);
+    }
 }
 
 /// An element's text before and after a [`Step`].
@@ -353,8 +383,12 @@ impl DraftBook {
         } else {
             self.past.clear();
         }
+        let was = self.ident.place.filter(|_| !self.past.is_empty());
         self.clean = Some(after);
         self.ident = Ident::of(el);
+        if let (Some(was), Some(now)) = (was, self.ident.place) {
+            self.ident.place = Some(was.then(now));
+        }
         out
     }
 
@@ -369,8 +403,20 @@ impl DraftBook {
 
     /// The same element with the same content, read at another place (the
     /// file changed around it).
-    pub fn moved(&mut self, place: Option<ElementPlace>) {
-        self.ident.place = place;
+    pub fn moved(&mut self, place: ElementPlace) {
+        self.ident.place = Some(self.ident.place.map_or(place, |was| was.then(place)));
+    }
+
+    /// Where the element was when the drafts were typed, or since.
+    #[must_use]
+    pub fn place(&self) -> Option<ElementPlace> {
+        self.ident.place
+    }
+
+    /// The app wrote the file: the element of `selector` is where `moves`
+    /// says ([`follow_place`]).
+    pub fn follow(&mut self, moves: &[FollowedPlace], selector: &str) {
+        follow_place(moves, selector, &mut self.ident.place);
     }
 
     /// The tag of the element last read.
@@ -788,6 +834,7 @@ mod tests {
             before: format!("v{n}"),
             after: format!("v{}", n + 1),
             texts: Vec::new(),
+            followed: Vec::new(),
         };
         let mut h = History::default();
         assert!(h.to_undo().is_none() && h.to_redo().is_none());
@@ -875,35 +922,33 @@ mod tests {
         let more = |href: &str| el("a", &[("href", href)], "Learn more");
         assert!(!book(&more("2.html")).is_for(&more("3.html")));
         // Elements alike in all: their place says.
-        let price = |nth, of, twin| SourceElementResponse {
+        let price = |before, after, twin| SourceElementResponse {
             place: Some(ElementPlace {
-                nth,
-                of,
                 twin,
-                // The source around it: other bytes for each count.
-                before: 100 * of + nth,
-                after: 200 * of + nth,
-                near_before: nth,
-                near_after: nth,
+                own: 7,
+                before,
+                after,
             }),
             ..el("p", &[], "10 USD")
         };
         assert!(
-            !book(&price(1, 4, true)).is_for(&price(1, 3, true)),
-            "one before it went"
+            !book(&price(1, 2, true)).is_for(&price(3, 4, true)),
+            "both sides changed: not known"
         );
         assert!(
-            !book(&price(0, 2, true)).is_for(&price(0, 1, false)),
-            "it went itself"
+            !book(&price(1, 2, true)).is_for(&price(3, 4, false)),
+            "also with the other one gone"
         );
+        assert!(book(&price(1, 2, true)).is_for(&price(1, 4, true)));
+        assert!(book(&price(1, 2, true)).is_for(&price(3, 2, false)));
         assert!(
-            book(&price(1, 4, true)).is_for(&price(1, 4, false)),
-            "the other one was edited"
-        );
-        assert!(
-            book(&price(0, 1, false)).is_for(&price(0, 2, false)),
+            book(&price(1, 2, false)).is_for(&price(3, 4, false)),
             "no other like it"
         );
+        // One of two alike when it was typed for, then the only one.
+        let mut only = book(&price(1, 2, true));
+        only.moved(price(1, 4, false).place.unwrap());
+        assert!(!only.is_for(&price(5, 6, false)));
         // An image has no text: its attributes say.
         let image = book(&el("img", &[("src", "a.png")], ""));
         assert!(image.is_for(&el("img", &[("src", "a.png")], "")));
@@ -983,5 +1028,37 @@ mod tests {
             outer_html: "<p>Third retyped</p>".into(),
             ..now
         }));
+    }
+
+    /// #675 review 3: a write of the app elsewhere, its undo and its redo.
+    #[test]
+    fn a_held_place_goes_with_the_apps_writes_and_back() {
+        let at = |before, twin| ElementPlace {
+            twin,
+            own: 7,
+            before,
+            after: 2,
+        };
+        let step = Step {
+            label: String::new(),
+            before: "v1".into(),
+            after: "v2".into(),
+            texts: Vec::new(),
+            followed: vec![FollowedPlace {
+                selector: "p".into(),
+                was: at(1, false),
+                now: at(9, true),
+            }],
+        };
+        let mut place = Some(at(1, false));
+        follow_place(&step.moves(false), "a", &mut place);
+        assert_eq!(place, Some(at(1, false)), "another element's");
+        follow_place(&step.moves(false), "p", &mut place);
+        assert_eq!(place, Some(at(9, true)));
+        follow_place(&step.moves(true), "p", &mut place);
+        assert_eq!(place, Some(at(1, true)), "told by its place for good");
+        let mut other = Some(at(5, true));
+        follow_place(&step.moves(false), "p", &mut other);
+        assert_eq!(other, Some(at(5, true)), "held at another place");
     }
 }

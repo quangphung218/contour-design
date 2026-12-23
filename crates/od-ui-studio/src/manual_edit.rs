@@ -19,8 +19,8 @@ use crate::manual_model::{self as mm, History, Kind, Step};
 use crate::preview_bridge::{self as pb, Inspected, Layer, Override};
 use leptos::prelude::*;
 use od_contracts::{
-    RestoreVersionRequest, RestoreVersionResponse, SourceEdit, SourceEditRequest,
-    SourceEditResponse, SourceElementRequest, SourceElementResponse,
+    ElementPlace, FollowedPlace, RestoreVersionRequest, RestoreVersionResponse, SourceEdit,
+    SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
 };
 use std::collections::BTreeMap;
 
@@ -267,6 +267,44 @@ impl Manual {
     /// Changes the styles kept for `file`, which does not show.
     pub fn change_styles(self, file: &str, change: impl FnOnce(&mut Vec<Override>)) {
         self.change_kept(file, |k| change(&mut k.styles));
+    }
+
+    /// The elements of `file` with a change kept for them, as `Tools::held`.
+    pub fn held(self, file: &str, shown: bool) -> Vec<(String, Option<ElementPlace>)> {
+        let mut out = Vec::new();
+        if shown && let Some(sel) = self.selected.get_untracked() {
+            out.push((sel.clone(), self.place_of(&sel)));
+            out.push((sel, self.book.with_value(mm::DraftBook::place)));
+        }
+        self.kept.with_untracked(|k| {
+            let Some(kept) = k.get(file) else { return };
+            let elements = kept.elements.iter();
+            out.extend(elements.map(|e| (e.selected.clone(), e.book.place())));
+            let styles = kept.styles.iter();
+            out.extend(styles.map(|o| (o.selector.clone(), o.place)));
+        });
+        out
+    }
+
+    /// The app wrote `file`: those elements are where `moves` says.
+    pub fn follow(self, file: &str, shown: bool, moves: &[FollowedPlace]) {
+        if shown && let Some(sel) = self.selected.get_untracked() {
+            self.book.update_value(|b| b.follow(moves, &sel));
+            // The place alone: nothing is drawn again.
+            self.element.update_untracked(|e| {
+                if let Some(Ok(e)) = e {
+                    mm::follow_place(moves, &sel, &mut e.place);
+                }
+            });
+        }
+        self.change_kept(file, |k| {
+            for e in &mut k.elements {
+                e.book.follow(moves, &e.selected);
+            }
+            for o in &mut k.styles {
+                mm::follow_place(moves, &o.selector, &mut o.place);
+            }
+        });
     }
 
     /// The kept elements of `file`, as `(selector, tag)`: a change typed for
@@ -549,6 +587,7 @@ impl Manual {
                     before,
                     after: r.version.id.clone(),
                     texts,
+                    followed: r.followed.clone(),
                 });
             });
         }
@@ -594,7 +633,7 @@ impl Manual {
 
     /// Where the source has `selector`, when it is the element picked and
     /// read.
-    pub(super) fn place_of(self, selector: &str) -> Option<od_contracts::ElementPlace> {
+    pub(super) fn place_of(self, selector: &str) -> Option<ElementPlace> {
         if self.selected.get_untracked().as_deref() != Some(selector) {
             return None;
         }
@@ -631,8 +670,8 @@ impl Manual {
         if self.doubt.get_untracked() != doubt {
             self.doubt.set(doubt);
         }
-        if !doubt {
-            self.book.update_value(|b| b.moved(el.place));
+        if !doubt && let Some(place) = el.place {
+            self.book.update_value(|b| b.moved(place));
         }
         self.element.update_untracked(|e| {
             if let Some(Ok(e)) = e {
@@ -868,11 +907,12 @@ impl StudioCtx {
             Vec::new()
         };
         let version_label = mm::version_label(&edits, &label, self.shown_slide_untracked());
-        let req = SourceEditRequest {
+        let mut req = SourceEditRequest {
             file,
             edits,
             label: Some(version_label),
             claim: claim.clone(),
+            held: Vec::new(),
         };
         let file = req.file.clone();
         let (base, session) = (self.base(), self.draft_session.get_value());
@@ -891,6 +931,7 @@ impl StudioCtx {
         let texts = super::preview_tools::text_steps(&req.edits);
         let work = async move {
             turn.ready().await;
+            req.held = self.held_places(&req.file);
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
             if holds && sends.try_update_value(|s| s.end(&session)) == Some(true) {
                 super::drafts::release(&base, &session);
@@ -911,9 +952,10 @@ impl StudioCtx {
                     if shown {
                         m.record(&label, &r, texts);
                     }
-                    tools.page_written(&r);
+                    tools.page_written(&r, &edits);
                     tools.saved(&r.file.path, r.version.version);
                     m.wrote(&file, shown, &edits);
+                    self.follow_places(&file, &r.followed);
                     m.written(&file, shown, &selector, part, &sent);
                     m.uploaded
                         .update_value(|u| u.retain(|p| !claim.contains(p)));
@@ -1148,6 +1190,7 @@ impl StudioCtx {
                 .try_with_untracked(|h| if undo { h.to_undo() } else { h.to_redo() }.cloned())
                 .flatten()
                 .filter(|_| self.active_untracked().as_deref() == Some(file.as_str()))?;
+            let moves = step.moves(undo);
             let (to, expect) = if undo {
                 (step.before, step.after)
             } else {
@@ -1164,10 +1207,10 @@ impl StudioCtx {
                 expect_version_id: Some(expect),
             };
             let res = api::post::<_, RestoreVersionResponse>(&url, &req).await;
-            Some((file, step.texts, res, turn))
+            Some((file, step.texts, moves, res, turn))
         };
         self.tasks.spawn_then(work, move |done| {
-            let Some((file, texts, res, turn)) = done else {
+            let Some((file, texts, moves, res, turn)) = done else {
                 m.busy.set(false);
                 return;
             };
@@ -1179,6 +1222,7 @@ impl StudioCtx {
                 Ok(r) => {
                     // The banner names the version the restore wrote.
                     self.tools.saved(&r.file.path, r.version.version);
+                    self.follow_places(&file, &moves);
                     // A restore of another slide order moved the comments.
                     self.reload_comments();
                     if shown {

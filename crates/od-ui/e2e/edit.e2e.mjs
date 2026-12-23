@@ -78,6 +78,14 @@ body{margin:0;font:40px system-ui}.slide{display:none;width:100vw;height:100vh}.
 const cards = (...list) => `<!doctype html><html><head><meta charset="utf-8"><style>body{font:18px system-ui;margin:24px;background:#fff}section{padding:12px}</style></head><body>
 ${list.map((n) => `<section class="c${n}"><h2>Card ${n}</h2><p><a href="card${n}.html">Learn more</a></p><p class="price">10 USD</p></section>`).join('\n')}
 </body></html>`;
+/** Links or images alike but for their address, next to each other. */
+const row = (one, list) => `<!doctype html><html><head><meta charset="utf-8"><style>body{font:18px system-ui;margin:24px;background:#fff}a{margin:8px}img{width:60px;height:40px;margin:8px;background:#ddd}</style></head><body>
+<h1>Row</h1><p>${list.map(one).join('')}</p>
+</body></html>`;
+const link = (n) => `<a href="${n}.html">Learn more</a>`;
+const image = (n) => `<img src="${n}.png">`;
+/** The second goes; one comes right before it; it changes places with the next. */
+const MOVES = [[1, 3, 4], [1, 9, 2, 3, 4], [1, 3, 2, 4]];
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 const data = mkdtempSync(join(tmpdir(), 'od-e2e-edit-'));
@@ -161,6 +169,15 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       const want = list.map((n) => `Card ${n}`).join();
       await until(async () => (await frame.locator('h2').allInnerTexts()).join() === want, `the cards ${want}`);
       await sleep(400); // its key claimed
+    },
+    /** The row of `list`, shown. */
+    row: async (one, list) => {
+      const html = row(one, list);
+      s.write('index.html', html);
+      const parts = (h) => h.match(/(?:href|src)="[^"]+"/g).join();
+      await until(async () => parts((await frame.locator('p').innerHTML()).replaceAll('&amp;', '&')) === parts(html), `the row ${list}`);
+      await sleep(400); // its key claimed
+      return html;
     },
     /** Holds the next request `match`es until `release`. */
     hold: async (match) => {
@@ -327,6 +344,24 @@ const CASES = {
       await s.frame.locator('.c0').waitFor();
       await s.frame.locator('.c2 .price', { hasText: '10 USD' }).waitFor();
     }
+    // Links next to each other (review 3): all before the second stays.
+    for (const list of MOVES) {
+      await s.row(link, [1, 2, 3, 4]);
+      const sent = s.writes.length;
+      await s.retypeMarked('a[href="2.html"]');
+      await s.page.keyboard.type('Read');
+      const html = row(link, list);
+      s.write('index.html', html);
+      await sleep(500); // the watcher told
+      await s.page.keyboard.type(' B');
+      await s.page.keyboard.press('Enter');
+      await until(async () => s.writes.length > sent, 'the text sent');
+      await s.id('text-edit-failed').getByText('Read B').waitFor();
+      for (const id of ['text-edit-failed', 'text-edit-retry', 'text-edit-discard']) assert.ok(await s.seenOnScreen(id), `${id} is out of view`);
+      assert.equal(s.file(), html, `links ${list}: written to another link`);
+      await s.id('text-edit-discard').click();
+      await until(async () => (await s.frame.locator('a').count()) === list.length, 'the links of the agent');
+    }
     // A card added below moves nothing: the text goes to its card.
     await s.cards(1, 2, 3, 4);
     await s.retypeMarked('.c2 .price');
@@ -376,6 +411,39 @@ const CASES = {
     await until(async () => !s.file().includes('Card 1'), 'the first card deleted');
     await s.frame.locator('.c1').waitFor({ state: 'detached' });
     await gone('B');
+    // The first card deleted, and a text typed before the page loads again:
+    // the page still shows the card, its path names the next one.
+    await s.cards(1, 2, 3, 4);
+    await s.frame.locator('.c1').click({ position: { x: 5, y: 5 } });
+    await s.picked('section');
+    const load = await s.hold((url) => url.pathname.endsWith('/index.html') && !url.pathname.startsWith('/api/'));
+    await s.id('manual-delete').click();
+    await until(async () => !s.file().includes('Card 1'), 'the first card deleted');
+    await s.retype('.c2 .price');
+    await s.page.keyboard.type('30 USD');
+    await s.page.keyboard.press('Enter');
+    await s.id('text-edit-failed').getByText('30 USD').waitFor();
+    assert.ok(!s.file().includes('30 USD'), 'written to the next card');
+    load.release();
+    await s.id('text-edit-discard').click();
+    await s.frame.locator('.c1').waitFor({ state: 'detached' });
+    // Images next to each other (review 3): no text to tell them by.
+    for (const list of MOVES) {
+      await s.row(image, [1, 2, 3, 4]);
+      await s.pick('img[src="2.png"]', 'img');
+      await s.style('opacity', '0.5');
+      await until(async () => (await s.css('img[src="2.png"]', 'opacity')) === '0.5', 'tried on the image');
+      const html = row(image, list);
+      s.write('index.html', html);
+      await until(async () => (await s.frame.locator('img').count()) === list.length && (await s.frame.locator('img').nth(1).getAttribute('src')) === `${list[1]}.png`, 'the images of the agent');
+      await s.page.getByText(/unsaved style change\(s\) dropped/).first().waitFor();
+      await sleep(400);
+      for (const n of list) assert.equal(await s.css(`img[src="${n}.png"]`, 'opacity'), '1', `images ${list}: shown on ${n}`);
+      await s.pick(`img[src="${list[1]}.png"]`, 'img');
+      await s.id('manual-tab-style').click();
+      assert.ok(await s.id('manual-apply-style').isDisabled(), `images ${list}: something to apply`);
+      assert.equal(s.file(), html, `images ${list}: written`);
+    }
     // A card added below: the style stays, and goes to its card.
     await tryIt();
     s.write('index.html', cards(1, 2, 3, 4, 5));
@@ -385,6 +453,43 @@ const CASES = {
     await s.id('manual-tab-style').click();
     await s.id('manual-apply-style').click();
     await until(async () => s.file() === onCard2([1, 2, 3, 4, 5]) || s.file(), 'written to its card');
+  },
+
+  /** Two writes of the app itself, one before and one after a style tried,
+   * before the page loads again; then both undone (review 3). */
+  async ownwrites(s) {
+    const color = 'rgb(1, 2, 3)';
+    await s.cards(1, 2, 3, 4);
+    await s.edit();
+    await s.pick('.c2 .price', 'p');
+    await s.style('color', color);
+    const kept = async (label) => {
+      await sleep(900); // the reloads after the writes
+      await until(async () => (await s.css('.c2 .price', 'color')) === color || s.css('.c2 .price', 'color'), `${label}: the color`);
+      assert.equal(await s.page.getByText(/unsaved style change\(s\) dropped/).count(), 0, `${label}: dropped`);
+    };
+    await until(async () => (await s.css('.c2 .price', 'color')) === color, 'tried');
+    await s.retype('.c2 h2');
+    await s.page.keyboard.type('Second');
+    await s.retype('.c3 h2');
+    await s.page.keyboard.type('Third');
+    await s.page.keyboard.press('Enter');
+    await s.has('Second');
+    await s.has('Third');
+    await kept('two texts');
+    await s.page.route(/\/edit-keys\//, async (route) => { await sleep(2500); await route.fallback().catch(() => {}); });
+    await s.id('manual-undo').click();
+    await s.has('Card 3');
+    await until(async () => !(await s.id('manual-undo').isDisabled()), 'the first undo done');
+    await s.id('manual-undo').click();
+    await until(async () => s.file() === cards(1, 2, 3, 4) || s.file(), 'both undone');
+    await sleep(2500);
+    await kept('two undos');
+    await s.page.unroute(/\/edit-keys\//);
+    await s.pick('.c2 .price', 'p');
+    await s.id('manual-tab-style').click();
+    await s.id('manual-apply-style').click();
+    await until(async () => s.file() === cards(1, 2, 3, 4).replace('card2.html">Learn more</a></p><p class="price"', `card2.html">Learn more</a></p><p class="price" style="color: ${color}"`) || s.file(), 'written to its card');
   },
 
   /** An Undo while the page takes longer to load than the Undo waits. */

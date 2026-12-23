@@ -241,6 +241,10 @@ pub struct SourceEditRequest {
     /// if one was deleted before).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claim: Vec<String>,
+    /// The elements other changes are kept for: this write is no reason to
+    /// take them for others ([`SourceEditResponse::followed`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldPlace>,
 }
 
 /// The file after the edits, and the manual version that records them.
@@ -259,6 +263,10 @@ pub struct SourceEditResponse {
     pub tag_before: String,
     #[serde(default)]
     pub tag: String,
+    /// The held elements that were still the same right before this write,
+    /// and where it left them. One not here keeps the place it had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followed: Vec<FollowedPlace>,
 }
 
 /// `GET /api/projects/:id/slides/<path>`: the deck's slides as its source
@@ -361,24 +369,20 @@ pub struct SourceElementResponse {
     pub place: Option<ElementPlace>,
 }
 
-/// Where an element is in the source: what tells it from one that reads
-/// the same, once a change of the file made its path name the other. Taken
-/// when the user starts a change, sent with the write.
+/// What tells an element of the source from one that reads the same, once a
+/// change of the file made its path name the other. Taken when the user
+/// starts a change, sent with the write. The hashes are of the exact bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementPlace {
-    /// Elements of its tag before it, and in the whole file.
-    pub nth: u32,
-    pub of: u32,
-    /// Another element has its tag and reads the same: tag and text do not
-    /// say which one is meant.
+    /// Another element has its tag and reads the same, or did when the
+    /// change began: tag and text do not say which one is meant.
     pub twin: bool,
-    /// Hashes of the source before and after it, blanks aside: all of it…
-    pub before: u32,
-    pub after: u32,
-    /// …and what is next to it.
-    pub near_before: u32,
-    pub near_after: u32,
+    /// Its own source, start tag to end tag.
+    pub own: u64,
+    /// All of the source before it, and all after it.
+    pub before: u64,
+    pub after: u64,
 }
 
 impl ElementPlace {
@@ -394,15 +398,41 @@ impl ElementPlace {
         }
     }
 
-    /// Nothing before it changed, or nothing after it. When both did, its
-    /// count must be the same and one neighbour too: one element added
-    /// above and one removed below leave the count as it was.
-    fn stayed(&self, now: &Self) -> bool {
-        self.before == now.before
-            || self.after == now.after
-            || ((self.nth, self.of) == (now.nth, now.of)
-                && (self.near_before == now.near_before || self.near_after == now.near_after))
+    /// The place of the same element read later. One that had a twin when
+    /// the change began is told by its place for good, also once the twin
+    /// reads otherwise.
+    #[must_use]
+    pub fn then(&self, now: Self) -> Self {
+        Self {
+            twin: self.twin || now.twin,
+            ..now
+        }
     }
+
+    /// Its own source is the same, and so is all before it or all after it:
+    /// it lies whole in the start or in the end of the file that did not
+    /// change, so it cannot be another one. Nothing less proves it: with
+    /// the same source before it alone, it may be the next one (it was
+    /// deleted) or a new one (added right before it).
+    fn stayed(&self, now: &Self) -> bool {
+        self.own == now.own && (self.before == now.before || self.after == now.after)
+    }
+}
+
+/// An element a change is kept for, not written yet (a style tried, a
+/// draft): [`SourceEditRequest::held`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldPlace {
+    pub selector: String,
+    pub place: ElementPlace,
+}
+
+/// A held element after a write of the app: the same one, at `now`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedPlace {
+    pub selector: String,
+    pub was: ElementPlace,
+    pub now: ElementPlace,
 }
 
 /// Outcome of the deliverable check (spec 1.2, P1).
