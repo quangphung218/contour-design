@@ -903,9 +903,13 @@ async fn edit_key_goes_to_the_first_load_and_to_the_host_once() {
     assert_eq!(wrong.status, StatusCode::NOT_FOUND);
     let got = a.post_json(&claim, &json!({})).await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.text());
+    let got: Value = serde_json::from_slice(&got.body).unwrap();
+    assert_eq!(got["key"], key);
+    let raw = a.get(&format!("/api/projects/{id}/raw/index.html")).await;
     assert_eq!(
-        serde_json::from_slice::<Value>(&got.body).unwrap()["key"],
-        key
+        got["page"],
+        od_content::user_content::tag_of(&raw.body),
+        "the tag of the source the load shows"
     );
     assert_eq!(
         a.post_json(&claim, &json!({})).await.status,

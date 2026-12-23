@@ -205,6 +205,12 @@ pub struct SourceEdit {
     /// have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_tag: Option<String>,
+    /// The element's place when the user started the change. A source
+    /// where another element reads the same is written only when this says
+    /// it is the same element; an element named by its `data-od-id` needs
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_place: Option<ElementPlace>,
     /// Attributes to set (`Some`) or remove (`None`), as manual edit's
     /// Attributes tab, link and image fields write them. `data-od-id`
     /// cannot change (edits and comments find elements by it).
@@ -247,6 +253,12 @@ pub struct SourceEditResponse {
     /// restores it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_version_id: Option<String>,
+    /// The tags (sha256) of the source the edits were made on, and of what
+    /// they left: a frame that showed the first shows the second.
+    #[serde(default)]
+    pub tag_before: String,
+    #[serde(default)]
+    pub tag: String,
 }
 
 /// `GET /api/projects/:id/slides/<path>`: the deck's slides as its source
@@ -319,6 +331,11 @@ pub struct SourceElementRequest {
     pub expect_tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_text: Option<String>,
+    /// The tag of the source the preview shows: the answer names the
+    /// element's place only while the file is still that one. A path of an
+    /// older page may name another element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// One attribute, in source order.
@@ -339,20 +356,53 @@ pub struct SourceElementResponse {
     pub text: String,
     /// No child elements: its text can be edited in place.
     pub text_only: bool,
-    #[serde(default)]
-    pub place: ElementPlace,
+    /// None when the file is not [`SourceElementRequest::page`] any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<ElementPlace>,
 }
 
 /// Where an element is in the source: what tells it from one that reads
-/// the same, once a change of the file made its path name the other.
+/// the same, once a change of the file made its path name the other. Taken
+/// when the user starts a change, sent with the write.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ElementPlace {
     /// Elements of its tag before it, and in the whole file.
     pub nth: u32,
     pub of: u32,
-    /// Another element has the same HTML, blanks aside.
+    /// Another element has its tag and reads the same: tag and text do not
+    /// say which one is meant.
     pub twin: bool,
+    /// Hashes of the source before and after it, blanks aside: all of it…
+    pub before: u32,
+    pub after: u32,
+    /// …and what is next to it.
+    pub near_before: u32,
+    pub near_after: u32,
+}
+
+impl ElementPlace {
+    /// Whether `was`, taken earlier, and `now`, read at the same path, are
+    /// the same element as far as their places say. `None`: not known.
+    /// An element that no other reads like is told by its tag and text.
+    #[must_use]
+    pub fn same_element(was: Option<&Self>, now: Option<&Self>) -> bool {
+        match (was, now) {
+            (Some(was), Some(now)) => !(was.twin || now.twin) || was.stayed(now),
+            (Some(one), None) | (None, Some(one)) => !one.twin,
+            (None, None) => true,
+        }
+    }
+
+    /// Nothing before it changed, or nothing after it. When both did, its
+    /// count must be the same and one neighbour too: one element added
+    /// above and one removed below leave the count as it was.
+    fn stayed(&self, now: &Self) -> bool {
+        self.before == now.before
+            || self.after == now.after
+            || ((self.nth, self.of) == (now.nth, now.of)
+                && (self.near_before == now.near_before || self.near_after == now.near_after))
+    }
 }
 
 /// Outcome of the deliverable check (spec 1.2, P1).

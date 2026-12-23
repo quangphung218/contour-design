@@ -1,4 +1,4 @@
-// UI e2e, the Edit button (#666), port OD_E2E_PORT + 32 (or
+// UI e2e, the Edit button (#666), port OD_E2E_PORT + 33 (or
 // OD_E2E_EDIT_PORT), on Chromium and WebKit (the desktop app is WKWebView):
 // - one button, no menu: a click picks an element at once and opens the
 //   Style tab, the layer list closed; a double-click on a text types in it,
@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 
 const BIN = process.env.OD_E2E_BIN;
 const MOCK_AGENTS = process.env.OD_MOCK_AGENTS;
-const PORT = Number(process.env.OD_E2E_EDIT_PORT || Number(process.env.OD_E2E_PORT || 17461) + 32);
+const PORT = Number(process.env.OD_E2E_EDIT_PORT || Number(process.env.OD_E2E_PORT || 17461) + 33);
 const BASE = `http://127.0.0.1:${PORT}`;
 const OUT = new URL('./test-results/', import.meta.url).pathname;
 const ONLY = process.env.OD_EDIT_ONLY;
@@ -74,6 +74,10 @@ body{margin:0;font:40px system-ui}.slide{display:none;width:100vw;height:100vh}.
 </style></head><body>
 <section class="slide active"><h1>Slide one</h1></section><section class="slide"><h1>Slide two</h1></section>
 </body></html>`;
+/** Cards alike but for their number: a price and a link in each. */
+const cards = (...list) => `<!doctype html><html><head><meta charset="utf-8"><style>body{font:18px system-ui;margin:24px;background:#fff}section{padding:12px}</style></head><body>
+${list.map((n) => `<section class="c${n}"><h2>Card ${n}</h2><p><a href="card${n}.html">Learn more</a></p><p class="price">10 USD</p></section>`).join('\n')}
+</body></html>`;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 const data = mkdtempSync(join(tmpdir(), 'od-e2e-edit-'));
@@ -113,6 +117,7 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
     seen: () => frame.locator('body').evaluate(() => window.__seen),
     focus: () => page.evaluate(() => document.activeElement?.dataset?.testid ?? document.activeElement?.tagName),
     open: async (name) => {
+      await id('files-panel').or(id('show-files')).first().waitFor();
       if (!(await id('files-panel').isVisible())) await id('show-files').click();
       await page.locator(`[data-testid="file-row"][data-path="${name}"]`).click();
     },
@@ -137,6 +142,26 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
     },
     css: (selector, prop) => frame.locator(selector).evaluate((e, p) => getComputedStyle(e).getPropertyValue(p), prop),
     versions: async () => (await (await fetch(`${base}/files/index.html/versions`)).json()).versions,
+    /** `retype`, once the host read where the element is in the source: an
+     * agent writes later than some milliseconds after a double-click. */
+    retypeMarked: async (selector) => {
+      const read = page.waitForResponse((r) => /\/source-element$/.test(r.url()) && !r.request().postDataJSON().expectTag, { timeout: 2000 }).catch(() => {});
+      await s.retype(selector);
+      await read;
+    },
+    /** Whether `testid` is really on screen, uncovered. */
+    seenOnScreen: (testid) => id(testid).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!top && (el.contains(top) || top.contains(el));
+    }),
+    /** The page of `list`, shown. */
+    cards: async (...list) => {
+      s.write('index.html', cards(...list));
+      const want = list.map((n) => `Card ${n}`).join();
+      await until(async () => (await frame.locator('h2').allInnerTexts()).join() === want, `the cards ${want}`);
+      await sleep(400); // its key claimed
+    },
     /** Holds the next request `match`es until `release`. */
     hold: async (match) => {
       let release;
@@ -249,11 +274,12 @@ const CASES = {
     // Between two clicks: a write must not take the text from under them.
     const box = await s.frame.locator('.leaf').boundingBox();
     await s.frame.locator('body').evaluate(() => { window.__clicked = true; });
-    s.write('index.html', s.file().replace('Words of the agent.', 'More of the agent.'));
-    await sleep(150);
     await s.page.mouse.move(box.x + 20, box.y + 8);
     await s.page.mouse.down({ clickCount: 1 });
     await s.page.mouse.up({ clickCount: 1 });
+    // After the first click: however late the watcher tells, it is between
+    // the clicks or after them.
+    s.write('index.html', s.file().replace('Words of the agent.', 'More of the agent.'));
     await sleep(250);
     await s.page.mouse.down({ clickCount: 2 });
     await s.page.mouse.up({ clickCount: 2 });
@@ -274,6 +300,118 @@ const CASES = {
     assert.ok(s.file().includes('The agent has it'), "the agent's text was overwritten");
     await s.id('text-edit-discard').click();
     await s.frame.locator('#title', { hasText: 'The agent has it' }).waitFor();
+    // Four cards alike: the agent adds one above the price being typed.
+    // (review 2) Then one above and one less below: the count is the same.
+    for (const [sel, list] of [['.c2 .price', [0, 1, 2, 3, 4]], ['.c2 a', [0, 1, 2, 3, 4]], ['.c2 .price', [0, 1, 2, 3]]]) {
+      await s.cards(1, 2, 3, 4);
+      const sent = s.writes.length;
+      await s.retypeMarked(sel);
+      await s.page.keyboard.type('30');
+      s.write('index.html', cards(...list));
+      await sleep(500); // the watcher told
+      await s.page.keyboard.type(' USD');
+      await s.page.keyboard.press('Enter');
+      await until(async () => s.writes.length > sent, 'the text sent');
+      await s.id('text-edit-failed').getByText('30 USD').waitFor();
+      for (const id of ['text-edit-failed', 'text-edit-retry', 'text-edit-discard']) assert.ok(await s.seenOnScreen(id), `${id} is out of view`);
+      assert.equal(await s.frame.locator(sel).innerText(), '30 USD', 'the typed text went');
+      assert.equal(s.file(), cards(...list), `${sel}, ${list}: written to another card`);
+      // Try again is still for that card.
+      const tried = s.writes.length;
+      await s.id('text-edit-retry').click();
+      await until(async () => s.writes.length > tried, 'tried again');
+      await sleep(300);
+      await s.id('text-edit-failed').getByText('30 USD').waitFor();
+      assert.equal(s.file(), cards(...list), `${sel}, ${list}: Try again wrote to another card`);
+      await s.id('text-edit-discard').click();
+      await s.frame.locator('.c0').waitFor();
+      await s.frame.locator('.c2 .price', { hasText: '10 USD' }).waitFor();
+    }
+    // A card added below moves nothing: the text goes to its card.
+    await s.cards(1, 2, 3, 4);
+    await s.retypeMarked('.c2 .price');
+    await s.page.keyboard.type('30');
+    s.write('index.html', cards(1, 2, 3, 4, 5));
+    await sleep(500);
+    await s.page.keyboard.type(' USD');
+    await s.page.keyboard.press('Enter');
+    await s.has('30 USD');
+    assert.equal(s.file(), cards(1, 2, 3, 4, 5).replace('card2.html">Learn more</a></p><p class="price">10', 'card2.html">Learn more</a></p><p class="price">30'));
+  },
+
+  /** A style tried is its own card's, whatever moves the cards (review 2). */
+  async moved(s) {
+    const color = 'rgb(1, 2, 3)';
+    const onCard2 = (list) => cards(...list).replace('card2.html">Learn more</a></p><p class="price"', `card2.html">Learn more</a></p><p class="price" style="color: ${color}"`);
+    const tryIt = async () => {
+      await s.cards(1, 2, 3, 4);
+      if (!(await s.id('manual-edit-panel').count())) await s.edit();
+      await s.pick('.c2 .price', 'p');
+      await s.style('color', color);
+      await until(async () => (await s.css('.c2 .price', 'color')) === color, 'tried');
+    };
+    /** Nothing shows it, says it is there to apply, or writes it. */
+    const gone = async (label) => {
+      await s.page.getByText(/unsaved style change\(s\) dropped/).first().waitFor();
+      assert.notEqual(await s.css('.c3 .price', 'color'), color, `${label}: shown on the third card`);
+      await s.pick('.c3 .price', 'p');
+      await s.id('manual-tab-style').click();
+      assert.ok(await s.id('manual-apply-style').isDisabled(), `${label}: something to apply`);
+      assert.ok(!s.file().includes(color), `${label}: written`);
+    };
+    // A: another file, the agent takes the first card out, and back.
+    await tryIt();
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    s.write('index.html', cards(2, 3, 4));
+    await sleep(400);
+    await s.open('index.html');
+    await s.frame.locator('.c3').waitFor();
+    await gone('A');
+    // B: the first card deleted in the panel.
+    await tryIt();
+    await s.frame.locator('.c1').click({ position: { x: 5, y: 5 } });
+    await s.picked('section');
+    await s.id('manual-delete').click();
+    await until(async () => !s.file().includes('Card 1'), 'the first card deleted');
+    await s.frame.locator('.c1').waitFor({ state: 'detached' });
+    await gone('B');
+    // A card added below: the style stays, and goes to its card.
+    await tryIt();
+    s.write('index.html', cards(1, 2, 3, 4, 5));
+    await s.frame.locator('.c5').waitFor();
+    await until(async () => (await s.css('.c2 .price', 'color')) === color, 'put back on its card');
+    await s.pick('.c2 .price', 'p');
+    await s.id('manual-tab-style').click();
+    await s.id('manual-apply-style').click();
+    await until(async () => s.file() === onCard2([1, 2, 3, 4, 5]) || s.file(), 'written to its card');
+  },
+
+  /** An Undo while the page takes longer to load than the Undo waits. */
+  async slowundo(s) {
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await s.style('color', 'rgb(10, 125, 59)');
+    await s.pick('.card', 'div');
+    await s.style('padding', '30px');
+    for (const [sel, text] of [['.leaf', 'New leaf'], ['#title', 'New title']]) {
+      await s.retype(sel);
+      await s.page.keyboard.type(text);
+      await s.page.keyboard.press('Enter');
+      await s.has(`>${text}</`);
+      await s.frame.locator(sel, { hasText: text }).waitFor();
+      await sleep(900);
+    }
+    await s.page.route(/\/edit-keys\//, async (route) => { await sleep(2500); await route.fallback().catch(() => {}); });
+    await s.id('manual-undo').click();
+    await s.has('>Tea house</h1>');
+    await until(async () => !(await s.id('manual-undo').isDisabled()), 'the first undo done');
+    await s.id('manual-undo').click();
+    await s.has('>Fresh leaf.</p>');
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(10, 125, 59)' || s.css('#title', 'color'), 'the color after a slow Undo');
+    await until(async () => (await s.css('.card', 'padding-top')) === '30px' || s.css('.card', 'padding-top'), 'the padding after a slow Undo');
+    assert.equal(await s.page.getByText(/unsaved style change\(s\) dropped/).count(), 0, 'a style was dropped');
+    await s.page.unroute(/\/edit-keys\//);
   },
 
   /** Another file, the mode off, a comment started: the text is saved, once. */

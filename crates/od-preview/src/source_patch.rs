@@ -53,6 +53,10 @@ pub enum PatchError {
     TextMismatch { found: String },
     #[error("the source element is a <{found}>, the preview's is not")]
     TagMismatch { found: String },
+    #[error(
+        "the page changed and another element reads the same: which one was meant is not known"
+    )]
+    Moved,
     #[error("invalid style property {0:?}")]
     InvalidStyle(String),
     #[error("an edit needs a style change, new text, attributes, new HTML or a removal")]
@@ -87,8 +91,16 @@ impl From<lol_html::errors::RewritingError> for PatchError {
 /// The first edit that cannot be placed exactly (see [`PatchError`]).
 pub fn apply_edits(html: &str, edits: &[SourceEdit]) -> Result<String, PatchError> {
     let mut out = html.to_owned();
+    // The places are the ones the page had before these edits: they are
+    // compared with that page, until an edit moves elements in it.
+    let mut page = html.to_owned();
     for edit in edits {
-        out = apply_edit(&out, edit)?;
+        let next = apply_edit(&out, edit)?;
+        check_place(&page, edit)?;
+        if edit.outer_html.is_some() || edit.remove {
+            page.clone_from(&next);
+        }
+        out = next;
     }
     Ok(out)
 }
@@ -206,9 +218,9 @@ pub fn read_element(
         run(html, &target.selector, handlers)?;
     }
     let text_only = target.descendants == 0 && !RAW_TEXT_TAGS.contains(&target.tag.as_str());
-    let place = place(html, &target.tag, (start, end))?;
+    let place = place(html, &target)?;
     Ok(SourceElementResponse {
-        place,
+        place: Some(place),
         text: normalize(&decode_entities(&target.text)),
         tag: target.tag,
         attributes: attributes.into_inner(),
@@ -217,26 +229,160 @@ pub fn read_element(
     })
 }
 
-/// Where the `tag` element at `span` is in the source.
-fn place(html: &str, tag: &str, span: (usize, usize)) -> Result<ElementPlace, PatchError> {
-    let (nth, of) = (Cell::new(0u32), Cell::new(0u32));
-    let handlers = ElementContentHandlers::default().element(|el: &mut Element<'_, '_>| {
-        of.set(of.get() + 1);
-        if el.source_location().bytes().start < span.0 {
-            nth.set(nth.get() + 1);
-        }
-        Ok(())
-    });
-    run(html, tag, handlers)?;
-    // Blanks aside: a twin deeper in the page is indented otherwise.
-    let packed = |s: &str| s.split_whitespace().collect::<String>();
-    let own = packed(&html[span.0..span.1]);
-    let twin = packed(html).matches(&own).nth(1).is_some();
-    Ok(ElementPlace {
-        nth: nth.get(),
-        of: of.get(),
-        twin,
+/// How much source next to an element [`ElementPlace`] looks at, blanks
+/// aside.
+const NEAR_CHARS: usize = 300;
+
+/// FNV-1a of `chars`, blanks aside (a page formatted again is the same).
+fn hash_of(chars: impl Iterator<Item = char>) -> u32 {
+    let mut buf = [0u8; 4];
+    chars.fold(0x811c_9dc5, |hash, c| {
+        c.encode_utf8(&mut buf)
+            .bytes()
+            .fold(hash, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
     })
+}
+
+/// Whether the source check takes text `a` for text `b`: the same, or the
+/// same start of a long one.
+fn reads_like(a: &str, b: &str) -> bool {
+    a == b || {
+        let start = |s: &str| s.chars().take(MIN_TEXT_PREFIX).collect::<String>();
+        let a = start(a);
+        a.chars().count() == MIN_TEXT_PREFIX && a == start(b)
+    }
+}
+
+/// Where the one element `target` names is in the source.
+fn place(html: &str, target: &Target) -> Result<ElementPlace, PatchError> {
+    let (start, end) = match span(html, &target.selector) {
+        Ok(span) => span,
+        // Its end is not in the source: all after its start tag counts as
+        // after it.
+        Err(PatchError::NoEndTag) => start_tag(html, &target.selector)?,
+        Err(e) => return Err(e),
+    };
+    let texts = texts_of(html, &target.tag)?;
+    let own = normalize(&decode_entities(&target.text));
+    let twin = texts
+        .iter()
+        .filter(|(at, _)| *at != start)
+        .any(|(_, text)| reads_like(&normalize(&decode_entities(text)), &own));
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let (before, after) = (&html[..start], &html[end..]);
+    let solid = |c: &char| !c.is_whitespace();
+    Ok(ElementPlace {
+        nth: count(texts.iter().filter(|(at, _)| *at < start).count()),
+        of: count(texts.len()),
+        twin,
+        before: hash_of(before.chars().filter(solid)),
+        after: hash_of(after.chars().filter(solid)),
+        near_before: hash_of(before.chars().rev().filter(solid).take(NEAR_CHARS)),
+        near_after: hash_of(after.chars().filter(solid).take(NEAR_CHARS)),
+    })
+}
+
+/// Byte span of the start tag of the element `selector` matches.
+fn start_tag(html: &str, selector: &str) -> Result<(usize, usize), PatchError> {
+    let found = Cell::new(None);
+    run(
+        html,
+        selector,
+        ElementContentHandlers::default().element(|el: &mut Element<'_, '_>| {
+            let at = el.source_location().bytes();
+            found.set(Some((at.start, at.end)));
+            Ok(())
+        }),
+    )?;
+    found
+        .get()
+        .ok_or_else(|| PatchError::NotFound(selector.to_owned()))
+}
+
+/// An element being read by [`texts_of`]: its start, its text in chunks,
+/// and whether its end tag is still to come.
+struct Reading {
+    start: usize,
+    chunks: Vec<String>,
+    open: bool,
+}
+
+/// The start and the raw text (without nested code) of each `tag` element.
+fn texts_of(html: &str, tag: &str) -> Result<Vec<(usize, String)>, PatchError> {
+    let all: Rc<RefCell<Vec<Reading>>> = Rc::default();
+    {
+        let seen = Rc::clone(&all);
+        let read = Rc::clone(&all);
+        let handlers = ElementContentHandlers::default()
+            .element(move |el: &mut Element<'_, '_>| {
+                let at = seen.borrow().len();
+                let close = Rc::clone(&seen);
+                let open = el.end_tag_handlers().is_some_and(|handlers| {
+                    handlers.push(Box::new(move |_: &mut EndTag<'_>| {
+                        close.borrow_mut()[at].open = false;
+                        Ok(())
+                    }));
+                    true
+                });
+                seen.borrow_mut().push(Reading {
+                    start: el.source_location().bytes().start,
+                    chunks: Vec::new(),
+                    open,
+                });
+                Ok(())
+            })
+            .text(move |t: &mut TextChunk<'_>| {
+                for el in read.borrow_mut().iter_mut().filter(|el| el.open) {
+                    el.chunks.push(t.as_str().to_owned());
+                }
+                Ok(())
+            });
+        let mut settings =
+            Settings::new().append_element_content_handler((Cow::Owned(parse(tag)?), handlers));
+        // Code is no text: its handler sees a chunk right after the one above.
+        for code in RAW_TEXT_TAGS {
+            let read = Rc::clone(&all);
+            let drop_code = ElementContentHandlers::default().text(move |_: &mut TextChunk<'_>| {
+                for el in read.borrow_mut().iter_mut().filter(|el| el.open) {
+                    el.chunks.pop();
+                }
+                Ok(())
+            });
+            let sel = parse(&format!("{tag} {code}"))?;
+            settings = settings.append_element_content_handler((Cow::Owned(sel), drop_code));
+        }
+        let mut rewriter = HtmlRewriter::new(settings, |_: &[u8]| {});
+        rewriter.write(html.as_bytes())?;
+        rewriter.end()?;
+    }
+    Ok(all
+        .take()
+        .into_iter()
+        .map(|el| (el.start, el.chunks.concat()))
+        .collect())
+}
+
+/// Whether `selector` names its element by its own `data-od-id`: that name
+/// says which one it is, wherever it is.
+fn named(selector: &str) -> bool {
+    selector
+        .rsplit(" > ")
+        .next()
+        .is_some_and(|last| last.trim_start().starts_with("[data-od-id="))
+}
+
+/// The element `edit` was started on is the one its selector names now
+/// ([`ElementPlace`]). Every write goes through here.
+fn check_place(html: &str, edit: &SourceEdit) -> Result<(), PatchError> {
+    if named(&edit.selector) {
+        return Ok(());
+    }
+    let now = place(html, &locate(html, &edit.selector)?)?;
+    if ElementPlace::same_element(edit.expect_place.as_ref(), Some(&now)) {
+        Ok(())
+    } else {
+        Err(PatchError::Moved)
+    }
 }
 
 /// Runs `handlers` on the elements `selector` matches, output dropped.
@@ -720,15 +866,127 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    fn read_place(html: &str, path: &str) -> ElementPlace {
+        read_element(html, path, None, None).unwrap().place.unwrap()
+    }
+
     /// #666: two elements that read the same are told apart by their place.
     #[test]
     fn a_read_says_where_an_element_is_and_whether_it_has_a_twin() {
-        let html = "<body><p>10 USD</p><div>\n  <p>10\n USD</p></div><p>12 USD</p></body>";
-        let place = |html: &str, path: &str| read_element(html, path, None, None).unwrap().place;
-        let of = |nth, of, twin| ElementPlace { nth, of, twin };
-        assert_eq!(place(html, "body > p:nth-of-type(1)"), of(0, 3, true));
-        assert_eq!(place(html, "div > p"), of(1, 3, true), "indented");
-        assert_eq!(place(html, "body > p:nth-of-type(2)"), of(2, 3, false));
+        let html = "<body><p>10 USD</p><div>\n  <p class=\"x\">10\n USD<style>p{}</style></p></div>\
+                    <p>12 USD</p><img src=a><img src=b></body>";
+        let of = |path: &str| {
+            let p = read_place(html, path);
+            (p.nth, p.of, p.twin)
+        };
+        assert_eq!(of("body > p:nth-of-type(1)"), (0, 3, true));
+        assert_eq!(of("div > p"), (1, 3, true), "the text says, not the rest");
+        assert_eq!(of("body > p:nth-of-type(2)"), (2, 3, false));
+        assert_eq!(of("img:nth-of-type(2)"), (1, 2, true), "no text to tell by");
+        let long = "x".repeat(70);
+        let html = format!("<p>{long} one</p><p>{long} two</p>");
+        assert!(
+            read_place(&html, "p:nth-of-type(1)").twin,
+            "told by a start"
+        );
+    }
+
+    /// #666: whatever is written, it goes to the element the change was
+    /// started on, or nowhere.
+    #[test]
+    fn a_write_never_lands_on_a_twin() {
+        let card = |n: u32| format!("<section><h2>Card {n}</h2><p>10 USD</p></section>");
+        let page = |cards: &[u32]| {
+            let all: String = cards.iter().map(|n| card(*n)).collect();
+            let far = "far ".repeat(100);
+            format!("<html><body>{all}<footer>{far}End</footer></body></html>")
+        };
+        let path = "html > body:nth-of-type(1) > section:nth-of-type(2) > p:nth-of-type(1)";
+        let place = read_place(&page(&[1, 2, 3, 4]), path);
+        let edits = |place: Option<ElementPlace>| {
+            let base = SourceEdit {
+                selector: path.into(),
+                expect_tag: Some("p".into()),
+                expect_text: Some("10 USD".into()),
+                expect_place: place,
+                ..SourceEdit::default()
+            };
+            [
+                SourceEdit {
+                    text: Some("30 USD".into()),
+                    ..base.clone()
+                },
+                SourceEdit {
+                    style: BTreeMap::from([("color".into(), Some("red".into()))]),
+                    ..base.clone()
+                },
+                SourceEdit {
+                    attributes: BTreeMap::from([("class".into(), Some("x".into()))]),
+                    ..base.clone()
+                },
+                SourceEdit {
+                    outer_html: Some("<p>new</p>".into()),
+                    ..base.clone()
+                },
+                SourceEdit {
+                    remove: true,
+                    ..base
+                },
+            ]
+        };
+        for (cards, what) in [
+            (&[0, 1, 2, 3, 4][..], "one added above"),
+            (&[2, 3, 4], "one removed above"),
+            (&[1, 3, 4], "it went"),
+            (&[0, 1, 2, 3], "one added above, one removed below"),
+        ] {
+            for edit in edits(Some(place)) {
+                assert_eq!(
+                    apply_edits(&page(cards), std::slice::from_ref(&edit)),
+                    Err(PatchError::Moved),
+                    "{what}: {edit:?}"
+                );
+            }
+        }
+        for edit in edits(None) {
+            assert_eq!(
+                apply_edits(&page(&[1, 2, 3]), &[edit]),
+                Err(PatchError::Moved),
+                "its place is not known"
+            );
+        }
+        // Still it: a card added below, an attribute or a text elsewhere.
+        for html in [
+            page(&[1, 2, 3, 4, 5]),
+            page(&[1, 2, 3, 4]).replace("Card 1", "First card"),
+            page(&[1, 2, 3, 4])
+                .replace("Card 1", "First card")
+                .replace("End", "The end"),
+        ] {
+            for edit in edits(Some(place)) {
+                let out = apply_edits(&html, &[edit]).unwrap();
+                assert!(out.contains(&card(3)) && !out.contains(&card(2)), "{out}");
+            }
+        }
+    }
+
+    /// Styles tried on several cards go in one write: the ones before do
+    /// not make the next one's place another.
+    #[test]
+    fn edits_of_one_write_are_placed_on_the_page_before_them() {
+        let html = "<p>10 USD</p><p>10 USD</p><p>10 USD</p>";
+        let edits: Vec<SourceEdit> = [1, 3, 2]
+            .iter()
+            .map(|n| {
+                let path = format!("p:nth-of-type({n})");
+                SourceEdit {
+                    expect_place: Some(read_place(html, &path)),
+                    ..style_edit(&path, &[("color", Some("red"))])
+                }
+            })
+            .collect();
+        let out = apply_edits(html, &edits).unwrap();
+        assert_eq!(out.matches("color: red").count(), 3, "{out}");
     }
 
     const PAGE: &str = "<!doctype html><html><head><title>T</title></head><body>\

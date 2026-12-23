@@ -31,13 +31,20 @@ async fn source_element(
         let (_, bytes) = s.read_file(&id, &req.file)?;
         let html = std::str::from_utf8(&bytes)
             .map_err(|_| ApiErr::bad_request("HTML file is not valid UTF-8"))?;
-        read_element(
+        let mut element = read_element(
             html,
             &req.selector,
             req.expect_tag.as_deref(),
             req.expect_text.as_deref(),
         )
-        .map_err(patch_err)
+        .map_err(patch_err)?;
+        if req
+            .page
+            .is_some_and(|page| page != crate::cas::tag_of(&bytes))
+        {
+            element.place = None;
+        }
+        Ok(element)
     })
     .await?;
     Ok(ApiJson(element))

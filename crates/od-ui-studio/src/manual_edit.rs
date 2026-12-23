@@ -11,7 +11,7 @@
 use super::api;
 use super::bridge;
 use super::icons::{Glyph, icon};
-use super::preview_tools::{drop_sent, panel_head, style_edits};
+use super::preview_tools::{drop_sent, panel_head, stepped_overrides, style_edits};
 use super::studio::StudioCtx;
 use super::tasks::live;
 use crate::i18n::{T, t, tf};
@@ -592,6 +592,56 @@ impl Manual {
         self.html.set(d.html);
     }
 
+    /// Where the source has `selector`, when it is the element picked and
+    /// read.
+    pub(super) fn place_of(self, selector: &str) -> Option<od_contracts::ElementPlace> {
+        if self.selected.get_untracked().as_deref() != Some(selector) {
+            return None;
+        }
+        self.element
+            .with_untracked(|el| el.as_ref()?.as_ref().ok()?.place)
+    }
+
+    /// A change is typed, and `el` is not the element it was typed for.
+    fn doubts(self, el: &SourceElementResponse) -> bool {
+        let typed = self.drafts();
+        self.book.with_value(|b| b.dirty(&typed) && !b.is_for(el))
+    }
+
+    /// `el` is what the panel shows, read again: at most its place in the
+    /// source changed. Then nothing is drawn again, so a field being typed
+    /// in stays; only the place is taken.
+    fn only_moved(self, el: &SourceElementResponse) -> bool {
+        let Some(Ok(was)) = self.element.get_untracked() else {
+            return false;
+        };
+        let here = SourceElementResponse {
+            place: was.place,
+            ..el.clone()
+        };
+        if was != here {
+            return false;
+        }
+        // The page is older than the file: it loads again soon, and the
+        // place known before is the element's until then.
+        if el.place.is_none() || el.place == was.place {
+            return true;
+        }
+        let doubt = self.doubts(el);
+        if self.doubt.get_untracked() != doubt {
+            self.doubt.set(doubt);
+        }
+        if !doubt {
+            self.book.update_value(|b| b.moved(el.place));
+        }
+        self.element.update_untracked(|e| {
+            if let Some(Ok(e)) = e {
+                e.place = el.place;
+            }
+        });
+        true
+    }
+
     /// Fills the drafts from a read of the picked element. A read again of
     /// the same one (a new pick starts a new book) keeps what the user
     /// changed since the fields were last clean, also when a read between
@@ -600,7 +650,7 @@ impl Manual {
     /// this one's ([`mm::DraftBook::is_for`]): [`Self::settle`] says.
     fn fill(self, el: &SourceElementResponse) {
         let typed = self.drafts();
-        let doubt = self.book.with_value(|b| b.dirty(&typed) && !b.is_for(el));
+        let doubt = self.doubts(el);
         self.doubt.set(doubt);
         if doubt {
             return;
@@ -734,6 +784,7 @@ impl StudioCtx {
             selector: i.selector.clone(),
             expect_tag: Some(i.tag.clone()),
             expect_text: Some(i.text.clone()),
+            page: Some(self.tools.page_tag()),
         };
         self.tasks.spawn(async move {
             let res = api::post::<_, SourceElementResponse>(
@@ -747,10 +798,10 @@ impl StudioCtx {
             }
             // A read again of the same source (a reload, a key claimed)
             // keeps what the user typed; a changed element refills.
-            let same = m
-                .element
-                .with_untracked(|was| matches!((was, &res), (Some(Ok(a)), Ok(b)) if a == b));
-            if !same {
+            if let Ok(el) = &res {
+                self.tools.place_styles(&req.selector, el.place);
+            }
+            if !res.as_ref().is_ok_and(|el| m.only_moved(el)) {
                 if let Ok(el) = &res {
                     m.fill(el);
                 }
@@ -773,6 +824,7 @@ impl StudioCtx {
             selector: sel,
             expect_tag: Some(el.tag),
             expect_text: Some(el.text),
+            expect_place: el.place,
             ..SourceEdit::default()
         })
     }
@@ -859,6 +911,7 @@ impl StudioCtx {
                     if shown {
                         m.record(&label, &r, texts);
                     }
+                    tools.page_written(&r);
                     tools.saved(&r.file.path, r.version.version);
                     m.wrote(&file, shown, &edits);
                     m.written(&file, shown, &selector, part, &sent);
@@ -1073,6 +1126,11 @@ impl StudioCtx {
                     (&s.before, &s.after)
                 };
                 bridge::post_main(&pb::text_set(&s.selector, text));
+                // The page may still load, and not hear it: the styles tried
+                // are told here too.
+                tools
+                    .overrides
+                    .update(|list| stepped_overrides(list, &s.selector, was, text));
                 m.retext(file, true, &s.selector, was, text);
             }
         };
@@ -1606,7 +1664,7 @@ mod forget_tests {
             outer_html: "<p class=\"lead\">was</p>".to_owned(),
             text: "was".to_owned(),
             text_only: true,
-            place: od_contracts::ElementPlace::default(),
+            place: None,
         }
     }
 

@@ -267,7 +267,7 @@ struct Ident {
     attrs: BTreeMap<String, String>,
     text: String,
     html: String,
-    place: ElementPlace,
+    place: Option<ElementPlace>,
     /// The app wrote its style since: the `style` read next is its own.
     restyled: bool,
 }
@@ -291,8 +291,12 @@ impl Ident {
     /// Whether `now`, read later at the same path, is this element. Text
     /// alone does not say: most pages repeat a "Learn more".
     fn is(&self, now: &Self) -> bool {
-        let twins = self.place.twin || now.place.twin;
-        if twins && (self.place.nth, self.place.of) != (now.place.nth, now.place.of) {
+        let name = |i: &Self, name: &str| i.attrs.get(name).cloned();
+        let named = |n: &str| name(self, n).is_some() && name(self, n) == name(now, n);
+        // Its own name says which one it is, wherever it is.
+        if !(named("data-od-id") || named("id"))
+            && !ElementPlace::same_element(self.place.as_ref(), now.place.as_ref())
+        {
             return false;
         }
         if self.html == now.html {
@@ -301,8 +305,8 @@ impl Ident {
         if self.tag != now.tag {
             return false;
         }
-        for name in ["data-od-id", "id"] {
-            match (self.attrs.get(name), now.attrs.get(name)) {
+        for n in ["data-od-id", "id"] {
+            match (name(self, n), name(now, n)) {
                 (None, None) => {}
                 (was, is) => return was == is,
             }
@@ -361,6 +365,12 @@ impl DraftBook {
         if self.past.len() > PAST {
             self.past.remove(0);
         }
+    }
+
+    /// The same element with the same content, read at another place (the
+    /// file changed around it).
+    pub fn moved(&mut self, place: Option<ElementPlace>) {
+        self.ident.place = place;
     }
 
     /// The tag of the element last read.
@@ -539,7 +549,7 @@ mod tests {
             outer_html: "<p>Fresh</p>".into(),
             text: "Fresh".into(),
             text_only: true,
-            place: ElementPlace::default(),
+            place: None,
         }
     }
 
@@ -581,7 +591,7 @@ mod tests {
             outer_html: html.into(),
             text: text.into(),
             text_only: true,
-            place: ElementPlace::default(),
+            place: None,
         }
     }
 
@@ -845,7 +855,7 @@ mod tests {
             outer_html: format!("<{tag} {attrs:?}>{text}</{tag}>"),
             text: text.into(),
             text_only: true,
-            place: ElementPlace::default(),
+            place: None,
         };
         let book = |el: &SourceElementResponse| {
             let mut b = DraftBook::default();
@@ -866,7 +876,16 @@ mod tests {
         assert!(!book(&more("2.html")).is_for(&more("3.html")));
         // Elements alike in all: their place says.
         let price = |nth, of, twin| SourceElementResponse {
-            place: ElementPlace { nth, of, twin },
+            place: Some(ElementPlace {
+                nth,
+                of,
+                twin,
+                // The source around it: other bytes for each count.
+                before: 100 * of + nth,
+                after: 200 * of + nth,
+                near_before: nth,
+                near_after: nth,
+            }),
             ..el("p", &[], "10 USD")
         };
         assert!(

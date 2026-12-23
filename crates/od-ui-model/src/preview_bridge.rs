@@ -93,6 +93,10 @@ pub struct Override {
     pub tag: String,
     #[serde(default)]
     pub text: String,
+    /// Where its element was in the source when the style was tried; None
+    /// while that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<od_contracts::ElementPlace>,
 }
 
 /// An unsaved override `od:inspect-replay` could not put back: its element

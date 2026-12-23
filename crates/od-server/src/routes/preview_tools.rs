@@ -213,6 +213,7 @@ pub(crate) fn patch_err(err: PatchError) -> ApiErr {
         | PatchError::Ambiguous { .. }
         | PatchError::NotTextOnly
         | PatchError::TextMismatch { .. }
+        | PatchError::Moved
         | PatchError::TagMismatch { .. }
         | PatchError::NoEndTag => {
             ApiErr::new(StatusCode::CONFLICT, ErrorCode::Conflict, err.to_string())
@@ -239,7 +240,7 @@ async fn source_edits(
         .chars()
         .take(120)
         .collect::<String>();
-    let (file, version, previous) = blocking(&state, move |s| {
+    let (file, version, previous, tags) = blocking(&state, move |s| {
         // The drafts' images it puts in the page are the page's before it
         // is written: a release after this deletes none of them.
         let taken = s.take_draft_uploads(&id, &req.claim)?;
@@ -251,6 +252,7 @@ async fn source_edits(
         let made = std::cell::Cell::new(false);
         // An element's HTML may hold slides in another order.
         let follow = crate::slide_follow::follow_slides(None);
+        let tags = std::cell::RefCell::new((String::new(), String::new()));
         let res = s.edit_html_tracked(&id, &req.file, &label, &follow, |html| {
             // Run again on the page an agent wrote meanwhile: only the last
             // run decides whether the page may be written.
@@ -262,18 +264,21 @@ async fn source_edits(
             // false: they are given back at once).
             s.draft_uploads_written(&taken)?;
             made.set(true);
+            *tags.borrow_mut() = (cas::tag_of(html.as_bytes()), cas::tag_of(out.as_bytes()));
             Ok(out)
         });
         if res.is_err() && !made.get() {
             s.give_back_draft_uploads(&id, taken);
         }
-        res
+        res.map(|(file, version, previous)| (file, version, previous, tags.into_inner()))
     })
     .await?;
     Ok(ApiJson(SourceEditResponse {
         file,
         version,
         previous_version_id: Some(previous.id),
+        tag_before: tags.0,
+        tag: tags.1,
     }))
 }
 
