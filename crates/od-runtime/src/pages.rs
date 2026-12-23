@@ -139,13 +139,20 @@ pub fn has_identifier(path: &str) -> bool {
     stem(file_name(path)).contains(|c: char| c.is_ascii_alphanumeric())
 }
 
+/// Whether the block `a` has a name. One with none is meant for no file: all
+/// of them give `artifact.html`, so to refuse it for the one that made that
+/// file would refuse every such answer after it.
+fn is_named(a: &Artifact) -> bool {
+    !words(a.label()).is_empty()
+}
+
 /// Whether the block `a` can be meant for the file `name` (a path, or the
 /// end of one): it is called so in some spelling, or by the identifier made
 /// of that name.
 fn may_mean(a: &Artifact, name: &str) -> bool {
     let (label, ext) = (a.label(), block_extension(name));
     let given = block_extension(label);
-    if ext.is_none() || (ext != block_extension(&a.file_name) && ext != given) {
+    if !is_named(a) || ext.is_none() || (ext != block_extension(&a.file_name) && ext != given) {
         return false;
     }
     let called = words(if given.is_some() { stem(label) } else { label });
@@ -158,7 +165,8 @@ fn may_mean(a: &Artifact, name: &str) -> bool {
 /// Whether the block `a` is called as one that wrote the file `path` before.
 fn wrote_before(a: &Artifact, earlier: &[String], path: &str) -> bool {
     let label = od_contracts::name_key(a.label());
-    block_extension(&a.file_name) == block_extension(path)
+    is_named(a)
+        && block_extension(&a.file_name) == block_extension(path)
         && earlier.iter().any(|e| od_contracts::name_key(e) == label)
 }
 
@@ -185,13 +193,13 @@ impl SentPage {
 
     /// Whether a block with this `identifier`, which gives a file named
     /// `block`, is the new version of this page: only as the request spells
-    /// it, by its identifier or by its path.
+    /// it, by its identifier or by its path, and only as the same type of file.
     #[must_use]
     pub fn is_answered_by(&self, identifier: &str, block: &str) -> bool {
         let given = od_contracts::name_key(identifier.trim());
-        given == od_contracts::name_key(&self.path)
-            || (given == od_contracts::name_key(&self.identifier)
-                && block_extension(block) == block_extension(&self.block_name()))
+        block_extension(block) == block_extension(&self.block_name())
+            && (given == od_contracts::name_key(&self.path)
+                || given == od_contracts::name_key(&self.identifier))
     }
 
     /// Whether `a`, which is not its new version as the request spells it,
@@ -278,6 +286,11 @@ fn listed(paths: &[String]) -> String {
     list
 }
 
+/// What to do when the answer was to be a new page. With no extension the
+/// message names no file to make, and the turn is refused again.
+const NEW_PAGE_ADVICE: &str =
+    "If you asked for a new page, give it another name with its extension, such as contact.html.";
+
 /// Why a page is not replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageRefusal {
@@ -337,18 +350,16 @@ impl PageRefusal {
         match self.code {
             PAGE_TOO_LARGE_CODE => format!(
                 "{page} is too large to send to the model, so Contour did not replace it. Split \
-                 the page, or use a coding agent for it. If you asked for a new page, give it \
-                 another name."
+                 the page, or use a coding agent for it. {NEW_PAGE_ADVICE}"
             ),
             PAGES_TOO_LARGE_CODE => format!(
                 "{page} did not fit in the request beside the other pages, so Contour kept it. \
-                 Ask for one page at a time, and name {page} in your message. If you asked for a \
-                 new page, give it another name."
+                 Ask for one page at a time, and name {page} in your message. {NEW_PAGE_ADVICE}"
             ),
             PAGE_HOLDS_TAG_CODE => format!(
                 "{page} contains the text `<artifact` or `</artifact`, which marks files in an \
-                 answer, so Contour cannot replace it safely. Use a coding agent for it. If you \
-                 asked for a new page, give it another name."
+                 answer, so Contour cannot replace it safely. Use a coding agent for it. \
+                 {NEW_PAGE_ADVICE}"
             ),
             PAGE_NAME_TAKEN_CODE => format!(
                 "The answer is called {page}, which can be a new version of {} or a new page, so \
@@ -366,7 +377,7 @@ impl PageRefusal {
             ),
             PAGE_NOT_SENT_CODE => format!(
                 "The answer would replace {page}, which the model did not see, so Contour kept \
-                 it. Name {page} in your message and send it again."
+                 it. Name {page} in your message and send it again. {NEW_PAGE_ADVICE}"
             ),
             _ => format!(
                 "Contour cannot read {page} to send it to the model, so it did not replace the \
@@ -406,7 +417,7 @@ impl Pages {
     /// request says ([`SentPage::is_answered_by`]). A name that may mean a
     /// file that is there in another way is refused, and the file named: of
     /// the pages the request tells of, then of the whole project. Every other
-    /// block is a new file, under a name no file has.
+    /// block, and one with no name, is a new file, under a name no file has.
     fn target(
         &self,
         root: &Path,
@@ -825,7 +836,7 @@ mod tests {
             std::fs::write(root.join(path), "old").unwrap();
         }
         let made = SentPage {
-            earlier: vec!["Bán hàng".into()],
+            earlier: vec!["Bán hàng".into(), String::new()],
             ..sent("made.html", "made", "old")
         };
         let team = SentPage {
@@ -851,6 +862,7 @@ mod tests {
             }
         };
         let id = |id: &str| format!("<artifact identifier=\"{id}\" type=\"html\">x</artifact>");
+        let css = |id: &str| format!("<artifact identifier=\"{id}\" type=\"css\">x</artifact>");
         let title = |t: &str| format!("<artifact title=\"{t}\" type=\"html\">x</artifact>");
         for (answer, is) in [
             // As the request says.
@@ -886,6 +898,15 @@ mod tests {
             (id("team"), "+ team.html"),
             (id("other"), "+ other.html"),
             (id("style"), "+ style.html"),
+            // By its path, but as another type of file.
+            (
+                css("About Us.html"),
+                "PAGE_NAME_TAKEN About Us.html / About Us.html",
+            ),
+            (css("style.css"), "= style.css"),
+            // With no name: `关于.html` goes by `artifact`, and is not it.
+            (id(""), "+ artifact.html"),
+            (id("--"), "+ artifact.html"),
         ] {
             assert_eq!(judged(&answer, &[]), is, "{answer}");
         }
