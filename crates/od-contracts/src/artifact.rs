@@ -103,18 +103,20 @@ fn attrs(raw: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Byte ranges of fenced code blocks and inline code spans.
-fn code_ranges(text: &str) -> Vec<(usize, usize)> {
+/// Byte ranges of the fenced code blocks and inline code spans of `text`
+/// from `from` on: past a block, as the code in it is no code of the prose.
+fn code_ranges(text: &str, from: usize) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut fence_start: Option<usize> = None;
-    let mut pos = 0;
-    for line in text.split_inclusive('\n') {
+    let mut pos = from;
+    for line in text[from..].split_inclusive('\n') {
         let has_newline = line.ends_with('\n');
         let trimmed = line.trim_end();
-        let is_fence = trimmed.starts_with("```")
-            && trimmed[3..]
-                .chars()
-                .all(|c| c.is_alphanumeric() || "+-_".contains(c));
+        // Any info string (`rust,ignore`, `js title="a"`), but no tag: a
+        // block may start right after the backticks.
+        let is_fence = trimmed
+            .strip_prefix("```")
+            .is_some_and(|info| !info.contains(['`', '<']));
         match fence_start {
             None if is_fence && has_newline => fence_start = Some(pos),
             Some(start) if trimmed == "```" && has_newline => {
@@ -150,6 +152,10 @@ fn code_ranges(text: &str) -> Vec<(usize, usize)> {
         ranges.push((start, text.len()));
     }
     ranges
+}
+
+fn in_ranges(i: usize, ranges: &[(usize, usize)]) -> bool {
+    ranges.iter().any(|(s, e)| i >= *s && i < *e)
 }
 
 fn slug(identifier: &str, title: &str) -> String {
@@ -298,20 +304,19 @@ pub fn blocks(text: &str) -> Blocks {
     if !text.contains(OPEN_TAG) {
         return out;
     }
-    let skip = code_ranges(text);
-    let in_code = |i: usize| skip.iter().any(|(s, e)| i >= *s && i < *e);
-    let real_open = |i: usize| {
+    let mut code = code_ranges(text, 0);
+    let real_open = |i: usize, code: &[(usize, usize)]| {
         text[i + OPEN_TAG.len()..]
             .chars()
             .next()
             .is_some_and(char::is_whitespace)
-            && !in_code(i)
+            && !in_ranges(i, code)
     };
-    let next_open = |from: usize| {
+    let next_open = |from: usize, code: &[(usize, usize)]| {
         let mut cur = from;
         while let Some(off) = text.get(cur..).and_then(|t| t.find(OPEN_TAG)) {
             let i = cur + off;
-            if real_open(i) {
+            if real_open(i, code) {
                 return Some(i);
             }
             cur = i + OPEN_TAG.len();
@@ -320,9 +325,11 @@ pub fn blocks(text: &str) -> Blocks {
     };
     let mut from = 0;
     while out.whole.len() < MAX_BLOCKS {
-        let Some(open) = next_open(from) else { break };
+        let Some(open) = next_open(from, &code) else {
+            break;
+        };
         let after_tag = open + OPEN_TAG.len();
-        let following = next_open(after_tag);
+        let following = next_open(after_tag, &code);
         let Some(open_end) = open_tag_end(text, after_tag) else {
             if following.is_none() && may_be_attrs(&text[after_tag..]) {
                 out.open = Some(OpenBlock {
@@ -364,6 +371,7 @@ pub fn blocks(text: &str) -> Blocks {
         }
         let span = open..close + CLOSE_TAG.len();
         from = span.end;
+        code = code_ranges(text, from);
         let Some(kind) = tag
             .artifact_type(looks_like_html(&text[open_end..close]))
             .map(str::to_owned)
@@ -465,9 +473,10 @@ pub fn replace_blocks<'a>(
 pub fn strip(text: &str) -> Cow<'_, str> {
     let found = blocks(text);
     let mut cuts: Vec<Range<usize>> = found.whole.into_iter().map(|b| b.span).collect();
+    let after = cuts.last().map_or(0, |last| last.end);
     match found.open {
         Some(open) => cuts.push(open.start..text.len()),
-        None => cuts.extend(open_prefix(text).map(|start| start..text.len())),
+        None => cuts.extend(open_prefix(text, after).map(|start| start..text.len())),
     }
     if cuts.is_empty() {
         return text.into();
@@ -492,17 +501,14 @@ pub fn strip(text: &str) -> Cow<'_, str> {
     parts.join("\n\n").into()
 }
 
-/// Where the text ends with only the first characters of `<artifact `
-/// (`<a` could be a link: from `<ar`), outside code.
-fn open_prefix(text: &str) -> Option<usize> {
-    let start = text.rfind('<')?;
+/// Where the text, whose last whole block ends at `after`, ends with only
+/// the first characters of `<artifact ` (`<a` could be a link: from `<ar`),
+/// outside code.
+fn open_prefix(text: &str, after: usize) -> Option<usize> {
+    let start = after + text[after..].rfind('<')?;
     let tail = &text[start..];
-    (tail.len() >= 3
-        && OPEN_TAG.starts_with(tail)
-        && !code_ranges(text)
-            .iter()
-            .any(|(s, e)| start >= *s && start < *e))
-    .then_some(start)
+    (tail.len() >= 3 && OPEN_TAG.starts_with(tail) && !in_ranges(start, &code_ranges(text, after)))
+        .then_some(start)
 }
 
 #[cfg(test)]
@@ -538,6 +544,45 @@ mod tests {
         ] {
             assert_eq!(strip(text), text);
         }
+    }
+
+    /// The fences in a block are its own: whatever they say, and even one
+    /// left open, the next block counts, while it streams too.
+    #[test]
+    fn code_in_a_block_hides_no_block_after_it() {
+        for code in [
+            "```rust,ignore\nx\n```\n",
+            "```js title=\"a\"\nx\n```\n",
+            "```\nx\n",
+            "a ` b\n````md\n```\n",
+        ] {
+            let text = format!(
+                "Hi.\n<artifact identifier=\"notes\" type=\"text/markdown\">{code}</artifact>\n{PAGE}"
+            );
+            let names: Vec<String> = blocks(&text)
+                .whole
+                .into_iter()
+                .map(|b| b.file_name)
+                .collect();
+            assert_eq!(names, ["notes.md", "index.html"], "{code}");
+            let second = text.rfind("<artifact").unwrap_or_default();
+            for end in second + 3..text.len() {
+                let shown = strip(&text[..end]);
+                assert!(!shown.contains('<'), "{code}: {shown:?}");
+            }
+        }
+    }
+
+    /// In the prose, a fence with any info string is code to its end.
+    #[test]
+    fn a_fence_of_any_info_string_is_code() {
+        let sample = "<artifact type=\"html\">no</artifact>";
+        for info in ["rust,ignore", "html title=\"a\"", "{.html}"] {
+            let text = format!("```{info}\n{sample}\n```\n{PAGE}");
+            assert_eq!(blocks(&text).whole.len(), 1, "{info}");
+            assert!(strip(&text).contains(sample), "{info}");
+        }
+        assert_eq!(blocks(&format!("```{sample}\n```\n")).whole.len(), 1);
     }
 
     #[test]
