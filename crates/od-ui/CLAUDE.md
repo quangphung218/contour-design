@@ -59,7 +59,8 @@ those tests' doc comments.
      `::a_draft_of_another_page_is_not_moved_with_the_slides`; e2e `e2e/preview.e2e.mjs` ("deckDraftPage")
 10. A change in the edit panel belongs to its element of its file (#666): another pick, Esc, a file switch or the mode
     off keeps it (`Manual::put_aside`), a late write, read or upload lands on that element, and it is not applied to an
-    element that took the path (`DraftBook::is_for`). Styles tried stay with their file and go with the text the source has.
+    element that took the path: `DraftBook::is_for` reads its name, or its text, attributes and place
+    (`ElementPlace`). While the panel asks (`Manual::doubt`), only `settle` answers. Styles tried stay with their file and go with the text the source has.
     - `../od-ui-studio/src/manual_edit.rs::a_write_that_lands_after_a_switch_cleans_its_own_file_only`,
       `::another_element_keeps_the_change_typed_for_this_one`, `::an_image_lands_on_the_element_it_was_picked_for`,
       `../od-ui-model/src/manual_model.rs::drafts_know_the_element_they_were_typed_for`,
@@ -87,9 +88,11 @@ those tests' doc comments.
       `::a_file_the_agent_wrote_itself_is_not_unsaved`;
       e2e `e2e/byok.e2e.mjs`
 17. A text typed in the page reaches its file once: no reload of the frame while it is typed, on its way, or between two
-    clicks (`StudioCtx::holds_reload`); a frame that goes first hands it over (`rescue_typing`). Source writes and undos
+    clicks (`StudioCtx::holds_reload`); a frame that goes first hands it over (`rescue_typing`), also before its edit
+    key came (`tools_ready` writes it then). Source writes and undos
     go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
-    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving")
+    A failed write shows above what scrolls in the panel, and nothing may move Apply when a field loses the focus.
+    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "early", "tried", "small")
 
 ## Traps
 - A late result (`spawn_then` UI part) closes or opens something only if a token taken at the start still matches,
