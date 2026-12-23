@@ -48,6 +48,14 @@ pub fn post_main(msg: &serde_json::Value) {
     }
 }
 
+/// Gives the live preview frame the focus: the page inside may then focus
+/// one of its elements.
+pub fn focus_main() {
+    if let Some(f) = frame(MAIN_FRAME) {
+        let _ = f.focus();
+    }
+}
+
 pub fn post_thumb(index: u32, msg: &serde_json::Value) {
     if let Some(f) = frame(&format!("iframe[data-thumb=\"{index}\"]")) {
         post(&f, msg);

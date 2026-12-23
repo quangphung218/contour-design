@@ -185,9 +185,11 @@ The middle pane shows the design in a sandboxed iframe. The iframe reloads when 
 - **Comment** mode: pin a comment on an element. Contour attaches it to the next turn.
   The Comments tab shows anchored, stale, and lost comments, with images.
 - **Draw** on top of the preview (pen, box, text, undo/redo).
-- **Manual edit**: a layer tree and the Content, Style, Attributes, and HTML panels write the change back to the source file.
+- **Edit** mode: click an element to change its style, content, attributes, or HTML in a panel. The panel also lists the layers.
+  Double-click a text to type in the page. Contour writes each change back to the source file as a version.
+  You can try styles on more than one element and write them in one step. **Extract CSS** shows them as CSS.
   If an element holds child tags or a script generates it, the edit answers 409 with the reason.
-- **Inspect**, **Tweaks** (controls that the artifact declares), and **palette swap** with 5 presets.
+- **Tweaks** (controls that the artifact declares), and **palette swap** with 5 presets.
 - **Anti-slop lint**: it finds purple gradients, emoji icons, default indigo, and similar patterns.
   The lint also checks the accessibility of the rendered page. In a deck, it checks each slide.
   It checks text contrast, images without `alt`, unnamed buttons, links, and fields, heading order, and small targets.

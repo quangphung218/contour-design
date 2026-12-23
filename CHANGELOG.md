@@ -8,6 +8,10 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Studio: one Edit button replaces Inspect, Edit text and Edit element; click to style an element, double-click text to retype it (#666).
+
 ### Removed
 
 - Studio: the line below the preview with its render size and scale; the zoom button still shows the zoom (#667).

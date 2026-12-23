@@ -34,6 +34,8 @@ struct Entry {
     /// Taken by the claim; the spent id stays until its TTL so a reload
     /// with it gets no new key.
     key: Option<String>,
+    /// The tag of the source the load was given.
+    page: String,
     issued_at: i64,
 }
 
@@ -68,7 +70,8 @@ impl EditKeys {
 
     /// A new key for the first load of `id`; `None` for a bad id or one
     /// already issued (a page fetching its own URL again gets nothing).
-    pub fn issue(&self, project_id: &str, id: &str) -> Option<String> {
+    /// `page`: the tag of the source this load shows.
+    pub fn issue(&self, project_id: &str, id: &str, page: &str) -> Option<String> {
         if !is_edit_key_id(id) {
             return None;
         }
@@ -93,21 +96,23 @@ impl EditKeys {
             Entry {
                 project_id: project_id.to_owned(),
                 key: Some(key.clone()),
+                page: page.to_owned(),
                 issued_at: now,
             },
         );
         Some(key)
     }
 
-    /// The key issued for `id` in `project_id`, once.
-    pub fn claim(&self, project_id: &str, id: &str) -> Option<String> {
+    /// The key issued for `id` in `project_id`, once, and the tag of the
+    /// source that load shows.
+    pub fn claim(&self, project_id: &str, id: &str) -> Option<(String, String)> {
         let now = od_store::now_ms();
         let mut entries = self.lock();
         let entry = entries.get_mut(id)?;
         if entry.project_id != project_id || now.saturating_sub(entry.issued_at) >= self.ttl_ms {
             return None;
         }
-        entry.key.take()
+        Some((entry.key.take()?, entry.page.clone()))
     }
 }
 
@@ -120,26 +125,26 @@ mod tests {
     #[test]
     fn issued_once_and_claimed_once() {
         let keys = EditKeys::default();
-        let key = keys.issue("p1", ID).unwrap();
+        let key = keys.issue("p1", ID, "tag").unwrap();
         assert_eq!(key.len(), 32);
         // The page loading its own URL again gets no key.
-        assert_eq!(keys.issue("p1", ID), None);
+        assert_eq!(keys.issue("p1", ID, "tag"), None);
         assert_eq!(keys.claim("p2", ID), None, "another project");
-        assert_eq!(keys.claim("p1", ID).as_deref(), Some(key.as_str()));
+        assert_eq!(keys.claim("p1", ID), Some((key.clone(), "tag".to_owned())));
         assert_eq!(keys.claim("p1", ID), None);
         // A claimed id stays spent: a reload with it gets no new key.
-        assert_eq!(keys.issue("p1", ID), None);
-        assert_ne!(keys.issue("p1", "load-fedcba9876543210"), Some(key));
+        assert_eq!(keys.issue("p1", ID, "tag"), None);
+        assert_ne!(keys.issue("p1", "load-fedcba9876543210", "tag"), Some(key));
     }
 
     #[test]
     fn bad_ids_and_stale_keys() {
         let keys = EditKeys::default();
         for id in ["short", "has space 0123456789", &"x".repeat(65)] {
-            assert_eq!(keys.issue("p", id), None, "{id}");
+            assert_eq!(keys.issue("p", id, "tag"), None, "{id}");
         }
         let stale = EditKeys::with_ttl(Duration::ZERO);
-        assert!(stale.issue("p", ID).is_some());
+        assert!(stale.issue("p", ID, "tag").is_some());
         assert_eq!(stale.claim("p", ID), None);
     }
 
@@ -147,7 +152,7 @@ mod tests {
     fn bounded() {
         let keys = EditKeys::default();
         for i in 0..MAX_ENTRIES + 10 {
-            assert!(keys.issue("p", &format!("load-{i:016}")).is_some());
+            assert!(keys.issue("p", &format!("load-{i:016}"), "tag").is_some());
         }
         assert_eq!(keys.lock().len(), MAX_ENTRIES);
     }

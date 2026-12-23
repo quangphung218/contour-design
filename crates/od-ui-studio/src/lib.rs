@@ -1,5 +1,5 @@
 //! The Studio of the Contour UI (#581): chat, composer, preview and its
-//! tools, files, comments, Manual edit. It uses only `od-ui-core`, never
+//! tools, files, comments, edit mode. It uses only `od-ui-core`, never
 //! the Library screens, so cargo builds it beside them.
 //! `super::api` and `crate::i18n` keep their paths from `od-ui/src/app`.
 

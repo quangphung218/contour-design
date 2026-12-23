@@ -38,6 +38,13 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
         1,
         "waits 50 ms at a time for the preview's answer to a snapshot, up to SNAPSHOT_WAIT_MS (4 s)",
     ),
+    (
+        "app/preview_tools.rs",
+        "tools_ready",
+        1,
+        "once per text typed before the edit key came: each may hold one reload back until a \
+         double-click ended (`holds_reload`), at most one timer of 700 ms at a time",
+    ),
 ];
 
 /// The raw timer waits.

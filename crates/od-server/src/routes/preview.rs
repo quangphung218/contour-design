@@ -237,7 +237,7 @@ pub(crate) fn scope_base(preview: &Preview, id: &str, dir: &str) -> String {
 async fn with_bridge(
     res: Response,
     base_href: impl FnOnce() -> Option<String>,
-    issue: impl FnOnce() -> Option<String>,
+    issue: impl FnOnce(&[u8]) -> Option<String>,
 ) -> Response {
     if res.status() != StatusCode::OK || !is_html(res.headers()) {
         return res;
@@ -259,8 +259,11 @@ async fn with_bridge(
         Err(err) => return ApiErr::internal(format!("reading HTML: {err}")).into_response(),
     };
     let base_href = base_href();
-    let (html, bridge) = match inject_bridge_keyed(&bytes, base_href.as_deref(), issue().as_deref())
-    {
+    let (html, bridge) = match inject_bridge_keyed(
+        &bytes,
+        base_href.as_deref(),
+        issue(&bytes).as_deref(),
+    ) {
         Ok(html) => (html, "injected"),
         Err(err) => {
             tracing::warn!(error = %err, "bridge injection failed; serving the file with its base only");
@@ -325,8 +328,12 @@ async fn raw_bridge(State(state): State<AppState>, mut req: Request, next: Next)
     // The project's live scope is taken only for a page that gets the
     // bridge: a GET of an id or a file that is not there keeps nothing.
     let base_href = || Some(scope_base(preview, &id, &dir));
-    let res = with_bridge(res, base_href, || {
-        kid.and_then(|kid| preview.edit_keys.issue(&id, &kid))
+    let res = with_bridge(res, base_href, |page| {
+        kid.and_then(|kid| {
+            preview
+                .edit_keys
+                .issue(&id, &kid, &crate::cas::tag_of(page))
+        })
     })
     .await;
     if navigation {
@@ -339,6 +346,8 @@ async fn raw_bridge(State(state): State<AppState>, mut req: Request, next: Next)
 #[derive(Debug, serde::Serialize)]
 pub struct EditKeyResponse {
     key: String,
+    /// The tag of the source this load shows.
+    page: String,
 }
 
 /// The host takes the key its load was given. The origin guard refuses
@@ -347,13 +356,13 @@ pub async fn claim_edit_key(
     Extension(preview): Extension<Preview>,
     Path((id, kid)): Path<(String, String)>,
 ) -> ApiResult<Response> {
-    let key = preview
+    let (key, page) = preview
         .edit_keys
         .claim(&id, &kid)
         .ok_or_else(|| ApiErr::not_found("edit key not found, expired or already taken"))?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
-        ApiJson(EditKeyResponse { key }),
+        ApiJson(EditKeyResponse { key, page }),
     )
         .into_response())
 }
@@ -438,7 +447,7 @@ async fn serve_scoped(
     )
     .await?;
     if bridge {
-        res = with_bridge(res, || None, || None).await;
+        res = with_bridge(res, || None, |_| None).await;
     }
     let headers = res.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

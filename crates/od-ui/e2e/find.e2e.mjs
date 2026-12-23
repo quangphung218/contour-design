@@ -298,16 +298,15 @@ try {
   assert.ok(inView.mark[0] >= inView.text[0] && inView.mark[1] <= inView.text[1], `the match is in the row: ${JSON.stringify(inView)}`);
   await page.locator('.workspace').evaluate((el) => { el.style.gridTemplateColumns = ''; });
 
-  // 13. Find's pick with Manual edit on (review of #570): an element that
+  // 13. Find's pick with edit mode on (review of #570): an element that
   // holds the match is picked; when the source named another element (the
   // answer made to name one here), none is picked, and no "no longer on
   // the page" shows.
   await write('found.html', '<!doctype html><html><body><h2>Team plan</h2><p>Billed every year.</p></body></html>');
   const manualPanel = page.getByTestId('manual-edit-panel');
-  if (!(await page.getByTestId('manual-edit-mode').isVisible().catch(() => false))) await page.getByTestId('edit-menu').click();
-  await page.getByTestId('manual-edit-mode').click();
+  await page.getByTestId('edit-mode').click();
   await manualPanel.waitFor();
-  await until(async () => (await panel.count()) === 1, 'Find still open beside Manual edit');
+  await until(async () => (await panel.count()) === 1, 'Find still open beside the edit panel');
   await page.getByTestId('find-input').fill('Billed every year');
   await until(async () => JSON.stringify(await paths()) === '["found.html"]', 'found.html found');
   await groups.nth(0).getByTestId('find-show').click();

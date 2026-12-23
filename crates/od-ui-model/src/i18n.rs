@@ -886,20 +886,14 @@ messages! {
     CommentFailed => "Could not save the comment: {0}", "Không lưu được bình luận: {0}";
 
     // Studio: preview tools
-    ToolInspect => "Inspect", "Inspect";
-    ToolEditText => "Edit text", "Sửa chữ";
     ToolDraw => "Draw", "Vẽ";
     ToolTweaks => "Tweaks", "Tweaks";
-    InspectHint => "Click an element to inspect its style", "Bấm vào một phần tử để xem style";
-    EditTextHint => "Click a text to edit it. Enter saves, Esc cancels.", "Bấm vào chữ để sửa. Enter để lưu, Esc để huỷ.";
+    EditHint => "Click an element to edit it. Double-click text to retype it.", "Bấm một phần tử để sửa. Bấm đúp vào chữ để gõ lại.";
+    TypingHint => "Type the new text. Enter or Esc saves it.", "Gõ chữ mới. Enter hoặc Esc để lưu.";
     DrawHint => "Draw on the preview, then attach it to the next message", "Vẽ lên preview rồi gửi kèm tin nhắn sau";
-    InspectEmpty => "Pick an element in the preview.", "Chọn một phần tử trong preview.";
-    InspectMissing => "This element is no longer in the page.", "Phần tử này không còn trong trang.";
     ResetProp => "Reset", "Đặt lại";
     ResetAll => "Reset all", "Đặt lại hết";
     ExtractCss => "Extract CSS", "Trích CSS";
-    SaveToSource => "Save to source", "Ghi vào source";
-    NoOverrides => "No unsaved style changes.", "Chưa có thay đổi style nào.";
     UnsavedOverrides => "{0} unsaved style changes", "{0} thay đổi style chưa ghi";
     SavedVersion => "Saved to {0} as v{1}", "Đã ghi vào {0}, thành v{1}";
     SaveFailed => "Could not write to the source: {0}", "Không ghi được vào source: {0}";
@@ -2020,8 +2014,6 @@ messages! {
     RetryWaitsForLink => "Waiting for the connection to Contour", "Đang chờ kết nối lại với Contour";
     WebFontsBlocked => "Web fonts don't load in Contour, so the preview, PDF and PNG use a substitute font; the HTML export loads the original. To make them match, ask the agent to use system fonts.", "Font web không tải được trong Contour nên preview, PDF và PNG dùng font thay thế; file HTML export vẫn tải font gốc. Để các bản giống nhau, nhờ agent chuyển sang font hệ thống.";
     WorkspaceRecovering => "Connection to Contour interrupted. Reconnecting automatically…", "Mất kết nối tới Contour. Đang tự kết nối lại…";
-    ToolManualEdit => "Edit element", "Sửa phần tử";
-    ManualEditHint => "Click an element in the preview or pick a layer, then change it. Each change is saved as a version.", "Bấm một phần tử trên preview hoặc chọn một layer rồi sửa. Mỗi lần sửa được lưu thành một phiên bản.";
     CommentsTab => "All comments", "Mọi bình luận";
     CommentsFilterOpen => "Open", "Đang mở";
     CommentsFilterResolved => "Resolved", "Đã xong";
@@ -2046,6 +2038,9 @@ messages! {
     ManualHidden => "Hidden", "Ẩn";
     ManualEmpty => "Click an element in the preview or pick a layer.", "Bấm một phần tử trên preview hoặc chọn một layer.";
     ManualMissing => "This element is no longer on the page.", "Phần tử này không còn trên trang.";
+    ManualUnapplied => "Not applied yet:", "Chưa áp dụng:";
+    ManualDoubt => "This is not the element you typed for, or its text changed. Nothing is written yet.", "Nháp này gõ cho phần tử khác, hoặc chữ ở đây đã đổi. Chưa ghi gì.";
+    ManualDoubtKeep => "Use it here", "Dùng ở đây";
     ManualTabContent => "Content", "Nội dung";
     ManualTabStyle => "Style", "Kiểu";
     ManualTabAttributes => "Attributes", "Thuộc tính";

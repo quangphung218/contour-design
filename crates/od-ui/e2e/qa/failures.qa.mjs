@@ -186,11 +186,12 @@ test('FAIL-04', 'Comments: a list that could not load says so with Retry, and Re
 
 async function editTitle(page) {
   await frame(page).locator('#title').waitFor();
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   await panel.waitFor();
   await frame(page).locator('#title').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="h1"]')).waitFor();
+  await panel.getByTestId('manual-tab-content').click();
   await panel.getByTestId('manual-text').fill('Tiêu đề mới');
   return panel;
 }
@@ -200,7 +201,7 @@ test('FAIL-05', 'Manual edit: an edit that could not be written keeps the text, 
   const brk = await breakApi(page, (u, r) => u.pathname === projectPath(id, '/source-edits') && r.method() === 'POST');
   const panel = await editTitle(page);
   await panel.getByTestId('manual-apply-content').click();
-  const error = panel.getByTestId('manual-error');
+  const error = page.getByTestId('manual-error');
   await error.waitFor();
   const said = await error.innerText();
   assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Tiêu đề mới', 'the typed text was lost');
@@ -460,9 +461,9 @@ test('FAIL-14', 'Transcript export: a download that failed says so, and the next
 /** Clicks `el` with the Text tool on until it is being edited. */
 async function editInPlace(page, el) {
   await until(async () => {
-    await el.click();
+    await el.dblclick();
     return (await el.getAttribute('contenteditable')) !== null;
-  }, 'the clicked text is editable');
+  }, 'the double-clicked text is editable');
 }
 
 /** Marks the frame's page, so a reload shows as the mark gone. */

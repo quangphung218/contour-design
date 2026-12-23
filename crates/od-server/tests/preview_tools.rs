@@ -85,6 +85,100 @@ async fn lint_posted_html_and_project_files() {
     assert_eq!(missing.status().as_u16(), 404);
 }
 
+/// #666: the preview shows a page, the user starts a change on one of
+/// several elements that read the same, and an agent writes the file.
+#[tokio::test]
+async fn a_change_started_on_an_older_page_is_not_written_to_a_twin() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let card = |n: u32| format!("<div><h2>Card {n}</h2><p>10 USD</p></div>");
+    let page = |cards: &[u32]| {
+        let all: String = cards.iter().map(|n| card(*n)).collect();
+        format!("<!doctype html><html><body>{all}</body></html>")
+    };
+    write(&d, &project, "index.html", &page(&[1, 2, 3])).await;
+    let price = "html > body:nth-of-type(1) > div:nth-of-type(2) > p:nth-of-type(1)";
+    let read = |page: Option<String>| {
+        let (d, project) = (&d, &project);
+        async move {
+            status_and_json(
+                d.post(
+                    &format!("/api/projects/{project}/source-element"),
+                    &json!({"file": "index.html", "selector": price, "page": page}),
+                )
+                .await,
+            )
+            .await
+        }
+    };
+    let (_, el) = read(None).await;
+    assert_eq!(el["place"]["twin"], true, "{el}");
+    let edit = |place: Value| {
+        let (d, project) = (&d, &project);
+        async move {
+            status_and_json(
+                d.post(
+                    &format!("/api/projects/{project}/source-edits"),
+                    &json!({"file": "index.html", "edits": [{
+                        "selector": price, "text": "30 USD", "expectText": "10 USD",
+                        "expectPlace": place,
+                    }]}),
+                )
+                .await,
+            )
+            .await
+        }
+    };
+    write(&d, &project, "index.html", &page(&[0, 1, 2, 3])).await;
+    for place in [el["place"].clone(), Value::Null] {
+        let (status, body) = edit(place).await;
+        assert_eq!(status, 409, "{body}");
+    }
+    write(&d, &project, "index.html", &page(&[1, 2, 3, 4])).await;
+    let (status, done) = edit(el["place"].clone()).await;
+    assert_eq!(status, 200, "{done}");
+    // The place is told only for the page the preview shows.
+    let (_, now) = read(done["tag"].as_str().map(str::to_owned)).await;
+    assert!(now["place"].is_object(), "{now}");
+    let (_, old) = read(done["tagBefore"].as_str().map(str::to_owned)).await;
+    assert!(old["place"].is_null() && old["text"] == "30 USD", "{old}");
+}
+
+/// #675 review 3: a write says where it leaves the elements other changes
+/// are kept for, if they were still the same right before it.
+#[tokio::test]
+async fn a_write_says_where_the_held_elements_are_now() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let html = "<html><body><h2>One</h2><p>10</p><p>10</p></body></html>";
+    write(&d, &project, "index.html", html).await;
+    let at = |step: &str| format!("html > body:nth-of-type(1) > {step}");
+    let post = |route: &str, body: Value| {
+        let (d, url) = (&d, format!("/api/projects/{project}/{route}"));
+        async move { status_and_json(d.post(&url, &body).await).await }
+    };
+    let second = at("p:nth-of-type(2)");
+    let read = json!({"file": "index.html", "selector": second});
+    let (_, el) = post("source-element", read.clone()).await;
+    let mut other = el["place"].clone();
+    other["own"] = json!(1);
+    let (status, done) = post(
+        "source-edits",
+        json!({"file": "index.html",
+            "edits": [{"selector": at("h2:nth-of-type(1)"), "text": "Two"}],
+            "held": [{"selector": second, "place": el["place"]},
+                {"selector": second, "place": other}]}),
+    )
+    .await;
+    assert_eq!(status, 200, "{done}");
+    let (_, now) = post("source-element", read).await;
+    assert_ne!(now["place"], el["place"]);
+    assert_eq!(
+        done["followed"],
+        json!([{"selector": second, "was": el["place"], "now": now["place"]}])
+    );
+}
+
 #[tokio::test]
 async fn source_edits_write_back_as_manual_versions() {
     let d = daemon().await;

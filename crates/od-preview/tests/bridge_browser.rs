@@ -8,7 +8,10 @@
 
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
-use chromiumoxide::cdp::browser_protocol::input::{DispatchKeyEventParams, DispatchKeyEventType};
+use chromiumoxide::cdp::browser_protocol::input::{
+    DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
+    MouseButton,
+};
 use chromiumoxide::layout::Point;
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures_util::StreamExt;
@@ -238,6 +241,25 @@ impl Harness {
 
     async fn click(&self, at: Point) {
         self.step("click", self.page.click(at)).await.unwrap();
+    }
+
+    async fn double_click(&self, at: Point) {
+        for count in [1, 2] {
+            for ty in [
+                DispatchMouseEventType::MousePressed,
+                DispatchMouseEventType::MouseReleased,
+            ] {
+                let cmd = DispatchMouseEventParams::builder()
+                    .r#type(ty)
+                    .x(at.x)
+                    .y(at.y)
+                    .button(MouseButton::Left)
+                    .click_count(count)
+                    .build()
+                    .unwrap();
+                self.execute(cmd).await;
+            }
+        }
     }
 
     async fn execute<C: chromiumoxide::types::Command>(&self, cmd: C) {
@@ -1242,8 +1264,8 @@ async fn reload_loops_are_stopped(h: &Harness) {
 
 /// The artifact's own script cannot learn the edit key, and cannot make the
 /// bridge send it: not by reading the DOM, listening to messages, trapping
-/// assignments on `Object.prototype`, or a synthetic click and Enter. A real
-/// click and Enter send it with the edit.
+/// assignments on `Object.prototype`, or a synthetic double-click and Enter. A
+/// real double-click and Enter send it with the edit.
 async fn edit_key_stays_with_the_bridge(h: &Harness) {
     const KEY: &str = "5ec7e7ab0c1d4e2fa3b4c5d6e7f80912";
     let html = r#"<!doctype html><html><head><script>
@@ -1271,6 +1293,7 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
           parent.postMessage({ type: 'od:text-edit', selector: 'h1', before: 'Hello', text: 'forged', doc: 'index.html' }, '*');
           const h1 = document.querySelector('h1');
           h1.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          h1.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
           h1.textContent = 'forged too';
           h1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
           h1.blur();
@@ -1307,12 +1330,12 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
         json!([[null, "forged"]])
     );
 
-    // A real click on the heading, real typing, a real Enter. Each waits
+    // A real double-click on the heading, real typing, a real Enter. Each waits
     // for the frame to have taken the one before: a key sent while Chrome
     // has not yet moved the focus into the frame goes to the host page
     // (ubuntu CI, runs 47269317759 and 47719667054: no od:text-edit).
     let since = h.msg_count().await;
-    h.click(Point { x: 80.0, y: 60.0 }).await;
+    h.double_click(Point { x: 80.0, y: 60.0 }).await;
     edit_step(h, "test:editing", since, "null").await;
     let since = h.msg_count().await;
     h.execute(chromiumoxide::cdp::browser_protocol::input::InsertTextParams::new("Hi there"))
