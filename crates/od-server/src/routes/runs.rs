@@ -632,7 +632,7 @@ async fn prepare_and_launch(
                     entry.and_then(|m| m.entry_file.as_deref()),
                     &req2,
                     &answers,
-                    // A question goes on without the page it cannot send.
+                    // Ask and Plan write no file: no page stops them.
                     session_mode == od_contracts::SessionMode::Design,
                 )
             } else {
@@ -647,7 +647,9 @@ async fn prepare_and_launch(
                 .filter(|m| m.role != MessageRole::Keep)
                 .map(|m| {
                     let assistant = m.role == MessageRole::Assistant;
-                    let content = if assistant {
+                    let content = if is_api_run && byok_pages::only_said(m) {
+                        format!("[Contour saved no file of this answer.]\n{}", m.content).into()
+                    } else if assistant {
                         // Before the transcript cuts a long message: a cut
                         // block could not be told from prose.
                         od_contracts::artifact::replace_blocks(&m.content, |name| {
@@ -679,7 +681,12 @@ async fn prepare_and_launch(
             let mut turn = prompt::next_steps_block(&next_step_key, req2.locale.as_deref());
             if is_api_run {
                 let key = uuid::Uuid::new_v4().simple().to_string();
-                let block = prompt::api_run_block(&key, &shown.shown(), &shown.not_shown);
+                let block = prompt::api_run_block(
+                    &key,
+                    &shown.shown(),
+                    &shown.not_shown,
+                    session_mode == od_contracts::SessionMode::Design,
+                );
                 turn = format!("{block}\n\n---\n{turn}");
             }
             let full = prompt::compose_user_message(

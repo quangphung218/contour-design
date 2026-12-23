@@ -17,6 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 struct Provider {
     base: String,
     prompts: Arc<Mutex<Vec<String>>>,
+    /// The system prompt of each.
+    systems: Arc<Mutex<Vec<String>>>,
 }
 
 type Before = Box<dyn Fn() + Send>;
@@ -26,6 +28,8 @@ async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&prompts);
+    let systems = Arc::new(Mutex::new(Vec::new()));
+    let seen_systems = Arc::clone(&systems);
     tokio::spawn(async move {
         for (answer, before) in answers {
             let (mut sock, _) = listener.accept().await.unwrap();
@@ -50,6 +54,8 @@ async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
             let body: Value = serde_json::from_slice(&body).unwrap();
             let prompt = body["messages"][1]["content"].as_str().unwrap().to_owned();
             seen.lock().unwrap().push(prompt);
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            seen_systems.lock().unwrap().push(system.to_owned());
             if let Some(before) = before {
                 before();
             }
@@ -63,7 +69,11 @@ async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
             sock.shutdown().await.unwrap();
         }
     });
-    Provider { base, prompts }
+    Provider {
+        base,
+        prompts,
+        systems,
+    }
 }
 
 impl Provider {
@@ -80,6 +90,10 @@ fn block(identifier: &str, html: &str) -> String {
     format!(
         "Done.\n<artifact identifier=\"{identifier}\" type=\"text/html\" title=\"T\">{html}</artifact>"
     )
+}
+
+fn css(identifier: &str, text: &str) -> String {
+    format!("<artifact identifier=\"{identifier}\" type=\"text/css\">{text}</artifact>")
 }
 
 struct Case {
@@ -130,6 +144,12 @@ impl Case {
             .settled_messages(&self.project, &self.conversation)
             .await;
         (run.run_id, events)
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        let path = self.dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
 
     fn page(&self, name: &str) -> String {
@@ -254,13 +274,12 @@ async fn a_page_that_cannot_be_sent_is_never_replaced() {
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "secret");
     assert_eq!(p.asked(), 0, "the provider was not asked");
 
-    // Ask and Plan replace nothing: the question goes through, without it,
-    // and an answer that holds a page all the same writes none.
+    // Ask and Plan replace nothing: the question goes through without it.
     for (n, mode) in ["chat", "plan"].into_iter().enumerate() {
         let (_, events) = c
             .turn("what is this?", json!({ "sessionMode": mode }))
             .await;
-        assert_eq!(refusal(&events).0, "PAGE_UNREADABLE", "{mode}");
+        assert_eq!(end_of(&events)["status"], "succeeded", "{mode}");
         let prompt = p.prompt(n);
         assert!(prompt.contains("could not be shown to you: `index.html`"));
         assert!(!prompt.contains("secret"));
@@ -430,4 +449,213 @@ async fn an_attached_image_is_said_to_be_a_name_only() {
     assert!(prompt.contains("images included, are listed by name only"));
     assert!(!prompt.contains("You can read images attached by the user"));
     assert!(!prompt.contains("absolute path you can read"));
+}
+
+/// Ask and Plan are asked for no page, and one that comes all the same is
+/// not written: the chat keeps the answer, with no file reported. The same
+/// chat in Design writes again.
+#[tokio::test]
+async fn ask_and_plan_write_no_file() {
+    let c = case().await;
+    c.put("index.html", MINE);
+    let both = || {
+        let text = block("index", "<h1>Not asked for</h1>") + &css("theme", "a{}");
+        (text, None)
+    };
+    let p = provider(vec![both(), both(), both()]).await;
+    c.uses(&p).await;
+    for (n, mode) in ["chat", "plan"].into_iter().enumerate() {
+        let (_, events) = c
+            .turn("what is this?", json!({ "sessionMode": mode }))
+            .await;
+        let end = end_of(&events);
+        assert_eq!(end["status"], "succeeded", "{mode}: {end}");
+        assert_eq!(end["artifactPaths"].as_array().map_or(0, Vec::len), 0);
+        assert!(!events.iter().any(|e| e.data["type"] == "tool_use"));
+        assert_eq!(c.page("index.html"), MINE, "{mode}");
+        assert!(!c.dir.join("theme.css").exists(), "{mode}");
+        let system = p.systems.lock().unwrap()[n].clone();
+        assert!(!system.contains("<artifact"), "{mode}: {system}");
+        assert!(system.contains("this turn saves no file"));
+        let prompt = p.prompt(n);
+        assert!(prompt.contains(MINE), "{mode}: the page to talk about");
+        assert!(prompt.contains("do not answer with an `<artifact>` block"));
+        for asked in [
+            "answer with the page in one `<artifact>`",
+            "To change one, answer with the whole file",
+        ] {
+            assert!(!prompt.contains(asked), "{mode}: {asked}");
+        }
+    }
+    let stored = c.d.settled_messages(&c.project, &c.conversation).await;
+    let kept = |m: &&Value| m["content"].as_str().unwrap().contains("Not asked for");
+    assert_eq!(stored.iter().filter(kept).count(), 2, "the chat has both");
+
+    let (_, events) = c.turn("darker", json!({"sessionMode": "design"})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert_eq!(c.page("index.html"), "<h1>Not asked for</h1>");
+    assert_eq!(c.page("theme.css"), "a{}");
+    // "Save the page you showed me": the request still holds it.
+    let prompt = p.prompt(2);
+    assert_eq!(prompt.matches("<h1>Not asked for</h1>").count(), 2);
+    assert!(prompt.contains("[Contour saved no file of this answer.]"));
+    assert!(!prompt.contains("An earlier version of"));
+    let system = p.systems.lock().unwrap()[2].clone();
+    assert!(system.contains("Answer with exactly one <artifact"));
+}
+
+/// A stylesheet that was there first: an answer that would replace it unseen
+/// fails, and doing what the message says, or attaching it, sends it.
+#[tokio::test]
+async fn a_stylesheet_named_or_attached_is_sent_and_replaced() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("style.css", "a{order:1}");
+    let p = provider(vec![
+        (css("style", "a{order:0}"), None),
+        (css("style", "a{order:2}"), None),
+        (css("style", "a{order:3}"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let (_, events) = c.turn("make it darker", json!({})).await;
+    assert_eq!(
+        refusal(&events),
+        ("PAGE_NOT_SENT".into(), json!(["style.css"]))
+    );
+    assert_eq!(c.page("style.css"), "a{order:1}");
+    let (_, events) = c.turn("make it darker in style.css", json!({})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert!(p.prompt(1).contains("\na{order:1}\n"));
+    assert!(
+        p.prompt(1)
+            .contains("File: `style.css`, identifier: `style`, type: `text/css`")
+    );
+    assert_eq!(c.page("style.css"), "a{order:2}");
+
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("style.css", "a{order:1}");
+    let p = provider(vec![(css("style", "a{order:3}"), None)]).await;
+    c.uses(&p).await;
+    let attached = json!({"attachments": ["style.css"]});
+    let (_, events) = c.turn("change the colour", attached).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert!(p.prompt(0).contains("\na{order:1}\n"));
+    assert_eq!(c.page("style.css"), "a{order:3}");
+}
+
+/// Two pages too large to go together: the cause says to ask for one at a
+/// time, and that works.
+#[tokio::test]
+async fn a_page_left_out_for_room_is_sent_when_asked_for_alone() {
+    let c = case().await;
+    let page = |name: &str| format!("<h1>{name}</h1>{}", "x".repeat(160_000));
+    c.put("index.html", &page("Home"));
+    c.put("about.html", &page("About"));
+    let two = block("index", "<h1>New home</h1>") + &block("about", "<h1>Blind</h1>");
+    let p = provider(vec![(two, None), (block("about", "<h1>Seen</h1>"), None)]).await;
+    c.uses(&p).await;
+    let (_, events) = c
+        .turn("change the footer in index.html and about.html", json!({}))
+        .await;
+    assert_eq!(
+        refusal(&events),
+        ("PAGES_TOO_LARGE".into(), json!(["about.html"]))
+    );
+    assert!(
+        p.prompt(0)
+            .contains("could not be shown to you: `about.html`")
+    );
+    assert!(c.page("index.html") == page("Home") && c.page("about.html") == page("About"));
+    let (_, events) = c.turn("change the footer in about.html", json!({})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    assert!(p.prompt(1).contains("<h1>About</h1>"));
+    assert_eq!(c.page("about.html"), "<h1>Seen</h1>");
+}
+
+/// A page name two folders have: the model is sent both with their paths,
+/// and no third file is made, whether both can be sent or not.
+#[tokio::test]
+async fn a_name_in_two_folders_never_makes_a_third_page() {
+    let c = case().await;
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("en/about.html", "<h1>English</h1>");
+    c.put("vi/about.html", "<h1>Vietnamese</h1>");
+    let two = block("en-about", "<h1>E2</h1>") + &block("vi-about", "<h1>V2</h1>");
+    let bare = || block("about", "<h1>Which</h1>");
+    let p = provider(vec![
+        (two, None),
+        (bare(), None),
+        (bare() + &bare(), None),
+        (block("about", "<h1>E3</h1>"), None),
+        (bare(), None),
+        (block("vi-about", "<h1>Blind</h1>"), None),
+    ])
+    .await;
+    c.uses(&p).await;
+    let (_, events) = c.turn("make about.html darker", json!({})).await;
+    assert_eq!(end_of(&events)["status"], "succeeded");
+    let prompt = p.prompt(0);
+    for text in [
+        "File: `en/about.html`, identifier: `en-about`",
+        "File: `vi/about.html`, identifier: `vi-about`",
+        "<h1>English</h1>",
+        "<h1>Vietnamese</h1>",
+    ] {
+        assert!(prompt.contains(text), "{text}");
+    }
+    assert_eq!(c.page("en/about.html"), "<h1>E2</h1>");
+    assert_eq!(c.page("vi/about.html"), "<h1>V2</h1>");
+
+    // Just the name could be either, or a new page: nothing is written, and
+    // the pages are named. By its path, as that message says, one is found.
+    for ask in ["create a new page about.html", "make about.html darker"] {
+        let (_, events) = c.turn(ask, json!({})).await;
+        let pages = json!(["about.html", "en/about.html, vi/about.html"]);
+        assert_eq!(refusal(&events), ("PAGE_NAME_SHARED".into(), pages));
+        assert_eq!(c.page("en/about.html"), "<h1>E2</h1>", "{ask}");
+        assert_eq!(c.page("vi/about.html"), "<h1>V2</h1>", "{ask}");
+        for new in ["about.html", "about-2.html"] {
+            assert!(!c.dir.join(new).exists(), "{ask}: {new}");
+        }
+    }
+    let (_, events) = c.turn("make en/about.html darker", json!({})).await;
+    let end = end_of(&events);
+    assert_eq!(end["status"], "succeeded", "{end}");
+    assert_eq!(c.page("en/about.html"), "<h1>E3</h1>");
+    assert_eq!(c.page("vi/about.html"), "<h1>V2</h1>");
+    let big = "x".repeat(200_001);
+    c.put("en/about.html", &big);
+    c.put("vi/about.html", &big);
+    for page in ["en/about.html", "vi/about.html"] {
+        let (_, events) = c.turn("make about.html darker", json!({})).await;
+        assert_eq!(refusal(&events), ("PAGE_TOO_LARGE".into(), json!([page])));
+    }
+    assert!(
+        p.prompt(4)
+            .contains("could not be shown to you: `en/about.html`, `vi/about.html`")
+    );
+    assert!(!c.dir.join("about.html").exists() && !c.dir.join("vi-about.html").exists());
+}
+
+/// A large page whose name is not that of its block: no `about-us.html`
+/// beside it.
+#[tokio::test]
+async fn a_large_page_is_known_by_the_name_of_its_block() {
+    let c = case().await;
+    let big = "x".repeat(200_001);
+    c.put("index.html", "<h1>Home</h1>");
+    c.put("About Us.html", &big);
+    let p = provider(vec![(block("about-us", "<h1>Blind</h1>"), None)]).await;
+    c.uses(&p).await;
+    let (_, events) = c
+        .turn("use the footer of index.html in About Us.html", json!({}))
+        .await;
+    assert_eq!(
+        refusal(&events),
+        ("PAGE_TOO_LARGE".into(), json!(["About Us.html"]))
+    );
+    assert_eq!(c.page("About Us.html"), big);
+    assert!(!c.dir.join("about-us.html").exists());
 }

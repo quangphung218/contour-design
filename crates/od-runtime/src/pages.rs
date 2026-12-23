@@ -6,7 +6,8 @@
 
 use crate::artifact::Artifact;
 use od_contracts::{
-    PAGE_CHANGED_CODE, PAGE_NOT_SENT_CODE, PAGE_TOO_LARGE_CODE, PAGE_UNREADABLE_CODE,
+    PAGE_CHANGED_CODE, PAGE_NAME_SHARED_CODE, PAGE_NOT_SENT_CODE, PAGE_TOO_LARGE_CODE,
+    PAGE_UNREADABLE_CODE, PAGES_TOO_LARGE_CODE,
 };
 use od_fs::at::Dir;
 use od_fs::nofollow::{TreeError, read_file_under};
@@ -58,6 +59,9 @@ pub struct SentPage {
     pub identifier: String,
     /// The file name that block gets ([`od_contracts::artifact`]).
     pub block_name: String,
+    /// The file name of a block called just as the page is, when that can
+    /// mean no other (`about.html` for `en/about.html`, sent as `en-about`).
+    pub also: Option<String>,
     pub text: String,
 }
 
@@ -65,10 +69,57 @@ impl SentPage {
     /// Whether `a` is a new version of this page: by its identifier, or by
     /// the page's own path, which a model may give in its place.
     fn is_answered_by(&self, a: &Artifact) -> bool {
-        self.block_name == a.file_name
-            || od_contracts::name_key(a.identifier.trim()) == od_contracts::name_key(&self.path)
+        self.block_name == a.file_name || names_path(a, &self.path)
     }
 }
+
+/// Whether `a` gives a page's path as its identifier.
+fn names_path(a: &Artifact, path: &str) -> bool {
+    od_contracts::name_key(a.identifier.trim()) == od_contracts::name_key(path)
+}
+
+/// A page the request says it could not show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsentPage {
+    pub refusal: PageRefusal,
+    /// The file names a block meant for it may get: the model has no
+    /// identifier for it, so it makes one up from the page's name.
+    pub block_names: Vec<String>,
+}
+
+impl UnsentPage {
+    fn is_answered_by(&self, a: &Artifact) -> bool {
+        self.block_names.contains(&a.file_name) || names_path(a, &self.refusal.path)
+    }
+}
+
+/// A name several pages in folders have, and the request was about: a block
+/// called just so could be a new version of any of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedName {
+    /// The name of the pages (`about.html`).
+    pub name: String,
+    /// The file name a block of that name gets.
+    pub block_name: String,
+    pub paths: Vec<String>,
+}
+
+impl SharedName {
+    fn is_answered_by(&self, a: &Artifact) -> bool {
+        self.block_name == a.file_name || names_path(a, &self.name)
+    }
+
+    fn refusal(&self) -> PageRefusal {
+        PageRefusal {
+            code: PAGE_NAME_SHARED_CODE,
+            path: self.name.clone(),
+            paths: self.paths.clone(),
+        }
+    }
+}
+
+/// Paths a refusal lists.
+const MAX_LISTED: usize = 5;
 
 /// Why a page is not replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +128,8 @@ pub struct PageRefusal {
     pub code: &'static str,
     /// The page.
     pub path: String,
+    /// The pages called `path`, when it is a [`SharedName`].
+    pub paths: Vec<String>,
 }
 
 impl PageRefusal {
@@ -92,7 +145,22 @@ impl PageRefusal {
         Some(Self {
             code,
             path: path.to_owned(),
+            paths: Vec::new(),
         })
+    }
+
+    /// `error.params`: the page, then those of a shared name.
+    #[must_use]
+    pub fn params(&self) -> Vec<String> {
+        let mut out = vec![self.path.clone()];
+        if !self.paths.is_empty() {
+            let mut list = self.paths[..self.paths.len().min(MAX_LISTED)].join(", ");
+            if self.paths.len() > MAX_LISTED {
+                list.push_str(", …");
+            }
+            out.push(list);
+        }
+        out
     }
 
     /// The refusal in English (the CLI, the log); the UI words `code`.
@@ -103,6 +171,15 @@ impl PageRefusal {
             PAGE_TOO_LARGE_CODE => format!(
                 "{page} is too large to send to the model, so Contour did not replace it. Split \
                  the page, or use a coding agent for it."
+            ),
+            PAGES_TOO_LARGE_CODE => format!(
+                "{page} did not fit in the request beside the other pages, so Contour kept it. \
+                 Ask for one page at a time, and name {page} in your message."
+            ),
+            PAGE_NAME_SHARED_CODE => format!(
+                "Several pages are called {page}: {}. The answer did not say which one it is, so \
+                 Contour changed none. Name one by its path, or give a new page another name.",
+                self.params().pop().unwrap_or_default()
             ),
             PAGE_CHANGED_CODE => format!(
                 "{page} changed while the model answered, so Contour kept your version. Retry to \
@@ -126,10 +203,14 @@ pub struct Pages {
     pub sent: Vec<SentPage>,
     /// Pages the request says it could not show: an answer that would
     /// replace one ends with that cause.
-    pub unsent: Vec<PageRefusal>,
+    pub unsent: Vec<UnsentPage>,
+    /// Names an answer must not use alone.
+    pub shared: Vec<SharedName>,
     /// The page the request is about cannot be sent: the run ends before
     /// it asks the provider.
     pub refused: Option<PageRefusal>,
+    /// An Ask or Plan turn: its answer writes no file.
+    pub read_only: bool,
 }
 
 /// Why an answer was not written.
@@ -183,6 +264,7 @@ impl Staged<'_> {
         WriteError::Refused(PageRefusal {
             code,
             path: self.rel.clone(),
+            paths: Vec::new(),
         })
     }
 
@@ -216,7 +298,8 @@ impl Staged<'_> {
 /// Writes each artifact into the project folder `root`: over a page only
 /// while it holds what the model was sent, else as a new file. Every file
 /// is ready and checked before the first one is put in place, whole, by a
-/// rename. Returns the paths written, project-relative.
+/// rename. Returns the paths written, project-relative: none for a turn
+/// that is [`Pages::read_only`].
 ///
 /// Not through `od_store::files`: what that writes is the app's, and
 /// "Undo this turn" leaves it; this is the turn's own work.
@@ -230,6 +313,9 @@ pub fn write(
     artifacts: &[Artifact],
     pages: &Pages,
 ) -> Result<Vec<String>, WriteError> {
+    if pages.read_only {
+        return Ok(Vec::new());
+    }
     let mut staged = stage(root, artifacts, pages)?;
     for one in &staged {
         one.check(root)?;
@@ -248,15 +334,32 @@ fn stage<'a>(
 ) -> Result<Vec<Staged<'a>>, WriteError> {
     let mut staged = Vec::with_capacity(artifacts.len());
     for a in artifacts {
-        let page = pages
-            .sent
-            .iter()
-            .find(|p| p.is_answered_by(a) && !staged.iter().any(|s: &Staged<'_>| s.rel == p.path));
+        let left = |p: &&SentPage| !staged.iter().any(|s: &Staged<'_>| s.rel == p.path);
+        let mut sent = pages.sent.iter().filter(left);
+        let mut called = pages.sent.iter().filter(left);
+        let page = sent
+            .find(|p| p.is_answered_by(a))
+            .or_else(|| called.find(|p| p.also.as_ref() == Some(&a.file_name)));
         let rel = page.map_or_else(
             // `Index.html` there is the page `index.html` would replace.
             || od_store::paths::as_on_disk(root, &a.file_name),
             |p| p.path.clone(),
         );
+        if page.is_none()
+            && let Some(shared) = pages.shared.iter().find(|s| s.is_answered_by(a))
+        {
+            return Err(WriteError::Refused(shared.refusal()));
+        }
+        let mut unsent = pages.unsent.iter();
+        let unsent = if page.is_some() || std::fs::symlink_metadata(root.join(&rel)).is_ok() {
+            unsent.find(|u| u.refusal.path == rel)
+        } else if let Some(meant) = unsent.find(|u| u.is_answered_by(a)) {
+            // `about-us` is a new version of `About Us.html`, which it was
+            // not shown: no new file beside that page.
+            return Err(WriteError::Refused(meant.refusal.clone()));
+        } else {
+            None
+        };
         let (dir, name) = Dir::parent_of(root, Path::new(&rel))?;
         let name = name.to_owned();
         let tmp = OsString::from(format!(".od-tmp-{}", uuid::Uuid::new_v4().simple()));
@@ -267,7 +370,6 @@ fn stage<'a>(
         if old.as_ref().is_some_and(std::fs::Permissions::readonly) {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
         }
-        let unsent = pages.unsent.iter().find(|u| u.path == rel);
         let mut file = dir.new_file(&tmp)?;
         let one = Staged {
             dir,
@@ -275,7 +377,7 @@ fn stage<'a>(
             name,
             rel,
             was: page.map(|p| p.text.as_str()),
-            unsent: unsent.map_or(PAGE_NOT_SENT_CODE, |u| u.code),
+            unsent: unsent.map_or(PAGE_NOT_SENT_CODE, |u| u.refusal.code),
             placed: false,
         };
         file.write_all(a.content.as_bytes())?;
@@ -312,6 +414,7 @@ mod tests {
             path: path.into(),
             identifier: identifier.into(),
             block_name: format!("{identifier}.html"),
+            also: None,
             text: text.into(),
         }
     }
@@ -365,13 +468,115 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("ref.html"), "mine").unwrap();
         let pages = Pages {
-            unsent: PageRefusal::of("ref.html", &PageRead::TooLarge)
-                .into_iter()
-                .collect(),
+            unsent: vec![unsent("ref.html", &[])],
             ..Pages::default()
         };
         let res = super::write(tmp.path(), &page("ref", "blind"), &pages);
         assert_eq!(code(res), PAGE_TOO_LARGE_CODE);
+    }
+
+    fn unsent(path: &str, block_names: &[&str]) -> UnsentPage {
+        UnsentPage {
+            refusal: PageRefusal::of(path, &PageRead::TooLarge).unwrap(),
+            block_names: block_names.iter().map(|n| (*n).to_owned()).collect(),
+        }
+    }
+
+    /// A block meant for a page that was not sent makes no file beside it,
+    /// by the name a block of it would get or by its path; a page of its
+    /// own is made, and one that is there is judged as itself.
+    #[test]
+    fn an_answer_for_a_page_not_sent_makes_no_new_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("About Us.html"), "mine").unwrap();
+        let pages = Pages {
+            unsent: vec![
+                unsent("About Us.html", &["about-us.html"]),
+                unsent("vi/team.html", &["team.html", "vi-team.html"]),
+            ],
+            ..Pages::default()
+        };
+        let put = |id: &str| super::write(root, &page(id, "blind"), &pages);
+        for (id, path) in [
+            ("about-us", "About Us.html"),
+            ("About Us.html", "About Us.html"),
+            ("team", "vi/team.html"),
+            ("vi-team", "vi/team.html"),
+            ("vi/team.html", "vi/team.html"),
+        ] {
+            match put(id) {
+                Err(WriteError::Refused(r)) => {
+                    assert_eq!((r.code, &*r.path), (PAGE_TOO_LARGE_CODE, path), "{id}");
+                }
+                other => panic!("{id}: {other:?}"),
+            }
+        }
+        assert_eq!(names(root), ["About Us.html"]);
+        assert_eq!(put("contact").unwrap(), ["contact.html"]);
+        std::fs::write(root.join("team.html"), "another").unwrap();
+        assert_eq!(code(put("team")), PAGE_NOT_SENT_CODE);
+    }
+
+    /// Just the page's name, which no other sent page's identifier is.
+    #[test]
+    fn a_page_is_also_known_by_its_own_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["en", "x"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("about.html"), "old").unwrap();
+        }
+        let mut en = sent("en/about.html", "en-about", "old");
+        en.also = Some("about.html".into());
+        let put = |sent: &[SentPage]| write(root, &page("about", "new"), sent).unwrap();
+        // Given to another page as its identifier: that one.
+        let other = sent("x/about.html", "about", "old");
+        assert_eq!(put(&[en.clone(), other]), ["x/about.html"]);
+        assert_eq!(put(&[en]), ["en/about.html"]);
+        assert_eq!(names(root), ["en", "x"]);
+    }
+
+    /// The pages are named, five of them at most.
+    #[test]
+    fn a_name_several_pages_have_is_no_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = ["de", "en", "fr", "ja", "ko", "vi"];
+        let pages = Pages {
+            shared: vec![SharedName {
+                name: "About Us.html".into(),
+                block_name: "about-us.html".into(),
+                paths: folders.map(|f| format!("{f}/About Us.html")).to_vec(),
+            }],
+            ..Pages::default()
+        };
+        for id in ["about-us", "about us.html"] {
+            match super::write(tmp.path(), &page(id, "which"), &pages) {
+                Err(WriteError::Refused(r)) => {
+                    assert_eq!(r.code, PAGE_NAME_SHARED_CODE);
+                    let [name, list] = &r.params()[..] else {
+                        panic!("{:?}", r.params());
+                    };
+                    assert_eq!(name, "About Us.html");
+                    assert!(list.starts_with("de/About Us.html, en/"), "{list}");
+                    assert!(list.ends_with("ko/About Us.html, …"), "{list}");
+                    assert!(r.message().contains(list));
+                }
+                other => panic!("{id}: {other:?}"),
+            }
+        }
+        assert!(names(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_read_only_turn_writes_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pages = Pages {
+            read_only: true,
+            ..Pages::default()
+        };
+        let wrote = super::write(tmp.path(), &page("index", "new"), &pages).unwrap();
+        assert!(wrote.is_empty() && names(tmp.path()).is_empty());
     }
 
     fn code(res: Result<Vec<String>, WriteError>) -> &'static str {

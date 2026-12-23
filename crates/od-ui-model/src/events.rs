@@ -57,6 +57,11 @@ fn error_text(code: Option<&str>, params: &[String], message: String) -> String 
         Some(od_contracts::OUTPUT_LIMIT_CODE) => t(T::RunOutputLimit).to_owned(),
         Some(od_contracts::REPLY_CUT_CODE) => t(T::RunReplyCut).to_owned(),
         Some(od_contracts::PAGE_TOO_LARGE_CODE) => page(T::RunPageTooLarge),
+        Some(od_contracts::PAGES_TOO_LARGE_CODE) => page(T::RunPagesTooLarge),
+        Some(od_contracts::PAGE_NAME_SHARED_CODE) => match params {
+            [name, pages] => tf(T::RunPageNameShared, &[name, pages]),
+            _ => message,
+        },
         Some(od_contracts::PAGE_UNREADABLE_CODE) => page(T::RunPageUnreadable),
         Some(od_contracts::PAGE_CHANGED_CODE) => page(T::RunPageChanged),
         Some(od_contracts::PAGE_NOT_SENT_CODE) => page(T::RunPageNotSent),
@@ -177,12 +182,32 @@ mod tests {
     /// #659, #660: the same words live (`error`, `end`) and from the log of
     /// a turn reopened, in the user's language; the file is named.
     #[test]
+    fn a_shared_name_is_said_with_its_pages() {
+        use crate::i18n::{T, tf};
+        let error = |params: &str| {
+            decode_frame(
+                "error",
+                &format!(r#"{{"message":"raw","code":"PAGE_NAME_SHARED","params":{params}}}"#),
+            )
+        };
+        assert_eq!(
+            error(r#"["a.html","en/a.html, vi/a.html"]"#),
+            RunFrame::Error(tf(
+                T::RunPageNameShared,
+                &["a.html", "en/a.html, vi/a.html"]
+            ))
+        );
+        assert_eq!(error(r#"["a.html"]"#), RunFrame::Error("raw".into()));
+    }
+
+    #[test]
     fn a_coded_error_is_worded_for_the_user() {
         use crate::i18n::{T, t, tf};
         let cases = [
             ("OUTPUT_LIMIT", t(T::RunOutputLimit).to_owned()),
             ("REPLY_CUT", t(T::RunReplyCut).to_owned()),
             ("PAGE_TOO_LARGE", tf(T::RunPageTooLarge, &["a.html"])),
+            ("PAGES_TOO_LARGE", tf(T::RunPagesTooLarge, &["a.html"])),
             ("PAGE_UNREADABLE", tf(T::RunPageUnreadable, &["a.html"])),
             ("PAGE_CHANGED", tf(T::RunPageChanged, &["a.html"])),
             ("PAGE_NOT_SENT", tf(T::RunPageNotSent, &["a.html"])),

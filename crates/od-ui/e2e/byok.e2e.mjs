@@ -3,7 +3,8 @@
 // in the chat: while it streams, once it is written, and after a reload. A
 // page changed by hand is what the next request holds. An answer cut at the
 // output limit is a failed turn that says why, in English and Vietnamese,
-// and Retry sends it again. Every request leaving loopback is blocked and
+// and Retry sends it again. An Ask turn saves no file: a page in its answer
+// is offered as not saved. Every request leaving loopback is blocked and
 // fails the test.
 //
 // Port: OD_E2E_PORT + 31 (or OD_E2E_BYOK_PORT). Run through ./run.sh.
@@ -188,6 +189,26 @@ try {
   }
   assert.equal(await raw(), big, 'the page stays');
   assert.equal(prompts.length, 4, 'the provider was not asked');
+
+  log('5. a page in the answer of an Ask turn is not saved, and the chat says so');
+  assert.ok((await fetch(`${BASE}/api/projects/${project.id}/files`, json({ name: 'index.html', content: html('Kept'), overwrite: true }))).ok);
+  await config({ locale: 'en' });
+  await open();
+  const mode = page.getByTestId('session-mode');
+  await page.getByTestId('mode-picker').click();
+  await mode.locator('[data-mode="chat"]').click();
+  await mode.locator('[role="menu"]').waitFor({ state: 'detached' });
+  const before = await assistant.count();
+  answers.push({ parts: ['It is a shop page.\n\n', HEAD, html('Asked'), '</artifact>'], finish: 'stop' });
+  await send('what is this page?');
+  for (const when of ['live', 'after a reload']) {
+    await state(before + 1, 'succeeded');
+    await noMarkup(`of an Ask turn ${when}`);
+    assert.match(await assistant.last().innerText(), /It is a shop page\./, `the answer ${when}`);
+    assert.match(await assistant.last().getByTestId('unsaved-file').locator('summary').innerText(), /Not saved: index\.html/, `the notice ${when}`);
+    if (when === 'live') await open();
+  }
+  assert.equal(await raw(), html('Kept'), 'the page stays');
 
   assert.deepEqual(external, [], 'nothing leaves loopback');
   assert.deepEqual(pageErrors, []);

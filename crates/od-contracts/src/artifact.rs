@@ -387,11 +387,35 @@ pub fn blocks(text: &str) -> Blocks {
 /// (`page.htm` → `html`); `None` when no block makes such a file.
 #[must_use]
 pub fn block_extension(name: &str) -> Option<&'static str> {
-    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
-    match ext.as_str() {
+    extension_of(name.rsplit_once('.')?.1)
+}
+
+fn extension_of(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
         "htm" => Some("html"),
         ext => extension(ext),
     }
+}
+
+/// Whether `text` holds the name of a file a block can make
+/// ([`block_extension`]), or only its end (`.css`).
+#[must_use]
+pub fn may_name_a_file(text: &str) -> bool {
+    text.split('.').skip(1).any(|rest| {
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric());
+        extension_of(&rest[..end.unwrap_or(rest.len())]).is_some()
+    })
+}
+
+/// The `type` a block needs to replace a file named `name`.
+#[must_use]
+pub fn block_type(name: &str) -> Option<&'static str> {
+    Some(match block_extension(name)? {
+        "css" => "text/css",
+        "svg" => "image/svg+xml",
+        "md" => "text/markdown",
+        _ => "text/html",
+    })
 }
 
 /// The identifier a block needs for its file to be named after `stem`
@@ -544,5 +568,31 @@ mod tests {
         let cut = &PAGE[..PAGE.find("</h1>").unwrap_or_default()];
         assert_eq!(replace_blocks(cut, with), "Here it is.\n\n[index.html]");
         assert_eq!(replace_blocks(PAGE, |_| None), PAGE);
+    }
+
+    #[test]
+    fn a_text_names_a_file_by_its_extension() {
+        for text in [
+            "style.css",
+            "make A.HTML, dark",
+            "把team.htm改",
+            "x.svg.",
+            "`a.md`",
+        ] {
+            assert!(may_name_a_file(text), "{text}");
+        }
+        for text in ["darker. Now", "logo.png", "css", "a.html5", ""] {
+            assert!(!may_name_a_file(text), "{text}");
+        }
+        for (name, kind) in [
+            ("a.htm", Some("text/html")),
+            ("a.CSS", Some("text/css")),
+            ("a.svg", Some("image/svg+xml")),
+            ("a.markdown", Some("text/markdown")),
+            ("a.png", None),
+        ] {
+            assert_eq!(block_type(name), kind, "{name}");
+            assert_eq!(kind.and_then(extension), block_extension(name), "{name}");
+        }
     }
 }
