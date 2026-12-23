@@ -53,6 +53,7 @@ async fn api_key_is_not_sent_to_a_redirect_target() {
                 },
                 model: None,
                 prompt: "hi".into(),
+                read_only: false,
             },
             tx,
         )

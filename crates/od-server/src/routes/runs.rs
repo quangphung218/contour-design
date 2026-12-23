@@ -631,12 +631,19 @@ async fn prepare_and_launch(
                     &root,
                     entry.and_then(|m| m.entry_file.as_deref()),
                     &req2,
+                    &prior,
                     &answers,
-                    // A question goes on without the page it cannot send.
+                    // Ask and Plan write no file: no page stops them.
                     session_mode == od_contracts::SessionMode::Design,
                 )
             } else {
                 byok_pages::TurnPages::default()
+            };
+            let unsaved = if is_api_run {
+                let sent = shown.pages.sent.iter();
+                byok_pages::said(&prior, &answers, sent.map(|p| p.text.len()).sum())
+            } else {
+                byok_pages::Said::default()
             };
             // A keep turn's row (#602) is no agent's turn and tells the
             // agent nothing: as after an undo, it reads the files as they
@@ -647,11 +654,13 @@ async fn prepare_and_launch(
                 .filter(|m| m.role != MessageRole::Keep)
                 .map(|m| {
                     let assistant = m.role == MessageRole::Assistant;
-                    let content = if assistant {
+                    let content = if let Some(told) = unsaved.told(m) {
+                        told.into()
+                    } else if assistant {
                         // Before the transcript cuts a long message: a cut
                         // block could not be told from prose.
-                        od_contracts::artifact::replace_blocks(&m.content, |name| {
-                            let page = shown.of_block(&answers, &m.id, name)?;
+                        od_contracts::artifact::replace_blocks(&m.content, |name, label| {
+                            let page = shown.of_block(&answers, &m.id, name, label)?;
                             Some(format!("[An earlier version of {page} was here.]"))
                         })
                     } else {
@@ -679,7 +688,14 @@ async fn prepare_and_launch(
             let mut turn = prompt::next_steps_block(&next_step_key, req2.locale.as_deref());
             if is_api_run {
                 let key = uuid::Uuid::new_v4().simple().to_string();
-                let block = prompt::api_run_block(&key, &shown.shown(), &shown.not_shown);
+                let run = prompt::ApiRun {
+                    pages: &shown.shown(),
+                    not_shown: &shown.not_shown,
+                    taken: &shown.taken(),
+                    said: &unsaved.pages,
+                    writes: session_mode == od_contracts::SessionMode::Design,
+                };
+                let block = prompt::api_run_block(&key, &run);
                 turn = format!("{block}\n\n---\n{turn}");
             }
             let full = prompt::compose_user_message(

@@ -143,11 +143,25 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
 25. An API-key turn's request holds the pages it may replace as they are on the disk now, each once
     (`src/routes/byok_pages.rs`, #659): earlier versions leave the transcript, never the stored message. The files
     earlier answers wrote come from their `artifact-<n>` calls, never from the block's name (`about-us` wrote
-    `About Us.html`); a page named in the message is compared by `name_key`, in any folder. A Design turn ends before
-    the provider is asked only when the page it would replace cannot be sent, or none can; any other goes unsent.
+    `About Us.html`); a file named in the message is compared by `name_key`, in any folder, and a name several folders
+    have means all of them: each goes by its path. A page in a folder that the user gives this turn never goes by just
+    its name: that could be a new page, so an answer with it alone writes nothing, and the prompt says it is taken
+    (`names`, `TurnPages::taken`). What the user gave since an answer last wrote a file is given still (`given_before`).
+    Every file a block can make is sent alike (HTML, CSS, SVG, Markdown). A Design turn ends
+    before the provider is asked only when the page it would replace cannot be sent, or none can; any other goes
+    unsent, with a cause whose advice works when followed. Ask and Plan are asked for no page and write none; a block
+    they held goes whole beside the files, not in the transcript (it cuts a long message), until it is saved (`said`), within
+    the same limits. A file that holds an `<artifact` tag goes unsent to a Design turn: given back, it would be cut.
     - `tests/byok_pages.rs::a_page_changed_by_hand_since_the_last_turn_is_sent_as_it_is_now`,
       `::a_page_that_cannot_be_sent_is_never_replaced`, `::a_page_and_its_stylesheet_are_replaced_together`,
-      `::the_next_turn_finds_the_page_the_last_one_wrote`, `::a_large_page_to_look_at_does_not_stop_the_turn`
+      `::the_next_turn_finds_the_page_the_last_one_wrote`, `::a_large_page_to_look_at_does_not_stop_the_turn`,
+      `::a_stylesheet_named_or_attached_is_sent_and_replaced`, `::a_page_left_out_for_room_is_sent_when_asked_for_alone`,
+      `::a_name_in_two_folders_never_makes_a_third_page`, `::a_new_page_never_replaces_one_in_a_folder`,
+      `::a_name_that_may_mean_a_page_in_a_folder_is_refused`, `::ask_and_plan_write_no_file`,
+      `::a_long_page_shown_in_ask_is_whole_in_the_next_request`,
+      `::a_page_given_before_an_answer_that_saved_nothing_is_still_sent`, `::a_page_answered_twice_is_kept`,
+      `::a_block_called_as_a_page_not_sent_makes_no_second_page`, `::a_file_that_holds_an_artifact_tag_is_never_cut`,
+      `::the_name_alone_of_a_page_of_another_script_in_a_folder`
 
 ## Traps
 - A refusal the user reads gets its own `ErrorCode` and `params` (`ApiErr::with`); the UI words it. A plain

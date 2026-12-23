@@ -1131,6 +1131,7 @@ impl RunEngine {
                 config,
                 model: spec.model.clone(),
                 prompt: prompt.to_owned(),
+                read_only: spec.pages.read_only,
             },
             tx,
         ));
@@ -1533,7 +1534,7 @@ impl Cause {
     fn page(refusal: &PageRefusal) -> Self {
         Self {
             code: Some(refusal.code.to_owned()),
-            params: vec![refusal.path.clone()],
+            params: refusal.params(),
         }
     }
 

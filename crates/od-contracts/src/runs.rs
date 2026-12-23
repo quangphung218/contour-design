@@ -204,11 +204,27 @@ pub const OUTPUT_LIMIT_CODE: &str = "OUTPUT_LIMIT";
 pub const REPLY_CUT_CODE: &str = "REPLY_CUT";
 
 /// `error.code` of an API-key run that would replace a page too large to
-/// send to the model (#659); `params`: the page. So are the three below.
+/// send to the model (#659); `params`: the page. So are the five below.
 pub const PAGE_TOO_LARGE_CODE: &str = "PAGE_TOO_LARGE";
+
+/// The page did not fit in the request beside the others; it does alone.
+pub const PAGES_TOO_LARGE_CODE: &str = "PAGES_TOO_LARGE";
 
 /// The page cannot be read (a link, no permission, not UTF-8 text).
 pub const PAGE_UNREADABLE_CODE: &str = "PAGE_UNREADABLE";
+
+/// The page holds the tag that ends a file in an answer: given back, it
+/// would be cut there.
+pub const PAGE_HOLDS_TAG_CODE: &str = "PAGE_HOLDS_TAG";
+
+/// The answer names a page by a name several of those sent have; `params`:
+/// the name, the pages.
+pub const PAGE_NAME_SHARED_CODE: &str = "PAGE_NAME_SHARED";
+
+/// The answer gives a name that may mean a page the model was sent, but not
+/// as the request spells it: a new version of it, or a new page; `params`:
+/// the name, the page.
+pub const PAGE_NAME_TAKEN_CODE: &str = "PAGE_NAME_TAKEN";
 
 /// The page changed while the model answered.
 pub const PAGE_CHANGED_CODE: &str = "PAGE_CHANGED";

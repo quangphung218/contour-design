@@ -359,7 +359,8 @@ If you have no agent CLI, pick **API key (BYOK)**. The daemon then calls one of 
 - An OpenAI-compatible `chat/completions` endpoint.
 - Azure OpenAI.
 
-The model has no tools and returns one HTML file.
+The model has no tools and returns one HTML file. To change a CSS, SVG or Markdown file, name it in the message or attach it.
+In Ask and Plan mode, Contour saves no file from the answer.
 
 ```bash
 curl -s -X PUT http://127.0.0.1:7456/api/app-config \
