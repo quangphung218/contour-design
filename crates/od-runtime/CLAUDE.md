@@ -79,8 +79,9 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    `LaunchSpec::pages` says what was sent, or that the run must end before the provider is asked. Every block is checked
    before the first is written, and again right before its rename. One function, `Pages::target`, says what a block is.
    It replaces a page only when its identifier, as the answer wrote it, is the one the request gave or the page's path
-   (`SentPage::is_answered_by`). One that may mean a file that is there in another way (`may_mean`: a title, another
-   spelling, a page of the project not sent, a page answered twice) is refused and names the file. So is just the name
+   (`SentPage::is_answered_by`), and its type is that of the page's file. A block with no name is always a new file.
+   One that may mean a file that is there in another way (`may_mean`: a title, another spelling, a page of the project not sent,
+   a page answered twice) is refused and names the file. So is just the name
    of a page in a folder that the user gave (`SharedName`), unless that page has a block of its own. Any other is a new
    file under a free name. Never compare `Artifact::file_name`: `联系` and `关于` are both `artifact.html`. A `read_only` turn (Ask, Plan) writes none. Not through `od_store::files`: "Undo this turn" leaves what the app writes.
    - `src/pages.rs::a_page_is_replaced_only_while_it_holds_what_was_sent`, `::a_page_not_sent_is_kept_and_nothing_else_is_written`,
