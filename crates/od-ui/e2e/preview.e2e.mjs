@@ -993,6 +993,15 @@ paint();
       requestAnimationFrame(tick);
     };
     tick();
+    // A reload over within one frame: the counter gone between two ticks.
+    const gone = new MutationObserver(() => {
+      if (window.__counterRun !== run) return gone.disconnect();
+      if (last !== 'ABSENT' && !document.querySelector('[data-testid=deck-counter]')) {
+        last = 'ABSENT';
+        window.__counterLog.push(`${Math.round(performance.now())}:ABSENT`);
+      }
+    });
+    gone.observe(document.body, { childList: true, subtree: true });
   });
   const keeps = async (label) => {
     await onSlide('Five 4', '4 / 5');
