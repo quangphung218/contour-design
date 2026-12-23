@@ -113,6 +113,11 @@ fn scan(stream: TokenStream, in_fn: &str, found: &mut Found) {
 
 /// Each place in `file` not as [`KEPT`] says, one line each.
 fn wrong(file: &str, src: &str) -> Vec<String> {
+    // Most name it nowhere: no need to read them as tokens. One in the list
+    // is read all the same: a line there with no place left is stale.
+    if !src.contains("list_files") && KEPT.iter().all(|k| k.0 != file) {
+        return Vec::new();
+    }
     let mut left = sites(src);
     let mut out = Vec::new();
     for &(_, in_fn, kept, _) in KEPT.iter().filter(|k| k.0 == file) {
@@ -161,14 +166,13 @@ fn what_takes_the_files_panels_list_says_why() {
             continue;
         }
         let src = std::fs::read_to_string(&path).unwrap();
-        // Most name it nowhere: no need to read them as tokens.
-        if src.contains("list_files") {
-            out.extend(wrong(&name, &src));
-        }
+        out.extend(wrong(&name, &src));
         read.push(name);
     }
-    for (file, ..) in KEPT {
-        assert!(read.iter().any(|f| f == file), "{file} is gone");
+    // No place in an app now: that they are read is seen here alone.
+    let app = "apps/desktop/src/main.rs";
+    for file in KEPT.iter().map(|k| k.0).chain([app]) {
+        assert!(read.iter().any(|f| f == file), "{file} is not read");
     }
     out.sort();
     assert!(out.is_empty(), "{}\n\n{FIX}", out.join("\n"));
@@ -198,4 +202,18 @@ fn a_new_place_is_found_however_it_is_written() {
     ] {
         assert_eq!(sites(src), Found::new(), "{src}");
     }
+}
+
+/// A line of [`KEPT`] whose place is gone is told, with no `list_files` left
+/// in the file too: it would let the next one in without a word.
+#[test]
+fn a_line_with_no_place_left_is_told() {
+    for (file, in_fn, ..) in KEPT {
+        for src in ["fn other() {}", "fn other() { list_files(root); }"] {
+            let told = wrong(file, src);
+            let line = format!("{file}: in `{in_fn}`: 0, the list says");
+            assert!(told.iter().any(|t| t.starts_with(&line)), "{told:?}");
+        }
+    }
+    assert_eq!(wrong("crates/od-new/src/lib.rs", "fn other() {}").len(), 0);
 }

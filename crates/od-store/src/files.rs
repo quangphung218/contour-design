@@ -26,7 +26,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const ARTIFACT_SUFFIX: &str = ".artifact.json";
+pub(crate) const ARTIFACT_SUFFIX: &str = ".artifact.json";
+
+/// The most read of one sidecar; the app writes 16 KB of metadata at most.
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 /// A project folder plus whether it is a user folder (folder import), which
 /// tightens the hidden-segment rule.
@@ -100,8 +103,11 @@ pub(crate) fn mtime_ms(meta: &fs::Metadata) -> f64 {
         .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
+/// The sidecar of `rel`. An agent can write the folder: no link below `root`
+/// is followed (a copy would hold what it points at), no FIFO waited on.
 fn read_artifact_manifest(root: &Path, rel: &str) -> Option<Value> {
-    let raw = fs::read_to_string(root.join(format!("{rel}{ARTIFACT_SUFFIX}"))).ok()?;
+    let sidecar = format!("{rel}{ARTIFACT_SUFFIX}");
+    let raw = od_fs::nofollow::read_text_under(root, Path::new(&sidecar), MAX_MANIFEST_BYTES)?;
     serde_json::from_str::<Value>(&raw)
         .ok()
         .filter(Value::is_object)
@@ -166,11 +172,14 @@ impl CopyList {
 /// ([`is_app_dir_name`]).
 #[derive(Debug, Default)]
 pub struct LeftPaths {
-    /// Links, files whose name the copy cannot take, and files and folders
-    /// this user cannot read.
+    /// Links, files whose name the copy cannot take, files and folders this
+    /// user cannot read, and those gone (or renamed) since they were listed.
     pub files: Vec<String>,
     /// Folders left out by name ([`is_uncopied_dir_name`]).
     pub folders: Vec<String>,
+    /// Every `.artifact.json` seen, not named by [`Self::into_names`]: a
+    /// Duplicate names each it has not made again with its file.
+    pub(crate) sidecars: Vec<String>,
 }
 
 impl LeftPaths {
@@ -206,20 +215,14 @@ pub fn files_to_copy(root: &ProjectRoot) -> Result<CopyList> {
 
 /// Opens `name` of a [`CopyList`] to copy it, long after the listing as may
 /// be: no link put there since, at any level, is followed. `None` when no
-/// regular file has that name now.
+/// regular file has that name now: the copy names it, as its folder may
+/// only have a new name.
 ///
 /// # Errors
 /// The open's; `PermissionDenied` for a file this user cannot read, which a
 /// copy leaves out and names.
 pub fn open_to_copy(root: &ProjectRoot, name: &str) -> std::io::Result<Option<fs::File>> {
     od_fs::at::open_regular(&root.dir, Path::new(name))
-}
-
-/// Whether anything (a link too) has the path `name` now: what a copy
-/// cannot take is then told, not taken for deleted.
-#[must_use]
-pub fn is_there(root: &ProjectRoot, name: &str) -> bool {
-    fs::symlink_metadata(root.dir.join(name)).is_ok()
 }
 
 /// Whether the disk of `dir` has room for `bytes` more; a disk that does
@@ -255,17 +258,16 @@ fn collect(
 ) -> Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        // One folder no one may read (a database's data in `build`) stops
-        // no copy of the rest; the project's own does.
-        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && !rel_dir.is_empty() => {
-            let Some(left) = left_out else {
-                return Err(StoreError::from_read_io(err));
+        // The project's own folder: not made yet, or an error.
+        Err(err) if rel_dir.is_empty() => {
+            return match err.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(StoreError::from_read_io(err)),
             };
-            left.files.push(rel_dir.to_owned());
-            return Ok(());
         }
-        Err(err) => return Err(StoreError::from_read_io(err)),
+        // One folder no one may read (a database's data in `build`) stops
+        // no copy of the rest.
+        Err(err) => return leave_unread(err, rel_dir.to_owned(), left_out),
     };
     for entry in entries {
         let entry = entry?;
@@ -302,26 +304,42 @@ fn collect(
             left.files.push(rel);
             continue;
         }
-        if !file_type.is_file() || name.ends_with(ARTIFACT_SUFFIX) {
+        if !file_type.is_file() {
+            continue;
+        }
+        if name.ends_with(ARTIFACT_SUFFIX) {
+            if let Some(left) = left_out.as_deref_mut() {
+                left.sidecars.push(rel);
+            }
             continue;
         }
         let meta = match entry.metadata() {
             Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             // A folder that lists its names and opens none of them.
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                let Some(left) = left_out.as_deref_mut() else {
-                    return Err(StoreError::from_read_io(err));
-                };
-                left.files.push(rel);
+            Err(err) => {
+                leave_unread(err, rel, left_out.as_deref_mut())?;
                 continue;
             }
-            Err(err) => return Err(StoreError::from_read_io(err)),
         };
         let project_root = project_root_of(dir, rel_dir);
         out.push(describe(&project_root, rel, &meta));
     }
     Ok(())
+}
+
+/// `rel`, seen in the folder above it, could not be read: a copy names it
+/// and goes on, gone too (it may only have a new name). The files panel
+/// passes over one gone.
+fn leave_unread(err: std::io::Error, rel: String, left_out: Option<&mut LeftPaths>) -> Result<()> {
+    use std::io::ErrorKind as K;
+    match (err.kind(), left_out) {
+        (K::NotFound | K::NotADirectory | K::PermissionDenied, Some(left)) => {
+            left.files.push(rel);
+            Ok(())
+        }
+        (K::NotFound | K::NotADirectory, None) => Ok(()),
+        _ => Err(StoreError::from_read_io(err)),
+    }
 }
 
 /// Walks `rel_dir`'s segment count back up from `dir` to the project root.
@@ -1477,6 +1495,27 @@ mod tests {
             matches!(&err, StoreError::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
             "{err:?}"
         );
+    }
+
+    /// A folder or file seen in the listing and gone (or renamed) before it
+    /// is read itself: a copy names it, the files panel passes over it.
+    #[test]
+    fn what_goes_during_the_listing_is_named_for_a_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A file by its name now: a build tool made its folder again.
+        fs::write(tmp.path().join("dist"), "").unwrap();
+        for name in ["css", "dist"] {
+            let folder = tmp.path().join(name);
+            let mut left = LeftPaths::default();
+            collect(&folder, name, &mut Vec::new(), Some(&mut left)).unwrap();
+            assert_eq!(left.files, [name]);
+            collect(&folder, name, &mut Vec::new(), None).unwrap();
+        }
+        // The project's own folder, not made yet: nothing to name.
+        let mut left = LeftPaths::default();
+        let own = tmp.path().join("new");
+        collect(&own, "", &mut Vec::new(), Some(&mut left)).unwrap();
+        assert!(left.files.is_empty());
     }
 
     #[test]

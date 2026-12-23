@@ -1,8 +1,9 @@
 //! ZIP of a project (or one folder of it), written to a non-seekable sink so
 //! the HTTP layer can stream it.
 
+use od_contracts::name_key;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -39,8 +40,11 @@ fn is_compressed(name: &str) -> bool {
 /// Writes `entries` (`zip name`, what `open` takes) as a ZIP to `out`. Each
 /// is opened only when its turn comes, long after the list was made when the
 /// client reads slowly: so `open` says what may be read, following no link
-/// put there meanwhile. An entry it has no file for is left out (a build tool
-/// writes `dist` again).
+/// put there meanwhile. An entry it has no file for (a build tool writes
+/// `dist` again, a folder gets a new name) is left out and named in a last
+/// entry, [`NOT_IN_ZIP`]: no header can tell it any more. Each is read up to
+/// the length it has when opened: `out` may be one of them (`od export … -o -
+/// > backup.zip` in the project's folder), which would never end.
 ///
 /// # Errors
 /// I/O or zip errors, and `open`'s.
@@ -50,9 +54,11 @@ pub fn write_zip<W: Write, T>(
     open: impl Fn(&T) -> io::Result<Option<File>>,
 ) -> io::Result<W> {
     let mut zip = ZipWriter::new_stream(out);
+    let mut gone = Vec::new();
     for (name, at) in entries {
         // Opened before its entry starts: an entry cannot be taken back.
-        let Some(mut file) = open(at)? else {
+        let Some(file) = open(at)? else {
+            gone.push(name.as_str());
             continue;
         };
         let method = if is_compressed(name) {
@@ -60,14 +66,49 @@ pub fn write_zip<W: Write, T>(
         } else {
             zip::CompressionMethod::Deflated
         };
+        let len = file.metadata()?.len();
         let options = SimpleFileOptions::default()
             .compression_method(method)
-            .large_file(file.metadata()?.len() >= u64::from(u32::MAX));
+            .large_file(len >= u64::from(u32::MAX));
         zip.start_file(name.as_str(), options)
             .map_err(io::Error::other)?;
-        io::copy(&mut file, &mut zip)?;
+        io::copy(&mut file.take(len), &mut zip)?;
+    }
+    if !gone.is_empty() {
+        zip.start_file(note_name(entries), SimpleFileOptions::default())
+            .map_err(io::Error::other)?;
+        writeln!(
+            zip,
+            "These files were moved, renamed or deleted while this ZIP was made, so they are not in it:\n"
+        )?;
+        for name in gone {
+            writeln!(zip, "{name}")?;
+        }
     }
     Ok(zip.finish().map_err(io::Error::other)?.into_inner())
+}
+
+/// The entry that names what was gone when its turn came ([`write_zip`]).
+pub const NOT_IN_ZIP: &str = "NOT-IN-THIS-ZIP.txt";
+
+/// [`NOT_IN_ZIP`], numbered past a file of the user's own of that name (in
+/// any case: unpacked on macOS or Windows, one would replace the other). In
+/// the one folder that holds every entry, if there is one: Import ZIP takes
+/// such a folder for the project itself.
+fn note_name<T>(entries: &[(String, T)]) -> String {
+    let taken = |n: &str| entries.iter().any(|(e, _)| name_key(e) == name_key(n));
+    let folder = entries
+        .first()
+        .and_then(|(e, _)| e.find('/').map(|at| &e[..=at]))
+        .filter(|folder| entries.iter().all(|(e, _)| e.starts_with(folder)))
+        .unwrap_or_default();
+    let mut name = format!("{folder}{NOT_IN_ZIP}");
+    let mut n = 1;
+    while taken(&name) {
+        n += 1;
+        name = format!("{folder}NOT-IN-THIS-ZIP ({n}).txt");
+    }
+    name
 }
 
 /// Keeps file names ASCII-safe for `Content-Disposition` while the
@@ -125,7 +166,7 @@ pub fn content_disposition(filename: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Cursor, Read};
+    use std::io::Cursor;
 
     fn open(path: &std::path::PathBuf) -> io::Result<Option<File>> {
         Ok(File::open(path).ok())
@@ -164,14 +205,61 @@ mod tests {
     }
 
     #[test]
-    fn a_file_deleted_meanwhile_is_left_out_and_the_zip_is_whole() {
+    fn a_file_gone_meanwhile_is_named_in_the_zip_and_the_zip_is_whole() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("b.css"), "b{}").unwrap();
-        let entries = ["a.js", "b.css"].map(|n| (n.to_owned(), dir.path().join(n)));
-        let sink = write_zip(Sink(Vec::new()), &entries, open).unwrap();
-        let zip = zip::ZipArchive::new(Cursor::new(sink.0)).unwrap();
-        let names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
-        assert_eq!(names, ["b.css"]);
+        let own = "not-in-this-zip.txt";
+        std::fs::create_dir(dir.path().join("site")).unwrap();
+        for name in ["b.css", own, "site/b.css"] {
+            std::fs::write(dir.path().join(name), "mine").unwrap();
+        }
+        let in_folder = "site/NOT-IN-THIS-ZIP.txt";
+        for (list, note, gone) in [
+            (&["a.js", "b.css", "c.js"][..], NOT_IN_ZIP, "a.js\nc.js"),
+            (&["a.js", own], "NOT-IN-THIS-ZIP (2).txt", "a.js"),
+            (&["site/a.js", "site/b.css"], in_folder, "site/a.js"),
+            (&["site/a.js", "b.css"], NOT_IN_ZIP, "site/a.js"),
+        ] {
+            let entries: Vec<_> = list
+                .iter()
+                .map(|n| ((*n).to_owned(), dir.path().join(n)))
+                .collect();
+            let sink = write_zip(Sink(Vec::new()), &entries, open).unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(sink.0)).unwrap();
+            assert_eq!(zip.len(), 2, "{list:?}");
+            let mut said = String::new();
+            zip.by_name(note)
+                .unwrap()
+                .read_to_string(&mut said)
+                .unwrap();
+            assert!(said.ends_with(&format!(":\n\n{gone}\n")), "{said}");
+        }
+    }
+
+    /// `od export … -o - > backup.zip` in the project's folder: the ZIP is
+    /// one of its own entries and grows as it is read. It ends.
+    #[test]
+    fn a_zip_written_into_a_file_it_holds_ends() {
+        /// Appends to a file, up to a limit: a ZIP that reads on would fill
+        /// the disk.
+        struct Appended(File, usize);
+        impl Write for Appended {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.1 = self
+                    .1
+                    .checked_sub(buf.len())
+                    .ok_or_else(|| io::Error::other("it reads what it writes"))?;
+                self.0.write(buf)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.flush()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("backup.zip");
+        std::fs::write(&own, [7; 1 << 16]).unwrap();
+        let out = File::options().append(true).open(&own).unwrap();
+        let entries = [("backup.zip".to_owned(), own)];
+        write_zip(Appended(out, 1 << 20), &entries, open).unwrap();
     }
 
     #[test]

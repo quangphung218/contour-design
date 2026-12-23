@@ -4,7 +4,6 @@
 use crate::client::Client;
 use anyhow::Context;
 use clap::{Subcommand, ValueEnum};
-use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
@@ -50,22 +49,25 @@ impl TokenFormat {
 pub fn run(client: &Client, cmd: DesignSystemCommand, json_out: bool) -> anyhow::Result<()> {
     match cmd {
         DesignSystemCommand::Tokens { id, format, out } => {
-            let file = client.get_download(
+            let mut file = client.get_download(
                 &["api", "design-systems", &id, "tokens"],
                 &[("format", format.key())],
             )?;
             match out {
                 Some(path) => {
-                    std::fs::write(&path, &file.bytes)
+                    let bytes = crate::export_cmd::save(&mut file, &path)
                         .with_context(|| format!("cannot write {}", path.display()))?;
                     if json_out {
-                        let v = serde_json::json!({ "path": path.to_string_lossy(), "bytes": file.bytes.len() });
+                        let v =
+                            serde_json::json!({ "path": path.to_string_lossy(), "bytes": bytes });
                         println!("{}", serde_json::to_string_pretty(&v)?);
                     } else {
                         println!("wrote {}", path.display());
                     }
                 }
-                None => std::io::stdout().write_all(&file.bytes)?,
+                None => {
+                    file.copy_to(&mut std::io::stdout())?;
+                }
             }
             Ok(())
         }
