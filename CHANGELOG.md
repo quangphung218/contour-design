@@ -8,12 +8,22 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta.95] - 2026-12-23
+
+### Highlights
+
+- **One Edit button.** Click an element to style it, double-click text to retype it in the page (#666).
+- **A simpler Home.** Eight output types, and template cards with pictures to start from (#665).
+- **API-key models keep your pages safe.** A turn gets the current files and replaces only the pages it was shown (#659, #672).
+- **Exports hold what you see.** Pictures that scripts add are in the file, and an HTML export names the files it cannot hold (#661).
+
 ### Removed
 
 - Studio: the line below the preview with its render size and scale; the zoom button still shows the zoom (#667).
 
 ### Changed
 
+- Studio: one Edit button replaces Inspect, Edit text and Edit element; click to style an element, double-click text to retype it (#666).
 - Home: eight output types and template cards with pictures. Wireframe, Document, WebGL and HyperFrames are now templates, also in ⌘K (#665).
 
 ### Fixed
@@ -1912,7 +1922,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.94...HEAD
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.95...HEAD
+[0.2.0-beta.95]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.94...v0.2.0-beta.95
 [0.2.0-beta.94]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.93...v0.2.0-beta.94
 [0.2.0-beta.93]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.91...v0.2.0-beta.93
 [0.2.0-beta.91]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.90...v0.2.0-beta.91

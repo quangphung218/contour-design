@@ -205,6 +205,12 @@ pub struct SourceEdit {
     /// have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_tag: Option<String>,
+    /// The element's place when the user started the change. A source
+    /// where another element reads the same is written only when this says
+    /// it is the same element; an element named by its `data-od-id` needs
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_place: Option<ElementPlace>,
     /// Attributes to set (`Some`) or remove (`None`), as manual edit's
     /// Attributes tab, link and image fields write them. `data-od-id`
     /// cannot change (edits and comments find elements by it).
@@ -235,6 +241,10 @@ pub struct SourceEditRequest {
     /// if one was deleted before).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claim: Vec<String>,
+    /// The elements other changes are kept for: this write is no reason to
+    /// take them for others ([`SourceEditResponse::followed`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldPlace>,
 }
 
 /// The file after the edits, and the manual version that records them.
@@ -247,6 +257,16 @@ pub struct SourceEditResponse {
     /// restores it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_version_id: Option<String>,
+    /// The tags (sha256) of the source the edits were made on, and of what
+    /// they left: a frame that showed the first shows the second.
+    #[serde(default)]
+    pub tag_before: String,
+    #[serde(default)]
+    pub tag: String,
+    /// The held elements that were still the same right before this write,
+    /// and where it left them. One not here keeps the place it had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followed: Vec<FollowedPlace>,
 }
 
 /// `GET /api/projects/:id/slides/<path>`: the deck's slides as its source
@@ -319,6 +339,11 @@ pub struct SourceElementRequest {
     pub expect_tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_text: Option<String>,
+    /// The tag of the source the preview shows: the answer names the
+    /// element's place only while the file is still that one. A path of an
+    /// older page may name another element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// One attribute, in source order.
@@ -339,6 +364,75 @@ pub struct SourceElementResponse {
     pub text: String,
     /// No child elements: its text can be edited in place.
     pub text_only: bool,
+    /// None when the file is not [`SourceElementRequest::page`] any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<ElementPlace>,
+}
+
+/// What tells an element of the source from one that reads the same, once a
+/// change of the file made its path name the other. Taken when the user
+/// starts a change, sent with the write. The hashes are of the exact bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElementPlace {
+    /// Another element has its tag and reads the same, or did when the
+    /// change began: tag and text do not say which one is meant.
+    pub twin: bool,
+    /// Its own source, start tag to end tag.
+    pub own: u64,
+    /// All of the source before it, and all after it.
+    pub before: u64,
+    pub after: u64,
+}
+
+impl ElementPlace {
+    /// Whether `was`, taken earlier, and `now`, read at the same path, are
+    /// the same element as far as their places say. `None`: not known.
+    /// An element that no other reads like is told by its tag and text.
+    #[must_use]
+    pub fn same_element(was: Option<&Self>, now: Option<&Self>) -> bool {
+        match (was, now) {
+            (Some(was), Some(now)) => !(was.twin || now.twin) || was.stayed(now),
+            (Some(one), None) | (None, Some(one)) => !one.twin,
+            (None, None) => true,
+        }
+    }
+
+    /// The place of the same element read later. One that had a twin when
+    /// the change began is told by its place for good, also once the twin
+    /// reads otherwise.
+    #[must_use]
+    pub fn then(&self, now: Self) -> Self {
+        Self {
+            twin: self.twin || now.twin,
+            ..now
+        }
+    }
+
+    /// Its own source is the same, and so is all before it or all after it:
+    /// it lies whole in the start or in the end of the file that did not
+    /// change, so it cannot be another one. Nothing less proves it: with
+    /// the same source before it alone, it may be the next one (it was
+    /// deleted) or a new one (added right before it).
+    fn stayed(&self, now: &Self) -> bool {
+        self.own == now.own && (self.before == now.before || self.after == now.after)
+    }
+}
+
+/// An element a change is kept for, not written yet (a style tried, a
+/// draft): [`SourceEditRequest::held`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldPlace {
+    pub selector: String,
+    pub place: ElementPlace,
+}
+
+/// A held element after a write of the app: the same one, at `now`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedPlace {
+    pub selector: String,
+    pub was: ElementPlace,
+    pub now: ElementPlace,
 }
 
 /// Outcome of the deliverable check (spec 1.2, P1).

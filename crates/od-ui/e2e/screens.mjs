@@ -152,8 +152,8 @@ try {
       await page.getByTestId('version').first().waitFor();
     });
     await toggleHistory(page);
-    await shot('studio-inspect', async () => {
-      await page.getByTestId('inspect-mode').click();
+    await shot('studio-edit', async () => {
+      await page.getByTestId('edit-mode').click();
       await page.frameLocator('[data-testid="preview"]').locator('#title').click();
       await page.getByTestId('tool-panel').waitFor();
     });

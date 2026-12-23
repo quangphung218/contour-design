@@ -39,18 +39,17 @@ const WIDTHS = [[1440, 900], [1024, 768], [390, 844]];
 const LANGS = ['en', 'vi', 'de'];
 const log = (...a) => console.log('[e2e:clip]', ...a);
 
-// `screen|element` → why the app keeps it. At most 5 entries.
+// `screen|element` (`*`: any screen) → why the app keeps it. At most 5 entries.
 // The chat's resize handle (`.chat-resizer`, 8 px, no text) sits across the
 // chat's right edge on purpose, so a drag can start on either side of it;
 // the chat holds text in its children, so the flex rule measures it.
 const resizer = 'the resize handle sits across the chat\'s edge on purpose; it holds no text';
 const ALLOW = new Map([
-  ['studio|section.chat "A landing page for a tea shopC"', resizer],
-  ['studio|section.chat "A landing page for a tea shopK"', resizer],
-  // The turn's Compare dialog is open over the same Studio.
-  ['turn-compare|section.chat "A landing page for a tea shopC"', resizer],
-  ['turn-compare|section.chat "A landing page for a tea shopK"', resizer],
+  // The Studio alone, in edit mode, and under the turn's Compare dialog.
+  ['*|section.chat "A landing page for a tea shopC"', resizer],
+  ['*|section.chat "A landing page for a tea shopK"', resizer],
 ]);
+const allowedAs = (k) => [k, `*${k.slice(k.indexOf('|'))}`].find((a) => ALLOW.has(a));
 
 // In the page: what does not fit, as [element, px past its box].
 function cutText() {
@@ -219,9 +218,9 @@ try {
     log(`${engine}: ${Math.round((Date.now() - started) / 1000)}s so far`);
   }
   results.ms = Date.now() - started;
-  const allowed = [...findings.keys()].filter((k) => ALLOW.has(k));
-  const unused = [...ALLOW.keys()].filter((k) => !findings.has(k));
-  const problems = [...findings].filter(([k]) => !ALLOW.has(k)).map(([k, v]) => `${k.replace('|', ' · ')} (${v.join(', ')})`);
+  const allowed = [...findings.keys()].filter(allowedAs);
+  const unused = [...ALLOW.keys()].filter((a) => !allowed.some((k) => allowedAs(k) === a));
+  const problems = [...findings].filter(([k]) => !allowedAs(k)).map(([k, v]) => `${k.replace('|', ' · ')} (${v.join(', ')})`);
   mkdirSync(OUT, { recursive: true });
   writeFileSync(join(OUT, 'clip-sweep.json'), JSON.stringify({ ...results, allowed, problems, cards }, null, 2));
   log(`${results.checks} checks, ${Math.round(results.ms / 1000)}s; ${allowed.length} allowed`);

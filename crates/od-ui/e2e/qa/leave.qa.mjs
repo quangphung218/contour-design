@@ -355,7 +355,7 @@ test('LV-20', 'Text typed in the preview before its edit key came is saved even 
   await frame(page).locator('#title', { hasText: 'Hello again' }).waitFor();
   await until(() => h.held.length > 0, 'the edit key asked for');
   await until(async () => {
-    await title.click();
+    await title.dblclick();
     return (await title.getAttribute('contenteditable')) !== null;
   }, 'the title is editable');
   await page.keyboard.press('ControlOrMeta+a');

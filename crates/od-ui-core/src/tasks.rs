@@ -119,7 +119,7 @@ impl Tasks {
 /// The handler is skipped once the owner **where `live` is called** went,
 /// even if it only writes into state that outlives it. So call it in the
 /// owner of the state the handler writes: a field in a list that re-renders
-/// (the Tweaks and Inspect rows) and writes into `StudioCtx` takes its
+/// (the Tweaks and Style rows) and writes into `StudioCtx` takes its
 /// `live(…)` from the panel or the Studio, not from the row, or its last
 /// `change` is dropped when the row re-renders. Work that must not be lost
 /// when the field goes (a label being typed) is done in an `on_cleanup`:

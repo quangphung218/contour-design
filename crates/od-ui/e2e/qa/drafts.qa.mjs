@@ -7,7 +7,7 @@
 // system in localStorage, and warns before leaving with unsaved manual edits.
 
 import assert from 'node:assert/strict';
-import { test, run, createProject, until, sleep, waitTurn, writeFile, listFiles, diskFiles, unzip, OUT, pickTool, openTool, toolAttr } from './lib.mjs';
+import { test, run, createProject, until, sleep, waitTurn, writeFile, listFiles, diskFiles, unzip, OUT, openLayers, pickTool, openTool, toolAttr } from './lib.mjs';
 
 const PAGE = '<!doctype html><html><body><h1 data-od-id="t">Hello tea</h1>' +
   '<p class="lead" data-od-id="lead">Fresh leaves daily.</p></body></html>';
@@ -41,11 +41,12 @@ async function editLead(newPage, d, { init, crash = false, from } = {}) {
     await page.getByTestId('composer').press('Enter');
     await waitTurn(page, 0);
   }
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   await panel.waitFor();
   await frame.locator('p.lead').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="p"]')).waitFor();
+  await panel.getByTestId('manual-tab-content').click();
   await until(async () => (await panel.getByTestId('manual-text').inputValue()) === 'Fresh leaves daily.', 'text read');
   return { ...p, id, panel, frame };
 }
@@ -881,9 +882,10 @@ test('DL-42', 'Manual edit: an image uploaded, another file shown, then Leave: t
   const frame = page.frameLocator('[data-testid="preview"]');
   await fileRow(page, 'img.html').click();
   await frame.locator('#pic').waitFor({ state: 'attached' });
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   await panel.waitFor();
+  await openLayers(panel);
   await panel.locator('[data-testid="manual-layer"][title="html > body:nth-of-type(1) > img:nth-of-type(1)"]').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="img"]')).waitFor();
   await panel.getByTestId('manual-tab-content').click();
@@ -916,9 +918,10 @@ test('DL-47', 'Manual edit: an image uploaded and written into the page stays, s
   const frame = page.frameLocator('[data-testid="preview"]');
   await fileRow(page, 'img.html').click();
   await frame.locator('#pic').waitFor({ state: 'attached' });
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   await panel.waitFor();
+  await openLayers(panel);
   await panel.locator('[data-testid="manual-layer"][title="html > body:nth-of-type(1) > img:nth-of-type(1)"]').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="img"]')).waitFor();
   await panel.getByTestId('manual-tab-content').click();
@@ -964,7 +967,7 @@ test('DL-49', 'Text tool: an edit that could not be written stays, with Try agai
   await page.route(/\/source-edits$/, fail);
   await pickTool(page, 'edit-mode');
   await until(async () => {
-    await title.click();
+    await title.dblclick();
     return (await title.getAttribute('contenteditable')) !== null;
   }, 'the title editable');
   await page.keyboard.press('End');
@@ -1010,9 +1013,10 @@ test('DL-51', 'Manual edit: an image applied, then leaving before the write is s
   const frame = page.frameLocator('[data-testid="preview"]');
   await fileRow(page, 'img.html').click();
   await frame.locator('#pic').waitFor({ state: 'attached' });
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   await panel.waitFor();
+  await openLayers(panel);
   await panel.locator('[data-testid="manual-layer"][title="html > body:nth-of-type(1) > img:nth-of-type(1)"]').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="img"]')).waitFor();
   await panel.getByTestId('manual-tab-content').click();
@@ -1141,10 +1145,11 @@ test('DL-53', 'Back from the back-forward cache: a Manual edit image not applied
   const frame = page.frameLocator('[data-testid="preview"]');
   await fileRow(page, 'img.html').click();
   await frame.locator('#pic').waitFor({ state: 'attached' });
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   await panel.waitFor();
   const img = panel.getByTestId('manual-element').and(page.locator('[data-tag="img"]'));
+  await openLayers(panel);
   await panel.locator('[data-testid="manual-layer"][title="html > body:nth-of-type(1) > img:nth-of-type(1)"]').click();
   await img.waitFor();
   await panel.getByTestId('manual-tab-content').click();

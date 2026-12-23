@@ -281,12 +281,13 @@ const CARDS = '<!doctype html><html><body>' +
 test('STU-19', 'Manual edit: clicking a paragraph inside a marked section picks that paragraph, so its text can be edited', async ({ d, newPage }) => {
   const { page } = await studio(newPage, d, { 'index.html': CARDS });
   await frame(page).locator('p.desc').first().waitFor();
-  await pickTool(page, 'manual-edit-mode');
+  await pickTool(page, 'edit-mode');
   const panel = page.getByTestId('manual-edit-panel');
   const picked = async () => panel.getByTestId('manual-element').getAttribute('data-tag', { timeout: 3000 });
   // The section without data-od-id behaves: the paragraph is picked.
   await frame(page).locator('article:not([data-od-id]) p.desc').click();
   await until(async () => (await picked()) === 'p', 'the plain section\'s paragraph picked');
+  await panel.getByTestId('manual-tab-content').click();
   // Same click inside the marked section.
   await frame(page).locator('[data-od-id="dish-chin"] p.desc').click();
   await until(async () => (await panel.getByTestId('manual-text').inputValue({ timeout: 200 })) === 'Nạm, gầu luộc chín.', 'paragraph text in Content', 5000)

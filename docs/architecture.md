@@ -53,7 +53,7 @@ Guards between them:
 | `od-ui-model` | UI state with no browser (chat turns, settings, i18n, mention); tested natively | contracts |
 | `od-ui-core` | UI shell every screen uses: the `Shell` context, the daemon API and SSE, tasks, icons, menus, focus, leave guard | contracts, ui-model; talks HTTP |
 | `od-ui-library` | Library screens: plugins and skills, design systems, media, the manage lists | contracts, ui-model, ui-core |
-| `od-ui-studio` | the Studio: chat, composer, preview and its tools, files, comments, Manual edit | contracts, ui-model, ui-core |
+| `od-ui-studio` | the Studio: chat, composer, preview and its tools, files, comments, edit mode | contracts, ui-model, ui-core |
 | `od-ui` | Leptos CSR WASM app (built with trunk): router, mount, Home, Settings; re-exports `od-ui-model` | contracts, ui-model, ui-core, ui-library, ui-studio |
 | `od-testkit` | tests only (a dev-dependency): proptest set-up, file names alike by case, folding, NFD; Windows reserved, 255 bytes | none |
 | `apps/desktop` | Tauri shell, in-process daemon, menus, dialogs, updater | cli, server, runtime, store, … |
@@ -122,7 +122,7 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
 - Serve: `crates/od-server/src/routes/raw.rs:raw`, wrapped by `crates/od-server/src/routes/preview.rs:raw_bridge`
   → `crates/od-preview/src/inject.rs:inject_bridge_keyed` (injects `bridges/od-bridge.js` before author scripts).
 - UI side of the bridge: `crates/od-ui-core/src/bridge.rs:post`, `decode`. Protocol: [`bridges/README.md`](../bridges/README.md).
-- Manual writes (Manual edit, Edit text, a slide moved) go through `crates/od-store/src/edit.rs:Store::edit_html_tracked`
+- Manual writes (the edit panel, a text typed in the preview, a slide moved) go through `crates/od-store/src/edit.rs:Store::edit_html_tracked`
   as one manual version labelled with what changed (`crates/od-ui-model/src/manual_model.rs:version_label`).
   Slide order: `crates/od-ui-studio/src/deck.rs:ThumbRail` (drag, menu) → `move_slide`
   → `POST /api/projects/{id}/slides/move` with the `If-Match` of `GET …/slides/<path>`

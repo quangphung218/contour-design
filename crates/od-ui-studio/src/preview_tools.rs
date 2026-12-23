@@ -1,8 +1,8 @@
-//! Preview tools (spec 1.2): inspect and override styles, edit text in
-//! place, tweaks the artifact declares, palette presets, drawn annotations
-//! sent with the next message, the anti-slop lint and the deliverable check
-//! after a run. Edits are written back through `POST source-edits`, which
-//! records a manual version.
+//! Preview tools (spec 1.2): edit mode (its panel is `manual_edit`; here the
+//! text typed in the page and the styles tried on it), tweaks the artifact
+//! declares, palette presets, drawn annotations sent with the next message,
+//! the anti-slop lint and the deliverable check after a run. Edits are
+//! written back through `POST source-edits`, which records a manual version.
 
 use super::api;
 use super::bridge;
@@ -12,67 +12,49 @@ use super::native_shell;
 use super::studio::{StudioCtx, is_html_path};
 use super::tasks::{Tasks, live};
 use crate::i18n::{T, t, tf};
+use crate::manual_model as mm;
 use crate::preview_bridge::{
     self as pb, A11yResult, BridgeMsg, Inspected, Override, Slide, Snapshot, TweakDef, TweakKind,
 };
 use crate::sketch_model::{History, Pen, Stroke};
 use leptos::prelude::*;
 use od_contracts::{
-    ContentEncoding, DeliverableResponse, DeliverableValidation, FileKind, FileResponse,
-    LintFinding, LintResponse, LintSeverity, SourceEdit, SourceEditRequest, SourceEditResponse,
+    ContentEncoding, DeliverableResponse, DeliverableValidation, ElementPlace, FileKind,
+    FileResponse, FollowedPlace, HeldPlace, LintFinding, LintResponse, LintSeverity, SourceEdit,
+    SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
     WriteFileRequest,
 };
-use std::cell::RefCell;
+use od_ui_model::turns::{Turn, Turns};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use wasm_bindgen::JsCast;
 
 /// What the pointer does over the preview, or which side panel is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
-    Inspect,
-    EditText,
+    /// Edit mode (#666): a click picks an element for the panel (style,
+    /// content, attributes, HTML, layers), a double-click types in a text.
+    Edit,
     Draw,
     Tweaks,
     Lint,
-    /// Manual edit: layers, content, style, attributes, HTML.
-    Manual,
     /// The Comments tab: the shown file's comments as a list. It stays
     /// open beside comment mode.
     Comments,
 }
 
 impl Tool {
-    /// Whether clicks in the preview pick an element for this tool.
-    fn selects(self) -> bool {
-        matches!(self, Self::Inspect | Self::Manual)
-    }
-
     /// The bridge's selection mode for `tool`, with comment mode on or
-    /// off. Manual edit picks the element clicked, not the section around
-    /// it that carries `data-od-id` (QA-027): only an element without
-    /// children can have its text edited.
+    /// off. Edit mode picks the element clicked, not the section around it
+    /// that carries `data-od-id` (QA-027): only an element without children
+    /// can have its text edited.
     fn select_mode(tool: Option<Self>, comments: bool) -> serde_json::Value {
-        let selects = tool.is_some_and(Self::selects) || (tool == Some(Self::Comments) && comments);
-        pb::select_mode(selects, tool == Some(Self::Manual))
+        let edit = tool == Some(Self::Edit);
+        pb::select_mode(edit || (tool == Some(Self::Comments) && comments), edit)
     }
 }
-
-/// Properties the inspect panel shows, in order.
-const INSPECT_PROPS: [&str; 12] = [
-    "color",
-    "background-color",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "line-height",
-    "letter-spacing",
-    "text-align",
-    "padding",
-    "margin",
-    "border-radius",
-    "opacity",
-];
 
 /// How long to wait for the bridge's snapshot.
 const SNAPSHOT_WAIT_MS: u32 = 4000;
@@ -121,13 +103,39 @@ pub struct Tools {
     /// That load's edit key, once claimed: bridge messages that write the
     /// source must carry it.
     edit_key: StoredValue<Option<String>>,
+    /// The tag of the source that load shows; empty until its key came. A
+    /// path taken from the page names the same element in the file only
+    /// while the file has this tag.
+    page: StoredValue<String>,
+    /// Where the elements whose text was typed in the page were when the
+    /// typing began ([`Mark`]).
+    marks: StoredValue<Vec<Mark>, LocalStorage>,
     /// Text edits the bridge sent before that key came back: written once
     /// it does, so typing right after a reload is not lost. One list per
     /// load, shared with the task that asks for its key: that task writes
     /// them even if the Studio is left meanwhile.
     early_text_edits: StoredValue<EarlyEdits, LocalStorage>,
+    /// The early edits of the load `typing` is in, when it is not `sure`.
+    typing_early: StoredValue<EarlyEdits, LocalStorage>,
     /// Text edits the source did not take, kept to try again (QA-087).
     pub failed_text: RwSignal<Vec<FailedText>>,
+    /// The text being typed in the page, as it is now.
+    typing: RwSignal<Option<Typing>>,
+    /// Text edits sent to the source and not answered yet.
+    text_writes: RwSignal<u32>,
+    /// Texts typed, styles applied, undos: they reach the source one at a
+    /// time, in the order made, so each expects what the one before left.
+    writes: StoredValue<Arc<Turns>>,
+    /// A reload of the frame waits for the typing, or for its write.
+    held_reload: StoredValue<bool>,
+    /// When the page was last pressed in edit mode (`Date.now()`), and
+    /// whether a reload already waits for the second click.
+    pressed_at: StoredValue<f64>,
+    click_wait: StoredValue<bool>,
+    /// An Undo (`true`) or Redo pressed while a text was typed.
+    step_waits: StoredValue<Option<bool>>,
+    /// Who waits for the frame's load to have its edit key ([`Self::frame_ready`]).
+    key_waits: StoredValue<Vec<std::task::Waker>>,
     pub manual: super::manual_edit::Manual,
 }
 
@@ -177,6 +185,57 @@ fn a11y_timed_out(state: &A11y, asked: u32) -> Option<A11y> {
         .then(|| A11y::Failed(t(T::A11yNoAnswer).to_owned()))
 }
 
+/// The time a double-click may take: a reload between its clicks would take
+/// the text from under the second one.
+/// (The systems' own default is 500 ms.)
+const DOUBLE_CLICK_MS: f64 = 700.0;
+
+/// A text being typed in the page. `sure`: the message carried the frame's
+/// edit key. Before that key came it may be a page script's: it then only
+/// holds a reload back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Typing {
+    edit: pb::TextEdit,
+    sure: bool,
+}
+
+/// What the elements with an unsaved style around an edited text read
+/// before the edit, and after it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Around {
+    before: Vec<pb::Print>,
+    after: Vec<pb::Print>,
+}
+
+impl Around {
+    fn of(e: &pb::TextEdit) -> Self {
+        Self {
+            before: e.prints_before.clone(),
+            after: e.prints.clone(),
+        }
+    }
+}
+
+/// The styles tried on the elements of `prints` now go with those texts:
+/// the frame and the source take them only on an element that reads so.
+fn reprint(overrides: &mut [Override], prints: &[pb::Print]) {
+    for p in prints {
+        for o in overrides.iter_mut().filter(|o| o.selector == p.selector) {
+            o.text.clone_from(&p.text);
+        }
+    }
+}
+
+/// Takes out the overrides that `sent` wrote; one set to another value
+/// since stays.
+pub(super) fn drop_sent(overrides: &mut Vec<Override>, sent: &[Override]) {
+    overrides.retain(|o| {
+        !sent
+            .iter()
+            .any(|s| s.selector == o.selector && s.prop == o.prop && s.value == o.value)
+    });
+}
+
 /// A text edit that could not be written: the frame still shows what was
 /// typed, so the source is not reloaded over it; Try again writes it, and
 /// a next edit of the same element still expects the source's text.
@@ -187,8 +246,12 @@ pub struct FailedText {
     /// The element's text in the source.
     pub before: String,
     pub text: String,
+    /// Where it was when the text began to be typed: Try again writes that
+    /// element, not one that took its path since.
+    pub place: Option<ElementPlace>,
     /// What failed, in the user's words.
     pub message: String,
+    pub around: Around,
 }
 
 impl FailedText {
@@ -198,6 +261,7 @@ impl FailedText {
             selector: self.selector.clone(),
             text: Some(self.text.clone()),
             expect_text: Some(self.before.clone()),
+            expect_place: self.place,
             ..SourceEdit::default()
         }
     }
@@ -206,17 +270,124 @@ impl FailedText {
 /// The text the source holds for `selector` in `file`: after a failed
 /// write the frame's own "before" is the unsaved text (QA-087). A frame
 /// that shows other text was reloaded since (an agent rewrote the file):
-/// its "before" is the source's again.
-fn source_text<'a>(failed: &'a [FailedText], file: &str, e: &'a pb::TextEdit) -> &'a str {
+/// its "before" is the source's again. With it, the place of an element
+/// typed in again after a failed write: it is still the one from then.
+fn source_text(
+    failed: &[FailedText],
+    file: &str,
+    e: &pb::TextEdit,
+) -> (String, Option<ElementPlace>) {
     failed
         .iter()
         .find(|f| f.file == file && f.selector == e.selector && f.text == e.before)
-        .map_or(&e.before, |f| &f.before)
+        .map_or_else(|| (e.before.clone(), None), |f| (f.before.clone(), f.place))
+}
+
+/// Where an element is in the source, once read; None inside: not known.
+type MarkedPlace = Rc<Cell<Option<ElementPlace>>>;
+
+/// The element a text is typed in: where it was in the source when the
+/// typing began. The page stays as it is while a text is typed, so its path
+/// may name another element by the time the text is written.
+struct Mark {
+    file: String,
+    selector: String,
+    place: MarkedPlace,
+}
+
+/// How many marks are kept: a text typed is written soon after.
+const MARKS: usize = 16;
+
+/// Where `selector` of `file` is in the source, if that is still the source
+/// `page` (the one the frame shows).
+async fn read_place(base: &str, page: &str, file: &str, selector: &str) -> Option<ElementPlace> {
+    let req = SourceElementRequest {
+        file: file.to_owned(),
+        selector: selector.to_owned(),
+        page: Some(page.to_owned()),
+        ..SourceElementRequest::default()
+    };
+    api::post::<_, SourceElementResponse>(&format!("{base}/source-element"), &req)
+        .await
+        .ok()?
+        .place
+}
+
+/// What the source says of the elements with a style tried, before the
+/// styles go on a page that loaded again.
+#[derive(Debug, Default)]
+struct Placed {
+    /// Where the elements still there are now.
+    at: BTreeMap<String, ElementPlace>,
+    /// Another element is at the path: its styles go.
+    gone: Vec<String>,
+    /// The page is older than the file: not shown until the next load.
+    wait: Vec<String>,
+}
+
+/// Compares where the elements of `overrides` are now with where they were
+/// when the styles were tried.
+async fn place_overrides(base: &str, page: &str, file: &str, overrides: &[Override]) -> Placed {
+    let mut out = Placed::default();
+    let mut seen: Vec<&str> = Vec::new();
+    for o in overrides.iter().filter(|o| !anchored(&o.selector)) {
+        if seen.contains(&o.selector.as_str()) {
+            continue;
+        }
+        seen.push(&o.selector);
+        // One the source does not have is the frame's to refuse.
+        let req = SourceElementRequest {
+            file: file.to_owned(),
+            selector: o.selector.clone(),
+            page: Some(page.to_owned()),
+            ..SourceElementRequest::default()
+        };
+        let path = format!("{base}/source-element");
+        let Ok(el) = api::post::<_, SourceElementResponse>(&path, &req).await else {
+            continue;
+        };
+        out.land(o, el.place);
+    }
+    out
+}
+
+impl Placed {
+    /// `now` is where the source has the element at the path of `o`.
+    fn land(&mut self, o: &Override, now: Option<ElementPlace>) {
+        let same = ElementPlace::same_element(o.place.as_ref(), now.as_ref());
+        match now {
+            Some(now) if same => {
+                self.at.insert(o.selector.clone(), now);
+            }
+            Some(_) => self.gone.push(o.selector.clone()),
+            None if !same => self.wait.push(o.selector.clone()),
+            None => {}
+        }
+    }
+
+    /// Takes the styles whose element went out of `overrides`, and gives
+    /// the others their place now. How many went.
+    fn settle(&self, overrides: &mut Vec<Override>) -> usize {
+        let before = overrides.len();
+        overrides.retain(|o| !self.gone.contains(&o.selector));
+        for o in overrides.iter_mut() {
+            if let Some(place) = self.at.get(&o.selector) {
+                o.place = Some(o.place.map_or(*place, |was| was.then(*place)));
+            }
+        }
+        before - overrides.len()
+    }
 }
 
 /// Keeps `edits` of `file` that failed with `message`, in place of what
 /// failed before on the same elements.
-fn keep_failed(failed: &mut Vec<FailedText>, file: &str, edits: &[SourceEdit], message: &str) {
+fn keep_failed(
+    failed: &mut Vec<FailedText>,
+    file: &str,
+    edits: &[SourceEdit],
+    around: &Around,
+    message: &str,
+) {
     for e in edits {
         let Some(text) = &e.text else { continue };
         failed.retain(|f| !(f.file == file && f.selector == e.selector));
@@ -225,7 +396,9 @@ fn keep_failed(failed: &mut Vec<FailedText>, file: &str, edits: &[SourceEdit], m
             selector: e.selector.clone(),
             before: e.expect_text.clone().unwrap_or_default(),
             text: text.clone(),
+            place: e.expect_place,
             message: message.to_owned(),
+            around: around.clone(),
         });
     }
 }
@@ -235,47 +408,39 @@ fn drop_written(failed: &mut Vec<FailedText>, file: &str, edits: &[SourceEdit]) 
     failed.retain(|f| !(f.file == file && edits.iter().any(|e| e.selector == f.selector)));
 }
 
-/// What a save of `req` that answered `res` (the file and version written,
-/// or why not) does to the tools; `active` is the file on screen by then.
-/// The overrides are the shown file's: another file picked meanwhile keeps
-/// its own.
-fn after_save(
+/// What a write of the text edits `req` that answered `res` (the file and
+/// version written, or why not) does to the tools; `active` is the file on
+/// screen by then. The styles tried around the text expect the text the
+/// source has: the new one, or the one before when it was not written.
+fn after_text_save(
     tools: Tools,
     active: Option<&str>,
-    styles: bool,
     req: &SourceEditRequest,
+    around: &Around,
     res: Result<(String, u32), String>,
 ) {
     let shown = active == Some(req.file.as_str());
     match res {
-        Ok((path, version)) if !shown => tools.saved(&path, version),
         Ok((path, version)) => {
-            if styles {
-                tools.overrides.set(Vec::new());
-                tools.extracted.set(None);
-            } else {
-                tools.overrides.update(|list| {
-                    for e in &req.edits {
-                        if let Some(text) = &e.text {
-                            retext_overrides(list, &e.selector, text);
-                        }
+            tools.change_overrides(&req.file, shown, |list| {
+                for e in &req.edits {
+                    if let Some(text) = &e.text {
+                        retext_overrides(list, &e.selector, text);
                     }
-                });
-                tools
-                    .failed_text
-                    .update(|list| drop_written(list, &req.file, &req.edits));
-            }
+                }
+                reprint(list, &around.after);
+            });
+            tools
+                .failed_text
+                .update(|list| drop_written(list, &req.file, &req.edits));
             tools.saved(&path, version);
         }
         Err(message) => {
-            if styles {
-                tools.note(message);
-            } else {
-                // One line says it, with Try again: not also the status line.
-                tools
-                    .failed_text
-                    .update(|list| keep_failed(list, &req.file, &req.edits, &message));
-            }
+            tools.change_overrides(&req.file, shown, |list| reprint(list, &around.before));
+            // One line says it, with Try again: not also the status line.
+            tools
+                .failed_text
+                .update(|list| keep_failed(list, &req.file, &req.edits, around, &message));
         }
     }
 }
@@ -303,8 +468,19 @@ impl Tools {
             frame_kid: StoredValue::new(String::new()),
             claimed_kid: StoredValue::new(String::new()),
             edit_key: StoredValue::new(None),
+            page: StoredValue::new(String::new()),
+            marks: StoredValue::new_local(Vec::new()),
             early_text_edits: StoredValue::new_local(EarlyEdits::default()),
+            typing_early: StoredValue::new_local(EarlyEdits::default()),
             failed_text: RwSignal::new(Vec::new()),
+            typing: RwSignal::new(None),
+            text_writes: RwSignal::new(0),
+            writes: StoredValue::new(Arc::default()),
+            held_reload: StoredValue::new(false),
+            pressed_at: StoredValue::new(0.0),
+            click_wait: StoredValue::new(false),
+            step_waits: StoredValue::new(None),
+            key_waits: StoredValue::new(Vec::new()),
             manual: super::manual_edit::Manual::new(),
         }
     }
@@ -315,19 +491,146 @@ impl Tools {
         let kid = format!("load-{:08x}{:08x}{:08x}", part(), part(), part());
         self.frame_kid.set_value(kid.clone());
         self.edit_key.set_value(None);
+        self.page.set_value(String::new());
         self.early_text_edits.set_value(EarlyEdits::default());
         kid
     }
 
-    /// `now` is shown instead of `last`: its edits, tweaks and lint start
-    /// over. What is tied to its own file stays for when it shows again:
-    /// "Saved to" (`status_for`), a text edit not written, with its text
-    /// (QA-087), and a Manual edit change not applied.
+    /// Resolves once the frame's load has its edit key: a message sent while
+    /// it loads is lost. A page that does not load holds nothing for long.
+    pub(super) async fn frame_ready(self) {
+        let mut limit = gloo_timers::future::TimeoutFuture::new(1500);
+        std::future::poll_fn(|cx| {
+            // `None`: the Studio is gone.
+            let loading = self.edit_key.try_with_value(Option::is_none) == Some(true);
+            if !loading || std::pin::Pin::new(&mut limit).poll(cx).is_ready() {
+                return std::task::Poll::Ready(());
+            }
+            self.key_waits
+                .try_update_value(|w| w.push(cx.waker().clone()));
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+
+    /// The id of the load the main frame shows.
+    pub(super) fn frame_id(self) -> String {
+        self.frame_kid.get_value()
+    }
+
+    /// The tag of the source the frame shows ([`Self::page`]).
+    pub(super) fn page_tag(self) -> String {
+        self.page.get_value()
+    }
+
+    /// The app wrote the page the frame shows: the frame shows what the
+    /// write left. Not when another write came between.
+    /// Nor when elements went or were replaced: the frame shows them until
+    /// it loads again, and its paths name others in the file.
+    pub(super) fn page_written(self, r: &SourceEditResponse, edits: &[SourceEdit]) {
+        let same_paths = edits.iter().all(|e| !e.remove && e.outer_html.is_none());
+        if same_paths && !r.tag.is_empty() && self.page.with_value(|page| *page == r.tag_before) {
+            self.page.set_value(r.tag.clone());
+        }
+    }
+
+    /// The source says where `selector` is: the styles tried on it before
+    /// that was known go there.
+    pub(super) fn place_styles(self, selector: &str, place: Option<ElementPlace>) {
+        let waits = |o: &Override| o.selector == selector && o.place.is_none();
+        if place.is_some() && self.overrides.with_untracked(|l| l.iter().any(waits)) {
+            self.overrides.update(|l| {
+                l.iter_mut()
+                    .filter(|o| waits(o))
+                    .for_each(|o| o.place = place)
+            });
+        }
+    }
+
+    /// Where `selector` of `file` was when a text began to be typed in it.
+    fn marked(self, file: &str, selector: &str) -> Option<MarkedPlace> {
+        self.marks.with_value(|marks| {
+            marks
+                .iter()
+                .find(|m| m.file == file && m.selector == selector)
+                .map(|m| Rc::clone(&m.place))
+        })
+    }
+
+    /// The file whose text is being typed was renamed or moved.
+    pub(super) fn typing_moved(self, to: impl Fn(&str) -> Option<String>) {
+        let next = self
+            .typing
+            .with_untracked(|t| t.as_ref()?.edit.doc.as_deref().and_then(&to));
+        if next.is_some() {
+            self.typing.update(|t| {
+                if let Some(t) = t {
+                    t.edit.doc = next;
+                }
+            });
+            self.marks.update_value(|marks| {
+                for m in marks {
+                    if let Some(file) = to(&m.file) {
+                        m.file = file;
+                    }
+                }
+            });
+        }
+    }
+
+    /// A place behind the writes of the source asked for before.
+    pub(super) fn write_turn(self) -> Turn {
+        self.writes.with_value(Turns::take)
+    }
+
+    /// A text is being typed in the page, or on its way to the source:
+    /// something to undo soon. Tracks both.
+    pub(super) fn text_pending(self) -> bool {
+        self.typing.with(Option::is_some) || self.text_writes.get() > 0
+    }
+
+    /// The file a text is being typed in, once it changed. Tracks it.
+    pub(super) fn typing_file(self) -> Option<String> {
+        self.typing.with(|t| {
+            let e = &t.as_ref().filter(|t| t.sure)?.edit;
+            e.doc.clone().filter(|_| e.text != e.before)
+        })
+    }
+
+    /// The page was pressed in edit mode: a second click may follow.
+    pub(super) fn pressed(self) {
+        self.pressed_at.set_value(js_sys::Date::now());
+    }
+
+    /// Changes the styles tried and not written of `file`, on screen
+    /// (`shown`) or not.
+    pub(super) fn change_overrides(
+        self,
+        file: &str,
+        shown: bool,
+        change: impl FnOnce(&mut Vec<Override>),
+    ) {
+        if shown {
+            self.overrides.update(change);
+        } else {
+            self.manual.change_styles(file, change);
+        }
+    }
+
+    /// `now` is shown instead of `last`: its tweaks and lint start over.
+    /// What is tied to its own file stays for when it shows again: "Saved
+    /// to" (`status_for`), a text edit not written, with its text (QA-087),
+    /// a change in the edit panel not applied, and the styles tried.
     pub fn forget_document(self, last: Option<&str>, now: Option<&str>) {
         // The last file's lint, if it answers now, is not this one's.
         self.lint_seq.update_value(|n| *n = n.wrapping_add(1));
         self.inspected.set(None);
-        self.overrides.set(Vec::new());
+        if let Some(last) = last {
+            self.manual
+                .keep_styles(last, self.overrides.get_untracked());
+        }
+        self.overrides
+            .set(now.map_or_else(Vec::new, |f| self.manual.take_styles(f)));
         self.extracted.set(None);
         self.tweaks.set(Vec::new());
         self.tweak_values.set(BTreeMap::new());
@@ -408,11 +711,11 @@ pub fn is_transparent(css: &str) -> bool {
         .is_some_and(|a| a == 0.0)
 }
 
-/// The color input of an Inspect or Edit element row: the color as hex, or
+/// The color input of a Style tab row: the color as hex, or
 /// a checkerboard when it is transparent (a black swatch read as black).
 pub fn color_swatch<F: Fn(String) + 'static>(
     shown: &str,
-    testid: Option<String>,
+    testid: String,
     on_pick: F,
 ) -> impl IntoView + use<F> {
     let clear = is_transparent(shown);
@@ -463,6 +766,7 @@ pub fn style_edits(overrides: &[Override]) -> Vec<SourceEdit> {
             style,
             expect_tag: (!first.tag.is_empty()).then(|| first.tag.clone()),
             expect_text: (!first.tag.is_empty() && !anchored(selector)).then(|| first.text.clone()),
+            expect_place: first.place,
             ..SourceEdit::default()
         })
         .collect()
@@ -480,6 +784,27 @@ fn retext_overrides(overrides: &mut [Override], selector: &str, text: &str) {
         .collect();
     for o in overrides.iter_mut().filter(|o| o.selector == selector) {
         o.text.clone_from(&print);
+    }
+}
+
+/// The text of `selector` goes from `was` to `text` by an Undo or a Redo:
+/// the styles tried on it, and on what holds it, go with the text it then
+/// has. A text cut short by the bridge is left to the bridge to say.
+pub(super) fn stepped_overrides(overrides: &mut [Override], selector: &str, was: &str, text: &str) {
+    retext_overrides(overrides, selector, text);
+    let (was, text) = (mm::one_line(was), mm::one_line(text));
+    let holds = |outer: &str| {
+        selector
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with(" > "))
+    };
+    for o in overrides.iter_mut().filter(|o| holds(&o.selector)) {
+        if !was.is_empty()
+            && o.text.chars().count() < PRINT_CHARS
+            && o.text.matches(&was).count() == 1
+        {
+            o.text = o.text.replacen(&was, &text, 1);
+        }
     }
 }
 
@@ -516,15 +841,17 @@ fn same_inspected(a: &Inspected, b: &Inspected) -> bool {
 }
 
 /// A text edit the host should write: from the bridge (keyed), only while
-/// the text tool is on and for the file the bridge was told about.
+/// edit mode is on, or was when the text began (`typing`: turning the mode
+/// off ends it), and for the file the bridge was told about.
 fn accepted_text_edit(
     e: &pb::TextEdit,
     tool: Option<Tool>,
+    typing: bool,
     active: Option<&str>,
     key: Option<&str>,
 ) -> bool {
     keyed(e.key.as_deref(), key)
-        && tool == Some(Tool::EditText)
+        && (tool == Some(Tool::Edit) || typing)
         && active.is_some()
         && e.doc.as_deref() == active
 }
@@ -532,12 +859,34 @@ fn accepted_text_edit(
 /// Text edits typed into a load of the frame before its edit key came.
 type EarlyEdits = Rc<RefCell<Vec<pb::TextEdit>>>;
 
+/// The texts `edits` change, for Undo.
+pub(super) fn text_steps(edits: &[SourceEdit]) -> Vec<mm::TextStep> {
+    edits
+        .iter()
+        .filter_map(|e| {
+            Some(mm::TextStep {
+                selector: e.selector.clone(),
+                before: e.expect_text.clone()?,
+                after: e.text.clone()?,
+            })
+        })
+        .collect()
+}
+
+/// A text edit sent to the source: what was around it, and the answer.
+type TextWritten = (
+    SourceEditRequest,
+    Around,
+    Result<SourceEditResponse, api::HttpError>,
+);
+
 /// A write of the text `e` typed, whose element has `before` in the source.
-fn text_edit(e: &pb::TextEdit, before: String) -> SourceEdit {
+fn text_edit(e: &pb::TextEdit, before: String, place: Option<ElementPlace>) -> SourceEdit {
     SourceEdit {
         selector: e.selector.clone(),
         text: Some(e.text.clone()),
         expect_text: Some(before),
+        expect_place: place,
         ..SourceEdit::default()
     }
 }
@@ -548,16 +897,17 @@ fn text_edit(e: &pb::TextEdit, before: String) -> SourceEdit {
 /// once the Studio went.
 async fn write_early_text(
     base: &str,
-    key: &str,
+    claimed: &EditKeyResponse,
     label: &str,
     early: &EarlyEdits,
-    failed: RwSignal<Vec<FailedText>>,
-) -> Vec<(
-    SourceEditRequest,
-    Result<SourceEditResponse, api::HttpError>,
-)> {
+    ctx: StudioCtx,
+) -> Vec<TextWritten> {
+    let failed = ctx.tools.failed_text;
     let path = format!("{base}/source-edits");
     let mut out = Vec::new();
+    // The source the page typed in shows, moved on by these writes.
+    let EditKeyResponse { key, page } = claimed;
+    let mut page = page.clone();
     loop {
         let edits = early.take();
         if edits.is_empty() {
@@ -567,17 +917,31 @@ async fn write_early_text(
             let Some(file) = e.doc.clone().filter(|_| keyed(e.key.as_deref(), Some(key))) else {
                 continue;
             };
-            let before = failed
-                .try_with_untracked(|f| source_text(f, &file, &e).to_owned())
-                .unwrap_or_else(|| e.before.clone());
+            let (before, place) = failed
+                .try_with_untracked(|f| source_text(f, &file, &e))
+                .unwrap_or_else(|| (e.before.clone(), None));
+            // Typed before the page's tag was known: its place is the one in
+            // the source that page shows, or not known.
+            let place = match place {
+                Some(place) => Some(place),
+                None => read_place(base, &page, &file, &e.selector).await,
+            };
             let req = SourceEditRequest {
+                held: ctx.held_places(&file),
                 file,
-                edits: vec![text_edit(&e, before)],
+                edits: vec![text_edit(&e, before, place)],
                 label: Some(label.to_owned()),
                 claim: Vec::new(),
             };
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
-            out.push((req, res));
+            if let Ok(r) = &res {
+                if r.tag_before == page {
+                    page.clone_from(&r.tag);
+                }
+                // The next one is sent before these are told (`text_saved`).
+                ctx.follow_places(&req.file, &r.followed);
+            }
+            out.push((req, Around::of(&e), res));
         }
     }
 }
@@ -585,6 +949,8 @@ async fn write_early_text(
 #[derive(serde::Deserialize)]
 struct EditKeyResponse {
     key: String,
+    /// The tag of the source the load shows.
+    page: String,
 }
 
 /// The snapshot's image, if it is one: the URL is loaded by the host page.
@@ -667,23 +1033,23 @@ impl StudioCtx {
         }
         let was = self.tools.tool.get_untracked();
         self.tools.tool.set(tool);
-        if was == Some(Tool::Manual) && tool != Some(Tool::Manual) {
-            self.leave_manual();
+        if was == Some(Tool::Edit) && tool != Some(Tool::Edit) {
+            self.manual_deselect();
         }
-        if tool == Some(Tool::Manual) {
-            self.enter_manual();
+        if tool == Some(Tool::Edit) {
+            self.enter_edit();
         }
         bridge::post_main(&Tool::select_mode(tool, self.comment_mode.get_untracked()));
         let doc = self.active_untracked();
-        bridge::post_main(&pb::edit_mode(tool == Some(Tool::EditText), doc.as_deref()));
+        bridge::post_main(&pb::edit_mode(tool == Some(Tool::Edit), doc.as_deref()));
     }
 
     /// Leaves any tool for comment mode (which owns selection then).
     pub fn leave_tool(self) {
         let tool = self.tools.tool.get_untracked();
         if tool.is_some_and(|t| t != Tool::Comments) {
-            if tool == Some(Tool::Manual) {
-                self.leave_manual();
+            if tool == Some(Tool::Edit) {
+                self.manual_deselect();
             }
             self.tools.tool.set(None);
             bridge::post_main(&pb::edit_mode(false, None));
@@ -736,31 +1102,37 @@ impl StudioCtx {
     /// tweaks back, and re-read the inspected element.
     pub fn tools_ready(self) {
         let tools = self.tools;
-        match tools.tool.get_untracked() {
-            Some(t @ (Tool::Inspect | Tool::Manual)) => {
-                bridge::post_main(&Tool::select_mode(Some(t), false));
-            }
-            Some(Tool::EditText) => {
-                let doc = self.active_untracked();
-                bridge::post_main(&pb::edit_mode(true, doc.as_deref()));
-            }
-            _ => {}
-        }
-        let overrides = tools.overrides.get_untracked();
-        if !overrides.is_empty() {
-            bridge::post_main(&pb::inspect_replay(&overrides));
+        if let Some(t @ Tool::Edit) = tools.tool.get_untracked() {
+            let doc = self.active_untracked();
+            bridge::post_main(&Tool::select_mode(Some(t), false));
+            bridge::post_main(&pb::edit_mode(true, doc.as_deref()));
         }
         if let Some(p) = tools.palette.get_untracked() {
             bridge::post_main(&pb::palette(Some(&p)));
         }
         let kid = tools.frame_kid.get_value();
-        // Manual edit's layers and element answer only with the key.
+        // The edit panel's layers and element answer only with the key.
         let manual = move || {
-            if tools.tool.get_untracked() == Some(Tool::Manual) {
+            if tools.tool.get_untracked() == Some(Tool::Edit) {
                 self.manual_ready();
             }
         };
         if kid.is_empty() || tools.claimed_kid.get_value() == kid {
+            // Its styles go on once it is told where their elements are.
+            if tools.edit_key.with_value(Option::is_some) {
+                let (base, page) = (self.base(), tools.page_tag());
+                let (file, overrides) = (self.active_untracked(), tools.overrides.get_untracked());
+                self.tasks.spawn_then(
+                    async move {
+                        place_overrides(&base, &page, &file.unwrap_or_default(), &overrides).await
+                    },
+                    move |placed| {
+                        if tools.frame_id() == kid {
+                            self.replay_overrides(&placed);
+                        }
+                    },
+                );
+            }
             if let Some(i) = tools.inspected.get_untracked() {
                 bridge::post_main(&pb::inspect(&i.selector));
             }
@@ -772,6 +1144,7 @@ impl StudioCtx {
         // (its answer counts only with the key).
         tools.claimed_kid.set_value(kid.clone());
         let early = tools.early_text_edits.get_value();
+        let writes = tools.writes.get_value();
         let base = self.base();
         // Typed on the slide shown (a load's early edits are its own).
         let label = crate::manual_model::version_label(
@@ -782,43 +1155,235 @@ impl StudioCtx {
             t(T::VersionText),
             self.shown_slide_untracked(),
         );
+        let file = self.active_untracked().unwrap_or_default();
         // Text typed before the key came is the user's work: written even
         // if the Studio is left meanwhile.
         let work = async move {
             let url = format!("{base}/edit-keys/{}", api::seg(&kid));
-            let key = api::post::<_, EditKeyResponse>(&url, &serde_json::json!({}))
+            let claimed = api::post::<_, EditKeyResponse>(&url, &serde_json::json!({}))
                 .await
-                .ok()
-                .map(|r| r.key);
-            // A newer load took over: this one's key and edits are void.
-            // With the Studio gone (`None`), none did.
+                .ok();
+            // A newer load took over: this one's key is void, but what was
+            // typed in it is written. With the Studio gone (`None`), none did.
             let current = || tools.frame_kid.try_get_value().is_none_or(|k| k == kid);
             let mut saved = Vec::new();
-            if let Some(key) = &key
-                && current()
-            {
-                saved = write_early_text(&base, key, &label, &early, tools.failed_text).await;
+            let mut turn = None;
+            if let Some(claimed) = &claimed {
+                // Only with a text to write: a slow write of the page left
+                // does not keep this one's panel waiting for its key.
+                if !early.borrow().is_empty() {
+                    let mine = writes.take();
+                    mine.ready().await;
+                    turn = Some(mine);
+                }
+                saved = write_early_text(&base, claimed, &label, &early, self).await;
             }
-            (key.filter(|_| current()), saved)
-        };
-        self.tasks.spawn_then(work, move |(key, saved)| {
-            for (req, res) in saved {
-                self.edits_saved(false, &req, res);
-            }
-            if let Some(key) = key {
-                tools.edit_key.set_value(Some(key));
-                // Typed while the ones before were written.
-                for e in tools.early_text_edits.with_value(|l| l.take()) {
-                    self.write_text_edit(&e);
+            // Typed while the ones before were written, or, with no key,
+            // edits that cannot be told whose they are: the reload they hold
+            // comes.
+            let mut rest = early.take();
+            let key = claimed.as_ref().map(|c| c.key.as_str());
+            rest.retain(|e| key.is_some() && keyed(e.key.as_deref(), key));
+            let mut page = claimed.as_ref().map(|c| c.page.clone()).unwrap_or_default();
+            for (_, _, res) in &saved {
+                if let Ok(r) = res
+                    && r.tag_before == page
+                {
+                    page.clone_from(&r.tag);
                 }
             }
-            if let Some(i) = tools.inspected.get_untracked() {
-                bridge::post_main(&pb::inspect(&i.selector));
-            }
-            manual();
-            // Its answer counts only with the key.
-            self.check_a11y();
+            let overrides = tools
+                .overrides
+                .try_with_untracked(|l| (current() && !l.is_empty()).then(|| l.clone()))
+                .flatten();
+            let placed = match overrides {
+                Some(list) => place_overrides(&base, &page, &file, &list).await,
+                None => Placed::default(),
+            };
+            let mine = current();
+            let claimed = claimed.map(|c| EditKeyResponse { page, ..c });
+            (
+                claimed.filter(|_| mine),
+                mine.then_some(placed),
+                saved,
+                rest,
+                turn,
+            )
+        };
+        self.tasks
+            .spawn_then(work, move |(claimed, placed, saved, rest, turn)| {
+                for (req, around, res) in saved {
+                    self.text_saved(&req, &around, res);
+                }
+                for e in rest {
+                    if let Some(file) = e.doc.clone() {
+                        self.put_text(file, &e);
+                    }
+                }
+                // First: the page says how they read once a text changes.
+                if let Some(placed) = &placed {
+                    self.replay_overrides(placed);
+                }
+                if let Some(EditKeyResponse { key, page }) = claimed {
+                    // The text being typed: the bridge's, or a page script's.
+                    if tools.typing.with_untracked(Option::is_some) {
+                        tools.typing.update(|t| {
+                            t.take_if(|t| !keyed(t.edit.key.as_deref(), Some(&key)));
+                            if let Some(t) = t {
+                                t.sure = true;
+                            }
+                        });
+                    }
+                    tools.edit_key.set_value(Some(key));
+                    tools.page.set_value(page);
+                    let began = tools.typing.with_untracked(|t| {
+                        let e = &t.as_ref()?.edit;
+                        Some((e.doc.clone()?, e.selector.clone()))
+                    });
+                    if let Some((file, selector)) = began {
+                        self.mark_typing(file, selector);
+                    }
+                    let waits = tools.key_waits.try_update_value(std::mem::take);
+                    waits.into_iter().flatten().for_each(std::task::Waker::wake);
+                    for e in tools.early_text_edits.with_value(|l| l.take()) {
+                        self.write_text_edit(&e);
+                    }
+                }
+                drop(turn);
+                self.release_reload();
+                if let Some(i) = tools.inspected.get_untracked() {
+                    bridge::post_main(&pb::inspect(&i.selector));
+                }
+                manual();
+                // Its answer counts only with the key.
+                self.check_a11y();
+            });
+    }
+
+    /// Puts the styles tried back on the page that loaded: those whose
+    /// element is still the one they were tried on.
+    fn replay_overrides(self, placed: &Placed) {
+        let tools = self.tools;
+        if tools.overrides.with_untracked(Vec::is_empty) {
+            return;
+        }
+        let mut dropped = 0;
+        tools.overrides.update(|list| dropped = placed.settle(list));
+        if dropped > 0 {
+            tools
+                .status
+                .set(Some(tf(T::OverridesDropped, &[&dropped.to_string()])));
+        }
+        let mut list = tools.overrides.get_untracked();
+        list.retain(|o| !placed.wait.contains(&o.selector));
+        if !list.is_empty() {
+            bridge::post_main(&pb::inspect_replay(&list));
+        }
+    }
+
+    /// The elements of `file` that changes not written are kept for, with
+    /// their places: a write says where it leaves them. None once the
+    /// Studio is gone.
+    pub(super) fn held_places(self, file: &str) -> Vec<HeldPlace> {
+        let tools = self.tools;
+        if tools.page.try_get_value().is_none() {
+            return Vec::new();
+        }
+        let shown = self.active_untracked().as_deref() == Some(file);
+        let mut held = tools.manual.held(file, shown);
+        if shown {
+            tools.overrides.with_untracked(|list| {
+                held.extend(list.iter().map(|o| (o.selector.clone(), o.place)));
+            });
+        }
+        tools.failed_text.with_untracked(|list| {
+            let here = list.iter().filter(|f| f.file == file);
+            held.extend(here.map(|f| (f.selector.clone(), f.place)));
         });
+        tools.marks.with_value(|marks| {
+            let here = marks.iter().filter(|m| m.file == file);
+            held.extend(here.map(|m| (m.selector.clone(), m.place.get())));
+        });
+        let mut out: Vec<HeldPlace> = Vec::new();
+        for (selector, place) in held {
+            let Some(place) = place else { continue };
+            let one = HeldPlace { selector, place };
+            if !out.contains(&one) {
+                out.push(one);
+            }
+        }
+        out
+    }
+
+    /// A write of the app left the elements held in `file` where `moves`
+    /// says. Two writes in a row, one before and one after an element, are
+    /// then no reason to take it for another one.
+    pub(super) fn follow_places(self, file: &str, moves: &[FollowedPlace]) {
+        let tools = self.tools;
+        if moves.is_empty() || tools.page.try_get_value().is_none() {
+            return;
+        }
+        let shown = self.active_untracked().as_deref() == Some(file);
+        tools.manual.follow(file, shown, moves);
+        if shown && tools.overrides.with_untracked(|l| !l.is_empty()) {
+            tools.overrides.update(|list| {
+                for o in list {
+                    mm::follow_place(moves, &o.selector, &mut o.place);
+                }
+            });
+        }
+        if tools
+            .failed_text
+            .with_untracked(|l| l.iter().any(|f| f.file == file))
+        {
+            tools.failed_text.update(|list| {
+                for f in list.iter_mut().filter(|f| f.file == file) {
+                    mm::follow_place(moves, &f.selector, &mut f.place);
+                }
+            });
+        }
+        tools.marks.with_value(|marks| {
+            for m in marks.iter().filter(|m| m.file == file) {
+                let mut place = m.place.get();
+                mm::follow_place(moves, &m.selector, &mut place);
+                m.place.set(place);
+            }
+        });
+    }
+
+    /// A text begins to be typed in `selector`: where it is in the source
+    /// now, read in the order of the writes, so the ones before are done
+    /// and the write of this text finds it.
+    fn mark_typing(self, file: String, selector: String) {
+        let tools = self.tools;
+        // The panel read it at the first click of the double one, if it had
+        // the time; a write of the file since then changes nothing to that.
+        let place: MarkedPlace = Rc::new(Cell::new(tools.manual.place_of(&selector)));
+        tools.marks.update_value(|marks| {
+            marks.retain(|m| !(m.file == file && m.selector == selector));
+            if marks.len() == MARKS {
+                marks.remove(0);
+            }
+            marks.push(Mark {
+                file: file.clone(),
+                selector: selector.clone(),
+                place: Rc::clone(&place),
+            });
+        });
+        let base = self.base();
+        let turn = tools.write_turn();
+        let work = async move {
+            turn.ready().await;
+            // `None`: the Studio is gone.
+            if let Some(page) = tools.page.try_get_value()
+                && let Some(read) = read_place(&base, &page, &file, &selector).await
+            {
+                place.set(Some(read));
+            }
+            drop(turn);
+        };
+        // The write of the text needs it, also once the Studio is left.
+        self.tasks.spawn_then(work, |()| {});
     }
 
     /// Handles the tool messages of the main frame; `false` for others.
@@ -833,7 +1398,7 @@ impl StudioCtx {
                     if !unchanged {
                         tools.inspected.set(Some(i.clone()));
                     }
-                    if tools.tool.get_untracked() == Some(Tool::Manual) {
+                    if tools.tool.get_untracked() == Some(Tool::Edit) {
                         self.manual_inspected(i);
                     }
                 }
@@ -865,13 +1430,35 @@ impl StudioCtx {
                     // be gone by the time the frame's key comes.
                     let active = self.active_untracked();
                     let tool = tools.tool.get_untracked();
-                    if accepted_text_edit(e, tool, active.as_deref(), e.key.as_deref()) {
+                    let typing = tools.typing.with_untracked(Option::is_some);
+                    if accepted_text_edit(e, tool, typing, active.as_deref(), e.key.as_deref()) {
+                        tools.overrides.update(|list| reprint(list, &e.prints));
                         tools
                             .early_text_edits
                             .with_value(|l| l.borrow_mut().push(e.clone()));
                     }
                 } else {
                     self.write_text_edit(e);
+                }
+            }
+            BridgeMsg::TextTyping { active, edit } => self.on_typing(*active, edit),
+            BridgeMsg::TextPrints { key, prints } => {
+                if keyed(key.as_deref(), tools.edit_key.get_value().as_deref()) {
+                    tools.overrides.update(|list| reprint(list, prints));
+                }
+            }
+            // An image, or a box of other elements: Content has the fields,
+            // or says where its markup is.
+            BridgeMsg::TextRefused => {
+                if tools.tool.get_untracked() == Some(Tool::Edit) {
+                    tools.manual.tab.set(super::manual_edit::Tab::Content);
+                }
+            }
+            BridgeMsg::EditEsc => {
+                if self.presenting.get_untracked() {
+                    self.presenting.set(false);
+                } else if tools.tool.get_untracked() == Some(Tool::Edit) {
+                    self.edit_back(true);
                 }
             }
             BridgeMsg::Tweaks { tweaks } => {
@@ -907,7 +1494,157 @@ impl StudioCtx {
         true
     }
 
-    /// An element picked while inspecting.
+    /// The text being typed in the page changed, or the typing ended. The
+    /// edit itself, if any, came just before the end.
+    fn on_typing(self, active: bool, edit: &pb::TextEdit) {
+        let tools = self.tools;
+        let key = tools.edit_key.get_value();
+        let sure = keyed(edit.key.as_deref(), key.as_deref());
+        if !sure && key.is_some() {
+            return;
+        }
+        if !active {
+            if tools.typing.with_untracked(Option::is_some) {
+                tools.typing.set(None);
+            }
+            // A press on another text ended it: maybe the first of two.
+            tools.pressed();
+            self.release_reload();
+            self.take_waiting_step();
+        } else if tools.tool.get_untracked() == Some(Tool::Edit)
+            && edit.doc.is_some()
+            && edit.doc == self.active_untracked()
+        {
+            if !sure {
+                tools
+                    .typing_early
+                    .set_value(tools.early_text_edits.get_value());
+            }
+            let began = tools.typing.with_untracked(|t| {
+                t.as_ref()
+                    .is_none_or(|t| t.edit.selector != edit.selector || t.edit.doc != edit.doc)
+            });
+            tools.typing.set(Some(Typing {
+                edit: edit.clone(),
+                sure,
+            }));
+            // Before the key came, the page's source is not known: once it is.
+            if sure
+                && began
+                && let Some(file) = edit.doc.clone()
+            {
+                self.mark_typing(file, edit.selector.clone());
+            }
+        }
+    }
+
+    /// Undo (`undo`) or Redo pressed while a text is typed in the page: the
+    /// typing ends now, as with Enter, and the step waits for its write.
+    /// `false` when none is typed.
+    pub(super) fn after_typing(self, undo: bool) -> bool {
+        let tools = self.tools;
+        let Some(doc) = tools
+            .typing
+            .with_untracked(|t| t.as_ref().map(|t| t.edit.doc.clone()))
+        else {
+            return false;
+        };
+        tools.step_waits.set_value(Some(undo));
+        bridge::post_main(&pb::edit_mode(false, doc.as_deref()));
+        bridge::post_main(&pb::edit_mode(true, doc.as_deref()));
+        // A page that does not answer: written from what it said last.
+        self.tasks
+            .spawn_then(gloo_timers::future::TimeoutFuture::new(1000), move |()| {
+                if tools.step_waits.with_value(Option::is_some) {
+                    self.rescue_typing();
+                    self.take_waiting_step();
+                }
+            });
+        true
+    }
+
+    /// The Undo or Redo that waited for the typing to end.
+    fn take_waiting_step(self) {
+        if let Some(undo) = self
+            .tools
+            .step_waits
+            .try_update_value(Option::take)
+            .flatten()
+        {
+            self.tools.manual.busy.set(false);
+            self.manual_history(undo);
+        }
+    }
+
+    /// Whether the frame must stay as it is for now; the reload asked for
+    /// then comes later. While a text is typed in it or on its way to the
+    /// source: a reload would take the text away, and a refused one is
+    /// tried again from there. And between the clicks of a double one.
+    pub(super) fn holds_reload(self) -> bool {
+        let tools = self.tools;
+        if self.text_unsaved() {
+            tools.held_reload.set_value(true);
+            return true;
+        }
+        let left = tools.pressed_at.get_value() + DOUBLE_CLICK_MS - js_sys::Date::now();
+        if tools.tool.get_untracked() != Some(Tool::Edit) || left <= 0.0 {
+            return false;
+        }
+        if !tools.click_wait.get_value() {
+            tools.click_wait.set_value(true);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // ≤ 700
+            let wait = left.min(DOUBLE_CLICK_MS) as u32 + 1;
+            self.tasks
+                .spawn_then(gloo_timers::future::TimeoutFuture::new(wait), move |()| {
+                    tools.click_wait.set_value(false);
+                    self.reload_preview();
+                });
+        }
+        true
+    }
+
+    /// A text is typed in the page and the source does not have it yet.
+    fn text_unsaved(self) -> bool {
+        let tools = self.tools;
+        tools.typing.with_untracked(Option::is_some)
+            || tools.text_writes.get_untracked() > 0
+            || !tools.early_text_edits.with_value(|l| l.borrow().is_empty())
+    }
+
+    /// The reload that waited, once nothing holds it.
+    fn release_reload(self) {
+        let tools = self.tools;
+        if !self.text_unsaved() && tools.held_reload.get_value() {
+            tools.held_reload.set_value(false);
+            self.reload_preview();
+        }
+    }
+
+    /// The page went while a text was typed in it (another file shown, the
+    /// page loaded itself again): the text is written from what the bridge
+    /// said last.
+    pub(super) fn rescue_typing(self) {
+        let tools = self.tools;
+        if tools.typing.with_untracked(Option::is_none) {
+            return;
+        }
+        let typing = tools.typing.try_update(Option::take).flatten();
+        tools.held_reload.set_value(false);
+        if let Some(Typing { edit, sure }) = typing
+            && edit.text != edit.before
+            && let Some(file) = edit.doc.clone()
+        {
+            if sure {
+                self.put_text(file, &edit);
+            } else {
+                // Its load's key is on its way, and tells whose text it is.
+                tools.typing_early.with_value(|l| l.borrow_mut().push(edit));
+            }
+        }
+        self.take_waiting_step();
+    }
+
+    /// Reads `selector`'s style from the page.
     pub fn inspect(self, selector: &str) {
         self.tools.extracted.set(None);
         bridge::post_main(&pb::inspect(selector));
@@ -923,7 +1660,14 @@ impl StudioCtx {
             return;
         };
         bridge::post_main(&pb::inspect_set(selector, prop, value));
+        let known = self.tools.manual.place_of(selector);
         self.tools.overrides.update(|list| {
+            // The styles tried on it before were checked at each load.
+            let place = list
+                .iter()
+                .find(|o| o.selector == selector)
+                .and_then(|o| o.place)
+                .or(known);
             list.retain(|o| !(o.selector == selector && o.prop == prop));
             list.push(Override {
                 selector: selector.to_owned(),
@@ -931,6 +1675,7 @@ impl StudioCtx {
                 value: value.to_owned(),
                 tag: el.tag,
                 text: el.text,
+                place,
             });
         });
     }
@@ -942,7 +1687,7 @@ impl StudioCtx {
             .update(|list| list.retain(|o| !(o.selector == selector && o.prop == prop)));
     }
 
-    fn reset_all_overrides(self) {
+    pub(super) fn reset_all_overrides(self) {
         bridge::post_main(&pb::inspect_reset(None, None));
         self.tools.overrides.set(Vec::new());
         self.tools.extracted.set(None);
@@ -957,19 +1702,36 @@ impl StudioCtx {
         let Some(active) = self.active_untracked() else {
             return;
         };
-        let key = self.tools.edit_key.get_value();
+        let tools = self.tools;
         if accepted_text_edit(
             e,
-            self.tools.tool.get_untracked(),
+            tools.tool.get_untracked(),
+            tools.typing.with_untracked(Option::is_some),
             Some(&active),
-            key.as_deref(),
+            tools.edit_key.get_value().as_deref(),
         ) {
-            let before = self
-                .tools
-                .failed_text
-                .with_untracked(|f| source_text(f, &active, e).to_owned());
-            self.save_edits(vec![text_edit(e, before)], false);
+            self.put_text(active, e);
         }
+    }
+
+    /// Writes the text `e` typed to `file`.
+    fn put_text(self, file: String, e: &pb::TextEdit) {
+        let shown = self.active_untracked().as_deref() == Some(file.as_str());
+        let (before, place) = self
+            .tools
+            .failed_text
+            .with_untracked(|f| source_text(f, &file, e));
+        let mark = place
+            .is_none()
+            .then(|| self.tools.marked(&file, &e.selector))
+            .flatten();
+        self.tools
+            .change_overrides(&file, shown, |list| reprint(list, &e.prints));
+        // The panel shows this element, or keeps a change typed for it.
+        self.tools
+            .manual
+            .retext(&file, shown, &e.selector, &before, &e.text);
+        self.save_text(file, vec![text_edit(e, before, place)], mark, Around::of(e));
     }
 
     /// Writes the shown file's text edits that failed again (Try again,
@@ -978,14 +1740,19 @@ impl StudioCtx {
         let Some(file) = self.active_untracked() else {
             return;
         };
+        let mut around = Around::default();
         let edits: Vec<SourceEdit> = self.tools.failed_text.with_untracked(|list| {
             list.iter()
                 .filter(|f| f.file == file)
-                .map(FailedText::edit)
+                .map(|f| {
+                    around.before.extend(f.around.before.iter().cloned());
+                    around.after.extend(f.around.after.iter().cloned());
+                    f.edit()
+                })
                 .collect()
         });
         if !edits.is_empty() {
-            self.save_edits(edits, false);
+            self.save_text(file, edits, None, around);
         }
     }
 
@@ -999,59 +1766,102 @@ impl StudioCtx {
         self.reload_preview();
     }
 
-    /// Writes `edits` into the shown file as a manual version. Style saves
-    /// drop the saved overrides. A refused text edit stays in the frame,
-    /// kept to try again: a reload would throw away what was typed (QA-087).
-    fn save_edits(self, edits: Vec<SourceEdit>, styles: bool) {
-        let Some(file) = self.active_untracked() else {
-            return;
-        };
-        let step = if styles {
-            t(T::ManualApplyStyle)
-        } else {
-            t(T::VersionText)
-        };
-        let label = crate::manual_model::version_label(&edits, step, self.shown_slide_untracked());
-        let req = SourceEditRequest {
-            file: file.clone(),
+    /// Writes the text `edits` into `file` as a manual version. A refused
+    /// one stays in the frame, kept to try again: a reload would throw away
+    /// what was typed (QA-087). `mark`: where the element was when the text
+    /// began, known by the time of the write.
+    fn save_text(
+        self,
+        file: String,
+        edits: Vec<SourceEdit>,
+        mark: Option<MarkedPlace>,
+        around: Around,
+    ) {
+        let label = crate::manual_model::version_label(
+            &edits,
+            t(T::VersionText),
+            self.shown_slide_untracked(),
+        );
+        let mut req = SourceEditRequest {
+            file,
             edits,
             label: Some(label),
             claim: Vec::new(),
+            held: Vec::new(),
         };
         let path = format!("{}/source-edits", self.base());
+        let writes = self.tools.text_writes;
+        writes.update(|n| *n += 1);
+        let turn = self.tools.write_turn();
         // The write lands even if the Studio is left meanwhile; the tools
         // show it only while the Studio is there.
         let work = async move {
+            turn.ready().await;
+            if let Some(mark) = mark {
+                for e in &mut req.edits {
+                    e.expect_place = mark.get();
+                }
+            }
+            req.held = self.held_places(&req.file);
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
-            (req, res)
+            (req, res, turn)
         };
-        self.tasks
-            .spawn_then(work, move |(req, res)| self.edits_saved(styles, &req, res));
+        self.tasks.spawn_then(work, move |(req, res, turn)| {
+            writes.update(|n| *n = n.saturating_sub(1));
+            self.text_saved(&req, &around, res);
+            // The next one sees what this one left.
+            drop(turn);
+        });
     }
 
-    /// Shows how a write of `req` went.
-    fn edits_saved(
+    /// Shows how a write of text edits went; the edit panel can undo it.
+    fn text_saved(
         self,
-        styles: bool,
         req: &SourceEditRequest,
+        around: &Around,
         res: Result<SourceEditResponse, api::HttpError>,
     ) {
+        let active = self.active_untracked();
+        let shown = active.as_deref() == Some(req.file.as_str());
+        let m = self.tools.manual;
+        match &res {
+            Ok(r) => {
+                self.tools.page_written(r, &req.edits);
+                self.follow_places(&req.file, &r.followed);
+                // Read while this write was on its way: its place then was
+                // not known.
+                if shown
+                    && let Some(sel) = m.selected.get_untracked()
+                    && m.place_of(&sel).is_none()
+                {
+                    bridge::post_main(&pb::inspect(&sel));
+                }
+                // Not told yet when typed early, or when tried again.
+                for e in text_steps(&req.edits) {
+                    m.retext(&req.file, shown, &e.selector, &e.before, &e.after);
+                }
+                if shown {
+                    m.record(t(T::VersionText), r, text_steps(&req.edits));
+                }
+            }
+            // The source keeps the text before.
+            Err(_) => {
+                for e in text_steps(&req.edits) {
+                    m.retext(&req.file, shown, &e.selector, &e.after, &e.before);
+                }
+            }
+        }
+        let ok = res.is_ok();
         let res = res
             .map(|r| (r.file.path, r.version.version))
             .map_err(|e| self.failed_to(T::SaveFailed, &e));
-        after_save(
-            self.tools,
-            self.active_untracked().as_deref(),
-            styles,
-            req,
-            res,
-        );
-    }
-
-    fn save_overrides(self) {
-        let edits = style_edits(&self.tools.overrides.get_untracked());
-        if !edits.is_empty() {
-            self.save_edits(edits, true);
+        after_text_save(self.tools, active.as_deref(), req, around, res);
+        if ok {
+            self.release_reload();
+        } else if shown {
+            // The frame keeps what was typed; Try again and Discard load it
+            // again.
+            self.tools.held_reload.set_value(false);
         }
     }
 
@@ -1146,8 +1956,7 @@ fn lint_failure(e: &api::HttpError) -> String {
 }
 
 /// The tools that act on the page, grouped by job (designer audit 30/11:
-/// 20 controls in one row): Comment, Edit ▾ (Inspect, Edit text, Edit
-/// element) and Draw, in the preview head (HTML files only). The rest
+/// 20 controls in one row): Comment, Edit and Draw, in the preview head (HTML files only). The rest
 /// waits behind [`ToolMore`]. [`ToolHints`] shows the open tool's hint
 /// and status under the head. Shortcuts call the tools, not the buttons.
 #[component]
@@ -1166,7 +1975,21 @@ pub fn ToolBar(ctx: StudioCtx) -> impl IntoView {
             >
                 {icon(Glyph::Comment)}
             </button>
-            <EditMenu ctx=ctx/>
+            // One button, no menu (#666): on, a click picks an element and a
+            // double-click types in a text.
+            <button
+                class="btn ghost small tool-edit"
+                class:active=move || tools.tool.get() == Some(Tool::Edit)
+                data-testid="edit-mode"
+                // The name is the shown word, also when narrow hides it.
+                aria-label=t(T::Edit)
+                data-tip=t(T::Edit)
+                aria-pressed=move || (tools.tool.get() == Some(Tool::Edit)).to_string()
+                on:click=move |_| ctx.toggle_tool(Tool::Edit)
+            >
+                {icon(Glyph::ManualEdit)}
+                <span class="btn-label">{t(T::Edit)}</span>
+            </button>
             <button
                 class="icon-btn"
                 class:active=move || tools.tool.get() == Some(Tool::Draw)
@@ -1178,83 +2001,6 @@ pub fn ToolBar(ctx: StudioCtx) -> impl IntoView {
             >
                 {icon(Glyph::Sketch)}
             </button>
-        </div>
-    }
-}
-
-/// The tools under Edit ▾, with the test ids their own buttons had.
-const EDIT_TOOLS: [(Tool, T, Glyph, &str); 3] = [
-    (
-        Tool::Inspect,
-        T::ToolInspect,
-        Glyph::Inspect,
-        "inspect-mode",
-    ),
-    (
-        Tool::EditText,
-        T::ToolEditText,
-        Glyph::EditText,
-        "edit-mode",
-    ),
-    (
-        Tool::Manual,
-        T::ToolManualEdit,
-        Glyph::ManualEdit,
-        "manual-edit-mode",
-    ),
-];
-
-/// Edit ▾: one of [`EDIT_TOOLS`] at a time. The button shows the open
-/// one's icon and is pressed while one is open.
-#[component]
-fn EditMenu(ctx: StudioCtx) -> impl IntoView {
-    let tools = ctx.tools;
-    let open = RwSignal::new(false);
-    let current = move || {
-        let tool = tools.tool.get()?;
-        EDIT_TOOLS.iter().find(|e| e.0 == tool).copied()
-    };
-    view! {
-        <div class="menu-wrap">
-            <button
-                class="btn ghost small tool-menu"
-                class:active=move || current().is_some() || open.get()
-                data-testid="edit-menu"
-                aria-haspopup="menu"
-                aria-expanded=move || open.get().to_string()
-                // The name is the shown word, also when narrow hides it.
-                aria-label=t(T::Edit)
-                data-tip=move || current().map_or_else(|| t(T::Edit), |e| t(e.1))
-                on:click=move |_| open.update(|o| *o = !*o)
-            >
-                {move || icon(current().map_or(Glyph::EditText, |e| e.2))}
-                <span class="btn-label">{t(T::Edit)}</span>
-                {icon(Glyph::ChevronDown)}
-            </button>
-            <Show when=move || open.get()>
-                <super::menu_scrim::MenuScrim on_close=move || open.set(false)/>
-                <div class="menu left" role="menu" data-testid="edit-menu-list" aria-label=t(T::Edit)
-                    on:keydown=move |ev| super::focus::menu_keys(&ev, ".menu-item")>
-                    {EDIT_TOOLS
-                        .into_iter()
-                        .map(|(tool, label, glyph, testid)| view! {
-                            <button
-                                class="menu-item"
-                                role="menuitemradio"
-                                data-testid=testid
-                                aria-checked=move || (tools.tool.get() == Some(tool)).to_string()
-                                on:click=move |_| {
-                                    open.set(false);
-                                    ctx.toggle_tool(tool);
-                                }
-                            >
-                                {icon(glyph)}{t(label)}
-                                <span class="menu-hint">{move || (tools.tool.get() == Some(tool)).then(|| icon(Glyph::Check))}</span>
-                            </button>
-                        })
-                        .collect_view()}
-                </div>
-            </Show>
         </div>
     }
 }
@@ -1419,17 +2165,48 @@ pub fn ToolMore(ctx: StudioCtx) -> impl IntoView {
 #[component]
 pub fn ToolHints(ctx: StudioCtx) -> impl IntoView {
     let tools = ctx.tools;
+    let typing = Memo::new(move |_| tools.typing.with(Option::is_some));
     view! {
-        {move || {
-            let hint = match tools.tool.get() {
-                Some(Tool::Inspect) => Some(t(T::InspectHint)),
-                Some(Tool::EditText) => Some(t(T::EditTextHint)),
-                Some(Tool::Draw) => Some(t(T::DrawHint)),
-                Some(Tool::Manual) => Some(t(T::ManualEditHint)),
-                _ => None,
-            };
-            hint.map(|h| view! { <p class="mode-hint">{icon(Glyph::Info)}{h}</p> })
+        {move || match tools.tool.get() {
+            // Both lines take their room, so the page stays put when the
+            // typing starts.
+            Some(Tool::Edit) => Some(view! {
+                <p class="mode-hint" data-testid="edit-hint">
+                    {icon(Glyph::Info)}
+                    <span class="hint-stack">
+                        <span class:unseen=move || typing.get()>{t(T::EditHint)}</span>
+                        <span class:unseen=move || !typing.get()>{t(T::TypingHint)}</span>
+                    </span>
+                </p>
+            }.into_any()),
+            Some(Tool::Draw) => Some(view! { <p class="mode-hint">{icon(Glyph::Info)}{t(T::DrawHint)}</p> }.into_any()),
+            _ => None,
         }}
+        // In edit mode the panel shows these: a line coming here would move
+        // the page from under the second click of a double one.
+        <Show when=move || tools.tool.get() != Some(Tool::Edit)>
+            <ToolStatus ctx=ctx/>
+            // The page still shows the styles tried: they are not written.
+            {move || match tools.overrides.with(Vec::len) {
+                0 => None,
+                n => Some(view! {
+                    <p class="tool-status" role="status" data-testid="styles-unsaved">
+                        {icon(Glyph::Info)}
+                        <span class="grow">{tf(T::UnsavedOverrides, &[&n.to_string()])}</span>
+                        <button class="btn small" data-testid="styles-unsaved-edit" on:click=move |_| ctx.toggle_tool(Tool::Edit)>{t(T::Edit)}</button>
+                        <button class="btn small ghost" data-testid="styles-unsaved-reset" on:click=move |_| ctx.reset_all_overrides()>{t(T::ResetAll)}</button>
+                    </p>
+                }),
+            }}
+        </Show>
+    }
+}
+
+/// How the last write of the page went, and a text edit not written.
+#[component]
+pub(super) fn ToolStatus(ctx: StudioCtx) -> impl IntoView {
+    let tools = ctx.tools;
+    view! {
         {move || tools.status.get().filter(|_| tools.status_for.with(|p| p.is_none() || *p == ctx.active())).map(|s| view! {
             <p class="tool-status" data-testid="tool-status">
                 {icon(Glyph::Info)}
@@ -1440,13 +2217,15 @@ pub fn ToolHints(ctx: StudioCtx) -> impl IntoView {
         // A text edit not written: the frame keeps the text (QA-087).
         {move || {
             let file = ctx.active()?;
-            let message = tools
+            let (message, text) = tools
                 .failed_text
-                .with(|list| list.iter().rev().find(|f| f.file == file).map(|f| f.message.clone()))?;
+                .with(|list| list.iter().rev().find(|f| f.file == file).map(|f| (f.message.clone(), f.text.clone())))?;
             Some(view! {
                 <p class="tool-status" role="alert" data-testid="text-edit-failed">
                     {icon(Glyph::Info)}
-                    <span class="grow">{message}</span>
+                    // With the text: an agent's rewrite may have taken it off
+                    // the page since.
+                    <span class="grow">{message}" "<q class="typed-text">{text}</q></span>
                     <button class="btn small" data-testid="text-edit-retry" on:click=move |_| ctx.retry_text_edits()>{t(T::TryAgain)}</button>
                     <button class="btn small ghost" data-testid="text-edit-discard" on:click=move |_| ctx.discard_text_edits()>{t(T::Discard)}</button>
                 </p>
@@ -1455,27 +2234,29 @@ pub fn ToolHints(ctx: StudioCtx) -> impl IntoView {
     }
 }
 
-/// Side panel of the open tool: inspect, tweaks or lint.
+/// Side panel of the open tool: edit, tweaks, lint or comments.
 #[component]
 pub fn ToolPanel(ctx: StudioCtx) -> impl IntoView {
     let tools = ctx.tools;
     move || {
         let body = match tools.tool.get() {
-            Some(Tool::Inspect) => view! { <InspectPanel ctx=ctx/> }.into_any(),
             Some(Tool::Tweaks) => view! { <TweaksPanel ctx=ctx/> }.into_any(),
             Some(Tool::Lint) => view! { <LintPanel ctx=ctx/> }.into_any(),
-            Some(Tool::Manual) => {
-                view! { <super::manual_edit::ManualEditPanel ctx=ctx/> }.into_any()
-            }
+            Some(Tool::Edit) => view! { <super::manual_edit::ManualEditPanel ctx=ctx/> }.into_any(),
             Some(Tool::Comments) => {
                 view! { <super::comments_panel::CommentsPanel ctx=ctx/> }.into_any()
             }
             _ => return None,
         };
+        let class = if tools.tool.get() == Some(Tool::Edit) {
+            "versions tool-panel edit-panel"
+        } else {
+            "versions tool-panel"
+        };
         let panel = NodeRef::<leptos::html::Aside>::new();
         super::focus::focus_while_open(panel, |_| None);
         Some(view! {
-            <aside class="versions tool-panel" data-testid="tool-panel" tabindex="-1" node_ref=panel>
+            <aside class=class data-testid="tool-panel" tabindex="-1" node_ref=panel>
                 {body}
             </aside>
         })
@@ -1486,109 +2267,16 @@ pub(super) fn panel_head(ctx: StudioCtx, title: String) -> impl IntoView {
     view! {
         <div class="pane-head">
             <span class="pane-title">{title}</span>
-            <button class="icon-btn" aria-label=t(T::Close) on:click=move |_| ctx.set_tool(None)>
+            <button class="icon-btn" aria-label=t(T::Close) data-testid="tool-close" on:click=move |_| {
+                // WebKit gives a clicked button no focus to go back to.
+                if ctx.tools.tool.get_untracked() == Some(Tool::Edit) {
+                    ctx.leave_edit();
+                } else {
+                    ctx.set_tool(None);
+                }
+            }>
                 {icon(Glyph::Close)}
             </button>
-        </div>
-    }
-}
-
-#[component]
-fn InspectPanel(ctx: StudioCtx) -> impl IntoView {
-    let tools = ctx.tools;
-    let rows = move || {
-        let Some(i) = tools.inspected.get() else {
-            return view! { <p class="empty small">{t(T::InspectEmpty)}</p> }.into_any();
-        };
-        if i.missing {
-            return view! { <p class="empty small">{t(T::InspectMissing)}</p> }.into_any();
-        }
-        let selector = i.selector.clone();
-        view! {
-            <div class="inspect-target">
-                <strong class="mono">{format!("<{}>", i.tag)}</strong>
-                <span class="muted small mono" title=selector.clone()>{selector.clone()}</span>
-            </div>
-            <div class="inspect-props">
-                {INSPECT_PROPS
-                    .into_iter()
-                    .map(|prop| {
-                        let computed = i.styles.get(prop).cloned().unwrap_or_default();
-                        let set = i.overrides.get(prop).cloned();
-                        let shown = set.clone().unwrap_or_else(|| computed.clone());
-                        let is_color = prop.ends_with("color");
-                        let sel_text = selector.clone();
-                        let sel_pick = selector.clone();
-                        let sel_reset = selector.clone();
-                        let picker = is_color.then_some(color_swatch(
-                            &shown,
-                            Some(format!("inspect-{prop}-picker")),
-                            move |v| ctx.set_override(&sel_pick, prop, &v),
-                        ));
-                        view! {
-                            <label class="inspect-row" class:overridden=set.is_some()>
-                                <span class="mono small">{prop}</span>
-                                <span class="inspect-value">
-                                    {picker}
-                                    <input
-                                        class="input small"
-                                        data-testid=format!("inspect-{prop}")
-                                        prop:value=shown
-                                        on:change=live(move |ev| {
-                                            let v = event_target_value(&ev).trim().to_owned();
-                                            if !v.is_empty() {
-                                                ctx.set_override(&sel_text, prop, &v);
-                                            }
-                                        })
-                                    />
-                                    {set.is_some().then(|| view! {
-                                        <button
-                                            class="chip-x"
-                                            title=t(T::ResetProp)
-                                            aria-label=t(T::ResetProp)
-                                            data-testid=format!("inspect-reset-{prop}")
-                                            on:click=move |ev| {
-                                                ev.prevent_default();
-                                                ctx.reset_override(&sel_reset, prop);
-                                            }
-                                        >
-                                            {icon(Glyph::Reset)}
-                                        </button>
-                                    })}
-                                </span>
-                            </label>
-                        }
-                    })
-                    .collect_view()}
-            </div>
-        }
-        .into_any()
-    };
-    let pending = move || tools.overrides.with(Vec::len);
-    view! {
-        {panel_head(ctx, t(T::ToolInspect).to_owned())}
-        <div class="tool-body">
-            {rows}
-            <p class="muted small" data-testid="overrides-count">
-                {move || match pending() {
-                    0 => t(T::NoOverrides).to_owned(),
-                    n => tf(T::UnsavedOverrides, &[&n.to_string()]),
-                }}
-            </p>
-            <div class="row wrap">
-                <button class="btn small" data-testid="inspect-reset-all" disabled=move || pending() == 0 on:click=move |_| ctx.reset_all_overrides()>
-                    {t(T::ResetAll)}
-                </button>
-                <button class="btn small" data-testid="inspect-extract" on:click=move |_| bridge::post_main(&pb::inspect_extract())>
-                    {t(T::ExtractCss)}
-                </button>
-                <button class="btn small primary" data-testid="inspect-save" disabled=move || pending() == 0 on:click=move |_| ctx.save_overrides()>
-                    {t(T::SaveToSource)}
-                </button>
-            </div>
-            {move || tools.extracted.get().filter(|c| !c.is_empty()).map(|css| view! {
-                <pre class="extracted" data-testid="inspect-css">{css}</pre>
-            })}
         </div>
     }
 }
@@ -2333,8 +3021,8 @@ pub fn watch_lint(ctx: StudioCtx) {
 }
 
 /// Another file: its tool state starts over. Not the shown file renamed or
-/// moved (`renamed`): it is the same document, and a Manual edit change
-/// typed in it stays in its fields (QA-097).
+/// moved (`renamed`): it is the same document, and a change typed in the
+/// edit panel stays in its fields (QA-097).
 fn forget_unless_renamed(
     ctx: StudioCtx,
     last: Option<&str>,
@@ -2346,6 +3034,7 @@ fn forget_unless_renamed(
     if rename {
         return;
     }
+    ctx.rescue_typing();
     ctx.tools.forget_document(last, now);
     if ctx.tools.tool.get_untracked() == Some(Tool::Tweaks) {
         ctx.set_tool(None);
@@ -2462,15 +3151,11 @@ mod tests {
     }
 
     #[test]
-    fn manual_edit_picks_the_element_clicked() {
+    fn edit_mode_picks_the_element_clicked() {
         let exact = |tool, comments| Tool::select_mode(tool, comments)["exact"].clone();
-        assert_eq!(
-            Tool::select_mode(Some(Tool::Manual), false)["enabled"],
-            true
-        );
-        assert_eq!(exact(Some(Tool::Manual), false), true);
-        // Comments and inspect keep naming the nearest data-od-id.
-        assert_eq!(exact(Some(Tool::Inspect), false), false);
+        assert_eq!(Tool::select_mode(Some(Tool::Edit), false)["enabled"], true);
+        assert_eq!(exact(Some(Tool::Edit), false), true);
+        // Comments keep naming the nearest data-od-id.
         assert_eq!(exact(Some(Tool::Comments), true), false);
         assert_eq!(Tool::select_mode(None, false)["enabled"], false);
     }
@@ -2530,6 +3215,7 @@ mod tests {
             value: v.into(),
             tag: s.into(),
             text: format!("{s} text"),
+            place: None,
         };
         let edits = style_edits(&[
             o("h1", "color", "red"),
@@ -2573,6 +3259,8 @@ mod tests {
                 before: "was".to_owned(),
                 text: "typed".to_owned(),
                 message: "no".to_owned(),
+                around: Around::default(),
+                place: None,
             }]);
             tools.forget_document(Some("a.html"), Some("b.html"));
             assert_eq!(tools.status_for.get_untracked().as_deref(), Some("a.html"));
@@ -2588,51 +3276,97 @@ mod tests {
         });
     }
 
-    fn style_save(file: &str) -> SourceEditRequest {
-        SourceEditRequest {
-            file: file.into(),
-            edits: vec![SourceEdit {
-                selector: "h1".into(),
-                ..SourceEdit::default()
-            }],
-            label: None,
-            claim: Vec::new(),
-        }
-    }
-
+    /// The styles tried on a page are its own: they come back with it, and
+    /// a save of them that answers meanwhile takes out only what it sent.
     #[test]
-    fn a_save_that_answers_after_a_file_switch_keeps_the_new_file_s_overrides() {
+    fn styles_tried_stay_with_their_file_and_leave_once_written() {
         let owner = Owner::new();
         owner.with(|| {
             let tools = Tools::new();
-            // a.html's style save is out; b.html is shown and edited.
+            let sent = vec![ov("h1", "color", "A"), ov("p", "margin", "A")];
+            tools.overrides.set(sent.clone());
+            tools.forget_document(Some("a.html"), Some("b.html"));
+            assert!(tools.overrides.get_untracked().is_empty(), "none on b.html");
+            assert_eq!(
+                tools.manual.unapplied_files(Some("b.html")),
+                ["a.html"],
+                "the leave guard lists a.html"
+            );
             tools.overrides.set(vec![ov("h1", "color", "B")]);
-            after_save(
-                tools,
-                Some("b.html"),
-                true,
-                &style_save("a.html"),
-                Ok(("a.html".into(), 3)),
-            );
-            assert_eq!(
-                tools.overrides.get_untracked().len(),
-                1,
-                "b.html's override kept"
-            );
-            assert_eq!(
-                tools.status_for.get_untracked().as_deref(),
-                Some("a.html"),
-                "a.html's save is said"
-            );
-            // Still on a.html: its saved overrides go.
-            after_save(
-                tools,
-                Some("a.html"),
-                true,
-                &style_save("a.html"),
-                Ok(("a.html".into(), 4)),
-            );
+            // a.html's save, sent before the switch with its first style.
+            tools.change_overrides("a.html", false, |l| drop_sent(l, &sent[..1]));
+            assert_eq!(tools.overrides.get_untracked().len(), 1, "b.html's kept");
+            tools.forget_document(Some("b.html"), Some("a.html"));
+            assert_eq!(tools.overrides.get_untracked(), sent[1..]);
+            tools.change_overrides("a.html", true, |l| drop_sent(l, &sent));
             assert!(tools.overrides.get_untracked().is_empty());
+            tools.forget_document(Some("a.html"), Some("b.html"));
+            assert_eq!(tools.overrides.get_untracked()[0].text, "B");
+        });
+    }
+
+    #[test]
+    fn a_style_set_again_while_it_is_saved_stays_to_write() {
+        let sent = vec![ov("h1", "color", "A")];
+        let mut list = vec![Override {
+            value: "blue".into(),
+            ..ov("h1", "color", "A")
+        }];
+        drop_sent(&mut list, &sent);
+        assert_eq!(list.len(), 1);
+    }
+
+    /// A style tried on a box, then a text typed inside the box: the style
+    /// goes with the text the source has, written or refused.
+    #[test]
+    fn a_text_edit_keeps_the_styles_tried_around_it() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let tools = Tools::new();
+            let print = |text: &str| {
+                vec![pb::Print {
+                    selector: ".card".into(),
+                    text: text.into(),
+                }]
+            };
+            let around = Around {
+                before: print("Hello world"),
+                after: print("Hi world"),
+            };
+            let req = |file: &str| SourceEditRequest {
+                file: file.into(),
+                edits: vec![SourceEdit {
+                    selector: "h1".into(),
+                    text: Some("Hi".into()),
+                    expect_text: Some("Hello".into()),
+                    ..SourceEdit::default()
+                }],
+                label: None,
+                claim: Vec::new(),
+                held: Vec::new(),
+            };
+            let texts = || {
+                tools
+                    .overrides
+                    .with_untracked(|l| l.iter().map(|o| o.text.clone()).collect::<Vec<_>>())
+            };
+            tools.overrides.set(vec![
+                ov(".card", "color", "Hi world"),
+                ov("h1", "color", "Hello"),
+            ]);
+            let a = Some("a.html");
+            after_text_save(tools, a, &req("a.html"), &around, Err("no".into()));
+            assert_eq!(texts(), ["Hello world", "Hello"], "refused: as before");
+            assert_eq!(
+                tools.failed_text.with_untracked(|f| f[0].around.clone()),
+                around
+            );
+            after_text_save(tools, a, &req("a.html"), &around, Ok(("a.html".into(), 3)));
+            assert_eq!(texts(), ["Hi world", "Hi"]);
+            assert!(tools.failed_text.with_untracked(Vec::is_empty));
+            // Another file's answer changes only that file's own.
+            after_text_save(tools, a, &req("b.html"), &around, Err("no".into()));
+            assert_eq!(texts(), ["Hi world", "Hi"]);
         });
     }
 
@@ -2643,7 +3377,87 @@ mod tests {
             value: "red".into(),
             tag: "h1".into(),
             text: text.into(),
+            place: None,
         }
+    }
+
+    fn at(own: u64, before: u64, after: u64) -> ElementPlace {
+        ElementPlace {
+            twin: true,
+            own,
+            before,
+            after,
+        }
+    }
+
+    /// #666: a style goes back on a page that loaded again, and into the
+    /// source, only on the element it was tried on.
+    #[test]
+    fn a_style_tried_never_goes_to_a_twin() {
+        let path = "body > p:nth-of-type(2)";
+        let tried = |place| Override {
+            place,
+            ..ov(path, "color", "10 USD")
+        };
+        let land = |was, now| {
+            let mut placed = Placed::default();
+            placed.land(&tried(was), now);
+            let mut list = vec![tried(was)];
+            let gone = placed.settle(&mut list);
+            (gone, placed.wait.len(), list.first().and_then(|o| o.place))
+        };
+        let was = at(1, 2, 3);
+        for (now, what) in [
+            (at(1, 8, 9), "both sides changed"),
+            (at(7, 2, 9), "it went, or one was added right before it"),
+            (at(7, 8, 3), "the same from the other side"),
+        ] {
+            assert_eq!(land(Some(was), Some(now)), (1, 0, None), "{what}");
+            // Its twin changed too: still not told by its text.
+            let now = ElementPlace { twin: false, ..now };
+            assert_eq!(land(Some(was), Some(now)), (1, 0, None), "{what}");
+        }
+        assert_eq!(land(None, Some(was)), (1, 0, None), "never known");
+        for now in [at(1, 2, 9), at(1, 8, 3)] {
+            assert_eq!(land(Some(was), Some(now)), (0, 0, Some(now)));
+            let alone = ElementPlace { twin: false, ..now };
+            assert_eq!(
+                land(Some(was), Some(alone)),
+                (0, 0, Some(now)),
+                "told by its place for good"
+            );
+        }
+        assert_eq!(
+            land(Some(was), None),
+            (0, 1, Some(was)),
+            "the page is older than the file: later"
+        );
+        let edits = style_edits(&[tried(Some(was))]);
+        assert_eq!(edits[0].expect_place, Some(was));
+    }
+
+    /// An Undo while the page still loads: the page does not say how the
+    /// elements with a style read then (#675 review).
+    #[test]
+    fn an_undone_text_takes_the_styles_around_it_along() {
+        let long = format!("Newer {}", "x".repeat(PRINT_CHARS));
+        let mut list = vec![
+            ov("body > div", "padding", "Green tea New leaf"),
+            ov("body > div > p", "color", "New leaf"),
+            ov("body > p", "color", "New leaf"),
+            ov(
+                "body",
+                "color",
+                &long.chars().take(PRINT_CHARS).collect::<String>(),
+            ),
+        ];
+        let cut = list[3].text.clone();
+        stepped_overrides(&mut list, "body > div > p", "New leaf", " Fresh  leaf ");
+        let texts: Vec<&str> = list.iter().map(|o| o.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["Green tea Fresh leaf", "Fresh leaf", "New leaf", &cut]
+        );
     }
 
     #[test]
@@ -2694,7 +3508,7 @@ mod tests {
     }
 
     #[test]
-    fn text_edits_only_from_the_text_tool_on_the_shown_file() {
+    fn text_edits_only_from_edit_mode_on_the_shown_file() {
         const K: Option<&str> = Some("k1");
         let e = |doc: Option<&str>| pb::TextEdit {
             key: K.map(str::to_owned),
@@ -2702,11 +3516,13 @@ mod tests {
             before: "A".into(),
             text: "B".into(),
             doc: doc.map(str::to_owned),
+            ..pb::TextEdit::default()
         };
-        let on = Some(Tool::EditText);
+        let on = Some(Tool::Edit);
         assert!(accepted_text_edit(
             &e(Some("a.html")),
             on,
+            false,
             Some("a.html"),
             K
         ));
@@ -2714,12 +3530,22 @@ mod tests {
         assert!(!accepted_text_edit(
             &e(Some("a.html")),
             None,
+            false,
             Some("a.html"),
             K
         ));
         assert!(!accepted_text_edit(
             &e(Some("a.html")),
-            Some(Tool::Inspect),
+            Some(Tool::Draw),
+            false,
+            Some("a.html"),
+            K
+        ));
+        // Edit mode turned off while the text was typed: that ends it.
+        assert!(accepted_text_edit(
+            &e(Some("a.html")),
+            None,
+            true,
             Some("a.html"),
             K
         ));
@@ -2727,11 +3553,12 @@ mod tests {
         assert!(!accepted_text_edit(
             &e(Some("a.html")),
             on,
+            false,
             Some("b.html"),
             K
         ));
-        assert!(!accepted_text_edit(&e(None), on, Some("a.html"), K));
-        assert!(!accepted_text_edit(&e(None), on, None, K));
+        assert!(!accepted_text_edit(&e(None), on, false, Some("a.html"), K));
+        assert!(!accepted_text_edit(&e(None), on, false, None, K));
     }
 
     #[test]
@@ -2742,9 +3569,16 @@ mod tests {
             before: "A".into(),
             text: "B".into(),
             doc: Some("a.html".into()),
+            ..pb::TextEdit::default()
         };
-        let on = Some(Tool::EditText);
-        assert!(!accepted_text_edit(&forged, on, Some("a.html"), Some("k1")));
+        let on = Some(Tool::Edit);
+        assert!(!accepted_text_edit(
+            &forged,
+            on,
+            false,
+            Some("a.html"),
+            Some("k1")
+        ));
         let guessed = pb::TextEdit {
             key: Some("k2".into()),
             ..forged.clone()
@@ -2752,11 +3586,18 @@ mod tests {
         assert!(!accepted_text_edit(
             &guessed,
             on,
+            false,
             Some("a.html"),
             Some("k1")
         ));
         // No key claimed yet: nothing is taken, not even a keyless edit.
-        assert!(!accepted_text_edit(&forged, on, Some("a.html"), None));
+        assert!(!accepted_text_edit(
+            &forged,
+            on,
+            false,
+            Some("a.html"),
+            None
+        ));
         assert!(keyed(Some("k1"), Some("k1")));
         assert!(!keyed(None, None));
         assert!(!keyed(Some("k1"), None));
@@ -2764,16 +3605,30 @@ mod tests {
 
     #[test]
     fn a_failed_text_edit_is_kept_and_still_expects_the_source_text() {
+        let place = Some(at(1, 2, 3));
         let edit = |selector: &str, before: &str, text: &str| SourceEdit {
             selector: selector.into(),
             text: Some(text.into()),
             expect_text: Some(before.into()),
+            expect_place: place,
             ..SourceEdit::default()
         };
         let mut failed = Vec::new();
-        keep_failed(&mut failed, "a.html", &[edit("h1", "Hello", "New")], "no");
+        keep_failed(
+            &mut failed,
+            "a.html",
+            &[edit("h1", "Hello", "New")],
+            &Around::default(),
+            "no",
+        );
         // Style edits carry no text: nothing to keep.
-        keep_failed(&mut failed, "a.html", &[SourceEdit::default()], "no");
+        keep_failed(
+            &mut failed,
+            "a.html",
+            &[SourceEdit::default()],
+            &Around::default(),
+            "no",
+        );
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].edit(), edit("h1", "Hello", "New"));
         // Typed again: the frame's "before" is the unsaved text; the
@@ -2784,23 +3639,38 @@ mod tests {
             before: "New".into(),
             text: "Newer".into(),
             doc: Some("a.html".into()),
+            ..pb::TextEdit::default()
         };
-        assert_eq!(source_text(&failed, "a.html", &again), "Hello");
-        assert_eq!(source_text(&failed, "b.html", &again), "New");
+        assert_eq!(
+            source_text(&failed, "a.html", &again),
+            ("Hello".to_owned(), place),
+            "and it is still the element from then"
+        );
+        assert_eq!(source_text(&failed, "b.html", &again).0, "New");
         // The frame reloaded on a rewritten source: its "before" is right.
         let reloaded = pb::TextEdit {
             before: "Agent title".into(),
             ..again.clone()
         };
-        assert_eq!(source_text(&failed, "a.html", &reloaded), "Agent title");
+        assert_eq!(
+            source_text(&failed, "a.html", &reloaded),
+            ("Agent title".to_owned(), None)
+        );
         // It fails again: one entry, still on the source's text.
         keep_failed(
             &mut failed,
             "a.html",
             &[edit("h1", "Hello", "Newer")],
+            &Around::default(),
             "again",
         );
-        keep_failed(&mut failed, "a.html", &[edit("p", "Lead", "L2")], "again");
+        keep_failed(
+            &mut failed,
+            "a.html",
+            &[edit("p", "Lead", "L2")],
+            &Around::default(),
+            "again",
+        );
         assert_eq!(failed.len(), 2);
         assert_eq!(failed[0].edit(), edit("h1", "Hello", "Newer"));
         // Written: gone; the other element is still kept.

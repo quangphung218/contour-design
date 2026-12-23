@@ -420,12 +420,11 @@ export async function unzip(buf) {
   return out;
 }
 
-// The preview's tools wait behind Edit ▾, zoom ▾ and ⋯ (designer audit
+// Some of the preview's tools wait behind zoom ▾ and ⋯ (designer audit
 // 30/11): `openTool` opens the menu that holds `id` unless it is open,
 // `pickTool` clicks it there, `toolAttr` reads it and closes the menu
 // again (its scrim takes the clicks while it is open).
 const TOOL_MENUS = {
-  'inspect-mode': 'edit-menu', 'edit-mode': 'edit-menu', 'manual-edit-mode': 'edit-menu',
   'zoom-in': 'zoom-menu', 'zoom-out': 'zoom-menu', 'zoom-reset': 'zoom-menu',
 };
 export async function openTool(scope, id) {
@@ -433,6 +432,11 @@ export async function openTool(scope, id) {
   if (!(await item.isVisible().catch(() => false))) await scope.getByTestId(TOOL_MENUS[id] || 'tool-more').click();
   await item.waitFor({ timeout: 3000 });
   return item;
+}
+/** The edit panel's layer list, closed each time edit mode starts. */
+export async function openLayers(panel) {
+  await panel.getByTestId('manual-layers-toggle').click();
+  await panel.getByTestId('manual-layers').waitFor();
 }
 export async function pickTool(scope, id) {
   await (await openTool(scope, id)).click();

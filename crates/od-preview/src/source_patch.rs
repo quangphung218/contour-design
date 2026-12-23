@@ -17,7 +17,9 @@
 
 use lol_html::html_content::{ContentType, Element, EndTag, TextChunk};
 use lol_html::{DocumentContentHandlers, ElementContentHandlers, HtmlRewriter, Selector, Settings};
-use od_contracts::{SourceAttribute, SourceEdit, SourceElementResponse};
+use od_contracts::{
+    ElementPlace, FollowedPlace, HeldPlace, SourceAttribute, SourceEdit, SourceElementResponse,
+};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -53,6 +55,10 @@ pub enum PatchError {
     TextMismatch { found: String },
     #[error("the source element is a <{found}>, the preview's is not")]
     TagMismatch { found: String },
+    #[error(
+        "the page changed and another element reads the same: which one was meant is not known"
+    )]
+    Moved,
     #[error("invalid style property {0:?}")]
     InvalidStyle(String),
     #[error("an edit needs a style change, new text, attributes, new HTML or a removal")]
@@ -87,8 +93,16 @@ impl From<lol_html::errors::RewritingError> for PatchError {
 /// The first edit that cannot be placed exactly (see [`PatchError`]).
 pub fn apply_edits(html: &str, edits: &[SourceEdit]) -> Result<String, PatchError> {
     let mut out = html.to_owned();
+    // The places are the ones the page had before these edits: they are
+    // compared with that page, until an edit moves elements in it.
+    let mut page = html.to_owned();
     for edit in edits {
-        out = apply_edit(&out, edit)?;
+        let next = apply_edit(&out, edit)?;
+        check_place(&page, edit)?;
+        if edit.outer_html.is_some() || edit.remove {
+            page.clone_from(&next);
+        }
+        out = next;
     }
     Ok(out)
 }
@@ -206,13 +220,219 @@ pub fn read_element(
         run(html, &target.selector, handlers)?;
     }
     let text_only = target.descendants == 0 && !RAW_TEXT_TAGS.contains(&target.tag.as_str());
+    let place = place(html, &target)?;
     Ok(SourceElementResponse {
+        place: Some(place),
         text: normalize(&decode_entities(&target.text)),
         tag: target.tag,
         attributes: attributes.into_inner(),
         outer_html: html[start..end].to_owned(),
         text_only,
     })
+}
+
+/// FNV-1a of `source`, cut to the 53 bits a JSON number keeps everywhere.
+fn hash_of(source: &str) -> u64 {
+    let hash = source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash >> 11
+}
+
+/// Whether the source check takes text `a` for text `b`: the same, or the
+/// same start of a long one.
+fn reads_like(a: &str, b: &str) -> bool {
+    a == b || {
+        let start = |s: &str| s.chars().take(MIN_TEXT_PREFIX).collect::<String>();
+        let a = start(a);
+        a.chars().count() == MIN_TEXT_PREFIX && a == start(b)
+    }
+}
+
+/// Byte span of the one element `target` names.
+fn whole_span(html: &str, target: &Target) -> Result<(usize, usize), PatchError> {
+    match span(html, &target.selector) {
+        // Its end is not in the source: all after its start tag counts as
+        // after it.
+        Err(PatchError::NoEndTag) => start_tag(html, &target.selector),
+        found => found,
+    }
+}
+
+/// Where the one element `target` names is in the source.
+fn place(html: &str, target: &Target) -> Result<ElementPlace, PatchError> {
+    let (start, end) = whole_span(html, target)?;
+    let text = normalize(&decode_entities(&target.text));
+    let twin = texts_of(html, &target.tag)?
+        .iter()
+        .filter(|(at, _)| *at != start)
+        .any(|(_, other)| reads_like(&normalize(&decode_entities(other)), &text));
+    Ok(ElementPlace {
+        twin,
+        own: hash_of(&html[start..end]),
+        before: hash_of(&html[..start]),
+        after: hash_of(&html[end..]),
+    })
+}
+
+/// Where the write that made `after` of `before` left the elements `held`:
+/// only those that were still the same ones right before it, and whose path
+/// it did not change.
+#[must_use]
+pub fn follow_places(
+    before: &str,
+    after: &str,
+    edits: &[SourceEdit],
+    held: &[HeldPlace],
+) -> Vec<FollowedPlace> {
+    // Text, styles and attributes move no element. An element's new HTML
+    // moves those inside it, and all with another tag; a removal moves all.
+    let replaced = match edits {
+        [
+            SourceEdit {
+                outer_html: Some(html),
+                selector,
+                ..
+            },
+        ] => {
+            let span_in = |page: &str| {
+                let target = locate(page, selector).ok()?;
+                Some((whole_span(page, &target).ok()?, target.tag))
+            };
+            match (span_in(before), span_in(after)) {
+                // The new one, not the next that took its path.
+                (Some(((from, to), was)), Some(((at, _), now)))
+                    if was == now && (from..from + html.len()).contains(&at) =>
+                {
+                    Some((from, to))
+                }
+                _ => return Vec::new(),
+            }
+        }
+        _ if edits.iter().any(|e| e.outer_html.is_some() || e.remove) => return Vec::new(),
+        _ => None,
+    };
+    let follow = |h: &HeldPlace| {
+        let target = locate(before, &h.selector).ok()?;
+        let was = place(before, &target).ok()?;
+        let (start, _) = whole_span(before, &target).ok()?;
+        if replaced.is_some_and(|(from, to)| from < start && start < to)
+            || !ElementPlace::same_element(Some(&h.place), Some(&was))
+        {
+            return None;
+        }
+        Some(FollowedPlace {
+            selector: h.selector.clone(),
+            was: h.place,
+            now: h
+                .place
+                .then(place(after, &locate(after, &h.selector).ok()?).ok()?),
+        })
+    };
+    held.iter().filter_map(follow).collect()
+}
+
+/// Byte span of the start tag of the element `selector` matches.
+fn start_tag(html: &str, selector: &str) -> Result<(usize, usize), PatchError> {
+    let found = Cell::new(None);
+    run(
+        html,
+        selector,
+        ElementContentHandlers::default().element(|el: &mut Element<'_, '_>| {
+            let at = el.source_location().bytes();
+            found.set(Some((at.start, at.end)));
+            Ok(())
+        }),
+    )?;
+    found
+        .get()
+        .ok_or_else(|| PatchError::NotFound(selector.to_owned()))
+}
+
+/// An element being read by [`texts_of`]: its start, its text in chunks,
+/// and whether its end tag is still to come.
+struct Reading {
+    start: usize,
+    chunks: Vec<String>,
+    open: bool,
+}
+
+/// The start and the raw text (without nested code) of each `tag` element.
+fn texts_of(html: &str, tag: &str) -> Result<Vec<(usize, String)>, PatchError> {
+    let all: Rc<RefCell<Vec<Reading>>> = Rc::default();
+    {
+        let seen = Rc::clone(&all);
+        let read = Rc::clone(&all);
+        let handlers = ElementContentHandlers::default()
+            .element(move |el: &mut Element<'_, '_>| {
+                let at = seen.borrow().len();
+                let close = Rc::clone(&seen);
+                let open = el.end_tag_handlers().is_some_and(|handlers| {
+                    handlers.push(Box::new(move |_: &mut EndTag<'_>| {
+                        close.borrow_mut()[at].open = false;
+                        Ok(())
+                    }));
+                    true
+                });
+                seen.borrow_mut().push(Reading {
+                    start: el.source_location().bytes().start,
+                    chunks: Vec::new(),
+                    open,
+                });
+                Ok(())
+            })
+            .text(move |t: &mut TextChunk<'_>| {
+                for el in read.borrow_mut().iter_mut().filter(|el| el.open) {
+                    el.chunks.push(t.as_str().to_owned());
+                }
+                Ok(())
+            });
+        let mut settings =
+            Settings::new().append_element_content_handler((Cow::Owned(parse(tag)?), handlers));
+        // Code is no text: its handler sees a chunk right after the one above.
+        for code in RAW_TEXT_TAGS {
+            let read = Rc::clone(&all);
+            let drop_code = ElementContentHandlers::default().text(move |_: &mut TextChunk<'_>| {
+                for el in read.borrow_mut().iter_mut().filter(|el| el.open) {
+                    el.chunks.pop();
+                }
+                Ok(())
+            });
+            let sel = parse(&format!("{tag} {code}"))?;
+            settings = settings.append_element_content_handler((Cow::Owned(sel), drop_code));
+        }
+        let mut rewriter = HtmlRewriter::new(settings, |_: &[u8]| {});
+        rewriter.write(html.as_bytes())?;
+        rewriter.end()?;
+    }
+    Ok(all
+        .take()
+        .into_iter()
+        .map(|el| (el.start, el.chunks.concat()))
+        .collect())
+}
+
+/// Whether `selector` names its element by its own `data-od-id`: that name
+/// says which one it is, wherever it is.
+fn named(selector: &str) -> bool {
+    selector
+        .rsplit(" > ")
+        .next()
+        .is_some_and(|last| last.trim_start().starts_with("[data-od-id="))
+}
+
+/// The element `edit` was started on is the one its selector names now
+/// ([`ElementPlace`]). Every write goes through here.
+fn check_place(html: &str, edit: &SourceEdit) -> Result<(), PatchError> {
+    if named(&edit.selector) {
+        return Ok(());
+    }
+    let now = place(html, &locate(html, &edit.selector)?)?;
+    if ElementPlace::same_element(edit.expect_place.as_ref(), Some(&now)) {
+        Ok(())
+    } else {
+        Err(PatchError::Moved)
+    }
 }
 
 /// Runs `handlers` on the elements `selector` matches, output dropped.
@@ -695,6 +915,444 @@ fn decode_entities(s: &str) -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    fn read_place(html: &str, path: &str) -> ElementPlace {
+        read_element(html, path, None, None).unwrap().place.unwrap()
+    }
+
+    /// #666: tag and text do not tell two elements that read the same.
+    #[test]
+    fn a_read_says_whether_an_element_has_a_twin() {
+        let html = "<body><p>10 USD</p><div>\n  <p class=\"x\">10\n USD<style>p{}</style></p></div>\
+                    <p>12 USD</p><img src=a><img src=b></body>";
+        let twin = |path: &str| read_place(html, path).twin;
+        assert!(twin("body > p:nth-of-type(1)"));
+        assert!(twin("div > p"), "the text says, not the rest");
+        assert!(!twin("body > p:nth-of-type(2)"));
+        assert!(twin("img:nth-of-type(2)"), "no text to tell by");
+        let long = "x".repeat(70);
+        let html = format!("<p>{long} one</p><p>{long} two</p>");
+        assert!(
+            read_place(&html, "p:nth-of-type(1)").twin,
+            "told by a start"
+        );
+    }
+
+    /// #666: whatever is written, it goes to the element the change was
+    /// started on, or nowhere.
+    #[test]
+    fn a_write_never_lands_on_a_twin() {
+        let card = |n: u32| format!("<section><h2>Card {n}</h2><p>10 USD</p></section>");
+        let page = |cards: &[u32]| {
+            let all: String = cards.iter().map(|n| card(*n)).collect();
+            let far = "far ".repeat(100);
+            format!("<html><body>{all}<footer>{far}End</footer></body></html>")
+        };
+        let path = "html > body:nth-of-type(1) > section:nth-of-type(2) > p:nth-of-type(1)";
+        let place = read_place(&page(&[1, 2, 3, 4]), path);
+        let edits = |place: Option<ElementPlace>| {
+            let base = SourceEdit {
+                selector: path.into(),
+                expect_tag: Some("p".into()),
+                expect_text: Some("10 USD".into()),
+                expect_place: place,
+                ..SourceEdit::default()
+            };
+            [
+                SourceEdit {
+                    text: Some("30 USD".into()),
+                    ..base.clone()
+                },
+                SourceEdit {
+                    style: BTreeMap::from([("color".into(), Some("red".into()))]),
+                    ..base.clone()
+                },
+                SourceEdit {
+                    attributes: BTreeMap::from([("class".into(), Some("x".into()))]),
+                    ..base.clone()
+                },
+                SourceEdit {
+                    outer_html: Some("<p>new</p>".into()),
+                    ..base.clone()
+                },
+                SourceEdit {
+                    remove: true,
+                    ..base
+                },
+            ]
+        };
+        for (cards, what) in [
+            (&[0, 1, 2, 3, 4][..], "one added above"),
+            (&[2, 3, 4], "one removed above"),
+            (&[1, 3, 4], "it went"),
+            (&[0, 1, 2, 3], "one added above, one removed below"),
+        ] {
+            for edit in edits(Some(place)) {
+                assert_eq!(
+                    apply_edits(&page(cards), std::slice::from_ref(&edit)),
+                    Err(PatchError::Moved),
+                    "{what}: {edit:?}"
+                );
+            }
+        }
+        for edit in edits(None) {
+            assert_eq!(
+                apply_edits(&page(&[1, 2, 3]), &[edit]),
+                Err(PatchError::Moved),
+                "its place is not known"
+            );
+        }
+        // Still it: a card added below, an attribute or a text elsewhere.
+        for html in [
+            page(&[1, 2, 3, 4, 5]),
+            page(&[1, 2, 3, 4]).replace("Card 1", "First card"),
+        ] {
+            for edit in edits(Some(place)) {
+                let out = apply_edits(&html, &[edit]).unwrap();
+                assert!(out.contains(&card(3)) && !out.contains(&card(2)), "{out}");
+            }
+        }
+    }
+
+    /// #675 review 3: elements alike next to each other. All before the one
+    /// that goes, or that gets a new one before it, stays as it was.
+    #[test]
+    fn a_write_never_lands_on_the_next_one() {
+        for (tag, start, end) in [
+            ("a", "<a href=\"", ".html\">Learn more</a>"),
+            ("img", "<img src=\"", ".png\">"),
+        ] {
+            let one = |n: &u32| format!("{start}{n}{end}");
+            let page = |list: &[u32]| {
+                let all: String = list.iter().map(one).collect();
+                format!("<html><body><p>{all}</p></body></html>")
+            };
+            let path =
+                format!("html > body:nth-of-type(1) > p:nth-of-type(1) > {tag}:nth-of-type(2)");
+            let edit = SourceEdit {
+                expect_place: Some(read_place(&page(&[1, 2, 3, 4]), &path)),
+                ..style_edit(&path, &[("color", Some("red"))])
+            };
+            for (list, what) in [
+                (&[1, 3, 4][..], "it went"),
+                (&[1, 9, 2, 3, 4], "one added right before it"),
+                (&[1, 3, 2, 4], "changed places with the next"),
+                (&[2, 1, 3, 4], "changed places with the one before"),
+                (&[9, 1, 3, 4], "one added, itself gone"),
+            ] {
+                assert_eq!(
+                    apply_edits(&page(list), std::slice::from_ref(&edit)),
+                    Err(PatchError::Moved),
+                    "{tag}: {what}"
+                );
+            }
+            for list in [&[1, 2, 3, 4, 5][..], &[1, 2], &[1, 2, 9, 3, 4]] {
+                let out = apply_edits(&page(list), std::slice::from_ref(&edit)).unwrap();
+                let at = out.find(" style=").unwrap();
+                assert!(out[..at].contains(&format!("{start}2.")), "{out}");
+                assert!(!out[at..].contains(&format!("{start}2.")), "{out}");
+                assert!(!out[..at].contains(&format!("{start}3.")), "{out}");
+            }
+        }
+    }
+
+    /// The app's own writes, one before and one after a style tried, before
+    /// the page loads again (#675 review 3).
+    #[test]
+    fn the_apps_own_writes_take_the_held_places_along() {
+        let html = "<html><body><h2>One</h2><p>10 USD</p><h2>Two</h2><p>10 USD</p>\
+                    <h2>Three</h2><p>10 USD</p></body></html>";
+        let at = |tag: &str, n: u32| format!("html > body:nth-of-type(1) > {tag}:nth-of-type({n})");
+        let price = at("p", 2);
+        let text = |n: u32, new: &str| text_edit(&at("h2", n), new, None);
+        let mut page = html.to_owned();
+        let mut held = HeldPlace {
+            selector: price.clone(),
+            place: read_place(html, &price),
+        };
+        for edit in [text(2, "Second"), text(3, "Third")] {
+            let edits = [edit];
+            let out = apply_edits(&page, &edits).unwrap();
+            let followed = follow_places(&page, &out, &edits, std::slice::from_ref(&held));
+            assert_eq!(followed[0].was, held.place);
+            held.place = followed[0].now;
+            page = out;
+        }
+        assert_eq!(held.place, read_place(&page, &price));
+        let follow = |edit: SourceEdit, selector: &str, place: ElementPlace| {
+            let edits = [edit];
+            let out = apply_edits(&page, &edits).unwrap();
+            let selector = selector.to_owned();
+            follow_places(&page, &out, &edits, &[HeldPlace { selector, place }]).len()
+        };
+        let named = |edit: SourceEdit| SourceEdit {
+            expect_place: Some(read_place(&page, &edit.selector)),
+            ..edit
+        };
+        // Not one that was another before the write already.
+        let other = read_place(&page, &at("p", 1));
+        assert_eq!(follow(text(1, "First"), &price, other), 0);
+        // A path a removal or another tag moved names another one.
+        assert_eq!(
+            follow(named(whole(&at("p", 1), None)), &price, held.place),
+            0
+        );
+        let new = |html| named(whole(&at("p", 1), Some(html)));
+        assert_eq!(follow(new("<div>10 USD</div>"), &price, held.place), 0);
+        assert_eq!(follow(new("<p>1 <b>USD</b></p>"), &price, held.place), 1);
+        // Inside the new HTML, a path may name anything.
+        let body = "html > body:nth-of-type(1)";
+        let edit = whole(body, Some("<body><p>10 USD</p><p>10 USD</p></body>"));
+        assert_eq!(follow(edit, &price, held.place), 0);
+    }
+
+    /// An element of a made-up page: `mark` is in its attribute, one of its
+    /// own each.
+    #[derive(Clone)]
+    struct Node {
+        tag: &'static str,
+        mark: u32,
+        title: u32,
+        text: &'static str,
+        kids: Vec<Node>,
+    }
+
+    impl Node {
+        fn html(&self) -> String {
+            let Self {
+                tag,
+                mark,
+                title,
+                text,
+                ..
+            } = self;
+            let kids: String = self.kids.iter().map(Self::html).collect();
+            match *tag {
+                "img" => format!("<img src=\"m{mark}.\" title=\"{title}\">"),
+                "a" => format!("<a href=\"m{mark}.\" title=\"{title}\">{text}</a>"),
+                _ => format!("<{tag} class=\"m{mark}.\" title=\"{title}\">{text}{kids}</{tag}>"),
+            }
+        }
+
+        /// The element at `path`, each step the place among its siblings.
+        fn at(&mut self, path: &[usize]) -> &mut Self {
+            path.iter().fold(self, |n, i| &mut n.kids[*i])
+        }
+
+        /// The paths of all elements below this one.
+        fn paths(&self) -> Vec<Vec<usize>> {
+            let below = |(i, kid): (usize, &Self)| {
+                let deep = kid.paths().into_iter().map(move |p| [vec![i], p].concat());
+                std::iter::once(vec![i]).chain(deep).collect::<Vec<_>>()
+            };
+            self.kids.iter().enumerate().flat_map(below).collect()
+        }
+
+        /// The bridge's path of the element at `path`.
+        fn selector(&self, path: &[usize]) -> String {
+            let mut out = "html > body:nth-of-type(1)".to_owned();
+            let mut n = self;
+            for i in path {
+                let tag = n.kids[*i].tag;
+                let nth = n.kids[..=*i].iter().filter(|k| k.tag == tag).count();
+                out += &format!(" > {tag}:nth-of-type({nth})");
+                n = &n.kids[*i];
+            }
+            out
+        }
+    }
+
+    /// Numbers from a fixed seed (xorshift), and marks never used before.
+    struct Dice(u64, u32);
+
+    impl Dice {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from((self.0 >> 20) % n as u64).unwrap()
+        }
+
+        fn new_mark(&mut self) -> u32 {
+            self.1 += 1;
+            self.1
+        }
+
+        fn node(&mut self, depth: usize) -> Node {
+            let tag =
+                ["a", "img", "li", "div", "a", "img"][self.below(if depth == 0 { 6 } else { 4 })];
+            let leaf = matches!(tag, "a" | "img") || depth > 2;
+            let kids = if leaf { 0 } else { self.below(4) };
+            Node {
+                tag,
+                mark: self.new_mark(),
+                title: 0,
+                text: if kids == 0 && tag != "img" {
+                    "Learn more"
+                } else {
+                    ""
+                },
+                kids: (0..kids).map(|_| self.node(depth + 1)).collect(),
+            }
+        }
+
+        fn pick(&mut self, page: &Node) -> Option<Vec<usize>> {
+            let paths = page.paths();
+            (!paths.is_empty()).then(|| paths[self.below(paths.len())].clone())
+        }
+
+        /// What an agent does to the page: deletes, adds, changes places,
+        /// a text, an attribute.
+        fn change(&mut self, page: &mut Node) {
+            let Some(path) = self.pick(page) else { return };
+            let (at, parent) = path.split_last().unwrap();
+            match self.below(6) {
+                0 => _ = page.at(parent).kids.remove(*at),
+                1 => {
+                    let new = self.node(1);
+                    page.at(parent).kids.insert(at + self.below(2), new);
+                }
+                2 => {
+                    let kids = &mut page.at(parent).kids;
+                    let other = if self.below(2) == 0 {
+                        (at + 1) % kids.len()
+                    } else {
+                        self.below(kids.len())
+                    };
+                    kids.swap(*at, other);
+                }
+                3 => {
+                    let n = page.at(&path);
+                    if !n.text.is_empty() {
+                        n.text = ["Learn more", "Read on"][self.below(2)];
+                    }
+                }
+                4 => page.at(&path).title = self.new_mark(),
+                _ => page.at(&path).mark = self.new_mark(),
+            }
+        }
+    }
+
+    /// #675 review 3: whatever happens to the file between the start of a
+    /// change and its write, the write lands on the element it was started
+    /// on, or is refused. Pages of elements that read the same, next to and
+    /// inside each other, each with a mark of its own.
+    #[test]
+    fn a_write_lands_on_its_own_element_or_nowhere() {
+        const ROUNDS: usize = 4000;
+        let mut dice = Dice(0x6d5a_56da_2521_3d6d, 0);
+        let (mut written, mut refused) = (0, 0);
+        for round in 0..ROUNDS {
+            let kids = (0..=dice.below(5) + 1).map(|_| dice.node(0)).collect();
+            let mut page = Node {
+                tag: "body",
+                mark: 0,
+                title: 0,
+                text: "",
+                kids,
+            };
+            let source = |page: &Node| format!("<html>{}</html>", page.html());
+            let path = dice.pick(&page).unwrap();
+            let selector = page.selector(&path);
+            let mark = page.at(&path).mark;
+            let start = source(&page);
+            let el = read_element(&start, &selector, None, None).unwrap();
+            let mut place = el.place.unwrap();
+            if !place.twin {
+                continue;
+            }
+            for _ in 0..=dice.below(3) {
+                if dice.below(4) > 0 {
+                    dice.change(&mut page);
+                    continue;
+                }
+                // A write of the app itself, elsewhere.
+                let Some(other) = dice.pick(&page) else {
+                    continue;
+                };
+                let html = source(&page);
+                let at = page.selector(&other);
+                let el = read_element(&html, &at, None, None).unwrap();
+                let removes = dice.below(3) == 0;
+                if !removes && (!el.text_only || el.tag == "img") {
+                    continue;
+                }
+                let edits = [SourceEdit {
+                    selector: at,
+                    expect_place: el.place,
+                    text: (!removes).then(|| "Read on".into()),
+                    remove: removes,
+                    ..SourceEdit::default()
+                }];
+                let Ok(out) = apply_edits(&html, &edits) else {
+                    continue;
+                };
+                if removes {
+                    let (at, parent) = other.split_last().unwrap();
+                    page.at(parent).kids.remove(*at);
+                } else {
+                    page.at(&other).text = "Read on";
+                }
+                assert_eq!(out, source(&page), "round {round}");
+                let held = [HeldPlace {
+                    selector: selector.clone(),
+                    place,
+                }];
+                if let [f] = &follow_places(&html, &out, &edits, &held)[..] {
+                    place = f.now;
+                }
+            }
+            let text = el.text_only && el.tag != "img";
+            let edit = SourceEdit {
+                selector: selector.clone(),
+                expect_tag: Some(el.tag.clone()),
+                expect_text: Some(el.text.clone()),
+                expect_place: Some(place),
+                text: text.then(|| "TYPED".into()),
+                style: if text {
+                    BTreeMap::new()
+                } else {
+                    style(&[("color", Some("red"))])
+                },
+                ..SourceEdit::default()
+            };
+            let end = source(&page);
+            let Ok(out) = apply_edits(&end, &[edit]) else {
+                refused += 1;
+                continue;
+            };
+            written += 1;
+            let hit = out.find(if text { "TYPED" } else { "color: red" }).unwrap();
+            let own = &out[out[..hit].rfind('<').unwrap()..hit];
+            assert!(
+                own.contains(&format!("\"m{mark}.\"")),
+                "round {round}: a change of m{mark} ({selector}) went to {own}\nstart {start}\nend {end}"
+            );
+        }
+        assert!(
+            written > 500 && refused > 500,
+            "{written} written, {refused} refused"
+        );
+    }
+
+    /// Styles tried on several cards go in one write: the ones before do
+    /// not make the next one's place another.
+    #[test]
+    fn edits_of_one_write_are_placed_on_the_page_before_them() {
+        let html = "<p>10 USD</p><p>10 USD</p><p>10 USD</p>";
+        let edits: Vec<SourceEdit> = [1, 3, 2]
+            .iter()
+            .map(|n| {
+                let path = format!("p:nth-of-type({n})");
+                SourceEdit {
+                    expect_place: Some(read_place(html, &path)),
+                    ..style_edit(&path, &[("color", Some("red"))])
+                }
+            })
+            .collect();
+        let out = apply_edits(html, &edits).unwrap();
+        assert_eq!(out.matches("color: red").count(), 3, "{out}");
+    }
 
     const PAGE: &str = "<!doctype html><html><head><title>T</title></head><body>\
 <h1 id=\"title\" style=\"color: red; margin: 0\">Tea &amp; cake</h1>\
