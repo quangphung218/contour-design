@@ -641,7 +641,14 @@ async fn prepare_and_launch(
             };
             let unsaved = if is_api_run {
                 let sent = shown.pages.sent.iter();
-                byok_pages::said(&prior, &answers, sent.map(|p| p.text.len()).sum())
+                let sent = sent.map(|p| p.text.len()).sum();
+                byok_pages::said(
+                    &prior,
+                    &answers,
+                    sent,
+                    |path| byok_pages::is_there(&root.dir, path),
+                    |m, path| byok_pages::is_undone(s, m, path),
+                )
             } else {
                 byok_pages::Said::default()
             };
@@ -654,14 +661,14 @@ async fn prepare_and_launch(
                 .filter(|m| m.role != MessageRole::Keep)
                 .map(|m| {
                     let assistant = m.role == MessageRole::Assistant;
-                    let content = if let Some(told) = unsaved.told(m) {
-                        told.into()
-                    } else if assistant {
+                    let content = if assistant {
                         // Before the transcript cuts a long message: a cut
                         // block could not be told from prose.
                         od_contracts::artifact::replace_blocks(&m.content, |name, label| {
-                            let page = shown.of_block(&answers, &m.id, name, label)?;
-                            Some(format!("[An earlier version of {page} was here.]"))
+                            unsaved.note(&m.id, name).or_else(|| {
+                                let page = shown.of_block(&answers, &m.id, name, label)?;
+                                Some(format!("[An earlier version of {page} was here.]"))
+                            })
                         })
                     } else {
                         m.content.as_str().into()
