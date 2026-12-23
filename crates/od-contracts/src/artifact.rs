@@ -31,6 +31,14 @@ pub struct Block {
     pub file_name: String,
 }
 
+impl Block {
+    /// What the block is called: its identifier, else its title.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        label(&self.identifier, &self.title)
+    }
+}
+
 /// A block whose closing tag has not come: it still streams, or the
 /// answer was cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +49,8 @@ pub struct OpenBlock {
     pub content: Option<usize>,
     /// The name its file gets; `None` until the open tag is whole.
     pub file_name: Option<String>,
+    /// What it is called ([`Block::label`]); empty until then.
+    pub label: String,
 }
 
 /// The blocks of one text.
@@ -103,67 +113,174 @@ fn attrs(raw: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Byte ranges of the fenced code blocks and inline code spans of `text`
-/// from `from` on: past a block, as the code in it is no code of the prose.
-fn code_ranges(text: &str, from: usize) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut fence_start: Option<usize> = None;
-    let mut pos = from;
-    for line in text[from..].split_inclusive('\n') {
+/// The fenced code blocks and inline code spans of `text`, read line by
+/// line from one place on and only as far as asked: an answer of many
+/// blocks starts again after each ([`blocks`]).
+struct Code<'a> {
+    text: &'a str,
+    /// The lines before it are read.
+    pos: usize,
+    /// The ranges found, in order.
+    ranges: Vec<Range<usize>>,
+    /// Where the fence still open starts.
+    fence: Option<usize>,
+}
+
+impl<'a> Code<'a> {
+    /// From `from` on: past a block, as the code in it is no code of the
+    /// prose.
+    fn new(text: &'a str, from: usize) -> Self {
+        Self {
+            text,
+            pos: from,
+            ranges: Vec::new(),
+            fence: None,
+        }
+    }
+
+    /// Whether the byte `i` is code.
+    fn holds(&mut self, i: usize) -> bool {
+        while self.pos <= i && self.pos < self.text.len() {
+            self.read_line();
+        }
+        if self.fence.is_some_and(|start| i >= start) {
+            return true;
+        }
+        let after = self.ranges.partition_point(|r| r.start <= i);
+        after > 0 && self.ranges[after - 1].contains(&i)
+    }
+
+    fn read_line(&mut self) {
+        let pos = self.pos;
+        let rest = &self.text[pos..];
+        let line = &rest[..rest.find('\n').map_or(rest.len(), |at| at + 1)];
+        self.pos += line.len();
         let has_newline = line.ends_with('\n');
         let trimmed = line.trim_end();
+        if let Some(start) = self.fence {
+            if trimmed == "```" && has_newline {
+                self.ranges.push(start..self.pos);
+                self.fence = None;
+            }
+            return;
+        }
         // Any info string (`rust,ignore`, `js title="a"`), but no tag: a
         // block may start right after the backticks.
         let is_fence = trimmed
             .strip_prefix("```")
             .is_some_and(|info| !info.contains(['`', '<']));
-        match fence_start {
-            None if is_fence && has_newline => fence_start = Some(pos),
-            Some(start) if trimmed == "```" && has_newline => {
-                ranges.push((start, pos + line.len()));
-                fence_start = None;
+        if is_fence && has_newline {
+            self.fence = Some(pos);
+            return;
+        }
+        // Inline code: matching backtick runs within the line.
+        let mut i = 0;
+        let b = line.as_bytes();
+        while i < b.len() {
+            if b[i] != b'`' {
+                i += 1;
+                continue;
             }
-            None => {
-                // Inline code: matching backtick runs within the line.
-                let mut i = 0;
-                let b = line.as_bytes();
-                while i < b.len() {
-                    if b[i] != b'`' {
-                        i += 1;
-                        continue;
-                    }
-                    let run = b[i..].iter().take_while(|c| **c == b'`').count();
-                    let ticks = "`".repeat(run);
-                    let after = i + run;
-                    match line[after..].find(&ticks) {
-                        Some(off) => {
-                            ranges.push((pos + i, pos + after + off + run));
-                            i = after + off + run;
-                        }
-                        None => i = after,
-                    }
+            let run = b[i..].iter().take_while(|c| **c == b'`').count();
+            let ticks = "`".repeat(run);
+            let after = i + run;
+            match line[after..].find(&ticks) {
+                Some(off) => {
+                    self.ranges.push(pos + i..pos + after + off + run);
+                    i = after + off + run;
+                }
+                None => i = after,
+            }
+        }
+    }
+}
+
+/// Where the next open tag from `from` on starts, in code or not.
+fn next_tag(text: &str, from: usize) -> Option<usize> {
+    let mut cur = from;
+    while let Some(off) = text.get(cur..).and_then(|t| t.find(OPEN_TAG)) {
+        let i = cur + off;
+        cur = i + OPEN_TAG.len();
+        if text[cur..].starts_with(char::is_whitespace) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Where the next open tag from `from` on starts, outside `code`.
+fn next_open(text: &str, from: usize, code: &mut Code<'_>) -> Option<usize> {
+    let mut cur = from;
+    while let Some(i) = next_tag(text, cur) {
+        if !code.holds(i) {
+            return Some(i);
+        }
+        cur = i + OPEN_TAG.len();
+    }
+    None
+}
+
+/// Where the closing tag of the block whose content starts at `from` is: the
+/// first one; when that is in code of the content, the one after the samples
+/// there. `None`: not come yet. Past the next open tag: none. `code` is that
+/// of the content.
+fn close_tag(text: &str, from: usize, code: &mut Code<'_>) -> Option<usize> {
+    let next = |at: usize| text[at..].find(CLOSE_TAG).map(|off| at + off);
+    let first = next(from)?;
+    if !code.holds(first) {
+        return Some(first);
+    }
+    // One block is open; the samples open and close others in code.
+    let mut open = 1_usize;
+    let mut at = from;
+    let mut last = None;
+    loop {
+        let close = next(at);
+        match next_tag(text, at) {
+            Some(tag) if close.is_none_or(|close| tag < close) => {
+                if open == 0 {
+                    return last;
+                }
+                if !code.holds(tag) {
+                    return next(tag);
+                }
+                open += 1;
+                at = tag + OPEN_TAG.len();
+            }
+            _ => {
+                let Some(close) = close else {
+                    return last;
+                };
+                // One more, with no tag before it: the last one was a sample.
+                open = open.saturating_sub(1);
+                at = close + CLOSE_TAG.len();
+                if open == 0 {
+                    last = Some(close);
                 }
             }
-            Some(_) => {}
         }
-        pos += line.len();
     }
-    if let Some(start) = fence_start {
-        ranges.push((start, text.len()));
-    }
-    ranges
 }
 
-fn in_ranges(i: usize, ranges: &[(usize, usize)]) -> bool {
-    ranges.iter().any(|(s, e)| i >= *s && i < *e)
+/// Whether `text` holds a tag that opens or ends a block: given back in an
+/// answer, it would not come whole.
+#[must_use]
+pub fn holds_tag(text: &str) -> bool {
+    text.contains("</artifact") || next_tag(text, 0).is_some()
 }
 
-fn slug(identifier: &str, title: &str) -> String {
-    let source = if identifier.is_empty() {
+/// What a block is called: its `identifier`, else its `title`.
+#[must_use]
+pub fn label<'a>(identifier: &'a str, title: &'a str) -> &'a str {
+    if identifier.is_empty() {
         title
     } else {
         identifier
-    };
+    }
+}
+
+fn slug(identifier: &str, title: &str) -> String {
+    let source = label(identifier, title);
     let mut out = String::new();
     for c in source.to_lowercase().chars() {
         if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
@@ -304,38 +421,21 @@ pub fn blocks(text: &str) -> Blocks {
     if !text.contains(OPEN_TAG) {
         return out;
     }
-    let mut code = code_ranges(text, 0);
-    let real_open = |i: usize, code: &[(usize, usize)]| {
-        text[i + OPEN_TAG.len()..]
-            .chars()
-            .next()
-            .is_some_and(char::is_whitespace)
-            && !in_ranges(i, code)
-    };
-    let next_open = |from: usize, code: &[(usize, usize)]| {
-        let mut cur = from;
-        while let Some(off) = text.get(cur..).and_then(|t| t.find(OPEN_TAG)) {
-            let i = cur + off;
-            if real_open(i, code) {
-                return Some(i);
-            }
-            cur = i + OPEN_TAG.len();
-        }
-        None
-    };
+    let mut code = Code::new(text, 0);
     let mut from = 0;
     while out.whole.len() < MAX_BLOCKS {
-        let Some(open) = next_open(from, &code) else {
+        let Some(open) = next_open(text, from, &mut code) else {
             break;
         };
         let after_tag = open + OPEN_TAG.len();
-        let following = next_open(after_tag, &code);
+        let following = next_open(text, after_tag, &mut code);
         let Some(open_end) = open_tag_end(text, after_tag) else {
             if following.is_none() && may_be_attrs(&text[after_tag..]) {
                 out.open = Some(OpenBlock {
                     start: open,
                     content: None,
                     file_name: None,
+                    label: String::new(),
                 });
             }
             from = after_tag;
@@ -346,7 +446,9 @@ pub fn blocks(text: &str) -> Blocks {
             continue;
         }
         let tag = Tag::read(&text[after_tag..open_end - 1]);
-        let Some(close) = text[open_end..].find(CLOSE_TAG).map(|o| open_end + o) else {
+        // The code in the content is its own.
+        let mut inner = Code::new(text, open_end);
+        let Some(close) = close_tag(text, open_end, &mut inner) else {
             // No later block can close either: this one, the first left
             // open, runs to the end of the text, when it starts as its type
             // does (prose may name the tag and go on).
@@ -359,19 +461,20 @@ pub fn blocks(text: &str) -> Blocks {
                     start: open,
                     content: Some(open_end),
                     file_name: Some(tag.file_name(kind, &out.whole)),
+                    label: label(&tag.identifier, &tag.title).to_owned(),
                 });
                 break;
             }
             from = after_tag;
             continue;
         };
-        if let Some(n) = following.filter(|n| *n < close) {
+        if let Some(n) = next_open(&text[..close], open_end, &mut inner) {
             from = n;
             continue;
         }
         let span = open..close + CLOSE_TAG.len();
         from = span.end;
-        code = code_ranges(text, from);
+        code = Code::new(text, from);
         let Some(kind) = tag
             .artifact_type(looks_like_html(&text[open_end..close]))
             .map(str::to_owned)
@@ -434,21 +537,21 @@ pub fn identifier_for(stem: &str) -> String {
 }
 
 /// `text` with each block replaced by what `name` gives for its file name
-/// (`None`: the block stays), the one still open too, with everything
-/// after its open tag.
+/// and what it is called ([`Block::label`]; `None`: the block stays), the
+/// one still open too, with everything after its open tag.
 #[must_use]
 pub fn replace_blocks<'a>(
     text: &'a str,
-    mut name: impl FnMut(&str) -> Option<String>,
+    mut name: impl FnMut(&str, &str) -> Option<String>,
 ) -> Cow<'a, str> {
     let found = blocks(text);
     let mut cuts: Vec<(Range<usize>, String)> = found
         .whole
         .iter()
-        .filter_map(|b| Some((b.span.clone(), name(&b.file_name)?)))
+        .filter_map(|b| Some((b.span.clone(), name(&b.file_name, b.label())?)))
         .collect();
     if let Some(open) = &found.open
-        && let Some(with) = name(open.file_name.as_deref().unwrap_or_default())
+        && let Some(with) = name(open.file_name.as_deref().unwrap_or_default(), &open.label)
     {
         cuts.push((open.start..text.len(), with));
     }
@@ -507,7 +610,7 @@ pub fn strip(text: &str) -> Cow<'_, str> {
 fn open_prefix(text: &str, after: usize) -> Option<usize> {
     let start = after + text[after..].rfind('<')?;
     let tail = &text[start..];
-    (tail.len() >= 3 && OPEN_TAG.starts_with(tail) && !in_ranges(start, &code_ranges(text, after)))
+    (tail.len() >= 3 && OPEN_TAG.starts_with(tail) && !Code::new(text, after).holds(start))
         .then_some(start)
 }
 
@@ -573,6 +676,59 @@ mod tests {
         }
     }
 
+    /// A block shown in the code of another one is part of it, while it
+    /// streams too; the next block counts.
+    #[test]
+    fn a_sample_in_the_code_of_a_block_does_not_end_it() {
+        let sample = "<artifact type=\"text/html\">no</artifact>";
+        for code in [
+            format!("```html\n{sample}\n```\nEnd\n"),
+            format!("```html\n{sample}\n```\nand\n```\n{sample}\n```\n"),
+            format!("Write `{sample}` so.\n"),
+            "It ends with `</artifact>`.\n".to_owned(),
+        ] {
+            let block =
+                format!("<artifact identifier=\"notes\" type=\"text/markdown\">{code}</artifact>");
+            let text = format!("{block}\n{PAGE}");
+            let found = blocks(&text).whole;
+            assert_eq!(found.len(), 2, "{code}");
+            assert_eq!(&text[found[0].content.clone()], code);
+            assert_eq!(found[1].file_name, "index.html");
+        }
+        // Cut in or after the sample: not a whole one that ends there.
+        let cut = format!("<artifact type=\"text/markdown\">\n```html\n{sample}\n```\nEn");
+        for end in [cut.len(), cut.len() - 8] {
+            let found = blocks(&cut[..end]);
+            assert!(found.whole.is_empty() && found.open.is_some(), "{end}");
+        }
+        // Another block starts first: the cut one is none.
+        let found = blocks(&format!("{cut}\n{PAGE}")).whole;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file_name, "index.html");
+    }
+
+    #[test]
+    fn a_file_that_holds_a_tag_is_told() {
+        for text in ["a </artifact> b", "`</artifact`", "<artifact\ttype=\"\">"] {
+            assert!(holds_tag(text), "{text}");
+        }
+        for text in ["<artifacts>", "an artifact", "<artifact-card>"] {
+            assert!(!holds_tag(text), "{text}");
+        }
+    }
+
+    /// Each block is read once, not the whole rest of the answer again: that
+    /// took 10 s for this one, on every change of the chat that shows it.
+    #[test]
+    fn an_answer_of_many_blocks_is_read_in_one_go() {
+        let block = "<artifact identifier=\"a\">x</artifact>\n";
+        let text = block.repeat(8_000) + PAGE;
+        let start = std::time::Instant::now();
+        assert_eq!(blocks(&text).whole.len(), 1);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    }
+
     /// In the prose, a fence with any info string is code to its end.
     #[test]
     fn a_fence_of_any_info_string_is_code() {
@@ -604,7 +760,7 @@ mod tests {
 
     #[test]
     fn blocks_are_replaced_by_name_whole_or_cut() {
-        let with = |n: &str| (n == "index.html").then(|| format!("[{n}]"));
+        let with = |n: &str, _: &str| (n == "index.html").then(|| format!("[{n}]"));
         let out = replace_blocks(PAGE, with);
         assert_eq!(
             out,
@@ -612,7 +768,7 @@ mod tests {
         );
         let cut = &PAGE[..PAGE.find("</h1>").unwrap_or_default()];
         assert_eq!(replace_blocks(cut, with), "Here it is.\n\n[index.html]");
-        assert_eq!(replace_blocks(PAGE, |_| None), PAGE);
+        assert_eq!(replace_blocks(PAGE, |_, _| None), PAGE);
     }
 
     #[test]
