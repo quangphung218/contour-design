@@ -71,11 +71,13 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     names elsewhere (`object`, `embed`, `iframe`, `track`, `video`, `audio`, a manifest or preload link, a CSS
     `url()`), and a script reads that back. What a project may give is its source's to say
     (`../od-server` `LiveSource`), never a path check here. A capture waits for what the gate gave
-    (`Session::arrive`), so call it after each script that may show something new. It first loads a marker image
-    (`src/gate.rs:Gate::marker`): a request can reach the gate after the script's answer reached us. A film whose files do
-    not come in time fails; a still export goes on without them after `FILES_TIMEOUT`. Waits for files the export
-    already waited for share `FILES_BUDGET`; past it the export fails (`Session::charge`). No frame is captured without
-    its picture.
+    (`Session::arrive`), so call it after each script that may show something new. A request can reach the
+    gate after the script's answer reached us. So `arrive` first loads a marker image in the page and in each frame it
+    can read (`src/gate.rs:Gate::marker`). These scripts run in every page: use no name a page may replace (`Image`, `setTimeout`),
+    and bound the wait in Rust (`Session::eval_within`). A film fails once no file came for
+    `Session::film_files_timeout`; a still export goes on without them after `FILES_TIMEOUT`. Waits for files the export
+    already waited for share `FILES_BUDGET`; past it the export fails (`Session::charge`). A picture the gate refuses
+    (over 50 MiB, or unreadable) is left out of every export, films too, with only a log line.
     - `tests/page_files.rs`, `tests/no_escape.rs`, `../od-server/tests/export_chrome.rs`,
       `../od-export/tests/standalone.rs::only_a_picture_is_embedded_as_one`,
       `../od-server/src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`
@@ -87,9 +89,9 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 
 ## Traps
 - A CSS background is in no list a page can wait on: the gate says which pictures it gave, and the page decodes them.
-- A script's answer and the requests the script made come from Chrome in no fixed order. Two animation frames between
-  them hide it on an idle machine; on a busy one 12 of 4800 frames were captured blank (#674) and a page was not measured again (#677). Never ask the gate
-  what came without the marker.
+- A script's answer and the requests the script made come from Chrome in no fixed order. On an idle machine two
+  animation frames between them hide it. On a busy one 12 of 4800 frames were captured blank (#674), and a page was not
+  measured again (#677). Never ask the gate what came without the marker.
 - A paused request the page dropped meanwhile answers with an error: go on with the next one, never stop the gate.
 - The GitHub macOS runner's Chrome is quarantined, so `open` waits for Gatekeeper forever (#233).
 - A `ps -A` right beside the child launch loses a fast-exiting child's stderr (chromiumoxide 0.9.1 race, still open).

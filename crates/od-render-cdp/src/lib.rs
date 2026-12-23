@@ -192,6 +192,11 @@ pub const FRAME_CAPTURE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// after one script ([`Session::arrive`]): as long as `script::settle` waits
 /// for images. A film waits for [`Session::film_files_timeout`].
 const FILES_TIMEOUT: Duration = Duration::from_secs(5);
+/// The first wait of [`Session::all_asked`] for an answer: far longer than
+/// one takes (some 2 ms), short beside [`FILES_TIMEOUT`].
+const FIRST_ASK: Duration = Duration::from_secs(1);
+/// What a wait for files is called in errors.
+const FILES_STEP: &str = "waiting for the page's files";
 /// Longest wait in one export for files it already waited for, all its
 /// scripts, slides, frames and tabs together; the export then fails
 /// ([`Session::charge`]). A film with a picture of its own in each frame
@@ -1471,6 +1476,21 @@ impl Session {
         Ok(result.value().cloned().unwrap_or(Value::Null))
     }
 
+    /// [`Self::eval_in`], given up after `limit`: `None`. The page's own
+    /// timers do not count: a page may have replaced them.
+    async fn eval_within(
+        &self,
+        page: &Page,
+        what: &str,
+        js: &str,
+        limit: Duration,
+    ) -> RenderResult<Option<Value>> {
+        tokio::time::timeout(limit, self.eval_in(page, what, js))
+            .await
+            .ok()
+            .transpose()
+    }
+
     /// Waits for fonts, images and two frames, finishing or leaving
     /// `animations`; reports slides and size.
     async fn settle(&self, animations: script::Animations) -> RenderResult<PageInfo> {
@@ -1500,10 +1520,11 @@ impl Session {
 
     /// Waits until the project files `tab` has asked for are there and
     /// drawn; which files, as URLs without query. What is not there after
-    /// [`FILES_TIMEOUT`] is left out of a still export; a film waits for
-    /// [`Self::film_files_timeout`] and then fails: an MP4 does not show
-    /// which of its frames missed a picture. Fails too when the export waited
-    /// too long for the same files ([`Self::charge`]).
+    /// [`FILES_TIMEOUT`] is left out of a still export. A film goes on
+    /// waiting while files come in, and fails once none did for
+    /// [`Self::film_files_timeout`]: an MP4 does not show which of its frames
+    /// missed a picture. Fails too when the export waited too long for the
+    /// same files ([`Self::charge`]).
     ///
     /// A CSS background is in no list the page could wait on: the gate says
     /// what it handed over, once every request the page made has its answer
@@ -1518,32 +1539,24 @@ impl Session {
         let Some(gate) = tab.gate.as_ref().filter(|g| g.serves) else {
             return Ok(files);
         };
-        let what = "waiting for the page's files";
         let started = std::time::Instant::now();
         let limit = match export {
             Export::Still => FILES_TIMEOUT,
             Export::Film => self.film_files_timeout(),
         };
-        let left = || limit.saturating_sub(started.elapsed());
+        let left = || match export {
+            Export::Still => limit.saturating_sub(started.elapsed()),
+            Export::Film => limit,
+        };
         let mut waited = HashSet::new();
         let all_came = loop {
-            let Some(marker) = gate.marker().filter(|_| !left().is_zero()) else {
-                break false;
-            };
-            let asked = self
-                .eval_in(&tab.page, what, &script::files_asked(&marker, left()))
-                .await?;
-            if asked != Value::Bool(true) {
+            if !self.all_asked(tab, gate, export, left()).await? {
                 break false;
             }
-            let Ok(Some(served)) = tokio::time::timeout(left(), gate.served()).await else {
-                break false;
-            };
             let mut more = false;
             let mut images = Vec::new();
-            for file in served {
-                let bare = file.url.split(['?', '#']).next().unwrap_or_default();
-                more |= files.insert(bare.to_owned());
+            for file in gate.served() {
+                more |= files.insert(file.bare().to_owned());
                 if waited.insert(file.url.clone()) && file.image {
                     images.push(file.url);
                 }
@@ -1551,10 +1564,9 @@ impl Session {
             if !more && images.is_empty() {
                 break true;
             }
-            let shown = self
-                .eval_in(&tab.page, what, &script::files_shown(&images, left()))
-                .await?;
-            if shown != Value::Bool(true) {
+            let js = script::files_shown(&images);
+            let shown = self.eval_within(&tab.page, FILES_STEP, &js, left()).await?;
+            if shown.is_none() {
                 break false;
             }
             if !more {
@@ -1565,7 +1577,7 @@ impl Session {
             let secs = limit.as_secs_f64().ceil();
             if export == Export::Film {
                 return Err(RenderError::Failed(format!(
-                    "the page's files did not all load within {secs} s, and the film would miss them; try again, and if it fails again, make its pictures smaller or load fewer at once"
+                    "the page waited {secs} s for a file that did not load, and the film would miss it; try again, and if it fails again, make the page's pictures smaller"
                 )));
             }
             tracing::warn!(secs, "exporting without files that did not load in time");
@@ -1576,8 +1588,42 @@ impl Session {
         Ok(files)
     }
 
-    /// Longest wait for the files a film's page asked for after one script:
-    /// most of a [`Self::step`], so that the reason is told before that ends.
+    /// Waits until every request `tab`'s page has made so far has its answer
+    /// ([`gate::Gate::marker`]); `false` after `limit`, for a film counted
+    /// from the last file that was new to the page. Asks again after a while,
+    /// each time a longer one: a frame that went away meanwhile never
+    /// answers.
+    async fn all_asked(
+        &self,
+        tab: &Tab,
+        gate: &gate::Gate,
+        export: Export,
+        limit: Duration,
+    ) -> RenderResult<bool> {
+        let mut since = std::time::Instant::now();
+        let mut came = gate.count();
+        let mut turn = FIRST_ASK;
+        loop {
+            let left = limit.saturating_sub(since.elapsed());
+            let Some(marker) = gate.marker().filter(|_| !left.is_zero()) else {
+                return Ok(false);
+            };
+            let js = script::files_asked(&marker);
+            let turn_ends = turn.min(left);
+            let answer = self.eval_within(&tab.page, FILES_STEP, &js, turn_ends);
+            if answer.await?.is_some() {
+                return Ok(true);
+            }
+            turn *= 2;
+            if export == Export::Film && gate.count() > came {
+                came = gate.count();
+                since = std::time::Instant::now();
+            }
+        }
+    }
+
+    /// Longest wait of a film for its page's next file: most of a
+    /// [`Self::step`], so that the reason is told before that ends.
     fn film_files_timeout(&self) -> Duration {
         self.step_timeout * 3 / 4
     }

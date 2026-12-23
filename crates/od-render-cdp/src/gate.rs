@@ -26,9 +26,9 @@ use futures_util::StreamExt;
 use od_export::image::is_picture;
 use od_export::standalone::MAX_ASSET_BYTES;
 use od_export::{AssetSource, RenderResult, RenderTarget};
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::sync::{mpsc, oneshot};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::task::JoinHandle;
 
 /// The policy every rendered page gets, as the preview's has it
@@ -162,11 +162,27 @@ pub(crate) struct Served {
     pub(crate) image: bool,
 }
 
+impl Served {
+    /// The URL without query and fragment: one file, however often asked for.
+    pub(crate) fn bare(&self) -> &str {
+        self.url.split(['?', '#']).next().unwrap_or_default()
+    }
+}
+
+/// What a gate gave its page.
+#[derive(Default)]
+struct Given {
+    /// Since the last [`Gate::served`].
+    since: Vec<Served>,
+    /// Every file, as a URL without query.
+    all: HashSet<String>,
+}
+
 /// The gate of one tab; dropping it stops it, and the tab's requests then
 /// get no answer.
 pub(crate) struct Gate {
     task: JoinHandle<()>,
-    asks: mpsc::UnboundedSender<oneshot::Sender<Vec<Served>>>,
+    given: Arc<Mutex<Given>>,
     /// Whether the page may load any file at all.
     pub(crate) serves: bool,
     marker: Option<String>,
@@ -204,38 +220,30 @@ impl Gate {
         let page = page.clone();
         let serves = allowed.files.is_some();
         let marker = allowed.marker();
-        let (asks, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<Vec<Served>>>();
+        let given = Arc::new(Mutex::new(Given::default()));
+        let give = Arc::clone(&given);
         let task = tokio::spawn(tracing::Instrument::in_current_span(async move {
-            let mut served = Vec::new();
-            loop {
-                tokio::select! {
-                    // Requests first: an answer to `served` then covers every
-                    // request that came before the question.
-                    biased;
-                    event = paused.next() => {
-                        let Some(event) = event else { break };
-                        match answer(&page, &allowed, &event).await {
-                            Ok(Some(file)) => served.push(file),
-                            Ok(None) => {}
-                            // The page dropped this one request meanwhile (a
-                            // script gave the image another `src`): the ones
-                            // after it still wait for an answer.
-                            Err(CdpError::Chrome(e)) => {
-                                tracing::debug!(error = %e, "a paused request was gone");
-                            }
-                            Err(_) => break, // the browser is gone
-                        }
+            while let Some(event) = paused.next().await {
+                match answer(&page, &allowed, &event).await {
+                    Ok(Some(file)) => {
+                        let mut given = give.lock().unwrap_or_else(PoisonError::into_inner);
+                        given.all.insert(file.bare().to_owned());
+                        given.since.push(file);
                     }
-                    ask = asked.recv() => {
-                        let Some(ask) = ask else { break };
-                        let _ = ask.send(std::mem::take(&mut served));
+                    Ok(None) => {}
+                    // The page dropped this one request meanwhile (a
+                    // script gave the image another `src`): the ones
+                    // after it still wait for an answer.
+                    Err(CdpError::Chrome(e)) => {
+                        tracing::debug!(error = %e, "a paused request was gone");
                     }
+                    Err(_) => break, // the browser is gone
                 }
             }
         }));
         Ok(Self {
             task,
-            asks,
+            given,
             serves,
             marker,
             markers: AtomicU64::new(0),
@@ -248,19 +256,27 @@ impl Gate {
     /// knew nothing of a picture on its way, and the frame was captured
     /// without it. The requests of a page come in the order it made them and
     /// are answered one by one, so once this one has its answer, so has
-    /// every one before it. A new URL each time: the page has no other in
-    /// its memory. `None` when the page may load no file.
+    /// every one before it. The order holds within one document, so a frame's
+    /// needs its own (`script::files_asked`). A new URL each time: the page
+    /// has no other in its memory. `None` when the page may load no file.
     pub(crate) fn marker(&self) -> Option<String> {
         let n = self.markers.fetch_add(1, Ordering::Relaxed);
         Some(format!("{}?{n}", self.marker.as_ref()?))
     }
 
-    /// The files given to the page since the last call, once every request
-    /// already here has its answer. `None` when the gate has stopped.
-    pub(crate) async fn served(&self) -> Option<Vec<Served>> {
-        let (tx, rx) = oneshot::channel();
-        self.asks.send(tx).ok()?;
-        rx.await.ok()
+    fn given(&self) -> MutexGuard<'_, Given> {
+        self.given.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The files given to the page since the last call: all it had asked for
+    /// before a [`Self::marker`] that has its answer.
+    pub(crate) fn served(&self) -> Vec<Served> {
+        std::mem::take(&mut self.given().since)
+    }
+
+    /// How many files the page got so far, each counted once.
+    pub(crate) fn count(&self) -> usize {
+        self.given().all.len()
     }
 }
 

@@ -112,44 +112,56 @@ pub fn settle(animations: Animations) -> String {
 }
 
 /// Loads `marker` as an image, after every file the page needs for how it
-/// is now: whether its answer came within `budget`. Reading the layout makes
-/// the page ask for the pictures and fonts of a style set just before;
-/// otherwise it asks when it next draws. See `gate::Gate::marker`.
-pub fn files_asked(marker: &str, budget: std::time::Duration) -> String {
+/// is now, and settles once it has its answer (`gate::Gate::marker`). So
+/// does every frame whose document can be read, at any depth and in open
+/// shadow roots, with a marker of its own: its requests come in an order of
+/// their own. Reading the layout makes a document ask for the pictures and
+/// fonts of a style set just before; otherwise it asks when it next draws.
+///
+/// The caller bounds the wait. This runs in every page, so it uses no name a
+/// page may have for something of its own: a component `Image`, a
+/// `setTimeout` that calls back at once.
+pub fn files_asked(marker: &str) -> String {
     format!(
         r"(async () => {{
-  if (document.documentElement) document.documentElement.getBoundingClientRect();
-  return await new Promise((r) => {{
-    const img = new Image();
-    img.onload = img.onerror = () => r(true);
-    img.src = {marker};
-    setTimeout(() => r(false), {ms});
-  }});
+  const asked = [];
+  const visit = (root) => {{
+    for (const el of root.querySelectorAll('*')) {{
+      if (el.shadowRoot) visit(el.shadowRoot);
+      if (el.tagName === 'IFRAME' && el.contentDocument) ask(el.contentDocument);
+    }}
+  }};
+  const ask = (doc) => {{
+    if (!doc.documentElement) return;
+    doc.documentElement.getBoundingClientRect();
+    const img = doc.createElement('img');
+    asked.push(new Promise((r) => {{ img.onload = img.onerror = r; }}));
+    img.src = {marker} + '.' + asked.length;
+    visit(doc);
+  }};
+  ask(document);
+  await Promise.all(asked);
 }})()",
         marker = js_str(marker),
-        ms = budget.as_millis(),
     )
 }
 
 /// Waits until the pictures at `urls` are decoded and the fonts are there,
-/// at most `budget`, then two animation frames, so they are drawn; whether
-/// they came within `budget`. The page has asked for each already: an
-/// `Image` on the same URL joins that load.
-pub fn files_shown(urls: &[String], budget: std::time::Duration) -> String {
+/// then two animation frames, so they are drawn. The page has asked for each
+/// already: an image on the same URL joins that load. The caller bounds the
+/// wait; no name of the page's own, as in [`files_asked`].
+pub fn files_shown(urls: &[String]) -> String {
     format!(
         r"(async () => {{
-  const budget = new Promise((r) => setTimeout(() => r(false), {ms}));
   const fonts = document.fonts ? document.fonts.ready.catch(() => {{}}) : null;
   const pictures = {urls}.map((url) => {{
-    const img = new Image();
+    const img = document.createElement('img');
     img.src = url;
     return img.decode().catch(() => {{}});
   }});
-  const came = await Promise.race([Promise.all([fonts, ...pictures]).then(() => true), budget]);
+  await Promise.all([fonts, ...pictures]);
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  return came;
 }})()",
-        ms = budget.as_millis(),
         urls = serde_json::json!(urls),
     )
 }
