@@ -44,7 +44,8 @@ Home has these controls:
 - **"+" menu** and **@ search**. They attach files, plugins, skills, and MCP servers as context.
 - **Start from a template**: cards with a picture, for the output type you picked.
   Click a card to start from that template. Its sample brief goes in the box if you typed nothing.
-  Click the card again to put it back. **All templates** opens the Templates page.
+  Press Enter to create. Click the card again, or pick another output type, to remove the template and its sample brief.
+  A brief that you typed stays. **All templates** opens the Templates page.
   Home shows 4 cards, or 12 before you have a project.
 - Wireframes, documents, and WebGL pages are templates. HyperFrames is a template of the Motion type.
   To find one, press Cmd/Ctrl+K and type its type or its name.

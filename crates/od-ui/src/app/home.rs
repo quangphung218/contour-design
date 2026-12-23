@@ -29,9 +29,11 @@ use leptos_router::hooks::{use_navigate, use_query_map};
 use od_contracts::{CreateProjectResponse, DesignSystemSummary, SkillSummary};
 
 /// `localStorage` keys of the brief and design system not sent yet (the
-/// original's keys); a design system stored as "" is "none" picked.
+/// original's keys); a design system stored as "" is "none" picked. The
+/// template is stored with the type it was picked under: "<type> <id>".
 const PROMPT_KEY: &str = "open-design:home-composer:prompt";
 const DESIGN_SYSTEM_KEY: &str = "open-design:home-composer:design-system";
+const TEMPLATE_KEY: &str = "open-design:home-composer:template";
 
 fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
@@ -58,10 +60,26 @@ pub fn Home() -> impl IntoView {
     let navigate = use_navigate();
     // What was typed and picked here last, until it is sent.
     let brief = RwSignal::new(stored(PROMPT_KEY).unwrap_or_default());
-    let chip = RwSignal::new(Chip::Prototype);
-    // A chip picked from "More" shows in the row beside the first three.
-    let chip_picked = RwSignal::new(false);
-    let media = RwSignal::new(MediaOptions::defaults(Chip::Prototype));
+    // `?skill=` from the Skills page ("Use"): the project runs that skill,
+    // not the template picked before.
+    let skill_pick = RwSignal::new(query_param("skill"));
+    let kept = stored(TEMPLATE_KEY)
+        .filter(|_| skill_pick.with_untracked(Option::is_none))
+        .and_then(|v| {
+            let (key, id) = v.split_once(' ')?;
+            let c = Chip::ALL.into_iter().find(|c| c.key() == key)?;
+            Some((c, id.to_owned()))
+        });
+    let kept_chip = kept.as_ref().map(|(c, _)| *c);
+    let chip = RwSignal::new(kept_chip.unwrap_or(Chip::Prototype));
+    // A chip picked from "More" shows in the row beside the first four.
+    let chip_picked = RwSignal::new(kept_chip.is_some());
+    let media = RwSignal::new(MediaOptions::defaults(chip.get_untracked()));
+    let template = RwSignal::new(kept.map(|(_, id)| id));
+    Effect::new(move |_| {
+        let pick = template.with(|t| t.as_ref().map(|id| format!("{} {id}", chip.get().key())));
+        store(TEMPLATE_KEY, pick.as_deref());
+    });
     // `?ds=` from the Design systems page, else the one picked last, else
     // the default for new chats.
     let design_system = RwSignal::new(
@@ -87,9 +105,6 @@ pub fn Home() -> impl IntoView {
             store(DESIGN_SYSTEM_KEY, Some(ds.as_deref().unwrap_or_default()));
         }
     });
-    let template = RwSignal::new(None::<String>);
-    // `?skill=` from the Skills page ("Use"): the project runs that skill.
-    let skill_pick = RwSignal::new(query_param("skill"));
     let working_dir = RwSignal::new(None::<String>);
     // The "+" menu's Home items: the design system dialog, the folder path
     // form (browser only), and the system just created.
@@ -121,8 +136,32 @@ pub fn Home() -> impl IntoView {
             let _ = el.focus();
         }
     });
+    let super::new_project::Catalog {
+        skills,
+        templates,
+        systems,
+    } = super::new_project::catalog_resources();
+
+    // The sample brief a template put in the box goes with the template:
+    // whatever takes or changes the template asks this. A brief typed stays.
+    let sample_in_box = move || {
+        brief.with_untracked(|b| {
+            templates.with_untracked(|l| l.as_ref().is_some_and(|l| is_sample(b, l)))
+        })
+    };
+    // The template goes, with its sample.
+    let drop_template = move || {
+        if sample_in_box() {
+            brief.set(String::new());
+        }
+        template.set(None);
+    };
     // "+" ▸ Create plugin: the authoring plugin mentioned, then the ask.
+    // No template makes a plugin: a sample goes, a brief typed stays above.
     let create_plugin = Callback::new(move |()| {
+        if sample_in_box() {
+            drop_template();
+        }
         let mut text = String::new();
         if let Some(c) = sources.plugin("od-plugin-authoring") {
             text.push_str(&crate::mention::token(&c));
@@ -135,20 +174,6 @@ pub fn Home() -> impl IntoView {
             let _ = el.focus();
         }
     });
-
-    let super::new_project::Catalog {
-        skills,
-        templates,
-        systems,
-    } = super::new_project::catalog_resources();
-
-    // The sample brief a template put in the box goes with the template; a
-    // brief typed stays.
-    let sample_in_box = move || {
-        brief.with_untracked(|b| {
-            templates.with_untracked(|l| l.as_ref().is_some_and(|l| is_sample(b, l)))
-        })
-    };
     // One way in for a card, a `?template=` link and the palette.
     let start_from = move |s: &SkillSummary, c: Chip| {
         // A film shows its own ratio and length, else the chip's defaults
@@ -165,6 +190,24 @@ pub fn Home() -> impl IntoView {
             brief.set(s.info.example_prompt.clone());
         }
     };
+    // The template kept from the last visit, once the list says what it is.
+    let settle = move |list: &[SkillSummary]| {
+        let film = match template.with_untracked(|t| {
+            let id = t.as_ref()?;
+            list.iter().find(|s| s.info.id == *id)
+        }) {
+            Some(s) => s.film,
+            // Gone, or none: a sample left alone goes too.
+            None => {
+                drop_template();
+                None
+            }
+        };
+        let c = chip.get_untracked();
+        if film.is_some() && media.with_untracked(|m| *m == MediaOptions::defaults(c)) {
+            media.set(MediaOptions::for_film(c, film));
+        }
+    };
     // `?template=` from the Templates page or the palette, applied once the
     // list loads. Read from the router each time it changes: the palette
     // opens it on Home too, where nothing mounts again. Then it leaves the
@@ -173,12 +216,15 @@ pub fn Home() -> impl IntoView {
     let wanted = Memo::new(move |_| query.with(|q| q.get("template")).filter(|v| !v.is_empty()));
     Effect::new({
         let navigate = navigate.clone();
-        move |_| {
-            let Some(id) = wanted.get() else {
-                return;
-            };
+        move |settled: Option<bool>| {
             let Some(list) = templates.get() else {
-                return;
+                return false;
+            };
+            if settled != Some(true) {
+                settle(&list);
+            }
+            let Some(id) = wanted.get() else {
+                return true;
             };
             let find = |id: &str| list.iter().find(|s| s.info.id == id);
             // The key of an output type Home no longer has: its template.
@@ -193,17 +239,20 @@ pub fn Home() -> impl IntoView {
                     ..NavigateOptions::default()
                 },
             );
+            true
         }
     });
-    // A card: picked, or put back when it was the one picked.
+    // A card: picked, or put back when it was the one picked. Picked, the
+    // focus goes to the brief, where Enter creates; on the card, Enter
+    // would put it back.
     let pick_card = Callback::new(move |s: SkillSummary| {
         if template.with_untracked(|t| t.as_ref() == Some(&s.info.id)) {
-            template.set(None);
-            if sample_in_box() {
-                brief.set(String::new());
-            }
+            drop_template();
         } else {
             start_from(&s, chip.get_untracked());
+            if let Some(el) = brief_ref.get_untracked() {
+                let _ = el.focus();
+            }
         }
     });
     // A pick in "Start from": the brief stays, unless it is the sample of
@@ -240,12 +289,17 @@ pub fn Home() -> impl IntoView {
     let set_chip = move |c: Chip| {
         chip.set(c);
         chip_picked.set(true);
-        template.set(None);
+        drop_template();
         media.set(MediaOptions::defaults(c));
     };
 
+    // A template kept from the last visit says what the project is only once
+    // the list came.
+    let waits_for_template =
+        Memo::new(move |_| template.with(Option::is_some) && templates.with(Option::is_none));
+
     let submit = move || {
-        if busy.get_untracked() {
+        if busy.get_untracked() || waits_for_template.get_untracked() {
             return;
         }
         let text = brief.get_untracked();
@@ -331,6 +385,7 @@ pub fn Home() -> impl IntoView {
             }
             // Sent: the next visit starts from a blank brief.
             store(PROMPT_KEY, None);
+            store(TEMPLATE_KEY, None);
             store(DESIGN_SYSTEM_KEY, None);
             if !failed.is_empty() {
                 shell.notice.set(Some(failed.join(" · ")));
@@ -443,7 +498,7 @@ pub fn Home() -> impl IntoView {
                         <button
                             class="btn primary send-btn"
                             data-testid="create"
-                            disabled=move || busy.get() || brief.with(|b| b.trim().is_empty())
+                            disabled=move || busy.get() || waits_for_template.get() || brief.with(|b| b.trim().is_empty())
                             on:click=move |_| submit()
                         >
                             {move || if busy.get() {
@@ -644,9 +699,8 @@ fn ChipRow(
                                 {move || c.media().and_then(|m| m.model)
                                     .filter(|surface| catalogue.with(|l| l.as_ref().is_some_and(|l| l.needs_key(surface))))
                                     .map(|_| view! { <span class="menu-hint" data-testid="chip-needs-key">{t(T::ApiKeyRequired)}</span> })}
-                                <Show when=move || chip.get() == c>
-                                    <span class="menu-hint">{icon(Glyph::Check)}</span>
-                                </Show>
+                                // Its place is kept: the key hints line up.
+                                <span class="menu-check">{move || (chip.get() == c).then(|| icon(Glyph::Check))}</span>
                             </button>
                         }).collect_view()}
                     </div>
@@ -872,9 +926,19 @@ fn TemplateCard(
         .then(|| format!("/api/design-templates/{}/example", api::seg(&id)));
     let loaded = RwSignal::new(false);
     let waiting = picture.is_some();
+    let button = NodeRef::<leptos::html::Button>::new();
+    // Put back, the card keeps the focus (WebKit focuses no button clicked).
+    let press = move |_| {
+        on_pick.run(card.clone());
+        if !picked.get_untracked()
+            && let Some(b) = button.get_untracked()
+        {
+            let _ = b.focus();
+        }
+    };
     view! {
-        <button type="button" class="template-card" class:selected=picked data-testid="home-template" data-id=id
-            aria-pressed=move || picked.get().to_string() on:click=move |_| on_pick.run(card.clone())>
+        <button type="button" class="template-card" node_ref=button class:selected=picked data-testid="home-template" data-id=id
+            aria-pressed=move || picked.get().to_string() on:click=press>
             <span class=cover class:thumb-cover=waiting class:skeleton=move || waiting && !loaded.get() aria-hidden="true">
                 {match picture {
                     Some(src) => view! { <LazyFrame src=src loaded=loaded/> }.into_any(),
@@ -1080,26 +1144,25 @@ fn StartFrom(
                         data-testid="template"
                         aria-label=t(T::Template)
                         title=move || template_shown().unwrap_or_else(|| t(T::DefaultTemplate).to_owned())
-                        // A property, not `selected` on the options: an
-                        // option the user picked by hand ignores the
-                        // attribute, so a suggestion could not move it.
-                        prop:value=move || {
-                            templates.track();
-                            template.get().unwrap_or_default()
-                        }
                         on:change=live(move |ev| {
                             let v = event_target_value(&ev);
                             on_template.run(Some(v).filter(|v| !v.is_empty()));
                         })
                     >
-                        <option value="">{t(T::DefaultTemplate)}</option>
+                        // The property on each option, not the attribute (an
+                        // option picked by hand ignores it), nor a value on
+                        // the select: that is set before the options of a
+                        // type picked with its template are there.
+                        <option value="" prop:selected=move || template.with(Option::is_none)>{t(T::DefaultTemplate)}</option>
                         {move || {
                             templates
                                 .get()
                                 .unwrap_or_default()
                                 .into_iter()
                                 .map(|s| {
-                                    view! { <option value=s.info.id.clone()>{template_name(&s)}</option> }
+                                    let id = s.info.id.clone();
+                                    let picked = move || template.with(|t| t.as_ref() == Some(&id));
+                                    view! { <option value=s.info.id.clone() prop:selected=picked>{template_name(&s)}</option> }
                                 })
                                 .collect_view()
                         }}

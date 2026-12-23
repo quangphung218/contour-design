@@ -6,8 +6,10 @@
 //    projects cannot be read). They follow the type; a card shows a
 //    skeleton while its page loads and a sign when it has none; the
 //    keyboard picks one and puts it back.
-// 3. The sample brief goes with its template, also after Home was left; a
-//    brief typed stays.
+// 3. The sample brief goes with its template, whatever takes the template
+//    away (a card, "Start from", ⌘K, another type, Create plugin), and both
+//    are there again after Home was left; a brief typed stays. Enter after a
+//    card creates its project.
 // 4. The types Home no longer has: ⌘K finds their templates by name, from
 //    any page and on Home, and `/?template=<old key>` opens one. A project
 //    of a Document, Wireframe or WebGL template is still of that type;
@@ -114,6 +116,12 @@ try {
     return { skill: project.skillId, kind, intent, fidelity, platform, videoModel };
   };
 
+  /** One rule, named in the log. */
+  const check = async (name, fn) => { await fn(); log('  ok:', name); };
+  const focused = () => page.evaluate(() => document.activeElement.dataset.id ?? document.activeElement.dataset.testid);
+  const sample = (id) => tpl(id).examplePrompt;
+  const pressed = (id, on) => page.locator(`[data-testid="home-template"][data-id="${id}"][aria-pressed="${on}"]`).waitFor();
+
   log('1. Eight types; a new user sees 12 cards');
   await home();
   await count(12);
@@ -125,6 +133,18 @@ try {
   await until(async () => (await page.getByTestId('chip-needs-key').count()) === 3, 'the types with no key say so');
   assert.equal(await options.first().getByTestId('chip-needs-key').count(), 0, 'a website clone needs no key');
   await page.keyboard.press('Escape');
+  await check('the key hints line up, on the type picked too', async () => {
+    for (const key of ['image', 'video', 'audio']) {
+      await pickType(key);
+      await page.getByTestId('chip-more').click();
+      await page.locator(`[data-testid="chip-option"][data-chip="${key}"][aria-checked="true"]`).waitFor();
+      const lefts = await page.getByTestId('chip-needs-key').evaluateAll((l) => l.map((e) => Math.round(e.getBoundingClientRect().left)));
+      assert.equal(lefts.length, 3);
+      assert.equal(new Set(lefts).size, 1, `${key} picked: hints at ${lefts}`);
+      await page.keyboard.press('Escape');
+    }
+  });
+  await blank();
 
   log('2. Cards: loading, no picture, the type, the keyboard');
   // Every picture comes from the template's own page.
@@ -186,11 +206,16 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.dataset.id), 'saas-landing', 'Tab goes on to the first card');
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
-  await page.locator('[data-testid="home-template"][data-id="landing-tea-subscription"][aria-pressed="true"]').waitFor();
+  await pressed('landing-tea-subscription', true);
   assert.equal(await template(), 'landing-tea-subscription');
-  assert.equal(await brief.inputValue(), tpl('landing-tea-subscription').examplePrompt);
-  await page.keyboard.press('Space');
-  await page.locator('[data-testid="home-template"][data-id="landing-tea-subscription"][aria-pressed="false"]').waitFor();
+  assert.equal(await brief.inputValue(), sample('landing-tea-subscription'));
+  await check('a card picked puts the focus in the brief; put back, it keeps it', async () => {
+    assert.equal(await focused(), 'brief');
+    await card('landing-tea-subscription').focus();
+    await page.keyboard.press('Space');
+    await pressed('landing-tea-subscription', false);
+    assert.equal(await focused(), 'landing-tea-subscription');
+  });
   assert.equal(await template(), '');
   assert.equal(await brief.inputValue(), '', 'the sample goes with its card');
   // A film brings its own ratio; putting it back leaves the options.
@@ -227,6 +252,103 @@ try {
   await card('landing-riso-bike-coop').click();
   assert.equal(await brief.inputValue(), 'My own tea shop');
 
+  // The key itself, not `brief.press`: that one moves the focus there.
+  await check('Enter after a click on a card creates its project', async () => {
+    await blank();
+    await card('landing-tea-subscription').click();
+    await pressed('landing-tea-subscription', true);
+    await page.keyboard.press('Enter');
+    await page.waitForURL('**/projects/*', { timeout: 8000 });
+    const { project } = await api('GET', `/api/projects/${new URL(page.url()).pathname.split('/').pop()}`);
+    assert.equal(project.skillId, 'landing-tea-subscription');
+  });
+  await check('another type takes the template and its sample away', async () => {
+    await blank();
+    for (const key of ['deck', 'image']) {
+      await pickType('prototype');
+      await card('landing-tea-subscription').click();
+      assert.equal(await brief.inputValue(), sample('landing-tea-subscription'));
+      await pickType(key);
+      assert.equal(await template(), '');
+      assert.equal(await brief.inputValue(), '', `${key}: the sample stayed`);
+    }
+    // Typed, and a sample the user changed: kept.
+    for (const text of ['My own tea shop', `${sample('landing-tea-subscription')} In green.`]) {
+      await pickType('prototype');
+      await card('landing-tea-subscription').click();
+      await brief.fill(text);
+      await pickType('deck');
+      assert.equal(await template(), '');
+      assert.equal(await brief.inputValue(), text);
+    }
+  });
+  await check('Home left and opened again has the template with its sample', async () => {
+    // By the router, then by a load; a type its template alone would not
+    // open under (a phone wireframe), and a film with its own ratio.
+    for (const [type, id] of [['mobile-app', 'wireframe-mobile-flow'], ['motion-design', 'motion-app-feature-tour']]) {
+      await blank();
+      await pickType(type);
+      await card(id).click();
+      await page.locator('a[href="/projects"]').first().click();
+      await page.waitForURL('**/projects');
+      for (const back of [() => page.goBack(), () => page.reload()]) {
+        await back();
+        await pressed(id, true);
+        assert.equal(await chip(), type);
+        assert.equal(await template(), id);
+        assert.equal(await brief.inputValue(), sample(id));
+        if (type === 'motion-design') await until(async () => (await page.getByTestId('media-aspect').inputValue()) === '9:16', 'the ratio of the film');
+      }
+    }
+    // Put back, or sent: the next Home is blank.
+    await card('motion-app-feature-tour').click();
+    await page.reload();
+    await cards.first().waitFor();
+    assert.equal(await brief.inputValue(), '');
+    assert.equal(await template(), '');
+    await card('landing-tea-subscription').click();
+    await create();
+    await home();
+    assert.equal(await brief.inputValue(), '');
+    assert.equal(await template(), '');
+  });
+  await check('a sample with no template (an older version, a skill to use) goes', async () => {
+    for (const path of ['/', '/?skill=web-clone']) {
+      await page.evaluate((text) => {
+        localStorage.clear();
+        localStorage.setItem('open-design:home-composer:prompt', text);
+      }, sample('landing-tea-subscription'));
+      await home(path);
+      await until(async () => (await brief.inputValue()) === '', `${path}: the sample gone`);
+      assert.equal(await template(), '');
+    }
+  });
+  await check('Create before the templates came waits for them', async () => {
+    await blank('/?template=docs-page');
+    await until(async () => (await template()) === 'docs-page', 'the link');
+    let come;
+    const late = new Promise((r) => { come = r; });
+    await page.route('**/api/design-templates', async (route) => { await late; await route.continue(); });
+    await page.reload();
+    await brief.waitFor();
+    await brief.press('Enter');
+    assert.equal(await page.getByTestId('create').isDisabled(), true);
+    come();
+    await until(async () => (await template()) === 'docs-page', 'the template is there again');
+    await page.unroute('**/api/design-templates');
+    const { kind, intent, skill } = await create();
+    assert.deepEqual({ kind, intent, skill }, { kind: 'other', intent: 'document', skill: 'docs-page' });
+  });
+  await check('Create plugin takes the template and its sample away', async () => {
+    await blank();
+    await card('landing-tea-subscription').click();
+    await page.getByTestId('plus-menu').click();
+    await page.getByTestId('action-create-plugin').click();
+    await until(async () => (await template()) === '', 'no template');
+    assert.ok(!(await brief.inputValue()).includes(sample('landing-tea-subscription').trim()), 'the sample stayed');
+    assert.notEqual(await brief.inputValue(), '');
+  });
+
   log('4. The removed types: the palette, old links, the project made');
   const wireframe = { kind: 'prototype', intent: 'wireframe', fidelity: 'wireframe' };
   const document = { kind: 'other', intent: 'document' };
@@ -242,7 +364,8 @@ try {
     await blank();
     for (let i = 0; i < 2; i++) {
       await palette(query);
-      const items = page.getByTestId('palette-item');
+      // Projects of that name come first.
+      const items = page.getByTestId('palette-item').filter({ has: page.locator('.palette-group:text-is("Templates")') });
       await items.first().waitFor();
       await items.first().click();
       await until(async () => (await template()) !== '', `${query}: picked from the palette`);

@@ -181,9 +181,9 @@ try {
   results.workingDir = 'ok';
 
   // 4b. "+" ▸ "Create plugin" seeds the brief with the plugin authoring
-  // plugin, under what the brief already held (an example picked above).
-  const typed = await brief.inputValue();
-  assert.ok(typed.trim().length > 0, 'the brief holds the example');
+  // plugin, under what the user typed (a sample goes: home-types.e2e.mjs).
+  const typed = 'A film for a tea shop';
+  await brief.fill(typed);
   await page.getByTestId('plus-menu').click();
   await page.getByTestId('action-create-plugin').click();
   assert.equal(await page.getByTestId('action-create-plugin').count(), 0, 'the menu stays open');
