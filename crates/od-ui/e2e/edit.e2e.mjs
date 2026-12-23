@@ -699,6 +699,21 @@ async function small(browser, name) {
     } else {
       await s.edit();
     }
+    // History opens with it, at its own width, clear of the panel (over
+    // it in a preview up to 760 px wide).
+    if (await s.id('history').isVisible()) await s.id('history').click();
+    else {
+      await s.id('tool-more').click();
+      await s.id('tool-history').click();
+    }
+    await s.id('versions').waitFor();
+    await sleep(400);
+    const [history, panel] = [await s.id('versions').boundingBox(), await s.id('tool-panel').boundingBox()];
+    assert.ok(history.width > 250 && (width < 1280 || history.y + history.height <= panel.y + 1), `${at}: History ${JSON.stringify(history)}, panel ${JSON.stringify(panel)}`);
+    await s.page.keyboard.press('Escape');
+    if (await s.id('versions').count()) await s.id('versions').getByRole('button').first().click();
+    await s.id('versions').waitFor({ state: 'detached' });
+    if (!(await s.id('manual-edit-panel').count())) await s.edit();
     await s.retype('#title');
     await s.page.keyboard.type('Mine');
     s.write('index.html', s.file().replace('Tea house', 'The agent has it'));

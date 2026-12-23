@@ -1396,6 +1396,7 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
   .preview-body > .versions { position: absolute; top: 0; right: 0; bottom: 0; z-index: var(--z-raised); width: min(316px, 100%); box-shadow: var(--shadow-lg); }
   /* Edit mode acts on the page, so its panel must not cover
      it: it becomes a sheet under the page, at most 45% of the height. */
+  .preview-body:has(> .edit-panel) > .versions:not(.tool-panel) { grid-area: auto; }
   .preview-body:has(> .tool-panel) { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 45%); }
   .preview-body:has(> .tool-panel) > .thumb-rail { grid-area: 1 / 1; }
   .preview-body:has(> .tool-panel) > .preview-stage { grid-area: 1 / 2; }

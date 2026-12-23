@@ -1821,11 +1821,15 @@ pub fn ToolPanel(ctx: StudioCtx) -> impl IntoView {
             }
             _ => return None,
         };
-        let edit = tools.tool.get() == Some(Tool::Edit);
+        let class = if tools.tool.get() == Some(Tool::Edit) {
+            "versions tool-panel edit-panel"
+        } else {
+            "versions tool-panel"
+        };
         let panel = NodeRef::<leptos::html::Aside>::new();
         super::focus::focus_while_open(panel, |_| None);
         Some(view! {
-            <aside class="versions tool-panel" class:edit-panel=edit data-testid="tool-panel" tabindex="-1" node_ref=panel>
+            <aside class=class data-testid="tool-panel" tabindex="-1" node_ref=panel>
                 {body}
             </aside>
         })
