@@ -8,14 +8,7 @@ All notable changes to Contour are recorded here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- Exports on a busy computer no longer miss a picture in an MP4 frame or a slide, or cut a page short (#678).
-- MP4 export fails with the reason when a file of a frame does not load in time (#678).
-- API-key models: a page shown in Ask is saved as a new page, and the home page stays editable after you ask about others.
-- API-key models: a page you undo can be saved again, and messages say to name a new page with its extension, such as contact.html.
-
-## [0.2.0-beta.95] - 2026-12-23
+## [0.2.0-beta.96] - 2026-12-24
 
 ### Highlights
 
@@ -50,6 +43,10 @@ All notable changes to Contour are recorded here. The format follows
 - Duplicate and Export ZIP keep folders such as `vendor`, `dist` and `build`, and name each file or folder they leave out (#662).
 - Keep the files already read when a large project's turn starts out of time, so Undo comes back in fewer turns (#670).
 - Duplicate and Export ZIP name each file that is moved or deleted during the copy. `od export` has no time limit for a ZIP (#662).
+- Exports on a busy computer no longer miss a picture in an MP4 frame or a slide, or cut a page short (#678).
+- MP4 export fails with the reason when a file of a frame does not load in time (#678).
+- API-key models: a page shown in Ask is saved as a new page, and the home page stays editable after you ask about others.
+- API-key models: a page you undo can be saved again, and messages say to name a new page with its extension, such as contact.html.
 
 ## [0.2.0-beta.94] - 2026-12-18
 
@@ -1928,8 +1925,8 @@ that runs entirely on your machine, at feature parity with the original app
 
 - The hidden ZIP input on the Projects page has an accessible name (axe `label`).
 
-[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.95...HEAD
-[0.2.0-beta.95]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.94...v0.2.0-beta.95
+[Unreleased]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.96...HEAD
+[0.2.0-beta.96]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.94...v0.2.0-beta.96
 [0.2.0-beta.94]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.93...v0.2.0-beta.94
 [0.2.0-beta.93]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.91...v0.2.0-beta.93
 [0.2.0-beta.91]: https://github.com/quangphung218/contour-design/compare/v0.2.0-beta.90...v0.2.0-beta.91
