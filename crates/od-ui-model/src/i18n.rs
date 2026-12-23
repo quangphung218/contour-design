@@ -1804,14 +1804,14 @@ messages! {
     RunFailedHint => "See the message above, then retry or check the agent in Settings.", "Xem thông báo ở trên, rồi thử lại hoặc kiểm tra agent trong Cài đặt.";
     RunOutputLimit => "The answer was cut at the model's output limit, so no file was written. Ask for a shorter page, or choose a model with a higher limit.", "Câu trả lời bị cắt vì chạm giới hạn output của model nên không có file nào được ghi. Yêu cầu trang ngắn hơn, hoặc chọn model có giới hạn cao hơn.";
     RunReplyCut => "The provider ended the answer before it was complete, so no file was written.", "Provider ngắt câu trả lời khi chưa xong nên không có file nào được ghi.";
-    RunPageTooLarge => "{0} is too large to send to the model, so Contour did not replace it. Split the page, or use a coding agent for it. If you asked for a new page, give it another name.", "{0} quá lớn để gửi cho model nên Contour không thay trang này. Tách nhỏ trang, hoặc dùng coding agent. Nếu muốn tạo trang mới, đặt tên khác cho trang đó.";
-    RunPagesTooLarge => "{0} did not fit in the request beside the other pages, so Contour kept it. Ask for one page at a time, and name {0} in your message. If you asked for a new page, give it another name.", "Không đủ chỗ gửi {0} cùng các trang khác nên Contour giữ nguyên trang này. Yêu cầu từng trang một và nêu tên {0} trong tin nhắn. Nếu muốn tạo trang mới, đặt tên khác cho trang đó.";
+    RunPageTooLarge => "{0} is too large to send to the model, so Contour did not replace it. Split the page, or use a coding agent for it. If you asked for a new page, give it another name with its extension, such as contact.html.", "{0} quá lớn để gửi cho model nên Contour không thay trang này. Tách nhỏ trang, hoặc dùng coding agent. Nếu muốn tạo trang mới, đặt tên khác có đuôi file cho trang đó, ví dụ contact.html.";
+    RunPagesTooLarge => "{0} did not fit in the request beside the other pages, so Contour kept it. Ask for one page at a time, and name {0} in your message. If you asked for a new page, give it another name with its extension, such as contact.html.", "Không đủ chỗ gửi {0} cùng các trang khác nên Contour giữ nguyên trang này. Yêu cầu từng trang một và nêu tên {0} trong tin nhắn. Nếu muốn tạo trang mới, đặt tên khác có đuôi file cho trang đó, ví dụ contact.html.";
     RunPageNameShared => "Several pages are called {0}: {1}. The answer did not say which one it is, so Contour changed none. Name one by its path, or give a new page another name.", "Có nhiều trang tên {0}: {1}. Câu trả lời không nói rõ là trang nào nên Contour không thay trang nào. Nêu đường dẫn của một trang, hoặc đặt tên khác cho trang mới.";
     RunPageNameTaken => "The answer is called {0}, which can be a new version of {1} or a new page, so Contour saved nothing. Retry, or give a new page another name.", "Câu trả lời có tên {0}. Đó có thể là bản mới của {1} hoặc một trang mới, nên Contour không lưu gì. Bấm Thử lại, hoặc đặt tên khác cho trang mới.";
-    RunPageHoldsTag => "{0} contains the text <artifact or </artifact, which marks files in an answer, so Contour cannot replace it safely. Use a coding agent for it. If you asked for a new page, give it another name.", "{0} có chứa chữ <artifact hoặc </artifact, là dấu đánh dấu file trong câu trả lời, nên Contour không thể thay trang này an toàn. Dùng coding agent để sửa. Nếu muốn tạo trang mới, đặt tên khác cho trang đó.";
+    RunPageHoldsTag => "{0} contains the text <artifact or </artifact, which marks files in an answer, so Contour cannot replace it safely. Use a coding agent for it. If you asked for a new page, give it another name with its extension, such as contact.html.", "{0} có chứa chữ <artifact hoặc </artifact, là dấu đánh dấu file trong câu trả lời, nên Contour không thể thay trang này an toàn. Dùng coding agent để sửa. Nếu muốn tạo trang mới, đặt tên khác có đuôi file cho trang đó, ví dụ contact.html.";
     RunPageUnreadable => "Contour cannot read {0} to send it to the model, so it did not replace the page.", "Contour không đọc được {0} để gửi cho model nên không thay trang này.";
     RunPageChanged => "{0} changed while the model answered, so Contour kept your version. Retry to send the model the new one.", "{0} đã thay đổi trong lúc model trả lời nên Contour giữ bản của bạn. Bấm Thử lại để gửi bản mới cho model.";
-    RunPageNotSent => "The answer would replace {0}, which the model did not see, so Contour kept it. Name {0} in your message and send it again.", "Câu trả lời sẽ thay {0}, trang mà model chưa được xem, nên Contour giữ nguyên trang. Nêu tên {0} trong tin nhắn rồi gửi lại.";
+    RunPageNotSent => "The answer would replace {0}, which the model did not see, so Contour kept it. Name {0} in your message and send it again. If you asked for a new page, give it another name with its extension, such as contact.html.", "Câu trả lời sẽ thay {0}, trang mà model chưa được xem, nên Contour giữ nguyên trang. Nêu tên {0} trong tin nhắn rồi gửi lại. Nếu muốn tạo trang mới, đặt tên khác có đuôi file cho trang đó, ví dụ contact.html.";
     ArtifactInAnswer => "Code in the answer: {0}", "Mã trong câu trả lời: {0}";
     ArtifactNotSaved => "Not saved: {0}", "Chưa lưu: {0}";
     RunAppClosedHint => "Lost the connection to Contour, so this turn was cut off. Retry once it is back.", "Mất kết nối với Contour nên lượt này bị ngắt. Bấm Thử lại khi đã kết nối lại.";
@@ -2507,6 +2507,35 @@ mod tests {
                     .find_map(|l| l.strip_prefix(key)?.strip_prefix(" = "))
                     .unwrap_or_default();
                 assert!(line.contains(word), "{tag} {key}: {line}");
+            }
+        }
+    }
+
+    /// A new page is known by its file name in the message: with no extension
+    /// the turn is refused again, so the advice shows one in every language.
+    #[test]
+    fn the_advice_for_a_new_page_shows_a_name_with_its_extension() {
+        const KEYS: [T; 4] = [
+            T::RunPageTooLarge,
+            T::RunPagesTooLarge,
+            T::RunPageHoldsTag,
+            T::RunPageNotSent,
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../od-ui/locales");
+        for &locale in Locale::ALL {
+            let dict = locale.is_loaded_on_demand().then(|| {
+                std::fs::read_to_string(dir.join(format!("{}.txt", locale.tag()))).unwrap()
+            });
+            for key in KEYS {
+                let text = dict.as_ref().map_or_else(
+                    || key.text(locale).to_owned(),
+                    |dict| {
+                        let mut lines = dict.lines().filter_map(|l| l.split_once(" = "));
+                        lines.find(|(k, _)| *k == key.name()).unwrap().1.to_owned()
+                    },
+                );
+                let (tag, name) = (locale.tag(), key.name());
+                assert!(text.contains("contact.html"), "{tag} {name}: {text}");
             }
         }
     }
