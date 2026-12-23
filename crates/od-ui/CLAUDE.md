@@ -82,8 +82,10 @@ those tests' doc comments.
       `::a_file_the_agent_wrote_itself_is_not_unsaved`;
       e2e `e2e/byok.e2e.mjs`
 17. On Home the sample brief goes with its template (#665): code that takes the template away calls `drop_template`
-    (`src/app/home.rs`), and both are kept together when Home is left. A brief the user typed is never replaced.
-    - `../od-ui-model/src/intent.rs::a_sample_brief_is_known_by_its_text`; e2e `e2e/home-types.e2e.mjs`
+    (`src/app/home.rs`), and both are kept together when Home is left. A brief is a sample only while a template is
+    picked and the text is the `example_prompt` of that very template. With none picked, no code empties the brief,
+    as the user can paste the text of a sample ("Copy prompt" on the Templates page).
+    - `../od-ui-model/src/intent.rs::a_brief_is_a_sample_only_of_the_template_picked`; e2e `e2e/home-types.e2e.mjs`
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.

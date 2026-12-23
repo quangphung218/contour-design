@@ -8,8 +8,9 @@
 //    keyboard picks one and puts it back.
 // 3. The sample brief goes with its template, whatever takes the template
 //    away (a card, "Start from", ⌘K, another type, Create plugin), and both
-//    are there again after Home was left; a brief typed stays. Enter after a
-//    card creates its project.
+//    are there again after Home was left. A brief typed stays, and so does
+//    one pasted with no template picked, though it is a template's sample.
+//    Enter after a card creates its project.
 // 4. The types Home no longer has: ⌘K finds their templates by name, from
 //    any page and on Home, and `/?template=<old key>` opens one. A project
 //    of a Document, Wireframe or WebGL template is still of that type;
@@ -312,16 +313,76 @@ try {
     assert.equal(await brief.inputValue(), '');
     assert.equal(await template(), '');
   });
-  await check('a sample with no template (an older version, a skill to use) goes', async () => {
-    for (const path of ['/', '/?skill=web-clone']) {
-      await page.evaluate((text) => {
-        localStorage.clear();
-        localStorage.setItem('open-design:home-composer:prompt', text);
-      }, sample('landing-tea-subscription'));
-      await home(path);
-      await until(async () => (await brief.inputValue()) === '', `${path}: the sample gone`);
-      assert.equal(await template(), '');
+  // "Copy prompt" on the Templates page gives the very text of a sample.
+  // With no template picked it is what the user pasted.
+  const pasted = sample('landing-tea-subscription');
+  const paste = async () => { await blank(); await brief.fill(pasted); assert.equal(await template(), ''); };
+  await check('a sample pasted stays: another type', async () => {
+    await paste();
+    for (const key of ['deck', 'image', 'prototype']) {
+      await pickType(key);
+      assert.equal(await brief.inputValue(), pasted, key);
     }
+  });
+  await check('a sample pasted stays: Home left and opened again', async () => {
+    await paste();
+    await page.locator('a[href="/projects"]').first().click();
+    await page.waitForURL('**/projects');
+    for (const back of [() => page.goBack(), () => page.reload(), () => home('/?skill=web-clone')]) {
+      await back();
+      // The cards are there: the list came, and with it what looks at the brief.
+      await cards.first().waitFor();
+      assert.equal(await brief.inputValue(), pasted);
+    }
+  });
+  await check('a sample pasted stays: a card', async () => {
+    await paste();
+    const other = await cards.evaluateAll((l) => l.map((e) => e.dataset.id).find((id) => id !== 'landing-tea-subscription'));
+    await card(other).click();
+    await pressed(other, true);
+    assert.equal(await brief.inputValue(), pasted);
+    // Nor is it the sample of the card picked now.
+    await card(other).click();
+    await pressed(other, false);
+    assert.equal(await brief.inputValue(), pasted);
+  });
+  await check('a sample pasted stays: "Start from"', async () => {
+    await paste();
+    await page.getByTestId('template').selectOption('docs-page', { force: true });
+    await until(async () => (await template()) === 'docs-page', 'the template');
+    assert.equal(await brief.inputValue(), pasted);
+  });
+  await check('a sample pasted stays: Create plugin', async () => {
+    await paste();
+    await page.getByTestId('plus-menu').click();
+    await page.getByTestId('action-create-plugin').click();
+    await until(async () => (await brief.inputValue()) !== pasted, 'the ask of the plugin');
+    assert.ok((await brief.inputValue()).startsWith(pasted.trimEnd()));
+  });
+  await check('a skill to use takes the template kept and its sample away', async () => {
+    await blank();
+    await card('landing-tea-subscription').click();
+    await home('/?skill=web-clone');
+    await until(async () => (await brief.inputValue()) === '', 'the sample gone');
+    assert.equal(await template(), '');
+  });
+  await check('templates that cannot be read take nothing away', async () => {
+    await blank();
+    await card('landing-tea-subscription').click();
+    await page.route('**/api/design-templates', (route) => route.fulfill({ status: 500, json: { error: 'no' } }));
+    for (const path of ['/', '/?skill=web-clone']) {
+      const read = page.waitForResponse('**/api/design-templates');
+      await page.goto(BASE + path);
+      await (await read).finished();
+      // No list: the skeletons of the cards go.
+      await brief.waitFor();
+      await page.getByTestId('home-template-loading').first().waitFor({ state: 'detached' });
+      assert.equal(await brief.inputValue(), pasted);
+    }
+    await page.unroute('**/api/design-templates');
+    await home('/');
+    await pressed('landing-tea-subscription', true);
+    assert.equal(await brief.inputValue(), pasted);
   });
   await check('Create before the templates came waits for them', async () => {
     await blank('/?template=docs-page');
@@ -347,6 +408,14 @@ try {
     await until(async () => (await template()) === '', 'no template');
     assert.ok(!(await brief.inputValue()).includes(sample('landing-tea-subscription').trim()), 'the sample stayed');
     assert.notEqual(await brief.inputValue(), '');
+    // Typed: the brief stays, the template goes all the same.
+    await blank();
+    await card('landing-tea-subscription').click();
+    await brief.fill('My tea plugin');
+    await page.getByTestId('plus-menu').click();
+    await page.getByTestId('action-create-plugin').click();
+    await until(async () => (await template()) === '', 'no template with a brief typed');
+    assert.ok((await brief.inputValue()).startsWith('My tea plugin\n'));
   });
 
   log('4. The removed types: the palette, old links, the project made');

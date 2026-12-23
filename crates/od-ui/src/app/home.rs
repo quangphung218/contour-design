@@ -17,7 +17,7 @@ use super::{Shell, api};
 use crate::i18n::{T, t, tf};
 use crate::intent::{
     ASPECTS, AUDIO_KINDS, CARDS, CARDS_NEW_USER, Chip, HomeIntent, MediaOptions, RESOLUTIONS,
-    chip_for_template, home_cards, is_sample, replacement_template, templates_for,
+    chip_for_template, home_cards, is_sample_of, replacement_template, templates_for,
 };
 use crate::mention::Candidate;
 use crate::settings::AppConfig;
@@ -63,13 +63,18 @@ pub fn Home() -> impl IntoView {
     // `?skill=` from the Skills page ("Use"): the project runs that skill,
     // not the template picked before.
     let skill_pick = RwSignal::new(query_param("skill"));
-    let kept = stored(TEMPLATE_KEY)
-        .filter(|_| skill_pick.with_untracked(Option::is_none))
-        .and_then(|v| {
-            let (key, id) = v.split_once(' ')?;
-            let c = Chip::ALL.into_iter().find(|c| c.key() == key)?;
-            Some((c, id.to_owned()))
-        });
+    let kept = stored(TEMPLATE_KEY).and_then(|v| {
+        let (key, id) = v.split_once(' ')?;
+        let c = Chip::ALL.into_iter().find(|c| c.key() == key)?;
+        Some((c, id.to_owned()))
+    });
+    // The template a skill to use replaces: its sample goes too, once the
+    // list says what it is. Until then it stays stored with the brief.
+    let (kept, replaced) = match skill_pick.with_untracked(Option::is_some) {
+        true => (None, kept.map(|(_, id)| id)),
+        false => (kept, None),
+    };
+    let replaced = RwSignal::new(replaced);
     let kept_chip = kept.as_ref().map(|(c, _)| *c);
     let chip = RwSignal::new(kept_chip.unwrap_or(Chip::Prototype));
     // A chip picked from "More" shows in the row beside the first four.
@@ -78,7 +83,9 @@ pub fn Home() -> impl IntoView {
     let template = RwSignal::new(kept.map(|(_, id)| id));
     Effect::new(move |_| {
         let pick = template.with(|t| t.as_ref().map(|id| format!("{} {id}", chip.get().key())));
-        store(TEMPLATE_KEY, pick.as_deref());
+        if pick.is_some() || replaced.with(Option::is_none) {
+            store(TEMPLATE_KEY, pick.as_deref());
+        }
     });
     // `?ds=` from the Design systems page, else the one picked last, else
     // the default for new chats.
@@ -139,16 +146,19 @@ pub fn Home() -> impl IntoView {
     let super::new_project::Catalog {
         skills,
         templates,
+        templates_failed,
         systems,
     } = super::new_project::catalog_resources();
 
-    // The sample brief a template put in the box goes with the template:
-    // whatever takes or changes the template asks this. A brief typed stays.
-    let sample_in_box = move || {
+    // The sample brief a template put in the box goes with that template:
+    // whatever takes or changes the template asks this first, while the
+    // template is still the one picked. Any other brief is the user's.
+    let is_sample = move |id: Option<&str>| {
         brief.with_untracked(|b| {
-            templates.with_untracked(|l| l.as_ref().is_some_and(|l| is_sample(b, l)))
+            templates.with_untracked(|l| l.as_ref().is_some_and(|l| is_sample_of(id, b, l)))
         })
     };
+    let sample_in_box = move || template.with_untracked(|t| is_sample(t.as_deref()));
     // The template goes, with its sample.
     let drop_template = move || {
         if sample_in_box() {
@@ -159,9 +169,7 @@ pub fn Home() -> impl IntoView {
     // "+" ▸ Create plugin: the authoring plugin mentioned, then the ask.
     // No template makes a plugin: a sample goes, a brief typed stays above.
     let create_plugin = Callback::new(move |()| {
-        if sample_in_box() {
-            drop_template();
-        }
+        drop_template();
         let mut text = String::new();
         if let Some(c) = sources.plugin("od-plugin-authoring") {
             text.push_str(&crate::mention::token(&c));
@@ -185,21 +193,28 @@ pub fn Home() -> impl IntoView {
         }
         chip.set(c);
         chip_picked.set(true);
+        let free = brief.with_untracked(|b| b.trim().is_empty()) || sample_in_box();
         template.set(Some(s.info.id.clone()));
-        if brief.with_untracked(|b| b.trim().is_empty()) || sample_in_box() {
+        if free {
             brief.set(s.info.example_prompt.clone());
         }
     };
     // The template kept from the last visit, once the list says what it is.
     let settle = move |list: &[SkillSummary]| {
+        if let Some(id) = replaced.get_untracked() {
+            if is_sample(Some(&id)) {
+                brief.set(String::new());
+            }
+            replaced.set(None);
+        }
         let film = match template.with_untracked(|t| {
             let id = t.as_ref()?;
             list.iter().find(|s| s.info.id == *id)
         }) {
             Some(s) => s.film,
-            // Gone, or none: a sample left alone goes too.
+            // Gone: what its sample was is not known, so the brief stays.
             None => {
-                drop_template();
+                template.set(None);
                 None
             }
         };
@@ -220,7 +235,8 @@ pub fn Home() -> impl IntoView {
             let Some(list) = templates.get() else {
                 return false;
             };
-            if settled != Some(true) {
+            // A failed read says nothing of what was kept.
+            if settled != Some(true) && !templates_failed.get_untracked() {
                 settle(&list);
             }
             let Some(id) = wanted.get() else {

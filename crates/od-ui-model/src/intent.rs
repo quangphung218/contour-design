@@ -470,12 +470,15 @@ pub fn replacement_template(old: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `brief` is still the sample text of one of `templates`, as a
-/// pick put it in the box: the next pick may replace it. Read from the text
-/// itself, as the brief is kept when Home is left (`localStorage`).
+/// Whether `brief` is still the sample text the pick of `template` put in
+/// the box. With no template picked it never is: the text of a sample can be
+/// the user's own, as the Templates page copies it ("Copy prompt").
 #[must_use]
-pub fn is_sample(brief: &str, templates: &[SkillSummary]) -> bool {
-    !brief.trim().is_empty() && templates.iter().any(|t| t.info.example_prompt == brief)
+pub fn is_sample_of(template: Option<&str>, brief: &str, templates: &[SkillSummary]) -> bool {
+    !brief.trim().is_empty()
+        && template
+            .and_then(|id| templates.iter().find(|t| t.info.id == id))
+            .is_some_and(|t| t.info.example_prompt == brief)
 }
 
 /// Template cards on Home for a user with projects, and for one with none.
@@ -1231,15 +1234,19 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_brief_is_known_by_its_text() {
+    fn a_brief_is_a_sample_only_of_the_template_picked() {
         let mut a = skill("a", "prototype", None, &[]);
         a.info.example_prompt = "A tea shop page".into();
         let list = vec![a, skill("b", "prototype", None, &[])];
-        assert!(is_sample("A tea shop page", &list));
+        assert!(is_sample_of(Some("a"), "A tea shop page", &list));
+        // The same text with no template picked, or another one: the user's.
+        assert!(!is_sample_of(None, "A tea shop page", &list));
+        assert!(!is_sample_of(Some("b"), "A tea shop page", &list));
+        assert!(!is_sample_of(Some("gone"), "A tea shop page", &list));
         // Typed, or changed by the user: kept.
-        assert!(!is_sample("A tea shop page, in green", &list));
+        assert!(!is_sample_of(Some("a"), "A tea shop page, in green", &list));
         // `b` has no sample text: an empty box is no sample.
-        assert!(!is_sample("", &list));
+        assert!(!is_sample_of(Some("b"), "", &list));
     }
 
     #[test]

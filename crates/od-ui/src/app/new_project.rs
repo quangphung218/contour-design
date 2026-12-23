@@ -63,6 +63,9 @@ fn generated_name(tab: PanelTab) -> String {
 pub(super) struct Catalog {
     pub skills: LocalResource<Vec<SkillSummary>>,
     pub templates: LocalResource<Vec<SkillSummary>>,
+    /// The templates could not be read: the empty list says nothing about
+    /// which ones there are. Set before the list is there.
+    pub templates_failed: RwSignal<bool>,
     pub systems: LocalResource<Vec<DesignSystemSummary>>,
 }
 
@@ -73,11 +76,11 @@ pub(super) fn catalog_resources() -> Catalog {
             .map(|r| r.skills)
             .unwrap_or_default()
     });
-    let templates = LocalResource::new(|| async {
-        api::get::<DesignTemplatesResponse>("/api/design-templates")
-            .await
-            .map(|r| r.design_templates)
-            .unwrap_or_default()
+    let templates_failed = RwSignal::new(false);
+    let templates = LocalResource::new(move || async move {
+        let read = api::get::<DesignTemplatesResponse>("/api/design-templates").await;
+        let _ = templates_failed.try_set(read.is_err());
+        read.map(|r| r.design_templates).unwrap_or_default()
     });
     let systems = LocalResource::new(|| async {
         api::get::<DesignSystemsResponse>("/api/design-systems")
@@ -88,6 +91,7 @@ pub(super) fn catalog_resources() -> Catalog {
     Catalog {
         skills,
         templates,
+        templates_failed,
         systems,
     }
 }
@@ -103,6 +107,7 @@ pub fn NewProjectPanel(open: RwSignal<bool>) -> impl IntoView {
         skills,
         templates,
         systems,
+        ..
     } = catalog_resources();
     let media_models = LocalResource::new(|| async {
         api::get::<serde_json::Value>("/api/media/models")
