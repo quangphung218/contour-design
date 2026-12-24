@@ -15,8 +15,9 @@ use od_contracts::{FailureCategory, RunStatus, sse};
 use od_runs::RunEvent;
 use od_runtime::byok::{ByokConfig, ByokProtocol};
 use od_runtime::def::{BYOK, KIMI, QWEN, RuntimeDef};
+use od_runtime::pages::SentPage;
 use od_runtime::{LaunchSpec, PermissionMode, RunOutcome};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -652,6 +653,427 @@ async fn a_byok_answer_that_never_started_is_asked_again() {
     // Before the provider: with no second request it waits for one.
     assert!(h.project.join("index.html").exists(), "the second answer");
     assert_eq!(server.await.unwrap().len(), 2);
+}
+
+fn openai_config(base: String) -> ByokConfig {
+    ByokConfig {
+        protocol: ByokProtocol::OpenAi,
+        api_key: "sk-test".into(),
+        base_url: Some(base),
+        model: Some("m".into()),
+        max_tokens: None,
+        api_version: None,
+    }
+}
+
+const MINE: &str = "<!doctype html><h1>Mine</h1>";
+
+/// Runs one API-key turn on a stub that answers once with `body`, over a
+/// page that is there and was sent. Returns the end's `errorCode`; checks
+/// that a failure says so once, can be retried, was not asked again, and
+/// left the page.
+async fn byok_code(
+    label: &str,
+    protocol: ByokProtocol,
+    status: &'static str,
+    body: String,
+) -> Option<String> {
+    let h = Harness::new();
+    let page = h.project.join("index.html");
+    std::fs::write(&page, MINE).unwrap();
+    let (base, server) = fake_provider(vec![(status, body)]).await;
+    let config = ByokConfig {
+        protocol,
+        ..openai_config(base)
+    };
+    let mut spec = byok_spec(&h, "byok-code", config);
+    spec.pages.sent.push(SentPage {
+        path: "index.html".into(),
+        identifier: "index".into(),
+        text: MINE.into(),
+        ..SentPage::default()
+    });
+    let run = spec.run.clone();
+    let outcome = h.engine.launch(spec).await.unwrap();
+    assert_eq!(server.await.unwrap().len(), 1, "{label}");
+    let end = run.end_payload().unwrap();
+    let events = events_of(&run).await;
+    let errors: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.event == "error")
+        .map(|e| &e.data)
+        .collect();
+    if end.error_code.is_some() {
+        assert_eq!(outcome.status, RunStatus::Failed, "{label}");
+        assert!(end.retryable, "{label}");
+        assert_eq!(errors.len(), 1, "{label}: {errors:?}");
+        assert_eq!(errors[0]["code"].as_str(), end.error_code.as_deref());
+        let kept = std::fs::read_to_string(&page).unwrap();
+        assert_eq!(kept, MINE, "{label}: the page stays");
+    } else {
+        assert_eq!(outcome.status, RunStatus::Succeeded, "{label}: {end:?}");
+        assert!(errors.is_empty(), "{label}: {errors:?}");
+    }
+    end.error_code
+}
+
+fn openai_body(deltas: &[Value], finish: Option<&str>) -> String {
+    let mut out: String = deltas
+        .iter()
+        .map(|d| {
+            format!(
+                "data: {}\n\n",
+                json!({"choices": [{"index": 0, "delta": d}]})
+            )
+        })
+        .collect();
+    if let Some(finish) = finish {
+        let last = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]});
+        out.push_str(&format!("data: {last}\n\n"));
+    }
+    out.push_str("data: [DONE]\n\n");
+    out
+}
+
+fn anthropic_body(deltas: &[Value], stop: &str) -> String {
+    let mut events: Vec<Value> = deltas
+        .iter()
+        .map(|d| json!({"type": "content_block_delta", "index": 0, "delta": d}))
+        .collect();
+    events.push(json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 2}}));
+    events.push(json!({"type": "message_stop"}));
+    events
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect()
+}
+
+const PAGE: &str = "<artifact identifier=\"index\" type=\"text/html\"><p>Page</p></artifact>";
+
+/// A block that would leave the page blank.
+const BLANK: &str = "<artifact identifier=\"index\" type=\"text/html\">\n</artifact>";
+
+/// An answer that ended well with nothing to read (#689) is a failed run
+/// that says so, whatever it is made of.
+#[tokio::test]
+async fn a_byok_answer_with_nothing_to_read_fails() {
+    let (o, a) = (ByokProtocol::OpenAi, ByokProtocol::Anthropic);
+    let text = |t: &str| json!({ "content": t });
+    let empty = Some("EMPTY_REPLY".to_owned());
+    for (label, protocol, body, code) in [
+        ("nothing", o, openai_body(&[], Some("stop")), &empty),
+        ("only [DONE]", o, openai_body(&[], None), &empty),
+        (
+            "azure",
+            ByokProtocol::Azure,
+            openai_body(&[], Some("stop")),
+            &empty,
+        ),
+        (
+            "an empty text",
+            o,
+            openai_body(&[text("")], Some("stop")),
+            &empty,
+        ),
+        (
+            "blanks",
+            o,
+            openai_body(&[text(" \n"), text("\t\u{a0}\n")], Some("stop")),
+            &empty,
+        ),
+        (
+            "reasoning only",
+            o,
+            openai_body(
+                &[json!({"reasoning_content": "Let me think"})],
+                Some("stop"),
+            ),
+            &empty,
+        ),
+        (
+            "thinking sent as text",
+            o,
+            openai_body(
+                &[text("<think>Let me"), text(" think</think>\n\n")],
+                Some("stop"),
+            ),
+            &empty,
+        ),
+        (
+            "thinking never closed",
+            o,
+            openai_body(&[text("<think>Let me")], Some("stop")),
+            &empty,
+        ),
+        (
+            "only a next step",
+            o,
+            openai_body(
+                &[text("<od-next key=\"k\" value=\"Add a footer\"/>")],
+                Some("stop"),
+            ),
+            &empty,
+        ),
+        (
+            "a page with nothing in it",
+            o,
+            openai_body(
+                &[text(
+                    "<artifact identifier=\"index\" type=\"text/html\">\n</artifact>",
+                )],
+                Some("stop"),
+            ),
+            &empty,
+        ),
+        (
+            "words, then a page with nothing in it",
+            o,
+            openai_body(&[text("Here is the page."), text(BLANK)], Some("stop")),
+            &empty,
+        ),
+        (
+            "a page, then one with nothing in it",
+            o,
+            openai_body(
+                &[text(PAGE), text(&BLANK.replace("index", "about"))],
+                Some("stop"),
+            ),
+            &empty,
+        ),
+        (
+            "thinking with no opening tag",
+            o,
+            openai_body(&[text("Let me think\n</think>\n\n")], Some("stop")),
+            &empty,
+        ),
+        (
+            "mistral thinking only",
+            o,
+            openai_body(
+                &[
+                    json!({"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "Hm"}]}]}),
+                ],
+                Some("stop"),
+            ),
+            &empty,
+        ),
+        (
+            "words before thinking",
+            o,
+            openai_body(&[text("Done. <think>Hm</think>")], Some("stop")),
+            &None,
+        ),
+        (
+            "a tool nobody gave",
+            o,
+            openai_body(&[], Some("tool_calls")),
+            &empty,
+        ),
+        (
+            "an unknown reason",
+            o,
+            openai_body(&[], Some("eos_token")),
+            &empty,
+        ),
+        ("anthropic", a, anthropic_body(&[], "end_turn"), &empty),
+        (
+            "anthropic thinking only",
+            a,
+            anthropic_body(
+                &[json!({"type": "thinking_delta", "thinking": "Hm"})],
+                "end_turn",
+            ),
+            &empty,
+        ),
+        (
+            "anthropic blanks",
+            a,
+            anthropic_body(
+                &[json!({"type": "text_delta", "text": "\n\n"})],
+                "pause_turn",
+            ),
+            &empty,
+        ),
+        ("a page", o, openai_body(&[text(PAGE)], Some("stop")), &None),
+        (
+            "a page after thinking",
+            o,
+            openai_body(&[text("<think>Hm</think>"), text(PAGE)], Some("stop")),
+            &None,
+        ),
+        (
+            "words",
+            o,
+            openai_body(&[text("Which colour?")], Some("stop")),
+            &None,
+        ),
+        (
+            "words, an unknown reason",
+            o,
+            openai_body(&[text(PAGE)], Some("eos_token")),
+            &None,
+        ),
+        (
+            "anthropic words, an unknown reason",
+            a,
+            anthropic_body(&[json!({"type": "text_delta", "text": PAGE})], "brand_new"),
+            &None,
+        ),
+    ] {
+        assert_eq!(
+            &byok_code(label, protocol, "200 OK", body).await,
+            code,
+            "{label}"
+        );
+    }
+}
+
+/// Each reason a provider documents for its own stop fails the run, before
+/// the first word and after a whole page (#689).
+#[tokio::test]
+async fn a_byok_stop_that_is_not_the_models_own_fails_with_its_cause() {
+    let (o, a) = (ByokProtocol::OpenAi, ByokProtocol::Anthropic);
+    for (protocol, reason, code) in [
+        (o, "content_filter", "REPLY_REFUSED"),
+        (o, "content_filter: PROHIBITED_CONTENT", "REPLY_REFUSED"),
+        (o, "SAFETY", "REPLY_REFUSED"),
+        (o, "RECITATION", "REPLY_REFUSED"),
+        (o, "PROHIBITED_CONTENT", "REPLY_REFUSED"),
+        (o, "BLOCKLIST", "REPLY_REFUSED"),
+        (o, "SPII", "REPLY_REFUSED"),
+        (o, "sensitive", "REPLY_REFUSED"),
+        (ByokProtocol::Azure, "content_filter", "REPLY_REFUSED"),
+        (a, "refusal", "REPLY_REFUSED"),
+        (o, "MAX_TOKENS", "OUTPUT_LIMIT"),
+        (o, "model_length", "OUTPUT_LIMIT"),
+        (a, "model_context_window_exceeded", "OUTPUT_LIMIT"),
+        (o, "error", "REPLY_CUT"),
+        (o, "network_error", "REPLY_CUT"),
+        (o, "insufficient_system_resource", "REPLY_CUT"),
+    ] {
+        for text in ["", PAGE] {
+            // `a_byok_stop_by_a_provider_failure_is_asked_again`.
+            if text.is_empty() && code == "REPLY_CUT" {
+                continue;
+            }
+            let body = if protocol == a {
+                anthropic_body(&[json!({"type": "text_delta", "text": text})], reason)
+            } else {
+                openai_body(&[json!({ "content": text })], Some(reason))
+            };
+            let label = format!("{reason} after {text:?}");
+            let got = byok_code(&label, protocol, "200 OK", body).await;
+            assert_eq!(got.as_deref(), Some(code), "{label}");
+        }
+    }
+}
+
+/// A provider's own failure before the first word is asked again, as a
+/// dropped connection is.
+#[tokio::test]
+async fn a_byok_stop_by_a_provider_failure_is_asked_again() {
+    for reason in ["error", "network_error", "insufficient_system_resource"] {
+        let h = Harness::new();
+        let page = json!({ "content": PAGE });
+        let (base, server) = fake_provider(vec![
+            ("200 OK", openai_body(&[], Some(reason))),
+            ("200 OK", openai_body(&[page], Some("stop"))),
+        ])
+        .await;
+        let spec = byok_spec(&h, "byok-again", openai_config(base));
+        let outcome = h.engine.launch(spec).await.unwrap();
+        assert_eq!(
+            outcome.status,
+            RunStatus::Succeeded,
+            "{reason}: {outcome:?}"
+        );
+        assert!(h.project.join("index.html").exists(), "{reason}");
+        assert_eq!(server.await.unwrap().len(), 2, "{reason}");
+    }
+}
+
+/// Mistral sends a list of parts while the model thinks: its thoughts, and
+/// the first words of the answer.
+#[tokio::test]
+async fn a_byok_answer_in_parts_is_read_whole() {
+    let h = Harness::new();
+    let thought = json!({"type": "thinking", "thinking": [{"type": "text", "text": "Hm"}]});
+    let body = openai_body(
+        &[
+            json!({"content": [thought, {"type": "text", "text": "Which "}]}),
+            json!({"content": "colour?"}),
+        ],
+        Some("stop"),
+    );
+    let (base, server) = fake_provider(vec![("200 OK", body)]).await;
+    let spec = byok_spec(&h, "byok-parts", openai_config(base));
+    let run = spec.run.clone();
+    let outcome = h.engine.launch(spec).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
+    assert_eq!(outcome.text, "Which colour?");
+    let events = events_of(&run).await;
+    let thoughts = agent_events(&events, "thinking_delta");
+    assert_eq!(thoughts[0]["delta"], "Hm");
+}
+
+/// OpenAI gives a refusal its own field and may end it with `stop`; Azure
+/// refuses a prompt with an HTTP error, a gateway inside the stream. The
+/// words of a refusal reach the chat.
+#[tokio::test]
+async fn a_byok_refusal_is_known_however_it_comes() {
+    let refused = Some("REPLY_REFUSED".to_owned());
+    let filter = json!({"error": {"code": "content_filter", "message": "The prompt was filtered"}});
+    // The HTTP status is in `code`, as for a key that may not use the model.
+    let openrouter = |kind: &str| {
+        json!({
+            "error": {"code": 403, "message": "Flagged", "metadata": {"error_type": kind}},
+            "choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "error"}],
+        })
+    };
+    for (label, status, body) in [
+        (
+            "field",
+            "200 OK",
+            openai_body(&[json!({"refusal": "I cannot"})], Some("stop")),
+        ),
+        ("in the stream", "200 OK", format!("data: {filter}\n\n")),
+        ("HTTP", "400 Bad Request", filter.to_string()),
+        (
+            "OpenRouter HTTP",
+            "403 Forbidden",
+            openrouter("content_policy_violation").to_string(),
+        ),
+        (
+            "OpenRouter in the stream",
+            "200 OK",
+            format!("data: {}\n\n", openrouter("refusal")),
+        ),
+    ] {
+        let got = byok_code(label, ByokProtocol::OpenAi, status, body).await;
+        assert_eq!(got, refused, "{label}");
+    }
+
+    let h = Harness::new();
+    let denied = openrouter("permission_denied").to_string();
+    let (base, server) = fake_provider(vec![("403 Forbidden", denied)]).await;
+    let spec = byok_spec(&h, "byok-denied", openai_config(base));
+    let run = spec.run.clone();
+    h.engine.launch(spec).await.unwrap();
+    server.await.unwrap();
+    let end = run.end_payload().unwrap();
+    assert_eq!(end.error_code, None, "no refusal of the request");
+    assert!(end.error.unwrap().contains("rejected the API key"));
+
+    let h = Harness::new();
+    let body = openai_body(&[json!({"refusal": "I cannot help"})], Some("stop"));
+    let (base, server) = fake_provider(vec![("200 OK", body)]).await;
+    let spec = byok_spec(&h, "byok-refusal", openai_config(base));
+    let run = spec.run.clone();
+    let outcome = h.engine.launch(spec).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(outcome.text, "I cannot help");
+    assert_eq!(agent_text(&events_of(&run).await), "I cannot help");
 }
 
 #[tokio::test]

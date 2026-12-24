@@ -1,0 +1,1 @@
+- Mark an API-key turn as failed, with the cause and Retry, when the answer is empty or the provider refuses it (#689).

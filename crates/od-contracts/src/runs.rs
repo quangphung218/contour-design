@@ -203,6 +203,14 @@ pub const OUTPUT_LIMIT_CODE: &str = "OUTPUT_LIMIT";
 /// complete (#660).
 pub const REPLY_CUT_CODE: &str = "REPLY_CUT";
 
+/// `error.code` of a run whose answer ended well with nothing to read
+/// (#689): no text, or only the model's thinking.
+pub const EMPTY_REPLY_CODE: &str = "EMPTY_REPLY";
+
+/// `error.code` of a run whose request or answer the provider refused: its
+/// content filter, or the model's refusal (#689).
+pub const REPLY_REFUSED_CODE: &str = "REPLY_REFUSED";
+
 /// `error.code` of an API-key run that would replace a page too large to
 /// send to the model (#659); `params`: the page. So are the five below.
 pub const PAGE_TOO_LARGE_CODE: &str = "PAGE_TOO_LARGE";

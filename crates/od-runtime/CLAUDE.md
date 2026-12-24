@@ -89,8 +89,13 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
      `::a_read_only_turn_writes_no_file`, `::the_name_of_a_page_in_a_folder_is_a_new_page_only_beside_its_own_block`,
      `::neither_reads_nor_writes_through_a_link`, `../od-server/tests/byok_pages.rs`
 12. An API-key answer that did not come whole fails the run and writes no file (`src/byok.rs:SseDecoder::verdict`, #660):
-   the output limit, a body with no end, a block left open. The error has a `code` the UI words.
-   - `tests/engine_m6.rs::a_byok_answer_cut_short_fails_and_writes_no_file`, `::a_byok_answer_that_never_started_is_asked_again`
+   the output limit, a body with no end, a block left open. So does a refusal, and an answer with nothing to read
+   (`src/byok.rs:check_answer`, #689); neither is asked again on its own. The error has a `code` the UI words. A new stop
+   reason goes in `verdict` only when a provider documents it as its own stop: an unknown one with text succeeds.
+   - `tests/engine_m6.rs::a_byok_answer_cut_short_fails_and_writes_no_file`, `::a_byok_answer_that_never_started_is_asked_again`,
+     `::a_byok_answer_with_nothing_to_read_fails`, `::a_byok_stop_that_is_not_the_models_own_fails_with_its_cause`,
+     `::a_byok_refusal_is_known_however_it_comes`, `::a_byok_stop_by_a_provider_failure_is_asked_again`,
+     `../od-server/tests/byok_pages.rs::an_empty_or_refused_answer_is_a_failed_turn_in_every_mode`
 
 ## Traps
 - An agent's shell can turn any project path into a link; writing through it changes files outside the project (#206).
