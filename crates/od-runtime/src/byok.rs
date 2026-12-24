@@ -9,7 +9,10 @@
 //! `byok` (written `0600` by the daemon) and is only ever sent to the
 //! configured endpoint.
 
-use od_contracts::{AgentEvent, FailureCategory, OUTPUT_LIMIT_CODE, REPLY_CUT_CODE};
+use od_contracts::{
+    AgentEvent, EMPTY_REPLY_CODE, FailureCategory, OUTPUT_LIMIT_CODE, REPLY_CUT_CODE,
+    REPLY_REFUSED_CODE, artifact, next_step,
+};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -52,6 +55,14 @@ written. Ask for a shorter page, or choose a model with a higher limit.";
 /// What the user reads when the provider ends an answer early.
 const REPLY_CUT: &str = "The provider ended the answer before it was complete, so no file was \
 written.";
+
+/// What the user reads when an answer holds nothing.
+const EMPTY_REPLY: &str = "The model sent an empty answer, so no file was written. Retry, or \
+choose another model.";
+
+/// What the user reads when the provider refuses.
+const REPLY_REFUSED: &str = "The provider refused the request, so no file was written. Change \
+the request, or choose another model.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByokProtocol {
@@ -317,11 +328,90 @@ impl ByokFailure {
             ..Self::new(FailureCategory::Transient, REPLY_CUT)
         }
     }
+
+    /// The answer ended well and holds nothing. Not asked again on its own:
+    /// the same request tends to get the same answer, and thinking is paid.
+    fn empty_reply() -> Self {
+        Self {
+            code: Some(EMPTY_REPLY_CODE),
+            ..Self::new(FailureCategory::AgentError, EMPTY_REPLY)
+        }
+    }
+
+    /// The provider's content filter, or the model, refused.
+    fn refused() -> Self {
+        Self {
+            code: Some(REPLY_REFUSED_CODE),
+            ..Self::new(FailureCategory::AgentError, REPLY_REFUSED)
+        }
+    }
+}
+
+/// Whether a provider's `error` object says that it refused the content.
+/// Azure answers a filtered prompt with HTTP 400 and a `code`. OpenRouter
+/// has the HTTP status there (403, as for a key without permission) and the
+/// cause in `metadata.error_type`.
+fn is_refusal_error(error: &Value) -> bool {
+    [error.get("code"), error.pointer("/metadata/error_type")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|cause| {
+            matches!(
+                cause,
+                "content_filter" | "content_policy_violation" | "refusal"
+            )
+        })
+}
+
+/// Checks the text of an answer that the provider says is whole. A
+/// `read_only` turn (Ask, Plan) saves no block.
+///
+/// # Errors
+/// It stops inside a page (#660); it holds nothing to read, or a block with
+/// nothing in it, which would blank the user's page (#689).
+pub(crate) fn check_answer(text: &str, read_only: bool) -> Result<(), ByokFailure> {
+    let blocks = artifact::blocks(text);
+    if blocks.open.is_some_and(|open| open.content.is_some()) {
+        return Err(ByokFailure::reply_cut());
+    }
+    let blank = blocks
+        .whole
+        .iter()
+        .filter(|b| text[b.content.clone()].trim().is_empty())
+        .count();
+    let blanks_a_page = blank > 0 && !read_only;
+    let says_nothing = blank == blocks.whole.len() && is_blank_prose(&artifact::strip(text));
+    if blanks_a_page || says_nothing {
+        return Err(ByokFailure::empty_reply());
+    }
+    Ok(())
+}
+
+/// Whether `prose` is only blanks, next-step markers, and the thinking that
+/// some compatible servers (Ollama, LM Studio) send as `<think>` text; some
+/// leave out the opening tag, as the model's chat template holds it.
+fn is_blank_prose(prose: &str) -> bool {
+    let prose = next_step::strip(prose);
+    let mut rest = prose.trim();
+    while let Some(thinking) = rest.strip_prefix("<think>") {
+        rest = thinking
+            .split_once("</think>")
+            .map_or("", |(_, after)| after.trim_start());
+    }
+    rest.is_empty() || (rest.ends_with("</think>") && !rest.contains("<think>"))
 }
 
 fn http_failure(status: u16, body: &str) -> ByokFailure {
-    let detail = serde_json::from_str::<Value>(body)
-        .ok()
+    let body_json = serde_json::from_str::<Value>(body).ok();
+    if body_json
+        .as_ref()
+        .and_then(|v| v.get("error"))
+        .is_some_and(is_refusal_error)
+    {
+        return ByokFailure::refused();
+    }
+    let detail = body_json
         .and_then(|v| {
             v.pointer("/error/message")
                 .or_else(|| v.get("message"))
@@ -396,7 +486,8 @@ impl ByokRequest {
 ///
 /// # Errors
 /// HTTP, transport or in-stream provider errors, classified; an answer that
-/// stopped at the output limit or before its end (#660), after its `usage`.
+/// stopped at the output limit or before its end (#660), or that the
+/// provider refused (#689), after its `usage`.
 pub async fn stream(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<(), ByokFailure> {
     if req.config.protocol == ByokProtocol::Azure
         && req
@@ -494,6 +585,17 @@ fn take_block(buf: &mut Vec<u8>) -> Option<String> {
     Some(block)
 }
 
+/// Sends `text` on as words of the answer, when it is some. Returns whether.
+fn push_text(text: Option<&Value>, out: &mut Vec<AgentEvent>) -> bool {
+    let Some(t) = text.and_then(Value::as_str).filter(|t| !t.is_empty()) else {
+        return false;
+    };
+    out.push(AgentEvent::TextDelta {
+        delta: t.to_owned(),
+    });
+    true
+}
+
 /// Turns SSE event blocks into normalized events.
 #[derive(Debug)]
 pub struct SseDecoder {
@@ -501,6 +603,9 @@ pub struct SseDecoder {
     thinking_started: bool,
     usage: serde_json::Map<String, Value>,
     stop_reason: Option<String>,
+    /// The model answered in `delta.refusal` (OpenAI), whatever it says of
+    /// the stop.
+    refused: bool,
     finished: bool,
 }
 
@@ -512,6 +617,7 @@ impl SseDecoder {
             thinking_started: false,
             usage: serde_json::Map::new(),
             stop_reason: None,
+            refused: false,
             finished: false,
         }
     }
@@ -629,6 +735,9 @@ impl SseDecoder {
 
     fn openai(&mut self, v: &Value, out: &mut Vec<AgentEvent>) -> Result<(), ByokFailure> {
         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            if is_refusal_error(err) {
+                return Err(ByokFailure::refused());
+            }
             let message = err
                 .get("message")
                 .and_then(Value::as_str)
@@ -644,13 +753,28 @@ impl SseDecoder {
             {
                 self.thinking(r, out);
             }
-            if let Some(t) = delta.get("content").and_then(Value::as_str)
-                && !t.is_empty()
+            // Mistral sends a list of parts while the model thinks; the last
+            // of them holds the first words of the answer too.
+            for part in delta
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
             {
-                out.push(AgentEvent::TextDelta {
-                    delta: t.to_owned(),
-                });
+                for thought in part
+                    .get("thinking")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let t = thought.get("text").and_then(Value::as_str).unwrap_or("");
+                    self.thinking(t, out);
+                }
+                push_text(part.get("text"), out);
             }
+            push_text(delta.get("content"), out);
+            // The words of a refusal are the answer the user reads.
+            self.refused |= push_text(delta.get("refusal"), out);
             if let Some(r) = choice.get("finish_reason").and_then(Value::as_str) {
                 self.stop_reason = Some(r.to_owned());
             }
@@ -670,15 +794,38 @@ impl SseDecoder {
 
     /// Whether the answer came whole, once the body ended: a provider says
     /// why it stopped, or at least that it did (`[DONE]`, `message_stop`).
+    /// A reason not known here is no failure: `check_answer` then goes by
+    /// the text that came.
     ///
     /// # Errors
-    /// The output limit; a body that ended with neither.
+    /// A refusal; the output limit; a stop the provider says is its own
+    /// failure; a body that ended with neither.
     pub fn verdict(&self) -> Result<(), ByokFailure> {
-        match self.stop_reason.as_deref() {
-            Some("length" | "max_tokens" | "model_context_window_exceeded") => {
+        if self.refused {
+            return Err(ByokFailure::refused());
+        }
+        let Some(reason) = &self.stop_reason else {
+            return if self.finished {
+                Ok(())
+            } else {
+                Err(ByokFailure::reply_cut())
+            };
+        };
+        // Gemini's own names are upper case, and a gateway may add detail
+        // (`content_filter: SAFETY`).
+        let reason = reason.to_ascii_lowercase();
+        match reason.split(':').next().unwrap_or_default().trim() {
+            // OpenAI and Azure; Anthropic; Mistral; Anthropic and Z.ai.
+            "length" | "max_tokens" | "model_length" | "model_context_window_exceeded" => {
                 Err(ByokFailure::output_limit())
             }
-            None if !self.finished => Err(ByokFailure::reply_cut()),
+            // OpenAI, Azure, DeepSeek, OpenRouter; Anthropic; Z.ai; Gemini.
+            "content_filter" | "refusal" | "sensitive" | "safety" | "recitation"
+            | "prohibited_content" | "blocklist" | "spii" => Err(ByokFailure::refused()),
+            // OpenRouter and Mistral; Z.ai; DeepSeek.
+            "error" | "network_error" | "insufficient_system_resource" => {
+                Err(ByokFailure::reply_cut())
+            }
             _ => Ok(()),
         }
     }

@@ -46,7 +46,7 @@ pub fn decode_frame(event: &str, data: &str) -> RunFrame {
 }
 
 /// What the user reads of a run's error: its `code` in their language
-/// (#659, #660), else the daemon's or agent's own `message`.
+/// (#659, #660, #689), else the daemon's or agent's own `message`.
 fn error_text(code: Option<&str>, params: &[String], message: String) -> String {
     use crate::i18n::{T, t, tf};
     let page = |key| match params.first() {
@@ -60,6 +60,8 @@ fn error_text(code: Option<&str>, params: &[String], message: String) -> String 
     match code {
         Some(od_contracts::OUTPUT_LIMIT_CODE) => t(T::RunOutputLimit).to_owned(),
         Some(od_contracts::REPLY_CUT_CODE) => t(T::RunReplyCut).to_owned(),
+        Some(od_contracts::EMPTY_REPLY_CODE) => t(T::RunEmptyReply).to_owned(),
+        Some(od_contracts::REPLY_REFUSED_CODE) => t(T::RunReplyRefused).to_owned(),
         Some(od_contracts::PAGE_TOO_LARGE_CODE) => page(T::RunPageTooLarge),
         Some(od_contracts::PAGES_TOO_LARGE_CODE) => page(T::RunPagesTooLarge),
         Some(od_contracts::PAGE_NAME_TAKEN_CODE) => named(T::RunPageNameTaken),
@@ -241,6 +243,8 @@ mod tests {
         let cases = [
             ("OUTPUT_LIMIT", t(T::RunOutputLimit).to_owned()),
             ("REPLY_CUT", t(T::RunReplyCut).to_owned()),
+            ("EMPTY_REPLY", t(T::RunEmptyReply).to_owned()),
+            ("REPLY_REFUSED", t(T::RunReplyRefused).to_owned()),
             ("PAGE_TOO_LARGE", tf(T::RunPageTooLarge, &["a.html"])),
             ("PAGES_TOO_LARGE", tf(T::RunPagesTooLarge, &["a.html"])),
             ("PAGE_HOLDS_TAG", tf(T::RunPageHoldsTag, &["a.html"])),

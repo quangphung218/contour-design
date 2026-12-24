@@ -1179,15 +1179,9 @@ impl RunEngine {
             }
         }
         let failure = match result {
-            // Said to be whole, but it stops inside its page (#660).
-            Some(Ok(Ok(()))) | None
-                if od_contracts::artifact::blocks(&att.text_parts.concat())
-                    .open
-                    .is_some_and(|open| open.content.is_some()) =>
-            {
-                Some(byok::ByokFailure::reply_cut())
+            Some(Ok(Ok(()))) | None => {
+                byok::check_answer(&att.text_parts.concat(), spec.pages.read_only).err()
             }
-            Some(Ok(Ok(()))) | None => None,
             Some(Ok(Err(f))) => Some(f),
             Some(Err(join)) => Some(byok::ByokFailure {
                 category: FailureCategory::AgentError,

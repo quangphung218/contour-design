@@ -341,6 +341,9 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
     - An Ask or Plan turn writes no file. When its answer holds a block, the chat offers the code and says that it is not saved. The next requests hold the whole block until an answer writes it. Such blocks share the limits of the request with the files. A block that does not fit is not sent again, and the model is told so.
     - The host replaces a page only while it holds the bytes that it sent. A page that it did not send is never replaced.
     - An answer that the output limit cuts, or that ends early, is a failed turn. The host writes no file from it.
+    - An answer with nothing to read is a failed turn too. Blanks and the thinking of the model are nothing to read. So is a Design answer with an empty block, which would blank the page.
+    - An answer that the provider or the model refuses is a failed turn, also after some text. The chat keeps that text.
+    - A stop reason that the host does not know is no failure when the answer has text.
 
 ### 2.5 MCP server `od mcp`
 
