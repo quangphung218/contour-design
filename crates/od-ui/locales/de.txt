@@ -1916,6 +1916,9 @@ ErrOfficeUnreadable = Die Datei ist beschädigt oder keine Word-, PowerPoint- od
 ErrFileTypeRefused = {0}: nur Bilder (PNG, JPG, SVG…) und Schriften.
 ErrInvalidSearchPattern = Kein gültiger regulärer Ausdruck. Prüfe Klammern und Escapes.
 ErrFileUnreadable = {0} kann nicht gelesen werden und bleibt unverändert. Repariere oder entferne die Datei.
+ErrFilmFileTooLarge = {0} ist größer als {1} MB und würde im Video fehlen. Verkleinere die Datei und exportiere erneut.
+ErrFilmFileUnreadable = {0} kann nicht gelesen werden und würde im Video fehlen. Prüfe, ob sich die Datei öffnen lässt und du sie lesen darfst, und exportiere erneut.
+ErrFilmFileLate = Die Seite hat {0} s auf eine Datei gewartet, die nicht geladen wurde und im Video fehlen würde. Exportiere erneut. Schlägt es wieder fehl, verkleinere die Bilder der Seite.
 McpSignOutFailed = Abmelden fehlgeschlagen: {0}
 PendingAttachFailed = Dateien und @-Erwähnungen konnten nicht an die erste Nachricht angehängt werden: {0}
 # Design system tokens export and import (#528)

@@ -422,13 +422,16 @@ at `OD_FFMPEG_PATH`.
 
 **Fix:** run `brew install ffmpeg`.
 
-### MP4 export says a file "is over the 50 MiB limit" or "could not be read"
+### MP4 export says that a file is too large, cannot be read, or did not load
 
-**Cause:** the page needs the project file that the message names, and
-Contour cannot load it. The film would not show it, so the export stops.
+**Cause:** the page needs a project file, and Contour cannot load it. The
+film would not show it, so the export stops.
 
-**Fix:** make the file smaller, or make sure that you can open it. Then
-export again.
+**Fix:** if the message names the file, make it smaller, or make sure that you
+can open it. Then export again.
+
+If the page waited too long for a file, export again. If the export fails
+again, make the pictures of the page smaller.
 
 ### A PNG export says "image scaled to …% to fit" or "image cut at … px"
 

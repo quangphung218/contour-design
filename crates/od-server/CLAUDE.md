@@ -134,7 +134,8 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
       `tests/old_data_dir.rs::a_chat_from_before_keep_rows_opens_and_takes_one`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
 25. A render gives a page's scripts only project files the file list shows (`src/routes/export/mod.rs:LiveSource`):
     no hidden file (in a project made in the app too), no link out, no draft image. One that is listed and cannot be
-    read is an error, not a missing file: a film stops at it and names it, in the page's HTML too (`ExportErr::of_film`).
+    read is an error, not a missing file: a film stops at it and names it, in the page's HTML too (`ExportErr::of_film`),
+    with a code and `params` that the UI words (`od_export::renderer::FilmMiss`).
     A film whose page asked for a file, there or not, gets no reuse key (`Scratch::is_whole`). An HTML export names
     the files its scripts load and those left out where the page loads them, as their type is of no use there
     (`x-od-missing-files`).
@@ -143,8 +144,7 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
       `tests/media.rs::a_film_whose_script_loads_a_file_is_never_reused`,
       `tests/export.rs::an_html_export_names_the_files_its_scripts_load`,
       `::an_html_export_holds_no_text_file_the_page_loads_and_names_it`
-
-25. An API-key turn's request holds the pages it may replace as they are on the disk now, each once
+26. An API-key turn's request holds the pages it may replace as they are on the disk now, each once
     (`src/routes/byok_pages.rs`, #659): earlier versions leave the transcript, never the stored message. The files
     earlier answers wrote come from their `artifact-<n>` calls, never from the block's name (`about-us` wrote
     `About Us.html`); a file named in the message is compared by `name_key`, in any folder, and a name several folders

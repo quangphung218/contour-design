@@ -41,8 +41,8 @@ use od_export::hyperframes::{MAX_FPS, frame_count};
 use od_export::pptx_editable::SlideLayout;
 use od_export::renderer::{MAX_PAGE_HEIGHT, MAX_SHOT_HEIGHT, fit_page, frame_file_name};
 use od_export::{
-    Capture, CaptureOptions, DeckMode, FrameOptions, FrameSet, ImageFormat, PageFit, RenderError,
-    RenderResult, RenderTarget, Renderer, Slides,
+    Capture, CaptureOptions, DeckMode, FilmMiss, FrameOptions, FrameSet, ImageFormat, PageFit,
+    RenderError, RenderResult, RenderTarget, Renderer, Slides,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -1580,13 +1580,11 @@ impl Session {
             }
         };
         if !all_came {
-            let secs = limit.as_secs_f64().ceil();
+            let seconds = limit.as_secs() + u64::from(limit.subsec_nanos() > 0);
             if export == Export::Film {
-                return Err(RenderError::Failed(format!(
-                    "the page waited {secs} s for a file that did not load, and the film would miss it; try again, and if it fails again, make the page's pictures smaller"
-                )));
+                return Err(RenderError::FilmMisses(FilmMiss::Late { seconds }));
             }
-            tracing::warn!(secs, "exporting without files that did not load in time");
+            tracing::warn!(seconds, "exporting without files that did not load in time");
         }
         if !files.is_empty() {
             self.charge(&files, started.elapsed())?;

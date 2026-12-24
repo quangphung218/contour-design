@@ -1916,6 +1916,9 @@ ErrOfficeUnreadable = الملف تالف أو ليس ملف Word أو PowerPoin
 ErrFileTypeRefused = {0}: الصور (PNG وJPG وSVG…) والخطوط فقط.
 ErrInvalidSearchPattern = تعبير نمطي غير صالح. تحقّق من الأقواس ورموز الهروب.
 ErrFileUnreadable = تعذّرت قراءة {0}، لذا تُرك كما هو. أصلِح الملف أو احذفه.
+ErrFilmFileTooLarge = حجم {0} أكبر من {1} MB، وسيخلو الفيديو منه. صغّر الملف ثم صدّر مجددًا.
+ErrFilmFileUnreadable = تعذّرت قراءة {0}، وسيخلو الفيديو منه. تأكّد من أن الملف يُفتح وأن لديك إذن قراءته، ثم صدّر مجددًا.
+ErrFilmFileLate = انتظرت الصفحة {0} ث ملفًا لم يُحمَّل، وسيخلو الفيديو منه. صدّر مجددًا. إذا تكرّر الفشل، فصغّر صور الصفحة.
 McpSignOutFailed = تعذّر تسجيل الخروج: {0}
 PendingAttachFailed = تعذّر إرفاق الملفات وإشارات @ بالرسالة الأولى: {0}
 # Design system tokens export and import (#528)

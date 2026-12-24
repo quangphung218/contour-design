@@ -1922,6 +1922,9 @@ ErrOfficeUnreadable = ファイルが破損しているか、Word・PowerPoint�
 ErrFileTypeRefused = {0}: 画像（PNG、JPG、SVG…）とフォントのみです。
 ErrInvalidSearchPattern = 正規表現が正しくありません。括弧とエスケープを確認してください。
 ErrFileUnreadable = {0} を読み取れないため、そのままにしました。ファイルを修正するか削除してください。
+ErrFilmFileTooLarge = {0} が {1} MB を超えているため、動画に表示されません。ファイルを小さくして、もう一度書き出してください。
+ErrFilmFileUnreadable = {0} を読み取れないため、動画に表示されません。ファイルが開けることと読み取り権限を確認して、もう一度書き出してください。
+ErrFilmFileLate = ページが {0} 秒待ってもファイルが読み込まれず、動画に表示されません。もう一度書き出してください。また失敗する場合は、ページの画像を小さくしてください。
 McpSignOutFailed = サインアウトできませんでした: {0}
 PendingAttachFailed = 最初のメッセージにファイルと @ メンションを添付できませんでした: {0}
 # Design system tokens export and import (#528)

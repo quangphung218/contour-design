@@ -1916,6 +1916,9 @@ ErrOfficeUnreadable = A fájl sérült, vagy nem Word-, PowerPoint- vagy Excel-f
 ErrFileTypeRefused = {0}: csak képek (PNG, JPG, SVG…) és betűtípusok.
 ErrInvalidSearchPattern = Érvénytelen reguláris kifejezés. Ellenőrizd a zárójeleket és az escape-eket.
 ErrFileUnreadable = A(z) {0} nem olvasható, ezért változatlan maradt. Javítsd vagy töröld a fájlt.
+ErrFilmFileTooLarge = {0} nagyobb, mint {1} MB, és hiányozna a videóból. Csökkentsd a fájl méretét, majd exportálj újra.
+ErrFilmFileUnreadable = A(z) {0} nem olvasható, és hiányozna a videóból. Ellenőrizd, hogy a fájl megnyitható-e és van-e jogod olvasni, majd exportálj újra.
+ErrFilmFileLate = Az oldal {0} mp-ig várt egy fájlra, amely nem töltődött be, és hiányozna a videóból. Exportálj újra. Ha megint nem sikerül, csökkentsd az oldal képeinek méretét.
 McpSignOutFailed = Nem sikerült kijelentkezni: {0}
 PendingAttachFailed = Nem sikerült a fájlokat és @-említéseket az első üzenethez csatolni: {0}
 # Design system tokens export and import (#528)

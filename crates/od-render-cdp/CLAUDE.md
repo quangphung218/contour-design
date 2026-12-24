@@ -75,7 +75,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     (`Session::arrive`), so call it after each script that may show something new. A request can reach the
     gate after the script's answer reached us. So `arrive` first loads a marker image in the page and in each frame it
     can read (`src/gate.rs:Gate::marker`). These scripts run in every page: use no name a page may replace (`Image`, `setTimeout`),
-    and bound the wait in Rust (`Session::eval_within`). A film fails once no file came for
+    and bound the wait in Rust (`Session::eval_within`). A film fails (`FilmMiss::Late`) once no file came for
     `Session::film_files_timeout`; a still export goes on without them after `FILES_TIMEOUT`. Waits for files the export
     already waited for share `FILES_BUDGET`; past it the export fails (`Session::charge`). A project file that is there and
     cannot be had (over 50 MiB, or unreadable) ends a film at once, and the error names it (`Allowed::film_loss`,

@@ -1922,6 +1922,9 @@ ErrOfficeUnreadable = El archivo está dañado o no es de Word, PowerPoint o Exc
 ErrFileTypeRefused = {0}: solo imágenes (PNG, JPG, SVG…) y fuentes.
 ErrInvalidSearchPattern = La expresión regular no es válida. Revisa los paréntesis y los escapes.
 ErrFileUnreadable = No se puede leer {0}, así que se ha dejado como estaba. Corrige o elimina el archivo.
+ErrFilmFileTooLarge = {0} ocupa más de {1} MB y faltaría en el vídeo. Reduce el archivo y vuelve a exportar.
+ErrFilmFileUnreadable = No se puede leer {0} y faltaría en el vídeo. Comprueba que el archivo se abre y que tienes permiso para leerlo, y vuelve a exportar.
+ErrFilmFileLate = La página esperó {0} s un archivo que no se cargó y que faltaría en el vídeo. Vuelve a exportar. Si falla otra vez, reduce las imágenes de la página.
 McpSignOutFailed = No se pudo cerrar sesión: {0}
 PendingAttachFailed = No se pudieron adjuntar los archivos y las menciones @ al primer mensaje: {0}
 # Design system tokens export and import (#528)

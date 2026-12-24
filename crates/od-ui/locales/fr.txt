@@ -1922,6 +1922,9 @@ ErrOfficeUnreadable = Le fichier est endommagé, ou ce n’est pas un fichier Wo
 ErrFileTypeRefused = {0} : images (PNG, JPG, SVG…) et polices uniquement.
 ErrInvalidSearchPattern = Expression régulière non valide. Vérifiez les parenthèses et les échappements.
 ErrFileUnreadable = Impossible de lire {0} : le fichier est laissé tel quel. Corrigez-le ou supprimez-le.
+ErrFilmFileTooLarge = {0} dépasse {1} Mo et manquerait dans la vidéo. Réduisez le fichier, puis exportez à nouveau.
+ErrFilmFileUnreadable = Impossible de lire {0}, qui manquerait dans la vidéo. Vérifiez que le fichier s’ouvre et que vous avez le droit de le lire, puis exportez à nouveau.
+ErrFilmFileLate = La page a attendu {0} s un fichier qui ne s’est pas chargé et qui manquerait dans la vidéo. Exportez à nouveau. Si l’échec se répète, réduisez les images de la page.
 McpSignOutFailed = Impossible de se déconnecter : {0}
 PendingAttachFailed = Impossible de joindre les fichiers et mentions @ au premier message : {0}
 # Design system tokens export and import (#528)

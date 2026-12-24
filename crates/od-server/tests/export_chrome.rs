@@ -414,7 +414,8 @@ const own = new Image(); own.src = 'img/tea.png'; all.append(own);
 /// be read, fails with the file's name, the reason and what to do, whether
 /// the page has the file in its HTML or a script adds it. One that is not
 /// there, or that the project does not give, stays out as before. A still
-/// export keeps its words.
+/// export keeps its words. The UI words the failure in its own language from
+/// the code and `params`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_film_names_the_file_it_cannot_have() {
     let Some(d) = daemon() else { return };
@@ -424,7 +425,12 @@ async fn a_film_names_the_file_it_cannot_have() {
         .unwrap()
         .set_len(od_export::standalone::MAX_ASSET_BYTES + 1)
         .unwrap();
-    let mut cases = vec![("big.png", "is over the 50 MiB limit")];
+    let mut cases = vec![(
+        "big.png",
+        "is over the 50 MiB limit",
+        "FILM_FILE_TOO_LARGE",
+        json!({ "name": "img/big.png", "maxMb": "50" }),
+    )];
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -433,7 +439,12 @@ async fn a_film_names_the_file_it_cannot_have() {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         // Root reads every file.
         if std::fs::read(&locked).is_err() {
-            cases.push(("locked.png", "could not be read"));
+            cases.push((
+                "locked.png",
+                "could not be read",
+                "FILM_FILE_UNREADABLE",
+                json!({ "name": "img/locked.png" }),
+            ));
         }
     }
     let film = |body: &str| {
@@ -454,7 +465,7 @@ async fn a_film_names_the_file_it_cannot_have() {
     let mp4 = json!({ "fileName": "film/index.html" });
 
     let mut wrong = Vec::new();
-    for (name, why) in cases {
+    for (name, why, code, params) in cases {
         for place in [
             r#"<img src="../img/FILE">"#,
             "<style>#pic{background:url(../img/FILE)}</style>",
@@ -465,13 +476,13 @@ async fn a_film_names_the_file_it_cannot_have() {
             let (status, body) = export("mp4", mp4.clone()).await;
             let error = serde_json::from_slice::<Value>(&body).unwrap_or_default();
             let said = error["error"]["message"].as_str().unwrap_or_default();
-            // The UI shows the daemon's words but for an internal error.
             if status != 502
-                || error["error"]["code"] == "INTERNAL_ERROR"
+                || error["error"]["code"] != code
+                || error["error"]["params"] != params
                 || !said.contains(&format!("img/{name} {why}"))
                 || !said.contains("export again")
             {
-                wrong.push(format!("{name}, {place}: {status} {said}"));
+                wrong.push(format!("{name}, {place}: {status} {error}"));
             }
         }
     }
@@ -484,6 +495,8 @@ async fn a_film_names_the_file_it_cannot_have() {
     assert_eq!(status, 413, "{error}");
     let words = "assetBytes 52428801 exceeds the limit of 52428800";
     assert_eq!(error["error"]["message"], words);
+    assert_eq!(error["error"]["code"], "PAYLOAD_TOO_LARGE");
+    assert!(error["error"]["params"].is_null(), "{error}");
 
     // A link out of the project is refused, in the words it had.
     #[cfg(unix)]
@@ -502,5 +515,37 @@ async fn a_film_names_the_file_it_cannot_have() {
     );
     let (status, body) = export("mp4", mp4).await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    d.quit().await;
+}
+
+/// A film whose page waits for a picture that never gets there says how long
+/// it waited, with a code and the seconds for the UI to word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_says_how_long_it_waited_for_a_file() {
+    let Some(d) = daemon() else { return };
+    let id = d.project();
+    d.file(&id, "img/tea.png", solid(TEA));
+    d.file(
+        &id,
+        "index.html",
+        r#"<!doctype html><div data-composition-id="main" data-width="320" data-height="180" data-duration="1" data-fps="5" id="pic"></div>
+<script>HTMLImageElement.prototype.decode = () => new Promise(() => {});
+pic.innerHTML = '<img src="img/tea.png">';
+window.__timelines = { main: { duration: () => 1, pause() {}, seek() {} } };</script>"#,
+    );
+    let mut state = d.state.clone();
+    let renderer = d.state.platform.renderer.clone();
+    state.platform.renderer = renderer.with_step_timeout(std::time::Duration::from_secs(4));
+    let app = od_server::router(state);
+    let uri = format!("/api/projects/{id}/export/mp4");
+    let body = json!({ "fileName": "index.html" });
+    let (status, body) = common::call(&app, "POST", &uri, Some(body)).await;
+    let error = &serde_json::from_slice::<Value>(&body).unwrap()["error"];
+    assert_eq!(status, 502, "{error}");
+    assert_eq!(error["code"], "FILM_FILE_LATE", "{error}");
+    assert_eq!(error["params"], json!({ "seconds": "3" }));
+    let words = "render failed: the page waited 3 s for a file that did not load";
+    let said = error["message"].as_str().unwrap();
+    assert!(said.starts_with(words), "{said}");
     d.quit().await;
 }
