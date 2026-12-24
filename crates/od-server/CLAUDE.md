@@ -154,7 +154,7 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
     before the provider is asked only when the page it would replace cannot be sent, or none can; any other goes
     unsent, with a cause whose advice works when followed. Ask and Plan are asked for no page and write none; a block
     they held goes whole beside the files, not in the transcript (it cuts a long message), until it is saved (`said`), within
-    the same limits. A page taken back by Undo is not saved, nor is one shown in Ask whose file is gone.
+    the same limits. A page taken back by Undo is not saved, but one whose file the user deleted, moved or renamed is.
     A file that holds an `<artifact` tag goes unsent to a Design turn: given back, it would be cut.
     - `tests/byok_pages.rs::a_page_changed_by_hand_since_the_last_turn_is_sent_as_it_is_now`,
       `::a_page_that_cannot_be_sent_is_never_replaced`, `::a_page_and_its_stylesheet_are_replaced_together`,
