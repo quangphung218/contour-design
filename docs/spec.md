@@ -166,7 +166,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   | Text, thinking | `text_delta`, `thinking_start`, `thinking_delta`, `thinking_tokens` |
   | Tool | `tool_use` (id, name, input), `tool_result` (toolUseId, content, isError), `tool_input_delta`/`_target`/`_progress`, `tool_in_flight` (live only, not persisted) |
   | Cost | `usage` (token, cost, stopReason), `request_usage` |
-  | Daemon-generated | `conversation_title`, `next_steps`, `artifact_focus`, `artifact` (for the plain runtime); the original's `live_artifact*` (removed in Contour, decision #15) |
+  | Daemon-generated | `files_not_sent` (files with path and reason, more; API-key runs, before the answer), `conversation_title`, `next_steps`, `artifact_focus`, `artifact` (for the plain runtime); the original's `live_artifact*` (removed in Contour, decision #15) |
   | Guards | `tool_loop`, `fabricated_role_marker`, `raw` (unparseable line, length-capped) |
 
 - **Replay and reconnect** [S `runtimes/runs.ts:727, 1485–2000`]:
@@ -333,6 +333,8 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
     - The chat hides the block. When the host writes no file for it, the chat offers its code in a closed row.
     - A BYOK request holds the current page from the disk, once, framed as data. A later turn sends the file the last answer wrote, whatever its name. A page over 200,000 bytes, or one that cannot be read, stops a Design turn that would replace it. Any other such page is named as not shown.
     - A CSS, SVG or Markdown file that the message names or attaches is sent in the same way. One request holds at most five files and 300,000 bytes; the first file always goes. When several folders have a file of the name, each one is sent with its path. The files of earlier messages are sent too, back to the last answer that wrote a file. A file that holds `<artifact` or `</artifact` is not sent to a Design turn: an answer that gives it back would end at that tag.
+    - Any other text file that the message names or attaches (`.txt`, `.csv`, `.js`) is sent to read only. It has the same frame and shares the limits. The host knows a text file by its bytes: UTF-8 with no NUL. The files that the turn can replace go first: what the user gave, then what the last answer wrote. When the message names the page to change, the other pages of that answer go last. No answer writes such a file, and a block called as one fails the turn. A hidden file is sent only when the user attaches it, and never from a folder that the user opened.
+    - Before the answer, the chat names each file that the request does not hold, with the reason (event `files_not_sent`). A file of an earlier message is named once.
     - A block replaces a file only when its identifier is the one that the request gave, or the path of the file. The host compares the names as the answer wrote them, not the file names made from them.
     - A block that can mean an existing file in another way fails the turn, and the message names the file. Examples are a title, another spelling, a second block for the same file, and the path of a file that was not sent. Just the name of a file in a folder is such a case when the user gave the file. When the answer also holds a block for that file, the other block is a new page.
     - Every other block is a new file. When its file name exists, it gets a number.

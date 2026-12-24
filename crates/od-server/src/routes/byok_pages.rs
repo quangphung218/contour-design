@@ -1,40 +1,45 @@
 //! The pages an API-key turn sends (#659). Its model has no file tools and
 //! answers with a whole page, so the request holds the page as it is on
 //! the disk now: one opened with the folder, made by another agent, or
-//! changed by hand since the last turn.
+//! changed by hand since the last turn. It also holds the text of the other
+//! files the user gives (#690: `.txt`, `.csv`, `.js`…), to read only.
 
-use od_content::prompt::{SaidPage, ShownPage, TakenName};
-use od_contracts::artifact::{
-    Block, block_extension, blocks, holds_tag, identifier_for, may_name_a_file,
-};
+use od_content::prompt::{SaidPage, ShownPage, ShownText, TakenName};
+use od_contracts::artifact::{Block, block_extension, blocks, holds_tag, identifier_for};
 use od_contracts::{
-    ChatRequest, CheckpointState, Message, MessageRole, PAGE_HOLDS_TAG_CODE, PAGES_TOO_LARGE_CODE,
-    RunStatus, name_key,
+    AgentEvent, ChatRequest, CheckpointState, FileNotSent, Message, MessageRole, NotSentReason,
+    PAGE_HOLDS_TAG_CODE, PAGE_TOO_LARGE_CODE, PAGES_TOO_LARGE_CODE, RunStatus, name_key,
 };
 use od_runtime::pages::{
     MAX_FILES, MAX_PAGE_BYTES, PageRead, PageRefusal, Pages, SentPage, SharedName, UnsentPage,
-    block_files, has_identifier, name_of, read_page,
+    has_identifier, name_of, project_files, read_page, read_text, starts_binary,
 };
 use od_store::Store;
 use od_store::files::ProjectRoot;
-use od_store::paths::{as_on_disk, is_html_name, validate_project_path};
+use od_store::paths::{as_on_disk, assert_visible_for_import, is_html_name, validate_project_path};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// Pages in one request; the rest are named as not shown.
+/// Files in one request; the rest are named as not shown.
 const MAX_PAGES: usize = 5;
 /// Their bytes together, past the first one.
 const MAX_BYTES: usize = 300_000;
 /// The text of earlier messages read for the files they name.
 const MAX_EARLIER_TEXT: usize = 50_000;
+/// The files the user is told were not sent; past it only their number. A
+/// name (`logo.png`) can fit thousands, and none past it is read.
+const MAX_LEFT_OUT: usize = 20;
 
 /// What one turn's request says of the project's pages.
 #[derive(Debug, Default)]
 pub(super) struct TurnPages {
     /// For the engine: what was sent, and whether the turn can start.
     pub pages: Pages,
-    /// Pages the request is about that it does not show.
+    /// Files no block can make, for the model to read (path, text). Not in
+    /// [`Pages::sent`]: no answer replaces one.
+    pub texts: Vec<(String, String)>,
+    /// Files the request is about that it does not show.
     pub not_shown: Vec<String>,
 }
 
@@ -47,6 +52,60 @@ impl TurnPages {
             text: &p.text,
         })
         .collect()
+    }
+
+    pub fn shown_texts(&self) -> Vec<ShownText<'_>> {
+        let texts = self.texts.iter();
+        texts.map(|(path, text)| ShownText { path, text }).collect()
+    }
+
+    /// The bytes of the files the request holds.
+    pub fn bytes(&self) -> usize {
+        let sent = self.pages.sent.iter().map(|p| p.text.len());
+        sent.chain(self.texts.iter().map(|(_, text)| text.len()))
+            .sum()
+    }
+
+    /// Whether the request holds as many files as it can.
+    fn is_full(&self) -> bool {
+        self.pages.sent.len() + self.texts.len() >= MAX_PAGES
+    }
+
+    /// Whether a file of `len` bytes goes beside those already sent; the
+    /// first one always does.
+    fn has_room(&self, len: usize) -> bool {
+        let first = self.pages.sent.is_empty() && self.texts.is_empty();
+        first || (!self.is_full() && self.bytes() + len <= MAX_BYTES)
+    }
+
+    /// Notes a file the user is told the model did not get.
+    fn tell(&mut self, path: String, reason: NotSentReason) {
+        if self.pages.left_out.len() < MAX_LEFT_OUT {
+            self.pages.left_out.push(FileNotSent { path, reason });
+        } else {
+            self.pages.left_out_more += 1;
+        }
+    }
+
+    /// Adds the text file `path`, or why it cannot go.
+    fn read_text(&mut self, root: &Path, path: &str) -> Result<(), NotSentReason> {
+        // Only its start is read: a name can fit thousands of files.
+        if starts_binary(root, path) {
+            return Err(NotSentReason::NotText);
+        }
+        if self.is_full() && can_go_alone(root, path) {
+            return Err(NotSentReason::NoRoom);
+        }
+        match read_text(root, path) {
+            PageRead::Text(text) if self.has_room(text.len()) => {
+                self.texts.push((path.to_owned(), text));
+                Ok(())
+            }
+            PageRead::Text(_) => Err(NotSentReason::NoRoom),
+            PageRead::NotText => Err(NotSentReason::NotText),
+            PageRead::TooLarge => Err(NotSentReason::TooLarge),
+            PageRead::Missing | PageRead::Unreadable => Err(NotSentReason::Unreadable),
+        }
     }
 
     /// The identifiers the answer must not give: which page they mean could
@@ -300,12 +359,33 @@ pub(super) fn for_turn(
 ) -> TurnPages {
     let mut out = TurnPages::default();
     out.pages.read_only = !writes;
-    let mut bytes = 0;
     let about = candidates(root, entry, req, prior, answers);
+    for path in about.lost {
+        out.tell(path, NotSentReason::Unreadable);
+    }
+    let told = told_before(prior);
+    let is_told = |path: &String, reason| {
+        about.given.contains(path)
+            || (about.earlier.contains(path)
+                && !told.iter().any(|f| f.path == *path && f.reason == reason))
+    };
     for path in about.files {
+        if block_extension(&path).is_none() {
+            out.pages.to_read.push(path.clone());
+            if let Err(reason) = out.read_text(&root.dir, &path) {
+                if is_told(&path, reason) {
+                    out.tell(path.clone(), reason);
+                }
+                out.not_shown.push(path);
+            }
+            continue;
+        }
         let replaced = about.replaced.contains(&path);
-        if out.pages.sent.len() == MAX_PAGES && !replaced && can_go_alone(&root.dir, &path) {
+        if out.is_full() && !replaced && can_go_alone(&root.dir, &path) {
             // Not read: a name can fit thousands of files.
+            if is_told(&path, NotSentReason::NoRoom) {
+                out.tell(path.clone(), NotSentReason::NoRoom);
+            }
             out.no_room(path, answers);
             continue;
         }
@@ -322,18 +402,28 @@ pub(super) fn for_turn(
             return out;
         }
         if let Some(refusal) = refusal {
+            let reason = match (&read, refusal.code) {
+                (PageRead::NotText, _) => NotSentReason::NotText,
+                (_, PAGE_TOO_LARGE_CODE) => NotSentReason::TooLarge,
+                (_, PAGE_HOLDS_TAG_CODE) => NotSentReason::HoldsTag,
+                _ => NotSentReason::Unreadable,
+            };
+            if is_told(&path, reason) {
+                out.tell(path, reason);
+            }
             out.unsent(refusal, answers);
             continue;
         }
         let PageRead::Text(text) = read else {
             continue;
         };
-        let room = out.pages.sent.len() < MAX_PAGES && bytes + text.len() <= MAX_BYTES;
-        if !out.pages.sent.is_empty() && !room {
+        if !out.has_room(text.len()) {
+            if is_told(&path, NotSentReason::NoRoom) {
+                out.tell(path.clone(), NotSentReason::NoRoom);
+            }
             out.no_room(path, answers);
             continue;
         }
-        bytes += text.len();
         let owner = about.owners.get(&name_of(&path)) == Some(&path);
         let earlier = earlier_block(answers, &path);
         out.pages.sent.push(SentPage {
@@ -360,6 +450,24 @@ pub(super) fn for_turn(
         out.pages.refused = unsent.find(|r| is_html_name(&r.path)).cloned();
     }
     out
+}
+
+/// The files the user was told of since an answer last wrote a file, as
+/// [`given_before`] gives them again: once is enough.
+fn told_before(prior: &[Message]) -> Vec<FileNotSent> {
+    let events = prior
+        .iter()
+        .rev()
+        .take_while(|m| !m.events.iter().any(|e| e["type"] == "tool_use"))
+        .flat_map(|m| &m.events)
+        .filter(|e| e["type"] == "files_not_sent");
+    events
+        .filter_map(|e| serde_json::from_value(e.clone()).ok())
+        .flat_map(|e| match e {
+            AgentEvent::FilesNotSent { files, .. } => files,
+            _ => Vec::new(),
+        })
+        .collect()
 }
 
 /// Whether `path` is a file small enough to be sent by itself.
@@ -393,6 +501,13 @@ struct About {
     owners: HashMap<String, String>,
     /// The names that mean several, or a page the user gave or a new one.
     shared: Vec<SharedName>,
+    /// What this turn gives: attached, commented on, named. The user is told
+    /// of each that does not go.
+    given: Vec<String>,
+    /// What an earlier turn gave, and the page meant: told of once.
+    earlier: Vec<String>,
+    /// Attached, and no file of the project the app shows.
+    lost: Vec<String>,
 }
 
 /// The files to send, first those the turn is about: the comments' pages,
@@ -403,6 +518,11 @@ struct About {
 /// answer last wrote a file ([`given_before`]: many of them must not take the
 /// room of these two), the other pages the latest answer wrote, the other
 /// attached files (nor must a large logo), the other files of earlier answers.
+///
+/// The files no block can make, those of this turn first, go after every
+/// file the turn may replace: with them the order is what the user gave, the
+/// stylesheets of the latest answer, its other pages. When the message names
+/// the page to change, those pages go after them.
 fn candidates(
     root: &ProjectRoot,
     entry: Option<&str>,
@@ -417,16 +537,33 @@ fn candidates(
     };
     let page = |raw: &str| there(raw).filter(|rel| is_html_name(rel));
     let file = |raw: &str| there(raw).filter(|rel| block_extension(rel).is_some());
+    // The app shows no hidden file of a folder the user opened.
+    let text = |raw: &str| {
+        there(raw).filter(|rel| {
+            block_extension(rel).is_none() && assert_visible_for_import(rel, root.imported).is_ok()
+        })
+    };
     let comments = req.comment_attachments.iter();
     let commented: Vec<String> = comments.filter_map(|c| file(&c.file_path)).collect();
-    let attached = req.attachments.iter().filter_map(|a| file(a));
+    let images = req.comment_attachments.iter().flat_map(|c| &c.images);
+    let attachments: Vec<&String> = req.attachments.iter().chain(images).collect();
+    let attached = attachments.iter().filter_map(|a| file(a));
     let (attached, beside): (Vec<String>, Vec<String>) = attached.partition(|a| is_html_name(a));
     let named = named(&root.dir, &req.message);
+    let mut texts: Vec<String> = attachments.iter().filter_map(|a| text(a)).collect();
+    texts.extend(named.texts);
+    let lost = attachments
+        .iter()
+        .filter(|a| file(a).is_none() && text(a).is_none());
+    let lost: Vec<String> = lost.map(|a| (*a).clone()).collect();
     let (html, others): (Vec<String>, Vec<String>) =
         named.pages.into_iter().partition(|p| is_html_name(p));
-    let (text, raw) = given_before(prior);
-    let mut before: Vec<String> = raw.into_iter().filter_map(file).collect();
-    before.extend(self::named(&root.dir, &text).pages);
+    let (said, raw) = given_before(prior);
+    let mut before: Vec<String> = raw.iter().filter_map(|a| file(a)).collect();
+    let mut texts_before: Vec<String> = raw.iter().filter_map(|a| text(a)).collect();
+    let named_before = self::named(&root.dir, &said);
+    before.extend(named_before.pages);
+    texts_before.extend(named_before.texts);
     let shown = last_said(prior);
     let (asked, before): (Vec<String>, Vec<String>) = before
         .into_iter()
@@ -468,10 +605,35 @@ fn candidates(
     .cloned()
     .collect();
     let work = meant.first().cloned();
-    let (latest, cover) = meant.split_at(wrote);
+    let (written, cover) = meant.split_at(wrote);
     let project = cover.first().cloned();
-    let tiers = [given, latest.to_vec(), cover.to_vec()];
+    let page_named = !commented.is_empty() || !html.is_empty();
+    let now = [&commented, &attached, &html, &others, &beside, &texts];
+    let now: Vec<String> = now.into_iter().flatten().cloned().collect();
+    let earlier = [&asked, &before, &texts_before].into_iter().flatten();
+    let earlier: Vec<String> = earlier.chain(&work).cloned().collect();
+    let tiers = [given, written.to_vec(), cover.to_vec()];
     let rest = answers.iter().filter_map(|a| file(&a.path));
+    let others_after: Vec<String> = if texts.is_empty() && texts_before.is_empty() {
+        [before, meant, beside].concat()
+    } else {
+        // What the answer may replace: one left out would have the whole
+        // answer refused. The latest answer's other pages only when the
+        // message says no page.
+        let last = answers.first().map(|a| a.message.as_str());
+        let of_last = answers.iter().filter(|a| {
+            let from = Some(a.message.as_str());
+            from == last || from == latest
+        });
+        let styles = of_last.filter_map(|a| file(&a.path));
+        let styles: Vec<String> = styles.filter(|p| !is_html_name(p)).collect();
+        let (first, after) = if page_named {
+            (Vec::new(), meant)
+        } else {
+            (meant, Vec::new())
+        };
+        [before, beside, styles, first, texts, texts_before, after].concat()
+    };
     let mut files: Vec<String> = Vec::new();
     for rel in commented
         .into_iter()
@@ -481,9 +643,7 @@ fn candidates(
         .chain(asked)
         .chain(work.clone())
         .chain(project)
-        .chain(before)
-        .chain(meant)
-        .chain(beside)
+        .chain(others_after)
         .chain(rest)
     {
         if !files.contains(&rel) {
@@ -505,6 +665,9 @@ fn candidates(
         new: named.new,
         owners,
         shared,
+        given: now,
+        earlier,
+        lost,
     }
 }
 
@@ -604,23 +767,35 @@ fn names(files: &[String], tiers: &[Vec<String>]) -> (HashMap<String, String>, V
 /// The files a message names.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Named {
-    /// Those of the project, in the message's order.
+    /// Those of the project a block can replace, in the message's order.
     pages: Vec<String>,
+    /// The others, in that order.
+    texts: Vec<String>,
     /// It names a file that is not there (one to make).
     new: bool,
 }
 
-/// The files `message` names, of those a block can replace: by path
+/// The files `message` names, of those the project shows: by path
 /// (`site/About Us.html`), or by the end of the path (`About Us.html`) when
 /// no file is at just that place; then every file it fits is named
 /// (`en/about.html` and `vi/about.html` for `about.html`). Names are
-/// compared as the disk does ([`name_key`]), the longest first.
+/// compared as the disk does ([`name_key`]), the longest first. A file with
+/// no extension (`LICENSE`) is named only as `@LICENSE` or in backticks:
+/// else it is a word.
 fn named(root: &Path, message: &str) -> Named {
-    if !may_name_a_file(message) {
+    let mut text = name_key(message);
+    let dots = text.match_indices('.');
+    let extensions: HashSet<String> = dots
+        .map(|(at, _)| ascii_word(&text[at + 1..]).to_owned())
+        .filter(|ext| !ext.is_empty())
+        .collect();
+    let marked = text.contains(['@', '`']);
+    if extensions.is_empty() && !marked {
         return Named::default();
     }
-    let mut text = name_key(message);
-    let files = block_files(root, MAX_FILES);
+    let mut files = project_files(root, MAX_FILES);
+    // Most names are left out here, before each is looked for in the text.
+    files.retain(|f| extension_word(f).map_or(marked, |ext| extensions.contains(&ext)));
     let mut keys: Vec<(String, Vec<&String>)> =
         files.iter().map(|f| (name_key(f), vec![f])).collect();
     let whole: HashSet<String> = keys.iter().map(|(key, _)| key.clone()).collect();
@@ -648,7 +823,8 @@ fn named(root: &Path, message: &str) -> Named {
     });
     let mut found: Vec<(usize, usize, &String)> = Vec::new();
     for (key, of) in keys {
-        while let Some(at) = find_name(&text, &key) {
+        let bare = extension_word(&key).is_none();
+        while let Some(at) = find_name(&text, &key, bare) {
             text.replace_range(at..at + key.len(), &" ".repeat(key.len()));
             found.extend(of.iter().enumerate().map(|(n, f)| (at, n, *f)));
         }
@@ -656,8 +832,13 @@ fn named(root: &Path, message: &str) -> Named {
     found.sort();
     let mut out = Named::default();
     for (_, _, f) in found {
-        if !out.pages.contains(f) {
-            out.pages.push(f.clone());
+        let of = if block_extension(f).is_some() {
+            &mut out.pages
+        } else {
+            &mut out.texts
+        };
+        if !of.contains(f) {
+            of.push(f.clone());
         }
     }
     let split = |c: char| {
@@ -672,6 +853,20 @@ fn named(root: &Path, message: &str) -> Named {
             && validate_project_path(word).is_ok()
     });
     out
+}
+
+/// The ASCII letters and digits `text` starts with.
+fn ascii_word(text: &str) -> &str {
+    let end = text.find(|c: char| !c.is_ascii_alphanumeric());
+    &text[..end.unwrap_or(text.len())]
+}
+
+/// The start of the extension of `path`, as [`name_key`] spells it; `None`
+/// when it has none.
+fn extension_word(path: &str) -> Option<String> {
+    let (_, ext) = file_name(path).rsplit_once('.')?;
+    let word = ascii_word(ext).to_ascii_lowercase();
+    (!word.is_empty()).then_some(word)
 }
 
 /// `word` without what a script with no spaces writes right after the
@@ -696,14 +891,16 @@ fn is_word_letter(c: char) -> bool {
 }
 
 /// Where `text` holds `key` as a whole name, not as the end or the start of
-/// a longer one (`about.html` in `site/about.html`, `x.html.bak`).
-fn find_name(text: &str, key: &str) -> Option<usize> {
+/// a longer one (`about.html` in `site/about.html`, `x.html.bak`); a `bare`
+/// one only right after `@` or a backtick.
+fn find_name(text: &str, key: &str, bare: bool) -> Option<usize> {
     text.match_indices(key).map(|(at, _)| at).find(|at| {
         let before = &text[..*at];
         let before = before.strip_suffix("./").unwrap_or(before);
         let after = &text[at + key.len()..];
         let after = after.strip_prefix('.').unwrap_or(after);
         !before.ends_with(is_word_letter)
+            && (!bare || before.ends_with(['@', '`']))
             && !after.starts_with(|c| is_word_letter(c) && !"./".contains(c))
     })
 }
@@ -1091,11 +1288,11 @@ mod tests {
         ]);
         assert_eq!(named(&root.dir, "about.html").pages, ["a/about.html"]);
         assert_eq!(
-            block_files(&root.dir, MAX_FILES),
+            project_files(&root.dir, MAX_FILES),
             ["a/about.html", "a/b/deep.html"]
         );
         // The top holds three entries, `a` two.
-        assert_eq!(block_files(&root.dir, 5), ["a/about.html"]);
+        assert_eq!(project_files(&root.dir, 5), ["a/about.html"]);
     }
 
     /// A name several folders have: each page goes with its path and an
@@ -1645,5 +1842,186 @@ mod tests {
         assert!(sent(&[said_with("a", limit + 1)], 0).is_empty());
         let many: Vec<Message> = (0..7).map(|n| said_with(&format!("p{n}"), 9)).collect();
         assert_eq!(sent(&many, 0).len(), MAX_PAGES);
+    }
+
+    /// What a turn sends: pages, texts, and what the user is told.
+    fn all(root: &ProjectRoot, req: &ChatRequest, answers: &[Answer]) -> [Vec<String>; 3] {
+        let got = for_turn(root, None, req, &[], answers, true);
+        assert_eq!(got.pages.refused, None);
+        let pages = got.pages.sent.into_iter().map(|p| p.path);
+        let texts = got.texts.into_iter().map(|(path, _)| path);
+        let left = got.pages.left_out.into_iter();
+        [
+            pages.collect(),
+            texts.collect(),
+            left.map(|f| format!("{} {:?}", f.path, f.reason)).collect(),
+        ]
+    }
+
+    /// The files a turn may replace come first, within the limits all files
+    /// share: many texts never push one out, nor do pages nobody spoke of
+    /// push out a text.
+    #[test]
+    fn a_text_never_takes_the_place_of_a_page_to_replace() {
+        let texts = ["1.txt", "2.txt", "3.txt", "4.txt", "5.txt"];
+        let mut files: Vec<(&str, &str)> = texts.map(|t| (t, "x")).to_vec();
+        files.extend([("index.html", "x"), ("about.html", "x"), ("a.css", "a{}")]);
+        let (_tmp, small) = root(&files);
+        let mut req = asks("make about.html as these say");
+        req.attachments = texts.iter().map(|t| (*t).to_owned()).collect();
+        req.attachments.push("a.css".into());
+        let [pages, sent, left] = all(&small, &req, &[]);
+        assert_eq!(pages, ["about.html", "index.html", "a.css"]);
+        assert_eq!(sent, ["1.txt", "2.txt"]);
+        assert_eq!(left, ["3.txt NoRoom", "4.txt NoRoom", "5.txt NoRoom"]);
+
+        // So do the files the latest answer wrote, its stylesheet with them:
+        // an answer that changes one not sent would be refused whole.
+        let wrote = |names: &[&str]| -> Vec<Answer> {
+            let answer = |name: &&str| Answer {
+                message: "m1".into(),
+                block: (*name).into(),
+                label: stem(name).into(),
+                path: (*name).into(),
+            };
+            names.iter().map(answer).collect()
+        };
+        let mut req = asks("change the colours as these say");
+        req.attachments = texts[..4].iter().map(|t| (*t).to_owned()).collect();
+        let [pages, sent, left] = all(&small, &req, &wrote(&["index.html", "a.css"]));
+        assert_eq!(pages, ["index.html", "a.css"]);
+        assert_eq!((sent.len(), left), (3, vec!["4.txt NoRoom".to_owned()]));
+
+        // It wrote five pages: a text goes once the message names the page.
+        let names = ["index.html", "b.html", "c.html", "d.html", "e.html"];
+        let mut files: Vec<(&str, &str)> = names.map(|f| (f, "x")).to_vec();
+        files.push(("notes.txt", "x"));
+        let (_tmp, site) = root(&files);
+        let [pages, _, left] = all(&site, &asks("put notes.txt on the page"), &wrote(&names));
+        assert_eq!(
+            (pages.len(), left),
+            (5, vec!["notes.txt NoRoom".to_owned()])
+        );
+        let named = asks("put notes.txt on b.html");
+        let [pages, sent, _] = all(&site, &named, &wrote(&names));
+        assert_eq!((&*pages[0], pages.len(), sent.len()), ("b.html", 4, 1));
+
+        // An image past the last place is no text: fewer files would not help.
+        std::fs::write(small.dir.join("logo.png"), "\0").unwrap();
+        req.attachments = texts.iter().map(|t| (*t).to_owned()).collect();
+        req.attachments.push("logo.png".into());
+        let left = &all(&small, &req, &[])[2];
+        assert_eq!(left.last().unwrap(), "logo.png NotText");
+
+        // By bytes too, and the advice of the notice works.
+        let page = "x".repeat(160_000);
+        let (_tmp, large) = root(&[("index.html", &page), ("a.txt", &page), ("b.txt", "x")]);
+        let [pages, sent, left] = all(&large, &asks("use a.txt and b.txt"), &[]);
+        assert_eq!(pages, ["index.html"]);
+        assert_eq!(
+            (sent, left),
+            (vec!["b.txt".to_owned()], vec!["a.txt NoRoom".to_owned()])
+        );
+    }
+
+    /// Images take no place, and a name thousands of files have is told of
+    /// in a few lines.
+    #[test]
+    fn a_file_left_out_takes_no_place() {
+        let names: Vec<String> = (0..30).map(|n| format!("d{n}/logo.png")).collect();
+        let mut files: Vec<(&str, &str)> = names.iter().map(|n| (&**n, "\0")).collect();
+        files.push(("z/notes.txt", "x"));
+        let (_tmp, root) = root(&files);
+        let mut req = asks("logo.png");
+        req.message = "logo.png z/notes.txt".into();
+        let got = for_turn(&root, None, &req, &[], &[], true);
+        assert_eq!(got.texts.len(), 1);
+        assert_eq!(
+            (got.pages.left_out.len(), got.pages.left_out_more),
+            (20, 10)
+        );
+        assert_eq!(got.not_shown.len(), 30);
+        assert!(
+            got.pages
+                .left_out
+                .iter()
+                .all(|f| f.reason == NotSentReason::NotText)
+        );
+    }
+
+    /// Any page the user gave or means that does not go is told of too.
+    #[test]
+    fn a_page_that_does_not_go_is_told_of() {
+        let big = "x".repeat(200_001);
+        let tag = "<p></artifact></p>";
+        let (_tmp, root) = root(&[("index.html", "x"), ("big.html", &big), ("tag.html", tag)]);
+        let [_, _, left] = all(&root, &asks("index.html like big.html and tag.html"), &[]);
+        assert_eq!(left, ["big.html TooLarge", "tag.html HoldsTag"]);
+        std::fs::write(root.dir.join("index.html"), &big).unwrap();
+        let got = for_turn(&root, None, &asks("what is it?"), &[], &[], false);
+        assert_eq!(got.pages.left_out[0].path, "index.html");
+        // Told once, while nothing changed.
+        let mut earlier = user("what is it?", &[]);
+        earlier.events = vec![serde_json::to_value(got.pages.notice().unwrap()).unwrap()];
+        let got = for_turn(&root, None, &asks("and now?"), &[earlier], &[], false);
+        assert_eq!(got.pages.left_out, []);
+        // The run that is refused says why itself.
+        let mut darker = asks("darker");
+        darker.attachments = vec!["gone.txt".into()];
+        let got = for_turn(&root, None, &darker, &[], &[], true).pages;
+        assert_eq!((got.left_out.len(), got.refused.is_some()), (1, true));
+        assert_eq!(got.notice(), None);
+    }
+
+    /// Names in the message, of files no block can make: whole, in any folder,
+    /// in scripts with no spaces; a word is no file name.
+    #[test]
+    fn a_text_is_named_as_a_page_is() {
+        let (_tmp, root) = root(&[
+            ("src/App.js", "x"),
+            ("content", "x"),
+            ("LICENSE", "x"),
+            ("D\u{1eef} li\u{1ec7}u.csv", "x"),
+            ("next.json", "x"),
+        ]);
+        let texts = |message: &str| named(&root.dir, message).texts;
+        for (ask, want) in [
+            ("change app.js, please", "src/App.js"),
+            ("@src/App.js", "src/App.js"),
+            ("把app.js改成黑色", "src/App.js"),
+            (
+                "d\u{f9}ng d\u{1eef} li\u{1ec7}u.csv.",
+                "D\u{1eef} li\u{1ec7}u.csv",
+            ),
+            ("show `LICENSE`", "LICENSE"),
+            ("@content", "content"),
+            ("change the content of `next.json`", "next.json"),
+        ] {
+            assert_eq!(texts(ask), [want], "{ask}");
+        }
+        for ask in [
+            "change the content.",
+            "myapp.js",
+            "app.jsx",
+            "next.js",
+            "LICENSE",
+            "v1.2",
+        ] {
+            assert_eq!(texts(ask), [""; 0], "{ask}");
+        }
+        assert!(!named(&root.dir, "make data.json").new, "no page to make");
+    }
+
+    /// The app shows no hidden file of a folder the user opened, so none is
+    /// sent; one of a project it made is, when attached.
+    #[test]
+    fn a_hidden_file_of_an_opened_folder_is_never_sent() {
+        let (_tmp, mut root) = root(&[(".env", "KEY=1"), ("index.html", "x")]);
+        let mut req = asks("use it");
+        req.attachments = vec![".env".into()];
+        assert_eq!(all(&root, &req, &[])[1], [".env"]);
+        root.imported = true;
+        let [_, sent, left] = all(&root, &req, &[]);
+        assert_eq!((sent.len(), left), (0, vec![".env Unreadable".to_owned()]));
     }
 }

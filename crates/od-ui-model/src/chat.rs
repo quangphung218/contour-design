@@ -87,6 +87,8 @@ pub enum Block {
     Error(String),
     /// A message the user pushed into the running turn (steer).
     Steered(String),
+    /// The files the model was not sent, one line for each cause (#690).
+    NotSent(Vec<String>),
 }
 
 impl Block {
@@ -323,7 +325,8 @@ impl AssistantTurn {
                 turn.apply(RunFrame::Agent(ev));
             }
         }
-        if turn.blocks.is_empty() && !msg.content.is_empty() {
+        let said = |b: &Block| !matches!(b, Block::NotSent(_));
+        if !turn.blocks.iter().any(said) && !msg.content.is_empty() {
             turn.blocks.push(Block::Text(msg.content.clone()));
         }
         turn.state = msg.run_status.map_or(TurnState::Succeeded, TurnState::from);
@@ -478,6 +481,10 @@ impl AssistantTurn {
                     path,
                     bytes,
                 });
+            }
+            AgentEvent::FilesNotSent { files, more } => {
+                self.blocks
+                    .push(Block::NotSent(crate::events::not_sent_lines(&files, more)));
             }
             AgentEvent::Critique { report } => self.critique = Some(report),
             AgentEvent::NextSteps { suggestions } => self.suggestions = suggestions,
@@ -880,6 +887,41 @@ mod tests {
 
     fn agent(v: Value) -> RunFrame {
         decode_frame("agent", &v.to_string())
+    }
+
+    /// The files the model was not sent show live and in a stored turn, one
+    /// line for each cause, before the answer (#690).
+    #[test]
+    fn the_files_not_sent_are_named_with_their_cause() {
+        use crate::i18n::{T, tf};
+        let event = serde_json::json!({"type": "files_not_sent", "more": 3, "files": [
+            {"path": "a.png", "reason": "not_text"},
+            {"path": "b.txt", "reason": "too_large"},
+            {"path": "c.pdf", "reason": "not_text"},
+        ]});
+        let mut live = AssistantTurn::default();
+        live.apply(RunFrame::Agent(
+            serde_json::from_value(event.clone()).unwrap(),
+        ));
+        let [Block::NotSent(lines)] = &live.blocks[..] else {
+            panic!("{:?}", live.blocks);
+        };
+        assert_eq!(
+            lines[..],
+            [
+                tf(T::FilesNotText, &["a.png, c.pdf"]),
+                tf(T::FilesTooLarge, &["b.txt +3"]),
+            ]
+        );
+        // A stored turn whose text has no event of its own still shows it.
+        let stored: Message = serde_json::from_value(serde_json::json!({
+            "id": "m", "conversationId": "c", "role": "assistant", "content": "Done.",
+            "events": [event], "position": 1, "createdAt": 1,
+        }))
+        .unwrap();
+        let turn = AssistantTurn::from_stored(&stored);
+        assert_eq!(turn.blocks[0], live.blocks[0]);
+        assert_eq!(turn.blocks[1], Block::Text("Done.".into()));
     }
 
     #[test]

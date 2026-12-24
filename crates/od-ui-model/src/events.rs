@@ -7,8 +7,8 @@ use serde::Deserialize;
 
 pub use od_contracts::{
     AgentEvent, AgentInfo, AgentsResponse, ChatRequest, ConversationsResponse, CreateRunResponse,
-    FailureCategory, Message, MessageRole, MessagesResponse, RunEndPayload, RunErrorPayload,
-    RunStartPayload, RunStatus,
+    FailureCategory, FileNotSent, Message, MessageRole, MessagesResponse, NotSentReason,
+    RunEndPayload, RunErrorPayload, RunStartPayload, RunStatus,
 };
 
 /// One decoded SSE frame of `GET /api/runs/:id/events`.
@@ -72,6 +72,36 @@ fn error_text(code: Option<&str>, params: &[String], message: String) -> String 
         Some(od_contracts::PAGE_NOT_SENT_CODE) => page(T::RunPageNotSent),
         _ => message,
     }
+}
+
+/// What the user reads of the files a request did not hold: one line for
+/// each cause, in the order the causes come up. `more` are not named.
+#[must_use]
+pub fn not_sent_lines(files: &[FileNotSent], more: usize) -> Vec<String> {
+    use crate::i18n::{T, tf};
+    let mut causes: Vec<(NotSentReason, Vec<&str>)> = Vec::new();
+    for f in files {
+        match causes.iter_mut().find(|(reason, _)| *reason == f.reason) {
+            Some((_, paths)) => paths.push(&f.path),
+            None => causes.push((f.reason, vec![&f.path])),
+        }
+    }
+    let last = causes.len().saturating_sub(1);
+    let line = |(at, (reason, paths)): (usize, (NotSentReason, Vec<&str>))| {
+        let mut names = paths.join(", ");
+        if more > 0 && at == last {
+            names.push_str(&format!(" +{more}"));
+        }
+        let key = match reason {
+            NotSentReason::NotText => T::FilesNotText,
+            NotSentReason::TooLarge => T::FilesTooLarge,
+            NotSentReason::NoRoom => T::FilesNoRoom,
+            NotSentReason::Unreadable => T::FilesNotReadable,
+            NotSentReason::HoldsTag => T::FilesHoldTag,
+        };
+        tf(key, &[&names])
+    };
+    causes.into_iter().enumerate().map(line).collect()
 }
 
 /// The error a run ended with, as the chat shows it. None for a run

@@ -713,6 +713,10 @@ impl RunEngine {
                 resumed: spec.resume_session_id.is_some(),
             },
         );
+        // Once, not in each attempt: a retry sends the same files.
+        if let Some(notice) = spec.pages.notice().filter(|_| is_byok) {
+            run.emit_json(sse::AGENT, &notice);
+        }
         let bin = match bin {
             Some(bin) => bin,
             None if is_byok => PathBuf::new(),

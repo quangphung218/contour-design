@@ -349,6 +349,18 @@ pub fn end_artifact_paths(sse: &str) -> Vec<String> {
         .collect()
 }
 
+/// The files an API-key model did not get (#690): the `files` (path and
+/// reason) and `more` of the run's `files_not_sent` event.
+#[must_use]
+pub fn files_not_sent(sse: &str) -> Option<Value> {
+    let mut agent = sse_blocks(sse)
+        .filter(|(event, _)| *event == "agent")
+        .filter_map(|(_, data)| serde_json::from_str::<Value>(&data).ok());
+    let mut event = agent.find(|v| v["type"] == "files_not_sent")?;
+    event.as_object_mut()?.remove("type");
+    Some(event)
+}
+
 /// Concatenates `text_delta` text from SSE `agent` events, without the
 /// turn's `<od-next>` follow-up markers (protocol, not prose).
 #[must_use]
@@ -387,6 +399,15 @@ mod tests {
     fn joins_text_deltas() {
         let sse = "id: 1\nevent: start\ndata: {}\n\nid: 2\nevent: agent\ndata: {\"type\":\"text_delta\",\"delta\":\"Hel\"}\n\nevent: agent\ndata: {\"type\":\"tool_use\"}\n\nevent: agent\ndata: {\"type\":\"text_delta\",\"text\":\"lo\"}\n\n";
         assert_eq!(agent_text(sse), "Hello");
+    }
+
+    #[test]
+    fn reads_the_files_the_model_did_not_get() {
+        let sse = "event: agent\ndata: {\"type\":\"files_not_sent\",\"files\":[{\"path\":\"a.png\",\"reason\":\"not_text\"}]}\n\nevent: agent\ndata: {\"type\":\"text_delta\",\"delta\":\"Hi\"}\n\n";
+        let files = serde_json::json!({"files": [{"path": "a.png", "reason": "not_text"}]});
+        assert_eq!(files_not_sent(sse), Some(files));
+        assert_eq!(files_not_sent("event: agent\ndata: {}\n\n"), None);
+        assert_eq!(agent_text(sse), "Hi");
     }
 
     #[test]
