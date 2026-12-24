@@ -285,7 +285,7 @@ Use this table to select a check:
 
 | Check | When | What it runs |
 |---|---|---|
-| `make quick` | after each change while you work | fmt, then clippy and tests of the crates you changed and the workspace crates that depend on them directly; aim: under 4 minutes |
+| `make quick` | after each change while you work | fmt, then clippy and tests of the crates you changed and the workspace crates that depend on them directly, and the source guards of other crates (tests that scan all crate sources); aim: under 5 minutes |
 | `make check` | before you ask for review, and before every push | every crate: fmt, clippy, all tests, script tests, licences |
 | `make e2e` | you changed the UI (`crates/od-ui`), the daemon's HTTP API, the preview bridge or content the UI shows | Playwright, about 13 minutes |
 | `make ci` | before review on macOS, where pull request CI runs only a light test job | everything CI runs, in its order |

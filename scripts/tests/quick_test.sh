@@ -69,6 +69,18 @@ expect_ci "ci: the workflow and scripts select no crate" \
   "packages= | doc-packages= | guards= | macos-packages=" .github/workflows/ci.yml scripts/quick.sh Makefile
 expect_ci "ci: Cargo.lock selects every crate" "packages=* | doc-packages=* | guards= | macos-packages=*" Cargo.lock crates/od-ui/src/app.rs
 expect_ci "ci: the nextest config selects every crate" "packages=* | doc-packages=* | guards= | macos-packages=*" .config/nextest.toml
+# --guards: what make quick runs beside its crates. Its list of crates is
+# shorter than CI's, so it can hold a guard that CI runs with a crate.
+expect_guards() {
+  local name="$1" want="$2" got
+  shift 2
+  got="$("$script" --guards "$@" | tr '\n' ' ' | sed 's/ $//')"
+  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name"; echo "     want: $want"; echo "     got:  $got"; failures=$((failures + 1)); fi
+}
+expect_guards "guards: a UI change runs every source guard" "$guards" crates/od-ui/src/app.rs
+expect_guards "guards: not those of a crate that is tested whole" "od-store:name_key od-store:list_files_sites od-mcp:stdio_entry" crates/od-server/src/lib.rs
+expect_guards "guards: none without a .rs file" "" content/skills/a/SKILL.md README.md
+expect_guards "guards: none when every crate is tested" "" Cargo.lock crates/od-ui/src/app.rs
 # Without cargo, --ci fails (CI then runs everything) instead of printing an empty list.
 if PATH="/usr/bin:/bin" CARGO_HOME=/nonexistent RUSTUP_HOME=/nonexistent "$script" --ci crates/od-ui/src/app.rs > /dev/null 2>&1; then
   echo "FAIL ci: --ci fails when cargo cannot read the workspace"; failures=$((failures + 1))
