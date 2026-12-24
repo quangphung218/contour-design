@@ -49,8 +49,9 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
         "app/preview_tools.rs",
         "page_left",
         1,
-        "once per text typed in a page that went, as in `tools_ready`: at most one timer of 700 ms \
-         at a time",
+        "each time a page edit mode was on in goes, a text typed or not: one wait of LATE_TEXT_MS \
+         (100 ms) for its last messages, then at most one timer of 700 ms (`holds_reload`) as the \
+         texts are told written",
     ),
 ];
 
@@ -59,7 +60,7 @@ const WAITS: &[&str] = &["TimeoutFuture", "future::sleep"];
 
 /// `src` with comments and the insides of string and char literals
 /// blanked out (same length, newlines kept).
-fn code(src: &str) -> String {
+pub fn code(src: &str) -> String {
     let b = src.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -154,7 +155,7 @@ fn is_ident(c: u8) -> bool {
 }
 
 /// The start of every whole word `w` in `s`.
-fn words<'a>(s: &'a str, w: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub fn words<'a>(s: &'a str, w: &'a str) -> impl Iterator<Item = usize> + 'a {
     s.match_indices(w).map(|(i, _)| i).filter(move |&i| {
         let b = s.as_bytes();
         (i == 0 || !is_ident(b[i - 1])) && b.get(i + w.len()).is_none_or(|&c| !is_ident(c))
@@ -162,7 +163,7 @@ fn words<'a>(s: &'a str, w: &'a str) -> impl Iterator<Item = usize> + 'a {
 }
 
 /// The end (index after the `}`) of the block opened at `open`.
-fn block_end(s: &str, open: usize) -> usize {
+pub fn block_end(s: &str, open: usize) -> usize {
     let mut depth = 0;
     for (i, c) in s.bytes().enumerate().skip(open) {
         match c {
@@ -217,7 +218,7 @@ fn line_of(s: &str, at: usize) -> &str {
 }
 
 /// The name of the last `fn` declared before `at`.
-fn enclosing_fn(s: &str, at: usize) -> String {
+pub fn enclosing_fn(s: &str, at: usize) -> String {
     words(&s[..at], "fn")
         .last()
         .map(|i| {

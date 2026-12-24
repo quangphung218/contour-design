@@ -25,4 +25,5 @@ mod prepared_turns;
 mod task_kinds;
 mod timer_loops;
 mod tooltip_layer;
+mod typing_reads;
 mod ui_src;
