@@ -114,9 +114,13 @@ those tests' doc comments.
     Undo reads them first too (`manual_history`).
     Source writes and undos go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
     A failed write shows above what scrolls in the panel, and nothing may move Apply when a field loses the focus.
+    An element read again does not draw the panel anew (`../od-ui-studio/src/manual_edit.rs:Drawn`), and the focus
+    given back scrolls it only for the keyboard; Undo, Redo and Delete are beside what scrolls: else a press on one or
+    on Apply misses it.
     An element the source does not have (`ErrorCode::ElementNotInSource`, #692) is not typed in: the panel tells the
     bridge (`od:not-in-source`) once the first click was answered. Text typed before that is kept, with no Try again.
-    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "refocused", "small", "made"),
+    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "steady", "refocused", "nostep", "uploadfocus",
+      "leftplace", "small", "made"), `tests/typing_reads.rs` (scan),
       `../od-ui-studio/src/preview_tools.rs::the_last_texts_of_a_page_that_went_are_written_once`,
       `::a_load_stays_edited_once_the_mode_is_off`
 
