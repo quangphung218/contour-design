@@ -464,24 +464,37 @@ async fn quickest(limit: Duration, export: impl AsyncFn()) -> Duration {
 
 /// A picture asked for again before it came, each time: it never says that it
 /// has loaded. Each look at the page waited 5 s for that, and a still export
-/// looks more than once: 24 s, and 7 s without that wait.
+/// looks more than once. The page counts how often it asked during a look,
+/// so that the speed of the computer does not matter: about 15 times in 5 s,
+/// and 3 without that wait. It turns blue if every look was short, else red.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_picture_asked_for_again_and_again_is_not_waited_for() {
+    const SHORT: [u8; 3] = [0, 0, 200];
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let again = "let k = 0; const img = pic.appendChild(new Image());
+    // A look starts to listen for the picture's `load`, and asks for a frame
+    // once it is done with the pictures.
+    let again = "let k = 0, from = null, most = 0; const img = pic.appendChild(new Image());
+const listen = img.addEventListener, frame = window.requestAnimationFrame;
+img.addEventListener = (kind, f) => { if (kind === 'load') from = k; listen.call(img, kind, f); };
+window.requestAnimationFrame = (f) => {
+  if (from !== null) most = Math.max(most, k - from);
+  if (from !== null) document.body.style.background = most <= 6 ? 'rgb(0,0,200)' : 'rgb(200,0,0)';
+  from = null;
+  return frame(f);
+};
 const ask = () => { img.src = 'slow.png?t=' + k++; };
 onload = () => { ask(); setInterval(ask, 330); };";
     let (target, _) = film(dir.path(), 1, again);
-    let png = quickest(Duration::from_secs(12), async || {
-        let shot = renderer.capture_page(&target, CaptureOptions::default());
-        shot.await.unwrap();
-    });
-    let png = png.await;
-    assert!(png < Duration::from_secs(12), "PNG: {png:?}");
+    let shot = renderer
+        .capture_page(&target, CaptureOptions::default())
+        .await
+        .unwrap();
     renderer.close_browsers().await;
+    let blue = count(&shot.bytes, SHORT);
+    assert!(blue > 1_000, "a look waited for the picture: {blue}");
 }
 
 /// The frames of `film` that do not show their own picture (`seq/N.png`):
