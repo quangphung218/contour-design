@@ -16,7 +16,7 @@ set -uo pipefail
 base="$(git merge-base origin/main HEAD 2>/dev/null)" || exit 0
 changed="$(git -c core.quotepath=off diff --name-only --no-renames "$base" HEAD)"
 # touches REGEX: the branch changes a file matching REGEX.
-touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
+touches() { grep -qE "$1" <<< "$changed"; }
 
 # The commit, checked out alone; removed however the hook ends.
 top="$(git rev-parse --show-toplevel)" || exit 1

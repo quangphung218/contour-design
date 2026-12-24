@@ -85,7 +85,7 @@ version_only() {
       *) is_docs "$f" || { why "not version-only: $f changed"; return 1; } ;;
     esac
   done <<< "$files"
-  printf '%s\n' "$files" | grep -qx Cargo.toml || { why "not version-only: Cargo.toml unchanged"; return 1; }
+  grep -qx Cargo.toml <<< "$files" || { why "not version-only: Cargo.toml unchanged"; return 1; }
   show "$base" Cargo.toml base.toml && show "$head" Cargo.toml head.toml || return 1
   old="$(workspace_version "$work/base.toml")"
   new="$(workspace_version "$work/head.toml")"
@@ -99,7 +99,7 @@ version_only() {
   cmp -s "$work/want.toml" "$work/head.toml" || { why "not version-only: Cargo.toml changed beyond the version"; return 1; }
   # Cargo.lock: the base with each workspace package (no `source`) at the
   # old version moved to the new one.
-  if printf '%s\n' "$files" | grep -qx Cargo.lock; then
+  if grep -qx Cargo.lock <<< "$files"; then
     show "$base" Cargo.lock base.lock && show "$head" Cargo.lock head.lock || return 1
     awk -v old="$old" -v new="$new" '
       function flush() { if (n) { for (i = 1; i <= n; i++) { if (!src && i == vi) print "version = \"" new "\""; else print buf[i] } } n = 0; vi = 0; src = 0 }
@@ -135,7 +135,9 @@ while IFS= read -r f; do
       windows=true; why "windows: $f"
     elif [[ "$f" == *.rs ]]; then
       for rev in "$base" "$head"; do
-        if git show "$rev:$f" 2>/dev/null | grep -qE "$PLATFORM_CFG"; then
+        # Not `git show | grep -q`: grep stops reading at the first match, a
+        # large file ends git by SIGPIPE, and pipefail makes that "no match".
+        if git grep -qE "$PLATFORM_CFG" "$rev" -- ":(top,literal)$f" 2>/dev/null; then
           windows=true; why "windows: $f branches on the platform"; break
         fi
       done
