@@ -61,7 +61,8 @@
   const frames = new Map();
   const idles = new Map();
   const add = (map, id, delay) => {
-    const entry = { chain: current || { began: now(), grew: -Infinity }, first: !current, delay };
+    const chain = current || { began: now(), grew: -Infinity };
+    const entry = { chain, first: !current, delay };
     map.set(id, entry);
     return entry;
   };
@@ -117,14 +118,34 @@
     return Reflect.apply(listen, this === undefined ? window : this, arguments);
   } }.addEventListener;
 
+  // The page grows when it has more than it ever had. That is counted for
+  // what stays, not for each element: a clock or a table may make new
+  // elements at each beat, in the same place.
+  //
   // How much there is in `node`: elements, and letters. Digits are left out:
   // a clock or a counter is not a page that grows.
   const letters = (text) => text.replace(/[\d\s]+/g, '').length;
   const size = (node) => (node.nodeType === 1
     ? 1 + node.getElementsByTagName('*').length + letters(node.textContent)
     : node.nodeType === 3 ? letters(node.data) : 0);
-  // How much an attribute shows. What one element gains as another one loses
-  // it is no more on the page: a carousel moves its `active` class along.
+  // What scripts put in since the page was parsed, and the most that each
+  // element from before had: what is in a new one is counted there.
+  const added = new WeakSet();
+  const most = new WeakMap();
+  const lasting = (node) => {
+    let found = node.nodeType === 1 ? node : node.parentElement;
+    for (let at = found; at && at.parentElement; at = at.parentElement) {
+      if (added.has(at)) found = at.parentElement;
+    }
+    return found;
+  };
+  // How much more the attributes show than at first, on the whole page: the
+  // least and the most that ever was. What one element gains as another one
+  // loses it is no more: a carousel moves its `active` class along. Less than
+  // ever is more to see too: a page takes `loading` away.
+  let shown = 0;
+  let range = [0, 0];
+  const SHOWING = ['class', 'style', 'hidden', 'src', 'srcset', 'open'];
   const shows = (name, value) => {
     if (name === 'class') return (value || '').split(/\s+/).filter(Boolean).length;
     if (name === 'hidden') return value === null ? 1 : 0;
@@ -133,63 +154,65 @@
     if (/(^|[;\s])(display:\s*none|visibility:\s*hidden|opacity:\s*0(\.0*)?\s*(;|!|$))/.test(said)) return -1;
     return /(^|[;\s])(display|visibility|opacity):/.test(said) ? 1 : 0;
   };
+  // How much of `shown` is of each element.
+  const change = new WeakMap();
+  const changeIn = (node) => (node.nodeType === 1
+    ? Array.from(node.getElementsByTagName('*')).reduce((sum, el) => sum + (change.get(el) || 0), change.get(node) || 0)
+    : 0);
   const SLIDES = __OD_SLIDES__;
   const hasSlide = (n) => n.nodeType === 1 && (n.matches(SLIDES) || n.querySelector(SLIDES) !== null);
-  // The most each node had, and the attributes seen to change: a page that
-  // changes the same ones again and again does not grow.
-  const most = new WeakMap();
-  const touched = new WeakMap();
-  const isMore = (node, is, was) => {
-    const before = most.has(node) ? most.get(node) : was;
-    if (is > before || !most.has(node)) most.set(node, Math.max(is, before));
-    return is > before;
-  };
   const observer = new MutationObserver((records) => {
     watch.moved = true;
     watch.changed = now();
     // What the parser adds is no late content.
     if (document.readyState === 'loading') return;
-    let more = false;
-    const lists = new Map();
-    // Of each element and attribute, what it showed before.
+    // What each lasting element gained, and the first value of each attribute.
+    const gains = new Map();
     const were = new Map();
-    let isNew = false;
+    const gain = (node, by) => {
+      const at = lasting(node);
+      if (at && at.isConnected) gains.set(at, (gains.get(at) || 0) + by);
+    };
     for (const r of records) {
       if (r.type === 'childList') {
-        let gain = lists.get(r.target) || 0;
+        let by = 0;
         for (const n of r.addedNodes) {
-          gain += size(n);
           watch.builds = watch.builds || hasSlide(n);
+          added.add(n);
+          by += size(n);
+          shown += changeIn(n);
         }
-        for (const n of r.removedNodes) gain -= size(n);
-        lists.set(r.target, gain);
+        for (const n of r.removedNodes) {
+          by -= size(n);
+          shown -= changeIn(n);
+        }
+        gain(r.target, by);
       } else if (r.type === 'characterData') {
-        more = isMore(r.target, letters(r.target.data), letters(r.oldValue || '')) || more;
+        gain(r.target, letters(r.target.data) - letters(r.oldValue || ''));
       } else {
-        const names = touched.get(r.target) || new Set();
-        touched.set(r.target, names);
-        isNew = isNew || !names.has(r.attributeName);
-        names.add(r.attributeName);
         const was = were.get(r.target) || new Map();
         were.set(r.target, was);
-        if (!was.has(r.attributeName)) was.set(r.attributeName, shows(r.attributeName, r.oldValue));
+        if (!was.has(r.attributeName)) was.set(r.attributeName, r.oldValue);
       }
     }
-    if (isNew) {
-      let net = 0;
-      for (const [node, was] of were) {
-        for (const [name, before] of was) {
-          const after = shows(name, node.getAttribute(name));
-          // A style that said nothing before was the other way round.
-          net += after - (name === 'style' ? before || -after : before);
-        }
+    for (const [el, was] of were) {
+      let by = 0;
+      for (const [name, value] of was) {
+        const before = shows(name, value);
+        const after = shows(name, el.getAttribute(name));
+        // A style that said nothing before was the other way round.
+        by += after - (name === 'style' ? before || -after : before);
       }
-      // Fewer is more too: a page takes `loading` away.
-      more = more || net !== 0;
+      change.set(el, (change.get(el) || 0) + by);
+      shown += by;
     }
-    for (const [node, gain] of lists) {
-      const is = size(node);
-      more = isMore(node, is, is - gain) || more;
+    let more = shown < range[0] || shown > range[1];
+    range = [Math.min(range[0], shown), Math.max(range[1], shown)];
+    for (const [el, by] of gains) {
+      const is = size(el);
+      const before = most.has(el) ? most.get(el) : is - by;
+      more = more || is > before;
+      most.set(el, Math.max(is, before));
     }
     if (more) {
       watch.grew = now();
@@ -201,7 +224,7 @@
     observer.disconnect();
     observer.observe(document, {
       subtree: true, childList: true, characterData: true, characterDataOldValue: true,
-      attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'hidden', 'src', 'srcset', 'open'],
+      attributes: true, attributeOldValue: true, attributeFilter: SHOWING,
     });
   };
   watch.observe();

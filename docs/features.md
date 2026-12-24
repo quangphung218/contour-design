@@ -250,7 +250,7 @@ By default, files go to the current folder. `--out -` writes to stdout.
 | `mp4` | video from a HyperFrames composition, with its local `<audio>` tracks mixed in (Export ▸ MP4, `od export --format mp4` and `od media generate` alike) | Chrome, `ffmpeg`; 4.4 or newer for a film with 2 or more audio tracks |
 
 An image or a PDF of a page includes what the page adds within 2 seconds after it loads, or when you scroll it.
-If the page is still adding content after 10 seconds, the export stops waiting. The message then says that content may be missing.
+The export stops waiting after 10 seconds, or when the page grew by five windows. If the page was still adding content then, the message says that content may be missing.
 
 The UI also exports Markdown and saves a project as a template.
 

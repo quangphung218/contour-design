@@ -1002,14 +1002,28 @@ async fn an_export_of_a_page_still_adding_content_says_so() {
     let id = h.project("feed");
     h.file(&id, "still.html", "<h1>Tea</h1>");
     h.file(&id, "feed.html", "<h1 data-late>Tea</h1>");
-    for (kind, body) in [
-        ("pdf", json!({})),
-        ("pdf-image", json!({})),
-        ("image", json!({})),
-        ("image", json!({ "deck": false, "imageFormat": "jpeg" })),
-        ("image", json!({ "deck": false, "imageFormat": "webp" })),
+    h.file(&id, "still-deck.html", DECK);
+    let deck = DECK.replace("<body>", "<body data-late>");
+    h.file(&id, "feed-deck.html", deck);
+    let page = [("still.html", false), ("feed.html", true)];
+    let deck = [("still-deck.html", false), ("feed-deck.html", true)];
+    for (kind, body, files) in [
+        ("pdf", json!({}), page),
+        ("pdf-image", json!({}), page),
+        ("image", json!({}), page),
+        (
+            "image",
+            json!({ "deck": false, "imageFormat": "jpeg" }),
+            page,
+        ),
+        (
+            "image",
+            json!({ "deck": false, "imageFormat": "webp" }),
+            page,
+        ),
+        ("pptx", json!({}), deck),
     ] {
-        for (file, want) in [("still.html", false), ("feed.html", true)] {
+        for (file, want) in files {
             let mut body = body.clone();
             body["fileName"] = json!(file);
             let r = h

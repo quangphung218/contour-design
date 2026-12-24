@@ -39,40 +39,68 @@ async ({ budget, scroll }) => {
     own.moved = true;
     const from = [window.scrollX, window.scrollY];
     const to = (left, top) => scrollTo({ left, top, behavior: 'instant' });
-    const isInView = (box) => box.bottom > 0 && box.top < innerHeight && box.width > 0 && box.height > 0;
-    // How each element looked, by its own attributes, when it was nearest to
-    // the middle of the window: a page may hide what it scrolls past again.
-    const LOOKS = ['class', 'style', 'hidden'];
-    const seen = new Map();
-    const changed = new Set();
-    // What the page changes by its own clock, a carousel, stays as it is.
-    const ownClock = new Set();
-    let stopAt = now();
-    const changes = new MutationObserver((records) => {
-      const isOwn = own.isOlder(stopAt);
-      for (const r of records) (isOwn ? ownClock : changed).add(r.target);
-    });
-    changes.observe(document, { subtree: true, attributes: true, attributeFilter: LOOKS });
-    // A button that shows while the page is scrolled belongs to the window.
+    const isShown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const isInView = (el) => {
+      const box = el.getBoundingClientRect();
+      return box.bottom > 0 && box.top < innerHeight && box.width > 0 && box.height > 0;
+    };
+    const positionOf = (el) => getComputedStyle(el).position;
+    // It belongs to the window, not to a place of the page.
     const isPinned = (el) => {
-      for (let a = el; a; a = a.parentElement) {
-        if (/fixed|sticky/.test(getComputedStyle(a).position)) return true;
+      for (let at = el; at; at = at.parentElement) {
+        const position = positionOf(at);
+        if (position === 'fixed' || (position === 'sticky' && isInView(at))) return true;
       }
       return false;
     };
+    // What is fixed to the window, and there to see.
+    const overlays = () => Array.from(document.querySelectorAll('*'))
+      .filter((el) => positionOf(el) === 'fixed' && isInView(el) && isShown(el));
+    const overlaysBefore = new Set(overlays());
+
+    // What the scrolling changes: how each element looked before it, by its
+    // own attributes, and when it was nearest to the middle of the window;
+    // and where each one taken out was.
+    const LOOKS = ['class', 'style', 'hidden'];
+    const looksOf = (el) => LOOKS.map((n) => el.getAttribute(n));
+    const before = new Map();
+    const seen = new Map();
+    const taken = new Map();
+    const filled = new Set();
+    // What the page changes by its own clock, a carousel, stays as it is.
+    const ownClock = new Set();
+    const began = now();
+    const note = (records) => {
+      const isOwn = own.isOlder(began);
+      for (const r of records) {
+        if (r.type === 'attributes') {
+          if (isOwn) { ownClock.add(r.target); continue; }
+          const was = before.get(r.target) || new Map();
+          before.set(r.target, was);
+          if (!was.has(r.attributeName)) was.set(r.attributeName, r.oldValue);
+          continue;
+        }
+        for (const n of r.addedNodes) taken.delete(n);
+        if (r.addedNodes.length) filled.add(r.target);
+        for (const n of r.removedNodes) if (!isOwn && n.nodeType === 1) taken.set(n, [r.target, r.nextSibling]);
+      }
+    };
+    const changes = new MutationObserver(note);
+    changes.observe(document, {
+      subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: LOOKS,
+    });
     const look = () => {
-      for (const el of changed) {
+      for (const el of before.keys()) {
+        if (!isInView(el)) continue;
         const box = el.getBoundingClientRect();
-        if (!isInView(box) || isPinned(el)) continue;
         const off = Math.abs((box.top + box.bottom - innerHeight) / 2);
         const best = seen.get(el);
-        if (!best || off < best.off) seen.set(el, { off, looks: LOOKS.map((n) => el.getAttribute(n)) });
+        if (!best || off < best.off) seen.set(el, { off, looks: looksOf(el) });
       }
     };
     const deepest = Math.min(DEEPEST, scroller.scrollHeight + MOST_GROWTH * innerHeight);
     let y = 0;
     for (;;) {
-      stopAt = now();
       to(0, y);
       await twoFrames();
       for (let i = 0; i < 12 && odWatches().some((w) => w.putOff()); i++) await sleep(20);
@@ -88,10 +116,10 @@ async ({ budget, scroll }) => {
       y = Math.min(y + Math.max(innerHeight / 2, 100), bottom(), deepest - innerHeight);
     }
     look();
-    changes.disconnect();
     to(from[0], from[1]);
     await twoFrames();
     whole = await stable(end);
+    changes.disconnect();
 
     const endAnimations = () => {
       for (const a of document.getAnimations()) {
@@ -101,21 +129,37 @@ async ({ budget, scroll }) => {
     const put = (el, looks) => LOOKS.forEach((n, i) => {
       if (looks[i] === null) el.removeAttribute(n); else el.setAttribute(n, looks[i]);
     });
-    const isShown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
     // One with no box now (`display: none`) had none before the scrolling.
-    const isHidden = (el) => el.checkVisibility() && !isShown(el);
+    const hasBox = (el) => el.checkVisibility();
+    // What of the page itself is to see in `el`.
+    const contentOf = (el) => [el, ...el.querySelectorAll('*')].filter((e) => isShown(e) && hasArea(e) && !isPinned(e));
+    const hasArea = (el) => { const box = el.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+
+    // The page is back at its top, and so is what the scrolling changed of
+    // the window: the first screen, and what is pinned to it. What it brought
+    // to see, in its place on the page, is content, and stays.
+    for (const [el, [parent, next]] of [...taken].reverse()) {
+      // With something new in its place it was replaced.
+      if (parent.isConnected && !filled.has(parent)) parent.insertBefore(el, next && next.parentNode === parent ? next : null);
+    }
     endAnimations();
-    const gone = [];
-    for (const [el, { looks }] of seen) {
-      if (el.isConnected && !ownClock.has(el) && !isInView(el.getBoundingClientRect()) && isHidden(el)) {
-        gone.push([el, LOOKS.map((n) => el.getAttribute(n))]);
-        put(el, looks);
+    for (const [el, was] of before) {
+      if (!el.isConnected || ownClock.has(el)) continue;
+      const is = looksOf(el);
+      const best = seen.get(el);
+      if (hasBox(el) && !isInView(el) && !isPinned(el)) {
+        // Further down: hidden again once the window had gone past.
+        if (best && !isShown(el)) put(el, best.looks);
+        continue;
       }
-    }
-    if (gone.length) {
+      const content = contentOf(el);
+      put(el, LOOKS.map((n, i) => (was.has(n) ? was.get(n) : is[i])));
       endAnimations();
-      for (const [el, was] of gone) if (!isShown(el)) put(el, was);
+      if (content.some((e) => !isShown(e) || !hasArea(e))) put(el, is);
     }
+    endAnimations();
+    for (const el of taken.keys()) if (el.isConnected && !(isShown(el) && isInView(el))) el.remove();
+    for (const el of overlays()) if (!overlaysBefore.has(el)) el.style.setProperty('display', 'none', 'important');
     // What a view timeline drives: as it is in the middle of the window. Its
     // progress there is 50 %, counted from the start of the animation's range.
     for (const a of followers()) {

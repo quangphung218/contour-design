@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used)] // test helpers fail loudly by design
 
 use crate::common;
-use crate::page_files::{count, page};
+use crate::page_files::{Any, count, page};
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
@@ -20,6 +20,8 @@ use od_export::{
     Renderer,
 };
 use od_render_cdp::CdpRenderer;
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const TEA: [u8; 3] = [20, 160, 60];
@@ -69,6 +71,13 @@ fn count_pdf(pdf: &[u8], rgb: [u8; 3]) -> usize {
             pixels.iter().filter(near).count()
         })
         .sum()
+}
+
+/// [`page`] in a small window: quick to go through and to draw.
+fn small(dir: &Path, html: &str) -> (RenderTarget, Arc<Any>) {
+    let (mut target, files) = page(dir, html);
+    (target.width, target.height) = (800, 500);
+    (target, files)
 }
 
 async fn png(renderer: &CdpRenderer, target: &RenderTarget) -> Vec<u8> {
@@ -262,10 +271,19 @@ let from = 0;
 }
 
 /// Pages that never stand still are exported, without waiting for the whole
-/// budget and without a word when they add nothing; one that goes on adding
-/// says that some may be missing.
+/// budget and without a word when they add nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_that_never_stands_still_is_exported() {
+    never_still(0).await;
+}
+
+/// The other half of those pages.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_never_stands_still_is_exported_too() {
+    never_still(1).await;
+}
+
+async fn never_still(half: usize) {
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
     };
@@ -308,6 +326,24 @@ setInterval(() => { all[n].classList.remove('active'); n = (n + 1) % 12; all[n].
             "for (let i = 0; i < 9; i++) box.append(document.createElement('p')); const all = [...box.children]; let n = 0;
 setInterval(() => { all[n].style.opacity = 0; n = (n + 1) % 12; all[n].style.opacity = 1; }, 1000)",
         ),
+        // Pages that make new elements at each beat, and fill them once they
+        // are in: the page holds no more than before.
+        (
+            "clock of new elements",
+            "let s = box; setInterval(() => { if (s !== box) s.append('gone'); s = document.createElement('span'); box.replaceChildren(s); s.textContent = new Date().toLocaleTimeString('en-US'); }, 500)",
+        ),
+        (
+            "table drawn again",
+            "const draw = () => { box.replaceChildren(); for (let i = 0; i < 3; i++) { const li = document.createElement('li'); box.append(li); li.className = 'row'; li.innerHTML = '<b>Tea</b> ' + Date.now(); } }; draw(); setInterval(draw, 1000)",
+        ),
+        (
+            "table faded in again",
+            "const draw = () => { const li = document.createElement('li'); box.replaceChildren(li); setTimeout(() => { li.textContent = 'Tea'; li.classList.add('in'); li.style.opacity = 1; }, 50); }; draw(); setInterval(draw, 1000)",
+        ),
+        (
+            "list turned round",
+            "setTimeout(() => { for (const c of box.children) c.className = 'row'; }, 50); setInterval(() => box.append(box.firstElementChild), 300)",
+        ),
         (
             "preloads",
             "let k = 0; (function next() { const i = new Image(); i.onload = () => setTimeout(next, 400); i.src = 'p.png?' + k++; })()",
@@ -317,9 +353,9 @@ setInterval(() => { all[n].style.opacity = 0; n = (n + 1) % 12; all[n].style.opa
             "box.animate([{ opacity: 1 }, { opacity: .5 }], { duration: 500, iterations: Infinity })",
         ),
     ];
-    for (name, script) in still {
+    for (name, script) in still.into_iter().skip(half).step_by(2) {
         let of_its_own = tempfile::tempdir_in(dir.path()).unwrap();
-        let (target, _) = page(
+        let (target, _) = small(
             of_its_own.path(),
             &format!(
                 "<!doctype html><div id=box><i>a</i><i>b</i><i>c</i></div><script>{script}</script>"
@@ -332,7 +368,18 @@ setInterval(() => { all[n].style.opacity = 0; n = (n + 1) % 12; all[n].style.opa
         assert!(!shot.late, "{name} adds nothing");
         assert!(took < Duration::from_secs(8), "{name}: {took:?}");
     }
-    // Items shown one after another are content, however they are hidden.
+    renderer.close_browsers().await;
+}
+
+/// Items shown one after another, for longer than a clock is waited for, are
+/// content, however they are hidden; a page that goes on adding says that
+/// some may be missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_goes_on_adding_is_waited_for() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
     let (staggered, _) = page(
         dir.path(),
         &format!(
@@ -342,6 +389,19 @@ const next = () => {{ all[n].classList.add('in'); if (++n < all.length) setTimeo
 </script>",
             "<i></i>".repeat(10)
         ),
+    );
+    let shot = renderer.capture_page(&staggered, FULL).await.unwrap();
+    assert_eq!((count(&shot.bytes, TEA) / 1_600, shot.late), (10, false));
+    // So are those a script made, shown as it takes a class away.
+    let (staggered, _) = page(
+        dir.path(),
+        r#"<!doctype html><style>i{display:block;width:40px;height:40px;background:rgb(20,160,60)}.off{opacity:0}</style><div id="app"></div><script>
+onload = () => setTimeout(() => {
+  for (let k = 0; k < 10; k++) app.insertAdjacentHTML('beforeend', '<i class=off></i>');
+  let n = 0;
+  const next = () => { app.children[n].className = ''; if (++n < 10) setTimeout(next, 500); }; setTimeout(next, 500);
+}, 100);
+</script>"#,
     );
     let shot = renderer.capture_page(&staggered, FULL).await.unwrap();
     assert_eq!((count(&shot.bytes, TEA) / 1_600, shot.late), (10, false));
@@ -387,6 +447,158 @@ addEventListener('scroll', () => document.querySelectorAll('b').forEach((b) => b
         let shot = png(&renderer, &target).await;
         assert_eq!(count(&shot, TEA), 10_000, "one slide of the carousel");
         assert_eq!(count(&shot, RED), 0, "a button for a page scrolled down");
+    }
+    renderer.close_browsers().await;
+}
+
+/// What a page changes for good once it is scrolled is as it was before:
+/// here, what is on the first screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_scrolling_changed_on_the_first_screen_is_as_it_was() {
+    scrolled(false).await;
+}
+
+/// The same for what is fixed to the window: in a PDF, it would be on every
+/// page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_scrolling_changed_in_the_window_is_as_it_was() {
+    scrolled(true).await;
+}
+
+async fn scrolled(in_the_window: bool) {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let hint = r#"<b id="it" style="top:0"></b>"#;
+    let popup = r#"<b id="it" class="pop off"></b>"#;
+    let once =
+        |then: &str| format!("addEventListener('scroll', () => {{ {then} }}, {{ once: true }})");
+    let far = |then: &str| {
+        format!(
+            "let done = 0; addEventListener('scroll', () => {{ if (scrollY > 400 && !done) {{ done = 1; {then} }} }})"
+        )
+    };
+    // Enough of them not to be back at the first one by the end.
+    let forty = &format!("<b></b>{}", r#"<b class="off"></b>"#.repeat(39));
+    let turn = "all[n].classList.add('off'); n = (n + 1) % 40; all[n].classList.remove('off');";
+    let turn = |by: &str| {
+        format!(
+            "const all = document.querySelectorAll('b'); all.forEach((b, k) => {{ b.style.left = k * 17 + 'px'; }}); let n = 0; const turn = () => {{ {turn} }}; {by}"
+        )
+    };
+    // Its name, what the page has, what its script does, red squares.
+    let pages = [
+        ("hint, class", hint, once("it.classList.add('off')"), 1),
+        ("hint, style", hint, once("it.style.opacity = 0"), 1),
+        ("hint, removed", hint, once("it.style.opacity = 0; setTimeout(() => it.remove(), 300)"), 1),
+        ("hint, by the body", hint, once("document.body.classList.add('scrolled')"), 1),
+        (
+            "top block",
+            hint,
+            "new IntersectionObserver((es) => { if (!es[0].isIntersecting) it.classList.add('off'); }).observe(it)".to_owned(),
+            1,
+        ),
+        (
+            "top block, faded",
+            hint,
+            "new IntersectionObserver((es) => { if (!es[0].isIntersecting) it.classList.add('clear'); }).observe(it)".to_owned(),
+            1,
+        ),
+        ("popup", popup, far("it.classList.remove('off')"), 0),
+        (
+            "popup, new",
+            "",
+            far("document.body.insertAdjacentHTML('beforeend', '<b class=pop></b>')"),
+            0,
+        ),
+        ("popup, late", popup, far("setTimeout(() => { it.className = 'pop'; }, 400)"), 0),
+        (
+            "popup, dialog",
+            r#"<dialog id="it"></dialog>"#,
+            far("it.showModal()"),
+            0,
+        ),
+        (
+            "bar, shown",
+            r#"<b id="it" class="bar clear"></b>"#,
+            far("it.classList.remove('clear')"),
+            0,
+        ),
+        (
+            "bar",
+            r#"<b id="it" class="bar"></b>"#,
+            far("it.style.background = 'rgb(9,9,9)'"),
+            1,
+        ),
+        // Something else came in its place, or it was further down.
+        (
+            "hint, replaced",
+            r#"<p><b id="it" style="top:0"></b></p>"#,
+            once("it.replaceWith(document.createElement('u'))"),
+            0,
+        ),
+        (
+            "below, removed",
+            r#"<b id="it" style="top:800px"></b>"#,
+            far("it.remove()"),
+            0,
+        ),
+        // The page changes these by itself: one at a time, as ever.
+        (
+            "carousel",
+            forty,
+            turn("setInterval(turn, 90); addEventListener('scroll', () => all.forEach((b) => b.classList.add('past')));"),
+            1,
+        ),
+        (
+            "carousel, by frames",
+            forty,
+            turn("let at = 0; (function draw(t) { if (t - at > 90) { at = t; turn(); } requestAnimationFrame(draw); })(0)"),
+            1,
+        ),
+        (
+            "header",
+            hint,
+            "let y = 0; it.style.position = 'fixed'; addEventListener('scroll', () => { it.classList.toggle('off', scrollY > y); y = scrollY; })".to_owned(),
+            1,
+        ),
+    ];
+    let is_of_the_window = |name: &str| {
+        ["popup", "bar", "header"]
+            .iter()
+            .any(|n| name.starts_with(n))
+    };
+    for (name, html, script, squares) in pages {
+        if is_of_the_window(name) != in_the_window {
+            continue;
+        }
+        // The section below is content: it stays as the scrolling left it,
+        // also the one that the end of the first screen cuts.
+        let (target, _) = small(
+            dir.path(),
+            &format!(
+                r#"<!doctype html><style>*{{margin:0}} b{{position:absolute;left:0}} b,dialog{{width:100px;height:100px;background:rgb(255,0,0);transition:opacity .3s}}
+dialog{{border:0;padding:0;outline:0}} dialog::backdrop{{background:none}}
+.pop{{position:fixed;top:300px}} .bar{{position:sticky;display:block;top:0}} .off,.scrolled b{{display:none}} .clear{{opacity:0}}
+i{{position:absolute;left:300px;width:100px;height:100px;opacity:0;background:rgb(20,160,60)}} i.in{{opacity:1}}</style>
+{html}<i style="top:450px"></i><i style="top:1000px"></i><div style="height:1600px"></div><script>
+const show = new IntersectionObserver((es) => es.forEach((e) => {{ if (e.isIntersecting) e.target.classList.add('in'); }}), {{ threshold: 1 }});
+document.querySelectorAll('i').forEach((i) => show.observe(i));
+{script}
+</script>"#
+            ),
+        );
+        let shot = renderer.capture_page(&target, FULL).await.unwrap();
+        let red = count(&shot.bytes, RED);
+        eprintln!("{name}: {red} red, {:?}", shot.fit);
+        assert_eq!(red, squares * 10_000, "{name}");
+        assert_eq!(count(&shot.bytes, TEA), 20_000, "{name}: the sections");
+        assert!(!shot.late, "{name}");
+        if name.starts_with("popup") {
+            let pdf = renderer.print_pdf(&target, DeckMode::Page).await.unwrap();
+            assert_eq!(count_pdf(&pdf.bytes, RED), 0, "{name}: the PDF");
+        }
     }
     renderer.close_browsers().await;
 }

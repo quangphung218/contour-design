@@ -1,14 +1,14 @@
 //! That a page was still adding content when an export stopped waiting for
 //! it (#691). The daemon sends the [`HEADER`] with `POST …/export/image`,
-//! `…/export/pdf` and `…/export/pdf-image`; the UI's export toast and
-//! `od export` say it in words.
+//! `…/export/pdf`, `…/export/pdf-image` and `…/export/pptx`; the UI's export
+//! toast and `od export` say it in words.
 
 /// Response header, [`VALUE`]; absent when the page stood still.
 pub const HEADER: &str = "x-od-late-content";
 pub const VALUE: &str = "1";
 
 /// The note in English, for `od export`.
-pub const NOTE: &str = "the page was still adding content after 10 s, so the export may miss some";
+pub const NOTE: &str = "the page was still adding content, so the export may miss some";
 
 /// Whether the [`HEADER`]'s value, if any, says so.
 #[must_use]

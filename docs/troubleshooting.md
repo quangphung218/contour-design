@@ -436,6 +436,7 @@ again, make the pictures of the page smaller.
 ### An export says that the page was still adding content
 
 **Cause:** Contour waits up to 10 seconds for a page to stop adding content.
+It also stops when the page grew by five windows as it was scrolled.
 This page did not stop, for example because it is a feed without an end or
 types a long text. The export has what the page showed at that time.
 
