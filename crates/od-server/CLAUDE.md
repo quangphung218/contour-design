@@ -133,10 +133,13 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
       `tests/runs.rs::a_keep_row_tells_the_agent_nothing_and_keeps_its_session`,
       `tests/old_data_dir.rs::a_chat_from_before_keep_rows_opens_and_takes_one`; e2e `../od-ui/e2e/undo-turn.e2e.mjs`
 25. A render gives a page's scripts only project files the file list shows (`src/routes/export/mod.rs:LiveSource`):
-    no hidden file (in a project made in the app too), no link out, no draft image. A film whose page asked for a
-    file, there or not, gets no reuse key (`Scratch::is_whole`). An HTML export names the files its scripts load
-    and those left out where the page loads them, as their type is of no use there (`x-od-missing-files`).
-    - `src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`, `tests/export_chrome.rs` (real Chrome),
+    no hidden file (in a project made in the app too), no link out, no draft image. One that is listed and cannot be
+    read is an error, not a missing file: a film stops at it and names it, in the page's HTML too (`ExportErr::of_film`).
+    A film whose page asked for a file, there or not, gets no reuse key (`Scratch::is_whole`). An HTML export names
+    the files its scripts load and those left out where the page loads them, as their type is of no use there
+    (`x-od-missing-files`).
+    - `src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`,
+      `::a_file_that_cannot_be_read_is_not_a_missing_one`, `tests/export_chrome.rs` (real Chrome),
       `tests/media.rs::a_film_whose_script_loads_a_file_is_never_reused`,
       `tests/export.rs::an_html_export_names_the_files_its_scripts_load`,
       `::an_html_export_holds_no_text_file_the_page_loads_and_names_it`

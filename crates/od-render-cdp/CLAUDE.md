@@ -77,9 +77,12 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     can read (`src/gate.rs:Gate::marker`). These scripts run in every page: use no name a page may replace (`Image`, `setTimeout`),
     and bound the wait in Rust (`Session::eval_within`). A film fails once no file came for
     `Session::film_files_timeout`; a still export goes on without them after `FILES_TIMEOUT`. Waits for files the export
-    already waited for share `FILES_BUDGET`; past it the export fails (`Session::charge`). A picture the gate refuses
-    (over 50 MiB, or unreadable) is left out of every export, films too, with only a log line.
-    - `tests/page_files.rs`, `tests/no_escape.rs`, `../od-server/tests/export_chrome.rs`,
+    already waited for share `FILES_BUDGET`; past it the export fails (`Session::charge`). A project file that is there and
+    cannot be had (over 50 MiB, or unreadable) ends a film at once, and the error names it (`Allowed::film_loss`,
+    `RenderError::film_misses`). A still export goes on without it, with a log line. A file that is not there, or that
+    the source or the gate refuses, stays out of both (`od_export::standalone::Unusable::of` tells them apart).
+    - `tests/page_files.rs` (`a_film_fails_and_names_a_file_it_cannot_have`, `a_film_goes_on_without_a_file_that_is_not_there`),
+      `tests/no_escape.rs`, `../od-server/tests/export_chrome.rs`,
       `../od-export/tests/standalone.rs::only_a_picture_is_embedded_as_one`, `::each_place_takes_only_the_files_it_can_use`,
       `../od-server/src/routes/export/mod.rs::a_script_is_given_only_what_the_file_list_shows`
 18. No script of a rendered page has a way out, past the gate too. The gate does not see WebSocket, WebRTC, or the

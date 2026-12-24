@@ -21,6 +21,7 @@ use od_export::{
     AssetMeta, AssetSource, CaptureOptions, DeckMode, FrameOptions, PageFiles, RenderTarget,
     Renderer,
 };
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,13 +34,22 @@ const RED: [u8; 3] = [255, 0, 0];
 /// 6 s, longer than a still export waits. A picture `seq/N.png`
 /// (or `seq/slow-N.png`)
 /// has the colour [`of_frame`] gives `N`; one with `large` in its name has
-/// 30 MiB.
+/// 30 MiB, one with `huge` is over the limit of a file. There is none with
+/// `gone` in its path. One with `vanished` goes before it is read, one with
+/// `grew` is over the limit by then, one with `locked` cannot be read, and
+/// one with `shut` not even be looked at.
 #[derive(Default)]
 struct Any(Mutex<Vec<String>>);
 
 impl AssetSource for Any {
     fn stat(&self, path: &str) -> std::io::Result<Option<AssetMeta>> {
         self.0.lock().unwrap().push(path.to_owned());
+        if path.contains("gone") {
+            return Ok(None);
+        }
+        if path.contains("shut") {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
         let (mime, size) = match path.rsplit_once('.').unwrap().1 {
             "png" if path.contains("huge") => ("image/png", 51 << 20),
             "png" => ("image/png", 100),
@@ -58,6 +68,15 @@ impl AssetSource for Any {
     }
 
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        for (name, kind) in [
+            ("vanished", ErrorKind::NotFound),
+            ("grew", ErrorKind::FileTooLarge),
+            ("locked", ErrorKind::PermissionDenied),
+        ] {
+            if path.contains(name) {
+                return Err(kind.into());
+            }
+        }
         if path.contains("slow") {
             let ms = match path {
                 p if p.contains("slowest") => 6_000,
@@ -554,6 +573,167 @@ async fn a_film_waits_for_a_very_slow_file_or_fails() {
         .unwrap_err()
         .to_string();
     assert!(failed.contains("waited 3 s for a file"), "{failed}");
+    renderer.close_browsers().await;
+}
+
+/// A film whose page needs a project file that is there and of no use (over
+/// the limit, or not to be read) fails and names it, wherever the page shows
+/// it: its frames would miss it, and nothing would say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_fails_and_names_a_file_it_cannot_have() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let too_large = "is over the 50 MiB limit";
+    let unreadable = "could not be read";
+    let mut wrong = Vec::new();
+    for (file, why, script) in [
+        (
+            "img/huge.png",
+            too_large,
+            "pic.innerHTML = '<img src=\"FILE\">';",
+        ),
+        (
+            "img/locked mẫu.png",
+            unreadable,
+            "pic.innerHTML = '<img src=\"FILE\">';",
+        ),
+        (
+            "img/huge.png",
+            too_large,
+            "pic.style.backgroundImage = 'url(\"FILE\")';",
+        ),
+        (
+            "img/shut.png",
+            unreadable,
+            "pic.style.backgroundImage = 'url(\"FILE\")';",
+        ),
+        // Only in the second half of the film, which the second tab takes.
+        (
+            "img/grew.png",
+            too_large,
+            "seek = (n) => { if (n === 15) pic.append(Object.assign(new Image(), { src: 'FILE' })); };",
+        ),
+        (
+            "img/locked.png",
+            unreadable,
+            "seek = (n) => { pic.style.backgroundImage = n < 19 ? 'url(tea.png)' : 'url(\"FILE\")'; };",
+        ),
+        // Drawn on a canvas, in no place of the page itself.
+        (
+            "img/huge.png",
+            too_large,
+            "const c = pic.appendChild(document.createElement('canvas')).getContext('2d'), i = new Image();
+i.onload = () => c.drawImage(i, 0, 0);
+seek = (n) => { if (n === 3) i.src = 'FILE'; };",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, options) = film(dir.path(), 2, &script.replace("FILE", file));
+        let made = renderer
+            .clone()
+            .with_frame_tabs(2)
+            .render_frames(&target, options, &dir.path().join("frames"))
+            .await;
+        let said = made.map_or_else(|e| e.to_string(), |_| "a film".to_owned());
+        if !said.contains(&format!("{file} {why}")) || !said.contains("export again") {
+            wrong.push(format!("{file}, {script}: {said}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    renderer.close_browsers().await;
+}
+
+/// The film fails as soon as the file is known to be of no use: neither the
+/// page's load nor a frame waits for the slow files after it, some 60 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_fails_at_once_for_a_file_it_cannot_have() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let add = "for (const src of ['huge.png', ...Array.from({ length: 10 }, (_, i) => `slowest-${i}.png`)]) pic.append(Object.assign(new Image(), { src }));";
+    for script in [
+        add.to_owned(),
+        format!("seek = (n) => {{ if (n === 3) {{ {add} }} }};"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, options) = film(dir.path(), 1, &script);
+        let started = Instant::now();
+        let failed = renderer
+            .clone()
+            .with_frame_tabs(1)
+            .render_frames(&target, options, &dir.path().join("frames"))
+            .await
+            .unwrap_err()
+            .to_string();
+        let took = started.elapsed();
+        assert!(failed.contains("huge.png is over"), "{failed}");
+        assert!(took < Duration::from_secs(30), "{took:?}: {script}");
+    }
+    // The browser is there for the next export.
+    let dir = tempfile::tempdir().unwrap();
+    let (target, options) = film(dir.path(), 1, "");
+    let next = renderer.clone().with_frame_tabs(1);
+    next.render_frames(&target, options, &dir.path().join("frames"))
+        .await
+        .unwrap();
+    renderer.close_browsers().await;
+}
+
+/// A file that is not there, one from elsewhere and one the gate refuses
+/// (a frame, whatever its size) stay out of a film, which goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_goes_on_without_a_file_that_is_not_there() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (target, options) = film(
+        dir.path(),
+        1,
+        "const add = (tag, src) => document.body.append(Object.assign(document.createElement(tag), { src }));
+for (const src of ['gone.png', 'vanished.png', 'file:///etc/huge.png', 'http://localhost:9/huge.png']) add('img', src);
+add('iframe', 'huge.png');
+seek = (n) => { pic.style.backgroundImage = n < 5 ? 'url(tea.png)' : `url(gone-${n}.png)`; };",
+    );
+    let out = dir.path().join("frames");
+    let film = renderer.clone().with_frame_tabs(1);
+    film.render_frames(&target, options, &out).await.unwrap();
+    let shown: Vec<bool> = (0..10)
+        .map(|i| count(&std::fs::read(out.join(frame_file_name(i))).unwrap(), TEA) == 10_000)
+        .collect();
+    let want: Vec<bool> = (0..10).map(|i| i < 5).collect();
+    assert_eq!(shown, want);
+    renderer.close_browsers().await;
+}
+
+/// A still export goes on without a file of no use, as it did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_still_export_goes_on_without_a_file_it_cannot_have() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (target, _) = page(
+        dir.path(),
+        &format!(
+            r#"<!doctype html>{STYLE}<section class="slide" style="width:1280px;height:720px"></section><script>
+document.querySelector('.slide').innerHTML = ['tea', 'huge', 'locked', 'shut', 'grew'].map((n) => `<img src="${{n}}.png">`).join('');
+</script>"#
+        ),
+    );
+    let png = renderer
+        .capture_page(&target, CaptureOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(count(&png.bytes, TEA), 10_000, "PNG");
+    renderer.print_pdf(&target, DeckMode::Deck).await.unwrap();
+    let slides = renderer
+        .render_slides(&target, DeckMode::Deck)
+        .await
+        .unwrap();
+    assert_eq!(count(&slides.images[0], TEA), 10_000, "PPTX");
+    assert_eq!(renderer.extract_layouts(&target).await.unwrap().len(), 1);
     renderer.close_browsers().await;
 }
 

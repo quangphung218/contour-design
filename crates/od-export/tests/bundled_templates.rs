@@ -72,7 +72,11 @@ fn bundled_templates_bundle_or_fail_typed() {
                 assert_eq!(out.left_out, [""; 0], "{}", rel.display());
             }
             Err(StandaloneError::MissingDependency { .. }) => missing += 1,
-            Err(e @ (StandaloneError::Io(_) | StandaloneError::InvalidSource { .. })) => {
+            Err(
+                e @ (StandaloneError::Io(_)
+                | StandaloneError::Unreadable { .. }
+                | StandaloneError::InvalidSource { .. }),
+            ) => {
                 other.push(format!("{}: {e}", rel.display()));
             }
             Err(_) => {}

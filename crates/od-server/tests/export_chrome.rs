@@ -409,3 +409,98 @@ const own = new Image(); own.src = 'img/tea.png'; all.append(own);
     assert_eq!(hits.load(Ordering::SeqCst), 0, "the page reached {port}");
     d.quit().await;
 }
+
+/// A film whose page needs a project file over the limit, or one that cannot
+/// be read, fails with the file's name, the reason and what to do, whether
+/// the page has the file in its HTML or a script adds it. One that is not
+/// there, or that the project does not give, stays out as before. A still
+/// export keeps its words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_film_names_the_file_it_cannot_have() {
+    let Some(d) = daemon() else { return };
+    let id = d.project();
+    d.file(&id, "img/tea.png", solid(TEA));
+    std::fs::File::create(d.dir(&id).join("img/big.png"))
+        .unwrap()
+        .set_len(od_export::standalone::MAX_ASSET_BYTES + 1)
+        .unwrap();
+    let mut cases = vec![("big.png", "is over the 50 MiB limit")];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = d.dir(&id).join("img/locked.png");
+        std::fs::write(&locked, solid(RED)).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads every file.
+        if std::fs::read(&locked).is_err() {
+            cases.push(("locked.png", "could not be read"));
+        }
+    }
+    let film = |body: &str| {
+        d.file(
+            &id,
+            "film/index.html",
+            format!(
+                r#"<!doctype html><div data-composition-id="main" data-width="320" data-height="180" data-duration="1" data-fps="5" id="pic"></div>
+{body}<script>window.__timelines = {{ main: {{ duration: () => 1, pause() {{}}, seek() {{}} }} }};</script>"#
+            ),
+        );
+    };
+    let export = |kind: &'static str, body: Value| {
+        let uri = format!("/api/projects/{id}/export/{kind}");
+        let app = &d.app;
+        async move { common::call(app, "POST", &uri, Some(body)).await }
+    };
+    let mp4 = json!({ "fileName": "film/index.html" });
+
+    let mut wrong = Vec::new();
+    for (name, why) in cases {
+        for place in [
+            r#"<img src="../img/FILE">"#,
+            "<style>#pic{background:url(../img/FILE)}</style>",
+            r#"<script>pic.innerHTML = '<img src="../img/FILE">';</script>"#,
+            "<script>pic.style.backgroundImage = 'url(../img/FILE)';</script>",
+        ] {
+            film(&place.replace("FILE", name));
+            let (status, body) = export("mp4", mp4.clone()).await;
+            let error = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+            let said = error["error"]["message"].as_str().unwrap_or_default();
+            // The UI shows the daemon's words but for an internal error.
+            if status != 502
+                || error["error"]["code"] == "INTERNAL_ERROR"
+                || !said.contains(&format!("img/{name} {why}"))
+                || !said.contains("export again")
+            {
+                wrong.push(format!("{name}, {place}: {status} {said}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // The PNG of a page with the same file says what it said.
+    film(r#"<img src="../img/big.png">"#);
+    let (status, body) = export("image", mp4.clone()).await;
+    let error = serde_json::from_slice::<Value>(&body).unwrap();
+    assert_eq!(status, 413, "{error}");
+    let words = "assetBytes 52428801 exceeds the limit of 52428800";
+    assert_eq!(error["error"]["message"], words);
+
+    // A link out of the project is refused, in the words it had.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(d.tmp.path(), d.dir(&id).join("out")).unwrap();
+        film(r#"<img src="../out/red.png">"#);
+        let (status, body) = export("mp4", mp4.clone()).await;
+        let said = String::from_utf8_lossy(&body);
+        assert_eq!(status, 500, "{said}");
+        assert!(!said.contains("could not be read"), "{said}");
+    }
+
+    std::fs::write(d.dir(&id).join("img/.hidden.png"), solid(RED)).unwrap();
+    film(
+        r#"<img src="../img/gone.png"><script>for (const src of ['../img/gone.png', '../img/.hidden.png', '../../../red.png', '../img/tea.png']) pic.append(Object.assign(new Image(), { src }));</script>"#,
+    );
+    let (status, body) = export("mp4", mp4).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    d.quit().await;
+}

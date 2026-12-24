@@ -31,6 +31,7 @@ use od_contracts::srcset::{Candidate, candidates};
 use regex::Regex;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::ErrorKind;
 use std::sync::LazyLock;
 
 pub const MAX_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
@@ -87,11 +88,11 @@ pub trait AssetSource {
     /// `Ok(None)` when the file does not exist.
     ///
     /// # Errors
-    /// I/O or path-safety errors.
+    /// I/O or path-safety errors; [`Unusable::of`] says which kinds are which.
     fn stat(&self, path: &str) -> std::io::Result<Option<AssetMeta>>;
 
     /// # Errors
-    /// I/O errors.
+    /// I/O errors, with the kinds of [`Self::stat`].
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>>;
 
     /// Every file there is, by project path, to find the ones the page's
@@ -102,6 +103,29 @@ pub trait AssetSource {
     }
 }
 
+/// Why a project file that is there is of no use to an export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unusable {
+    /// Over [`MAX_ASSET_BYTES`].
+    TooLarge,
+    /// The disk or its permissions do not let it be read.
+    Unreadable,
+}
+
+impl Unusable {
+    /// What an [`AssetSource`]'s error `e` says of the file. `None`: there is
+    /// no such file for the page, as it is gone (`NotFound`) or the source
+    /// refuses its path (`InvalidInput`).
+    #[must_use]
+    pub fn of(e: &std::io::Error) -> Option<Self> {
+        match e.kind() {
+            ErrorKind::NotFound | ErrorKind::InvalidInput => None,
+            ErrorKind::FileTooLarge => Some(Self::TooLarge),
+            _ => Some(Self::Unreadable),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StandaloneError {
     #[error("{limit} {actual} exceeds the limit of {max}")]
@@ -109,6 +133,9 @@ pub enum StandaloneError {
         limit: &'static str,
         actual: u64,
         max: u64,
+        /// The project file over it, when it is a limit of one file the
+        /// page loads.
+        path: Option<String>,
     },
     #[error("missing local dependency {dependency} (referenced from {})", chain.join(" -> "))]
     MissingDependency {
@@ -121,6 +148,12 @@ pub enum StandaloneError {
     DependencyCycle { chain: Vec<String> },
     #[error("invalid source {path}: {message}")]
     InvalidSource { path: String, message: String },
+    /// The project file `path`, which the page loads.
+    #[error("{source}")]
+    Unreadable {
+        path: String,
+        source: std::io::Error,
+    },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -135,7 +168,20 @@ impl StandaloneError {
             Self::PathOutsideProject { .. } => "path-outside-project",
             Self::DependencyCycle { .. } => "dependency-cycle",
             Self::InvalidSource { .. } => "invalid-source",
-            Self::Io(_) => "io",
+            Self::Unreadable { .. } | Self::Io(_) => "io",
+        }
+    }
+
+    /// The project file that stopped the bundle although it is there, and
+    /// why. `None` for any other reason.
+    #[must_use]
+    pub fn unusable_file(&self) -> Option<(&str, Unusable)> {
+        match self {
+            Self::LimitExceeded {
+                path: Some(path), ..
+            } => Some((path, Unusable::TooLarge)),
+            Self::Unreadable { path, source } => Some((path, Unusable::of(source)?)),
+            _ => None,
         }
     }
 }
@@ -183,6 +229,7 @@ pub fn bundle(
             limit: "entryBytes",
             actual: entry_bytes,
             max: limits.entry_bytes,
+            path: None,
         });
     }
     let bundler = Bundler {
@@ -209,6 +256,7 @@ pub fn bundle(
             limit: "outputBytes",
             actual: out,
             max: limits.output_bytes,
+            path: None,
         });
     }
     bundler.external.sort();
@@ -434,6 +482,7 @@ impl Bundler<'_> {
                 limit: "graphNodes",
                 actual: self.nodes.len() as u64,
                 max: self.limits().graph_nodes as u64,
+                path: None,
             });
         }
         Ok(())
@@ -447,6 +496,7 @@ impl Bundler<'_> {
                 limit: "outputBytes",
                 actual: self.output_budget,
                 max,
+                path: None,
             });
         }
         Ok(())
@@ -461,7 +511,11 @@ impl Bundler<'_> {
 
     /// Stats and reads one local file. `Ok(None)`: missing and lenient.
     fn load(&mut self, path: &str) -> Result<Option<(String, Vec<u8>)>> {
-        let Some(meta) = self.source.stat(path)? else {
+        let unreadable = |source| StandaloneError::Unreadable {
+            path: path.to_owned(),
+            source,
+        };
+        let Some(meta) = self.source.stat(path).map_err(unreadable)? else {
             if self.options.lenient {
                 return Ok(None);
             }
@@ -476,10 +530,11 @@ impl Bundler<'_> {
                 limit: "assetBytes",
                 actual: meta.size,
                 max,
+                path: Some(path.to_owned()),
             });
         }
         self.visit(path)?;
-        let bytes = self.source.read(path)?;
+        let bytes = self.source.read(path).map_err(unreadable)?;
         Ok(Some((base_mime(&meta.mime), bytes)))
     }
 
