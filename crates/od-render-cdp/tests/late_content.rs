@@ -193,11 +193,14 @@ header.away{{background:rgb(255,0,0)}}
 a{{position:fixed;top:60px;width:40px;height:40px}} a.on{{background:rgb(240,170,20)}}
 section{{height:100px;width:100px;margin-left:200px;background:rgb(20,160,60);transition:opacity .6s}}
 .hide{{opacity:0}} .hide.in{{opacity:1}}
-#late,#drawn{{background:none}} img{{width:100px;height:100px;display:block}}
+#late,#drawn,#parent,#nested{{background:none}} #nested i{{display:block;height:100px;background:rgb(20,160,60)}}
+#parent i{{display:block;height:100px;opacity:0;background:rgb(20,160,60)}} #parent.in i{{opacity:1}} #parent i+i{{background:rgb(255,0,0);opacity:0!important}}
+section.beside{{position:absolute;left:500px;margin:0}} #marked.now{{background:rgb(255,0,0)}} img{{width:100px;height:100px;display:block}}
 @keyframes rise{{from{{opacity:0}}to{{opacity:1}}}}
 #followed{{animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 100%}}
 </style><header></header><a href="#top" class="on"></a><a href="#again" style="left:50px"></a>
 <div id="top" style="height:200px"></div>{all}<img loading="lazy" src="lazy.png" style="margin-left:200px"><div style="height:600px"></div>
+<section id="parent" class="beside" style="top:1100px"></section><section id="nested" class="beside hide" style="top:2100px"></section><section id="marked" class="beside" style="top:3100px"></section>
 <script>
 const $ = (id) => document.getElementById(id);
 const links = document.querySelectorAll('a');
@@ -207,6 +210,14 @@ new IntersectionObserver((es, o) => es.forEach((e) => {{ if (e.isIntersecting) {
   setTimeout(() => {{ $('late').innerHTML = '<img src="late.png">'; }}, 300); }} }})).observe($('late'));
 const spy = new IntersectionObserver((es) => es.forEach((e) => {{ if (e.isIntersecting) links.forEach((a) => a.classList.toggle('on', a.hash === '#' + e.target.id)); }}));
 spy.observe($('top')); spy.observe($('again'));
+// A class of the section shows what is in it, but not all; another one only
+// marks the section in view.
+$('parent').innerHTML = '<i></i><i></i>';
+$('nested').innerHTML = '<i class="hide"></i>';
+const both = new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle('in', e.isIntersecting)));
+both.observe($('nested').firstChild); both.observe($('nested'));
+new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle('in', e.isIntersecting))).observe($('parent'));
+new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle('now', e.isIntersecting))).observe($('marked'));
 const near = (el) => el.getBoundingClientRect().top < innerHeight * .8;
 let last = 0;
 addEventListener('scroll', () => {{
@@ -259,14 +270,23 @@ let from = 0;
         let got = rgb(250, y);
         assert!(is(got, TEA), "{name}: {got:?}");
     }
+    for (y, name) in [(1_150, "parent"), (2_150, "nested"), (3_150, "marked")] {
+        let got = rgb(550, y);
+        assert!(is(got, TEA), "{name}: {got:?}");
+    }
     assert!(is(rgb(960, 25), BLUE), "the header: {:?}", rgb(960, 25));
     assert!(is(rgb(20, 80), GOLD), "the first link: {:?}", rgb(20, 80));
     assert!(is(rgb(70, 80), [255; 3]), "the second: {:?}", rgb(70, 80));
+    assert_eq!(
+        count(&shot.bytes, RED),
+        0,
+        "hidden or marked for the scroll"
+    );
     let header = count(&shot.bytes, BLUE);
     assert_eq!(header, 1920 * 50, "the header is there once, at the top");
     let pdf = renderer.print_pdf(&target, DeckMode::Page).await.unwrap();
     let shown = count_pdf(&pdf.bytes, TEA) / 5_625;
-    assert!(shown >= 8, "PDF: {shown} of 9 sections");
+    assert!(shown >= 11, "PDF: {shown} of 12 sections");
     renderer.close_browsers().await;
 }
 
@@ -479,6 +499,11 @@ async fn scrolled(in_the_window: bool) {
             "let done = 0; addEventListener('scroll', () => {{ if (scrollY > 400 && !done) {{ done = 1; {then} }} }})"
         )
     };
+    let follow = |then: &str, by: &str| {
+        format!(
+            "it.style.position = 'fixed'; let c = 0; (function draw() {{ c += (Math.min(scrollY, 100) - c) * {by}; {then}; requestAnimationFrame(draw); }})()"
+        )
+    };
     // Enough of them not to be back at the first one by the end.
     let forty = &format!("<b></b>{}", r#"<b class="off"></b>"#.repeat(39));
     let turn = "all[n].classList.add('off'); n = (n + 1) % 40; all[n].classList.remove('off');";
@@ -555,6 +580,20 @@ async fn scrolled(in_the_window: bool) {
             "carousel, by frames",
             forty,
             turn("let at = 0; (function draw(t) { if (t - at > 90) { at = t; turn(); } requestAnimationFrame(draw); })(0)"),
+            1,
+        ),
+        // A loop that runs from the start and follows the scroll little by
+        // little: it has come back to the top.
+        (
+            "header, slid by a loop",
+            hint,
+            follow("it.style.transform = `translateY(${-c}px)`", ".1"),
+            1,
+        ),
+        (
+            "header, faded by a loop",
+            hint,
+            follow("it.style.opacity = 1 - c / 100", ".08"),
             1,
         ),
         (

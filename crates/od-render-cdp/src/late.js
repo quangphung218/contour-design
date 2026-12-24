@@ -118,6 +118,8 @@ async ({ budget, scroll }) => {
     look();
     to(from[0], from[1]);
     await twoFrames();
+    // A loop that follows the scroll little by little is still on its way.
+    for (const w of odWatches()) w.renewFrames();
     whole = await stable(end);
     changes.disconnect();
 
@@ -148,8 +150,13 @@ async ({ budget, scroll }) => {
       const is = looksOf(el);
       const best = seen.get(el);
       if (hasBox(el) && !isInView(el) && !isPinned(el)) {
-        // Further down: hidden again once the window had gone past.
-        if (best && !isShown(el)) put(el, best.looks);
+        // Further down: hidden again, itself or something in it, once the
+        // window had gone past.
+        if (!best || best.looks.every((v, i) => v === is[i])) continue;
+        const had = isShown(el) ? contentOf(el).length : -1;
+        put(el, best.looks);
+        endAnimations();
+        if (contentOf(el).length <= had) put(el, is);
         continue;
       }
       const content = contentOf(el);
