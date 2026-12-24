@@ -67,13 +67,17 @@ those tests' doc comments.
     dropped with a notice. Nothing less proves it, so add no case to that rule.
     A place is read only for the source the frame shows (`Tools::page_tag`). After the app's own write, a place comes
     from its answer (`followed`), never from a read by the old path. A new write path sends `expect_place` and `held`
-    too. Styles tried stay with their file and go with the text the source has.
+    too. An undo or a redo sends `held` and the edits of its step, for the changes begun after that step
+    (`source_patch::follow_restore`). A page that loads meanwhile waits for that answer (`Tools::restored`) before it
+    drops a style. Styles tried stay with their file and go with the text the source has.
     - `../od-ui-studio/src/manual_edit.rs::a_write_that_lands_after_a_switch_cleans_its_own_file_only`,
       `::another_element_keeps_the_change_typed_for_this_one`, `::an_image_lands_on_the_element_it_was_picked_for`,
       `../od-ui-model/src/manual_model.rs::drafts_know_the_element_they_were_typed_for`,
       `../od-ui-studio/src/preview_tools.rs::a_text_edit_keeps_the_styles_tried_around_it`,
       `::a_style_tried_never_goes_to_a_twin`, `../od-preview/src/source_patch.rs::a_write_lands_on_its_own_element_or_nowhere`
-      (made-up pages), `::the_apps_own_writes_take_the_held_places_along`;
+      (made-up pages), `::the_apps_own_writes_take_the_held_places_along`, `::undos_and_redos_take_the_held_places_along`,
+      `::a_restore_that_moved_elements_follows_none`,
+      `../od-server/tests/preview_tools.rs::a_restore_says_where_the_held_elements_are_now`;
       e2e `e2e/edit.e2e.mjs` ("twins", "agent", "moved", "ownwrites")
 11. Only the composer's Send takes the draft's files, comments and chips; a turn a button writes goes through `send_prepared`.
     - `tests/prepared_turns.rs` (scan), `../od-ui-studio/src/chat_view.rs::a_retry_sends_the_request_and_shows_the_name_again`

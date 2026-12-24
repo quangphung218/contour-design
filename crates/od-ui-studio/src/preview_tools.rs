@@ -126,6 +126,8 @@ pub struct Tools {
     /// Texts typed, styles applied, undos: they reach the source one at a
     /// time, in the order made, so each expects what the one before left.
     writes: StoredValue<Arc<Turns>>,
+    /// Undos and redos sent and not answered yet ([`Self::restored`]).
+    restores: StoredValue<Arc<Turns>>,
     /// A reload of the frame waits for the typing, or for its write.
     held_reload: StoredValue<bool>,
     /// When the page was last pressed in edit mode (`Date.now()`), and
@@ -476,6 +478,7 @@ impl Tools {
             typing: RwSignal::new(None),
             text_writes: RwSignal::new(0),
             writes: StoredValue::new(Arc::default()),
+            restores: StoredValue::new(Arc::default()),
             held_reload: StoredValue::new(false),
             pressed_at: StoredValue::new(0.0),
             click_wait: StoredValue::new(false),
@@ -581,6 +584,21 @@ impl Tools {
     /// A place behind the writes of the source asked for before.
     pub(super) fn write_turn(self) -> Turn {
         self.writes.with_value(Turns::take)
+    }
+
+    /// An undo or a redo goes to the daemon: keep this until its answer has
+    /// moved the places held.
+    pub(super) fn restoring(self) -> Option<Turn> {
+        self.restores.try_with_value(Turns::take)
+    }
+
+    /// Waits for the undo or redo on its way. The page may load again
+    /// before the answer that says where the styles tried are now. Take no
+    /// [`Self::restoring`] before waiting for the frame: this holds its key.
+    async fn restored(self) {
+        if let Some(turn) = self.restoring() {
+            turn.ready().await;
+        }
     }
 
     /// A text is being typed in the page, or on its way to the source:
@@ -1121,10 +1139,12 @@ impl StudioCtx {
             // Its styles go on once it is told where their elements are.
             if tools.edit_key.with_value(Option::is_some) {
                 let (base, page) = (self.base(), tools.page_tag());
-                let (file, overrides) = (self.active_untracked(), tools.overrides.get_untracked());
+                let file = self.active_untracked().unwrap_or_default();
                 self.tasks.spawn_then(
                     async move {
-                        place_overrides(&base, &page, &file.unwrap_or_default(), &overrides).await
+                        tools.restored().await;
+                        let list = tools.overrides.try_get_untracked().unwrap_or_default();
+                        place_overrides(&base, &page, &file, &list).await
                     },
                     move |placed| {
                         if tools.frame_id() == kid {
@@ -1192,10 +1212,14 @@ impl StudioCtx {
                     page.clone_from(&r.tag);
                 }
             }
-            let overrides = tools
-                .overrides
-                .try_with_untracked(|l| (current() && !l.is_empty()).then(|| l.clone()))
-                .flatten();
+            let tried = || {
+                let list = tools.overrides.try_get_untracked()?;
+                (current() && !list.is_empty()).then_some(list)
+            };
+            if tried().is_some() {
+                tools.restored().await;
+            }
+            let overrides = tried();
             let placed = match overrides {
                 Some(list) => place_overrides(&base, &page, &file, &list).await,
                 None => Placed::default(),
@@ -1841,7 +1865,7 @@ impl StudioCtx {
                     m.retext(&req.file, shown, &e.selector, &e.before, &e.after);
                 }
                 if shown {
-                    m.record(t(T::VersionText), r, text_steps(&req.edits));
+                    m.record(t(T::VersionText), r, text_steps(&req.edits), &req.edits);
                 }
             }
             // The source keeps the text before.

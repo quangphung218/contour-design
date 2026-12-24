@@ -579,7 +579,14 @@ impl Manual {
 
     /// A write of the shown file (from this panel, or a text typed in the
     /// page), for Undo: each one names the version the next one expects.
-    pub(super) fn record(self, label: &str, r: &SourceEditResponse, texts: Vec<mm::TextStep>) {
+    pub(super) fn record(
+        self,
+        label: &str,
+        r: &SourceEditResponse,
+        texts: Vec<mm::TextStep>,
+        edits: &[SourceEdit],
+    ) {
+        let moves = edits.iter().any(|e| e.outer_html.is_some() || e.remove);
         if let Some(before) = r.previous_version_id.clone() {
             self.history.update(|h| {
                 h.record(Step {
@@ -588,6 +595,7 @@ impl Manual {
                     after: r.version.id.clone(),
                     texts,
                     followed: r.followed.clone(),
+                    edits: if moves { Vec::new() } else { edits.to_vec() },
                 });
             });
         }
@@ -950,7 +958,7 @@ impl StudioCtx {
                         self.refresh_files();
                     }
                     if shown {
-                        m.record(&label, &r, texts);
+                        m.record(&label, &r, texts, &edits);
                     }
                     tools.page_written(&r, &edits);
                     tools.saved(&r.file.path, r.version.version);
@@ -1205,9 +1213,13 @@ impl StudioCtx {
             let req = RestoreVersionRequest {
                 prompt: None,
                 expect_version_id: Some(expect),
+                // Also those of changes begun after the step.
+                held: self.held_places(&file),
+                edits: step.edits,
             };
+            let answer = tools.restoring();
             let res = api::post::<_, RestoreVersionResponse>(&url, &req).await;
-            Some((file, step.texts, moves, res, turn))
+            Some((file, step.texts, moves, res, (turn, answer)))
         };
         self.tasks.spawn_then(work, move |done| {
             let Some((file, texts, moves, res, turn)) = done else {
@@ -1223,6 +1235,7 @@ impl StudioCtx {
                     // The banner names the version the restore wrote.
                     self.tools.saved(&r.file.path, r.version.version);
                     self.follow_places(&file, &moves);
+                    self.follow_places(&file, &r.followed);
                     // A restore of another slide order moved the comments.
                     self.reload_comments();
                     if shown {

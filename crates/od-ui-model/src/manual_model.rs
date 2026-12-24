@@ -123,8 +123,11 @@ pub struct Step {
     /// The texts it changed: put in the page before the version comes back,
     /// so the styles tried around them are told what they go with.
     pub texts: Vec<TextStep>,
-    /// Where it left the elements other changes are kept for.
+    /// Where it left the elements other changes were kept for then.
     pub followed: Vec<FollowedPlace>,
+    /// What it wrote, if that moved no element: the daemon tells by it
+    /// where an undo or a redo leaves the elements held by then.
+    pub edits: Vec<SourceEdit>,
 }
 
 impl Step {
@@ -835,6 +838,7 @@ mod tests {
             after: format!("v{}", n + 1),
             texts: Vec::new(),
             followed: Vec::new(),
+            edits: Vec::new(),
         };
         let mut h = History::default();
         assert!(h.to_undo().is_none() && h.to_redo().is_none());
@@ -1049,6 +1053,7 @@ mod tests {
                 was: at(1, false),
                 now: at(9, true),
             }],
+            edits: Vec::new(),
         };
         let mut place = Some(at(1, false));
         follow_place(&step.moves(false), "a", &mut place);

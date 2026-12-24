@@ -1,3 +1,4 @@
+use crate::{FollowedPlace, HeldPlace, SourceEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -216,12 +217,26 @@ pub struct RestoreVersionRequest {
     /// (manual-edit undo and redo); otherwise 409.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_version_id: Option<String>,
+    /// The elements changes not written yet are kept for, as in
+    /// [`SourceEditRequest::held`](crate::SourceEditRequest::held). Followed
+    /// only with `expect_version_id` (the page they are on) and `edits`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldPlace>,
+    /// The edits of the step undone or redone. When they moved no element
+    /// (texts, styles, attributes) and do make one version of the other,
+    /// the held elements are still the same ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<SourceEdit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RestoreVersionResponse {
     pub file: ProjectFile,
     pub version: FileVersion,
+    /// The held elements that were still the same right before the restore,
+    /// and where it left them. One not here keeps the place it had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followed: Vec<FollowedPlace>,
 }
 
 /// The most hits one project search answers by default

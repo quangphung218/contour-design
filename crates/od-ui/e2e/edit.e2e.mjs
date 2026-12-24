@@ -462,7 +462,8 @@ const CASES = {
   },
 
   /** Two writes of the app itself, one before and one after a style tried,
-   * before the page loads again; then both undone (review 3). */
+   * before the page loads again; then both undone (review 3). Then the
+   * style tried after two steps, or between them: both undone, both redone. */
   async ownwrites(s) {
     const color = 'rgb(1, 2, 3)';
     await s.cards(1, 2, 3, 4);
@@ -496,6 +497,79 @@ const CASES = {
     await s.id('manual-tab-style').click();
     await s.id('manual-apply-style').click();
     await until(async () => s.file() === cards(1, 2, 3, 4).replace('card2.html">Learn more</a></p><p class="price"', `card2.html">Learn more</a></p><p class="price" style="color: ${color}"`) || s.file(), 'written to its card');
+    // Tried after the steps, or between them: no step, or one, knew of it.
+    const title = (n, text) => [`.c${n} h2`, text];
+    const price = (n, text) => [`.c${n} .price`, text];
+    const tryPrice = async (label) => {
+      await s.pick('.c2 .price', 'p');
+      await s.style('color', color);
+      await until(async () => (await s.css('.c2 .price', 'color')) === color, `${label}: tried`);
+    };
+    for (const [label, steps, after, wait, late] of [
+      ['after titles', [title(2, 'Second'), title(3, 'Third')], 2, 0],
+      ['after titles, slow', [title(2, 'Second'), title(3, 'Third')], 2, 2500],
+      ['between titles, slow', [title(2, 'Second'), title(3, 'Third')], 1, 2500],
+      ['after prices, slow', [price(2, '12 USD'), price(3, '15 USD')], 2, 2500],
+      ['after styles around it, slow', [['.c1 h2', '.c3 h2'], title(3, 'Third')], 2, 2500],
+      // The page loads again before the daemon's answer comes.
+      ['after prices, late', [price(2, '12 USD'), price(3, '15 USD')], 2, 0, 1500],
+    ]) {
+      await s.cards(1, 2, 3, 4);
+      const pages = [s.file()];
+      for (const [n, [sel, what]] of steps.entries()) {
+        if (n === after) await tryPrice(label);
+        if (what.startsWith('.')) {
+          for (const one of [sel, what]) {
+            await s.pick(one, 'h2');
+            await s.style('font-size', '40px');
+          }
+          await s.id('manual-apply-style').click();
+          await until(async () => s.file().split('font-size: 40px').length === 3 || s.file(), `${label}: two styles written`);
+        } else {
+          await s.retype(sel);
+          await s.page.keyboard.type(what);
+          await s.page.keyboard.press('Enter');
+          await s.has(`>${what}<`);
+        }
+        pages.push(s.file());
+        await sleep(900); // the page loaded again, its key claimed
+      }
+      if (after === steps.length) await tryPrice(label);
+      if (wait) await s.page.route(/\/edit-keys\//, async (route) => { await sleep(wait); await route.fallback().catch(() => {}); });
+      if (late) await s.page.route(/\/restore$/, async (route) => { const response = await route.fetch(); await sleep(late); await route.fulfill({ response }); });
+      for (const [button, to] of [['manual-undo', [1, 0]], ['manual-redo', [1, 2]]]) {
+        for (const n of to) {
+          await until(async () => !(await s.id(button).isDisabled()), `${label}: ${button} ready`);
+          await s.id(button).click();
+          await until(async () => s.file() === pages[n] || s.file(), `${label}: ${button} to ${n}`);
+        }
+        await sleep(wait);
+        await kept(`${label}: ${button} twice`);
+      }
+      if (wait) await s.page.unroute(/\/edit-keys\//);
+      if (late) await s.page.unroute(/\/restore$/);
+      await s.pick('.c2 .price', 'p');
+      await s.id('manual-tab-style').click();
+      await s.id('manual-apply-style').click();
+      const styled = pages[2].replace(/(card2\.html">Learn more<\/a><\/p><p class="price")/, `$1 style="color: ${color}"`);
+      assert.ok(styled.includes(color), 'the second card found');
+      await until(async () => s.file() === styled || s.file(), `${label}: written to its card`);
+      await sleep(900);
+    }
+    // The first card deleted, the style tried on the one now first: undone,
+    // the path names the first card again, and the style goes to neither.
+    await s.cards(1, 2, 3, 4);
+    await s.frame.locator('.c1').click({ position: { x: 5, y: 5 } });
+    await s.picked('section');
+    await s.id('manual-delete').click();
+    await s.frame.locator('.c1').waitFor({ state: 'detached' });
+    await sleep(900);
+    await tryPrice('a card deleted');
+    await s.id('manual-undo').click();
+    await s.frame.locator('.c1').waitFor();
+    await s.page.getByText(/unsaved style change\(s\) dropped/).first().waitFor();
+    for (const n of [1, 2]) assert.notEqual(await s.css(`.c${n} .price`, 'color'), color, `shown on card ${n}`);
+    assert.equal(s.file(), cards(1, 2, 3, 4), 'the deleted card back, nothing else');
   },
 
   /** An Undo while the page takes longer to load than the Undo waits. */

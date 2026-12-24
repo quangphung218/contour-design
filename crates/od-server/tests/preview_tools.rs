@@ -179,6 +179,112 @@ async fn a_write_says_where_the_held_elements_are_now() {
     );
 }
 
+/// An undo says where it leaves the elements held by then, also those of a
+/// change begun after the step; not when it cannot tell which one is which.
+#[tokio::test]
+async fn a_restore_says_where_the_held_elements_are_now() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let card = |n: u32| format!("<section><h2>Card {n}</h2><p>10 USD</p></section>");
+    let cards = |list: &[u32]| list.iter().map(|n| card(*n)).collect::<String>();
+    let html = format!("<html><body>{}</body></html>", cards(&[1, 2, 3]));
+    let post = |route: String, body: Value| {
+        let (d, url) = (&d, format!("/api/projects/{project}/{route}"));
+        async move { status_and_json(d.post(&url, &body).await).await }
+    };
+    let at = |n: u32, step: &str| {
+        format!("html > body:nth-of-type(1) > section:nth-of-type({n}) > {step}:nth-of-type(1)")
+    };
+    let price = at(2, "p");
+    let place = async || {
+        let read = json!({"file": "index.html", "selector": price});
+        post("source-element".to_owned(), read).await.1["place"].clone()
+    };
+    let body = "html > body:nth-of-type(1)";
+    let swapped = format!("<body>{}</body>", cards(&[1, 3, 2]));
+    let text = |n: u32| json!([{"selector": at(n, "h2"), "text": "Typed"}]);
+    let around = json!([
+        {"selector": at(1, "h2"), "style": {"color": "red"}},
+        {"selector": at(3, "h2"), "style": {"color": "red"}},
+    ]);
+    // (what the step did, whether the undo sends it, whether it is followed)
+    for (edits, said, followed) in [
+        (text(1), true, true),
+        (text(1), false, false),
+        (text(3), true, true),
+        (around, true, true),
+        (
+            json!([{"selector": body, "outerHtml": swapped}]),
+            true,
+            false,
+        ),
+        (
+            json!([{"selector": "html > body:nth-of-type(1) > section:nth-of-type(1)", "remove": true}]),
+            true,
+            false,
+        ),
+    ] {
+        write(&d, &project, "index.html", &html).await;
+        let req = json!({"file": "index.html", "edits": edits});
+        let (status, done) = post("source-edits".to_owned(), req).await;
+        assert_eq!(status, 200, "{done}");
+        // The change begins on the page the step left.
+        let was = place().await;
+        let back = done["previousVersionId"].as_str().unwrap();
+        let url = format!("files/index.html/versions/{back}/restore");
+        let mut req = json!({
+            "expectVersionId": done["version"]["id"],
+            "held": [{"selector": price, "place": was}],
+        });
+        if said {
+            req["edits"] = edits.clone();
+        }
+        let (status, res) = post(url, req).await;
+        assert_eq!(status, 200, "{res}");
+        let want = if followed {
+            json!([{"selector": price, "was": was, "now": place().await}])
+        } else {
+            Value::Null
+        };
+        assert_eq!(res["followed"], want, "{edits} {said}");
+    }
+    // Said in full, over the limits, with no page named, and as an app that
+    // knows none of it asks: each restores, and only the first two follow.
+    let said = |edits: usize, held: usize, place: &Value, expect: &Value| {
+        json!({
+            "expectVersionId": expect,
+            "edits": vec![text(1)[0].clone(); edits],
+            "held": vec![json!({"selector": price, "place": place}); held],
+        })
+    };
+    for (edits, held, named, count) in [
+        (1, 1, true, 1),
+        (1, 65, true, 64),
+        (201, 1, true, 0),
+        (1, 1, false, 0),
+        (0, 0, true, 0),
+    ] {
+        write(&d, &project, "index.html", &html).await;
+        let req = json!({"file": "index.html", "edits": text(1)});
+        let (_, done) = post("source-edits".to_owned(), req).await;
+        let expect = if named {
+            done["version"]["id"].clone()
+        } else {
+            Value::Null
+        };
+        let back = done["previousVersionId"].as_str().unwrap();
+        let mut req = said(edits, held, &place().await, &expect);
+        if edits == 0 {
+            req = json!({"expectVersionId": expect});
+        }
+        let url = format!("files/index.html/versions/{back}/restore");
+        let (status, res) = post(url, req).await;
+        assert_eq!(status, 200, "{res}");
+        let followed = res["followed"].as_array().map_or(0, Vec::len);
+        assert_eq!(followed, count, "{edits} edits, {held} held: {res}");
+    }
+}
+
 #[tokio::test]
 async fn source_edits_write_back_as_manual_versions() {
     let d = daemon().await;

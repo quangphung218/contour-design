@@ -309,7 +309,7 @@ pub fn follow_places(
                 _ => return Vec::new(),
             }
         }
-        _ if edits.iter().any(|e| e.outer_html.is_some() || e.remove) => return Vec::new(),
+        _ if !in_place(edits) => return Vec::new(),
         _ => None,
     };
     let follow = |h: &HeldPlace| {
@@ -330,6 +330,33 @@ pub fn follow_places(
         })
     };
     held.iter().filter_map(follow).collect()
+}
+
+/// Whether `edits` change what elements say and look like, and move none:
+/// texts, styles and attributes only.
+#[must_use]
+pub fn in_place(edits: &[SourceEdit]) -> bool {
+    !edits.iter().any(|e| e.outer_html.is_some() || e.remove)
+}
+
+/// Where a restore that puts the page `after` over `before` leaves the
+/// elements `held`: only those still the same ones right before it. `edits`
+/// are those of the step it undoes or redoes, as the app says. None is
+/// followed unless they moved no element and do make one page of the other:
+/// the two pages alone do not tell a text typed from elements that changed
+/// places.
+#[must_use]
+pub fn follow_restore(
+    before: &str,
+    after: &str,
+    edits: &[SourceEdit],
+    held: &[HeldPlace],
+) -> Vec<FollowedPlace> {
+    let makes = |from: &str, to: &str| apply_edits(from, edits).is_ok_and(|out| out == to);
+    if held.is_empty() || !in_place(edits) || !(makes(after, before) || makes(before, after)) {
+        return Vec::new();
+    }
+    follow_places(before, after, edits, held)
 }
 
 /// Byte span of the start tag of the element `selector` matches.
@@ -1106,6 +1133,110 @@ mod tests {
         assert_eq!(follow(edit, &price, held.place), 0);
     }
 
+    /// A style tried after two texts were typed, then both undone and redone
+    /// before the page loads again: no single step knew of it.
+    #[test]
+    fn undos_and_redos_take_the_held_places_along() {
+        let html = "<html><body><h2>One</h2><p>10 USD</p><h2>Two</h2><p>10 USD</p>\
+                    <h2>Three</h2><p>10 USD</p></body></html>";
+        let at = |tag: &str, n: u32| format!("html > body:nth-of-type(1) > {tag}:nth-of-type({n})");
+        let price = at("p", 2);
+        let mut steps = [
+            vec![text_edit(&at("h2", 2), "Second", None)],
+            vec![text_edit(&at("h2", 3), "Third", None)],
+            // On both sides at once, and on the element itself.
+            [1, 3]
+                .map(|n| style_edit(&at("h2", n), &[("color", Some("red"))]))
+                .to_vec(),
+            vec![text_edit(&price, "12 USD", None)],
+        ];
+        let mut pages = vec![html.to_owned()];
+        for edits in &mut steps {
+            for e in edits.iter_mut() {
+                e.expect_place = Some(read_place(pages.last().unwrap(), &e.selector));
+            }
+            pages.push(apply_edits(pages.last().unwrap(), edits).unwrap());
+        }
+        let hold = |page: &str| HeldPlace {
+            selector: price.clone(),
+            place: read_place(page, &price),
+        };
+        let back = (0..steps.len()).rev().map(|n| (n + 1, n, &steps[n]));
+        let again = (0..steps.len()).map(|n| (n, n + 1, &steps[n]));
+        let mut held = hold(pages.last().unwrap());
+        for (from, to, edits) in back.chain(again) {
+            let held_now = std::slice::from_ref(&held);
+            let followed = follow_restore(&pages[from], &pages[to], edits, held_now);
+            assert_eq!(followed.len(), 1, "from {from} to {to}");
+            assert_eq!(followed[0].was, held.place);
+            held.place = followed[0].now;
+            assert!(ElementPlace::same_element(
+                Some(&held.place),
+                Some(&read_place(&pages[to], &price))
+            ));
+        }
+        // No edits said, or not those of this step.
+        let last = [hold(&pages[4])];
+        for edits in [&[][..], &steps[0]] {
+            assert_eq!(follow_restore(&pages[4], &pages[3], edits, &last), []);
+        }
+        // Another element before the restore already.
+        let other = [HeldPlace {
+            selector: price.clone(),
+            place: read_place(&pages[2], &at("p", 1)),
+        }];
+        assert_eq!(follow_restore(&pages[2], &pages[1], &steps[1], &other), []);
+    }
+
+    /// An undo that takes out, puts back or swaps elements names none.
+    #[test]
+    fn a_restore_that_moved_elements_follows_none() {
+        let card = |n: &u32| format!("<section><h2>Card {n}</h2><p>10 USD</p></section>");
+        let page = |list: &[u32]| {
+            let all: String = list.iter().map(card).collect();
+            format!("<html><body>{all}</body></html>")
+        };
+        let body = "html > body:nth-of-type(1)";
+        let price = format!("{body} > section:nth-of-type(2) > p:nth-of-type(1)");
+        let was = page(&[1, 2, 3, 4]);
+        let held = [HeldPlace {
+            selector: price.clone(),
+            place: read_place(&was, &price),
+        }];
+        for list in [
+            &[2, 3, 4][..],
+            &[1, 3, 4],
+            &[1, 2, 3],
+            &[1, 9, 2, 3, 4],
+            &[1, 2, 3, 4, 5],
+            &[1, 3, 2, 4],
+            &[2, 1, 3, 4],
+        ] {
+            let now = page(list);
+            // As the panel's HTML field writes it: said, it is no proof.
+            let html = now.replace("<html>", "").replace("</html>", "");
+            let edits = [SourceEdit {
+                expect_place: Some(read_place(&was, body)),
+                ..whole(body, Some(&html))
+            }];
+            assert_eq!(apply_edits(&was, &edits).as_ref(), Ok(&now));
+            for edits in [&[][..], &edits] {
+                assert_eq!(follow_restore(&was, &now, edits, &held), [], "{list:?}");
+            }
+        }
+        // Nor a new HTML of another element, undone or redone.
+        let first = format!("{body} > section:nth-of-type(1)");
+        let edits = [whole(&first, Some("<section><h2>New</h2></section>"))];
+        let now = apply_edits(&was, &edits).unwrap();
+        for (from, to) in [(&was, &now), (&now, &was)] {
+            let held = [HeldPlace {
+                selector: price.clone(),
+                place: read_place(from, &price),
+            }];
+            assert_eq!(follow_restore(from, to, &edits, &held), []);
+        }
+    }
+
     /// An element of a made-up page: `mark` is in its attribute, one of its
     /// own each.
     #[derive(Clone)]
@@ -1298,7 +1429,12 @@ mod tests {
                     selector: selector.clone(),
                     place,
                 }];
-                if let [f] = &follow_places(&html, &out, &edits, &held)[..] {
+                let followed = if dice.below(2) == 0 {
+                    follow_places(&html, &out, &edits, &held)
+                } else {
+                    follow_restore(&html, &out, &edits, &held)
+                };
+                if let [f] = &followed[..] {
                     place = f.now;
                 }
             }
