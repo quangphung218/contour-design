@@ -1509,29 +1509,44 @@ async fn a_large_page_shown_in_ask_can_still_be_saved() {
     }
 }
 
-/// A file the user deleted or renamed after the turn that made it is not
-/// sent again whole on every turn: nothing was undone.
+/// A file the user deleted, renamed or moved after the turn that made it is
+/// not sent again whole on every turn: nothing was undone. Nor is the page as
+/// an Ask turn showed it before.
 #[tokio::test]
 async fn a_page_the_user_deleted_or_renamed_is_not_sent_again() {
-    for renamed in [false, true] {
-        let c = case().await;
-        c.put("index.html", "<h1>Home</h1>");
-        let rows: String = (0..3000).map(|n| format!("<p>row {n}</p>\n")).collect();
-        let p = provider(vec![
-            (block("pricing", &rows), None),
-            (block("index", "<h1>Dark</h1>"), None),
-        ])
-        .await;
-        c.uses(&p).await;
-        c.done("add pricing.html").await;
-        let page = c.dir.join("pricing.html");
-        if renamed {
-            std::fs::rename(&page, c.dir.join("prices.html")).unwrap();
-        } else {
-            std::fs::remove_file(&page).unwrap();
+    let rows: String = (0..3000).map(|n| format!("<p>row {n}</p>\n")).collect();
+    for asked in [false, true] {
+        for to in [None, Some("prices.html"), Some("site/pricing.html")] {
+            let c = case().await;
+            c.put("index.html", "<h1>Home</h1>");
+            let mut turns = vec![(block("pricing", &rows), None)];
+            if asked {
+                turns.push((block("pricing", &rows), None));
+            }
+            turns.push((block("index", "<h1>Dark</h1>"), None));
+            turns.push((block("index", "<h1>Darker</h1>"), None));
+            let p = provider(turns).await;
+            c.uses(&p).await;
+            if asked {
+                c.turn("how could a pricing page look?", chat()).await;
+            }
+            let (_, events) = c.turn("save it as pricing.html", design()).await;
+            assert_eq!(end_of(&events)["status"], "succeeded", "{asked} {to:?}");
+            let page = c.dir.join("pricing.html");
+            assert!(page.is_file(), "{asked} {to:?}");
+            if let Some(to) = to {
+                let to = c.dir.join(to);
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::rename(&page, to).unwrap();
+            } else {
+                std::fs::remove_file(&page).unwrap();
+            }
+            for _ in 0..2 {
+                c.turn("make index.html darker", design()).await;
+                let prompt = p.prompt(p.asked() - 1);
+                assert!(!prompt.contains("Shown as `pricing`"), "{asked} {to:?}");
+                assert!(!prompt.contains("row 2999"), "{asked} {to:?}");
+            }
         }
-        c.turn("make index.html darker", design()).await;
-        let prompt = p.prompt(1);
-        assert!(!prompt.contains("Shown as `pricing`") && !prompt.contains("row 2999"));
     }
 }

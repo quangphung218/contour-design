@@ -200,10 +200,9 @@ fn shown_name(b: &Block) -> String {
 
 /// The blocks of the answers in `prior` that were [`only_said`], or whose new
 /// file an Undo removed: the latest of each name, until a later answer writes
-/// a file of that name or with that text, one that is `there` still and not
-/// `undone`. They go beside the `shown` bytes of the project's files, the
+/// a file of that name or with that text and that write is not `undone`. They go beside the `shown` bytes of the project's files, the
 /// latest first, within the limits of those. A file the user deleted or
-/// renamed does not bring back the page of a turn that wrote it.
+/// renamed does not bring back its page, whichever turn showed it.
 pub(super) fn said(
     prior: &[Message],
     answers: &[Answer],
@@ -234,11 +233,13 @@ pub(super) fn said(
                 let there = there(&answer.path);
                 // Read only when it matters: each asks the store.
                 let undone = (!there || at > first_said) && undone(m, &answer.path);
-                if there && !undone {
+                // Written, wherever the user put the file since: only Undo
+                // makes a saved page unsaved.
+                if !undone {
                     wrote.push((name, text, &answer.path));
                     continue;
                 }
-                gone = !there && undone;
+                gone = !there;
                 if !gone {
                     continue;
                 }
@@ -1592,8 +1593,8 @@ mod tests {
     }
 
     /// A page an Undo removed is sent whole again, the latest of its name; one
-    /// shown in Ask also when its file is gone in another way, or is there as
-    /// it was before the turn.
+    /// shown in Ask also when its file is there as it was before the turn. A
+    /// file gone in another way (deleted, renamed) was saved: neither is sent.
     #[test]
     fn a_page_whose_file_was_taken_back_is_not_saved() {
         let page = |text: &str| {
@@ -1612,7 +1613,7 @@ mod tests {
         assert_eq!(sent(true, false), (vec![], false));
         assert_eq!(sent(true, true), (vec!["asked".into()], false));
         assert_eq!(sent(false, true), (vec!["saved".into()], true));
-        assert_eq!(sent(false, false), (vec!["asked".into()], false));
+        assert_eq!(sent(false, false), (vec![], false));
     }
 
     /// They share the limits of the project's files, the latest first. One
