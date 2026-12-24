@@ -2185,6 +2185,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .manual-doubt { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-2-5); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); }
 .manual-doubt p { margin: 0; }
 .style-actions { justify-content: flex-end; gap: var(--space-1); }
+/* A text that could not be written, in a low window: the panel scrolls when
+   its rows leave no room, or it would cut off Undo, Redo and Delete. */
+.edit-panel { overflow-y: auto; }
+.edit-panel > .manual-edit { min-height: 96px; }
 .edit-panel > .tool-status { flex-wrap: wrap; }
 .edit-panel > .tool-status > .grow { flex-basis: 60%; }
 .manual-error { flex: none; margin: 0; padding: var(--space-1-5) var(--space-3); border-bottom: 1px solid var(--color-border-subtle); }

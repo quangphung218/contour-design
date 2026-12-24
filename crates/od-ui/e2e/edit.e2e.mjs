@@ -1709,16 +1709,25 @@ async function small(browser, name) {
     await s.page.keyboard.type('Mine');
     s.write('index.html', s.file().replace('Tea house', 'The agent has it'));
     await s.page.keyboard.press('Enter');
+    const seen = (id) => s.id(id).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!top && (el.contains(top) || top.contains(el));
+    });
     for (const id of ['text-edit-failed', 'text-edit-retry', 'text-edit-discard']) {
       await s.id(id).waitFor();
-      const seen = await s.id(id).evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return !!top && (el.contains(top) || top.contains(el));
-      });
-      assert.ok(seen, `${at}: ${id} is out of view`);
+      assert.ok(await seen(id), `${at}: ${id} is out of view`);
     }
     await s.page.screenshot({ path: `${OUT}edit-failed-text-${name}-${width}.png` });
+    // The wheel gets to the last row: `scrollIntoView` also scrolls a panel
+    // that a user cannot scroll.
+    const row = await s.id('text-edit-failed').boundingBox();
+    await s.page.mouse.move(row.x + row.width / 2, row.y + 8);
+    await s.page.mouse.wheel(0, 2000);
+    for (const id of ['manual-undo', 'manual-redo', 'manual-delete']) {
+      await until(() => seen(id), `${at}: ${id} in reach of the wheel`, 5000);
+    }
+    await s.page.screenshot({ path: `${OUT}edit-failed-footer-${name}-${width}.png` });
     await s.context.close();
   }
 }

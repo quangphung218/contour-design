@@ -21,6 +21,7 @@ const HELPERS: &[&str] = &[
     "typing_file",
     "text_unsaved",
     "after_typing",
+    "holds_reload",
 ];
 
 /// `(file under src, enclosing fn, uses, why an empty value loses no text)`.
@@ -114,6 +115,12 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
         "unsent_files",
         1,
         "names the file in the leave guard; the text is written all the same (`page_left`)",
+    ),
+    (
+        "app/studio.rs",
+        "reload_preview",
+        1,
+        "a reload let through hands the text over (`page_left`)",
     ),
 ];
 
