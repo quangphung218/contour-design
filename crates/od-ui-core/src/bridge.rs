@@ -77,6 +77,13 @@ pub fn decode_from(ev: &MessageEvent, frames: &[HtmlIFrameElement]) -> Option<(u
     Some((i, msg))
 }
 
+/// Decodes a window `message` event from any window: a frame taken out of
+/// the page is none of ours any more, but what it sent before still comes.
+/// The caller checks the edit key in the message.
+pub fn decode_any(ev: &MessageEvent) -> Option<BridgeMsg> {
+    BridgeMsg::decode(&String::from(js_sys::JSON::stringify(&ev.data()).ok()?))
+}
+
 /// Decodes a window `message` event from one of our preview frames.
 pub fn decode(ev: &MessageEvent) -> Option<(Source, BridgeMsg)> {
     let source: JsValue = ev.source()?.into();

@@ -2852,7 +2852,7 @@ fn PreviewPane(ctx: StudioCtx) -> impl IntoView {
                     // first load adds none.
                     <For each=frame_url key=|u: &String| u.clone() let:url>
                         // Gone with a text being typed in it: written.
-                        {on_cleanup(move || ctx.rescue_typing())}
+                        {on_cleanup(move || ctx.page_left())}
                         <iframe
                             class="preview-frame"
                             data-testid="preview"
