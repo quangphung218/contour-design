@@ -3,7 +3,9 @@
 //! provider's model list. Both talk only to the configured endpoint and
 //! never follow redirects (custom auth headers would travel along).
 
-use crate::byok::{AZURE_NEEDS_BASE, ByokConfig, ByokProtocol, azure_chat_url, azure_versioned};
+use crate::byok::{
+    AZURE_NEEDS_BASE, ByokConfig, ByokProtocol, azure_chat_url, azure_versioned, brief, origin_of,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -95,7 +97,8 @@ fn client(timeout: Duration) -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-fn error_detail(body: &str) -> String {
+/// The text of an error body: the provider's own words, else the body.
+pub(crate) fn error_detail(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| {
@@ -105,7 +108,13 @@ fn error_detail(body: &str) -> String {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })
-        .unwrap_or_else(|| body.chars().take(300).collect())
+        .unwrap_or_else(|| body.to_owned())
+}
+
+/// Without the path and query of the address, which may hold a key.
+fn unreached(url: &str, e: reqwest::Error) -> String {
+    let at = origin_of(url).unwrap_or_default();
+    format!("could not reach {at}: {}", e.without_url())
 }
 
 /// Maps an HTTP error status to a [`TestKind`].
@@ -226,7 +235,7 @@ pub async fn test_connection(config: &ByokConfig, timeout: Duration) -> TestResu
             return fail(
                 TestKind::UpstreamUnavailable,
                 None,
-                format!("could not reach {url}: {e}"),
+                unreached(&url, e),
                 elapsed(started),
             );
         }
@@ -235,7 +244,7 @@ pub async fn test_connection(config: &ByokConfig, timeout: Duration) -> TestResu
     let text = res.text().await.unwrap_or_default();
     let ms = elapsed(started);
     if !(200..300).contains(&status) {
-        let detail = error_detail(&text);
+        let detail = brief(&error_detail(&text), &config.api_key);
         return fail(kind_of_status(status, &detail), Some(status), detail, ms);
     }
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -281,11 +290,12 @@ pub async fn list_models(config: &ByokConfig, timeout: Duration) -> Result<Vec<S
         .authed(http.get(&url))
         .send()
         .await
-        .map_err(|e| format!("could not reach {url}: {e}"))?;
+        .map_err(|e| unreached(&url, e))?;
     let status = res.status().as_u16();
     let text = res.text().await.unwrap_or_default();
     if !(200..300).contains(&status) {
-        return Err(format!("HTTP {status}: {}", error_detail(&text)));
+        let said = brief(&error_detail(&text), &config.api_key);
+        return Err(format!("HTTP {status}: {said}"));
     }
     let value: Value =
         serde_json::from_str(&text).map_err(|e| format!("unexpected answer: {e}"))?;

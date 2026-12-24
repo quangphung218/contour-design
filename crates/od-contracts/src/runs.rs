@@ -252,6 +252,42 @@ pub const EMPTY_REPLY_CODE: &str = "EMPTY_REPLY";
 /// content filter, or the model's refusal (#689).
 pub const REPLY_REFUSED_CODE: &str = "REPLY_REFUSED";
 
+/// `error.code` of an API-key run whose provider Contour could not connect
+/// to (#706). This one and those below hold at most one of `params`: a
+/// detail to show after the words of the UI, never with the API key in it.
+/// Here it is the address (scheme, host and port).
+pub const PROVIDER_UNREACHABLE_CODE: &str = "PROVIDER_UNREACHABLE";
+
+/// The connection stopped in the middle of the answer; no detail.
+pub const PROVIDER_LOST_CODE: &str = "PROVIDER_LOST";
+
+/// The provider does not know the key (HTTP 401); the detail is its text.
+pub const PROVIDER_KEY_CODE: &str = "PROVIDER_KEY";
+
+/// The key may not do this (HTTP 403); the detail is the provider's text.
+pub const PROVIDER_DENIED_CODE: &str = "PROVIDER_DENIED";
+
+/// Too many requests, or no quota left (HTTP 429, 402); the detail is the
+/// provider's text.
+pub const PROVIDER_LIMIT_CODE: &str = "PROVIDER_LIMIT";
+
+/// An error on the provider's side (HTTP 5xx, or one it names in no known
+/// way); the detail is its text.
+pub const PROVIDER_DOWN_CODE: &str = "PROVIDER_DOWN";
+
+/// The provider did not take the request (any other HTTP status: a wrong
+/// model or address); the detail is its text.
+pub const PROVIDER_REQUEST_CODE: &str = "PROVIDER_REQUEST";
+
+/// Azure OpenAI is set up with no resource address; no detail.
+pub const PROVIDER_NO_ADDRESS_CODE: &str = "PROVIDER_NO_ADDRESS";
+
+/// No API key is saved; no detail.
+pub const PROVIDER_NO_KEY_CODE: &str = "PROVIDER_NO_KEY";
+
+/// The provider sent nothing for the idle timeout; `params`: its seconds.
+pub const PROVIDER_SILENT_CODE: &str = "PROVIDER_SILENT";
+
 /// `error.code` of an API-key run that would replace a page too large to
 /// send to the model (#659); `params`: the page. So are the five below.
 pub const PAGE_TOO_LARGE_CODE: &str = "PAGE_TOO_LARGE";

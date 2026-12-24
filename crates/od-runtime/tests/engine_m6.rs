@@ -1074,15 +1074,16 @@ async fn a_byok_refusal_is_known_however_it_comes() {
     let got = byok_code("Anthropic", ByokProtocol::Anthropic, "200 OK", body).await;
     assert_eq!(got, refused, "Anthropic in the stream");
 
-    // Any other error is told as the provider words it.
+    // Any other error has its own cause, and the provider's words.
     let bad = json!({"error": {"type": "invalid_request_error", "message": "Bad model"}});
-    for (status, body, says) in [
+    for (status, body, says, code) in [
         (
             "403 Forbidden",
             openrouter("permission_denied"),
             "rejected the API key",
+            "PROVIDER_DENIED",
         ),
-        ("400 Bad Request", bad, "Bad model"),
+        ("400 Bad Request", bad, "Bad model", "PROVIDER_REQUEST"),
     ] {
         let h = Harness::new();
         let (base, server) = fake_provider(vec![(status, body.to_string())]).await;
@@ -1091,7 +1092,7 @@ async fn a_byok_refusal_is_known_however_it_comes() {
         h.engine.launch(spec).await.unwrap();
         server.await.unwrap();
         let end = run.end_payload().unwrap();
-        assert_eq!(end.error_code, None, "no refusal of the request");
+        assert_eq!(end.error_code.as_deref(), Some(code), "{status}");
         assert!(end.error.unwrap().contains(says));
     }
 
@@ -1104,6 +1105,143 @@ async fn a_byok_refusal_is_known_however_it_comes() {
     server.await.unwrap();
     assert_eq!(outcome.text, "I cannot help");
     assert_eq!(agent_text(&events_of(&run).await), "I cannot help");
+}
+
+/// Each way a provider fails has a code the UI words (#706), and what the
+/// provider said as a detail. The key is in none of what a run stores, though
+/// the provider repeats it, or the address holds it.
+#[tokio::test]
+async fn a_byok_provider_failure_says_its_cause_and_never_the_key() {
+    const KEY: &str = "sk-key-of-the-user";
+    let page = openai_body(&[json!({ "content": PAGE })], None);
+    let in_stream = |error: Value| format!("data: {}\n\n", json!({ "error": error }));
+    let bad_key = json!({"error": {"message": format!("Incorrect API key: {KEY}")}}).to_string();
+    let limited = json!({"error": {"message": "Slow down"}}).to_string();
+    // `None`: no server listens. The last is what the UI shows as a detail.
+    type Answers = Option<Vec<(&'static str, String)>>;
+    let cases: [(&str, Answers, &str, &str); 8] = [
+        (
+            "no server",
+            None,
+            "PROVIDER_UNREACHABLE",
+            "http://127.0.0.1:1",
+        ),
+        (
+            "cut in the middle",
+            // It promises more than it sends.
+            Some(vec![(
+                "200 OK\r\ncontent-length: 99999",
+                page.replace("data: [DONE]\n\n", ""),
+            )]),
+            "PROVIDER_LOST",
+            "",
+        ),
+        (
+            "wrong key",
+            Some(vec![("401 Unauthorized", bad_key)]),
+            "PROVIDER_KEY",
+            "HTTP 401: Incorrect API key: ***",
+        ),
+        (
+            "not allowed",
+            Some(vec![("403 Forbidden", String::new())]),
+            "PROVIDER_DENIED",
+            "HTTP 403",
+        ),
+        (
+            "too many requests",
+            Some(vec![("429 Too Many Requests", limited); 2]),
+            "PROVIDER_LIMIT",
+            "HTTP 429: Slow down",
+        ),
+        (
+            "bad gateway",
+            Some(vec![
+                (
+                    "502 Bad Gateway",
+                    "<html>bad gateway</html>".to_owned()
+                );
+                2
+            ]),
+            "PROVIDER_DOWN",
+            "HTTP 502: <html>bad gateway</html>",
+        ),
+        (
+            "no such model",
+            Some(vec![(
+                "404 Not Found",
+                r#"{"error":"no model x"}"#.to_owned(),
+            )]),
+            "PROVIDER_REQUEST",
+            "HTTP 404: no model x",
+        ),
+        (
+            "wrong key in the stream",
+            Some(vec![(
+                "200 OK",
+                in_stream(json!({"code": "invalid_api_key", "message": format!("No: {KEY}")})),
+            )]),
+            "PROVIDER_KEY",
+            "No: ***",
+        ),
+    ];
+    for (label, responses, code, detail) in cases {
+        let h = Harness::new();
+        let (base, server) = match responses {
+            Some(responses) => {
+                let (base, server) = fake_provider(responses).await;
+                (base, Some(server))
+            }
+            None => (format!("http://me:{KEY}@127.0.0.1:1/{KEY}"), None),
+        };
+        let config = ByokConfig {
+            api_key: KEY.into(),
+            ..openai_config(base)
+        };
+        let spec = byok_spec(&h, "byok-fails", config);
+        let run = spec.run.clone();
+        let outcome = h.engine.launch(spec).await.unwrap();
+        if let Some(server) = server {
+            server.await.unwrap();
+        }
+        assert_eq!(outcome.status, RunStatus::Failed, "{label}");
+        let end = run.end_payload().unwrap();
+        assert_eq!(end.error_code.as_deref(), Some(code), "{label}");
+        let want: &[&str] = if detail.is_empty() { &[] } else { &[detail] };
+        assert_eq!(end.error_params, want, "{label}");
+        assert!(end.error.is_some_and(|e| !e.is_empty()), "{label}");
+        for event in events_of(&run).await {
+            let stored = event.data.to_string();
+            assert!(!stored.contains(KEY), "{label}: {} {stored}", event.event);
+        }
+    }
+}
+
+/// A provider that takes the request and then says nothing.
+#[tokio::test]
+async fn a_byok_provider_that_stays_silent_says_for_how_long() {
+    let mut h = Harness::new();
+    let mut config = (*h.engine.config()).clone();
+    config.idle_timeout = Some(std::time::Duration::from_secs(1));
+    h.engine = od_runtime::RunEngine::new(config);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let spec = byok_spec(&h, "byok-silent", openai_config(base));
+    let run = spec.run.clone();
+    let outcome = h.engine.launch(spec).await.unwrap();
+    assert_eq!(outcome.failure_category, Some(FailureCategory::Timeout));
+    let end = run.end_payload().unwrap();
+    assert_eq!(end.error_code.as_deref(), Some("PROVIDER_SILENT"));
+    assert_eq!(end.error_params, ["1"]);
+    // Told once, with its code (`finish` tells a timeout that has none).
+    let events = events_of(&run).await;
+    let errors: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.event == "error")
+        .map(|e| &e.data)
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["code"], "PROVIDER_SILENT");
 }
 
 #[tokio::test]
@@ -1164,10 +1302,13 @@ async fn byok_azure_without_an_endpoint_fails_at_once() {
             api_version: None,
         },
     );
+    let run = spec.run.clone();
     let started = std::time::Instant::now();
     let outcome = h.engine.launch(spec).await.unwrap();
     assert_eq!(outcome.status, RunStatus::Failed);
     assert_eq!(outcome.failure_category, Some(FailureCategory::AgentError));
+    let code = run.end_payload().unwrap().error_code;
+    assert_eq!(code.as_deref(), Some("PROVIDER_NO_ADDRESS"));
     assert!(
         started.elapsed() < std::time::Duration::from_secs(1),
         "no retries"
