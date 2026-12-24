@@ -800,6 +800,13 @@ try {
   assert.equal(await keepA.isDisabled(), true, 'Keep off while its plan is read');
   assert.equal(await compare.getByTestId('turn-compare-keep-b').isDisabled(), true, 'and the other Keep');
   await keepA.dispatchEvent('click');
+  // A request of that press comes to the route before this one, sent after.
+  let later = false;
+  const isLater = (url) => url.pathname === '/api/health';
+  await page.route(isLater, async (route) => { later = true; await route.continue(); });
+  await page.evaluate(() => fetch('/api/health').then((r) => r.text()));
+  assert.ok(later);
+  await page.unroute(isLater);
   assert.equal(plansAsked, 1, 'one plan asked');
   releasePlan();
   await confirmPoint.waitFor();

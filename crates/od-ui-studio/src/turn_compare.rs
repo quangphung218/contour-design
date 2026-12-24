@@ -814,6 +814,10 @@ pub fn TurnCompare(
         });
     };
     let keep = move |i: usize| {
+        // One at a time, however the press came.
+        if busy.get_untracked() {
+            return;
+        }
         let now = pair_now();
         let step = confirming.with_untracked(|asked| {
             keep_step(

@@ -45,6 +45,13 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
         "once per text typed before the edit key came: each may hold one reload back until a \
          double-click ended (`holds_reload`), at most one timer of 700 ms at a time",
     ),
+    (
+        "app/preview_tools.rs",
+        "page_left",
+        1,
+        "once per text typed in a page that went, as in `tools_ready`: at most one timer of 700 ms \
+         at a time",
+    ),
 ];
 
 /// The raw timer waits.

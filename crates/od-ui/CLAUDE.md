@@ -107,13 +107,18 @@ those tests' doc comments.
     as the user can paste the text of a sample ("Copy prompt" on the Templates page).
     - `../od-ui-model/src/intent.rs::a_brief_is_a_sample_only_of_the_template_picked`; e2e `e2e/home-types.e2e.mjs`
 18. A text typed in the page reaches its file once: no reload of the frame while it is typed, on its way, or between two
-    clicks (`StudioCtx::holds_reload`); a frame that goes first hands it over (`rescue_typing`), also before its edit
-    key came (`tools_ready` writes it then). Source writes and undos
-    go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
+    clicks (`StudioCtx::holds_reload`); a frame that goes first hands it over (`page_left`), also before its edit
+    key came (`tools_ready` writes it then). Chromium runs a press before the messages the bridge sent earlier, so
+    never take the current mode or an empty `Tools::typing` as proof that no text is typed: a load edit mode was on
+    in stays one (`Tools::edits_here`), and `page_left` reads the last messages of a frame that went by its edit key.
+    Undo reads them first too (`manual_history`).
+    Source writes and undos go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
     A failed write shows above what scrolls in the panel, and nothing may move Apply when a field loses the focus.
     An element the source does not have (`ErrorCode::ElementNotInSource`, #692) is not typed in: the panel tells the
     bridge (`od:not-in-source`) once the first click was answered. Text typed before that is kept, with no Try again.
-    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "early", "tried", "small", "made")
+    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "refocused", "small", "made"),
+      `../od-ui-studio/src/preview_tools.rs::the_last_texts_of_a_page_that_went_are_written_once`,
+      `::a_load_stays_edited_once_the_mode_is_off`
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.
