@@ -77,7 +77,9 @@ pub(crate) async fn render_mp4(
     base.width = Some(comp.width);
     base.height = Some(comp.height);
     let sound_before = audio_now(audio).await;
-    let scratch = scratch(state, entry, base).await?;
+    let scratch = scratch(state, entry, base)
+        .await
+        .map_err(ExportErr::of_film)?;
     let frames_dir = scratch.dir.path().join("frames");
     let frames = renderer
         .render_frames(

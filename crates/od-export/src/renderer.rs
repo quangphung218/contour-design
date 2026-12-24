@@ -2,7 +2,7 @@
 //! layout engine goes through [`Renderer`]. The daemon does not know what is
 //! underneath (`od-render-cdp` drives Chrome; tests use a fake).
 
-use crate::standalone::AssetSource;
+use crate::standalone::{AssetSource, MAX_ASSET_BYTES, Unusable};
 use futures_util::future::BoxFuture;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -254,6 +254,24 @@ pub enum RenderError {
     Unsupported(&'static str),
     #[error("render failed: {0}")]
     Failed(String),
+}
+
+impl RenderError {
+    /// The failure of a film whose page needs the project file `path` and
+    /// cannot have it. A still export shows what is missing; a film of
+    /// thousands of frames does not.
+    #[must_use]
+    pub fn film_misses(path: &str, why: Unusable) -> Self {
+        let mib = MAX_ASSET_BYTES / (1024 * 1024);
+        Self::Failed(match why {
+            Unusable::TooLarge => format!(
+                "{path} is over the {mib} MiB limit for one file, and the film would miss it; make the file smaller, then export again"
+            ),
+            Unusable::Unreadable => format!(
+                "{path} could not be read, and the film would miss it; check that the file opens and that you may read it, then export again"
+            ),
+        })
+    }
 }
 
 pub type RenderResult<T> = Result<T, RenderError>;

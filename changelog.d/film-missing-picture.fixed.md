@@ -1,0 +1,1 @@
+- Stop an MP4 export and name the file when a picture is over 50 MiB or cannot be read (#687).

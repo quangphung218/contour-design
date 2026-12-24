@@ -24,11 +24,12 @@ use chromiumoxide::cdp::browser_protocol::network::{ErrorReason, ResourceType};
 use chromiumoxide::error::CdpError;
 use futures_util::StreamExt;
 use od_export::image::is_picture;
-use od_export::standalone::MAX_ASSET_BYTES;
-use od_export::{AssetSource, RenderResult, RenderTarget};
+use od_export::standalone::{MAX_ASSET_BYTES, Unusable};
+use od_export::{AssetSource, RenderError, RenderResult, RenderTarget};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 /// The policy every rendered page gets, as the preview's has it
@@ -62,6 +63,10 @@ pub(crate) struct Allowed {
     /// The page itself.
     pub(crate) page: String,
     files: Option<Files>,
+    /// The last project file a tab of the page asked for that is there and
+    /// of no use. Set before the request gets its answer, so before that of
+    /// a later [`Gate::marker`].
+    lost: Arc<watch::Sender<Option<(String, Unusable)>>>,
 }
 
 #[derive(Clone)]
@@ -78,6 +83,15 @@ struct Read {
     picture: bool,
 }
 
+/// What became of a project file the page asked for.
+enum Found {
+    File(Read),
+    /// There is none the page may load.
+    Missing,
+    /// The file at this project path is there, and the page cannot have it.
+    Unusable(String, Unusable),
+}
+
 impl Allowed {
     pub(crate) fn of(target: &RenderTarget) -> RenderResult<Self> {
         let files = match &target.files {
@@ -90,6 +104,7 @@ impl Allowed {
         Ok(Self {
             page: file_url(&target.html_path)?,
             files,
+            lost: Arc::new(watch::Sender::new(None)),
         })
     }
 
@@ -103,39 +118,70 @@ impl Allowed {
         files.is_some_and(|f| path_under(url, &f.root).as_deref() == Some(MARKER))
     }
 
-    /// The project file `url` names; `None` when it names none the page may
-    /// load, or it cannot be read.
-    async fn read(&self, url: &str) -> Option<Read> {
-        let files = self.files.clone()?;
-        let path = path_under(url, &files.root)?;
+    /// The project file `url` names.
+    async fn read(&self, url: &str) -> Found {
+        let Some(files) = self.files.clone() else {
+            return Found::Missing;
+        };
+        let Some(path) = path_under(url, &files.root) else {
+            return Found::Missing;
+        };
+        let asked = path.clone();
         // Reading may block (a network drive): not on the runtime's threads.
-        tokio::task::spawn_blocking(move || {
-            let meta = files.source.stat(&path).ok().flatten()?;
+        let read = tokio::task::spawn_blocking(move || -> std::io::Result<Option<Read>> {
+            let Some(meta) = files.source.stat(&path)? else {
+                return Ok(None);
+            };
             if meta.size > MAX_ASSET_BYTES {
-                tracing::warn!(path, size = meta.size, "too large for an export");
-                return None;
+                return Err(std::io::ErrorKind::FileTooLarge.into());
             }
-            let bytes = files.source.read(&path).ok()?;
-            Some(Read {
+            let bytes = files.source.read(&path)?;
+            Ok(Some(Read {
                 picture: is_picture(&meta.mime, &bytes),
                 mime: meta.mime,
                 base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-            })
+            }))
         })
         .await
-        .ok()
-        .flatten()
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        match read {
+            Ok(Some(file)) => Found::File(file),
+            Ok(None) => Found::Missing,
+            Err(e) => match Unusable::of(&e) {
+                Some(why) => {
+                    tracing::warn!(path = asked, error = %e, "an export cannot have a file");
+                    Found::Unusable(asked, why)
+                }
+                None => Found::Missing,
+            },
+        }
+    }
+
+    /// The failure of a film whose page asked for a project file that is
+    /// there and cannot be had; waits for one.
+    pub(crate) async fn film_loss(&self) -> RenderError {
+        let mut lost = self.lost.subscribe();
+        loop {
+            if let Some((path, why)) = &*lost.borrow_and_update() {
+                return RenderError::film_misses(path, *why);
+            }
+            // The sender lives as long as `self`: there is no error to see.
+            let _ = lost.changed().await;
+        }
     }
 
     /// [`Self::read`] as a `data:` URL, for a script that needs the bytes: a
     /// canvas a `file://` picture was drawn on cannot be read back. `None`
     /// for a file that is no picture: the page's scripts see these bytes too.
     pub(crate) async fn data_url(&self, url: &str) -> Option<String> {
-        let Read {
+        let Found::File(Read {
             mime,
             base64,
             picture,
-        } = self.read(url).await?;
+        }) = self.read(url).await
+        else {
+            return None;
+        };
         if !picture {
             tracing::warn!(url, "shown as a picture, and is none");
             return None;
@@ -309,17 +355,23 @@ async fn answer(
         page.execute(response).await?;
         return Ok(None);
     }
-    if is_shown(&event.resource_type)
-        && let Some(Read { mime, base64, .. }) = allowed.read(url).await
-    {
-        let mut response = FulfillRequestParams::new(id, 200);
-        response.response_headers = Some(vec![HeaderEntry::new("Content-Type", mime)]);
-        response.body = Some(base64.into());
-        page.execute(response).await?;
-        return Ok(Some(Served {
-            url: url.clone(),
-            image: event.resource_type == ResourceType::Image,
-        }));
+    if is_shown(&event.resource_type) {
+        match allowed.read(url).await {
+            Found::File(Read { mime, base64, .. }) => {
+                let mut response = FulfillRequestParams::new(id, 200);
+                response.response_headers = Some(vec![HeaderEntry::new("Content-Type", mime)]);
+                response.body = Some(base64.into());
+                page.execute(response).await?;
+                return Ok(Some(Served {
+                    url: url.clone(),
+                    image: event.resource_type == ResourceType::Image,
+                }));
+            }
+            Found::Unusable(path, why) => {
+                allowed.lost.send_replace(Some((path, why)));
+            }
+            Found::Missing => {}
+        }
     }
     tracing::warn!(url, "render blocked a request");
     page.execute(FailRequestParams::new(id, ErrorReason::BlockedByClient))

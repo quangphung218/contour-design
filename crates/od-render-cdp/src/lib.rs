@@ -528,10 +528,16 @@ impl CdpRenderer {
             let limit = open_limit(deadline.saturating_duration_since(now), fresh);
             let retire = lease.retirer();
             let opening = Session::open(lease, &exe, fresh, &allowed, target, step_timeout);
+            // A film does not wait for the page once a file it needs is lost.
+            let opened = tokio::select! {
+                biased;
+                e = allowed.film_loss(), if frames => return Err(e),
+                opened = tokio::time::timeout(limit, opening) => opened,
+            };
             // Only a browser that says it failed or stops answering is let go
             // of: another export may be using it, and a page holding up its
             // own tab (a script that never ends) is that page's failure.
-            let (error, browser_failed) = match tokio::time::timeout(limit, opening).await {
+            let (error, browser_failed) = match opened {
                 Ok(Ok(mut session)) => {
                     session.waits = Mutex::new(Waits {
                         files: HashSet::new(),
@@ -2097,7 +2103,7 @@ impl CdpRenderer {
             .await
             .map_err(|e| RenderError::Failed(format!("{}: {e}", out_dir.display())))?;
         let s = self.open_for(target, true).await?;
-        let result = tokio::time::timeout(FRAME_CAPTURE_TIMEOUT, async {
+        let capture = tokio::time::timeout(FRAME_CAPTURE_TIMEOUT, async {
             let meta = film_ready(&s, &s.tab, &options).await?;
             let duration_ms = if options.duration_ms > 0 {
                 options.duration_ms
@@ -2109,7 +2115,8 @@ impl CdpRenderer {
                             .to_owned(),
                     ));
                 }
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive, finite
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                // positive, finite
                 let ms = (secs * 1000.0).round() as u64;
                 ms
             };
@@ -2161,14 +2168,20 @@ impl CdpRenderer {
                 width: s.width,
                 height: s.height,
             })
-        })
-        .await
-        .unwrap_or_else(|_| {
-            Err(RenderError::Failed(format!(
-                "frame capture timed out after {} minutes",
-                FRAME_CAPTURE_TIMEOUT.as_secs() / 60
-            )))
         });
+        // A file that is there and cannot be had ends the film at once: no
+        // frame shows that it misses a picture. Looked at first on every
+        // turn, so before the frame whose `arrive` learned of it is taken.
+        let result = tokio::select! {
+            biased;
+            e = s.allowed.film_loss() => Err(e),
+            captured = capture => captured.unwrap_or_else(|_| {
+                Err(RenderError::Failed(format!(
+                    "frame capture timed out after {} minutes",
+                    FRAME_CAPTURE_TIMEOUT.as_secs() / 60
+                )))
+            }),
+        };
         s.close().await;
         result
     }

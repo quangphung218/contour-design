@@ -22,7 +22,7 @@ use od_contracts::left_out::{self, LeftOut};
 use od_contracts::missing_files::{self, MissingFiles};
 use od_contracts::{ErrorCode, Project};
 use od_export::archive::{content_disposition, sanitize_filename, write_zip};
-use od_export::standalone::{self, MAX_ASSET_BYTES, MAX_ENTRY_BYTES};
+use od_export::standalone::{self, MAX_ASSET_BYTES, MAX_ENTRY_BYTES, Unusable};
 use od_export::{
     AssetMeta, AssetSource, CaptureOptions, DeckMode, ImageFormat, Options, PageFiles, RenderError,
     RenderTarget, Renderer, StandaloneError,
@@ -70,6 +70,9 @@ pub struct ExportErr {
     code: ErrorCode,
     message: String,
     details: Option<Value>,
+    /// The project file that stopped the bundle although it is there.
+    /// Boxed: rare, and every route returns this type.
+    unusable: Option<Box<(String, Unusable)>>,
 }
 
 impl ExportErr {
@@ -89,6 +92,17 @@ impl ExportErr {
             code,
             message: message.into(),
             details: None,
+            unusable: None,
+        }
+    }
+
+    /// The error of a film: a file the page needs and cannot have is named,
+    /// as the renderer names one that a script adds
+    /// ([`RenderError::film_misses`]).
+    pub(crate) fn of_film(self) -> Self {
+        match self.unusable.as_deref() {
+            Some((path, why)) => RenderError::film_misses(path, *why).into(),
+            None => self,
         }
     }
 
@@ -138,9 +152,17 @@ impl From<StandaloneError> for ExportErr {
                 details["chain"] = json!(chain);
                 (StatusCode::BAD_REQUEST, ErrorCode::BadRequest)
             }
-            StandaloneError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError),
+            StandaloneError::Unreadable { .. } | StandaloneError::Io(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError)
+            }
         };
-        Self::new(status, code, e.to_string()).with_details(details)
+        let unusable = e
+            .unusable_file()
+            .map(|(path, why)| Box::new((path.to_owned(), why)));
+        Self {
+            unusable,
+            ..Self::new(status, code, e.to_string()).with_details(details)
+        }
     }
 }
 
@@ -185,6 +207,32 @@ pub(crate) fn internal(e: impl std::fmt::Display) -> ExportErr {
 // ---------------------------------------------------------------------------
 // Shared pieces
 
+/// `e` as an [`AssetSource`] gives it: its kind tells a file that is there
+/// and cannot be read from one that is gone or refused ([`Unusable::of`]).
+fn source_error(e: &StoreError) -> std::io::Error {
+    use std::io::ErrorKind;
+    let kind = match e {
+        StoreError::FileNotFound => ErrorKind::NotFound,
+        StoreError::NoReadPermission => ErrorKind::PermissionDenied,
+        // `tea.png/cup.png`: a file has no files in it.
+        StoreError::Io(e) if e.kind() == ErrorKind::NotADirectory => ErrorKind::NotFound,
+        StoreError::Io(e) => e.kind(),
+        _ => ErrorKind::InvalidInput,
+    };
+    std::io::Error::new(kind, e.to_string())
+}
+
+/// [`source_error`] of looking at `path`. A link that leads nowhere to be
+/// seen (a locked folder elsewhere, itself) may lead out of the project: it
+/// is refused as one that does, not said to be a file of the project.
+fn stat_error(root: &ProjectRoot, path: &str, e: &StoreError) -> std::io::Error {
+    let e = source_error(e);
+    if Unusable::of(&e).is_some() && od_store::paths::through_link(&root.dir, path) {
+        return std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string());
+    }
+    e
+}
+
 /// Reads project files for the standalone bundler.
 struct StoreSource {
     root: ProjectRoot,
@@ -200,17 +248,14 @@ impl AssetSource for StoreSource {
                 size: file.size,
             })),
             Err(StoreError::FileNotFound) => Ok(None),
-            Err(e) => Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                e.to_string(),
-            )),
+            Err(e) => Err(stat_error(&self.root, path, &e)),
         }
     }
 
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
         od_store::files::read_file(&self.root, path)
             .map(|(_, bytes)| bytes)
-            .map_err(|e| std::io::Error::other(e.to_string()))
+            .map_err(|e| source_error(&e))
     }
 
     fn list(&self) -> Vec<String> {
@@ -233,7 +278,8 @@ impl AssetSource for StoreSource {
 /// The project's files as a page being rendered asks for them (#661),
 /// whatever path its scripts come up with: only what the project's file list
 /// can show. A hidden file is missing, by its own name or through a link,
-/// and so is all that [`read_page_file`] refuses.
+/// and so is all that [`read_page_file`] refuses. One that is listed and
+/// cannot be read is an error: a film stops at it.
 struct LiveSource {
     root: ProjectRoot,
     /// [`Entry::drafts`].
@@ -265,7 +311,8 @@ impl AssetSource for LiveSource {
             })),
             Err(e) => {
                 tracing::debug!(path, error = %e, "the page asked for a file it cannot have");
-                Ok(None)
+                let e = stat_error(&self.root, path, &e);
+                Unusable::of(&e).map_or(Ok(None), |_| Err(e))
             }
         }
     }
@@ -273,7 +320,7 @@ impl AssetSource for LiveSource {
     fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
         self.find(path)
             .and_then(|file| read_page_file(&self.root, &file.name, MAX_ASSET_BYTES))
-            .map_err(|e| std::io::Error::other(e.to_string()))
+            .map_err(|e| source_error(&e))
     }
 }
 
@@ -330,9 +377,10 @@ fn read_checked(root: &ProjectRoot, path: &str, limit: u64) -> Result<Vec<u8>, S
     match od_content::nofollow::read_file_under(&root.dir, std::path::Path::new(path), limit) {
         Ok(Some(file)) => Ok(file.bytes),
         Ok(None) => Err(StoreError::FileNotFound),
-        Err(od_content::nofollow::TreeError::TooLarge) => Err(StoreError::Io(
-            std::io::Error::other(format!("{path} is too large")),
-        )),
+        Err(od_content::nofollow::TreeError::TooLarge) => Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("{path} is too large"),
+        ))),
         Err(od_content::nofollow::TreeError::Io(e)) => Err(StoreError::from_read_io(e)),
     }
 }
@@ -503,6 +551,7 @@ pub(crate) async fn resolve_entry(
             limit: "entryBytes",
             actual: entry.size,
             max: MAX_ENTRY_BYTES,
+            path: None,
         }
         .into());
     }
@@ -1123,9 +1172,9 @@ pub async fn export_pptx(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // test helpers fail loudly by design
 mod tests {
-    #[cfg(unix)]
-    use super::read_checked;
     use super::{AssetSource, HashSet, LiveSource, ProjectRoot, ZipPack};
+    #[cfg(unix)]
+    use super::{StoreSource, Unusable, read_checked, source_error};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1248,5 +1297,73 @@ mod tests {
             }
             assert!(source.asked.load(Ordering::Acquire));
         }
+    }
+
+    /// A listed file that the disk does not let be read is not a missing
+    /// one: a film stops at it. A path through a file names nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_a_missing_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        for file in ["shut/tea.png", "locked.png", "tea.png"] {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), "tea").unwrap();
+        }
+        let mode = |name: &str, mode| {
+            let to = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.join(name), to).unwrap();
+        };
+        mode("locked.png", 0o000);
+        if std::fs::read(dir.join("locked.png")).is_ok() {
+            eprintln!("root reads every file: skipping");
+            return;
+        }
+        // A link out to a folder that is shut, and one to itself.
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("in/tea.png"), dir.join("out.png"))
+            .unwrap();
+        std::os::unix::fs::symlink("loop.png", dir.join("loop.png")).unwrap();
+        std::fs::create_dir(elsewhere.path().join("in")).unwrap();
+        let shut = |mode| {
+            let to = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(elsewhere.path().join("in"), to).unwrap();
+        };
+        let root = ProjectRoot {
+            dir: dir.clone(),
+            imported: false,
+        };
+        let bundled = StoreSource {
+            root: root.clone(),
+            drafts: HashSet::new(),
+        };
+        let source = LiveSource {
+            root: root.clone(),
+            drafts: HashSet::new(),
+            asked: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(source.stat("locked.png").unwrap().is_some());
+        let read = source.read("locked.png").unwrap_err();
+        assert_eq!(Unusable::of(&read), Some(Unusable::Unreadable));
+        mode("shut", 0o000);
+        let stat = source.stat("shut/tea.png");
+        mode("shut", 0o755);
+        assert_eq!(Unusable::of(&stat.unwrap_err()), Some(Unusable::Unreadable));
+
+        shut(0o000);
+        let (out, bundled_out) = (source.stat("out.png"), bundled.stat("out.png"));
+        shut(0o755);
+        assert_eq!(out.unwrap(), None);
+        assert_eq!(Unusable::of(&bundled_out.unwrap_err()), None);
+        assert_eq!(source.stat("loop.png").unwrap(), None);
+        assert_eq!(source.stat(&"a".repeat(300)).unwrap(), None);
+        assert_eq!(source.stat("tea.png/cup.png").unwrap(), None);
+        // Grown over the limit since it was looked at.
+        let grown = source_error(&read_checked(&root, "tea.png", 2).unwrap_err());
+        assert_eq!(Unusable::of(&grown), Some(Unusable::TooLarge));
+        // Gone since.
+        let gone = source_error(&read_checked(&root, "gone.png", 2).unwrap_err());
+        assert_eq!(Unusable::of(&gone), None);
     }
 }
