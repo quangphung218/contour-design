@@ -727,8 +727,10 @@ jobs:
             awk '{print "| " $1 " | " $2 " |"}' "$RUNNER_TEMP/results"
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/results"
-          bad="$(awk '$2 == "failure" || $2 == "cancelled" {printf "%s ", $1}' "$RUNNER_TEMP/results")"
+          # Not a list of bad results: a job that no runner took ends as
+          # "abandoned", which GitHub does not document.
+          bad="$(awk '$2 != "success" && $2 != "skipped" {printf "%s (%s) ", $1, $2}' "$RUNNER_TEMP/results")"
           if [ -n "$bad" ]; then
-            echo "::error::failed or cancelled: $bad"
+            echo "::error::did not pass: $bad"
             exit 1
           fi
