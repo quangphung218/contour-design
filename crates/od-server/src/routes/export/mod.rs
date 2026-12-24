@@ -35,8 +35,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Routes with the Chrome renderer the other export routes share
 /// ([`crate::Platform::renderer`]).
@@ -64,7 +64,7 @@ pub fn routes_with(renderer: Arc<dyn Renderer>) -> Router<AppState> {
 // ---------------------------------------------------------------------------
 // Errors
 
-/// An API error with optional `details` (missing dependency, limit hit).
+/// An API error with optional `details` (limit hit, import cycle).
 #[derive(Debug)]
 pub struct ExportErr {
     status: StatusCode,
@@ -141,37 +141,65 @@ impl From<StoreError> for ExportErr {
 impl From<StandaloneError> for ExportErr {
     fn from(e: StandaloneError) -> Self {
         let mut details = json!({ "kind": e.kind() });
+        let mut params = BTreeMap::new();
+        let mut param = |key: &str, value: String| params.insert(key.to_owned(), value);
+        let max_mb = |bytes: u64| (bytes / (1024 * 1024)).to_string();
         let (status, code) = match &e {
-            StandaloneError::LimitExceeded { limit, .. } => {
+            StandaloneError::LimitExceeded {
+                limit, max, path, ..
+            } => {
                 details["limit"] = json!(limit);
-                (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::PayloadTooLarge)
+                let code = match (*limit, path) {
+                    ("graphNodes", _) => {
+                        param("max", max.to_string());
+                        ErrorCode::ExportTooManyFiles
+                    }
+                    ("outputBytes", _) => {
+                        param("maxMb", max_mb(*max));
+                        ErrorCode::ExportTooLarge
+                    }
+                    // One file: one the page loads, or the page itself.
+                    (_, path) => {
+                        if let Some(path) = path {
+                            param("name", path.clone());
+                        }
+                        param("maxMb", max_mb(*max));
+                        ErrorCode::FileTooLarge
+                    }
+                };
+                (StatusCode::PAYLOAD_TOO_LARGE, code)
             }
-            StandaloneError::MissingDependency { dependency, chain } => {
-                details["dependency"] = json!(dependency);
-                details["chain"] = json!(chain);
+            StandaloneError::InvalidSource { path, .. } => {
+                param("name", path.clone());
                 (
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    ErrorCode::ValidationFailed,
+                    ErrorCode::ExportFileNotText,
                 )
             }
-            StandaloneError::InvalidSource { .. } => (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                ErrorCode::ValidationFailed,
-            ),
             StandaloneError::PathOutsideProject { dependency } => {
                 details["dependency"] = json!(dependency);
                 (StatusCode::BAD_REQUEST, ErrorCode::BadRequest)
             }
             StandaloneError::DependencyCycle { chain } => {
                 details["chain"] = json!(chain);
-                (StatusCode::BAD_REQUEST, ErrorCode::BadRequest)
+                // From the page to the circle, whose first file is its last.
+                let first = chain.iter().position(|p| Some(p) == chain.last());
+                param("files", chain[first.unwrap_or(0)..].join(" → "));
+                (StatusCode::BAD_REQUEST, ErrorCode::ExportStylesCircular)
             }
-            StandaloneError::Unreadable { .. } | StandaloneError::Io(_) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError)
+            StandaloneError::Unreadable { path, .. } => {
+                param("name", path.clone());
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::ExportFileUnreadable,
+                )
             }
+            StandaloneError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError),
         };
         let unusable = e.unusable_file().map(|(path, why)| (path.to_owned(), why));
-        let mut error = Self::new(status, code, e.to_string()).with_details(details);
+        let mut error = Self::new(status, code, e.to_string())
+            .with_details(details)
+            .with_params(params);
         error.more.unusable = unusable;
         error
     }
@@ -321,7 +349,13 @@ struct LiveSource {
     /// Set once the page asked for anything: what it shows is then more than
     /// the bundled page ([`Scratch::is_whole`]).
     asked: Arc<AtomicBool>,
+    /// The paths the page asked for that are no file of the project
+    /// ([`Scratch::absent`]). A file that is there and is not given (hidden,
+    /// a link out, a draft image) is not one of them.
+    absent: Absent,
 }
+
+type Absent = Arc<Mutex<BTreeSet<String>>>;
 
 impl LiveSource {
     fn find(&self, path: &str) -> Result<od_contracts::ProjectFile, StoreError> {
@@ -346,6 +380,9 @@ impl AssetSource for LiveSource {
             Err(e) => {
                 tracing::debug!(path, error = %e, "the page asked for a file it cannot have");
                 let e = stat_error(&self.root, path, &e);
+                if e.kind() == std::io::ErrorKind::NotFound && !self.drafts.contains(path) {
+                    lock(&self.absent).insert(path.to_owned());
+                }
                 Unusable::of(&e).map_or(Ok(None), |_| Err(e))
             }
         }
@@ -581,13 +618,14 @@ pub(crate) async fn resolve_entry(
         ));
     }
     if entry.size > MAX_ENTRY_BYTES {
-        return Err(StandaloneError::LimitExceeded {
+        let mut error = ExportErr::from(StandaloneError::LimitExceeded {
             limit: "entryBytes",
             actual: entry.size,
             max: MAX_ENTRY_BYTES,
             path: None,
-        }
-        .into());
+        });
+        error.more.params.insert("name".to_owned(), entry.path);
+        return Err(error);
     }
     Ok(entry)
 }
@@ -616,6 +654,12 @@ pub(crate) async fn bundle(
         if !bundled.left_out.is_empty() {
             tracing::warn!(files = ?bundled.left_out, "of no use where the page loads them");
         }
+        if let Some(absent) = MissingFiles::of_absent(bundled.absent.iter().cloned()) {
+            tracing::warn!(
+                files = absent.list(missing_files::NAMED),
+                "not in the project"
+            );
+        }
         Ok::<_, ExportErr>(bundled)
     })
     .await
@@ -631,6 +675,9 @@ pub(crate) struct Scratch {
     /// sha256 of the page written there, the one the renderer loads.
     pub(crate) html_sha: String,
     asked: Arc<AtomicBool>,
+    absent: Absent,
+    /// [`od_export::StandaloneHtml::refused`].
+    refused: Option<String>,
 }
 
 impl Scratch {
@@ -640,6 +687,43 @@ impl Scratch {
     pub(crate) fn is_whole(&self) -> bool {
         !self.asked.load(Ordering::Acquire)
     }
+
+    /// What the page uses and the project does not have, as far as it is
+    /// rendered: in its HTML and CSS, and what its scripts asked for.
+    fn absent(&self) -> BTreeSet<String> {
+        lock(&self.absent).clone()
+    }
+
+    /// `res`, a still export of the page, with what the page uses and the
+    /// project does not have in its [`missing_files::ABSENT_HEADER`] (#693).
+    pub(crate) fn naming_absent(&self, res: Response) -> Response {
+        with_absent(res, self.absent())
+    }
+
+    /// The page for a film: refused when the project refuses a file in its
+    /// HTML or CSS (a link out of it).
+    ///
+    /// # Errors
+    /// The project's words for it.
+    pub(crate) fn for_film(self) -> ExportResult<Self> {
+        match &self.refused {
+            Some(why) => Err(internal(why)),
+            None => Ok(self),
+        }
+    }
+}
+
+/// The set is whole whatever thread panicked holding it.
+fn lock(absent: &Absent) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+    absent.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn with_absent(mut res: Response, absent: BTreeSet<String>) -> Response {
+    let header = MissingFiles::of_absent(absent).map(|m| HeaderValue::from_str(&m.to_header()));
+    if let Some(Ok(v)) = header {
+        res.headers_mut().insert(missing_files::ABSENT_HEADER, v);
+    }
+    res
 }
 
 pub(crate) async fn scratch(
@@ -675,6 +759,7 @@ pub(crate) async fn scratch(
     .map_err(internal)
     .map(|(dir, root, path, html_sha)| {
         let asked = Arc::new(AtomicBool::new(false));
+        let absent = Absent::new(Mutex::new(bundled.absent.into_iter().collect()));
         let mut target = RenderTarget::new(path);
         target.files = Some(PageFiles {
             root,
@@ -682,6 +767,7 @@ pub(crate) async fn scratch(
                 root: entry.root.clone(),
                 drafts: entry.drafts.clone(),
                 asked: Arc::clone(&asked),
+                absent: Arc::clone(&absent),
             }),
         });
         if let Some(w) = req.width.filter(|w| (1..=7_680).contains(w)) {
@@ -695,6 +781,8 @@ pub(crate) async fn scratch(
             target,
             html_sha,
             asked,
+            absent,
+            refused: bundled.refused,
         }
     })
 }
@@ -1001,7 +1089,7 @@ pub async fn export_html(
     if let Some(Ok(v)) = missing.map(|m| HeaderValue::from_str(&m.to_header())) {
         headers.insert(missing_files::HEADER, v);
     }
-    Ok(res)
+    Ok(with_absent(res, bundled.absent.into_iter().collect()))
 }
 
 /// Vector PDF through the print pipeline.
@@ -1015,14 +1103,12 @@ pub async fn export_pdf(
     let entry = resolve_entry(&state, id, &req).await?;
     let scratch = scratch(&state, &entry, &req).await?;
     let pdf = renderer.print_pdf(&scratch.target, req.mode()).await?;
-    Ok(with_late(
-        attachment(
-            "application/pdf",
-            &entry.filename(req.title.as_deref(), "pdf"),
-            pdf.bytes,
-        ),
-        pdf.late,
-    ))
+    let res = attachment(
+        "application/pdf",
+        &entry.filename(req.title.as_deref(), "pdf"),
+        pdf.bytes,
+    );
+    Ok(scratch.naming_absent(with_late(res, pdf.late)))
 }
 
 /// Raster PDF: one page per slide (or per viewport-high page slice). The
@@ -1054,7 +1140,7 @@ pub async fn export_pdf_image(
         &entry.filename(req.title.as_deref(), "pdf"),
         pdf,
     );
-    Ok(with_late(with_page_fit(res, cut), late))
+    Ok(scratch.naming_absent(with_late(with_page_fit(res, cut), late)))
 }
 
 /// `res` with the [`late_content::HEADER`] when the page was still adding
@@ -1157,7 +1243,7 @@ pub async fn export_image(
         (format.mime(), format.extension())
     };
     let res = attachment(mime, &entry.filename(req.title.as_deref(), ext), image);
-    Ok(with_late(with_page_fit(res, fit), late))
+    Ok(scratch.naming_absent(with_late(with_page_fit(res, fit), late)))
 }
 
 /// Image PPTX: one full-bleed screenshot per slide. Deck only.
@@ -1191,22 +1277,20 @@ pub async fn export_pptx(
             e.to_string(),
         )
     })?;
-    Ok(with_late(
-        attachment(
-            od_export::pptx::PPTX_MIME,
-            &entry.filename(req.title.as_deref(), "pptx"),
-            pptx,
-        ),
-        late,
-    ))
+    let res = attachment(
+        od_export::pptx::PPTX_MIME,
+        &entry.filename(req.title.as_deref(), "pptx"),
+        pptx,
+    );
+    Ok(scratch.naming_absent(with_late(res, late)))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // test helpers fail loudly by design
 mod tests {
     use super::{
-        ApiErr, AssetSource, ErrorCode, ExportErr, FilmMiss, HashSet, LiveSource, ProjectRoot,
-        RenderError, StatusCode, ZipPack,
+        Absent, ApiErr, AssetSource, ErrorCode, ExportErr, FilmMiss, HashSet, LiveSource,
+        ProjectRoot, RenderError, StatusCode, ZipPack,
     };
     #[cfg(unix)]
     use super::{StoreSource, Unusable, read_checked, source_error};
@@ -1386,6 +1470,7 @@ mod tests {
                 },
                 drafts: HashSet::from(["comments/draft.png".to_owned()]),
                 asked: Arc::new(AtomicBool::new(false)),
+                absent: Absent::default(),
             };
             let given: &[&str] = if cfg!(unix) {
                 &["img/tea.png", "in.png"]
@@ -1419,6 +1504,17 @@ mod tests {
                 assert!(source.read(path).is_err(), "{path}");
             }
             assert!(source.asked.load(Ordering::Acquire));
+            // Only what is nowhere is said to be missing (#693).
+            assert_eq!(source.stat("img/gone.png").unwrap(), None);
+            assert_eq!(source.stat("img/tea.png/cup.png").unwrap(), None);
+            let absent: Vec<_> = super::lock(&source.absent).iter().cloned().collect();
+            let mut nowhere = vec!["gone.png", "img", "img/gone.png", "img/tea.png/cup.png"];
+            if cfg!(not(unix)) {
+                // The links are made on Unix only, so here nothing has these names.
+                nowhere.extend(["env.png", "folder/tea.png", "out.png"]);
+                nowhere.sort_unstable();
+            }
+            assert_eq!(absent, nowhere);
         }
     }
 
@@ -1465,6 +1561,7 @@ mod tests {
             root: root.clone(),
             drafts: HashSet::new(),
             asked: Arc::new(AtomicBool::new(false)),
+            absent: Absent::default(),
         };
         assert!(source.stat("locked.png").unwrap().is_some());
         let read = source.read("locked.png").unwrap_err();

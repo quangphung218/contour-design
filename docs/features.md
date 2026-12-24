@@ -187,8 +187,10 @@ The middle pane shows the design in a sandboxed iframe. The iframe reloads when 
 - **Draw** on top of the preview (pen, box, text, undo/redo).
 - **Edit** mode: click an element to change its style, content, attributes, or HTML in a panel. The panel also lists the layers.
   Double-click a text to type in the page. Contour writes each change back to the source file as a version.
+  If the source does not have the element, for example because a script makes it, Contour says so.
+  Click **Ask the AI** to write a request for it in the chat.
   You can try styles on more than one element and write them in one step. **Extract CSS** shows them as CSS.
-  If an element holds child tags or a script generates it, the edit answers 409 with the reason.
+  If an element holds child tags, the text edit answers 409 with the reason.
 - **Tweaks** (controls that the artifact declares), and **palette swap** with 5 presets.
 - **Anti-slop lint**: it finds purple gradients, emoji icons, default indigo, and similar patterns.
   The lint also checks the accessibility of the rendered page. In a deck, it checks each slide.
@@ -251,6 +253,9 @@ By default, files go to the current folder. `--out -` writes to stdout.
 
 An image or a PDF of a page includes what the page adds within 2 seconds after it loads, or when you scroll it.
 The export stops waiting after 10 seconds, or when the page grew by five windows. If the page was still adding content then, the message says that content may be missing.
+
+If the page uses a file that the project does not have, Contour exports the page without it.
+A note names the file, in the app and in the output of `od export`. An MP4 export has no such note.
 
 The UI also exports Markdown and saves a project as a template.
 
@@ -367,6 +372,8 @@ If you have no agent CLI, pick **API key (BYOK)**. The daemon then calls one of 
 - Azure OpenAI.
 
 The model has no tools and returns one HTML file. To change a CSS, SVG or Markdown file, name it in the message or attach it.
+To let the model read another text file (`.txt`, `.csv`, `.js`, `.json`), attach it or name it. The model cannot change this file.
+Contour does not send images, PDF files, or Office files. The chat names each file that the model did not get, with the reason.
 In Ask and Plan mode, Contour saves no file from the answer.
 
 ```bash

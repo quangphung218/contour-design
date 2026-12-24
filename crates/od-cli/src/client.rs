@@ -285,6 +285,9 @@ pub struct Download {
     /// `x-od-missing-files` of an HTML export: what the page uses
     /// and the file does not hold.
     pub missing_files: Option<od_contracts::missing_files::MissingFiles>,
+    /// `x-od-absent-files` of an export of a page: what the page uses and
+    /// the project does not have.
+    pub absent_files: Option<od_contracts::missing_files::MissingFiles>,
     /// `x-od-left-out` of a ZIP: folders and links it does not hold.
     pub left_out: Option<od_contracts::left_out::LeftOut>,
 }
@@ -323,10 +326,12 @@ fn download(res: Response) -> Download {
         od_contracts::late_content::HEADER,
     ));
     let late_content = od_contracts::late_content::is_late(late_content.as_deref());
-    let missing_files = header(reqwest::header::HeaderName::from_static(
-        od_contracts::missing_files::HEADER,
-    ))
-    .and_then(|v| od_contracts::missing_files::MissingFiles::parse(&v));
+    let files = |name| {
+        header(reqwest::header::HeaderName::from_static(name))
+            .and_then(|v| od_contracts::missing_files::MissingFiles::parse(&v))
+    };
+    let missing_files = files(od_contracts::missing_files::HEADER);
+    let absent_files = files(od_contracts::missing_files::ABSENT_HEADER);
     let left_out = header(reqwest::header::HeaderName::from_static(
         od_contracts::left_out::HEADER,
     ))
@@ -339,6 +344,7 @@ fn download(res: Response) -> Download {
         page_fit,
         late_content,
         missing_files,
+        absent_files,
         left_out,
     }
 }

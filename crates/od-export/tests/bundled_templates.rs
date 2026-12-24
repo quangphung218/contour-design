@@ -67,11 +67,14 @@ fn bundled_templates_bundle_or_fail_typed() {
         let html = std::fs::read_to_string(file).unwrap();
         match bundle(&entry, &html, &Dir(template.clone()), &Options::default()) {
             Ok(out) => {
-                ok += 1;
+                if out.absent.is_empty() {
+                    ok += 1;
+                } else {
+                    missing += 1;
+                }
                 assert!(out.html.len() >= html.len() / 2, "{entry} shrank");
                 assert_eq!(out.left_out, [""; 0], "{}", rel.display());
             }
-            Err(StandaloneError::MissingDependency { .. }) => missing += 1,
             Err(
                 e @ (StandaloneError::Io(_)
                 | StandaloneError::Unreadable { .. }

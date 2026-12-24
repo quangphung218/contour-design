@@ -270,6 +270,11 @@ messages! {
     ErrFilmFileTooLarge => "{0} is larger than {1} MB, and the film would miss it. Make the file smaller, then export again.", "{0} lớn hơn {1} MB nên video sẽ thiếu file này. Hãy giảm dung lượng file rồi xuất lại.";
     ErrFilmFileUnreadable => "{0} cannot be read, and the film would miss it. Check that the file opens and that you may read it, then export again.", "Không đọc được {0} nên video sẽ thiếu file này. Hãy kiểm tra file có mở được và có quyền đọc không, rồi xuất lại.";
     ErrFilmFileLate => "The page waited {0} s for a file that did not load, and the film would miss it. Export again. If it fails again, make the page’s pictures smaller.", "Trang chờ {0} giây mà một file vẫn chưa tải xong nên video sẽ thiếu file đó. Hãy xuất lại. Nếu vẫn lỗi, hãy giảm dung lượng ảnh trong trang.";
+    ErrExportFileUnreadable => "{0} cannot be read. Check that the file opens and that you may read it, then export again.", "Không đọc được {0}. Hãy kiểm tra file có mở được và có quyền đọc không, rồi xuất lại.";
+    ErrExportFileNotText => "{0} is not UTF-8 text. Save it as UTF-8, then export again.", "{0} không phải văn bản UTF-8. Hãy lưu file ở dạng UTF-8 rồi xuất lại.";
+    ErrExportTooManyFiles => "The page uses more than {0} files.", "Trang dùng hơn {0} file.";
+    ErrExportTooLarge => "The page and its files are larger than {0} MB together. Make its pictures and videos smaller, then export again.", "Tổng dung lượng trang và các file đi kèm lớn hơn {0} MB. Hãy giảm dung lượng ảnh và video rồi xuất lại.";
+    ErrExportStylesCircular => "These stylesheets import each other in a circle: {0}. Remove one of the imports, then export again.", "Các file CSS này import vòng qua nhau: {0}. Hãy bỏ một lệnh import rồi xuất lại.";
     ErrNotMotion => "This project is not a motion video, so it has no film to render. Make one with Motion on Home.", "Project này không phải video chuyển động nên không có gì để render. Hãy tạo project bằng Motion ở Trang chủ.";
     // What was not done, then why ({0}); an internal failure ends the
     // sentence with "Try again." instead (`api::failure`, QA-081).
@@ -1000,6 +1005,7 @@ messages! {
     ExportAudioTracks => "{0} audio tracks", "{0} track âm thanh";
     ExportImageScaled => "page is {0} px tall: image scaled to {1}% to fit", "trang cao {0} px: ảnh thu nhỏ còn {1}% cho vừa";
     ExportImageCut => "image cut at {0} px (page is {1} px): export PDF for the whole page", "ảnh bị cắt ở {0} px (trang cao {1} px): xuất PDF để có cả trang";
+    ExportAbsentFiles => "the page uses files that are not in the project: {0}", "trang dùng các file không có trong project: {0}";
     ExportHtmlMissing => "the page uses files that are not in this HTML file: {0}. Export ZIP to keep them", "trang dùng các file không nằm trong file HTML này: {0}. Xuất ZIP để giữ đủ file";
     ExportLate => "the page was still adding content: some of it may be missing", "trang vẫn đang thêm nội dung: file có thể thiếu một phần";
     NotInZip => "Not in the ZIP: {0}", "Không có trong ZIP: {0}";
@@ -1818,6 +1824,11 @@ messages! {
     RunPageUnreadable => "Contour cannot read {0} to send it to the model, so it did not replace the page.", "Contour không đọc được {0} để gửi cho model nên không thay trang này.";
     RunPageChanged => "{0} changed while the model answered, so Contour kept your version. Retry to send the model the new one.", "{0} đã thay đổi trong lúc model trả lời nên Contour giữ bản của bạn. Bấm Thử lại để gửi bản mới cho model.";
     RunPageNotSent => "The answer would replace {0}, which the model did not see, so Contour kept it. Name {0} in your message and send it again. If you asked for a new page, give it another name with its extension, such as contact.html.", "Câu trả lời sẽ thay {0}, trang mà model chưa được xem, nên Contour giữ nguyên trang. Nêu tên {0} trong tin nhắn rồi gửi lại. Nếu muốn tạo trang mới, đặt tên khác có đuôi file cho trang đó, ví dụ contact.html.";
+    FilesNotText => "Not sent to the model: {0}. Contour sends only UTF-8 text to an API-key model.", "Chưa gửi cho model: {0}. Contour chỉ gửi file chữ UTF-8 cho model dùng API key.";
+    FilesTooLarge => "Not sent to the model: {0}. A file can have 200 kB at most.", "Chưa gửi cho model: {0}. Mỗi file tối đa 200 kB.";
+    FilesNoRoom => "Not sent to the model: {0}. No room was left beside the other files. Name the page to change, and name or attach fewer files.", "Chưa gửi cho model: {0}. Request không còn chỗ bên cạnh các file khác. Nêu tên trang cần sửa, và nêu tên hoặc đính kèm ít file hơn.";
+    FilesNotReadable => "Not sent to the model: {0}. Contour found no file there that it can read.", "Chưa gửi cho model: {0}. Contour không thấy file nào đọc được ở đó.";
+    FilesHoldTag => "Not sent to the model: {0}. It contains the text <artifact or </artifact, which marks files in an answer. To change it, use a coding agent.", "Chưa gửi cho model: {0}. File có chứa chữ <artifact hoặc </artifact, là dấu đánh dấu file trong câu trả lời. Dùng coding agent để sửa file này.";
     ArtifactInAnswer => "Code in the answer: {0}", "Mã trong câu trả lời: {0}";
     ArtifactNotSaved => "Not saved: {0}", "Chưa lưu: {0}";
     RunAppClosedHint => "Lost the connection to Contour, so this turn was cut off. Retry once it is back.", "Mất kết nối với Contour nên lượt này bị ngắt. Bấm Thử lại khi đã kết nối lại.";
@@ -2044,6 +2055,28 @@ messages! {
     ManualHidden => "Hidden", "Ẩn";
     ManualEmpty => "Click an element in the preview or pick a layer.", "Bấm một phần tử trên preview hoặc chọn một layer.";
     ManualMissing => "This element is no longer on the page.", "Phần tử này không còn trên trang.";
+    // An element the page's source does not have (#692), and what asks the AI for it.
+    NotByHandText => "This text cannot be edited by hand.", "Chữ này không sửa tay được.";
+    NotByHandElement => "This element cannot be edited by hand.", "Phần tử này không sửa tay được.";
+    AskTheAi => "Ask the AI", "Nhờ AI sửa";
+    AskAiText => "In {0}, change the text “{1}” to:", "Trong {0}, đổi chữ “{1}” thành:";
+    AskAiTextTo => "In {0}, change the text “{1}” to “{2}”.", "Trong {0}, đổi chữ “{1}” thành “{2}”.";
+    AskAiElement => "In {0}, change this element ({1}):", "Trong {0}, sửa phần tử này ({1}):";
+    // The 14 properties of the Style tab by their plain names (#696).
+    PropColor => "Text colour", "Màu chữ";
+    PropBackground => "Background", "Nền";
+    PropOpacity => "Opacity", "Độ mờ";
+    PropFont => "Font", "Kiểu chữ";
+    PropFontSize => "Text size", "Cỡ chữ";
+    PropWeight => "Weight", "Độ đậm";
+    PropLineHeight => "Line spacing", "Giãn dòng";
+    PropLetterSpacing => "Letter spacing", "Giãn chữ";
+    PropAlign => "Align", "Canh lề";
+    PropPadding => "Inner space", "Khoảng cách trong";
+    PropMargin => "Outer space", "Khoảng cách ngoài";
+    PropRadius => "Corners", "Bo góc";
+    PropWidth => "Width", "Chiều rộng";
+    PropHeight => "Height", "Chiều cao";
     ManualUnapplied => "Not applied yet:", "Chưa áp dụng:";
     ManualDoubt => "This is not the element you typed for, or its text changed. Nothing is written yet.", "Nháp này gõ cho phần tử khác, hoặc chữ ở đây đã đổi. Chưa ghi gì.";
     ManualDoubtKeep => "Use it here", "Dùng ở đây";

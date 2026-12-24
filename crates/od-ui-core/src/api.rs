@@ -214,6 +214,7 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::FileTypeRefused => tf(Msg::ErrFileTypeRefused, &[p("name")?]),
         ErrorCode::TrashUnavailable => t(Msg::ErrTrashUnavailable).to_owned(),
         ErrorCode::TurnNotUndoable => t(turn_refusal(p("reason"))).to_owned(),
+        ErrorCode::ElementNotInSource => t(Msg::NotByHandElement).to_owned(),
         ErrorCode::NoTokens => t(Msg::ErrNoTokens).to_owned(),
         ErrorCode::TokensUnreadable => match p("name") {
             Some(name) => tf(Msg::ErrTokensUnreadableNamed, &[name]),
@@ -226,6 +227,11 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::FilmFileTooLarge => tf(Msg::ErrFilmFileTooLarge, &[p("name")?, p("maxMb")?]),
         ErrorCode::FilmFileUnreadable => tf(Msg::ErrFilmFileUnreadable, &[p("name")?]),
         ErrorCode::FilmFileLate => tf(Msg::ErrFilmFileLate, &[p("seconds")?]),
+        ErrorCode::ExportFileUnreadable => tf(Msg::ErrExportFileUnreadable, &[p("name")?]),
+        ErrorCode::ExportFileNotText => tf(Msg::ErrExportFileNotText, &[p("name")?]),
+        ErrorCode::ExportTooManyFiles => tf(Msg::ErrExportTooManyFiles, &[p("max")?]),
+        ErrorCode::ExportTooLarge => tf(Msg::ErrExportTooLarge, &[p("maxMb")?]),
+        ErrorCode::ExportStylesCircular => tf(Msg::ErrExportStylesCircular, &[p("files")?]),
         _ => return None,
     })
 }
@@ -901,6 +907,14 @@ mod tests {
                 "A.html and a.html name the same file.",
                 "A.html và a.html trùng tên nhau.",
             ),
+            // #692: neither the cause nor the selector of the daemon.
+            (
+                C::ElementNotInSource,
+                "no element in the source matches \"html > h3\" (it may be created by a script)",
+                &[],
+                "This element cannot be edited by hand.",
+                "Phần tử này không sửa tay được.",
+            ),
             (
                 C::NoHtmlEntry,
                 "the archive has no HTML file to open",
@@ -1055,6 +1069,41 @@ mod tests {
                 "The page waited 45 s for a file that did not load, and the film would miss it. Export again. If it fails again, make the page’s pictures smaller.",
                 "Trang chờ 45 giây mà một file vẫn chưa tải xong nên video sẽ thiếu file đó. Hãy xuất lại. Nếu vẫn lỗi, hãy giảm dung lượng ảnh trong trang.",
             ),
+            (
+                C::ExportFileUnreadable,
+                "could not read the file",
+                &[("name", "img/tea.png")],
+                "img/tea.png cannot be read. Check that the file opens and that you may read it, then export again.",
+                "Không đọc được img/tea.png. Hãy kiểm tra file có mở được và có quyền đọc không, rồi xuất lại.",
+            ),
+            (
+                C::ExportFileNotText,
+                "invalid source css/tea.css: not UTF-8 text",
+                &[("name", "css/tea.css")],
+                "css/tea.css is not UTF-8 text. Save it as UTF-8, then export again.",
+                "css/tea.css không phải văn bản UTF-8. Hãy lưu file ở dạng UTF-8 rồi xuất lại.",
+            ),
+            (
+                C::ExportTooManyFiles,
+                "graphNodes 2501 exceeds the limit of 2500",
+                &[("max", "2500")],
+                "The page uses more than 2500 files.",
+                "Trang dùng hơn 2500 file.",
+            ),
+            (
+                C::ExportTooLarge,
+                "outputBytes 104857601 exceeds the limit of 104857600",
+                &[("maxMb", "100")],
+                "The page and its files are larger than 100 MB together. Make its pictures and videos smaller, then export again.",
+                "Tổng dung lượng trang và các file đi kèm lớn hơn 100 MB. Hãy giảm dung lượng ảnh và video rồi xuất lại.",
+            ),
+            (
+                C::ExportStylesCircular,
+                "dependency cycle: index.html -> a.css -> b.css -> a.css",
+                &[("files", "a.css → b.css → a.css")],
+                "These stylesheets import each other in a circle: a.css → b.css → a.css. Remove one of the imports, then export again.",
+                "Các file CSS này import vòng qua nhau: a.css → b.css → a.css. Hãy bỏ một lệnh import rồi xuất lại.",
+            ),
         ];
         for (code, message, params, en, vi) in cases {
             let refusal = refused(*code, message, params);
@@ -1080,6 +1129,8 @@ mod tests {
                 "too long",
                 "render failed",
                 "the film",
+                "exceeds",
+                "cycle",
             ] {
                 assert!(!shown.contains(english), "{english} in {shown}");
             }

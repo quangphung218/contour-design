@@ -1,0 +1,1 @@
+- Say at the first click in Edit mode that a text cannot be edited by hand, and offer to ask the AI (#692).

@@ -54,7 +54,7 @@ Priority levels:
 | Deck viewer | Thumbnail rail, prev/next/first/last via keys, present mode (Esc exits), speaker notes | `components/DeckThumbnailRail.tsx`, `runtime/slide-nav.ts`, `runtime/speaker-notes.ts` [S] | P0 for navigation, P1 for thumbnails, present and notes |
 | Comments on preview | Enable comment mode, hover or click an element, pin a note. Notes are sent with the next turn as context | `runtime/comment-bridge.ts`, `routes/project/comments.ts` [S] | P1 |
 | Edit style | In edit mode, click an element and edit its style live (set, reset, extract, write several at once) | `runtime/srcdoc.ts` (`od:inspect-*`) [S] | P2 |
-| Direct text editing | In edit mode, double-click a text in the preview and type; written back to source | `edit-mode/bridge.ts`, `edit-mode/source-patches.ts` [S] | P2 |
+| Direct text editing | In edit mode, double-click a text in the preview and type; written back to source. A text that the source does not have (a script makes it) is not typed in: the panel says so at the first click (#692) | `edit-mode/bridge.ts`, `edit-mode/source-patches.ts` [S] | P2 |
 | Tweaks panel | The artifact declares its own parameter panel; the host shows it | `design-templates/tweaks/`, `srcdoc.ts` (`od:tweaks-*`) [S] | P2 |
 | Palette swap | Quickly swap the preview palette among 5 presets | `srcdoc.ts` (palette bridge) [S] | P2 |
 | Annotation drawing | Draw over the preview and send a screenshot to the agent | `components/PreviewDrawOverlay.tsx` [S] | P2 |
@@ -166,7 +166,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
   | Text, thinking | `text_delta`, `thinking_start`, `thinking_delta`, `thinking_tokens` |
   | Tool | `tool_use` (id, name, input), `tool_result` (toolUseId, content, isError), `tool_input_delta`/`_target`/`_progress`, `tool_in_flight` (live only, not persisted) |
   | Cost | `usage` (token, cost, stopReason), `request_usage` |
-  | Daemon-generated | `conversation_title`, `next_steps`, `artifact_focus`, `artifact` (for the plain runtime); the original's `live_artifact*` (removed in Contour, decision #15) |
+  | Daemon-generated | `files_not_sent` (files with path and reason, more; API-key runs, before the answer), `conversation_title`, `next_steps`, `artifact_focus`, `artifact` (for the plain runtime); the original's `live_artifact*` (removed in Contour, decision #15) |
   | Guards | `tool_loop`, `fabricated_role_marker`, `raw` (unparseable line, length-capped) |
 
 - **Replay and reconnect** [S `runtimes/runs.ts:727, 1485–2000`]:
@@ -333,6 +333,8 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
     - The chat hides the block. When the host writes no file for it, the chat offers its code in a closed row.
     - A BYOK request holds the current page from the disk, once, framed as data. A later turn sends the file the last answer wrote, whatever its name. A page over 200,000 bytes, or one that cannot be read, stops a Design turn that would replace it. Any other such page is named as not shown.
     - A CSS, SVG or Markdown file that the message names or attaches is sent in the same way. One request holds at most five files and 300,000 bytes; the first file always goes. When several folders have a file of the name, each one is sent with its path. The files of earlier messages are sent too, back to the last answer that wrote a file. A file that holds `<artifact` or `</artifact` is not sent to a Design turn: an answer that gives it back would end at that tag.
+    - Any other text file that the message names or attaches (`.txt`, `.csv`, `.js`) is sent to read only. It has the same frame and shares the limits. The host knows a text file by its bytes: UTF-8 with no NUL. The files that the turn can replace go first: what the user gave, then what the last answer wrote. When the message names the page to change, the other pages of that answer go last. An Ask or Plan turn replaces no page, so the files attached to its message go before the pages of the project. No answer writes such a file, and a block called as one fails the turn. A new page can have the name of a file with no extension: `readme.html` beside `README`. A hidden file is sent only when the user attaches it, and never from a folder that the user opened.
+    - Before the answer, the chat names each file that the request does not hold, with the reason (event `files_not_sent`). A file of an earlier message is named once.
     - A block replaces a file only when its identifier is the one that the request gave, or the path of the file. The host compares the names as the answer wrote them, not the file names made from them.
     - A block that can mean an existing file in another way fails the turn, and the message names the file. Examples are a title, another spelling, a second block for the same file, and the path of a file that was not sent. Just the name of a file in a folder is such a case when the user gave the file. When the answer also holds a block for that file, the other block is a new page.
     - Every other block is a new file. When its file name exists, it gets a number.
@@ -613,7 +615,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 | Interactive preview, bridge | Yes | Runs the artifact's JS and layout | Iframe in the renderer |
 | File serving, CSP, bridge injection, `<base>` | No | Header and string rewriting | Express |
 | Live reload | No | Watcher plus SSE | chokidar |
-| Standalone HTML | No | Walk the dependency graph, inline as `data:`, modules into an importmap. Each place takes only a file type that it can use: a CSS `url()` takes no JSON. Project files that only scripts load, and files of a wrong type, are not in the output: `x-od-missing-files` names them, in the toast and in `od export`. Limits: entry 2 MiB, 2,500 nodes, 50 MiB per asset, output 100 MiB; over that returns 413 | cheerio, postcss, babel [S `artifacts/standalone-html.ts`] |
+| Standalone HTML | No | Walk the dependency graph, inline as `data:`, modules into an importmap. Each place takes only a file type that it can use: a CSS `url()` takes no JSON. Project files that only scripts load, and files of a wrong type, are not in the output: `x-od-missing-files` names them, in the toast and in `od export`. A file that the project does not have stops no export: the page goes on without it, and `x-od-absent-files` names it. The image, PDF, and PPTX exports send this header too; MP4 does not. Limits: entry 2 MiB, 2,500 nodes, 50 MiB per asset, output 100 MiB; over that returns 413 | cheerio, postcss, babel [S `artifacts/standalone-html.ts`] |
 | ZIP | No | Streamed archive | [S] |
 | Transcript JSONL | No | Read SQLite, write a temp file then rename, with a lock | [S `transcript-export.ts`] |
 | Vector PDF | Yes | `@page`, print layout | Electron `printToPDF`; deck page 13.333×7.5 in [S `desktop/src/main/pdf-export.ts`] |

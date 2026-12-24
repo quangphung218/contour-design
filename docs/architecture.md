@@ -155,6 +155,9 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
   and the `x-od-missing-files` header names them for the toast and `od export`.
   Each place of the page gets only a file it can use (`crates/od-export/src/standalone.rs:AssetKind::takes`).
   The header also names each file that is left out for this reason.
+- A file that the page uses and the project does not have: the export goes on without it.
+  The `x-od-absent-files` header names it (`crates/od-server/src/routes/export/mod.rs:Scratch::naming_absent`).
+  All still exports of a page send this header. MP4 does not send it.
 
 ## State: where it lives, who writes it
 

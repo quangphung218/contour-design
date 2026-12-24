@@ -91,6 +91,12 @@ pub enum ErrorCode {
     /// run went at the same time), `state` (already undone, not undone),
     /// `none` (no checkpoint taken), `linked` (its folder is a link) (#525).
     TurnNotUndoable,
+    /// The page's source has no element where the preview shows this one
+    /// (a script of the page makes it, or the browser reads the markup
+    /// another way), so no edit by hand can be written (#692). Said only of
+    /// the source the preview shows; an element that went out of the file
+    /// since is a [`Self::Conflict`].
+    ElementNotInSource,
     /// A design system with no tokens to export (no `tokens.css`, or one
     /// without a custom property).
     NoTokens,
@@ -118,6 +124,20 @@ pub enum ErrorCode {
     /// MP4 export: the page waited for a file that did not load, and the
     /// film would miss it; `params.seconds`.
     FilmFileLate,
+    /// Export: a project file the page needs is there and cannot be read;
+    /// `params.name`.
+    ExportFileUnreadable,
+    /// Export: a page, stylesheet or script that is not UTF-8 text;
+    /// `params.name`.
+    ExportFileNotText,
+    /// Export: the page loads more files than allowed; `params.max`.
+    ExportTooManyFiles,
+    /// Export: the page with its files is larger than allowed;
+    /// `params.maxMb`.
+    ExportTooLarge,
+    /// Export: stylesheets that import each other in a circle;
+    /// `params.files`, in the order of the imports.
+    ExportStylesCircular,
 }
 
 /// Error payload: `{ "error": { "code": "...", "message": "...",

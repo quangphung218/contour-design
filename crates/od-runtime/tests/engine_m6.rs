@@ -644,14 +644,20 @@ async fn a_byok_answer_that_never_started_is_asked_again() {
         max_tokens: None,
         api_version: None,
     };
-    let outcome = h
-        .engine
-        .launch(byok_spec(&h, "byok-empty", config))
-        .await
-        .unwrap();
+    let mut spec = byok_spec(&h, "byok-empty", config);
+    spec.pages.left_out = vec![od_contracts::FileNotSent {
+        path: "logo.png".into(),
+        reason: od_contracts::NotSentReason::NotText,
+    }];
+    let run = spec.run.clone();
+    let outcome = h.engine.launch(spec).await.unwrap();
     assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
     // Before the provider: with no second request it waits for one.
     assert!(h.project.join("index.html").exists(), "the second answer");
+    // Both requests are the same: what they do not hold is said once.
+    let events = events_of(&run).await;
+    let told = events.iter().filter(|e| e.data["type"] == "files_not_sent");
+    assert_eq!(told.count(), 1);
     assert_eq!(server.await.unwrap().len(), 2);
 }
 
@@ -1024,6 +1030,8 @@ async fn a_byok_answer_in_parts_is_read_whole() {
 async fn a_byok_refusal_is_known_however_it_comes() {
     let refused = Some("REPLY_REFUSED".to_owned());
     let filter = json!({"error": {"code": "content_filter", "message": "The prompt was filtered"}});
+    // Moonshot has no `code`.
+    let moonshot = json!({"error": {"type": "content_filter", "message": "Considered high risk"}});
     // The HTTP status is in `code`, as for a key that may not use the model.
     let openrouter = |kind: &str| {
         json!({
@@ -1049,21 +1057,43 @@ async fn a_byok_refusal_is_known_however_it_comes() {
             "200 OK",
             format!("data: {}\n\n", openrouter("refusal")),
         ),
+        ("Moonshot HTTP", "400 Bad Request", moonshot.to_string()),
+        (
+            "Moonshot in the stream",
+            "200 OK",
+            format!("data: {moonshot}\n\n"),
+        ),
     ] {
         let got = byok_code(label, ByokProtocol::OpenAi, status, body).await;
         assert_eq!(got, refused, "{label}");
     }
+    // The same host asked as Anthropic is.
+    let mut event = moonshot;
+    event["type"] = json!("error");
+    let body = format!("event: error\ndata: {event}\n\n");
+    let got = byok_code("Anthropic", ByokProtocol::Anthropic, "200 OK", body).await;
+    assert_eq!(got, refused, "Anthropic in the stream");
 
-    let h = Harness::new();
-    let denied = openrouter("permission_denied").to_string();
-    let (base, server) = fake_provider(vec![("403 Forbidden", denied)]).await;
-    let spec = byok_spec(&h, "byok-denied", openai_config(base));
-    let run = spec.run.clone();
-    h.engine.launch(spec).await.unwrap();
-    server.await.unwrap();
-    let end = run.end_payload().unwrap();
-    assert_eq!(end.error_code, None, "no refusal of the request");
-    assert!(end.error.unwrap().contains("rejected the API key"));
+    // Any other error is told as the provider words it.
+    let bad = json!({"error": {"type": "invalid_request_error", "message": "Bad model"}});
+    for (status, body, says) in [
+        (
+            "403 Forbidden",
+            openrouter("permission_denied"),
+            "rejected the API key",
+        ),
+        ("400 Bad Request", bad, "Bad model"),
+    ] {
+        let h = Harness::new();
+        let (base, server) = fake_provider(vec![(status, body.to_string())]).await;
+        let spec = byok_spec(&h, "byok-denied", openai_config(base));
+        let run = spec.run.clone();
+        h.engine.launch(spec).await.unwrap();
+        server.await.unwrap();
+        let end = run.end_payload().unwrap();
+        assert_eq!(end.error_code, None, "no refusal of the request");
+        assert!(end.error.unwrap().contains(says));
+    }
 
     let h = Harness::new();
     let body = openai_body(&[json!({"refusal": "I cannot help"})], Some("stop"));

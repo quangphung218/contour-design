@@ -508,16 +508,6 @@ fn extension_of(ext: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `text` holds the name of a file a block can make
-/// ([`block_extension`]), or only its end (`.css`).
-#[must_use]
-pub fn may_name_a_file(text: &str) -> bool {
-    text.split('.').skip(1).any(|rest| {
-        let end = rest.find(|c: char| !c.is_ascii_alphanumeric());
-        extension_of(&rest[..end.unwrap_or(rest.len())]).is_some()
-    })
-}
-
 /// The `type` a block needs to replace a file named `name`.
 #[must_use]
 pub fn block_type(name: &str) -> Option<&'static str> {
@@ -772,19 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_names_a_file_by_its_extension() {
-        for text in [
-            "style.css",
-            "make A.HTML, dark",
-            "把team.htm改",
-            "x.svg.",
-            "`a.md`",
-        ] {
-            assert!(may_name_a_file(text), "{text}");
-        }
-        for text in ["darker. Now", "logo.png", "css", "a.html5", ""] {
-            assert!(!may_name_a_file(text), "{text}");
-        }
+    fn a_files_block_is_known_by_its_extension() {
         for (name, kind) in [
             ("a.htm", Some("text/html")),
             ("a.CSS", Some("text/css")),

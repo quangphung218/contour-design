@@ -623,30 +623,15 @@ async fn html_export_errors_map_to_statuses() {
         )
         .await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(r.json()["error"]["code"], "PAYLOAD_TOO_LARGE");
+    assert_eq!(r.json()["error"]["code"], "FILE_TOO_LARGE");
+    assert_eq!(
+        r.json()["error"]["params"],
+        json!({ "name": "big.html", "maxMb": "2" })
+    );
     assert_eq!(
         r.json()["error"]["details"],
         json!({ "kind": "limit-exceeded", "limit": "entryBytes" })
     );
-    // Missing dependency → 422.
-    h.file(&id, "broken.html", r#"<img src="gone.png">"#);
-    let r = h
-        .post(
-            &format!("/api/projects/{id}/export/html"),
-            json!({ "fileName": "broken.html" }),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(r.json()["error"]["details"]["dependency"], "gone.png");
-    // Escaping the project → 400.
-    h.file(&id, "escape.html", r#"<img src="../../x.png">"#);
-    let r = h
-        .post(
-            &format!("/api/projects/{id}/export/html"),
-            json!({ "fileName": "escape.html" }),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     // Not HTML → 415; missing file → 404; missing project → 404.
     let r = h
         .post(
@@ -670,6 +655,140 @@ async fn html_export_errors_map_to_statuses() {
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
     assert_eq!(r.json()["error"]["code"], "PROJECT_NOT_FOUND");
+}
+
+/// #693: one picture that is not there costs the page nothing else. Every
+/// still export makes its file and names what the project does not have, in
+/// the page or in its stylesheet, a link out of the project too.
+#[tokio::test]
+async fn every_still_export_names_the_files_the_project_does_not_have() {
+    let h = harness();
+    let id = deck_project(&h);
+    let absent = od_contracts::missing_files::ABSENT_HEADER;
+    let missing = od_contracts::missing_files::HEADER;
+    let kinds = [
+        ("html", json!({})),
+        ("image", json!({ "deck": false })),
+        ("image", json!({ "deck": false, "imageFormat": "jpeg" })),
+        ("image", json!({ "deck": false, "imageFormat": "webp" })),
+        ("image", json!({ "index": 0 })),
+        ("pdf", json!({})),
+        ("pdf-image", json!({})),
+        ("pptx", json!({})),
+    ];
+    let export = async |kind: &str, body: &Value| {
+        let mut body = body.clone();
+        body["fileName"] = json!("index.html");
+        let r = h
+            .post(&format!("/api/projects/{id}/export/{kind}"), body)
+            .await;
+        let said = String::from_utf8_lossy(&r.body[..r.body.len().min(300)]).into_owned();
+        assert_eq!(r.status, StatusCode::OK, "{kind}: {said}");
+        r
+    };
+    for (kind, body) in &kinds {
+        let r = export(kind, body).await;
+        assert!(!r.headers.contains_key(absent), "{kind}: a whole page");
+    }
+
+    h.file(
+        &id,
+        "index.html",
+        DECK.replace(
+            "</body>",
+            r#"<img src="img/trà.png"><img src="img/trà.png"><img src="../../tea.png"><img src="out/tea.png"></body>"#,
+        ),
+    );
+    h.file(
+        &id,
+        "deck.css",
+        "@import 'gone.css'; p{background:url(img/bg.png)}",
+    );
+    let mut expected = vec!["../../tea.png", "gone.css", "img/bg.png", "img/trà.png"];
+    #[cfg(unix)]
+    {
+        let project = h.state.store.get_project(&id).unwrap();
+        let dir = h.state.store.project_root(&project).unwrap().dir;
+        std::os::unix::fs::symlink(h._tmp.path(), dir.join("out")).unwrap();
+    }
+    expected.push("out/tea.png");
+    for (kind, body) in &kinds {
+        let r = export(kind, body).await;
+        let named = od_contracts::missing_files::MissingFiles::parse(r.header(absent)).unwrap();
+        assert_eq!(named.files, expected, "{kind}");
+        assert!(!r.headers.contains_key(missing), "{kind}: no ZIP has them");
+    }
+    let html = String::from_utf8(export("html", &json!({})).await.body).unwrap();
+    let picture = solid_png(4, 4, [9, 9, 9]).unwrap();
+    let picture = base64::engine::general_purpose::STANDARD.encode(picture);
+    assert!(html.contains(&picture), "the picture that is there: {html}");
+    assert!(!html.contains("tr\u{e0}.png"), "{html}");
+}
+
+/// #693: what still stops an export says so with a code and the values the
+/// UI words it with, never a general code with English after it.
+#[tokio::test]
+async fn a_refused_export_has_a_code_and_values_of_its_own() {
+    let h = harness();
+    let id = deck_project(&h);
+    let project = h.state.store.get_project(&id).unwrap();
+    let dir = h.state.store.project_root(&project).unwrap().dir;
+    h.file(&id, "latin.css", b"p::after{content:'\xe0'}");
+    h.file(&id, "a.css", "@import 'b.css';");
+    h.file(&id, "b.css", "@import 'c.css';");
+    h.file(&id, "c.css", "@import 'b.css';");
+    std::fs::File::create(dir.join("big.png"))
+        .unwrap()
+        .set_len(od_export::standalone::MAX_ASSET_BYTES + 1)
+        .unwrap();
+    let css = |name: &str| format!(r#"<link rel="stylesheet" href="{name}">"#);
+    let mut cases = vec![
+        (
+            r#"<img src="big.png">"#.to_owned(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "FILE_TOO_LARGE",
+            json!({ "name": "big.png", "maxMb": "50" }),
+        ),
+        (
+            css("latin.css"),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "EXPORT_FILE_NOT_TEXT",
+            json!({ "name": "latin.css" }),
+        ),
+        (
+            css("a.css"),
+            StatusCode::BAD_REQUEST,
+            "EXPORT_STYLES_CIRCULAR",
+            json!({ "files": "b.css → c.css → b.css" }),
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("locked.png");
+        std::fs::write(&locked, solid_png(4, 4, [1, 2, 3]).unwrap()).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads every file.
+        if std::fs::read(&locked).is_err() {
+            cases.push((
+                r#"<img src="locked.png">"#.to_owned(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "EXPORT_FILE_UNREADABLE",
+                json!({ "name": "locked.png" }),
+            ));
+        }
+    }
+    for (page, status, code, params) in cases {
+        h.file(&id, "index.html", &page);
+        for kind in ["html", "image", "pdf"] {
+            let url = format!("/api/projects/{id}/export/{kind}");
+            let r = h.post(&url, json!({ "fileName": "index.html" })).await;
+            let error = &r.json()["error"];
+            assert_eq!(r.status, status, "{kind} {page}: {error}");
+            assert_eq!(error["code"], code, "{kind} {page}: {error}");
+            assert_eq!(error["params"], params, "{kind} {page}: {error}");
+        }
+    }
 }
 
 /// Chrome titles a printed PDF after the page's file name, so the page is

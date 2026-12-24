@@ -350,18 +350,23 @@ impl ByokFailure {
 /// Whether a provider's `error` object says that it refused the content.
 /// Azure answers a filtered prompt with HTTP 400 and a `code`. OpenRouter
 /// has the HTTP status there (403, as for a key without permission) and the
-/// cause in `metadata.error_type`.
+/// cause in `metadata.error_type`. Moonshot answers HTTP 400 with only a
+/// `type`.
 fn is_refusal_error(error: &Value) -> bool {
-    [error.get("code"), error.pointer("/metadata/error_type")]
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .any(|cause| {
-            matches!(
-                cause,
-                "content_filter" | "content_policy_violation" | "refusal"
-            )
-        })
+    [
+        error.get("code"),
+        error.get("type"),
+        error.pointer("/metadata/error_type"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .any(|cause| {
+        matches!(
+            cause,
+            "content_filter" | "content_policy_violation" | "refusal"
+        )
+    })
 }
 
 /// Checks the text of an answer that the provider says is whole. A
@@ -713,6 +718,9 @@ impl SseDecoder {
             }
             "message_stop" => self.finished = true,
             "error" => {
+                if v.get("error").is_some_and(is_refusal_error) {
+                    return Err(ByokFailure::refused());
+                }
                 let kind = v
                     .pointer("/error/type")
                     .and_then(Value::as_str)
