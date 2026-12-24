@@ -591,7 +591,9 @@ itself, and clippy for wasm checks it.
 
 No macOS job runs on a pull request or on a push to `main`. GitHub often has
 no free macOS runner, and then the job ends with no result and blocks the
-merge. From 14 to 24 December 2026 this made 63 of 227 pull request runs red.
+merge. From 14 to 24 December 2026, 71 of 227 pull request run attempts had
+a macOS job with no runner. The nightly has the same problem: if a macOS job
+there has no runner, start that job again.
 The nightly and the tag run `test (macos-15)` and `Chrome on macOS`. A
 release does not go out while one of them is red. If you change code that
 runs only on macOS, run `make check` on a Mac before you push. To run the

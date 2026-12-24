@@ -4,7 +4,7 @@
 # (scripts/ci-changes.sh) and picks the jobs.
 #   code     lint, test (Linux), e2e, cargo-deny; plus the Windows tests
 #            when the change reaches them. No macOS job: GitHub often has no
-#            macOS runner, and such a job blocked every merge (24/12/2026)
+#            macOS runner, and such a job blocks the merge
 #   version  nothing beyond `changes`, which checks that the diff is only
 #            what `make version` writes; the tag build tests the release
 #   docs     nothing beyond `changes` (docs.yml checks the links)

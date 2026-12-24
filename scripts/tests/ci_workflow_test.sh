@@ -124,6 +124,9 @@ ruby -ryaml -e '
   puts "outputs: #{%w[packages doc-packages guards].map { |k| jobs["changes"]["outputs"][k] }.join(" ")}"
   scripts = tests.find { |s| s["run"] == "make test-scripts" } || {}
   puts "test steps with a condition: #{[scripts["if"], doc["if"]].compact.join(" / ")}"
+  mac = jobs.select { |_, j| j["runs-on"].to_s.include?("macos") }.map { |k, j| "#{k} if #{j["if"]}" }
+  puts "macOS jobs: #{mac.join("; ")}"
+  puts "test OS: #{jobs["test"]["strategy"]["matrix"]["os"]}"
   cache = tests.find { |s| s["uses"].to_s.start_with?("Swatinem/rust-cache") } || {}
   puts "test cache on failure: #{cache.dig("with", "cache-on-failure")}"
 ' "$ci" > "$work/out" 2>&1
@@ -139,6 +142,7 @@ check "e2e runs in two shards that together cover the list" 'grep -qx "e2e shard
 check "the test job runs nextest and the doc tests" 'grep -qx "nextest: true doc tests: true" "$work/out"'
 check "the test job takes its crates from changed paths, on every OS" 'grep -qxF "nextest reads: \${{ needs.changes.outputs.packages }} \${{ needs.changes.outputs.guards }} doc tests read: \${{ needs.changes.outputs.doc-packages }}" "$work/out" && grep -qxF "outputs: \${{ steps.plan.outputs.packages }} \${{ steps.plan.outputs.doc-packages }} \${{ steps.plan.outputs.guards }}" "$work/out"'
 check "the script tests and the doc tests run on every OS" 'grep -qxF "test steps with a condition: " "$work/out"'
+check "a macOS job runs only when the plan picks it: the chrome output, or the OS list of the test job" 'grep -qxF "macOS jobs: chrome-macos if needs.changes.outputs.chrome == ${Q}true$Q" "$work/out" && grep -qxF "test OS: \${{ fromJSON(needs.changes.outputs.test-os) }}" "$work/out"'
 check "the macOS test job saves its build to the cache even when a test fails (nightly)" 'grep -qxF "test cache on failure: \${{ runner.os == ${Q}macOS$Q }}" "$work/out"'
 check "the UI bundle step picks real or stand-in by the crates" 'grep -qxF "ui bundle reads: \${{ needs.changes.outputs.packages }}" "$work/out"'
 

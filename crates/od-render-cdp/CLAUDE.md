@@ -113,7 +113,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 
 ## Check
 - Most launch tests run only on macOS. CI runs them in the `chrome-macos` job of `../../.github/workflows/ci.yml`,
-  only when a PR changes a file matching `CHROME` in `../../scripts/ci-changes.sh` (od-render-cdp, od-cli, `Cargo.lock`, CI).
+  every night, on a manual run and for a tag, never on a PR. When you change launch, run
+  `cargo test -p od-render-cdp -p od-cli` on a Mac before you push.
 - Two launch tests in `tests/launch_services.rs` are `#[ignore]`; when you change launch, run them by hand:
   `cargo test -p od-render-cdp --test launch_services -- --ignored` (see `../../docs/development.md`, "Browser launch").
 - Every bundled deck: `OD_DECK_TEMPLATES=all cargo test -p od-render-cdp --test deck_templates` (about 15 min).
