@@ -160,12 +160,14 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
     the same limits. A page taken back by Undo is not saved, but one whose file the user deleted, moved or renamed is.
     A file that holds an `<artifact` tag goes unsent to a Design turn: given back, it would be cut.
     Any other text file the user attaches or names (#690: `.txt`, `.js`…, told by its bytes) goes in `TurnPages::texts`,
-    never in `Pages::sent`: no answer replaces it. It shares the limits, after the pages the turn may replace. A hidden
-    one goes only when attached, and never from an opened folder. What this turn gives and does not go is told to the
+    never in `Pages::sent`: no answer replaces it. It shares the limits, after the pages the turn may replace; in Ask
+    and Plan, which replace none, every file attached to the message goes before them. It owns no page's name (`names`:
+    `about.json`). A hidden one goes only when attached, and never from an opened folder. What this turn gives and does not go is told to the
     user before the answer (`Pages::left_out`, event `files_not_sent`); what an earlier turn gave, once (`told_before`).
     - `tests/byok_pages.rs::the_text_of_an_attached_or_named_file_is_sent`, `::a_file_sent_to_read_is_never_written_over`,
       `::a_file_that_cannot_be_sent_is_told_with_its_reason`, `::a_hidden_file_is_sent_only_when_it_is_attached`,
-      `::a_text_given_in_ask_is_still_there_in_design`,
+      `::a_text_given_in_ask_is_still_there_in_design`, `::a_page_made_from_a_file_with_no_extension_is_written`,
+      `::a_file_attached_to_a_question_goes_whatever_the_last_answer_wrote`, `::a_file_to_read_never_takes_the_name_of_a_page`,
       `src/routes/byok_pages.rs::a_text_never_takes_the_place_of_a_page_to_replace`,
       `::a_hidden_file_of_an_opened_folder_is_never_sent`
     - `tests/byok_pages.rs::a_page_changed_by_hand_since_the_last_turn_is_sent_as_it_is_now`,

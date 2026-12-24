@@ -1897,3 +1897,126 @@ async fn a_text_given_in_ask_is_still_there_in_design() {
     c.turn("darker", design()).await;
     assert!(!p.prompt(2).contains("to read only"));
 }
+
+/// A file with no extension is called as a new page normally is: a page made
+/// from `README` is `readme.html`, and `README` stays, as does a page of that
+/// name the model did not see. A new version of `README` is still refused.
+#[tokio::test]
+async fn a_page_made_from_a_file_with_no_extension_is_written() {
+    for file in ["README", "LICENSE", "docs/README"] {
+        let id = file.rsplit('/').next().unwrap().to_lowercase();
+        let made = format!("{id}.html");
+        for (ask, more) in [
+            (
+                "make a page from the attached file".to_owned(),
+                json!({ "attachments": [file] }),
+            ),
+            (format!("make a new page that shows @{file}"), json!({})),
+        ] {
+            let c = case().await;
+            c.put(file, "mine");
+            c.put("index.html", MINE);
+            let p = provider(vec![(html(&id), None)]).await;
+            c.uses(&p).await;
+            let (_, events) = c.turn(&ask, more).await;
+            assert_eq!(end_of(&events)["status"], "succeeded", "{file}: {ask}");
+            assert!(holds(&p.prompt(0), file, "mine"), "{file}: {ask}");
+            assert_eq!(c.page(&made), "<h1>New</h1>", "{file}: {ask}");
+            assert_eq!(c.page(file), "mine", "{file}: {ask}");
+            assert_eq!(c.page("index.html"), MINE);
+        }
+    }
+
+    let c = case().await;
+    c.put("LICENSE", "mine");
+    c.put("index.html", MINE);
+    c.put("license.html", MINE);
+    let ask = "make a page from the attached file";
+    let more = json!({ "attachments": ["LICENSE"] });
+    let markdown = "<artifact identifier=\"LICENSE\" type=\"text/markdown\"># x</artifact>";
+    let p = provider(vec![(html("license"), None), (markdown.to_owned(), None)]).await;
+    c.uses(&p).await;
+    let not_sent = json!(["license.html"]);
+    refused_as(&c, ask, more.clone(), "PAGE_NOT_SENT", not_sent).await;
+    let taken = json!(["LICENSE", "LICENSE"]);
+    refused_as(&c, "fix the typos", more, "PAGE_NAME_TAKEN", taken).await;
+    assert_eq!(c.page("license.html"), MINE);
+
+    // The page of a folder nobody spoke of is another one.
+    let c = case().await;
+    c.put("README", "mine");
+    c.put("docs/readme.html", MINE);
+    let p = provider(vec![(html("readme"), None)]).await;
+    c.uses(&p).await;
+    let more = json!({ "attachments": ["README"] });
+    assert_eq!(end_of(&c.turn(ask, more).await.1)["status"], "succeeded");
+    assert_eq!(c.page("readme.html"), "<h1>New</h1>");
+    assert_eq!(c.page("docs/readme.html"), MINE);
+}
+
+/// Ask and Plan replace no page: the file attached to the question goes,
+/// though the last answer wrote as many files as a request holds. Design
+/// keeps them their places and says what did not go.
+#[tokio::test]
+async fn a_file_attached_to_a_question_goes_whatever_the_last_answer_wrote() {
+    for (mode, goes) in [("chat", true), ("plan", true), ("design", false)] {
+        let c = case().await;
+        c.put("notes.txt", "Open at nine");
+        let five = [
+            block("index", MINE),
+            block("b", "<p>b</p>"),
+            block("c", "<p>c</p>"),
+            css("a", "a{}"),
+            css("b", "b{}"),
+        ];
+        let p = provider(vec![(five.concat(), None), ("At nine.".to_owned(), None)]).await;
+        c.uses(&p).await;
+        c.done("make a site").await;
+        let more = json!({ "sessionMode": mode, "attachments": ["notes.txt"] });
+        let (_, events) = c.turn("what does the attached text say?", more).await;
+        assert_eq!(
+            holds(&p.prompt(1), "notes.txt", "Open at nine"),
+            goes,
+            "{mode}"
+        );
+        assert!(p.prompt(1).contains("File: `index.html`"), "{mode}");
+        let left = told(&[("notes.txt", "no_room")]);
+        assert_eq!(
+            not_sent(&events),
+            if goes { vec![] } else { left },
+            "{mode}"
+        );
+    }
+}
+
+/// A file only to read makes no page, so it owns no page's name: `about`
+/// stays that of the page in a folder the user gave (`names`).
+#[tokio::test]
+async fn a_file_to_read_never_takes_the_name_of_a_page() {
+    for file in ["about.json", "about.png", "about"] {
+        for (ask, more) in [
+            (
+                "change the price in site/about.html".to_owned(),
+                json!({ "attachments": [file] }),
+            ),
+            (
+                format!("change the price in site/about.html, see @{file}"),
+                json!({}),
+            ),
+        ] {
+            let c = case().await;
+            c.put("index.html", MINE);
+            c.put("site/about.html", MINE);
+            c.put(file, "mine");
+            if file == "about.png" {
+                std::fs::write(c.dir.join(file), b"\x89PNG\0").unwrap();
+            }
+            let p = provider(vec![(html("about"), None)]).await;
+            c.uses(&p).await;
+            let taken = json!(["about.html", "site/about.html"]);
+            refused_as(&c, &ask, more, "PAGE_NAME_TAKEN", taken).await;
+            assert!(p.prompt(0).contains("Taken identifiers: `about`"), "{file}");
+            assert_eq!(c.page("site/about.html"), MINE, "{file}: {ask}");
+        }
+    }
+}

@@ -17,7 +17,7 @@ use od_contracts::{
 };
 use od_fs::at::Dir;
 use od_fs::nofollow::{TreeError, read_file_under};
-use od_store::paths::{as_on_disk, is_ignored_dir_name};
+use od_store::paths::{as_on_disk, is_html_name, is_ignored_dir_name};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -445,7 +445,8 @@ pub struct Pages {
     /// Names an answer must not use alone.
     pub shared: Vec<SharedName>,
     /// Files the user gave that no block can make (`app.js`), sent or not:
-    /// an answer called as one is no new page.
+    /// an answer called as one is no new file, except a page called as a
+    /// file with no extension (`README`).
     pub to_read: Vec<String>,
     /// The page the request is about cannot be sent: the run ends before
     /// it asks the provider.
@@ -501,11 +502,14 @@ impl Pages {
                 Ok(Target::Page(page))
             };
         }
-        // Else `app.js` would make `app-js.html`, and the turn look done.
+        // Else `app.js` would make `app-js.html`, and the turn look done. A
+        // name with no extension (`README`) is what a new page is called;
+        // `README.md` of it would be its new version, not saved as one.
         let called = od_contracts::name_key(a.label().trim());
         let is_called = |path: &&String| {
-            called == od_contracts::name_key(path)
-                || called == od_contracts::name_key(file_name(path))
+            (file_name(path).contains('.') || !is_html_name(&a.file_name))
+                && (called == od_contracts::name_key(path)
+                    || called == od_contracts::name_key(file_name(path)))
         };
         if let Some(path) = self.to_read.iter().find(is_called) {
             return Err(PageRefusal::taken(a.label().trim().to_owned(), path));
