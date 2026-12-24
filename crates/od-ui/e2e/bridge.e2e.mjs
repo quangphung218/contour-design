@@ -883,7 +883,13 @@ window.send = (m) => document.getElementById('f').contentWindow.postMessage(m, '
     const got = [];
     for (const [selector, text] of markCases) {
       await page.evaluate(([selector, text]) => window.send({ type: 'od:mark', selector, scroll: true, text }), [selector, text]);
-      // What the outline covers, once drawn: the element whose box it is.
+      // The page reads its messages in order: the answer to this one says
+      // it drew the outline. Read before, that is the outline of the case
+      // before this one.
+      const since = await page.evaluate(() => window.msgs.length);
+      await page.evaluate(([selector, text]) => window.send({ type: 'od:inspect', selector, text }), [selector, text]);
+      const res = await page.waitForFunction((since) => window.msgs.slice(since).find((m) => m.type === 'od:inspect-result'), since, { timeout: 5000 }).then((h) => h.jsonValue());
+      // What the outline covers: the element whose box it is.
       const outlined = await frame.waitForFunction((cases) => {
         const box = [...document.querySelectorAll('[data-od-bridge-ui]')].find((e) => e.style.zIndex === '2147483646');
         if (!box) return false;
@@ -896,9 +902,6 @@ window.send = (m) => document.getElementById('f').contentWindow.postMessage(m, '
         });
         return { none: false, hit: hit || 'another box' };
       }, markCases.map((c) => c[2]).filter(Boolean), { timeout: 5000 }).then((h) => h.jsonValue());
-      const since = await page.evaluate(() => window.msgs.length);
-      await page.evaluate(([selector, text]) => window.send({ type: 'od:inspect', selector, text }), [selector, text]);
-      const res = await page.waitForFunction((since) => window.msgs.slice(since).find((m) => m.type === 'od:inspect-result'), since, { timeout: 5000 }).then((h) => h.jsonValue());
       got.push({ outlined: outlined.none ? null : outlined.hit, missing: !!res.missing });
     }
     return got;

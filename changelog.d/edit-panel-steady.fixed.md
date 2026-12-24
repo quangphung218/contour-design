@@ -1,0 +1,3 @@
+- Keep the Edit panel where it is scrolled after a change, so that a press on Apply is not lost.
+- Keep Undo, Redo and Delete in view at the end of the Edit panel, so that nothing moves them as you press.
+- Give the keyboard focus back to the upload button of the Edit panel once the image is in.

@@ -169,8 +169,9 @@ pub struct Manual {
     /// before anything of it is written.
     doubt: RwSignal<bool>,
     /// The control of the panel that had the focus when a write began: the
-    /// panel is drawn again after it ([`Self::give_focus_back`]).
-    focused: StoredValue<Option<String>>,
+    /// panel is drawn again after it ([`Self::give_focus_back`]). And whether
+    /// the keyboard put it there.
+    focused: StoredValue<Option<(String, bool)>>,
     /// Changes not applied that are not in the fields, by file: they come
     /// back with their element or file, and the leave guard lists them.
     kept: RwSignal<BTreeMap<String, KeptFile>>,
@@ -613,23 +614,33 @@ impl Manual {
         }
     }
 
-    /// A write begins: notes the control of the panel with the focus.
+    /// A write or an upload begins: notes the control of the panel with the
+    /// focus. With the focus on nothing, the one noted before stays: the
+    /// upload before this write turned it off, and the focus is still due.
     fn keep_focus(self) {
-        let testid = document()
+        let Some(el) = document()
             .active_element()
-            .filter(|el| {
-                el.closest("[data-testid=tool-panel]")
-                    .ok()
-                    .flatten()
-                    .is_some()
-            })
-            .and_then(|el| el.get_attribute("data-testid"));
-        self.focused.set_value(testid);
+            .filter(|el| el.tag_name() != "BODY")
+        else {
+            return;
+        };
+        let in_panel = el
+            .closest("[data-testid=tool-panel]")
+            .is_ok_and(|panel| panel.is_some());
+        let by_key = el.matches(":focus-visible").unwrap_or(true);
+        self.focused.set_value(
+            el.get_attribute("data-testid")
+                .filter(|_| in_panel)
+                .map(|testid| (testid, by_key)),
+        );
     }
 
     /// The panel was drawn again: the focus, if it went to the page's body,
     /// goes back to the control it was on, or to the open tab while that
     /// control is off. `last`: nothing more is drawn after this.
+    ///
+    /// The panel scrolls to it only for the keyboard: under a pointer it would
+    /// take away the button pressed next.
     ///
     /// Not while a write is on its way: a read that lands then finds the
     /// control pressed off, and the focus would go to the tab for good. The
@@ -638,7 +649,7 @@ impl Manual {
         if self.busy.try_get_untracked() != Some(false) {
             return;
         }
-        let Some(testid) = self.focused.get_value() else {
+        let Some((testid, by_key)) = self.focused.get_value() else {
             return;
         };
         if last {
@@ -660,7 +671,9 @@ impl Manual {
                 .or_else(|| find("[data-testid=tool-panel] [role=tab][aria-selected=true]"))
                 .or_else(|| find("[data-testid=tool-panel]"));
             if let Some(el) = to.and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
-                let _ = el.focus();
+                let options = web_sys::FocusOptions::new();
+                options.set_prevent_scroll(!by_key);
+                let _ = el.focus_with_options(&options);
             }
         });
     }
@@ -1418,6 +1431,7 @@ impl StudioCtx {
         else {
             return;
         };
+        m.keep_focus();
         m.busy.set(true);
         m.uploading.set_value(Some(selector.clone()));
         // As this page's draft's: until a write takes it, it is no part of
@@ -1444,7 +1458,7 @@ impl StudioCtx {
                     if m.take_upload(&page, shown.as_deref(), &selector, src) {
                         self.manual_save_content();
                     }
-                    // A read that landed meanwhile left it to this.
+                    // Nothing to write: the element went, or is not picked.
                     m.give_focus_back(false);
                 }
                 Err(e) => {
@@ -1464,6 +1478,30 @@ fn kind_glyph(kind: &str) -> Glyph {
         "image" => Glyph::Image,
         "text" => Glyph::EditText,
         _ => Glyph::Board,
+    }
+}
+
+/// What the panel draws of the element read. Read again with another text
+/// after a write, an Undo or a reload, it is drawn as it is: the fields follow
+/// their signals. Drawn anew, WebKit scrolled the panel to its top and both
+/// engines replaced Apply: a press at that moment missed its button.
+#[derive(Clone, PartialEq, Eq)]
+struct Drawn {
+    path: Option<String>,
+    tag: String,
+    text_only: bool,
+    /// A script changes its text (#705).
+    text_by_script: bool,
+}
+
+impl Drawn {
+    fn of(path: Option<String>, el: &SourceElementResponse) -> Self {
+        Self {
+            path,
+            tag: el.tag.clone(),
+            text_only: el.text_only,
+            text_by_script: el.text_by_script,
+        }
     }
 }
 
@@ -1569,6 +1607,15 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
             }
         })
     };
+    let drawn = Memo::new(move |_| {
+        let path = m.selected.get();
+        m.element.with(|e| {
+            Some(match e.as_ref()? {
+                Ok(el) => Ok(Drawn::of(path, el)),
+                Err(e) => Err(e.clone()),
+            })
+        })
+    });
     let can_undo = move || m.history.with(|h| h.to_undo().is_some()) || ctx.tools.text_pending();
     let can_redo = move || m.history.with(|h| h.to_redo().is_some());
     view! {
@@ -1594,7 +1641,7 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                 </Show>
             </section>
             {others}
-            {move || match m.element.get() {
+            {move || match drawn.get() {
                 None if m.selected.with(Option::is_some) => view! { <div class="skeleton manual-skeleton"></div> }.into_any(),
                 None => view! {
                     <p class="empty small" data-testid="manual-empty">{t(T::ManualEmpty)}</p>
@@ -1604,20 +1651,22 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                 Some(Err(Unread::Failed(e))) => view! { <p class="error-text small" role="alert" data-testid="manual-read-error">{e}</p> }.into_any(),
                 Some(Err(Unread::NotInSource(i))) => {
                     let words = if i.text_only { T::NotByHandText } else { T::NotByHandElement };
-                    not_by_hand(ctx, words, *i).into_any()
+                    not_by_hand(ctx, words, move || Some((*i).clone())).into_any()
                 }
                 Some(Ok(el)) => {
-                    let tag = el.tag.clone();
-                    let path = m.selected.get_untracked();
+                    let (tag, path) = (el.tag.clone(), el.path.clone());
                     // As the page shows it, not as the source has it.
-                    let shown = ctx.tools.inspected.get_untracked().filter(|i| Some(&i.selector) == path.as_ref());
-                    let by_script = shown.filter(|i| el.text_by_script && (i.text_only || el.text_only));
+                    let at = path.clone();
+                    let shown = move || {
+                        let i = ctx.tools.inspected.get_untracked().filter(|i| Some(&i.selector) == at.as_ref())?;
+                        Some(Inspected { text_only: true, ..i })
+                    };
                     view! {
                     <section class="manual-section" data-testid="manual-element" data-tag=tag.clone()>
                         <header class="manual-section-head">
                             <strong class="mono" title=path>{format!("<{tag}>")}</strong>
                         </header>
-                        {by_script.map(|i| not_by_hand(ctx, T::NotByHandText, Inspected { text_only: true, ..i }))}
+                        {el.text_by_script.then(|| not_by_hand(ctx, T::NotByHandText, shown))}
                         <div class="segmented small manual-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Edit)>
                             {tab_button(Tab::Style, T::ManualTabStyle, "manual-tab-style")}
                             {tab_button(Tab::Content, T::ManualTabContent, "manual-tab-content")}
@@ -1644,34 +1693,41 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                     .into_any()
                 }
             }}
-            <div class="manual-footer">
-                <button class="icon-btn" aria-label=t(T::ManualUndo) data-tip=t(T::ManualUndo) data-testid="manual-undo"
-                    disabled=move || m.busy.get() || !can_undo() on:click=move |_| ctx.manual_history(true)>
-                    {icon(Glyph::Restore)}
-                </button>
-                <button class="icon-btn" aria-label=t(T::ManualRedo) data-tip=t(T::ManualRedo) data-testid="manual-redo"
-                    disabled=move || m.busy.get() || !can_redo() on:click=move |_| ctx.manual_history(false)>
-                    {icon(Glyph::Redo)}
-                </button>
-                <span class="spacer"></span>
-                <button class="btn small danger-ghost" data-testid="manual-delete"
-                    disabled=move || m.busy.get() || !m.element.with(|e| matches!(e, Some(Ok(_))))
-                    on:click=move |_| ctx.manual_delete()>
-                    {icon(Glyph::Delete)}{t(T::ManualDelete)}
-                </button>
-            </div>
+        </div>
+        // Beside what scrolls, not in it: what comes and goes there (the count
+        // of styles tried, as a field loses the focus to a press on Undo) moves
+        // no button of the footer from under a press.
+        <div class="manual-footer">
+            <button class="icon-btn" aria-label=t(T::ManualUndo) data-tip=t(T::ManualUndo) data-testid="manual-undo"
+                disabled=move || m.busy.get() || !can_undo() on:click=move |_| ctx.manual_history(true)>
+                {icon(Glyph::Restore)}
+            </button>
+            <button class="icon-btn" aria-label=t(T::ManualRedo) data-tip=t(T::ManualRedo) data-testid="manual-redo"
+                disabled=move || m.busy.get() || !can_redo() on:click=move |_| ctx.manual_history(false)>
+                {icon(Glyph::Redo)}
+            </button>
+            <span class="spacer"></span>
+            <button class="btn small danger-ghost" data-testid="manual-delete"
+                disabled=move || m.busy.get() || !m.element.with(|e| matches!(e, Some(Ok(_))))
+                on:click=move |_| ctx.manual_delete()>
+                {icon(Glyph::Delete)}{t(T::ManualDelete)}
+            </button>
         </div>
     }
 }
 
-/// `words`: why the element `i` cannot be changed by hand (#692, #705), and
-/// a button that asks the AI for it.
-fn not_by_hand(ctx: StudioCtx, words: T, i: Inspected) -> impl IntoView {
+/// `words`: why the `element` cannot be changed by hand (#692, #705), and a
+/// button that asks the AI for it, as the page shows it at the press.
+fn not_by_hand(
+    ctx: StudioCtx,
+    words: T,
+    element: impl Fn() -> Option<Inspected> + 'static,
+) -> impl IntoView {
     view! {
         <div class="manual-not-in-source" role="alert" data-testid="manual-not-in-source">
             <p class="small">{t(words)}</p>
             <button class="btn small" data-testid="manual-ask-ai" on:click=move |_| {
-                if let Some(file) = ctx.active_untracked() {
+                if let (Some(file), Some(i)) = (ctx.active_untracked(), element()) {
                     ctx.ask_ai(&ask_for_element(&file, &i));
                 }
             }>
@@ -1708,7 +1764,7 @@ fn field(
 }
 
 #[component]
-fn ContentTab(ctx: StudioCtx, el: SourceElementResponse) -> impl IntoView {
+fn ContentTab(ctx: StudioCtx, el: Drawn) -> impl IntoView {
     let m = ctx.tools.manual;
     let kind = Kind::of(&el.tag, el.text_only);
     // Not one a script changes: the page would not show what is typed.
