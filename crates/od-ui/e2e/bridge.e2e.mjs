@@ -667,7 +667,7 @@ const keyDecks = {
   uneven: `const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
     if (by) setTimeout(() => show(at + by), at === 8 ? 400 : 0);`,
 };
-const keyMoves = [['last', 9], ['first', 0], ['next', 1], ['last', 9], ['prev', 8]];
+const keyMoves = [['last', 9], ['first', 0], ['next', 1], ['last', 9], ['prev', 8], ['prev', 7]];
 
 async function runDeckKeys(name) {
   const browser = await { chromium, webkit }[name].launch();
