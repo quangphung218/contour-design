@@ -4,8 +4,9 @@
 // page changed by hand is what the next request holds. An answer cut at the
 // output limit is a failed turn that says why, in English and Vietnamese,
 // and Retry sends it again. An Ask turn saves no file: a page in its answer
-// is offered as not saved, and the next request holds it until it is saved. Every request leaving loopback is blocked and
-// fails the test.
+// is offered as not saved, and the next request holds it until it is saved.
+// An empty or refused answer (#689) is a failed turn too, also on the card on
+// Home. Every request leaving loopback is blocked and fails the test.
 //
 // Port: OD_E2E_PORT + 31 (or OD_E2E_BYOK_PORT). Run through ./run.sh.
 
@@ -232,6 +233,42 @@ try {
   await send('darker');
   await state(before + 3, 'succeeded');
   assert.ok(prompts.at(-1).includes(later) && !prompts.at(-1).includes(html('Asked')), 'saved: not sent again');
+
+  log('7. an empty or refused answer fails, says why, and is retried');
+  const card = async (want) => {
+    await page.goto(`${BASE}/`);
+    const chip = page.getByTestId('recent-projects').locator(`[data-project="${project.id}"]`).getByTestId('project-status');
+    await until(async () => (await chip.getAttribute('data-status')) === want, `the card on Home says ${want}`);
+    await open();
+  };
+  let last = before + 3;
+  for (const [parts, finish, cause] of [
+    [[], 'stop', /The model sent an empty answer, so no file was written/],
+    [[], 'content_filter', /The provider refused the request, so no file was written/],
+    [['I can start.\n\n', HEAD, html('Refused'), '</artifact>'], 'content_filter', /The provider refused the request, so no file was written/],
+  ]) {
+    answers.push({ parts, finish });
+    await send('Add a booking button');
+    last += 1;
+    for (const when of ['live', 'after a reload']) {
+      await state(last, 'failed');
+      await until(async () => cause.test(await assistant.last().innerText()), `the cause ${when}`);
+      assert.equal(await assistant.last().locator('.msg-error').count(), 1, `one cause ${when}`);
+      if (parts.length) assert.match(await assistant.last().innerText(), /I can start\./, `the words that came ${when}`);
+      await noMarkup(`of a refused answer ${when}`);
+      await page.getByRole('button', { name: 'Retry', exact: true }).last().waitFor();
+      if (when === 'live') await card('failed');
+    }
+    assert.equal(await raw(), html('Last'), 'the page stays');
+  }
+  const asked = prompts.length;
+  answers.push({ parts: [HEAD, html('Booked'), '</artifact>'], finish: 'stop' });
+  await page.getByRole('button', { name: 'Retry', exact: true }).last().click();
+  await until(async () => (await raw()) === html('Booked'), 'the retry writes the page');
+  assert.equal(prompts.length, asked + 1);
+  assert.ok(prompts.at(-1).includes('Add a booking button'));
+  await until(async () => (await assistant.last().getAttribute('data-state')) === 'succeeded', 'the retry done');
+  await card('succeeded');
 
   assert.deepEqual(external, [], 'nothing leaves loopback');
   assert.deepEqual(pageErrors, []);

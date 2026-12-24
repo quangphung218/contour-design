@@ -24,6 +24,12 @@ struct Provider {
 type Before = Box<dyn Fn() + Send>;
 
 async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
+    let stop = |(text, before)| (text, "stop", before);
+    provider_ending(answers.into_iter().map(stop).collect()).await
+}
+
+/// [`provider`], each answer with its `finish_reason`.
+async fn provider_ending(answers: Vec<(String, &'static str, Option<Before>)>) -> Provider {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -31,7 +37,7 @@ async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
     let systems = Arc::new(Mutex::new(Vec::new()));
     let seen_systems = Arc::clone(&systems);
     tokio::spawn(async move {
-        for (answer, before) in answers {
+        for (answer, finish, before) in answers {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = Vec::new();
             let mut chunk = [0u8; 65536];
@@ -60,7 +66,7 @@ async fn provider(answers: Vec<(String, Option<Before>)>) -> Provider {
                 before();
             }
             let delta =
-                json!({"choices": [{"delta": {"content": answer}, "finish_reason": "stop"}]});
+                json!({"choices": [{"delta": {"content": answer}, "finish_reason": finish}]});
             let out = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
                  data: {delta}\n\ndata: [DONE]\n\n"
@@ -504,6 +510,55 @@ async fn ask_and_plan_write_no_file() {
     );
     let system = p.systems.lock().unwrap()[2].clone();
     assert!(system.contains("Answer with exactly one <artifact"));
+}
+
+/// An empty answer and a refused one (#689) are failed turns in every mode,
+/// and on the project's card. The page stays, and the words that came are
+/// kept in the chat.
+#[tokio::test]
+async fn an_empty_or_refused_answer_is_a_failed_turn_in_every_mode() {
+    let c = case().await;
+    c.put("index.html", MINE);
+    let half = || format!("Here it is.\n{}", block("index", "<h1>Refused</h1>"));
+    for mode in ["design", "chat", "plan"] {
+        let p = provider_ending(vec![
+            (String::new(), "stop", None),
+            (String::new(), "content_filter", None),
+            (half(), "content_filter", None),
+        ])
+        .await;
+        c.uses(&p).await;
+        for code in ["EMPTY_REPLY", "REPLY_REFUSED", "REPLY_REFUSED"] {
+            let (_, events) = c
+                .turn("Add a booking button", json!({ "sessionMode": mode }))
+                .await;
+            assert_eq!(refusal(&events), (code.to_owned(), Value::Null), "{mode}");
+            assert_eq!(end_of(&events)["retryable"], true, "{mode}");
+            assert_eq!(c.page("index.html"), MINE, "{mode}");
+            let cards = c.d.get_json("/api/project-status").await;
+            let card = &cards["statuses"][&c.project];
+            assert_eq!(card["value"], "failed", "{mode}: {card}");
+        }
+        assert_eq!(p.asked(), 3, "{mode}: not asked again on its own");
+    }
+    let stored = c.d.settled_messages(&c.project, &c.conversation).await;
+    let kept = |m: &&Value| m["content"].as_str().unwrap().contains("Here it is.");
+    assert_eq!(stored.iter().filter(kept).count(), 3, "the words that came");
+
+    // Words and a block with nothing in it: an answer, unless the block is
+    // to be saved.
+    let words = || (block("index", "\n"), None);
+    let p = provider(vec![words(), words(), words()]).await;
+    c.uses(&p).await;
+    for (mode, status) in [
+        ("chat", "succeeded"),
+        ("plan", "succeeded"),
+        ("design", "failed"),
+    ] {
+        let (_, events) = c.turn("Tidy up", json!({ "sessionMode": mode })).await;
+        assert_eq!(end_of(&events)["status"], status, "{mode}");
+        assert_eq!(c.page("index.html"), MINE, "{mode}");
+    }
 }
 
 /// A stylesheet that was there first: an answer that would replace it unseen
