@@ -760,6 +760,14 @@ impl Manual {
         })
     }
 
+    /// The picked element is read, and the page shows what the source has in
+    /// it. Else it is not taken out or written whole: the page does not show
+    /// all that would go.
+    fn whole(self) -> bool {
+        self.element
+            .with(|el| matches!(el, Some(Ok(el)) if !el.text_by_script))
+    }
+
     /// `selector` is the element picked, read, and a script changes its text.
     pub(super) fn scripted(self, selector: &str) -> bool {
         self.in_fields(true, selector)
@@ -979,10 +987,13 @@ impl StudioCtx {
             if let Ok(el) = &res {
                 self.tools
                     .place_styles(&req.selector, el.place, el.text_by_script);
-                if el.text_by_script {
-                    // Its text is not typed in; all else can be changed.
-                    bridge::post_main(&pb::not_in_source(&req.selector));
-                }
+                // Its text is not typed in; what its start tag says is
+                // still changed.
+                bridge::post_main(&if el.text_by_script {
+                    pb::not_in_source(&req.selector)
+                } else {
+                    pb::in_source(&req.selector)
+                });
             }
             if !res.as_ref().is_ok_and(|el| m.only_moved(el)) {
                 if let Ok(el) = &res {
@@ -1660,14 +1671,16 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                     let at = path.clone();
                     let shown = move || {
                         let i = ctx.tools.inspected.get_untracked().filter(|i| Some(&i.selector) == at.as_ref())?;
-                        Some(Inspected { text_only: true, ..i })
+                        let text_only = i.text_only || el.text_only;
+                        Some(Inspected { text_only, ..i })
                     };
+                    let words = if el.text_only { T::NotByHandText } else { T::NotByHandElement };
                     view! {
                     <section class="manual-section" data-testid="manual-element" data-tag=tag.clone()>
                         <header class="manual-section-head">
                             <strong class="mono" title=path>{format!("<{tag}>")}</strong>
                         </header>
-                        {el.text_by_script.then(|| not_by_hand(ctx, T::NotByHandText, shown))}
+                        {el.text_by_script.then(|| not_by_hand(ctx, words, shown))}
                         <div class="segmented small manual-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Edit)>
                             {tab_button(Tab::Style, T::ManualTabStyle, "manual-tab-style")}
                             {tab_button(Tab::Content, T::ManualTabContent, "manual-tab-content")}
@@ -1709,7 +1722,7 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
             </button>
             <span class="spacer"></span>
             <button class="btn small danger-ghost" data-testid="manual-delete"
-                disabled=move || m.busy.get() || !m.element.with(|e| matches!(e, Some(Ok(_))))
+                disabled=move || m.busy.get() || !m.whole()
                 on:click=move |_| ctx.manual_delete()>
                 {icon(Glyph::Delete)}{t(T::ManualDelete)}
             </button>
@@ -1939,7 +1952,7 @@ fn HtmlTab(ctx: StudioCtx) -> impl IntoView {
                     prop:value=move || m.html.get() on:input=live(move |ev| m.html.set(event_target_value(&ev)))></textarea>
             </label>
             <div class="row end">
-                <button class="btn small primary" data-testid="manual-apply-html" disabled=move || m.busy.get() || m.doubt.get()
+                <button class="btn small primary" data-testid="manual-apply-html" disabled=move || m.busy.get() || m.doubt.get() || !m.whole()
                     on:click=move |_| ctx.manual_save_html()>
                     {t(T::ManualApply)}
                 </button>

@@ -262,7 +262,7 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
     /** `retype`, once the host read where the element is in the source: an
      * agent writes later than some milliseconds after a double-click. */
     retypeMarked: async (selector) => {
-      const read = page.waitForResponse((r) => /\/source-element$/.test(r.url()) && !r.request().postDataJSON().expectTag, { timeout: 2000 }).catch(() => {});
+      const read = page.waitForResponse((r) => /\/source-element$/.test(r.url()) && !panelRead(r.request()), { timeout: 2000 }).catch(() => {});
       await s.retype(selector);
       await read;
     },
@@ -1572,6 +1572,64 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await until(async () => s.file() === first.replace('>After<', '>Then<') || s.file(), 'the text in a tag that the parser made twice');
   },
 
+  /** A page with no script, where the browser ends a tag that the source
+   * leaves open: the element pressed is the one written. */
+  async unclosed(s) {
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    const show = async (body) => {
+      const page = `<!doctype html><html><body>\n${body}\n</body></html>`;
+      s.write('index.html', page);
+      await s.frame.locator('#y').waitFor();
+      await s.settled();
+      return page;
+    };
+    const wrote = (want, what) => until(async () => s.file() === want || s.file(), what);
+    // The browser ends the `<p>` at the `<div>`, also with two alike.
+    for (const [x, y] of [['Badge', 'Card'], ['Buy', 'Buy']]) {
+      const page = await show(`<h4 id="n">${x} ${y}</h4><p id="p">Lead <div id="x">${x}</div></p><div id="y">${y}</div>`);
+      await s.frame.locator('#n', { hasText: `${x} ${y}` }).waitFor();
+      await s.pick('#x', 'div');
+      await s.style('color', 'rgb(1, 2, 3)');
+      await until(async () => (await s.css('#x', 'color')) === 'rgb(1, 2, 3)', 'tried on the one pressed');
+      await s.id('manual-apply-style').click();
+      const styled = page.replace('<div id="x">', '<div id="x" style="color: rgb(1, 2, 3)">');
+      await wrote(styled, `${x}: the style of the one pressed`);
+      await s.settled();
+      await s.retype('#x');
+      await s.page.keyboard.type('New');
+      await s.page.keyboard.press('Enter');
+      const typed = styled.replace(`>${x}</div></p>`, '>New</div></p>');
+      await wrote(typed, `${x}: the text of the one pressed`);
+      await s.settled();
+      // The source has the `<div>` in this one, and the page does not: its
+      // start tag is written, and what is in it is left.
+      await s.pick('#p', 'p');
+      await said.waitFor();
+      assert.ok(await s.id('manual-delete').isDisabled(), 'Delete would take more than the page shows');
+      await s.id('manual-tab-html').click();
+      assert.ok(await s.id('manual-apply-html').isDisabled(), 'the HTML would');
+      await s.id('manual-tab-style').click();
+      await s.style('color', 'rgb(4, 5, 6)');
+      await s.id('manual-apply-style').click();
+      await wrote(typed.replace('<p id="p">', '<p id="p" style="color: rgb(4, 5, 6)">'), `${x}: the style of the paragraph`);
+      await s.settled();
+    }
+    const list = await show('<p>Lead <ul id="x"><li>one</li><li>1</li></ul></p><p>Next</p><ul id="y"><li>two</li><li>2</li></ul>');
+    await s.frame.locator('#x li').first().click();
+    await s.picked('li');
+    await until(async () => !(await s.id('manual-delete').isDisabled()), 'Delete');
+    await s.id('manual-delete').click();
+    await wrote(list.replace('<li>one</li>', ''), 'the item pressed is taken out');
+    await s.settled();
+    // The browser makes the `<tbody>`.
+    const table = await show('<table id="y"><tr><td>Tea</td><td>10</td></tr><tr><td>Cake</td><td>10</td></tr></table>');
+    await s.retype('#y tr:nth-child(2) td:nth-child(2)');
+    await s.page.keyboard.type('20');
+    await s.page.keyboard.press('Enter');
+    await wrote(table.replace('Cake</td><td>10', 'Cake</td><td>20'), 'the cell pressed');
+  },
+
   /** A page whose script makes its elements again a moment later, as a page
    * drawn from a `fetch` does: what reads like no other is still edited. */
   async rebuiltlate(s) {
@@ -1897,6 +1955,24 @@ list.insertAdjacentHTML('afterbegin','<li id="new">Trà mới</li>');m.innerHTML
     await s.style('color', 'rgb(4, 5, 6)');
     await s.id('manual-apply-style').click();
     await s.has('<p id="count" style="color: rgb(4, 5, 6)">7</p>');
+    await s.settled();
+    // A counter that gets to the text of the source: typed in from then on.
+    const counts = (to) => `<!doctype html><html><body><p id="n">1250</p><script>n.textContent = '7'; window.go = function () { n.textContent = '1250'; };</script></body></html>`.replace('1250</p>', `${to}</p>`);
+    s.write('other.html', counts('1250'));
+    await s.open('other.html');
+    await s.frame.locator('#n', { hasText: '7' }).waitFor();
+    await s.settled();
+    await s.pick('#n', 'p');
+    await said.waitFor();
+    await s.frame.locator('body').evaluate(() => window.go());
+    await s.frame.locator('#n').click();
+    await said.waitFor({ state: 'detached' });
+    await s.retype('#n');
+    await s.page.keyboard.type('1300');
+    await s.page.keyboard.press('Enter');
+    await until(async () => s.file('other.html') === counts('1300') || s.file('other.html'), 'the text of a counter that ended');
+    await s.open('index.html');
+    await s.frame.locator('#new').waitFor();
     await s.settled();
     // Typed before the source was read: kept, nothing to try again.
     const read = await s.hold(/\/source-element$/, panelRead);

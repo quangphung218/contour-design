@@ -552,6 +552,13 @@ pub fn not_in_source(selector: &str) -> Value {
     json!({ "type": "od:not-in-source", "selector": selector })
 }
 
+/// Host → bridge: takes back [`not_in_source`]: the text a script changed is
+/// the source's by now (a counter got to it, #705).
+#[must_use]
+pub fn in_source(selector: &str) -> Value {
+    json!({ "type": "od:not-in-source", "selector": selector, "not": false })
+}
+
 /// Host → bridge: show `text` in `selector`, which the host writes to the
 /// source from its panel; answered by `od:text-prints`.
 #[must_use]

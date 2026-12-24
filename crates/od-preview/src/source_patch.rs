@@ -198,19 +198,22 @@ fn checked_target(
     }
     let remade = selector.trim().ends_with(REMADE);
     let target = locate(html, selector)?;
-    if remade {
-        let reads_same =
-            expect_text.is_some_and(|text| reads_as(&read_text(&target), text, whole_text));
-        let same_tag = expect_tag.is_none_or(|tag| target.tag.eq_ignore_ascii_case(tag.trim()));
-        if !reads_same || !same_tag || place(html, &target)?.twin {
-            return Err(by_script());
-        }
-        return Ok(target);
-    }
     if let Some(expected) = expect_tag
         && !target.tag.eq_ignore_ascii_case(expected.trim())
     {
-        return Err(PatchError::TagMismatch { found: target.tag });
+        return Err(if remade {
+            by_script()
+        } else {
+            PatchError::TagMismatch { found: target.tag }
+        });
+    }
+    if remade {
+        let reads_same =
+            expect_text.is_some_and(|text| reads_as(&read_text(&target), text, whole_text));
+        if !reads_same || place(html, &target)?.twin {
+            return Err(by_script());
+        }
+        return Ok(target);
     }
     if let Some(expected) = expect_text {
         let found = read_text(&target);
@@ -724,7 +727,7 @@ fn parse(selector: &str) -> Result<Selector, PatchError> {
 /// implied: `html >`, then `head`/`body` right under it, each dropped only
 /// when the source has no such element (`<html>` without `<body>` keeps
 /// `html >`).
-fn candidates(html: &str, selector: &str) -> Result<Vec<String>, PatchError> {
+pub(crate) fn candidates(html: &str, selector: &str) -> Result<Vec<String>, PatchError> {
     let mut out = vec![selector.to_owned()];
     let Some(rest) = selector.strip_prefix("html > ") else {
         return Ok(out);
@@ -2151,6 +2154,7 @@ mod tests {
     fn an_element_whose_text_a_script_changes_takes_a_style() {
         let page = "<body><p>0</p><p>0</p></body>";
         let at = "html > body:nth-of-type(1) > p:nth-of-type(2)";
+        let first = "html > body:nth-of-type(1) > p:nth-of-type(1)";
         let read = |shown| read_element(page, at, Some("p"), Some("1.250"), shown);
         assert!(matches!(read(false), Err(PatchError::TextMismatch { .. })));
         let el = read(true).unwrap();
@@ -2164,6 +2168,17 @@ mod tests {
         };
         let styled = apply_edits(page, std::slice::from_ref(&edit)).unwrap();
         assert_eq!(styled, "<body><p>0</p><p style=\"color: red\">0</p></body>");
+        // One that no other ever read like, changed by an agent meanwhile.
+        let alone = SourceEdit {
+            expect_place: read_element("<body><p>0</p></body>", first, Some("p"), Some("9"), true)
+                .unwrap()
+                .place,
+            ..style_edit(first, &[("color", Some("red"))])
+        };
+        assert_eq!(
+            apply_edits("<body><p>7</p></body>", &[alone]),
+            Err(PatchError::Moved)
+        );
         // A write elsewhere takes its place along, but not one that another
         // element took by then.
         let before = "<body><h1>Tea</h1><p>0</p></body>";

@@ -71,8 +71,10 @@
   // ---------------------------------------------------------------------
   // Source elements (#704). The page's scripts move, copy, wrap and make
   // elements, so an element's place in the page is not its place in the
-  // source. The daemon numbers each start tag of the source, and the numbers
-  // are read and taken off here before any script of the page runs: the
+  // source. The daemon marks each start tag of the source with its number and
+  // its place there. A path made of these names it to the daemon also where
+  // the browser reads the page otherwise (a `<p>` ends at a `<div>`, #704).
+  // The marks are read and taken off before any script of the page runs: the
   // parser lets a mutation observer run before each script, and the
   // listeners below are the first of their events. From then on an element
   // is known by its node: `recOf` has those of the source, a copy or an
@@ -88,20 +90,30 @@
   var IMPLIED = /^(HEAD|BODY|TBODY|TR|COLGROUP)$/;
   var recOf = new WeakMap(); // element -> its record
   var rootRec = null;
-  var taken = Object.create(null); // the numbers read so far
+  var bodyRec = null;
+  var headRec = null;
+  var byNumber = Object.create(null); // the records of the marks read so far
   var bySource = null; // path in the source -> element, made when asked for
 
-  // `el` is the next `tag` in `parent` in the source.
-  function addRec(el, parent) {
+  // `el` is the next one of its tag in `parent`, as the page was loaded.
+  // `up` and `step`: what it is in, in the source, and its step from there.
+  // The parser's own (a `<tbody>` left out) have none.
+  function addRec(el, parent, up, step) {
     var tag = el.tagName.toLowerCase();
     var nth = parent ? (parent.tags[tag] || 0) + 1 : 1;
     var rec = {
-      el: el, parent: parent, tag: tag, nth: nth, id: el.getAttribute('data-od-id'),
-      tags: Object.create(null), kids: Object.create(null)
+      el: el, parent: parent, up: up, step: step, live: parent ? tag + ':nth-of-type(' + nth + ')' : 'html',
+      id: el.getAttribute('data-od-id'), tags: Object.create(null), kids: Object.create(null)
     };
     if (parent) {
       parent.tags[tag] = nth;
       parent.kids[tag + ':' + nth] = rec;
+      if (parent === rootRec && tag === 'body') bodyRec = rec;
+      if (parent === rootRec && tag === 'head') headRec = rec;
+      if (rec === bodyRec || rec === headRec) {
+        rec.up = 'html';
+        rec.step = rec.live;
+      }
     }
     recOf.set(el, rec);
     bySource = null;
@@ -124,35 +136,25 @@
   function takeMarks(records) {
     var root = document.documentElement;
     if (!root) return;
-    if (!rootRec) rootRec = addRec(root, null);
+    if (!rootRec) rootRec = addRec(root, null, null, 'html');
     // Its own tag comes after the bridge: the attributes are put on it then.
     if (!rootRec.tags.body) rootRec.id = root.getAttribute('data-od-id');
     var take = function (node, parent) {
       if (node.nodeType !== 1 || !node.hasAttribute(MARK)) return;
+      var mark = node.getAttribute(MARK).split(' ');
       node.removeAttribute(MARK);
       var above = recAround(parent);
-      if (above) addRec(node, above);
+      // The parser's own copy of a tag left open (`<b>` over two paragraphs)
+      // is in the source once.
+      if (!above || byNumber[mark[0]] || mark.length !== 4) return;
+      byNumber[mark[0]] = addRec(node, above, mark[1], mark[2] + ':nth-of-type(' + mark[3] + ')');
     };
     // In the order the parser put them in, and where it did.
     records.forEach(function (r) {
-      for (var i = 0; i < r.addedNodes.length; i++) {
-        var node = r.addedNodes[i];
-        var n = node.nodeType === 1 ? node.getAttribute(MARK) : null;
-        if (n === null) continue;
-        // The parser's own copy of a tag left open (`<b>` over two
-        // paragraphs) is in the source once.
-        if (taken[n]) node.removeAttribute(MARK);
-        else take(node, r.target);
-        taken[n] = true;
-      }
+      for (var i = 0; i < r.addedNodes.length; i++) take(r.addedNodes[i], r.target);
     });
     var left = document.querySelectorAll('[' + MARK + ']');
-    for (var k = 0; k < left.length; k++) {
-      var m = left[k].getAttribute(MARK);
-      if (taken[m]) left[k].removeAttribute(MARK);
-      else take(left[k], left[k].parentNode);
-      taken[m] = true;
-    }
+    for (var k = 0; k < left.length; k++) take(left[k], left[k].parentNode);
     // Picked itself, with nothing of the source in it.
     var body = document.body;
     if (body && !rootRec.tags.body && body.parentNode === root) addRec(body, rootRec);
@@ -1951,18 +1953,29 @@
     return parts.join(' > ');
   }
 
-  // The path of the source element of `rec`, as `selectorFor` makes it on a
-  // page with no script.
+  // The path of `rec` in the source, or null: it is `selectorFor`'s on a
+  // page with no script whose tags are all closed. `plain`: as there.
   function sourceSelector(rec, plain) {
     var parts = [];
-    for (var r = rec; r; r = r.parent) {
+    for (var r = rec; r; ) {
       if (!plain && r.id !== null) {
         parts.unshift('[data-od-id=' + quoteAttr(r.id) + ']');
         break;
       }
-      parts.unshift(r.parent ? r.tag + ':nth-of-type(' + r.nth + ')' : 'html');
+      if (!r.step) return null;
+      parts.unshift(r.step);
+      if (r === rootRec) break;
+      r = r.up === 'body' ? bodyRec : r.up === 'head' ? headRec : r.up === 'html' ? rootRec : byNumber[r.up];
+      if (!r) return null;
     }
     return parts.join(' > ');
+  }
+
+  // The element where the page had `rec` as it loaded.
+  function whereWas(rec) {
+    var parts = [];
+    for (var r = rec; r; r = r.parent) parts.unshift(r.live);
+    return find(parts.join(' > '));
   }
 
   // Each element of the source by its paths there.
@@ -1971,7 +1984,7 @@
     var map = Object.create(null);
     (function walk(rec) {
       [sourceSelector(rec), sourceSelector(rec, true)].forEach(function (path) {
-        if (!map[path]) map[path] = rec.el;
+        if (path && !map[path]) map[path] = rec.el;
       });
       Object.keys(rec.kids).forEach(function (k) { walk(rec.kids[k]); });
     })(rootRec);
@@ -1997,16 +2010,17 @@
   function editSelector(el) {
     if (!MARKED || !rootRec) return selectorFor(el);
     var rec = recOf.get(el);
-    if (rec) return sourceSelector(rec);
+    if (rec) return sourceSelector(rec) || selectorFor(el, true) + MADE;
     var id = el.getAttribute('data-od-id');
     if (id !== null) {
       // Its own name says which one it is, unless it is a copy's.
       var named = '[data-od-id=' + quoteAttr(id) + ']';
-      var was = sources()[named];
-      if (!(was && was.isConnected) && document.querySelectorAll(named).length === 1) return named;
+      var own = sources()[named];
+      if (!(own && own.isConnected) && document.querySelectorAll(named).length === 1) return named;
     }
     var at = sourceAt(el);
-    return selectorFor(el, true) + (at && !at.el.isConnected ? REMADE : MADE);
+    var was = at && !at.el.isConnected ? sourceSelector(at, true) : null;
+    return was ? was + REMADE : selectorFor(el, true) + MADE;
   }
 
   var CODE_TAGS = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/;
@@ -2853,21 +2867,17 @@
   function findEdited(selector) {
     if (!MARKED || !rootRec) return find(selector);
     var map = sources();
-    var named = map[selector];
-    if (named && named.isConnected) return named;
-    if (named) {
-      var now = find(sourceSelector(recOf.get(named), true));
-      return now && !recOf.has(now) && !alike(now) && now.tagName === named.tagName ? now : null;
-    }
     var path = String(selector);
     var again = path.slice(-REMADE.length) === REMADE;
-    if (again) {
-      var was = map[path.slice(0, -REMADE.length)];
-      if (was && was.isConnected) return alike(was) ? null : was;
+    var named = map[again ? path.slice(0, -REMADE.length) : path];
+    if (named) {
+      if (named.isConnected) return again && alike(named) ? null : named;
+      var now = whereWas(recOf.get(named));
+      if (!now || recOf.has(now) || now.tagName !== named.tagName) return null;
+      return again || !alike(now) ? now : null;
     }
-    var el = find(selector);
-    var made = again || path.slice(-MADE.length) === MADE;
-    return el && made && recOf.has(el) ? null : el;
+    var el = again ? null : find(path);
+    return el && path.slice(-MADE.length) === MADE && recOf.has(el) ? null : el;
   }
 
   function isTextOnly(el) {
@@ -3121,9 +3131,14 @@
   // then, if that is still the one at the path (a script may have put
   // another before it meanwhile). It ends a text edit just started there,
   // unless the text was changed: that is the user's, and the host keeps it.
-  function markNotInSource(selector) {
+  // `not` false: the source has its text after all (a counter got to it).
+  function markNotInSource(selector, not) {
     var el = findEdited(selector);
     if (!el || !inspectedAt || inspectedAt.selector !== selector || inspectedAt.el !== el) return;
+    if (!not) {
+      notInSource.delete(el);
+      return;
+    }
     notInSource.add(el);
     if (editing && editing.el === el && (el.textContent || '') === editing.before) finishEdit();
   }
@@ -3617,7 +3632,7 @@
         if (!startEdit(findEdited(String(data.selector || '')))) post('od:text-refused', {});
         break;
       case 'od:not-in-source':
-        markNotInSource(String(data.selector || ''));
+        markNotInSource(String(data.selector || ''), data.not !== false);
         break;
       case 'od:text-set':
         setText(String(data.selector || ''), data.text);
