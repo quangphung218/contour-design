@@ -1513,7 +1513,12 @@ mod tests {
             assert_eq!(source.stat("img/gone.png").unwrap(), None);
             assert_eq!(source.stat("img/tea.png/cup.png").unwrap(), None);
             let absent: Vec<_> = super::lock(&source.absent).iter().cloned().collect();
-            let nowhere = ["gone.png", "img", "img/gone.png", "img/tea.png/cup.png"];
+            let mut nowhere = vec!["gone.png", "img", "img/gone.png", "img/tea.png/cup.png"];
+            if cfg!(not(unix)) {
+                // The links are made on Unix only, so here nothing has these names.
+                nowhere.extend(["env.png", "folder/tea.png", "out.png"]);
+                nowhere.sort_unstable();
+            }
             assert_eq!(absent, nowhere);
         }
     }
