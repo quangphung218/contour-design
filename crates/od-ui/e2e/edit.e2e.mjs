@@ -145,7 +145,7 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
   const writes = [];
   page.on('request', (r) => { if (/\/source-edits$/.test(r.url())) writes.push(r.postDataJSON()); });
   // What the app has done about the last change of a file (`settled`).
-  const at = { changed: Date.now(), told: 0, asked: 0, claimed: 0 };
+  const at = { changed: 0, told: 0, asked: 0, claimed: 0 };
   let [shown, keyed] = ['', ''];
   page.on('request', (r) => {
     const url = new URL(r.url());
@@ -175,7 +175,7 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
      * loaded again and has its key, and no other load follows: a press now
      * is not taken away with the page. */
     settled: () => until(async () => (at.told > at.changed && at.asked > at.changed && keyed === shown
-      && Date.now() - Math.max(at.told, at.claimed) > 250) || JSON.stringify({ ...at, shown, keyed }), 'the page loaded again after the change'),
+      && Date.now() - Math.max(at.told, at.claimed) > 400) || JSON.stringify({ ...at, shown, keyed }), 'the page loaded again after the change'),
     has: (needle, name = 'index.html') => until(async () => s.file(name).includes(needle) || s.file(name).slice(200), `${name} to hold ${needle}`),
     seen: () => frame.locator('body').evaluate(() => window.__seen),
     focus: () => page.evaluate(() => document.activeElement?.dataset?.testid ?? document.activeElement?.tagName),
@@ -206,13 +206,13 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
     /** As the page shows it. A reload may take the frame away while it is
      * read: then it is read in the frame that comes. */
     css: async (selector, prop) => {
-      for (;;) {
-        try {
-          return await frame.locator(selector).evaluate((e, p) => getComputedStyle(e).getPropertyValue(p), prop);
-        } catch (e) {
-          if (!/Frame was detached/.test(e.message)) throw e;
-        }
-      }
+      let value;
+      await until(async () => {
+        value = await frame.locator(selector).evaluate((e, p) => getComputedStyle(e).getPropertyValue(p), prop)
+          .catch((e) => { if (/Frame was detached/.test(e.message)) return null; throw e; });
+        return value !== null;
+      }, `the ${prop} of ${selector}`);
+      return value;
     },
     versions: async () => (await (await fetch(`${base}/files/index.html/versions`)).json()).versions,
     /** `retype`, once the host read where the element is in the source: an
@@ -221,6 +221,26 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       const read = page.waitForResponse((r) => /\/source-element$/.test(r.url()) && !r.request().postDataJSON().expectTag, { timeout: 2000 }).catch(() => {});
       await s.retype(selector);
       await read;
+    },
+    /** The app busy for a moment: `texts` ([selector, text]) typed in the
+     * page and `button` pressed meanwhile (`then`: just before the press).
+     * Raw presses: a locator would wait for the app to be free. */
+    busyWhile: async (texts, button, then = () => {}) => {
+      const middle = (b) => [b.x + Math.min(20, b.width / 2), b.y + b.height / 2];
+      const at = [];
+      for (const [selector] of texts) {
+        await frame.locator(selector).hover(); // at rest: Edit just turned on moves the page
+        at.push(middle(await frame.locator(selector).boundingBox()));
+      }
+      const to = middle(await button.boundingBox());
+      const busy = page.evaluate(() => { const end = performance.now() + 500; while (performance.now() < end); });
+      for (const [i, [, text]] of texts.entries()) {
+        await page.mouse.dblclick(...at[i]);
+        await page.keyboard.type(text);
+      }
+      then();
+      await page.mouse.click(...to);
+      await busy;
     },
     /** Whether `testid` is really on screen, uncovered. */
     seenOnScreen: (testid) => id(testid).evaluate((el) => {
@@ -260,6 +280,8 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
   };
   await s.open('index.html');
   await frame.locator('#title').waitFor();
+  // The app may still be told of the files just made, and load it again.
+  await s.settled();
   return s;
 }
 
@@ -697,29 +719,89 @@ const CASES = {
    * is handled before the bridge's messages (Chromium runs a press first),
    * and the text is written all the same, once. */
   async unheard(s) {
+    const row = (name) => s.page.locator(`[data-testid="file-row"][data-path="${name}"]`);
     const ways = [['the mode off', s.id('edit-mode')], ['a comment', s.id('comment-mode')],
-      ['another file', s.page.locator('[data-testid="file-row"][data-path="other.html"]')]];
+      ['the code', s.id('view-code').first()], ['another file', row('other.html')], ['Home', s.page.locator('a[href="/"]').first()]];
+    let n = 0;
     for (const [way, button] of ways) {
       const text = `Left by ${way}`;
-      await s.edit();
-      const title = await s.frame.locator('#title').boundingBox();
-      const to = await button.boundingBox();
-      // Raw presses: a locator would wait for the app to be free.
-      const busy = s.page.evaluate(() => { const end = performance.now() + 500; while (performance.now() < end); });
-      await s.page.mouse.dblclick(title.x + 20, title.y + title.height / 2);
-      await s.page.keyboard.type(text);
-      await s.page.mouse.click(to.x + to.width / 2, to.y + to.height / 2);
-      await busy;
+      if (!(await s.id('manual-edit-panel').count())) await s.edit();
+      await s.busyWhile([['#title', text]], button);
       await s.has(`>${text}</h1>`);
-      if (way === 'another file') break;
+      n += 1;
+      if (way === 'Home') break;
+      if (way === 'the code') await s.id('view-preview').first().click();
+      if (way === 'another file') {
+        await s.frame.locator('#other').waitFor();
+        await s.told();
+        await s.open('index.html');
+      }
       await s.frame.locator('#title', { hasText: text }).waitFor();
       await s.settled();
     }
-    await s.frame.locator('#other').waitFor();
     await sleep(500);
-    assert.equal(s.writes.length, ways.length, 'each written once');
+    assert.equal(s.writes.length, n, 'each written once');
     assert.equal(s.file('other.html'), OTHER);
+  },
+
+  /** The same, two texts: each in its element, in the order typed. */
+  async unheardtwo(s) {
+    await s.edit();
+    await s.busyWhile([['.leaf', 'Dry leaf'], ['#title', 'Tea room']], s.page.locator('[data-testid="file-row"][data-path="other.html"]'));
+    await s.has('>Tea room</h1>');
+    await sleep(500);
+    assert.equal(s.file(), PAGE.replace('Fresh leaf.', 'Dry leaf').replace('Tea house', 'Tea room'));
+    assert.deepEqual(s.writes.map((w) => w.edits[0].text), ['Dry leaf', 'Tea room']);
+  },
+
+  /** The same, the load's edit key not here yet. */
+  async unheardearly(s) {
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    await s.edit();
+    const key = await s.hold(/\/edit-keys\//);
+    await s.open('index.html');
+    await key.sent();
+    await s.busyWhile([['#title', 'Typed early']], s.page.locator('[data-testid="file-row"][data-path="other.html"]'));
+    await s.frame.locator('#other').waitFor();
+    await sleep(300);
+    key.release();
+    await s.has('>Typed early</h1>');
+    await sleep(500);
+    assert.equal(s.writes.length, 1, 'written once');
+    assert.equal(s.file('other.html'), OTHER);
+  },
+
+  /** The same, Undo pressed: it takes back the text just typed, not the
+   * step before it. */
+  async unheardundo(s) {
+    await s.edit();
+    await s.retype('#title');
+    await s.page.keyboard.type('First');
+    await s.page.keyboard.press('Enter');
+    await s.has('>First</h1>');
+    await s.settled();
+    // Picked before: the panel does not move Undo then.
+    await s.pick('.leaf', 'p');
+    await s.id('manual-undo').scrollIntoViewIfNeeded();
+    const undone = s.page.waitForResponse(/\/restore$/);
+    await s.busyWhile([['.leaf', 'Dry leaf']], s.id('manual-undo'));
+    await undone;
+    assert.equal(s.writes.length, 2, 'the text written first');
+    await s.settled();
+    assert.equal(s.file(), PAGE.replace('Tea house', 'First'));
     assert.equal(await s.id('text-edit-failed').count(), 0);
+  },
+
+  /** The same, an agent wrote the text meanwhile: refused, and kept. */
+  async unheardrefused(s) {
+    await s.edit();
+    const theirs = PAGE.replace('Tea house', 'The agent has it');
+    await s.busyWhile([['#title', 'Mine']], s.page.locator('[data-testid="file-row"][data-path="other.html"]'), () => s.write('index.html', theirs));
+    await s.frame.locator('#other').waitFor();
+    await s.open('index.html');
+    await s.id('text-edit-failed').getByText('Mine').waitFor();
+    assert.equal(s.file(), theirs, "the agent's text was overwritten");
   },
 
   /** What is typed for an element is that element's. */

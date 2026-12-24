@@ -115,7 +115,10 @@ pub struct Tools {
     edited: StoredValue<bool>,
     /// The load the frame showed before, while its last texts are not read
     /// yet ([`StudioCtx::page_left`]).
-    left: StoredValue<Option<EditKeyResponse>>,
+    left: StoredValue<Option<LeftLoad>, LocalStorage>,
+    /// That load's key as the daemon answered it, for texts read once
+    /// another load took over.
+    claimed: StoredValue<Claimed, LocalStorage>,
     /// Text edits the bridge sent before that key came back: written once
     /// it does, so typing right after a reload is not lost. One list per
     /// load, shared with the task that asks for its key: that task writes
@@ -541,7 +544,8 @@ impl Tools {
             edit_key: StoredValue::new(None),
             page: StoredValue::new(String::new()),
             edited: StoredValue::new(false),
-            left: StoredValue::new(None),
+            left: StoredValue::new_local(None),
+            claimed: StoredValue::new_local(Claimed::default()),
             marks: StoredValue::new_local(Vec::new()),
             early_text_edits: StoredValue::new_local(EarlyEdits::default()),
             typing_early: StoredValue::new_local(EarlyEdits::default()),
@@ -565,19 +569,23 @@ impl Tools {
         let kid = format!("load-{:08x}{:08x}{:08x}", part(), part(), part());
         self.frame_kid.set_value(kid.clone());
         self.left.set_value(self.take_load());
+        self.claimed.set_value(Claimed::default());
         self.edit_key.set_value(None);
         self.page.set_value(String::new());
         self.early_text_edits.set_value(EarlyEdits::default());
         kid
     }
 
-    /// The load shown, if it has its key and a text could be typed in it.
-    /// Once: its last texts are read one time.
-    fn take_load(self) -> Option<EditKeyResponse> {
-        let edited = self.edited.try_update_value(std::mem::take)?;
-        let key = self.edit_key.get_value().filter(|_| edited)?;
-        let page = self.page.get_value();
-        Some(EditKeyResponse { key, page })
+    /// The load shown, if a text could be typed in it. Once: its last texts
+    /// are read one time.
+    fn take_load(self) -> Option<LeftLoad> {
+        self.edited
+            .try_update_value(std::mem::take)?
+            .then(|| LeftLoad {
+                claimed: self.claimed.get_value(),
+                page: self.page.get_value(),
+                early: self.early_text_edits.get_value(),
+            })
     }
 
     /// Whether the text messages of the load shown are the user's: edit mode
@@ -971,53 +979,67 @@ type EarlyEdits = Rc<RefCell<Vec<pb::TextEdit>>>;
 /// were sent before it went, so they only wait for the app to read them.
 const LATE_TEXT_MS: u32 = 100;
 
-/// The texts of a page that went, from its bridge's messages in order.
-#[derive(Debug, Default)]
-struct LateTexts {
-    /// Being typed.
-    open: Option<pb::TextEdit>,
-    /// Typed to the end.
-    done: Vec<pb::TextEdit>,
-    /// The page's file, if the app knew of a text typed in it: renamed
-    /// meanwhile, the bridge still says its old name.
-    file: Option<String>,
+/// The key of a load, once the daemon answered.
+type Claimed = Rc<RefCell<Option<EditKeyResponse>>>;
+
+/// A load of the frame that went, for the texts typed in it.
+#[derive(Clone)]
+struct LeftLoad {
+    claimed: Claimed,
+    /// The tag of the source it showed; empty before its key came.
+    page: String,
+    /// Its texts to write once its key comes.
+    early: EarlyEdits,
 }
 
-impl LateTexts {
-    /// Reads `msg` if the load with `key` sent it.
-    fn hear(&mut self, msg: &BridgeMsg, key: &str) {
-        match msg {
-            BridgeMsg::TextEdit(e) if keyed(e.key.as_deref(), Some(key)) => {
-                self.open = None;
-                self.done.push(e.clone());
-            }
-            BridgeMsg::TextTyping { active, edit } if keyed(edit.key.as_deref(), Some(key)) => {
-                self.open = active.then(|| edit.clone());
-            }
-            _ => {}
+/// The texts to write of a page that went: what its bridge sent (`msgs`, in
+/// order) after the text `known` to be typed. Only those with `key`; while
+/// it is not known, those of each key, to be checked once it is.
+fn late_texts(
+    known: Option<&pb::TextEdit>,
+    msgs: &[BridgeMsg],
+    key: Option<&str>,
+) -> Vec<pb::TextEdit> {
+    let said = |m: &BridgeMsg| match m {
+        BridgeMsg::TextEdit(e) => e.key.clone(),
+        BridgeMsg::TextTyping { edit, .. } => edit.key.clone(),
+        _ => None,
+    };
+    let mut keys: Vec<String> = Vec::new();
+    let known_key = known.and_then(|e| e.key.clone());
+    for k in known_key.into_iter().chain(msgs.iter().filter_map(said)) {
+        if key.is_none_or(|key| key == k) && !keys.contains(&k) {
+            keys.push(k);
         }
     }
-
-    /// After the text `known` to be typed.
-    fn after(known: Option<pb::TextEdit>) -> Self {
-        Self {
-            file: known.as_ref().and_then(|e| e.doc.clone()),
-            open: known,
-            done: Vec::new(),
-        }
-    }
-
-    /// The texts to write.
-    fn texts(self) -> Vec<pb::TextEdit> {
-        let mut out = self.done;
-        out.extend(self.open.filter(|e| e.text != e.before));
-        if self.file.is_some() {
-            for e in &mut out {
-                e.doc.clone_from(&self.file);
+    let mut out = Vec::new();
+    for key in &keys {
+        let known = known.filter(|e| e.key.as_ref() == Some(key));
+        // The text being typed, then those typed to the end.
+        let mut open = known.cloned();
+        let mut done = Vec::new();
+        for msg in msgs.iter().filter(|m| said(m).as_ref() == Some(key)) {
+            match msg {
+                BridgeMsg::TextEdit(e) => {
+                    open = None;
+                    done.push(e.clone());
+                }
+                BridgeMsg::TextTyping { active, edit } => {
+                    open = active.then(|| edit.clone());
+                }
+                _ => {}
             }
         }
-        out
+        done.extend(open.filter(|e| e.text != e.before));
+        // Renamed while it was typed: the bridge still says the old name.
+        if let Some(file) = known.and_then(|e| e.doc.as_ref()) {
+            for e in &mut done {
+                e.doc = Some(file.clone());
+            }
+        }
+        out.extend(done);
     }
+    out
 }
 
 /// The texts `edits` change, for Undo.
@@ -1321,6 +1343,7 @@ impl StudioCtx {
         // (its answer counts only with the key).
         tools.claimed_kid.set_value(kid.clone());
         let early = tools.early_text_edits.get_value();
+        let answer = tools.claimed.get_value();
         let writes = tools.writes.get_value();
         let base = self.base();
         // Typed on the slide shown (a load's early edits are its own).
@@ -1340,6 +1363,7 @@ impl StudioCtx {
             let claimed = api::post::<_, EditKeyResponse>(&url, &serde_json::json!({}))
                 .await
                 .ok();
+            answer.borrow_mut().clone_from(&claimed);
             // A newer load took over: this one's key is void, but what was
             // typed in it is written. With the Studio gone (`None`), none did.
             let current = || tools.frame_kid.try_get_value().is_none_or(|k| k == kid);
@@ -1838,13 +1862,12 @@ impl StudioCtx {
         let tools = self.tools;
         let left = tools.left.try_update_value(Option::take).flatten();
         let Some(load) = left.or_else(|| tools.take_load()) else {
-            // Its key is on its way, or nothing was typed in it.
             self.rescue_typing();
             return;
         };
         let known = tools
             .typing
-            .try_update(|t| t.take_if(|t| t.sure))
+            .try_update(Option::take)
             .flatten()
             .map(|t| t.edit);
         if known.is_some() {
@@ -1855,12 +1878,13 @@ impl StudioCtx {
             let place = tools.marked(e.doc.as_deref()?, &e.selector)?;
             Some((e.selector.clone(), place))
         });
-        let late = Rc::new(RefCell::new(LateTexts::after(known)));
-        let heard = Rc::clone(&late);
-        let key = load.key.clone();
+        let msgs = Rc::new(RefCell::new(Vec::new()));
+        let heard = Rc::clone(&msgs);
         let listener = window_event_listener(leptos::ev::message, move |ev| {
-            if let Some(msg) = bridge::decode_any(&ev) {
-                heard.borrow_mut().hear(&msg, &key);
+            if let Some(msg @ (BridgeMsg::TextEdit(_) | BridgeMsg::TextTyping { .. })) =
+                bridge::decode_any(&ev)
+            {
+                heard.borrow_mut().push(msg);
             }
         });
         let label = crate::manual_model::version_label(
@@ -1878,9 +1902,21 @@ impl StudioCtx {
         let work = async move {
             gloo_timers::future::TimeoutFuture::new(LATE_TEXT_MS).await;
             listener.remove();
-            let texts = Rc::new(RefCell::new(late.take().texts()));
+            let claimed = load.claimed.borrow().clone();
+            let key = claimed.as_ref().map(|c| c.key.as_str());
+            let texts = late_texts(known.as_ref(), &msgs.take(), key);
+            let Some(mut claimed) = claimed else {
+                // Its key is on its way: the task that asked for it writes
+                // them (`tools_ready`).
+                load.early.borrow_mut().extend(texts);
+                return (Vec::new(), turn);
+            };
+            if !load.page.is_empty() {
+                claimed.page = load.page;
+            }
+            let texts = Rc::new(RefCell::new(texts));
             turn.ready().await;
-            let saved = write_early_text(&base, &load, &label, &texts, mark, self).await;
+            let saved = write_early_text(&base, &claimed, &label, &texts, mark, self).await;
             (saved, turn)
         };
         self.tasks.spawn_then(work, move |(saved, turn)| {
@@ -3841,11 +3877,10 @@ mod tests {
             assert!(!tools.edits_here());
             tools.tool.set(Some(Tool::Edit));
             tools.edited.set_value(true);
-            tools.edit_key.set_value(Some("k1".into()));
             tools.tool.set(None);
             assert!(tools.edits_here());
-            // Its last texts are read once, with its own key.
-            assert_eq!(tools.take_load().map(|l| l.key).as_deref(), Some("k1"));
+            // Its last texts are read once.
+            assert!(tools.take_load().is_some());
             assert!(tools.take_load().is_none());
             assert!(!tools.edits_here());
         });
@@ -3863,10 +3898,8 @@ mod tests {
         };
         let typing = |edit: pb::TextEdit, active| BridgeMsg::TextTyping { active, edit };
         let texts = |known: Option<pb::TextEdit>, msgs: &[BridgeMsg]| {
-            let mut late = LateTexts::after(known);
-            msgs.iter().for_each(|m| late.hear(m, "k1"));
-            let out = late.texts();
-            out.into_iter()
+            late_texts(known.as_ref(), msgs, Some("k1"))
+                .into_iter()
                 .map(|e| (e.selector, e.text))
                 .collect::<Vec<_>>()
         };
@@ -3898,13 +3931,18 @@ mod tests {
         assert!(texts(None, &[typing(e("k1", "h1", "A"), true)]).is_empty());
         assert!(texts(None, &[BridgeMsg::TextEdit(e("k2", "h1", "X"))]).is_empty());
         // The file renamed while the text was typed: written to its new name.
-        let mut late = LateTexts::after(Some(pb::TextEdit {
+        let known = pb::TextEdit {
             doc: Some("b.html".into()),
             ..e("k1", "h1", "Ty")
-        }));
-        late.hear(&BridgeMsg::TextEdit(e("k1", "h1", "Typed")), "k1");
-        let out = late.texts();
+        };
+        let more = [BridgeMsg::TextEdit(e("k1", "h1", "Typed"))];
+        let out = late_texts(Some(&known), &more, Some("k1"));
         assert_eq!(out[0].doc.as_deref(), Some("b.html"));
+        // The key not known yet: a script's message takes nothing away, and
+        // each text says its key, checked before it is written.
+        let forged = typing(e("k2", "", ""), false);
+        let out = late_texts(None, &[typing(e("k1", "h1", "Typed"), true), forged], None);
+        assert_eq!(out, [e("k1", "h1", "Typed")]);
     }
 
     #[test]
