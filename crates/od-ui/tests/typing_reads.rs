@@ -94,6 +94,12 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "app/preview_tools.rs",
+        "source_print",
+        1,
+        "only words a read; the bridge says that a text is typed before it answers the inspect that shows it",
+    ),
+    (
+        "app/preview_tools.rs",
         "ToolHints",
         1,
         "only chooses which of two hints shows",

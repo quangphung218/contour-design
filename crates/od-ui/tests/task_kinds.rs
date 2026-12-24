@@ -79,6 +79,13 @@ const KEPT: &[Kept] = &[
     (
         "app/manual_edit.rs",
         "self.tasks",
+        "api::post",
+        1,
+        "`source-element` only reads: the panel asks again once the writes before are done",
+    ),
+    (
+        "app/manual_edit.rs",
+        "self.tasks",
         "manual_save_content",
         1,
         "the upload goes first; putting it in the page reads the panel's selected \
