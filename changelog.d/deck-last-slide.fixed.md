@@ -1,0 +1,1 @@
+- Reach the first and last slide with the slide buttons, thumbnails and Present in decks without Home and End keys (#699).
