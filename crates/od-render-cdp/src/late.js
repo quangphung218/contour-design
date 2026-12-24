@@ -58,13 +58,14 @@ async ({ budget, scroll }) => {
       .filter((el) => positionOf(el) === 'fixed' && isInView(el) && isShown(el));
     const overlaysBefore = new Set(overlays());
 
+    // What is there before the scrolling, but not in the window.
+    const below = new Set(Array.from(document.querySelectorAll('*')).filter((el) => el.checkVisibility() && !isInView(el)));
+
     // What the scrolling changes: how each element looked before it, by its
-    // own attributes, and when it was nearest to the middle of the window;
-    // and where each one taken out was.
+    // own attributes, and where each one taken out was.
     const LOOKS = ['class', 'style', 'hidden'];
     const looksOf = (el) => LOOKS.map((n) => el.getAttribute(n));
     const before = new Map();
-    const seen = new Map();
     const taken = new Map();
     const filled = new Set();
     // What the page changes by its own clock, a carousel, stays as it is.
@@ -89,22 +90,12 @@ async ({ budget, scroll }) => {
     changes.observe(document, {
       subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: LOOKS,
     });
-    const look = () => {
-      for (const el of before.keys()) {
-        if (!isInView(el)) continue;
-        const box = el.getBoundingClientRect();
-        const off = Math.abs((box.top + box.bottom - innerHeight) / 2);
-        const best = seen.get(el);
-        if (!best || off < best.off) seen.set(el, { off, looks: looksOf(el) });
-      }
-    };
     const deepest = Math.min(DEEPEST, scroller.scrollHeight + MOST_GROWTH * innerHeight);
     let y = 0;
     for (;;) {
       to(0, y);
       await twoFrames();
       for (let i = 0; i < 12 && odWatches().some((w) => w.putOff()); i++) await sleep(20);
-      look();
       const bottom = () => scroller.scrollHeight - innerHeight;
       if (y + innerHeight >= deepest) { cut = y < bottom() && deepest < DEEPEST; break; }
       if (now() >= end) { cut = y < bottom(); break; }
@@ -115,7 +106,6 @@ async ({ budget, scroll }) => {
       }
       y = Math.min(y + Math.max(innerHeight / 2, 100), bottom(), deepest - innerHeight);
     }
-    look();
     to(from[0], from[1]);
     await twoFrames();
     // A loop that follows the scroll little by little is still on its way.
@@ -131,15 +121,13 @@ async ({ budget, scroll }) => {
     const put = (el, looks) => LOOKS.forEach((n, i) => {
       if (looks[i] === null) el.removeAttribute(n); else el.setAttribute(n, looks[i]);
     });
-    // One with no box now (`display: none`) had none before the scrolling.
-    const hasBox = (el) => el.checkVisibility();
     // What of the page itself is to see in `el`.
     const contentOf = (el) => [el, ...el.querySelectorAll('*')].filter((e) => isShown(e) && hasArea(e) && !isPinned(e));
     const hasArea = (el) => { const box = el.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
 
     // The page is back at its top, and so is what the scrolling changed of
-    // the window: the first screen, and what is pinned to it. What it brought
-    // to see, in its place on the page, is content, and stays.
+    // the window: the first screen, and what is pinned to it. The rest of the
+    // page stays as the scrolling left it: no guess at how it looked on the way.
     for (const [el, [parent, next]] of [...taken].reverse()) {
       // With something new in its place it was replaced.
       if (parent.isConnected && !filled.has(parent)) parent.insertBefore(el, next && next.parentNode === parent ? next : null);
@@ -147,18 +135,10 @@ async ({ budget, scroll }) => {
     endAnimations();
     for (const [el, was] of before) {
       if (!el.isConnected || ownClock.has(el)) continue;
+      // Further down the page, also when it is gone from there: a placeholder.
+      const isBelow = el.checkVisibility() ? !isInView(el) : below.has(el);
+      if (isBelow && !isPinned(el)) continue;
       const is = looksOf(el);
-      const best = seen.get(el);
-      if (hasBox(el) && !isInView(el) && !isPinned(el)) {
-        // Further down: hidden again, itself or something in it, once the
-        // window had gone past.
-        if (!best || best.looks.every((v, i) => v === is[i])) continue;
-        const had = isShown(el) ? contentOf(el).length : -1;
-        put(el, best.looks);
-        endAnimations();
-        if (contentOf(el).length <= had) put(el, is);
-        continue;
-      }
       const content = contentOf(el);
       put(el, LOOKS.map((n, i) => (was.has(n) ? was.get(n) : is[i])));
       endAnimations();

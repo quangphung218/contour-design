@@ -96,8 +96,9 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     `LATE_BUDGET`, and a page that never stands still is exported all the same; `late` says that content may be missing.
     Two rules, with no case for one kind of page. (1) Growing is having more than ever before, counted on what stays:
     a new element counts in the one it was put in, the attributes on the whole page (`watch.js`). (2) After the scroll
-    the first screen and what is fixed to the window are as before it; what it brought to see in its place on the page
-    stays; what the page's own timers changed is left alone (`late.js`). A deck takes no part, unless a script builds it after the page is
+    the first screen and what is fixed to the window are as before it; the rest of the page stays as the scroll left
+    it, with no guess at an earlier state (a class put back brought placeholders back); what the page's own timers
+    changed is left alone (`late.js`). A page that is whole without the scroll must not export worse for it. A deck takes no part, unless a script builds it after the page is
     parsed (`PageInfo::builds`); then each tab waits as the first one did. `Renderer::render_image` loads a page once,
     whichever it is: do not call `render_slides` to find out, and `capture_page` after it.
     `watch.js` wraps the page's timers. Our own scripts use its `native` ones, else the page counts as not stable.

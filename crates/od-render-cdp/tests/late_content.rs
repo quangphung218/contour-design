@@ -174,7 +174,7 @@ async fn what_scrolling_shows_is_exported_with_the_page_back_at_its_top() {
     };
     let all = [
         section("once", "hide"),
-        section("again", "hide"),
+        section("again", ""),
         section("late", ""),
         section("listened", "hide"),
         section("throttled", "hide"),
@@ -193,31 +193,20 @@ header.away{{background:rgb(255,0,0)}}
 a{{position:fixed;top:60px;width:40px;height:40px}} a.on{{background:rgb(240,170,20)}}
 section{{height:100px;width:100px;margin-left:200px;background:rgb(20,160,60);transition:opacity .6s}}
 .hide{{opacity:0}} .hide.in{{opacity:1}}
-#late,#drawn,#parent,#nested{{background:none}} #nested i{{display:block;height:100px;background:rgb(20,160,60)}}
-#parent i{{display:block;height:100px;opacity:0;background:rgb(20,160,60)}} #parent.in i{{opacity:1}} #parent i+i{{background:rgb(255,0,0);opacity:0!important}}
-section.beside{{position:absolute;left:500px;margin:0}} #marked.now{{background:rgb(255,0,0)}} img{{width:100px;height:100px;display:block}}
+#late,#drawn{{background:none}}
+img{{width:100px;height:100px;display:block}}
 @keyframes rise{{from{{opacity:0}}to{{opacity:1}}}}
 #followed{{animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 100%}}
 </style><header></header><a href="#top" class="on"></a><a href="#again" style="left:50px"></a>
 <div id="top" style="height:200px"></div>{all}<img loading="lazy" src="lazy.png" style="margin-left:200px"><div style="height:600px"></div>
-<section id="parent" class="beside" style="top:1100px"></section><section id="nested" class="beside hide" style="top:2100px"></section><section id="marked" class="beside" style="top:3100px"></section>
 <script>
 const $ = (id) => document.getElementById(id);
 const links = document.querySelectorAll('a');
 new IntersectionObserver((es, o) => es.forEach((e) => {{ if (e.isIntersecting) {{ e.target.classList.add('in'); o.disconnect(); }} }}), {{ threshold: 1 }}).observe($('once'));
-new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle('in', e.isIntersecting)), {{ rootMargin: '-100px' }}).observe($('again'));
 new IntersectionObserver((es, o) => es.forEach((e) => {{ if (e.isIntersecting) {{ o.disconnect();
   setTimeout(() => {{ $('late').innerHTML = '<img src="late.png">'; }}, 300); }} }})).observe($('late'));
 const spy = new IntersectionObserver((es) => es.forEach((e) => {{ if (e.isIntersecting) links.forEach((a) => a.classList.toggle('on', a.hash === '#' + e.target.id)); }}));
 spy.observe($('top')); spy.observe($('again'));
-// A class of the section shows what is in it, but not all; another one only
-// marks the section in view.
-$('parent').innerHTML = '<i></i><i></i>';
-$('nested').innerHTML = '<i class="hide"></i>';
-const both = new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle('in', e.isIntersecting)));
-both.observe($('nested').firstChild); both.observe($('nested'));
-new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle('in', e.isIntersecting))).observe($('parent'));
-new IntersectionObserver((es) => es.forEach((e) => e.target.classList.toggle('now', e.isIntersecting))).observe($('marked'));
 const near = (el) => el.getBoundingClientRect().top < innerHeight * .8;
 let last = 0;
 addEventListener('scroll', () => {{
@@ -270,23 +259,182 @@ let from = 0;
         let got = rgb(250, y);
         assert!(is(got, TEA), "{name}: {got:?}");
     }
-    for (y, name) in [(1_150, "parent"), (2_150, "nested"), (3_150, "marked")] {
-        let got = rgb(550, y);
-        assert!(is(got, TEA), "{name}: {got:?}");
-    }
     assert!(is(rgb(960, 25), BLUE), "the header: {:?}", rgb(960, 25));
     assert!(is(rgb(20, 80), GOLD), "the first link: {:?}", rgb(20, 80));
     assert!(is(rgb(70, 80), [255; 3]), "the second: {:?}", rgb(70, 80));
-    assert_eq!(
-        count(&shot.bytes, RED),
-        0,
-        "hidden or marked for the scroll"
-    );
     let header = count(&shot.bytes, BLUE);
     assert_eq!(header, 1920 * 50, "the header is there once, at the top");
     let pdf = renderer.print_pdf(&target, DeckMode::Page).await.unwrap();
     let shown = count_pdf(&pdf.bytes, TEA) / 5_625;
-    assert!(shown >= 11, "PDF: {shown} of 12 sections");
+    assert!(shown >= 8, "PDF: {shown} of 9 sections");
+    renderer.close_browsers().await;
+}
+
+/// A placeholder below the first screen that the page takes away as it is
+/// scrolled to stays away, however it does it, and what came for it is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_placeholder_gone_as_it_was_scrolled_to_stays_away() {
+    placeholders(300).await;
+}
+
+/// The same for a load that ends once the window has gone past.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_placeholder_gone_late_stays_away() {
+    placeholders(800).await;
+}
+
+/// A page with a section below the first screen, `html`, and `then`, run when
+/// it is scrolled to. In it, `later` runs something after `ms`, `s` is the
+/// section, `sk` the placeholder (three red bars), `text` what comes for it
+/// (green).
+fn loading(html: &str, then: &str, ms: u32) -> String {
+    format!(
+        r#"<!doctype html><style>*{{margin:0}} section{{position:absolute;top:1000px;left:0}} p{{height:50px;width:100px;margin-bottom:10px;background:rgb(255,0,0)}}
+u{{display:block;height:50px;width:100px;background:rgb(20,160,60)}} [hidden]{{display:none}}</style>
+<div style="height:1600px"></div>{html}<script>
+const [s, sk, text] = ['s', 'sk', 'text'].map((id) => document.getElementById(id));
+const later = (f) => setTimeout(f, {ms});
+new IntersectionObserver((es, o) => {{ if (es.some((e) => e.isIntersecting)) {{ o.disconnect(); {then} }} }}).observe(s);
+</script>"#
+    )
+}
+
+async fn placeholders(ms: u32) {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let bars = "<p></p><p></p><p></p>";
+    let two =
+        format!(r#"<section id="s"><div id="sk">{bars}</div><u id="text" hidden></u></section>"#);
+    let by_class = |more: &str| {
+        format!(
+            "<style>#sk{{display:none}} .loading #sk{{display:block}} {more}</style>{}",
+            two.replace(" hidden", "")
+        )
+    };
+    let pages = [
+        (
+            "display",
+            two.clone(),
+            "later(() => { sk.style.display = 'none'; text.hidden = false; })",
+        ),
+        (
+            "hidden",
+            two.clone(),
+            "later(() => { sk.hidden = true; text.hidden = false; })",
+        ),
+        (
+            "hidden at once",
+            two.clone(),
+            "sk.hidden = true; later(() => { text.hidden = false; })",
+        ),
+        (
+            "tabs",
+            two.replace(bars, "<p></p>"),
+            "later(() => { sk.style.display = 'none'; text.hidden = false; })",
+        ),
+        (
+            "removed",
+            two.clone(),
+            "later(() => { sk.remove(); text.hidden = false; })",
+        ),
+        (
+            "faded",
+            two.clone(),
+            "later(() => { sk.style.transition = 'opacity .2s'; sk.style.opacity = 0; text.hidden = false; })",
+        ),
+        (
+            "loading, loaded",
+            by_class("#text{display:none} .loaded #text{display:block}"),
+            "s.className = 'loading'; later(() => { s.className = 'loaded'; })",
+        ),
+        (
+            "loading",
+            by_class(""),
+            "s.classList.add('loading'); later(() => s.classList.remove('loading'))",
+        ),
+        (
+            "loading, put in",
+            by_class("").replace(r#"<u id="text"></u>"#, ""),
+            "s.classList.add('loading'); later(() => { s.classList.remove('loading'); s.append(document.createElement('u')); })",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, html, then) in pages {
+        let (target, _) = small(dir.path(), &loading(&html, then, ms));
+        let shot = renderer.capture_page(&target, FULL).await.unwrap();
+        let found = (count(&shot.bytes, RED), count(&shot.bytes, TEA), shot.late);
+        eprintln!("{name}, {ms} ms: {found:?}");
+        if found != (0, 5_000, false) {
+            wrong.push((name, found));
+        }
+    }
+    assert!(wrong.is_empty(), "{ms} ms: {wrong:?}");
+    renderer.close_browsers().await;
+}
+
+/// The rule for all pages: one that is whole before it is scrolled exports
+/// the same as if nobody had scrolled it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_whole_without_scrolling_is_no_worse_for_it() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // The same page, deaf to the scrolling: what an export that does not
+    // scroll takes.
+    let deaf = "<script>window.IntersectionObserver = class { observe() {} disconnect() {} };
+const on = addEventListener; window.addEventListener = (type, ...rest) => { if (type !== 'scroll') on(type, ...rest); };</script>";
+    let whole =
+        r#"<section id="s"><div id="sk"><p></p><p></p><p></p></div><u id="text"></u></section>"#;
+    let off = |rule: &str| format!("<style>{rule}</style>{whole}");
+    let pages = [
+        (
+            "a class that shows a placeholder for a while",
+            off("#sk{display:none} .loading #sk{display:block}"),
+            "s.className = 'loading'; later(() => { s.className = ''; })",
+        ),
+        (
+            "a placeholder shown for a while",
+            off("#sk{opacity:0} #sk.on{opacity:1}"),
+            "sk.className = 'on'; later(() => { sk.className = ''; })",
+        ),
+        (
+            "a mark on the section in view",
+            off("#sk{display:none} .now #text{background:rgb(255,0,0)}"),
+            "new IntersectionObserver((es) => s.classList.toggle('now', es[0].isIntersecting)).observe(s)",
+        ),
+        (
+            "a header, a hint and a popup",
+            off(
+                "#sk{display:none} b{position:fixed;width:50px;height:50px;top:0;background:rgb(30,60,220)} #hint{position:absolute;top:100px} #pop{display:none;left:200px}",
+            ) + r#"<b id="head"></b><b id="hint"></b><b id="pop"></b>"#,
+            "head.style.top = '-50px'; hint.remove(); later(() => { pop.style.display = 'block'; })",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, html, then) in pages {
+        for ms in [300, 800] {
+            let html = loading(&html, then, ms);
+            let (target, _) = small(
+                dir.path(),
+                &html.replacen("<style>", &format!("{deaf}<style>"), 1),
+            );
+            let still = png(&renderer, &target).await;
+            assert_eq!(
+                (count(&still, RED), count(&still, TEA)),
+                (0, 5_000),
+                "{name}: not whole"
+            );
+            let (target, _) = small(dir.path(), &html);
+            let shot = png(&renderer, &target).await;
+            if shot != still {
+                wrong.push((name, ms, count(&shot, RED), count(&shot, TEA)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
     renderer.close_browsers().await;
 }
 
@@ -444,7 +592,7 @@ onload = () => setTimeout(() => {
 /// carousel left, below the first screen, and a button that shows only while
 /// the page is scrolled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_what_scrolling_past_hid_is_brought_back() {
+async fn what_the_page_hides_again_stays_hidden() {
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
     };
