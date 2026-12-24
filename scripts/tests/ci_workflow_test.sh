@@ -233,12 +233,12 @@ check "nightly result fails for a failed mutants job only, not a missed mutant" 
 # with `shell: bash` runs `bash --noprofile --norc -eo pipefail`, one
 # without `shell` runs `bash -e` (no pipefail: `… | tee` ends with tee's
 # status). A stand-in scripts/mutants-diff.sh exits STUB_RC.
-step_script() { # JOB STEP-NAME OUT: writes the step's run, prints its bash flags
+step_script() { # JOB STEP-NAME OUT [WORKFLOW]: writes the step's run, prints its bash flags
   ruby -ryaml -e '
     st = YAML.load_file(ARGV[0])["jobs"][ARGV[1]]["steps"].find { |s| s["name"] == ARGV[2] }
     File.write(ARGV[3], st["run"])
     puts(st["shell"] == "bash" ? "-eo pipefail" : "-e")
-  ' "$workflows/nightly.yml" "$1" "$2" "$3"
+  ' "${4:-$workflows/nightly.yml}" "$1" "$2" "$3"
 }
 run_step() { # FLAGS SCRIPT: runs it in $work/step, prints the status
   (cd "$work/step" && bash --noprofile --norc $1 "$2" > "$work/step.out" 2>&1); echo $?
@@ -254,6 +254,17 @@ flags="$(step_script report Result "$work/result-step.sh")"
 check "nightly result is red when the mutants job failed" '[ "$(RESULT=success MUTANTS=failure run_step "$flags" "$work/result-step.sh")" = 1 ] && grep -q "the mutants job failed" "$work/step.out"'
 check "nightly result is green when CI and mutants passed" '[ "$(RESULT=success MUTANTS=success run_step "$flags" "$work/result-step.sh")" = 0 ]'
 check "nightly result is green when the mutants job was cancelled or skipped" '[ "$(RESULT=success MUTANTS=cancelled run_step "$flags" "$work/result-step.sh")" = 0 ] && [ "$(RESULT=success MUTANTS=skipped run_step "$flags" "$work/result-step.sh")" = 0 ]'
+# ci.yml's `CI result`: only success and skipped pass. A job that no runner
+# took ends as "abandoned" (24/12: macOS untested, and the check was green).
+flags="$(step_script result "Every job that ran passed" "$work/ci-result-step.sh" "$ci")"
+ci_result() { # RESULT-OF-TEST: the step's status, lint green and e2e left out
+  NEEDS="{\"lint\":{\"result\":\"success\"},\"test\":{\"result\":\"$1\"},\"e2e\":{\"result\":\"skipped\"}}" KIND=code \
+    run_step "$flags" "$work/ci-result-step.sh"
+}
+check "CI result is green when each job passed or was left out" '[ "$(ci_result success)" = 0 ] && [ "$(ci_result skipped)" = 0 ]'
+for bad in failure cancelled abandoned timed_out ""; do
+  check "CI result is red when a job ends as '$bad'" '[ "$(ci_result "$bad")" = 1 ] && grep -qF "::error::did not pass: test ($bad)" "$work/step.out"'
+done
 unset BASE RUNNER_TEMP GITHUB_OUTPUT GITHUB_STEP_SUMMARY
 
 # A workflow that calls ci.yml grants every permission ci.yml or one of
