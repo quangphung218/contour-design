@@ -280,6 +280,8 @@ pub struct Download {
     pub audio_tracks: Option<u32>,
     /// `x-od-page-fit` of a page image or page-sliced PDF: scaled or cut.
     pub page_fit: Option<od_contracts::page_fit::PageFit>,
+    /// `x-od-late-content` of a still export: some content may be missing.
+    pub late_content: bool,
     /// `x-od-missing-files` of an HTML export: what the page uses
     /// and the file does not hold.
     pub missing_files: Option<od_contracts::missing_files::MissingFiles>,
@@ -320,6 +322,10 @@ fn download(res: Response) -> Download {
         od_contracts::page_fit::HEADER,
     ))
     .and_then(|v| od_contracts::page_fit::PageFit::parse(&v));
+    let late_content = header(reqwest::header::HeaderName::from_static(
+        od_contracts::late_content::HEADER,
+    ));
+    let late_content = od_contracts::late_content::is_late(late_content.as_deref());
     let files = |name| {
         header(reqwest::header::HeaderName::from_static(name))
             .and_then(|v| od_contracts::missing_files::MissingFiles::parse(&v))
@@ -336,6 +342,7 @@ fn download(res: Response) -> Download {
         mime,
         audio_tracks,
         page_fit,
+        late_content,
         missing_files,
         absent_files,
         left_out,

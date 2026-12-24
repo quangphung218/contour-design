@@ -148,6 +148,9 @@ Subsystem notes: [od-ui](../crates/od-ui/CLAUDE.md), [od-server](../crates/od-se
   `crates/od-render-cdp/src/gate.rs:Gate` stops the request. The server reads the file from the project
   (`crates/od-server/src/routes/export/mod.rs:LiveSource`), and the gate answers with its bytes.
   A script cannot read these files with `fetch`, and it cannot connect to the network.
+- A page can add content after it loads. `crates/od-render-cdp/src/lib.rs:Session::settle_page` waits until it is
+  stable and scrolls through it (`src/watch.js`, `src/late.js`). The rule is in `docs/spec.md`, "Stable page".
+  The `x-od-late-content` header tells the toast and `od export` that content may be missing.
 - A standalone HTML file cannot hold what scripts load. `crates/od-export/src/script_refs.rs` finds those files,
   and the `x-od-missing-files` header names them for the toast and `od export`.
   Each place of the page gets only a file it can use (`crates/od-export/src/standalone.rs:AssetKind::takes`).

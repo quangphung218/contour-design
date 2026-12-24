@@ -724,6 +724,7 @@ ExportImageScaled = 페이지 높이 {0} px: 맞추기 위해 이미지를 {1}%�
 ExportImageCut = 이미지가 {0} px에서 잘렸습니다(페이지 {1} px): 전체 페이지는 PDF로 내보내세요
 ExportAbsentFiles = 페이지가 쓰는 파일이 프로젝트에 없습니다: {0}
 ExportHtmlMissing = 페이지가 쓰는 파일이 이 HTML 파일에 없습니다: {0}. 함께 보관하려면 ZIP으로 내보내세요
+ExportLate = 페이지가 아직 콘텐츠를 추가하는 중이었습니다: 일부가 빠졌을 수 있습니다
 NotInZip = ZIP에 없음: {0}
 NotInCopy = 복사본에 없음: {0}
 Handoff = 핸드오프

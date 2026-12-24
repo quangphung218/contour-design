@@ -723,6 +723,7 @@ ExportImageScaled = strona ma {0} px wysokości: obraz zmniejszono do {1}%
 ExportImageCut = obraz ucięty na {0} px (strona ma {1} px): wyeksportuj PDF, aby mieć całą stronę
 ExportAbsentFiles = strona używa plików, których nie ma w projekcie: {0}
 ExportHtmlMissing = strona używa plików, których nie ma w tym pliku HTML: {0}. Wyeksportuj ZIP, aby je zachować
+ExportLate = strona wciąż dodawała treść: części może brakować
 NotInZip = Brak w pliku ZIP: {0}
 NotInCopy = Brak w kopii: {0}
 Handoff = Przekazanie

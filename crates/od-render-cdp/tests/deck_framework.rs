@@ -72,7 +72,11 @@ async fn a_framework_deck_exports_as_the_user_sees_it() {
     let deck = RenderTarget::new(path);
 
     // Vector PDF (QA-120): one 960×540 pt page per slide, filled by it.
-    let pdf = renderer.print_pdf(&deck, DeckMode::Auto).await.unwrap();
+    let pdf = renderer
+        .print_pdf(&deck, DeckMode::Auto)
+        .await
+        .unwrap()
+        .bytes;
     let doc = lopdf::Document::load_mem(&pdf).unwrap();
     let pages = doc.get_pages();
     assert_eq!(pages.len(), 3);

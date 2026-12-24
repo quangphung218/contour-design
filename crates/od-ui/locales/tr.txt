@@ -723,6 +723,7 @@ ExportImageScaled = sayfa {0} px yüksekliğinde: görüntü sığması için %{
 ExportImageCut = görüntü {0} px'de kesildi (sayfa {1} px): sayfanın tamamı için PDF dışa aktarın
 ExportAbsentFiles = sayfa projede olmayan dosyaları kullanıyor: {0}
 ExportHtmlMissing = sayfa bu HTML dosyasında olmayan dosyaları kullanıyor: {0}. Bunları korumak için ZIP dışa aktarın
+ExportLate = sayfa hâlâ içerik ekliyordu: bir kısmı eksik olabilir
 NotInZip = ZIP içinde yok: {0}
 NotInCopy = Kopyada yok: {0}
 Handoff = Devret

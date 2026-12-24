@@ -724,6 +724,7 @@ ExportImageScaled = az oldal {0} px magas: a kép {1}%-ra kicsinyítve
 ExportImageCut = a kép {0} px-nél levágva (az oldal {1} px): a teljes oldalhoz exportáljon PDF-et
 ExportAbsentFiles = az oldal olyan fájlokat használ, amelyek nincsenek a projektben: {0}
 ExportHtmlMissing = az oldal olyan fájlokat használ, amelyek nincsenek ebben a HTML-fájlban: {0}. A megtartásukhoz exportáljon ZIP-et
+ExportLate = az oldal még tartalmat töltött be: egy része hiányozhat
 NotInZip = Nincs a ZIP-ben: {0}
 NotInCopy = Nincs a másolatban: {0}
 Handoff = Átadás

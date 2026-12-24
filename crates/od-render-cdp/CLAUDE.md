@@ -9,6 +9,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 - The throwaway profile: mark, abandon, sweep (`src/lib.rs:Profile`).
 - The browser kept running between operations, browser contexts of each operation's own (`src/warm.rs`).
 - Page settle, animations, captures (`src/script.rs`), ffmpeg helpers.
+- What a page adds late: `src/watch.js` runs before the page and notes it, `src/late.js` waits for it.
+- The dialogs a page opens (`src/dialogs.rs`): closed, as nobody is there to answer.
 - The request gate: what a page may load (`src/gate.rs`).
 
 ## Entry points
@@ -90,6 +92,26 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     WebSocket. `RENDER_SWITCHES` stop the rest: a proxy with no address, `localhost` included, and
     `webrtc-ip-handling-policy`. Every path of the renderer gets both.
     - `tests/no_escape.rs::a_page_has_no_way_out_past_the_gate`, `src/gate.rs::a_script_gets_no_bytes_to_read`
+19. A still export shows what its page adds after a timer of up to 2 s, or on scroll (#691). There is one rule for all
+    of them, `Session::settle_page` (`docs/spec.md`, "Stable page"): never a wait for one pattern. It ends within
+    `LATE_BUDGET`, and a page that never stands still is exported all the same; `late` says that content may be missing.
+    Two rules, with no case for one kind of page. (1) Growing is having more than ever before, counted on what stays:
+    a new element counts in the one it was put in, the attributes on the whole page (`watch.js`). (2) After the scroll
+    the first screen and what is fixed to the window are as before it; the rest of the page stays as the scroll left
+    it, with no guess at an earlier state (a class put back brought placeholders back); what the page's own timers
+    changed is left alone (`late.js`). A page that is whole without the scroll must not export worse for it
+    (known limit: content it hides for good once past). A deck takes no part, unless a script builds it after the page is
+    parsed (`PageInfo::builds`); then each tab waits as the first one did. `Renderer::render_image` loads a page once,
+    whichever it is: do not call `render_slides` to find out, and `capture_page` after it.
+    What a page hides again after the scroll is not guessed at; it is told as missing if it shows on a second visit.
+    `watch.js` wraps the page's timers. Our own scripts use its `native` ones, else the page counts as not stable.
+    - `tests/late_content.rs` (real Chrome), `../od-server/tests/export.rs::an_export_of_a_page_still_adding_content_says_so`
+20. A page that exports without the wait of 19 exports with it, whatever it does meanwhile. Once loaded it stays: the
+    gate answers a navigation of the tab with `Aborted` (`BlockedByClient` puts an error page in its place), but not
+    while the page loads, as one may load itself once more. Dialogs are closed (`src/dialogs.rs`). Any other failure
+    after the wait began loads the page again and exports it at once, `late` (`CdpRenderer::still`, `Purpose::Plain`),
+    within `RESCUE_LIMIT`; a browser that quit still fails. Open a new still export through `CdpRenderer::still`.
+    - `tests/interrupted.rs` (real Chrome)
 
 ## Traps
 - A CSS background is in no list a page can wait on: the gate says which pictures it gave, and the page decodes them.
@@ -110,6 +132,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
   that the request gate works. The local files in `tests/no_escape.rs` and `tests/page_files.rs` do.
 - Chrome 159 knows neither the policy `webrtc 'block'` nor the switch `force-webrtc-ip-handling-policy`. Deleting
   `RTCPeerConnection` in a script of ours misses popups and sandboxed frames.
+- A CSS animation on a view timeline has a percentage as `endTime`, so `odFinishAnimations` pauses it at its start.
+  `late.js` then puts it where it is in the middle of the window.
 
 ## Check
 - Most launch tests run only on macOS. CI runs them in the `chrome-macos` job of `../../.github/workflows/ci.yml`,
