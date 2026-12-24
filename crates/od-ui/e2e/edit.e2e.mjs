@@ -1737,6 +1737,8 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       advert: ['<div id="stage"><img src="logo.png" alt="Logo" width="90" height="60"></div>', "stage.firstChild.remove(); var i = new Image(90, 60); i.src = 'ad.png'; stage.append(i)", '#stage img'],
       link: ['<p id="stage"><a href="tea.html">Read more</a></p>', `stage.innerHTML = '<a href="cake.html">Read more</a>'`, '#stage a'],
       box: ['<div id="stage"><div><img src="logo.png" width="90" height="60"></div></div>', `stage.innerHTML = '<div style="padding:9px"><img src="ad.png" width="90" height="60"></div>'; stage.firstChild.removeAttribute('style'); stage.style.padding = '9px'; document.head.insertAdjacentHTML('beforeend', '<style>#stage div{padding:9px}</style>')`, '#stage div'],
+      fewer: ['<div id="stage"><p style="padding:9px"><img src="logo.png" width="90" height="60"><img src="seal.png" width="90" height="60"></p></div>', `stage.innerHTML = '<p style="padding:9px"><img src="logo.png" width="90" height="60"></p>'`, '#stage p'],
+      copy: ['<div id="stage"><p>Lotus</p></div>', 'stage.prepend(stage.firstChild.cloneNode(true))', '#stage p >> nth=0'],
       frame: ['<div id="stage"><input value="Tea"></div>', `stage.innerHTML = '<input value="Cake">'`, '#stage input'],
     };
     for (const [kind, [body, js, made]] of Object.entries(PAGES)) {
@@ -1812,8 +1814,8 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await s.frame.locator('#more').waitFor({ state: 'detached' });
     await s.settled();
     assert.equal(await s.id('overrides-count').count(), 0, 'the style is kept for nothing');
-    const REVERSE = "l.innerHTML = [].map.call(l.querySelectorAll('p'), function (p) { return p.outerHTML; }).reverse().join('')";
-    for (const [kind, js] of [['in place', 'again()'], ['in another order', REVERSE]]) {
+    const ORDER = "var p = l.querySelectorAll('p'); l.innerHTML = [1, 2, 0].map(function (i) { return p[i].outerHTML; }).join('')";
+    for (const [kind, js] of [['in place', 'again()'], ['in another order', ORDER]]) {
       const from = page(js);
       s.write('index.html', from);
       await s.frame.locator('#l[data-done]').waitFor();
@@ -1854,7 +1856,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await s.id('manual-delete').click();
       await wrote(now('<button data-od-id="b2">Buy</button>', ''), 'the removal');
       await undone('the removal');
-      if (js === REVERSE) continue;
+      if (js === ORDER) continue;
       await s.pick('#l img', 'img');
       await s.id('manual-tab-content').click();
       await s.id('manual-src').fill('mug.png');

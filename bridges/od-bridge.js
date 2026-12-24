@@ -178,29 +178,13 @@
     MARKED = false;
   }
 
-  // The bridge changes attributes too: a style tried, the text being typed
-  // in. `touched` has, by element and name, what the page had there and what
-  // the bridge left, so an element is compared as the page has it.
-  var touched = new WeakMap();
-
-  // The attribute `name` of `el` as the page has it, without the bridge's own.
-  function ownAttr(el, name) {
-    var t = touched.get(el);
-    var now = el.getAttribute(name);
-    return t && t[name] && t[name].left === now ? t[name].was : now;
-  }
-
-  // `change` sets the attribute `name` of `el` for the bridge.
+  // `change` sets the attribute `name` of `el` for the bridge: a style tried,
+  // the text being typed in. The element is still the same one to
+  // `remadeOf`, and so is one that a script makes again from the page's HTML.
   function touch(el, name, change) {
     var rec = MARKED && rootRec ? recOf.get(el) || remadeOf(el) : null;
-    var was = ownAttr(el, name);
     change();
-    var left = el.getAttribute(name);
-    var t = touched.get(el) || Object.create(null);
-    t[name] = { was: was, left: left };
-    touched.set(el, t);
-    // A script that makes it again from the page's HTML copies this along.
-    if (rec) rec.ours[name] = left;
+    if (rec) rec.ours[name] = el.getAttribute(name);
   }
 
   function later(fn, ms) {
@@ -2036,18 +2020,22 @@
     return above.kids[el.tagName.toLowerCase() + ':' + nth] || null;
   }
 
-  // Whether `el` has the start tag that `rec` was loaded with, and so has
-  // each element in it: an image has no text that tells it from another, nor
-  // has a box with only an image in it.
-  function asLoaded(el, rec) {
+  // Whether `el` has the start tag that `rec` was loaded with, but for what
+  // the bridge set.
+  function sameTag(el, rec) {
     if (el.tagName !== rec.el.tagName) return false;
-    var names = Object.keys(rec.attrs).concat(Object.keys(touched.get(el) || {}));
+    var names = Object.keys(rec.attrs);
     for (var i = 0; i < el.attributes.length; i++) names.push(el.attributes[i].name);
-    var same = names.every(function (name) {
-      var now = ownAttr(el, name);
+    return names.every(function (name) {
+      var now = el.getAttribute(name);
       return now === (name in rec.attrs ? rec.attrs[name] : null) || (name in rec.ours && now === rec.ours[name]);
     });
-    if (!same) return false;
+  }
+
+  // The same, with each element in it: an image has no text that tells it
+  // from another, nor has a box with only an image in it.
+  function asLoaded(el, rec) {
+    if (!sameTag(el, rec)) return false;
     var seen = Object.create(null);
     var kids = 0;
     for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
@@ -2089,18 +2077,11 @@
     return el && remadeOf(el) === rec ? el : null;
   }
 
-  // Whether another element of the page has the start tag and text of `el`.
-  function hasTwin(el) {
+  // Whether another element of the page is like `el`, which is `rec` again.
+  function hasTwin(el, rec) {
     var text = plainText(el);
-    var all = document.getElementsByTagName(el.tagName);
-    var attrs = function (o) {
-      return [].map.call(o.attributes, function (a) { return a.name; }).sort().map(function (name) {
-        return [name, ownAttr(o, name)];
-      }).filter(function (a) { return a[1] !== null; });
-    };
-    var own = JSON.stringify(attrs(el));
-    return [].some.call(all, function (o) {
-      return o !== el && JSON.stringify(attrs(o)) === own && plainText(o) === text;
+    return [].some.call(document.getElementsByTagName(el.tagName), function (o) {
+      return o !== el && sameTag(o, rec) && plainText(o) === text;
     });
   }
 
@@ -2955,8 +2936,8 @@
   // The element that edit mode names `selector`: the one of the source,
   // wherever it is now. A script may make an element again after the host
   // got its name, or not yet have done so on a page that loaded again: the
-  // two names are of one element (`remadeOf`) where no other is like it. A
-  // path of one that a script made is else never one of the source.
+  // two names are of one element (`remadeOf`). A path of one that a script
+  // made is else never one of the source.
   function findEdited(selector) {
     if (!MARKED || !rootRec) return find(selector);
     var map = sources();
@@ -2964,9 +2945,12 @@
     var again = path.slice(-REMADE.length) === REMADE;
     var own = map[again ? path.slice(0, -REMADE.length) : path];
     if (own) {
-      if (own.isConnected) return again && hasTwin(own) ? null : own;
-      var now = madeAgain(recOf.get(own));
-      return now && (again || !hasTwin(now)) ? now : null;
+      if (own.isConnected) return own;
+      var rec = recOf.get(own);
+      var now = madeAgain(rec);
+      // Named before a script made it again: which one it is now can be told
+      // only of one alone. The name of one made again says which.
+      return now && (again || !hasTwin(now, rec)) ? now : null;
     }
     var el = again ? null : find(path);
     return el && path.slice(-MADE.length) === MADE && recOf.has(el) ? null : el;
