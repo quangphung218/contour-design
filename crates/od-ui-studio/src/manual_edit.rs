@@ -603,7 +603,14 @@ impl Manual {
     /// The panel was drawn again: the focus, if it went to the page's body,
     /// goes back to the control it was on, or to the open tab while that
     /// control is off. `last`: nothing more is drawn after this.
+    ///
+    /// Not while a write is on its way: a read that lands then finds the
+    /// control pressed off, and the focus would go to the tab for good. The
+    /// end of the write calls this again.
     fn give_focus_back(self, last: bool) {
+        if self.busy.try_get_untracked() != Some(false) {
+            return;
+        }
         let Some(testid) = self.focused.get_value() else {
             return;
         };
@@ -612,6 +619,9 @@ impl Manual {
         }
         request_animation_frame(move || {
             use wasm_bindgen::JsCast;
+            if self.busy.try_get_untracked() != Some(false) {
+                return;
+            }
             let lost = document()
                 .active_element()
                 .is_none_or(|el| el.tag_name() == "BODY" || el.has_attribute("disabled"));
@@ -1230,19 +1240,33 @@ impl StudioCtx {
     /// Restores the version before (`undo`) or after the last step.
     pub(super) fn manual_history(self, undo: bool) {
         let m = self.tools.manual;
-        let Some(file) = self.active_untracked() else {
-            return;
-        };
-        if m.busy.get_untracked() {
+        if self.active_untracked().is_none() || m.busy.get_untracked() {
             return;
         }
         m.keep_focus();
         m.busy.set(true);
         m.error.set(None);
-        // A text typed in the page just now is the last step: it first.
+        // A text typed in the page just now is the last step: it first. The
+        // press may be handled before the messages that tell of it: they
+        // came before this timer, so they are read by then.
         if self.after_typing(undo) {
             return;
         }
+        self.tasks
+            .spawn_then(gloo_timers::future::TimeoutFuture::new(0), move |()| {
+                if !self.after_typing(undo) {
+                    self.restore_step(undo);
+                }
+            });
+    }
+
+    /// [`Self::manual_history`], no text being typed.
+    fn restore_step(self, undo: bool) {
+        let m = self.tools.manual;
+        let Some(file) = self.active_untracked() else {
+            m.busy.set(false);
+            return;
+        };
         let tools = self.tools;
         let turn = tools.write_turn();
         let base = self.base();
@@ -1305,6 +1329,7 @@ impl StudioCtx {
         self.tasks.spawn_then(work, move |done| {
             let Some((file, texts, moves, res, turn)) = done else {
                 m.busy.set(false);
+                m.give_focus_back(true);
                 return;
             };
             // Another file shown meanwhile: the history is that file's.
@@ -1375,9 +1400,12 @@ impl StudioCtx {
                     if m.take_upload(&page, shown.as_deref(), &selector, src) {
                         self.manual_save_content();
                     }
+                    // A read that landed meanwhile left it to this.
+                    m.give_focus_back(false);
                 }
                 Err(e) => {
                     m.busy.set(false);
+                    m.give_focus_back(false);
                     m.take_upload(&page, self.active_untracked().as_deref(), &selector, None);
                     m.error.set(Some(e));
                 }

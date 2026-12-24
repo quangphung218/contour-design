@@ -121,6 +121,11 @@ const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
 });
 const config = (patch) => fetch(`${BASE}/api/app-config`, json(patch, 'PUT'));
 
+/** The panel's read of the element picked, which says whether the source has
+ * it. A double-click sends one more, to note where the text typed is, and a
+ * busy app may send that one first. */
+const panelRead = (request) => !!request.postDataJSON().expectTag;
+
 /** A new project open in the Studio, and what the cases do with it. */
 async function studio(browser, { width = 1440, height = 900, colorScheme = 'light' } = {}) {
   const { project } = await (await fetch(`${BASE}/api/projects`, json({ name: 'Edit' }))).json();
@@ -139,6 +144,20 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
   page.on('pageerror', (e) => errors.push(e.message));
   const writes = [];
   page.on('request', (r) => { if (/\/source-edits$/.test(r.url())) writes.push(r.postDataJSON()); });
+  // What the app has done about the last change of a file (`settled`).
+  const at = { changed: 0, told: 0, asked: 0, claimed: 0 };
+  let [shown, keyed] = ['', ''];
+  page.on('request', (r) => {
+    const url = new URL(r.url());
+    if (/\/(source-edits|restore)$/.test(url.pathname)) at.changed = Date.now();
+    // The app reads the list of files when it is told of a change.
+    if (r.method() === 'GET' && url.pathname.endsWith(`/${project.id}/files`)) at.told = Date.now();
+    if (url.searchParams.get('key')?.startsWith('load-')) [shown, at.asked] = [url.searchParams.get('key'), Date.now()];
+  });
+  page.on('response', (r) => {
+    const claim = r.url().match(/\/edit-keys\/([^/?]+)$/);
+    if (claim) [keyed, at.claimed] = [claim[1], Date.now()];
+  });
   await page.goto(`${BASE}/projects/${project.id}`);
   const frame = page.frameLocator('[data-testid="preview"]');
   const id = (t) => page.getByTestId(t);
@@ -146,7 +165,17 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
     page, frame, id, errors, writes, base, context,
     file: (name = 'index.html') => readFileSync(join(data, 'projects', project.id, name), 'utf8'),
     /** As an agent's own Write. */
-    write: (name, content) => writeFileSync(join(data, 'projects', project.id, name), content),
+    write: (name, content) => {
+      at.changed = Date.now();
+      writeFileSync(join(data, 'projects', project.id, name), content);
+    },
+    /** The app was told of the last change of a file. */
+    told: () => until(async () => (at.told > at.changed && Date.now() - at.told > 250) || JSON.stringify(at), 'the app told of the change'),
+    /** The app was told of the last change of the file shown, its page
+     * loaded again and has its key, and no other load follows: a press now
+     * is not taken away with the page. */
+    settled: () => until(async () => (at.told > at.changed && at.asked > at.changed && keyed === shown
+      && Date.now() - Math.max(at.told, at.claimed) > 400) || JSON.stringify({ ...at, shown, keyed }), 'the page loaded again after the change'),
     has: (needle, name = 'index.html') => until(async () => s.file(name).includes(needle) || s.file(name).slice(200), `${name} to hold ${needle}`),
     seen: () => frame.locator('body').evaluate(() => window.__seen),
     focus: () => page.evaluate(() => document.activeElement?.dataset?.testid ?? document.activeElement?.tagName),
@@ -174,7 +203,17 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await id(`manual-style-${prop}`).fill(value);
       await id(`manual-style-${prop}`).press('Enter');
     },
-    css: (selector, prop) => frame.locator(selector).evaluate((e, p) => getComputedStyle(e).getPropertyValue(p), prop),
+    /** As the page shows it. A reload may take the frame away while it is
+     * read: then it is read in the frame that comes. */
+    css: async (selector, prop) => {
+      let value;
+      await until(async () => {
+        value = await frame.locator(selector).evaluate((e, p) => getComputedStyle(e).getPropertyValue(p), prop)
+          .catch((e) => { if (/Frame was detached/.test(e.message)) return null; throw e; });
+        return value !== null;
+      }, `the ${prop} of ${selector}`);
+      return value;
+    },
     versions: async () => (await (await fetch(`${base}/files/index.html/versions`)).json()).versions,
     /** `retype`, once the host read where the element is in the source: an
      * agent writes later than some milliseconds after a double-click. */
@@ -182,6 +221,26 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       const read = page.waitForResponse((r) => /\/source-element$/.test(r.url()) && !r.request().postDataJSON().expectTag, { timeout: 2000 }).catch(() => {});
       await s.retype(selector);
       await read;
+    },
+    /** The app busy for a moment: `texts` ([selector, text]) typed in the
+     * page and `button` pressed meanwhile (`then`: just before the press).
+     * Raw presses: a locator would wait for the app to be free. */
+    busyWhile: async (texts, button, then = () => {}) => {
+      const middle = (b) => [b.x + Math.min(20, b.width / 2), b.y + b.height / 2];
+      const at = [];
+      for (const [selector] of texts) {
+        await frame.locator(selector).hover(); // at rest: Edit just turned on moves the page
+        at.push(middle(await frame.locator(selector).boundingBox()));
+      }
+      const to = middle(await button.boundingBox());
+      const busy = page.evaluate(() => { const end = performance.now() + 500; while (performance.now() < end); });
+      for (const [i, [, text]] of texts.entries()) {
+        await page.mouse.dblclick(...at[i]);
+        await page.keyboard.type(text);
+      }
+      then();
+      await page.mouse.click(...to);
+      await busy;
     },
     /** Whether `testid` is really on screen, uncovered. */
     seenOnScreen: (testid) => id(testid).evaluate((el) => {
@@ -194,7 +253,7 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       s.write('index.html', cards(...list));
       const want = list.map((n) => `Card ${n}`).join();
       await until(async () => (await frame.locator('h2').allInnerTexts()).join() === want, `the cards ${want}`);
-      await sleep(400); // its key claimed
+      await s.settled();
     },
     /** The row of `list`, shown. */
     row: async (one, list) => {
@@ -202,16 +261,16 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       s.write('index.html', html);
       const parts = (h) => h.match(/(?:href|src)="[^"]+"/g).join();
       await until(async () => parts((await frame.locator('p').innerHTML()).replaceAll('&amp;', '&')) === parts(html), `the row ${list}`);
-      await sleep(400); // its key claimed
+      await s.settled();
       return html;
     },
-    /** Holds the next request `match`es until `release`. */
-    hold: async (match) => {
+    /** Holds the next request `match`es (and is `one` of) until `release`. */
+    hold: async (match, one = () => true) => {
       let release;
       let sent = false;
       const gate = new Promise((r) => { release = r; });
       await page.route(match, async (route) => {
-        if (sent) return route.fallback();
+        if (sent || !one(route.request())) return route.fallback();
         sent = true;
         await gate;
         return route.fallback();
@@ -221,6 +280,8 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
   };
   await s.open('index.html');
   await frame.locator('#title').waitFor();
+  // The app may still be told of the files just made, and load it again.
+  await s.settled();
   return s;
 }
 
@@ -265,7 +326,7 @@ const CASES = {
     await s.has('>Buy two teas</button>');
     // And one in the app, beside the page.
     await s.frame.locator('#buy', { hasText: 'Buy two teas' }).waitFor();
-    await sleep(900); // the reload after the write
+    await s.settled();
     await s.retype('#buy');
     await s.page.keyboard.type('Buy three teas');
     await s.id('composer').click();
@@ -334,7 +395,7 @@ const CASES = {
     await s.has('More of the agent.');
     // The frame shows a text no longer in the source: said, and kept.
     await s.frame.locator('p', { hasText: 'More of the agent.' }).waitFor();
-    await sleep(800);
+    await s.settled();
     await s.retype('#title');
     await s.page.keyboard.type('Mine');
     s.write('index.html', s.file().replace('My tea room', 'The agent has it'));
@@ -497,7 +558,7 @@ const CASES = {
     await s.pick('.c2 .price', 'p');
     await s.style('color', color);
     const kept = async (label) => {
-      await sleep(900); // the reloads after the writes
+      await s.settled();
       await until(async () => (await s.css('.c2 .price', 'color')) === color || s.css('.c2 .price', 'color'), `${label}: the color`);
       assert.equal(await s.page.getByText(/unsaved style change\(s\) dropped/).count(), 0, `${label}: dropped`);
     };
@@ -558,7 +619,7 @@ const CASES = {
           await s.has(`>${what}<`);
         }
         pages.push(s.file());
-        await sleep(900); // the page loaded again, its key claimed
+        await s.settled();
       }
       if (after === steps.length) await tryPrice(label);
       if (wait) await s.page.route(/\/edit-keys\//, async (route) => { await sleep(wait); await route.fallback().catch(() => {}); });
@@ -580,7 +641,7 @@ const CASES = {
       const styled = pages[2].replace(/(card2\.html">Learn more<\/a><\/p><p class="price")/, `$1 style="color: ${color}"`);
       assert.ok(styled.includes(color), 'the second card found');
       await until(async () => s.file() === styled || s.file(), `${label}: written to its card`);
-      await sleep(900);
+      await s.settled();
     }
     // The first card deleted, the style tried on the one now first: undone,
     // the path names the first card again, and the style goes to neither.
@@ -589,7 +650,7 @@ const CASES = {
     await s.picked('section');
     await s.id('manual-delete').click();
     await s.frame.locator('.c1').waitFor({ state: 'detached' });
-    await sleep(900);
+    await s.settled();
     await tryPrice('a card deleted');
     await s.id('manual-undo').click();
     await s.frame.locator('.c1').waitFor();
@@ -611,7 +672,7 @@ const CASES = {
       await s.page.keyboard.press('Enter');
       await s.has(`>${text}</`);
       await s.frame.locator(sel, { hasText: text }).waitFor();
-      await sleep(900);
+      await s.settled();
     }
     await s.page.route(/\/edit-keys\//, async (route) => { await sleep(2500); await route.fallback().catch(() => {}); });
     await s.id('manual-undo').click();
@@ -633,17 +694,18 @@ const CASES = {
     await s.open('other.html');
     await s.frame.locator('#other').waitFor();
     await s.has('>Before the switch</h1>');
+    await s.told();
     assert.equal(s.file('other.html'), OTHER);
     await s.open('index.html');
     await s.frame.locator('#title', { hasText: 'Before the switch' }).waitFor();
-    await sleep(300);
+    await s.settled();
     await s.retype('#title');
     await s.page.keyboard.type('Before leaving');
     await s.id('edit-mode').click();
     await s.has('>Before leaving</h1>');
     await s.frame.locator('#title', { hasText: 'Before leaving' }).waitFor();
+    await s.settled();
     await s.edit();
-    await sleep(300);
     await s.retype('#title');
     await s.page.keyboard.type('Before a comment');
     await s.id('comment-mode').click();
@@ -651,6 +713,95 @@ const CASES = {
     await sleep(500);
     assert.equal(s.writes.length, 3, 'each written once');
     assert.equal(await s.id('text-edit-failed').count(), 0);
+  },
+
+  /** The app busy while a text is typed and left: the press that leaves it
+   * is handled before the bridge's messages (Chromium runs a press first),
+   * and the text is written all the same, once. */
+  async unheard(s) {
+    const row = (name) => s.page.locator(`[data-testid="file-row"][data-path="${name}"]`);
+    const ways = [['the mode off', s.id('edit-mode')], ['a comment', s.id('comment-mode')],
+      ['the code', s.id('view-code').first()], ['another file', row('other.html')], ['Home', s.page.locator('a[href="/"]').first()]];
+    let n = 0;
+    for (const [way, button] of ways) {
+      const text = `Left by ${way}`;
+      if (!(await s.id('manual-edit-panel').count())) await s.edit();
+      await s.busyWhile([['#title', text]], button);
+      await s.has(`>${text}</h1>`);
+      n += 1;
+      if (way === 'Home') break;
+      if (way === 'the code') await s.id('view-preview').first().click();
+      if (way === 'another file') {
+        await s.frame.locator('#other').waitFor();
+        await s.told();
+        await s.open('index.html');
+      }
+      await s.frame.locator('#title', { hasText: text }).waitFor();
+      await s.settled();
+    }
+    await sleep(500);
+    assert.equal(s.writes.length, n, 'each written once');
+    assert.equal(s.file('other.html'), OTHER);
+  },
+
+  /** The same, two texts: each in its element, in the order typed. */
+  async unheardtwo(s) {
+    await s.edit();
+    await s.busyWhile([['.leaf', 'Dry leaf'], ['#title', 'Tea room']], s.page.locator('[data-testid="file-row"][data-path="other.html"]'));
+    await s.has('>Tea room</h1>');
+    await sleep(500);
+    assert.equal(s.file(), PAGE.replace('Fresh leaf.', 'Dry leaf').replace('Tea house', 'Tea room'));
+    assert.deepEqual(s.writes.map((w) => w.edits[0].text), ['Dry leaf', 'Tea room']);
+  },
+
+  /** The same, the load's edit key not here yet. */
+  async unheardearly(s) {
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    await s.edit();
+    const key = await s.hold(/\/edit-keys\//);
+    await s.open('index.html');
+    await key.sent();
+    await s.busyWhile([['#title', 'Typed early']], s.page.locator('[data-testid="file-row"][data-path="other.html"]'));
+    await s.frame.locator('#other').waitFor();
+    await sleep(300);
+    key.release();
+    await s.has('>Typed early</h1>');
+    await sleep(500);
+    assert.equal(s.writes.length, 1, 'written once');
+    assert.equal(s.file('other.html'), OTHER);
+  },
+
+  /** The same, Undo pressed: it takes back the text just typed, not the
+   * step before it. */
+  async unheardundo(s) {
+    await s.edit();
+    await s.retype('#title');
+    await s.page.keyboard.type('First');
+    await s.page.keyboard.press('Enter');
+    await s.has('>First</h1>');
+    await s.settled();
+    // Picked before: the panel does not move Undo then.
+    await s.pick('.leaf', 'p');
+    await s.id('manual-undo').scrollIntoViewIfNeeded();
+    const undone = s.page.waitForResponse(/\/restore$/);
+    await s.busyWhile([['.leaf', 'Dry leaf']], s.id('manual-undo'));
+    await undone;
+    assert.equal(s.writes.length, 2, 'the text written first');
+    await s.settled();
+    assert.equal(s.file(), PAGE.replace('Tea house', 'First'));
+    assert.equal(await s.id('text-edit-failed').count(), 0);
+  },
+
+  /** The same, an agent wrote the text meanwhile: refused, and kept. */
+  async unheardrefused(s) {
+    await s.edit();
+    const theirs = PAGE.replace('Tea house', 'The agent has it');
+    await s.busyWhile([['#title', 'Mine']], s.page.locator('[data-testid="file-row"][data-path="other.html"]'), () => s.write('index.html', theirs));
+    await s.frame.locator('#other').waitFor();
+    await s.open('index.html');
+    await s.id('text-edit-failed').getByText('Mine').waitFor();
+    assert.equal(s.file(), theirs, "the agent's text was overwritten");
   },
 
   /** What is typed for an element is that element's. */
@@ -724,7 +875,7 @@ const CASES = {
     await s.page.keyboard.press('Enter');
     await s.has('30 USD');
     await s.frame.locator('.c3 p:last-child', { hasText: '30 USD' }).waitFor();
-    await sleep(900);
+    await s.settled();
     await s.id('manual-doubt').waitFor();
     await s.id('manual-tab-attributes').click();
     assert.ok(await s.id('manual-apply-attributes').isDisabled(), 'still waits after a text retyped');
@@ -739,11 +890,11 @@ const CASES = {
     await s.id('manual-href').fill('new4.html');
     await s.id('manual-apply-content').click();
     await s.has('new4.html');
-    await sleep(900);
+    await s.settled();
     await s.style('color', 'rgb(1, 2, 3)');
     await s.id('manual-apply-style').click();
     await s.has('color: rgb(1, 2, 3)');
-    await sleep(900);
+    await s.settled();
     assert.equal(await s.id('manual-doubt').count(), 0, 'asked about its own writes');
     await s.id('manual-tab-attributes').click();
     assert.match(await s.id('manual-attributes').inputValue(), /kept/);
@@ -784,7 +935,7 @@ const CASES = {
     await s.page.mouse.up();
     await s.has('padding: 30px');
     await until(async () => (await s.id('overrides-count').count()) === 0, 'nothing left to write');
-    await sleep(900);
+    await s.settled();
     // The outlines follow the element.
     await s.pick('#title', 'h1');
     await s.style('font-size', '60px');
@@ -850,6 +1001,45 @@ const CASES = {
     assert.equal(await s.focus(), 'manual-undo');
   },
 
+  /** The read after a write lands while the Undo pressed next is on its way:
+   * the focus is still Undo's once that is done. */
+  async refocused(s) {
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await s.id('manual-tab-content').click();
+    await s.id('manual-text').fill('First');
+    await s.id('manual-apply-content').click();
+    await s.has('>First</h1>');
+    await s.settled();
+    await s.id('manual-text').fill('Second');
+    // Every read from here on: a newer one makes the ones before it stale.
+    let land;
+    const lands = new Promise((r) => { land = r; });
+    let asked = 0;
+    const reads = /\/source-element$/;
+    await s.page.route(reads, async (route) => { asked += 1; await lands; await route.fallback(); });
+    await s.id('manual-apply-content').click();
+    await s.has('>Second</h1>');
+    await s.frame.locator('#title', { hasText: 'Second' }).waitFor();
+    await s.settled();
+    assert.ok(asked > 0, 'read again after the write');
+    await until(async () => !(await s.id('manual-undo').isDisabled()), 'the write done');
+    const undo = await s.hold(/\/restore$/);
+    await s.id('manual-undo').focus();
+    await s.page.keyboard.press('Enter');
+    await undo.sent();
+    const all = asked;
+    let answers = 0;
+    s.page.on('response', (r) => { if (reads.test(r.url())) answers += 1; });
+    land();
+    await until(async () => answers >= all, 'the reads answered');
+    await sleep(200); // the frame the focus would go in
+    undo.release();
+    await s.has('>First</h1>');
+    await sleep(1200);
+    assert.equal(await s.focus(), 'manual-undo');
+  },
+
   /** An upload and a delete that answer once another element is picked. */
   async late(s) {
     await s.edit();
@@ -899,7 +1089,7 @@ const CASES = {
       await s.page.keyboard.press('Enter');
       await s.has(`>${text}</`);
       await s.frame.locator(sel, { hasText: text }).waitFor();
-      await sleep(900); // the reload after the write
+      await s.settled();
       await both(`after ${text}`);
     }
     // The second Undo comes while the page of the first still loads.
@@ -915,7 +1105,7 @@ const CASES = {
     await sleep(300);
     loaded();
     await s.has('>Fresh leaf.</p>');
-    await sleep(900);
+    await s.settled();
     await both('after Undo');
     // Another file and back; leaving asks.
     await s.open('other.html');
@@ -933,7 +1123,7 @@ const CASES = {
     await until(async () => (await s.id('overrides-count').count()) === 0, 'nothing left to write');
     await s.id('manual-undo').click();
     await until(async () => !s.file().includes('padding: 30px') && !s.file().includes('rgb(10, 125, 59)'), 'one Undo takes both');
-    await sleep(900);
+    await s.settled();
     assert.notEqual(await s.css('.card', 'padding-top'), '30px', 'the page follows the Undo');
     // Reset all puts back what was tried on every element, and writes nothing.
     const written = (await s.versions()).length;
@@ -966,7 +1156,7 @@ const CASES = {
     await s.picked('h1');
     await s.frame.locator('#title', { hasText: 'By keys' }).waitFor();
     // In the page: Tab to the link, Enter picks it, Enter types in it.
-    await sleep(900);
+    await s.settled();
     await s.frame.locator('#link').focus();
     await s.page.keyboard.press('Enter');
     await s.picked('a');
@@ -976,7 +1166,7 @@ const CASES = {
     await s.page.keyboard.press('Enter');
     await s.has('>Keys too</a>');
     await s.frame.locator('#link', { hasText: 'Keys too' }).waitFor();
-    await sleep(900);
+    await s.settled();
     // Esc in a field: the panel; then no element; then out, to the button.
     await s.id('manual-style-color').focus();
     await s.page.keyboard.press('Escape');
@@ -1027,7 +1217,7 @@ async function madeAtTheEdges(s, at, said, say) {
     s.write('index.html', MADE.replace('Shop', title));
     await s.frame.locator('#shop', { hasText: title }).waitFor();
     await s.frame.locator('#add').waitFor();
-    await sleep(400); // its key claimed
+    await s.settled();
   };
   // Another element is at the path for a moment when the answer comes: it is
   // not taken for the one asked about.
@@ -1068,7 +1258,7 @@ async function madeAtTheEdges(s, at, said, say) {
   await s.page.keyboard.type('Two shops');
   await s.page.keyboard.press('Enter');
   await s.id('text-edit-retry').waitFor();
-  const late = await s.hold(reads);
+  const late = await s.hold(reads, panelRead);
   await s.frame.locator('.card:nth-of-type(1) h3').dblclick();
   await s.typing('.card:nth-of-type(1) h3');
   await s.page.keyboard.type('Rose');
@@ -1112,7 +1302,7 @@ async function madeAtTheEdges(s, at, said, say) {
   s.page.off('request', count);
   await s.id('text-edit-discard').click();
   await s.id('text-edit-failed').waitFor({ state: 'detached' });
-  await sleep(400); // its key claimed
+  await s.settled();
   // The chat folded, or behind the preview: asking shows it.
   const asks = async (label) => {
     await s.frame.locator('.card:nth-of-type(1) h3').click();
@@ -1149,15 +1339,18 @@ async function made(browser, name) {
     const jasmine = '.card:nth-of-type(2) h3';
     /** Picked, and said why no hand edit. */
     const refused = async (selector, words) => {
+      // The one before may say the same words: this one's answer first.
+      const read = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request()));
       await s.frame.locator(selector).click();
+      await read;
       await said.getByText(words, { exact: true }).waitFor();
       assert.equal(await s.id('manual-element').count(), 0, `${at}: ${selector} has fields`);
       assert.ok(await s.id('manual-delete').isDisabled(), `${at}: ${selector} can be deleted`);
-      assert.ok(await s.seenOnScreen('manual-ask-ai'), `${at}: the button is out of view`);
+      await until(() => s.seenOnScreen('manual-ask-ai'), `${at}: the button in view`);
     };
     s.write('index.html', MADE);
     await s.frame.locator('#add').waitFor();
-    await sleep(400); // its key claimed
+    await s.settled();
     await s.edit();
     // One click: said at once, with nothing of the daemon's English.
     await refused(lotus, say.text);
@@ -1198,7 +1391,7 @@ async function made(browser, name) {
     await until(async () => (await s.focus()) === 'composer', `${at}: the focus on the composer`);
     await s.id('composer').fill('');
     // Known too late: closed while nothing is typed.
-    let read = await s.hold(/\/source-element$/);
+    let read = await s.hold(/\/source-element$/, panelRead);
     await s.frame.locator(jasmine).dblclick();
     await s.typing(jasmine);
     read.release();
@@ -1210,8 +1403,8 @@ async function made(browser, name) {
     s.write('index.html', MADE.replace('Shop', 'Our shop'));
     await s.frame.locator('#shop', { hasText: 'Our shop' }).waitFor();
     await s.frame.locator('#add').waitFor();
-    await sleep(400);
-    read = await s.hold(/\/source-element$/);
+    await s.settled();
+    read = await s.hold(/\/source-element$/, panelRead);
     await s.frame.locator(jasmine).dblclick();
     await s.typing(jasmine);
     await s.page.keyboard.type('Rose');
@@ -1234,7 +1427,7 @@ async function made(browser, name) {
     await s.frame.locator(jasmine, { hasText: 'Jasmine' }).waitFor();
     await s.id('composer').fill('');
     // Of the source: typed in at once, also beside others alike.
-    await sleep(400);
+    await s.settled();
     await s.retype('.price:nth-of-type(2)');
     await s.page.keyboard.type('12 USD');
     await s.page.keyboard.press('Enter');
