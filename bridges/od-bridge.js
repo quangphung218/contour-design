@@ -75,8 +75,8 @@
   // its place there. A path made of these names it to the daemon also where
   // the browser reads the page otherwise (a `<p>` ends at a `<div>`, #704).
   // The marks are read and taken off before any script of the page runs: the
-  // parser lets a mutation observer run before each script, and the
-  // listeners below are the first of their events. From then on an element
+  // parser lets a mutation observer run before each script, and the listener
+  // below is the first of its event. From then on an element
   // is known by its node: `recOf` has those of the source, a copy or an
   // element a script made is not in it.
   // ---------------------------------------------------------------------
@@ -163,15 +163,11 @@
   if (MARKED && typeof MutationObserver === 'function') {
     var marks = new MutationObserver(takeMarks);
     marks.observe(document, { childList: true, subtree: true });
-    var takeLast = function () {
+    // Before the scripts that wait for the whole page: the last ones.
+    document.addEventListener('readystatechange', function last() {
       takeMarks(marks.takeRecords());
-    };
-    // Before the scripts that wait for the whole page.
-    document.addEventListener('readystatechange', takeLast, true);
-    window.addEventListener('DOMContentLoaded', function () {
-      takeLast();
       marks.disconnect();
-      document.removeEventListener('readystatechange', takeLast, true);
+      document.removeEventListener('readystatechange', last, true);
     }, true);
   } else {
     MARKED = false;

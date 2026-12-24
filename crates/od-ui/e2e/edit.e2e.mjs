@@ -1539,7 +1539,7 @@ customElements.define('x-tea', class extends HTMLElement { connectedCallback() {
 document.addEventListener('readystatechange', function () { ${look('ready')} });
 document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} var c = list.children[1].cloneNode(true); c.id = 'late'; list.prepend(c); });
 </script><script src="late.js" defer></script><script type="module">${look('module')}</script>`)
-      .replace('<h1', '<template id="row"><div class="card row"><h3>Tea 0</h3><button>Buy</button></div></template><x-tea><b>One</b></x-tea><p><b>Bold</p><i id="after">After</i></b><h1');
+      .replace('<h1', '<template id="row"><div class="card row"><h3>Tea 0</h3><button>Buy</button></div></template><x-tea><b>One</b></x-tea><p><b>Bold</p><i id="after">After</i> and on</b><h1');
     s.write('index.html', page);
     await s.frame.locator('#late').waitFor();
     await s.settled();
@@ -1566,6 +1566,10 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     assert.equal(s.file(), first);
     // The parser puts a second `<b>` around what follows a tag left open.
     await s.settled();
+    const twice = s.frame.locator('b:has(#after)');
+    const { width, height } = await twice.boundingBox();
+    await twice.click({ position: { x: width - 4, y: height / 2 } });
+    await s.id('manual-not-in-source').waitFor();
     await s.retype('#after');
     await s.page.keyboard.type('Then');
     await s.page.keyboard.press('Enter');
