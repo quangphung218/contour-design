@@ -1179,6 +1179,72 @@ const CASES = {
     assert.ok(await s.seenOnScreen('manual-tab-style'), 'the focus out of view');
   },
 
+  /** A text typed again before its write is done, or after it failed: the
+   * page and the source differ, and no script did that (#705). */
+  async retyped(s) {
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    const type = async (text) => {
+      await s.retype('#title');
+      await s.page.keyboard.type(text);
+      await s.page.keyboard.press('Enter');
+    };
+    const panel = () => s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request()));
+    // The write answers late, and then: done, or refused with a 500.
+    for (const [status, words] of [[200, ['One', 'Two']], [500, ['Three', 'Four']]]) {
+      const from = s.file();
+      let go;
+      const gate = new Promise((r) => { go = r; });
+      let first = true;
+      await s.page.route(/\/source-edits$/, async (route) => {
+        if (!first) return route.fallback();
+        first = false;
+        await gate;
+        return status === 200 ? route.fallback() : route.fulfill({ status, contentType: 'application/json', body: '{}' });
+      });
+      await type(words[0]);
+      await until(async () => !first, 'the first write on its way');
+      const read = panel();
+      await s.retype('#title');
+      // The panel read the page's text, which the file does not have yet.
+      await read;
+      await s.page.keyboard.type(words[1]);
+      await sleep(300);
+      assert.equal(await s.frame.locator('#title').innerText(), words[1], `${status}: the second text went`);
+      go();
+      await s.page.keyboard.press('Enter');
+      await s.has(`>${words[1]}</h1>`);
+      await s.settled();
+      assert.equal(await said.count(), 0, `${status}: said a script changed it`);
+      assert.equal(await s.id('text-edit-failed').count(), 0, `${status}: written after all`);
+      assert.notEqual(s.file(), from);
+      await s.page.unroute(/\/source-edits$/);
+    }
+    // At once, many times, nothing held.
+    for (let i = 0; i < 8; i += 1) {
+      await type(`Again ${i}`);
+      await type(`And again ${i}`);
+      await s.has(`>And again ${i}</h1>`);
+    }
+    await s.settled();
+    // A write that failed: picked and typed in again.
+    const before = s.file();
+    let fail = true;
+    await s.page.route(/\/source-edits$/, (route) => (fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.fallback()));
+    await type('Not written');
+    await s.id('text-edit-failed').getByText('Not written').waitFor();
+    const again = panel();
+    await s.frame.locator('#title').click();
+    await again;
+    await s.id('manual-style-color').waitFor();
+    assert.equal(await said.count(), 0, 'failed: said a script changed it');
+    assert.equal(s.file(), before);
+    fail = false;
+    await type('Written now');
+    await s.has('>Written now</h1>');
+    await s.id('text-edit-failed').waitFor({ state: 'detached' });
+  },
+
   /** An Undo that finds no step, as the text it waited for was refused: the
    * focus is still in the panel. */
   async nostep(s) {
@@ -1917,10 +1983,13 @@ list.insertAdjacentHTML('afterbegin','<li id="new">Trà mới</li>');m.innerHTML
       await s.id('composer').fill('');
     };
     for (const [id, text, tag] of [['count', '1.250', 'p'], ['load', 'Mở cửa 8:00', 'p'], ['empty', 'Ưu đãi tháng này', 'h2'], ['title', 'Xin chào', 'h3'], ['more', 'Xem thêm', 'a']]) {
+      // Read: the one before may have the same tag, and the same words said.
+      const read = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request()));
       await s.pick(`#${id}`, tag);
+      await read;
       await said.getByText(words, { exact: true }).waitFor();
+      await s.id('manual-style-color').waitFor();
       assert.equal(await s.id('manual-read-error').count(), 0, `${id}: an error`);
-      assert.equal(await s.id('manual-style-color').count(), 1, `${id}: no style fields`);
       await s.id('manual-tab-content').click();
       assert.equal(await s.id('manual-text').count(), 0, `${id}: its text has a field`);
       assert.equal(await s.id('manual-href').count(), id === 'more' ? 1 : 0, id);

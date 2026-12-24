@@ -318,6 +318,49 @@ fn source_text(
         .map_or_else(|| (e.before.clone(), None), |f| (f.before.clone(), f.place))
 }
 
+/// The text the source holds for `selector`, which reads `shown` in the
+/// frame: what the user typed there is not in the source while it is typed,
+/// and after a write that failed. `shown` is the start of the text, its
+/// white space made one.
+fn source_print(
+    failed: &[FailedText],
+    typing: Option<&pb::TextEdit>,
+    file: &str,
+    selector: &str,
+    shown: &str,
+) -> String {
+    let typed = typing.filter(|e| e.doc.as_deref() == Some(file) && e.selector == selector);
+    if let Some(e) = typed {
+        return source_text(failed, file, e).0;
+    }
+    let reads = |text: &str| {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        text == shown || (shown.chars().count() >= LONG_PRINT && text.starts_with(shown))
+    };
+    failed
+        .iter()
+        .find(|f| f.file == file && f.selector == selector && reads(&f.text))
+        .map_or_else(|| shown.to_owned(), |f| f.before.clone())
+}
+
+/// A text this long may be cut in what the bridge sends (160 UTF-16 units,
+/// which are 80 characters or more).
+const LONG_PRINT: usize = 79;
+
+/// The text writes before these `edits` are done: those typed over a text
+/// that was then not written expect what the source has.
+fn expect_source(failed: &[FailedText], file: &str, edits: &mut [SourceEdit]) {
+    for e in edits.iter_mut().filter(|e| e.text.is_some()) {
+        let typed_over = failed.iter().find(|f| {
+            f.file == file && f.selector == e.selector && Some(&f.text) == e.expect_text.as_ref()
+        });
+        if let Some(f) = typed_over {
+            e.expect_text = Some(f.before.clone());
+            e.expect_place = e.expect_place.or(f.place);
+        }
+    }
+}
+
 /// Where the source the frame shows has an element.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Found {
@@ -713,6 +756,17 @@ impl Tools {
                 }
             });
         }
+    }
+
+    /// The text the source has for `selector` of `file`, which the frame
+    /// shows as `shown` ([`source_print`]). `None`: the Studio is gone.
+    pub(super) fn source_print(self, file: &str, selector: &str, shown: &str) -> Option<String> {
+        self.failed_text.try_with_untracked(|failed| {
+            self.typing.try_with_untracked(|typing| {
+                let typing = typing.as_ref().map(|t| &t.edit);
+                source_print(failed, typing, file, selector, shown)
+            })
+        })?
     }
 
     /// A place behind the writes of the source asked for before.
@@ -2122,10 +2176,13 @@ impl StudioCtx {
         let writes = self.tools.text_writes;
         writes.update(|n| *n += 1);
         let turn = self.tools.write_turn();
+        let failed = self.tools.failed_text;
         // The write lands even if the Studio is left meanwhile; the tools
         // show it only while the Studio is there.
         let work = async move {
             turn.ready().await;
+            // `None`: the Studio is gone, and what failed with it.
+            failed.try_with_untracked(|f| expect_source(f, &req.file, &mut req.edits));
             let found = mark.map(|mark| mark.get()).unwrap_or_default();
             if let Some(place) = found.place() {
                 for e in &mut req.edits {
@@ -4153,6 +4210,20 @@ mod tests {
             "and it is still the element from then"
         );
         assert_eq!(source_text(&failed, "b.html", &again).0, "New");
+        // The panel reads it: by the text the source has (#705).
+        let print = |typing, shown| source_print(&failed, typing, "a.html", "h1", shown);
+        assert_eq!(print(None, "New"), "Hello");
+        assert_eq!(print(Some(&again), "Newe"), "Hello", "while it is typed");
+        assert_eq!(print(None, "7"), "7", "a script changed it");
+        assert_eq!(source_print(&failed, None, "a.html", "h2", "New"), "New");
+        // Typed while the write that then failed was on its way.
+        let mut late = [edit("h1", "New", "Newer"), edit("h2", "New", "Newer")];
+        late[0].expect_place = None;
+        expect_source(&failed, "a.html", &mut late);
+        assert_eq!(
+            late,
+            [edit("h1", "Hello", "Newer"), edit("h2", "New", "Newer")]
+        );
         // The frame reloaded on a rewritten source: its "before" is right.
         let reloaded = pb::TextEdit {
             before: "Agent title".into(),

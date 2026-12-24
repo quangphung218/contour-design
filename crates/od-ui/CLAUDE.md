@@ -119,11 +119,13 @@ those tests' doc comments.
     on Apply misses it.
     An element the source does not have (`ErrorCode::ElementNotInSource`, #692), or whose text a script changes
     (`text_by_script`, #705), is not typed in: the panel tells the bridge (`od:not-in-source`) once the first click was
-    answered. Text typed before that is kept, with no Try again. The style and attributes of the second are
-    still edited, but not its HTML, and it is not deleted (`Manual::whole`). Its own source, not its text, says which
-    one it is (`Override::scripted`).
+    answered. Text typed before that is kept, with no Try again. A text the user typed that is not in the source yet, or
+    whose write failed, is not one a script changed: ask by
+    `Tools::source_print`, again after the writes. Where a script does change the text, the style and attributes are
+    still edited, but not the HTML, and the element is not deleted (`Manual::whole`). Its own source, not its text,
+    says which one it is (`Override::scripted`).
     - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "steady", "refocused", "nostep", "uploadfocus",
-      "leftplace", "small", "made", "counted"), `tests/typing_reads.rs` (scan),
+      "leftplace", "small", "made", "counted", "retyped"), `tests/typing_reads.rs` (scan),
       `../od-ui-studio/src/preview_tools.rs::the_last_texts_of_a_page_that_went_are_written_once`,
       `::a_load_stays_edited_once_the_mode_is_off`
 19. Edit mode writes to the element pressed, or to none (#704). The bridge names an element of the source by its place in

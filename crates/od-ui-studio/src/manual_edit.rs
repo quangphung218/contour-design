@@ -954,24 +954,38 @@ impl StudioCtx {
         };
         m.read_seq.update_value(|n| *n = n.wrapping_add(1));
         let seq = m.read_seq.get_value();
-        let req = SourceElementRequest {
-            file,
-            selector: i.selector.clone(),
-            expect_tag: Some(i.tag.clone()),
-            expect_text: Some(i.text.clone()),
-            page: Some(self.tools.page_tag()),
-            place_only: false,
-        };
         let shown = i.clone();
+        let path = format!("{}/source-element", self.base());
         self.tasks.spawn(async move {
-            let res = api::post::<_, SourceElementResponse>(
-                &format!("{}/source-element", self.base()),
-                &req,
-            )
-            .await;
-            if m.read_seq.try_get_value() != Some(seq) {
-                return;
-            }
+            let mut waited = false;
+            let (req, res) = loop {
+                let Some(text) = self.tools.source_print(&file, &shown.selector, &shown.text)
+                else {
+                    return;
+                };
+                let req = SourceElementRequest {
+                    file: file.clone(),
+                    selector: shown.selector.clone(),
+                    expect_tag: Some(shown.tag.clone()),
+                    expect_text: Some(text),
+                    page: Some(self.tools.page_tag()),
+                    place_only: false,
+                };
+                let res = api::post::<_, SourceElementResponse>(&path, &req).await;
+                if m.read_seq.try_get_value() != Some(seq) {
+                    return;
+                }
+                // The user may have typed that text, and its write is on its
+                // way: no script did, so it is read again after that.
+                if waited || !res.as_ref().is_ok_and(|el| el.text_by_script) {
+                    break (req, res);
+                }
+                waited = true;
+                self.tools.write_turn().ready().await;
+                if m.read_seq.try_get_value() != Some(seq) {
+                    return;
+                }
+            };
             let res = res.map_err(|e| {
                 if not_in_source(&e) {
                     // The page types in it no more; a text already being
