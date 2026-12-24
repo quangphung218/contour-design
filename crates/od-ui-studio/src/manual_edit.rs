@@ -16,7 +16,7 @@ use super::studio::StudioCtx;
 use super::tasks::live;
 use crate::i18n::{T, t, tf};
 use crate::manual_model::{self as mm, History, Kind, Step};
-use crate::preview_bridge::{self as pb, Inspected, Layer, Override};
+use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override};
 use leptos::prelude::*;
 use od_contracts::{
     ElementPlace, ErrorCode, FollowedPlace, RestoreVersionRequest, RestoreVersionResponse,
@@ -81,27 +81,51 @@ fn quote(text: &str) -> String {
     out
 }
 
+/// `request`, after which element it is about when others on the page read
+/// the same (#707).
+fn with_which(alike: Option<&Alike>, request: &str) -> String {
+    let Some(Alike { n, of, near }) = alike else {
+        return request.to_owned();
+    };
+    let (n, of) = (n.to_string(), of.to_string());
+    let which = if near.trim().is_empty() {
+        tf(T::AskAiWhich, &[&n, &of])
+    } else {
+        tf(T::AskAiWhichNear, &[&n, &of, &quote(near)])
+    };
+    format!("{which} {request}")
+}
+
 /// What "Ask the AI" puts in the composer for the text `was` of `file`:
 /// with the text typed (`now`) a whole request, else one to complete.
-pub(super) fn ask_for_text(file: &str, was: &str, now: Option<&str>) -> String {
-    match now {
+pub(super) fn ask_for_text(
+    file: &str,
+    was: &str,
+    now: Option<&str>,
+    alike: Option<&Alike>,
+) -> String {
+    let request = match now {
         Some(now) => tf(T::AskAiTextTo, &[file, &quote(was), now.trim()]),
         None => format!("{} ", tf(T::AskAiText, &[file, &quote(was)])),
-    }
+    };
+    with_which(alike, &request)
 }
 
 /// The same for the element `i` of `file`: by its text, else by its path.
 fn ask_for_element(file: &str, i: &Inspected) -> String {
     if i.text_only {
-        return ask_for_text(file, &i.text, None);
+        return ask_for_text(file, &i.text, None, i.alike.as_ref());
     }
     let what = if i.text.trim().is_empty() {
-        i.selector.clone()
+        // Without the mark of an element that a script made.
+        let path = i.selector.split(":not([data-od-").next();
+        path.unwrap_or_default().to_owned()
     } else {
         quote(&i.text)
     };
     let element = format!("<{}> {what}", i.tag);
-    format!("{} ", tf(T::AskAiElement, &[file, &element]))
+    let request = format!("{} ", tf(T::AskAiElement, &[file, &element]));
+    with_which(i.alike.as_ref(), &request)
 }
 
 /// The edit panel's state, kept in [`super::preview_tools::Tools`].
@@ -551,7 +575,10 @@ impl Manual {
                 }
             }
             self.element.update(|e| {
-                if let Some(Ok(el)) = e {
+                // The source keeps its own while a script changes the page's.
+                if let Some(Ok(el)) = e
+                    && !el.text_by_script
+                {
                     el.text = mm::one_line(text);
                 }
             });
@@ -710,10 +737,22 @@ impl Manual {
             .with_untracked(|el| el.as_ref()?.as_ref().ok()?.place)
     }
 
-    /// The picked element is one the source does not have.
-    pub(super) fn picked_not_in_source(self) -> bool {
-        self.element
-            .with_untracked(|el| matches!(el, Some(Err(Unread::NotInSource(_)))))
+    /// The panel says that no text can be typed in the picked element: the
+    /// source does not have it, or a script changes its text.
+    pub(super) fn picked_by_script(self) -> bool {
+        self.element.with_untracked(|el| match el {
+            Some(Ok(el)) => el.text_by_script,
+            Some(Err(why)) => matches!(why, Unread::NotInSource(_)),
+            None => false,
+        })
+    }
+
+    /// `selector` is the element picked, read, and a script changes its text.
+    pub(super) fn scripted(self, selector: &str) -> bool {
+        self.in_fields(true, selector)
+            && self
+                .element
+                .with_untracked(|el| matches!(el, Some(Ok(el)) if el.text_by_script))
     }
 
     /// A change is typed, and `el` is not the element it was typed for.
@@ -924,7 +963,12 @@ impl StudioCtx {
             // A read again of the same source (a reload, a key claimed)
             // keeps what the user typed; a changed element refills.
             if let Ok(el) = &res {
-                self.tools.place_styles(&req.selector, el.place);
+                self.tools
+                    .place_styles(&req.selector, el.place, el.text_by_script);
+                if el.text_by_script {
+                    // Its text is not typed in; all else can be changed.
+                    bridge::post_main(&pb::not_in_source(&req.selector));
+                }
             }
             if !res.as_ref().is_ok_and(|el| m.only_moved(el)) {
                 if let Ok(el) = &res {
@@ -1560,28 +1604,20 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                 Some(Err(Unread::Failed(e))) => view! { <p class="error-text small" role="alert" data-testid="manual-read-error">{e}</p> }.into_any(),
                 Some(Err(Unread::NotInSource(i))) => {
                     let words = if i.text_only { T::NotByHandText } else { T::NotByHandElement };
-                    view! {
-                        <div class="manual-not-in-source" role="alert" data-testid="manual-not-in-source">
-                            <p class="small">{t(words)}</p>
-                            <button class="btn small" data-testid="manual-ask-ai" on:click=move |_| {
-                                if let Some(file) = ctx.active_untracked() {
-                                    ctx.ask_ai(&ask_for_element(&file, &i));
-                                }
-                            }>
-                                {t(T::AskTheAi)}
-                            </button>
-                        </div>
-                    }
-                    .into_any()
+                    not_by_hand(ctx, words, *i).into_any()
                 }
                 Some(Ok(el)) => {
                     let tag = el.tag.clone();
                     let path = m.selected.get_untracked();
+                    // As the page shows it, not as the source has it.
+                    let shown = ctx.tools.inspected.get_untracked().filter(|i| Some(&i.selector) == path.as_ref());
+                    let by_script = shown.filter(|i| el.text_by_script && (i.text_only || el.text_only));
                     view! {
                     <section class="manual-section" data-testid="manual-element" data-tag=tag.clone()>
                         <header class="manual-section-head">
                             <strong class="mono" title=path>{format!("<{tag}>")}</strong>
                         </header>
+                        {by_script.map(|i| not_by_hand(ctx, T::NotByHandText, Inspected { text_only: true, ..i }))}
                         <div class="segmented small manual-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Edit)>
                             {tab_button(Tab::Style, T::ManualTabStyle, "manual-tab-style")}
                             {tab_button(Tab::Content, T::ManualTabContent, "manual-tab-content")}
@@ -1628,6 +1664,23 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
     }
 }
 
+/// `words`: why the element `i` cannot be changed by hand (#692, #705), and
+/// a button that asks the AI for it.
+fn not_by_hand(ctx: StudioCtx, words: T, i: Inspected) -> impl IntoView {
+    view! {
+        <div class="manual-not-in-source" role="alert" data-testid="manual-not-in-source">
+            <p class="small">{t(words)}</p>
+            <button class="btn small" data-testid="manual-ask-ai" on:click=move |_| {
+                if let Some(file) = ctx.active_untracked() {
+                    ctx.ask_ai(&ask_for_element(&file, &i));
+                }
+            }>
+                {t(T::AskTheAi)}
+            </button>
+        </div>
+    }
+}
+
 fn field(
     label: T,
     value: RwSignal<String>,
@@ -1658,6 +1711,8 @@ fn field(
 fn ContentTab(ctx: StudioCtx, el: SourceElementResponse) -> impl IntoView {
     let m = ctx.tools.manual;
     let kind = Kind::of(&el.tag, el.text_only);
+    // Not one a script changes: the page would not show what is typed.
+    let by_hand = el.text_only && !el.text_by_script;
     let upload = NodeRef::<leptos::html::Input>::new();
     let picked = move |_| {
         let Some(input) = upload.get() else { return };
@@ -1668,9 +1723,11 @@ fn ContentTab(ctx: StudioCtx, el: SourceElementResponse) -> impl IntoView {
         }
     };
     let body = match kind {
-        Kind::Text => field(T::ManualText, m.text, "manual-text", Some(4)).into_any(),
+        Kind::Text => by_hand
+            .then(|| field(T::ManualText, m.text, "manual-text", Some(4)))
+            .into_any(),
         Kind::Link => view! {
-            {el.text_only.then(|| field(T::ManualText, m.text, "manual-text", Some(2)))}
+            {by_hand.then(|| field(T::ManualText, m.text, "manual-text", Some(2)))}
             {field(T::ManualHref, m.href, "manual-href", None)}
         }
         .into_any(),
@@ -1689,7 +1746,7 @@ fn ContentTab(ctx: StudioCtx, el: SourceElementResponse) -> impl IntoView {
     view! {
         <div class="manual-tab" role="tabpanel">
             {body}
-            {(kind != Kind::Container).then(|| view! {
+            {(kind != Kind::Container && (kind != Kind::Text || by_hand)).then(|| view! {
                 <div class="row end">
                     <button class="btn small primary" data-testid="manual-apply-content" disabled=move || m.busy.get() || m.doubt.get()
                         on:click=move |_| ctx.manual_save_content()>
@@ -1846,6 +1903,7 @@ mod forget_tests {
             outer_html: "<p class=\"lead\">was</p>".to_owned(),
             text: "was".to_owned(),
             text_only: true,
+            text_by_script: false,
             place: None,
         }
     }
@@ -1870,14 +1928,14 @@ mod forget_tests {
         use super::{QUOTE_CHARS, ask_for_element, ask_for_text};
         use crate::preview_bridge::Inspected;
         assert_eq!(
-            ask_for_text("a.html", "Lotus\n  tea", None),
+            ask_for_text("a.html", "Lotus\n  tea", None, None),
             "In a.html, change the text “Lotus tea” to: "
         );
         assert_eq!(
-            ask_for_text("a.html", "Lotus", Some(" Rose ")),
+            ask_for_text("a.html", "Lotus", Some(" Rose "), None),
             "In a.html, change the text “Lotus” to “Rose”."
         );
-        let long = ask_for_text("a.html", &"é".repeat(QUOTE_CHARS + 1), None);
+        let long = ask_for_text("a.html", &"é".repeat(QUOTE_CHARS + 1), None, None);
         assert!(
             long.contains(&format!("{}…”", "é".repeat(QUOTE_CHARS))),
             "{long}"
@@ -1901,6 +1959,43 @@ mod forget_tests {
         assert_eq!(
             ask_for_element("a.html", &i),
             "In a.html, change the text “Lotus Jasmine” to: "
+        );
+    }
+
+    /// #707: of several that read the same, the request says which one.
+    #[test]
+    fn a_request_to_the_ai_tells_elements_that_read_the_same_apart() {
+        use super::{ask_for_element, ask_for_text};
+        use crate::preview_bridge::{Alike, Inspected};
+        let buy = |n, near: &str| Inspected {
+            text: "Buy".into(),
+            text_only: true,
+            alike: Some(Alike {
+                n,
+                of: 2,
+                near: near.into(),
+            }),
+            ..Inspected::default()
+        };
+        assert_eq!(
+            ask_for_element("a.html", &buy(2, " Jasmine\n tea")),
+            "2 elements on the page read the same. I mean number 2, near “Jasmine tea”. \
+             In a.html, change the text “Buy” to: "
+        );
+        assert_eq!(
+            ask_for_text("a.html", "Buy", Some("Get"), buy(1, "").alike.as_ref()),
+            "2 elements on the page read the same. I mean number 1. \
+             In a.html, change the text “Buy” to “Get”."
+        );
+        // One that a script made: its path, without the mark.
+        let shot = Inspected {
+            selector: "html > img:nth-of-type(2):not([data-od-made])".into(),
+            tag: "img".into(),
+            ..Inspected::default()
+        };
+        assert_eq!(
+            ask_for_element("a.html", &shot),
+            "In a.html, change this element (<img> html > img:nth-of-type(2)): "
         );
     }
 

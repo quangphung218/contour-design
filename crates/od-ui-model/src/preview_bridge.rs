@@ -79,6 +79,21 @@ pub struct Inspected {
     pub overrides: BTreeMap<String, String>,
     #[serde(default)]
     pub text_only: bool,
+    /// Which one it is, when others on the page read the same.
+    #[serde(default)]
+    pub alike: Option<Alike>,
+}
+
+/// One of several elements of the page that read the same (#707).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Alike {
+    /// Its number among them, from 1, in page order.
+    pub n: u32,
+    pub of: u32,
+    /// A text near it and near no other of them, such as the heading of its
+    /// card; empty when there is none.
+    #[serde(default)]
+    pub near: String,
 }
 
 /// One inline style override, as set in the preview, with the tag and
@@ -97,6 +112,10 @@ pub struct Override {
     /// while that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<od_contracts::ElementPlace>,
+    /// A script of the page changes its text (#705): `text` does not say
+    /// which element it is. Its `place` is known, and its own source tells.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scripted: bool,
 }
 
 /// An unsaved override `od:inspect-replay` could not put back: its element
@@ -125,11 +144,16 @@ pub struct TextEdit {
     pub key: Option<String>,
     pub selector: String,
     #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
     pub before: String,
     pub text: String,
     /// The file the host named when it turned edit mode on.
     #[serde(default)]
     pub doc: Option<String>,
+    /// Which one it was, when others read the same before the edit.
+    #[serde(default)]
+    pub alike: Option<Alike>,
     /// What the elements with an override around this one read before the
     /// edit, and now.
     #[serde(default)]
@@ -687,6 +711,7 @@ mod tests {
             Some(BridgeMsg::TextEdit(TextEdit {
                 key: None,
                 selector: "h1".into(),
+                tag: "h1".into(),
                 before: "A".into(),
                 text: "B".into(),
                 doc: Some("a.html".into()),

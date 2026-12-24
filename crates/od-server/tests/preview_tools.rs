@@ -205,6 +205,49 @@ async fn an_element_the_source_does_not_have_has_its_own_code() {
     assert_eq!(refused(post("source-element", body).await), "CONFLICT");
     let edit = json!({"selector": changed, "text": "Newer", "expectText": "New"});
     assert_eq!(refused(post("source-edits", edits(edit)).await), "CONFLICT");
+    // The page shown is this file: only a script can have changed it (#705).
+    // Its text is not written; all else of it can be.
+    let (_, el) = post("source-element", read(changed.clone(), "Old", None)).await;
+    assert!(el["textByScript"].is_null(), "{el}");
+    let tag = {
+        let edit = json!({"selector": at("h1:nth-of-type(1)"), "text": "Store"});
+        let (status, done) = post("source-edits", edits(edit)).await;
+        assert_eq!(status, 200, "{done}");
+        done["tag"].as_str().unwrap().to_owned()
+    };
+    let (status, el) = post(
+        "source-element",
+        read(changed.clone(), "New", Some(tag.as_str())),
+    )
+    .await;
+    assert_eq!(status, 200, "{el}");
+    assert_eq!(
+        (&el["textByScript"], &el["text"]),
+        (&json!(true), &json!("Old"))
+    );
+    let mut body = edits(json!({"selector": changed, "text": "Newer", "expectText": "New"}));
+    body["page"] = json!(tag);
+    assert_eq!(
+        refused(post("source-edits", body).await),
+        "ELEMENT_NOT_IN_SOURCE"
+    );
+    // One the bridge knows a script made, whatever the file is by now.
+    let made = at("p:nth-of-type(1):not([data-od-made])");
+    for page in [None, Some("another"), Some(tag.as_str())] {
+        let body = read(made.clone(), "10 USD", page);
+        assert_eq!(
+            refused(post("source-element", body).await),
+            "ELEMENT_NOT_IN_SOURCE",
+            "{page:?}"
+        );
+        let mut body = edits(json!({"selector": made, "text": "1", "expectText": "10 USD"}));
+        body["page"] = json!(page);
+        assert_eq!(
+            refused(post("source-edits", body).await),
+            "ELEMENT_NOT_IN_SOURCE",
+            "{page:?}"
+        );
+    }
     // The page shown is not this file any more: an agent took it out.
     let second = at("p:nth-of-type(2)");
     let (_, el) = post("source-element", read(second.clone(), "10 USD", None)).await;

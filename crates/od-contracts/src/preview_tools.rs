@@ -205,7 +205,8 @@ pub struct SourceEdit {
     /// have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_tag: Option<String>,
-    /// The element's place when the user started the change. A source
+    /// The element's place when the user started the change. With no
+    /// `expect_text` its own source must be the same. A source
     /// where another element reads the same is written only when this says
     /// it is the same element; an element named by its `data-od-id` needs
     /// none.
@@ -369,6 +370,11 @@ pub struct SourceElementResponse {
     pub text: String,
     /// No child elements: its text can be edited in place.
     pub text_only: bool,
+    /// The file is the page the preview shows, and the element reads
+    /// otherwise there: a script of the page changes its text (#705), so a
+    /// text written here would not show. All else of it can be edited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_by_script: bool,
     /// None when the file is not [`SourceElementRequest::page`] any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<ElementPlace>,

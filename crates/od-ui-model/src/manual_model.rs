@@ -598,6 +598,7 @@ mod tests {
             outer_html: "<p>Fresh</p>".into(),
             text: "Fresh".into(),
             text_only: true,
+            text_by_script: false,
             place: None,
         }
     }
@@ -640,6 +641,7 @@ mod tests {
             outer_html: html.into(),
             text: text.into(),
             text_only: true,
+            text_by_script: false,
             place: None,
         }
     }
@@ -906,6 +908,7 @@ mod tests {
             outer_html: format!("<{tag} {attrs:?}>{text}</{tag}>"),
             text: text.into(),
             text_only: true,
+            text_by_script: false,
             place: None,
         };
         let book = |el: &SourceElementResponse| {
@@ -968,6 +971,7 @@ mod tests {
             outer_html: format!("<a {attrs:?}>{text}</a>"),
             text: text.into(),
             text_only: true,
+            text_by_script: false,
             ..SourceElementResponse::default()
         };
         let old = el(&[("href", "a.html")], "Old");
@@ -1009,6 +1013,7 @@ mod tests {
             tag: "p".into(),
             text: "Old".into(),
             text_only: true,
+            text_by_script: false,
             ..element("x", None)
         };
         let mut book = DraftBook::default();

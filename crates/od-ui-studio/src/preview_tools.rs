@@ -216,6 +216,9 @@ struct Typing {
 pub struct Around {
     before: Vec<pb::Print>,
     after: Vec<pb::Print>,
+    /// Which one of those that read the same an edited element was, by its
+    /// selector.
+    alike: Vec<(String, pb::Alike)>,
 }
 
 impl Around {
@@ -223,7 +226,17 @@ impl Around {
         Self {
             before: e.prints_before.clone(),
             after: e.prints.clone(),
+            alike: e
+                .alike
+                .iter()
+                .map(|a| (e.selector.clone(), a.clone()))
+                .collect(),
         }
+    }
+
+    fn which(&self, selector: &str) -> Option<&pb::Alike> {
+        let one = self.alike.iter().find(|(of, _)| of == selector);
+        one.map(|(_, alike)| alike)
     }
 }
 
@@ -312,7 +325,7 @@ enum Found {
     #[default]
     Unknown,
     At(ElementPlace),
-    /// That source does not have it (#692).
+    /// That source does not have it (#692), or not its text (#705).
     NotInSource,
 }
 
@@ -352,17 +365,34 @@ struct Mark {
 /// How many marks are kept: a text typed is written soon after.
 const MARKS: usize = 16;
 
-/// Where `selector` of `file` is in the source, if that is still the source
-/// `page` (the one the frame shows).
-async fn read_place(base: &str, page: &str, file: &str, selector: &str) -> Found {
-    let req = SourceElementRequest {
+/// Asks for the element `selector` of `file` in the source `page`. A read
+/// always says what the page shows, its `tag` and `text`: without them the
+/// daemon cannot tell an element that a script made again (#704).
+fn place_request(
+    page: &str,
+    file: &str,
+    selector: &str,
+    tag: &str,
+    text: &str,
+) -> SourceElementRequest {
+    SourceElementRequest {
         file: file.to_owned(),
         selector: selector.to_owned(),
+        expect_tag: (!tag.is_empty()).then(|| tag.to_owned()),
+        expect_text: Some(text.to_owned()),
         page: Some(page.to_owned()),
-        ..SourceElementRequest::default()
-    };
+    }
+}
+
+/// Where the element that `edit` types in, whose text in the source is
+/// `text`, is in that source, if it is still `page` (the one the frame
+/// shows).
+async fn read_place(base: &str, page: &str, file: &str, edit: &pb::TextEdit, text: &str) -> Found {
+    let req = place_request(page, file, &edit.selector, &edit.tag, text);
     let path = format!("{base}/source-element");
     match api::post::<_, SourceElementResponse>(&path, &req).await {
+        // A script changes its text: there is none to write over.
+        Ok(el) if el.text_by_script => Found::NotInSource,
         Ok(el) => el.place.map_or(Found::Unknown, Found::At),
         Err(e) if super::manual_edit::not_in_source(&e) => Found::NotInSource,
         Err(_) => Found::Unknown,
@@ -391,18 +421,15 @@ async fn place_overrides(base: &str, page: &str, file: &str, overrides: &[Overri
             continue;
         }
         seen.push(&o.selector);
-        // One the source does not have is the frame's to refuse.
-        let req = SourceElementRequest {
-            file: file.to_owned(),
-            selector: o.selector.clone(),
-            page: Some(page.to_owned()),
-            ..SourceElementRequest::default()
-        };
+        let req = place_request(page, file, &o.selector, &o.tag, &o.text);
         let path = format!("{base}/source-element");
-        let Ok(el) = api::post::<_, SourceElementResponse>(&path, &req).await else {
-            continue;
-        };
-        out.land(o, el.place);
+        match api::post::<_, SourceElementResponse>(&path, &req).await {
+            Ok(el) => out.land(o, el.place),
+            // The frame's to refuse.
+            Err(e) if super::manual_edit::not_in_source(&e) => {}
+            // The file is newer than the page and reads otherwise there.
+            Err(_) => out.land(o, None),
+        }
     }
     out
 }
@@ -410,7 +437,9 @@ async fn place_overrides(base: &str, page: &str, file: &str, overrides: &[Overri
 impl Placed {
     /// `now` is where the source has the element at the path of `o`.
     fn land(&mut self, o: &Override, now: Option<ElementPlace>) {
-        let same = ElementPlace::same_element(o.place.as_ref(), now.as_ref());
+        // No text tells one that a script changes: its own source does.
+        let own = !o.scripted || o.place.map(|was| was.own) == now.map(|now| now.own);
+        let same = own && ElementPlace::same_element(o.place.as_ref(), now.as_ref());
         match now {
             Some(now) if same => {
                 self.at.insert(o.selector.clone(), now);
@@ -471,6 +500,7 @@ fn retried(failed: &[FailedText], file: &str) -> (Vec<SourceEdit>, Around) {
         .map(|f| {
             around.before.extend(f.around.before.iter().cloned());
             around.after.extend(f.around.after.iter().cloned());
+            around.alike.extend(f.around.alike.iter().cloned());
             f.edit()
         })
         .collect();
@@ -641,13 +671,14 @@ impl Tools {
 
     /// The source says where `selector` is: the styles tried on it before
     /// that was known go there.
-    pub(super) fn place_styles(self, selector: &str, place: Option<ElementPlace>) {
+    pub(super) fn place_styles(self, selector: &str, place: Option<ElementPlace>, scripted: bool) {
         let waits = |o: &Override| o.selector == selector && o.place.is_none();
         if place.is_some() && self.overrides.with_untracked(|l| l.iter().any(waits)) {
             self.overrides.update(|l| {
-                l.iter_mut()
-                    .filter(|o| waits(o))
-                    .for_each(|o| o.place = place)
+                l.iter_mut().filter(|o| waits(o)).for_each(|o| {
+                    o.place = place;
+                    o.scripted = scripted;
+                });
             });
         }
     }
@@ -868,7 +899,8 @@ fn anchored(selector: &str) -> bool {
 
 /// Groups overrides into one style edit per element, which the source
 /// takes only if its element has the tag and text the preview showed (the
-/// tag alone for an element anchored by its `data-od-id`).
+/// tag alone for an element anchored by its `data-od-id`, the tag and its own
+/// source for one whose text a script changes).
 pub fn style_edits(overrides: &[Override]) -> Vec<SourceEdit> {
     let mut by_selector: BTreeMap<&str, (&Override, BTreeMap<String, Option<String>>)> =
         BTreeMap::new();
@@ -885,7 +917,8 @@ pub fn style_edits(overrides: &[Override]) -> Vec<SourceEdit> {
             selector: selector.to_owned(),
             style,
             expect_tag: (!first.tag.is_empty()).then(|| first.tag.clone()),
-            expect_text: (!first.tag.is_empty() && !anchored(selector)).then(|| first.text.clone()),
+            expect_text: (!first.tag.is_empty() && !anchored(selector) && !first.scripted)
+                .then(|| first.text.clone()),
             expect_place: first.place,
             ..SourceEdit::default()
         })
@@ -1114,7 +1147,7 @@ async fn write_early_text(
             let found = match (place, marked) {
                 (Some(place), _) => Found::At(place),
                 (None, Some(found)) => found,
-                (None, None) => read_place(base, &page, &file, &e.selector).await,
+                (None, None) => read_place(base, &page, &file, &e, &before).await,
             };
             let req = SourceEditRequest {
                 held: ctx.held_places(&file),
@@ -1231,13 +1264,15 @@ impl StudioCtx {
         if was == Some(Tool::Edit) && tool != Some(Tool::Edit) {
             self.manual_deselect();
         }
+        bridge::post_main(&Tool::select_mode(tool, self.comment_mode.get_untracked()));
+        let doc = self.active_untracked();
+        bridge::post_main(&pb::edit_mode(tool == Some(Tool::Edit), doc.as_deref()));
+        // After the mode: the bridge reads the paths it asks for as edit
+        // mode names elements.
         if tool == Some(Tool::Edit) {
             self.tools.edited.set_value(true);
             self.enter_edit();
         }
-        bridge::post_main(&Tool::select_mode(tool, self.comment_mode.get_untracked()));
-        let doc = self.active_untracked();
-        bridge::post_main(&pb::edit_mode(tool == Some(Tool::Edit), doc.as_deref()));
     }
 
     /// Leaves any tool for comment mode (which owns selection then).
@@ -1443,10 +1478,10 @@ impl StudioCtx {
                     tools.page.set_value(page);
                     let began = tools.typing.with_untracked(|t| {
                         let e = &t.as_ref()?.edit;
-                        Some((e.doc.clone()?, e.selector.clone()))
+                        Some((e.doc.clone()?, e.clone()))
                     });
-                    if let Some((file, selector)) = began {
-                        self.mark_typing(file, selector);
+                    if let Some((file, edit)) = began {
+                        self.mark_typing(file, edit);
                     }
                     let waits = tools.key_waits.try_update_value(std::mem::take);
                     waits.into_iter().flatten().for_each(std::task::Waker::wake);
@@ -1559,11 +1594,12 @@ impl StudioCtx {
         });
     }
 
-    /// A text begins to be typed in `selector`: where it is in the source
+    /// A text begins to be typed (`edit`): where its element is in the source
     /// now, read in the order of the writes, so the ones before are done
     /// and the write of this text finds it.
-    fn mark_typing(self, file: String, selector: String) {
+    fn mark_typing(self, file: String, edit: pb::TextEdit) {
         let tools = self.tools;
+        let selector = edit.selector.clone();
         // The panel read it at the first click of the double one, if it had
         // the time; a write of the file since then changes nothing to that.
         let known = tools.manual.place_of(&selector);
@@ -1584,8 +1620,12 @@ impl StudioCtx {
         let work = async move {
             turn.ready().await;
             // `None`: the Studio is gone.
+            // After a write that failed, the page's text is the one typed then.
             if let Some(page) = tools.page.try_get_value()
-                && let read = read_place(&base, &page, &file, &selector).await
+                && let Some((text, _)) = tools
+                    .failed_text
+                    .try_with_untracked(|f| source_text(f, &file, &edit))
+                && let read = read_place(&base, &page, &file, &edit, &text).await
                 && read != Found::Unknown
             {
                 place.set(read);
@@ -1657,11 +1697,11 @@ impl StudioCtx {
                 }
             }
             // An image, or a box of other elements: Content has the fields,
-            // or says where its markup is. One the source does not have has
-            // no fields: the panel says so already.
+            // or says where its markup is. For one that a script made, or
+            // whose text it changes, the panel says so already.
             BridgeMsg::TextRefused => {
                 if tools.tool.get_untracked() == Some(Tool::Edit)
-                    && !tools.manual.picked_not_in_source()
+                    && !tools.manual.picked_by_script()
                 {
                     tools.manual.tab.set(super::manual_edit::Tab::Content);
                 }
@@ -1742,7 +1782,7 @@ impl StudioCtx {
                 && began
                 && let Some(file) = edit.doc.clone()
             {
-                self.mark_typing(file, edit.selector.clone());
+                self.mark_typing(file, edit.clone());
             }
         }
     }
@@ -1945,6 +1985,7 @@ impl StudioCtx {
         };
         bridge::post_main(&pb::inspect_set(selector, prop, value));
         let known = self.tools.manual.place_of(selector);
+        let scripted = known.is_some() && self.tools.manual.scripted(selector);
         self.tools.overrides.update(|list| {
             // The styles tried on it before were checked at each load.
             let place = list
@@ -1959,6 +2000,7 @@ impl StudioCtx {
                 value: value.to_owned(),
                 tag: el.tag,
                 text: el.text,
+                scripted,
                 place,
             });
         });
@@ -2534,7 +2576,7 @@ fn failed_line(ctx: StudioCtx, f: FailedText) -> impl IntoView {
         let dropped = f.clone();
         view! {
             <button class="btn small" data-testid="text-edit-ask-ai" on:click=move |_| {
-                ctx.ask_ai(&super::manual_edit::ask_for_text(&f.file, &f.before, Some(&f.text)));
+                ctx.ask_ai(&super::manual_edit::ask_for_text(&f.file, &f.before, Some(&f.text), f.around.which(&f.selector)));
                 ctx.discard_text_of(&f.file, &f.selector);
             }>{t(T::AskTheAi)}</button>
             <button class="btn small ghost" data-testid="text-edit-discard"
@@ -3541,6 +3583,7 @@ mod tests {
             tag: s.into(),
             text: format!("{s} text"),
             place: None,
+            scripted: false,
         };
         let edits = style_edits(&[
             o("h1", "color", "red"),
@@ -3658,6 +3701,7 @@ mod tests {
             let around = Around {
                 before: print("Hello world"),
                 after: print("Hi world"),
+                ..Around::default()
             };
             let req = |file: &str| SourceEditRequest {
                 file: file.into(),
@@ -3703,6 +3747,7 @@ mod tests {
             tag: "h1".into(),
             text: text.into(),
             place: None,
+            scripted: false,
         }
     }
 
@@ -3759,6 +3804,34 @@ mod tests {
         );
         let edits = style_edits(&[tried(Some(was))]);
         assert_eq!(edits[0].expect_place, Some(was));
+    }
+
+    /// #705: a text that a script changes does not say which element a style
+    /// was tried on. The element's own source does.
+    #[test]
+    fn a_style_on_a_text_a_script_changes_goes_by_the_source() {
+        let was = ElementPlace {
+            twin: false,
+            ..at(1, 2, 3)
+        };
+        let tried = Override {
+            scripted: true,
+            place: Some(was),
+            ..ov("body > p:nth-of-type(2)", "color", "1.250")
+        };
+        let edits = style_edits(std::slice::from_ref(&tried));
+        assert_eq!(edits[0].expect_text, None, "the page's, not the source's");
+        assert_eq!(edits[0].expect_tag.as_deref(), Some("h1"));
+        assert_eq!(edits[0].expect_place, Some(was));
+        let land = |now| {
+            let mut placed = Placed::default();
+            placed.land(&tried, now);
+            (placed.at.len(), placed.gone.len(), placed.wait.len())
+        };
+        let moved = ElementPlace { before: 8, ..was };
+        assert_eq!(land(Some(moved)), (1, 0, 0));
+        assert_eq!(land(Some(ElementPlace { own: 7, ..was })), (0, 1, 0));
+        assert_eq!(land(None), (0, 0, 1), "older than the file: later");
     }
 
     /// An Undo while the page still loads: the page does not say how the

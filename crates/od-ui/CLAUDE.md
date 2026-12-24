@@ -114,11 +114,22 @@ those tests' doc comments.
     Undo reads them first too (`manual_history`).
     Source writes and undos go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
     A failed write shows above what scrolls in the panel, and nothing may move Apply when a field loses the focus.
-    An element the source does not have (`ErrorCode::ElementNotInSource`, #692) is not typed in: the panel tells the
-    bridge (`od:not-in-source`) once the first click was answered. Text typed before that is kept, with no Try again.
-    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "refocused", "small", "made"),
+    An element the source does not have (`ErrorCode::ElementNotInSource`, #692), or whose text a script changes
+    (`text_by_script`, #705), is not typed in: the panel tells the bridge (`od:not-in-source`) once the first click was
+    answered. Text typed before that is kept, with no Try again. The style of the second is still edited; its own
+    source, not its text, says which one it is (`Override::scripted`).
+    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "refocused", "small", "made", "counted"),
       `../od-ui-studio/src/preview_tools.rs::the_last_texts_of_a_page_that_went_are_written_once`,
       `::a_load_stays_edited_once_the_mode_is_off`
+19. Edit mode writes to the element pressed, or to none (#704). The bridge names an element of the source by its place in
+    the source, from the marks the daemon puts on it (`../od-preview/src/source_marks.rs`), never by its place in the page;
+    `:not([data-od-made])` and `:not([data-od-remade])` end the name of one that a script made. Pass a name on as it
+    is. A read or write of a remade one sends its tag and text. Post `edit_mode` before a message that holds such a
+    name: the bridge reads names by its mode.
+    - `../od-preview/src/source_patch.rs::an_element_a_script_made_is_never_written`,
+      `::an_element_whose_text_a_script_changes_takes_a_style`,
+      `../od-ui-studio/src/preview_tools.rs::a_style_on_a_text_a_script_changes_goes_by_the_source`;
+      e2e `e2e/edit.e2e.mjs` ("scripts", "unmarked", "counted", "rebuiltlate", "doubled", "reentered", "which")
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.

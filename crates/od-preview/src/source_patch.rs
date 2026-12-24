@@ -10,6 +10,10 @@
 //! when that element is text-only. Anything else is refused rather than
 //! guessed.
 //!
+//! The bridge names an element of the source by its path in the source, also
+//! once scripts moved it (`source_marks`). One that is not of the source has
+//! a path that ends in [`MADE`] or [`REMADE`].
+//!
 //! Manual edit adds attribute changes, a replacement for the element's
 //! whole HTML and removal. Those two splice the source at the element's
 //! exact byte span (start tag to end tag), so the rest stays byte-identical
@@ -37,6 +41,13 @@ const ANCHOR_ATTR: &str = "data-od-id";
 const UNRENDERED_TAGS: [&str; 10] = [
     "html", "head", "body", "script", "style", "template", "noscript", "meta", "link", "title",
 ];
+/// Ends the bridge's path of an element a script of the page made: no path of
+/// the source names it, whatever is there.
+const MADE: &str = ":not([data-od-made])";
+/// The same for one that a script made where the page had an element of the
+/// source, which is gone: it stands for that one if it reads the same and
+/// nothing else in the source does.
+const REMADE: &str = ":not([data-od-remade])";
 /// A style edit's `expect_text` shorter than the element's text must be at
 /// least this long to count as its start (the bridge caps what it sends).
 const MIN_TEXT_PREFIX: usize = 64;
@@ -161,6 +172,16 @@ fn apply_edit(html: &str, edit: &SourceEdit) -> Result<String, PatchError> {
     rewrite(html, &target.selector, edit, target.chunks > 0)
 }
 
+/// `found`, a text of the source, is the `expected` one. The page sends only
+/// the start of a long text, which is enough unless the text itself is
+/// written (`whole`).
+fn reads_as(found: &str, expected: &str, whole: bool) -> bool {
+    let expected = normalize(expected);
+    let starts =
+        !whole && expected.chars().count() >= MIN_TEXT_PREFIX && found.starts_with(&expected);
+    found == expected || starts
+}
+
 /// The one source element `selector` names, checked against the tag and
 /// text the preview showed. `whole_text`: the text must match whole, not
 /// just its start.
@@ -171,27 +192,50 @@ fn checked_target(
     expect_text: Option<&str>,
     whole_text: bool,
 ) -> Result<Target, PatchError> {
+    let by_script = || PatchError::NotFound(selector.trim().to_owned());
+    if is_made(selector) {
+        return Err(by_script());
+    }
+    let remade = selector.trim().ends_with(REMADE);
     let target = locate(html, selector)?;
+    if remade {
+        let reads_same =
+            expect_text.is_some_and(|text| reads_as(&read_text(&target), text, whole_text));
+        let same_tag = expect_tag.is_none_or(|tag| target.tag.eq_ignore_ascii_case(tag.trim()));
+        if !reads_same || !same_tag || place(html, &target)?.twin {
+            return Err(by_script());
+        }
+        return Ok(target);
+    }
     if let Some(expected) = expect_tag
         && !target.tag.eq_ignore_ascii_case(expected.trim())
     {
         return Err(PatchError::TagMismatch { found: target.tag });
     }
     if let Some(expected) = expect_text {
-        let found = normalize(&decode_entities(&target.text));
-        let expected = normalize(expected);
-        let starts = !whole_text
-            && expected.chars().count() >= MIN_TEXT_PREFIX
-            && found.starts_with(&expected);
-        if found != expected && !starts {
+        let found = read_text(&target);
+        if !reads_as(&found, expected, whole_text) {
             return Err(PatchError::TextMismatch { found });
         }
     }
     Ok(target)
 }
 
+/// Whether `selector` names an element that a script of the page made.
+#[must_use]
+pub fn is_made(selector: &str) -> bool {
+    selector.trim().ends_with(MADE)
+}
+
+/// The text of `target` as the page shows it with no script.
+fn read_text(target: &Target) -> String {
+    normalize(&decode_entities(&target.text))
+}
+
 /// One element as the source has it (manual edit reads it before showing
-/// its attributes and HTML).
+/// its attributes and HTML). `shown`: `html` is the page the preview shows,
+/// so an element that reads otherwise there is still this one, and a script
+/// of the page changed its text (#705).
 ///
 /// # Errors
 /// As [`apply_edits`] for a selector that does not name exactly one
@@ -201,8 +245,16 @@ pub fn read_element(
     selector: &str,
     expect_tag: Option<&str>,
     expect_text: Option<&str>,
+    shown: bool,
 ) -> Result<SourceElementResponse, PatchError> {
-    let target = checked_target(html, selector, expect_tag, expect_text, false)?;
+    let (target, text_by_script) =
+        match checked_target(html, selector, expect_tag, expect_text, false) {
+            Err(PatchError::TextMismatch { .. }) if shown => (
+                checked_target(html, selector, expect_tag, None, false)?,
+                true,
+            ),
+            found => (found?, false),
+        };
     let (start, end) = span(html, &target.selector)?;
     let attributes = RefCell::new(Vec::new());
     {
@@ -223,11 +275,12 @@ pub fn read_element(
     let place = place(html, &target)?;
     Ok(SourceElementResponse {
         place: Some(place),
-        text: normalize(&decode_entities(&target.text)),
+        text: read_text(&target),
         tag: target.tag,
         attributes: attributes.into_inner(),
         outer_html: html[start..end].to_owned(),
         text_only,
+        text_by_script,
     })
 }
 
@@ -262,7 +315,7 @@ fn whole_span(html: &str, target: &Target) -> Result<(usize, usize), PatchError>
 /// Where the one element `target` names is in the source.
 fn place(html: &str, target: &Target) -> Result<ElementPlace, PatchError> {
     let (start, end) = whole_span(html, target)?;
-    let text = normalize(&decode_entities(&target.text));
+    let text = read_text(target);
     let twin = texts_of(html, &target.tag)?
         .iter()
         .filter(|(at, _)| *at != start)
@@ -317,6 +370,7 @@ pub fn follow_places(
         let was = place(before, &target).ok()?;
         let (start, _) = whole_span(before, &target).ok()?;
         if replaced.is_some_and(|(from, to)| from < start && start < to)
+            || h.place.own != was.own
             || !ElementPlace::same_element(Some(&h.place), Some(&was))
         {
             return None;
@@ -455,7 +509,9 @@ fn check_place(html: &str, edit: &SourceEdit) -> Result<(), PatchError> {
         return Ok(());
     }
     let now = place(html, &locate(html, &edit.selector)?)?;
-    if ElementPlace::same_element(edit.expect_place.as_ref(), Some(&now)) {
+    // With no text to tell it by (a script changes it), its own source does.
+    let own = edit.expect_text.is_some() || edit.expect_place.is_none_or(|was| was.own == now.own);
+    if own && ElementPlace::same_element(edit.expect_place.as_ref(), Some(&now)) {
         Ok(())
     } else {
         Err(PatchError::Moved)
@@ -944,7 +1000,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn read_place(html: &str, path: &str) -> ElementPlace {
-        read_element(html, path, None, None).unwrap().place.unwrap()
+        read_element(html, path, None, None, false)
+            .unwrap()
+            .place
+            .unwrap()
     }
 
     /// #666: tag and text do not tell two elements that read the same.
@@ -1387,7 +1446,7 @@ mod tests {
             let selector = page.selector(&path);
             let mark = page.at(&path).mark;
             let start = source(&page);
-            let el = read_element(&start, &selector, None, None).unwrap();
+            let el = read_element(&start, &selector, None, None, false).unwrap();
             let mut place = el.place.unwrap();
             if !place.twin {
                 continue;
@@ -1403,7 +1462,7 @@ mod tests {
                 };
                 let html = source(&page);
                 let at = page.selector(&other);
-                let el = read_element(&html, &at, None, None).unwrap();
+                let el = read_element(&html, &at, None, None, false).unwrap();
                 let removes = dice.below(3) == 0;
                 if !removes && (!el.text_only || el.tag == "img") {
                     continue;
@@ -1994,7 +2053,7 @@ mod tests {
 
     #[test]
     fn reads_one_element_from_the_source() {
-        let el = read_element(PAGE, H1, Some("h1"), Some("Tea & cake")).unwrap();
+        let el = read_element(PAGE, H1, Some("h1"), Some("Tea & cake"), false).unwrap();
         assert_eq!(el.tag, "h1");
         assert_eq!(
             el.attributes,
@@ -2015,14 +2074,14 @@ mod tests {
         );
         assert_eq!(el.text, "Tea & cake");
         assert!(el.text_only);
-        let hero = read_element(PAGE, HERO, None, None).unwrap();
+        let hero = read_element(PAGE, HERO, None, None, false).unwrap();
         assert_eq!(
             hero.outer_html,
             "<section data-od-id=\"hero\"><h2>Hero</h2></section>"
         );
         assert!(!hero.text_only);
         assert!(matches!(
-            read_element(PAGE, H1, None, Some("Other")),
+            read_element(PAGE, H1, None, Some("Other"), false),
             Err(PatchError::TextMismatch { .. })
         ));
     }
@@ -2033,5 +2092,110 @@ mod tests {
             decode_entities("a &amp; b &#x41;&#66; &lt;&nbsp;&bogus; &"),
             "a & b AB <\u{a0}&bogus; &"
         );
+    }
+
+    /// #704: a path the bridge marks as a script's names nothing of the
+    /// source, though an element there has that path, tag and text.
+    #[test]
+    fn an_element_a_script_made_is_never_written() {
+        let page = "<body><div><b>Sen</b><button>Buy</button></div>\
+            <div><b>Tea</b><button>Buy</button></div><p>Only</p></body>";
+        let at = |step: &str, end: &str| format!("html > body:nth-of-type(1) > {step}{end}");
+        let button = "div:nth-of-type(1) > button:nth-of-type(1)";
+        let only = "p:nth-of-type(1)";
+        let refused = |selector: &str, tag: &str, text: Option<&str>| {
+            let missing = PatchError::NotFound(selector.to_owned());
+            let read = read_element(page, selector, Some(tag), text, true);
+            assert_eq!(read, Err(missing), "{selector} {text:?}");
+            for (style, new) in [(None, Some("New")), (Some("red"), None)] {
+                let edit = SourceEdit {
+                    selector: selector.to_owned(),
+                    style: style
+                        .map(|v| ("color".to_owned(), Some(v.to_owned())))
+                        .into_iter()
+                        .collect(),
+                    text: new.map(str::to_owned),
+                    expect_tag: Some(tag.to_owned()),
+                    expect_text: text.map(str::to_owned),
+                    ..SourceEdit::default()
+                };
+                let wrote = apply_edits(page, &[edit]);
+                assert_eq!(wrote, Err(PatchError::NotFound(selector.to_owned())));
+            }
+        };
+        refused(&at(button, MADE), "button", Some("Buy"));
+        refused(&at(only, MADE), "p", Some("Only"));
+        // Made where one of the source was: only when it can be no other.
+        refused(&at(button, REMADE), "button", Some("Buy"));
+        refused(&at(only, REMADE), "p", Some("Other"));
+        refused(&at(only, REMADE), "h2", Some("Only"));
+        refused(&at(only, REMADE), "p", None);
+        // The page sends the start of a long text.
+        let long = "Green tea ".repeat(20);
+        let start = long.chars().take(160).collect::<String>();
+        let paragraph = page.replace("Only", long.trim());
+        let read =
+            |text: &str| read_element(&paragraph, &at(only, REMADE), Some("p"), Some(text), true);
+        assert!(read(&start).is_ok());
+        assert!(read(&start.replace("Green", "Black")).is_err());
+        let el = read_element(page, &at(only, REMADE), Some("p"), Some("Only"), true).unwrap();
+        assert!(!el.text_by_script);
+        let edit = text_edit(&at(only, REMADE), "New", Some("Only"));
+        assert!(apply_edits(page, &[edit]).unwrap().contains("<p>New</p>"));
+    }
+
+    /// #705: the page shown is this file, so an element that reads otherwise
+    /// there is this one, changed by a script. Its style is written while its
+    /// own source stays the same.
+    #[test]
+    fn an_element_whose_text_a_script_changes_takes_a_style() {
+        let page = "<body><p>0</p><p>0</p></body>";
+        let at = "html > body:nth-of-type(1) > p:nth-of-type(2)";
+        let read = |shown| read_element(page, at, Some("p"), Some("1.250"), shown);
+        assert!(matches!(read(false), Err(PatchError::TextMismatch { .. })));
+        let el = read(true).unwrap();
+        assert!(el.text_by_script && el.text == "0");
+        let tag = read_element(page, at, Some("h1"), Some("1.250"), true);
+        assert!(matches!(tag, Err(PatchError::TagMismatch { .. })));
+        let edit = SourceEdit {
+            expect_tag: Some("p".to_owned()),
+            expect_place: el.place,
+            ..style_edit(at, &[("color", Some("red"))])
+        };
+        let styled = apply_edits(page, std::slice::from_ref(&edit)).unwrap();
+        assert_eq!(styled, "<body><p>0</p><p style=\"color: red\">0</p></body>");
+        // A write elsewhere takes its place along, but not one that another
+        // element took by then.
+        let before = "<body><h1>Tea</h1><p>0</p></body>";
+        let path = "html > body:nth-of-type(1) > p:nth-of-type(1)";
+        let title = style_edit(
+            "html > body:nth-of-type(1) > h1:nth-of-type(1)",
+            &[("color", Some("red"))],
+        );
+        let after = apply_edits(before, std::slice::from_ref(&title)).unwrap();
+        let place = read_element(before, path, None, None, true)
+            .unwrap()
+            .place
+            .unwrap();
+        let held = |place| HeldPlace {
+            selector: path.to_owned(),
+            place,
+        };
+        let gone = ElementPlace {
+            own: place.own ^ 1,
+            ..place
+        };
+        let followed = follow_places(before, &after, &[title], &[held(place), held(gone)]);
+        assert_eq!(followed.iter().map(|f| f.was).collect::<Vec<_>>(), [place]);
+        // Another element there, also one that no other reads like.
+        for other in [
+            "<body><p>0</p><p>9</p></body>",
+            "<body><p>0</p><p class=a>0</p></body>",
+        ] {
+            assert_eq!(
+                apply_edits(other, std::slice::from_ref(&edit)),
+                Err(PatchError::Moved)
+            );
+        }
     }
 }

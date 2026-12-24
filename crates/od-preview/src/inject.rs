@@ -241,7 +241,9 @@ fn inject_base_at(head: &[u8], tag: &str) -> Vec<u8> {
     out
 }
 
-fn payload(base_href: Option<&str>, edit_key: Option<&str>) -> String {
+/// `marked`: the page's elements carry their numbers
+/// ([`crate::source_marks`]), which the bridge takes off.
+fn payload(base_href: Option<&str>, edit_key: Option<&str>, marked: bool) -> String {
     let mut out = String::with_capacity(BRIDGE_JS.len() + ANCHOR_JS.len() + 128);
     if let Some(href) = base_href {
         out.push_str(&live_base_tag(href));
@@ -251,7 +253,7 @@ fn payload(base_href: Option<&str>, edit_key: Option<&str>) -> String {
         Some(key) => {
             out.push_str("<script data-od-bridge data-od-key=\"");
             out.push_str(&escape_attr(key));
-            out.push_str("\">");
+            out.push_str(if marked { "\" data-od-marks>" } else { "\">" });
         }
         None => out.push_str("<script data-od-bridge>"),
     }
@@ -331,7 +333,10 @@ pub fn inject_bridge_keyed(
         Some(href) if !has_authored_base(html)? => Some(href),
         _ => None,
     };
-    let payload = payload(base_href, edit_key);
+    // Only a load that can be edited needs to know its source.
+    let marked = edit_key.and_then(|_| crate::source_marks::mark_elements(html));
+    let html = marked.as_deref().unwrap_or(html);
+    let payload = payload(base_href, edit_key, marked.is_some());
     let at = prolog_end(html);
     let mut out = Vec::with_capacity(html.len() + payload.len());
     out.extend_from_slice(&html[..at]);
@@ -350,7 +355,7 @@ pub fn inject_compare(html: &[u8]) -> Result<Vec<u8>, InjectError> {
     if html.len() > MAX_INJECT_BYTES {
         return Err(InjectError::TooLarge(html.len()));
     }
-    let mut payload = payload(None, None);
+    let mut payload = payload(None, None, false);
     payload.push_str("<script data-od-compare>");
     payload.push_str(COMPARE_JS);
     payload.push_str("</script>");
@@ -552,7 +557,7 @@ mod tests {
             String::from_utf8(inject_bridge_keyed(b"<head></head>", None, Some("k\"1")).unwrap())
                 .unwrap();
         assert!(
-            out.starts_with("<script data-od-bridge data-od-key=\"k&quot;1\">"),
+            out.starts_with("<script data-od-bridge data-od-key=\"k&quot;1\" data-od-marks>"),
             "{out:.80}"
         );
     }
