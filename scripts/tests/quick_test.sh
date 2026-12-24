@@ -39,7 +39,7 @@ expect "a crate's own Cargo.toml selects that crate" "od-cli od-export od-render
 expect "a prefix of a crate name is not that crate" "" crates/od-ui-extra/x.rs
 
 # --ci: what CI's test job runs for a pull request (ci.yml).
-# expect_ci NAME WANT FILE…: the four lines, joined by " | ".
+# expect_ci NAME WANT FILE…: the three lines, joined by " | ".
 expect_ci() {
   local name="$1" want="$2" got
   shift 2
@@ -48,27 +48,27 @@ expect_ci() {
 }
 guards="od-store:name_key od-store:list_files_sites od-server:it:cors_sites od-server:it:reference_downloads od-mcp:stdio_entry od-server:it:docs_point_to_real_tests"
 expect_ci "ci: od-ui pulls in only the crates whose UI scans read it, not od-store" \
-  "packages=od-ui od-ui-core od-ui-model | doc-packages=od-ui od-ui-core od-ui-model | guards=$guards | macos-packages=od-ui od-ui-core od-ui-model" crates/od-ui/src/app.rs
-expect_ci "ci: od-contracts pulls in every crate that depends on it, however far (od-desktop); macOS only the direct ones" \
-  "packages=od-cli od-content od-contracts od-desktop od-export od-mcp od-preview od-render-cdp od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio | doc-packages=od-cli od-content od-contracts od-export od-mcp od-preview od-render-cdp od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio | guards= | macos-packages=od-cli od-content od-contracts od-export od-mcp od-preview od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio" \
+  "packages=od-ui od-ui-core od-ui-model | doc-packages=od-ui od-ui-core od-ui-model | guards=$guards" crates/od-ui/src/app.rs
+expect_ci "ci: od-contracts pulls in every crate that depends on it, however far (od-desktop)" \
+  "packages=od-cli od-content od-contracts od-desktop od-export od-mcp od-preview od-render-cdp od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio | doc-packages=od-cli od-content od-contracts od-export od-mcp od-preview od-render-cdp od-runs od-runtime od-server od-store od-ui od-ui-core od-ui-library od-ui-model od-ui-studio | guards=" \
   crates/od-contracts/src/lib.rs
 expect_ci "ci: od-store reaches od-desktop through od-server" \
-  "packages=od-cli od-desktop od-mcp od-preview od-runtime od-server od-store | doc-packages=od-cli od-mcp od-preview od-runtime od-server od-store | guards= | macos-packages=od-cli od-desktop od-mcp od-preview od-runtime od-server od-store" \
+  "packages=od-cli od-desktop od-mcp od-preview od-runtime od-server od-store | doc-packages=od-cli od-mcp od-preview od-runtime od-server od-store | guards=" \
   crates/od-store/src/lib.rs
 expect_ci "ci: content selects the crates whose tests read it, not their dependents; no guard (no .rs)" \
-  "packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui-library od-ui-model | doc-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui-library od-ui-model | guards= | macos-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui-library od-ui-model" \
+  "packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui-library od-ui-model | doc-packages=od-cli od-content od-export od-preview od-render-cdp od-server od-ui-library od-ui-model | guards=" \
   content/skills/a/SKILL.md
 expect_ci "ci: the desktop app has no library: no doc tests; the source guards run" \
-  "packages=od-desktop | doc-packages= | guards=$guards | macos-packages=od-desktop" apps/desktop/src/main.rs
+  "packages=od-desktop | doc-packages= | guards=$guards" apps/desktop/src/main.rs
 expect_ci "ci: a guard already in the list is not run twice" \
-  "packages=od-cli od-desktop od-server | doc-packages=od-cli od-server | guards=od-store:name_key od-store:list_files_sites od-mcp:stdio_entry | macos-packages=od-cli od-desktop od-server" \
+  "packages=od-cli od-desktop od-server | doc-packages=od-cli od-server | guards=od-store:name_key od-store:list_files_sites od-mcp:stdio_entry" \
   crates/od-server/src/lib.rs
 expect_ci "ci: a README selects od-runtime, whose test reads it, not its dependents" \
-  "packages=od-runtime | doc-packages=od-runtime | guards= | macos-packages=od-runtime" README.md
+  "packages=od-runtime | doc-packages=od-runtime | guards=" README.md
 expect_ci "ci: the workflow and scripts select no crate" \
-  "packages= | doc-packages= | guards= | macos-packages=" .github/workflows/ci.yml scripts/quick.sh Makefile
-expect_ci "ci: Cargo.lock selects every crate" "packages=* | doc-packages=* | guards= | macos-packages=*" Cargo.lock crates/od-ui/src/app.rs
-expect_ci "ci: the nextest config selects every crate" "packages=* | doc-packages=* | guards= | macos-packages=*" .config/nextest.toml
+  "packages= | doc-packages= | guards=" .github/workflows/ci.yml scripts/quick.sh Makefile
+expect_ci "ci: Cargo.lock selects every crate" "packages=* | doc-packages=* | guards=" Cargo.lock crates/od-ui/src/app.rs
+expect_ci "ci: the nextest config selects every crate" "packages=* | doc-packages=* | guards=" .config/nextest.toml
 # Without cargo, --ci fails (CI then runs everything) instead of printing an empty list.
 if PATH="/usr/bin:/bin" CARGO_HOME=/nonexistent RUSTUP_HOME=/nonexistent "$script" --ci crates/od-ui/src/app.rs > /dev/null 2>&1; then
   echo "FAIL ci: --ci fails when cargo cannot read the workspace"; failures=$((failures + 1))

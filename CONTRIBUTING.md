@@ -149,8 +149,8 @@ docs(docs): translate the spec to english
   `main` directly.
 - CI must pass these checks: lint, Linux and Windows tests, e2e, cargo-deny,
   docs links, and commit messages.
-- CI on pull requests does not run on macOS. macOS runs at release time or on
-  a manual run. Thus **`make ci` on macOS is the main gate** for macOS. Say in
+- CI on pull requests does not run on macOS. macOS runs every night, at release
+  time, or on a manual run. Thus **`make ci` on macOS is the main gate** for macOS. Say in
   the pull request that it passed.
 - A reviewer compares the diff with the spec and decisions. If the change is
   visible, the reviewer runs it. The reviewer asks for tests for every new

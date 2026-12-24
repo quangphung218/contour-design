@@ -288,7 +288,7 @@ Use this table to select a check:
 | `make quick` | after each change while you work | fmt, then clippy and tests of the crates you changed and the workspace crates that depend on them directly; aim: under 4 minutes |
 | `make check` | before you ask for review, and before every push | every crate: fmt, clippy, all tests, script tests, licences |
 | `make e2e` | you changed the UI (`crates/od-ui`), the daemon's HTTP API, the preview bridge or content the UI shows | Playwright, about 13 minutes |
-| `make ci` | before review on macOS, where pull request CI runs only a light test job | everything CI runs, in its order |
+| `make ci` | before review on macOS, where pull request CI runs no job | everything CI runs, in its order |
 | `make mutants-diff` | before you push a new guard (a lock, a check, a flag), optional | cargo-mutants on your changed lines; slow, so not in the pre-push hook |
 
 `make quick` compares with `origin/main`, so run `git fetch` first. For
@@ -441,8 +441,8 @@ to open DevTools through LaunchServices under `make check` load. It took over
 30 s in 2 of 6 runs (4–7 s idle). On the GitHub macOS runners, it never opens
 DevTools.
 
-Instead, CI runs `chrome-macos` on pull requests that touch
-`crates/od-render-cdp` or `crates/od-cli`. This job checks:
+Instead, CI runs `chrome-macos` every night and for each tag. This job
+checks:
 
 1. The exports with the runner's Chrome as Homebrew left it. This Chrome is
    quarantined, so the exports use the child fallback.
@@ -542,10 +542,8 @@ and why.
 
 | Change | Jobs |
 |---|---|
-| code (anything below does not match) | fmt + clippy, MSRV, test (ubuntu-24.04), e2e, cargo-deny; plus the three below when they apply |
-| … on a pull request, that changes a crate (not the build) | + test (macos-15), light |
+| code (anything below does not match) | fmt + clippy, MSRV, test (ubuntu-24.04), e2e, cargo-deny; plus the one below when it applies |
 | … that reaches Windows | + test (windows-2025) |
-| … that reaches Chrome on macOS | + Chrome on macOS (LaunchServices) |
 | version bump only | none: `changed paths` itself checks the diff is only what `make version` writes |
 | docs only | none (docs.yml checks the links) |
 
@@ -564,8 +562,7 @@ This table shows which paths pull in which job, and why:
 | `apps/desktop/**`, `crates/od-job/**`, `crates/od-term/**`, `crates/od-runtime/src/{detect,login_path,process,engine}.rs` | Windows tests | what the Windows job is for: the desktop shell, the Job Object, the PTY, agent lookup through `.cmd` shims and the registry Path |
 | any `.rs` file with `#[cfg(…)]`, `cfg!(…)` or `#[cfg_attr(…)]` naming `windows` or `unix` (`not(windows)` too), or `target_os` / `target_family = "windows"`, before or after the change | Windows tests | code that branches on the platform; Linux builds only one branch |
 | `Cargo.toml`, `Cargo.lock`, `.cargo/**`, `rust-toolchain*`, any `build.rs`, `.config/nextest.toml` | Windows tests | the build itself |
-| `crates/od-render-cdp/**`, `crates/od-cli/**`, `Cargo.lock` | Chrome on macOS | how a render starts Chrome (LaunchServices exists only on macOS), the exports that use it, dependency bumps (chromiumoxide) |
-| `.github/workflows/ci.yml`, `scripts/ci-changes.sh` | both | the plan itself |
+| `.github/workflows/ci.yml`, `scripts/ci-changes.sh` | Windows tests | the plan itself |
 | `docs/**`, Markdown outside `content/`, `crates/`, `apps/`, `bridges/` | nothing | no build reads them; Markdown under those folders is content or fixtures that tests read, so it counts as code |
 | `CLAUDE.md` anywhere | nothing | notes for coding agents; no code reads them (the in-app guide `crates/od-ui/docs/` is included by od-ui, so it stays code) |
 
@@ -592,14 +589,13 @@ from `make ui-dist-stub` and is marked `dist/.stub`, and `make ui-dist`
 builds over it. `main` builds the real bundle. The e2e job builds the UI
 itself, and clippy for wasm checks it.
 
-A pull request that changes a crate also gets a light `test (macos-15)` job.
-This job shows a test that is red only on macOS before the tag
-(v0.2.0-beta.85 could not publish). It runs nextest for the changed crates
-and their direct dependents only (`macos-packages` in `quick.sh --ci`, as
-`make quick` selects). It does not run the script tests, doc tests, or source
-guards. A change to the build runs every crate (about 50 minutes on macOS),
-so it leaves macOS to the nightly and the tag. The job starts from the Rust
-cache of the nightly, which the macOS job saves even when a test fails.
+No macOS job runs on a pull request or on a push to `main`. GitHub often has
+no free macOS runner, and then the job ends with no result and blocks the
+merge. From 14 to 24 December 2026 this made 63 of 227 pull request runs red.
+The nightly and the tag run `test (macos-15)` and `Chrome on macOS`. A
+release does not go out while one of them is red. If you change code that
+runs only on macOS, run `make check` on a Mac before you push. To run the
+macOS jobs on a branch, start the CI workflow from the Actions tab.
 
 A version bump is version-only when the diff holds nothing but these
 changes:
