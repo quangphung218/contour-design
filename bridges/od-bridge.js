@@ -259,6 +259,9 @@
   var ACTIVE_CLASSES = ['active', 'is-active', 'current', 'is-current', 'present'];
   var KEY_CODES = { ArrowRight: 39, ArrowLeft: 37, Home: 36, End: 35 };
   var STEP_TIMEOUT_MS = 700;
+  // The same for an arrow in a deck that arrows are known to move, before it
+  // is pressed again. A deck ignores keys for less than this after a move.
+  var LATE_MS = 1000;
   // The shortest waits for an arrow, and for Home or End, where a key may be
   // pressed again before STEP_TIMEOUT_MS (`drive`). Home and End are short, so that a deck busy with its last
   // move is more likely to hear them next than the arrow.
@@ -280,6 +283,8 @@
   // `locks`, it ignored a key and heard the same key later; `still`, by kind
   // of key and `did.what`, a key did that alone in STEP_TIMEOUT_MS.
   var keyed = { hears: false, tried: {}, speed: {}, locks: false, still: {} };
+  // When the deck last moved, or got a key that may keep it busy.
+  var movedAt = 0;
   var driving = 0;
   // `od:slide` commands move the deck one after the other: `moving` is the
   // one doing so, `moves` those that wait, `owed` those to answer once the
@@ -430,6 +435,7 @@
     if (!list.length) return;
     var active = activeIndex(list);
     if (!force && active === lastReported) return;
+    if (active !== lastReported) movedAt = Date.now();
     lastReported = active;
     post('od:slide-state', {
       protocolVersion: PROTOCOL_VERSION,
@@ -453,15 +459,21 @@
   }
 
   // Polls until `done(index)` says stop or the timeout passes. Timers, not
-  // animation frames: hidden frames throttle rAF to nothing.
+  // animation frames: hidden frames throttle rAF to nothing. `timeoutMs` may
+  // be a function. The time is up once two looks in a row say so: after the
+  // page was held up, this timer can come before one of the deck's that was
+  // due in time.
   function waitFor(predicate, timeoutMs, then) {
     var start = Date.now();
+    var up = false;
     (function tick() {
       var idx = activeIndex();
-      if (predicate(idx) || Date.now() - start > timeoutMs) {
+      var over = Date.now() - start > (typeof timeoutMs === 'function' ? timeoutMs() : timeoutMs);
+      if (predicate(idx) || (over && up)) {
         then(idx);
         return;
       }
+      up = over;
       later(tick, 16);
     })();
   }
@@ -562,9 +574,10 @@
       return changed ? 'aside' : 'silent';
     };
     waitFor(function (idx) {
-      if (idx !== cur || (moves.length && inSlide)) return true;
-      return Date.now() - start > limit(what());
-    }, STEP_TIMEOUT_MS, function (idx) {
+      return idx !== cur || (moves.length > 0 && inSlide);
+    }, function () {
+      return limit(what());
+    }, function (idx) {
       document.removeEventListener('scroll', onScroll, true);
       then(idx, { step: inSlide, aside: changed && taken && !inSlide, taken: taken, what: what(), ms: Date.now() - start });
     });
@@ -597,6 +610,9 @@
     var busy = false;
     // The kind of key that did nothing in full, until one works.
     var ignored = null;
+    // An arrow did nothing, and not because the deck was busy: it may still
+    // come, and one more would be a slide too far.
+    var held = false;
     // When Home and End got their time alone on a busy deck.
     var probed = 0;
     var closest = Infinity;
@@ -627,7 +643,7 @@
       var probing = false;
       if (edge && keyed.speed.arrow !== undefined && keyed.speed.edge === undefined) {
         if (busy && !oneStep && !keyed.noEdge) {
-          probed = probed || Date.now();
+          if (!probed) probed = quietSince = Date.now();
           probing = Date.now() - probed < BUSY_MS / 2;
           if (probing) {
             kind = 'edge';
@@ -637,10 +653,30 @@
             quiet = 0;
           }
         }
-        if ((oneStep || keyed.noEdge) && quiet < BUSY_MS / 2) kind = 'arrow';
+        if (oneStep || keyed.noEdge) kind = 'arrow';
       }
       var arrow = kind === 'arrow';
+      if (arrow && held) {
+        waitFor(function (idx) {
+          return idx !== cur;
+        }, (hears ? BUSY_MS : STEP_TIMEOUT_MS) - quiet, function (idx) {
+          left = 0;
+          if (idx === cur) {
+            press();
+            return;
+          }
+          held = false;
+          hears = keyed.hears = true;
+          movedAt = quietSince = Date.now();
+          if (oneStep) then();
+          else press();
+        });
+        return;
+      }
+      var idle = Date.now() - movedAt > LATE_MS;
+      if (!arrow) movedAt = Date.now();
       var speed = keyed.speed[kind];
+      var full = arrow && speed !== undefined ? LATE_MS : STEP_TIMEOUT_MS;
       // Home and End are known to work: on a busy deck they are pressed
       // alone for a while, not to walk it slide by slide.
       var alone = probing || (!arrow && speed !== undefined && quiet < BUSY_MS / 2);
@@ -653,8 +689,8 @@
           return alone ? ARROW_MS : EDGE_MS;
         }
         var shown = what === 'silent' ? keyed.locks : keyed.still[kind + ' ' + what];
-        if (oneStep || !shown || speed === undefined) return STEP_TIMEOUT_MS;
-        return Math.min(STEP_TIMEOUT_MS, Math.max(ARROW_MS, speed * 3));
+        if (oneStep || !shown || speed === undefined) return full;
+        return Math.min(full, Math.max(ARROW_MS, speed * 3));
       };
       left--;
       pressAndWait(arrow ? (target > cur ? 'ArrowRight' : 'ArrowLeft') : edge, limit, function (idx, did) {
@@ -665,7 +701,11 @@
           keyed.speed[kind] = Math.max(speed || 0, did.ms);
           keyed.locks = keyed.locks || ignored === kind;
           ignored = null;
-        } else if (did.ms >= STEP_TIMEOUT_MS) {
+          held = false;
+          movedAt = Date.now();
+        } else if (did.what === 'silent' && arrow && idle && !keyed.locks) {
+          held = true;
+        } else if (did.ms >= (arrow ? LATE_MS : STEP_TIMEOUT_MS)) {
           if (did.what === 'silent') ignored = kind;
           else if (did.what !== 'scroll') keyed.still[kind + ' ' + did.what] = true;
         }

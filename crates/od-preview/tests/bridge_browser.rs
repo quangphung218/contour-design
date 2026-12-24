@@ -131,6 +131,11 @@ const HOST: &str = r#"<!doctype html><html><head><style>html{overflow:hidden}bod
   };
 </script></body></html>"#;
 
+/// `cargo test` (CI on Windows) runs the tests of this file in one process,
+/// one per core, and each has a Chrome: five at once held each other up past
+/// [`STEP_LIMIT`] on a 4-core runner. nextest gives each test a process.
+static CHROMES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+
 struct Harness {
     browser: Browser,
     page: Page,
@@ -143,6 +148,8 @@ struct Harness {
     _profile: tempfile::TempDir,
     /// Holds the host page file.
     _host: tempfile::TempDir,
+    /// One of [`CHROMES`], dropped after the browser.
+    _turn: tokio::sync::SemaphorePermit<'static>,
 }
 
 /// The `file://` URL of `path` (absolute; on Windows `C:\…` gives `file:///C:/…`).
@@ -184,6 +191,7 @@ impl Harness {
             eprintln!("skipping: no Chrome and OD_SKIP_BROWSER_TESTS=1");
             return None;
         };
+        let turn = CHROMES.acquire().await.unwrap();
         let profile = tempfile::tempdir().unwrap();
         let mut config = BrowserConfig::builder();
         // Inside another sandbox (sandbox-exec) Chrome cannot start its own.
@@ -228,6 +236,7 @@ impl Harness {
             .await
             .unwrap();
         Some(Self {
+            _turn: turn,
             browser,
             page,
             chrome_pid,
@@ -1468,9 +1477,17 @@ async fn a_late_deck_stays_on_its_slide() {
                  else if (e.key === 'ArrowLeft') setTimeout(() => show((at + 6) % 7), LATE);";
     let ends = "if (e.key === 'End') setTimeout(() => show(6), LATE); \
                 else if (e.key === 'Home') setTimeout(() => show(0), LATE);";
+    // The page is held up past the bridge's wait, as on a loaded machine:
+    // the deck's timer was due before that wait was over.
+    let held_up = "setTimeout(() => { const t = Date.now(); while (Date.now() - t < 800); });";
     for (name, keys, late) in [
         ("late by 300 ms", round.to_owned(), "300"),
         ("End late by 600 ms", format!("{ends} {round}"), "600"),
+        (
+            "late and held up",
+            format!("{held_up} {ends} {round}"),
+            "600",
+        ),
     ] {
         let html = one_at_a_time(7, "", &keys.replace("LATE", late));
         h.load_deck(name, &html, 7).await;
@@ -1576,6 +1593,59 @@ async fn a_slide_named_overview_is_a_slide() {
         h.nav_all(
             name,
             &[(act("next"), 1), (act("next"), 2), (act("last"), 3)],
+        )
+        .await;
+    }
+    h.close().await;
+}
+
+/// A slide that takes longer to come than any wait before another key: one
+/// Next, or a thumbnail beside the slide shown, is still one arrow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_very_late_slide_takes_one_key() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    // The first moves are quick, so the deck is known to hear the arrows.
+    let keys = "const to = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!to) return; \
+                if (at < 2) show(at + to); else setTimeout(() => show(at + to), 1300);";
+    h.load_deck("very late", &one_at_a_time(8, "", keys), 8)
+        .await;
+    for (msg, want) in [
+        (act("next"), 1),
+        (act("next"), 2),
+        (act("next"), 3),
+        (go(4), 4),
+        (act("prev"), 3),
+    ] {
+        let since = h.msg_count().await;
+        h.nav_and_stay("very late", msg.clone(), want).await;
+        let keys = h.told("test:key", "key", since).await;
+        assert_eq!(keys.len(), 1, "very late: keys on {msg}: {keys:?}");
+    }
+    h.close().await;
+}
+
+/// Next goes one slide each time, right after the slide before came in: in
+/// a deck that ignores keys for 900 ms then, and in one that does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_next_is_one_slide_in_bundled_decks() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    for name in ["broadside", "8-bit-orbit"] {
+        let path = format!("html-ppt-zhangzara-{name}/example.html");
+        h.load_keyed(&template(&path), Some(name)).await;
+        h.deck_ready(10_000).await;
+        h.nav_all(
+            name,
+            &[
+                (act("next"), 1),
+                (act("next"), 2),
+                (act("next"), 3),
+                (act("prev"), 2),
+                (go(4), 4),
+            ],
         )
         .await;
     }
@@ -2337,9 +2407,19 @@ async fn bundled_decks_stay_decks() {
 const STOP_SHORT: [(&str, &str); 0] = [];
 
 /// Every bundled page that the bridge takes for a deck, starter templates
-/// included, goes to its last slide and back to the first (#694).
+/// included, goes to its last slide and back to the first (#694). Two tests
+/// with half of the pages each, so that no test has two Chromes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bundled_decks_reach_both_ends() {
+async fn bundled_decks_reach_both_ends_even() {
+    bundled_decks_reach_both_ends(0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bundled_decks_reach_both_ends_odd() {
+    bundled_decks_reach_both_ends(1).await;
+}
+
+async fn bundled_decks_reach_both_ends(half: usize) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../content")
         .canonicalize()
@@ -2364,16 +2444,16 @@ async fn bundled_decks_reach_both_ends() {
         }
     }
     pages.sort();
-    // Two at a time, each half in a Chrome of its own.
-    let (even, odd): (Vec<_>, Vec<_>) = pages.iter().enumerate().partition(|(i, _)| i % 2 == 0);
-    let (a, b) = tokio::join!(both_ends(&even), both_ends(&odd));
-    let (Some(a), Some(b)) = (a, b) else {
+    let pages: Vec<_> = pages
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i % 2 == half)
+        .collect();
+    let Some((decks, stopped)) = both_ends(&pages).await else {
         return;
     };
-    let decks = a.0 + b.0;
     eprintln!("{decks} decks of {} pages", pages.len());
-    assert!(decks > 60, "only {decks} decks found");
-    let stopped: Vec<_> = a.1.into_iter().chain(b.1).collect();
+    assert!(decks > 30, "only {decks} decks found");
     let known = |name: &str| STOP_SHORT.iter().any(|(k, _)| *k == name);
     let news: Vec<_> = stopped.iter().filter(|(name, _)| !known(name)).collect();
     assert!(news.is_empty(), "do not reach both ends: {news:#?}");
