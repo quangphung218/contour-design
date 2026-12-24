@@ -144,6 +144,12 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
       `tests/media.rs::a_film_whose_script_loads_a_file_is_never_reused`,
       `tests/export.rs::an_html_export_names_the_files_its_scripts_load`,
       `::an_html_export_holds_no_text_file_the_page_loads_and_names_it`
+    - A file the page uses and the project does not have stops no still export (#693): `x-od-absent-files` names it,
+      with what a script asked for in vain while the page rendered (`Scratch::naming_absent`). A film stops at a path
+      in its HTML or CSS that the project refuses (`Scratch::for_film`).
+      `tests/export.rs::every_still_export_names_the_files_the_project_does_not_have`,
+      `tests/export_chrome.rs::a_still_export_names_what_the_project_does_not_have`,
+      `tests/export.rs::a_refused_export_has_a_code_and_values_of_its_own`
 26. An API-key turn's request holds the pages it may replace as they are on the disk now, each once
     (`src/routes/byok_pages.rs`, #659): earlier versions leave the transcript, never the stored message. The files
     earlier answers wrote come from their `artifact-<n>` calls, never from the block's name (`about-us` wrote

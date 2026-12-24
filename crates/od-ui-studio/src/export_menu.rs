@@ -634,19 +634,20 @@ async fn run_export(
     project: &str,
     name: &str,
 ) -> Option<Result<String, String>> {
+    // What else the format has to say, and what the page uses and the
+    // project does not have (#693).
     let res = match format {
-        Format::Zip => {
-            api::get_bytes_with_header(
-                &format!("{base}/archive?maxBytes={UI_ZIP_MAX_BYTES}"),
-                od_contracts::left_out::HEADER,
-            )
-            .await
-        }
+        Format::Zip => api::get_bytes_with_header(
+            &format!("{base}/archive?maxBytes={UI_ZIP_MAX_BYTES}"),
+            od_contracts::left_out::HEADER,
+        )
+        .await
+        .map(|(b, left_out)| (b, [left_out, None])),
         Format::Markdown => {
             let path = file.unwrap_or_default();
             api::get_bytes(&format!("{base}/raw/{}", api::file_path(&path)))
                 .await
-                .map(|b| (b, None))
+                .map(|b| (b, [None, None]))
         }
         _ => {
             let kind = match format {
@@ -673,10 +674,11 @@ async fn run_export(
                 "html" => od_contracts::missing_files::HEADER,
                 _ => "x-od-audio-tracks",
             };
-            api::post_bytes_with_header(&format!("{base}/export/{kind}"), &body, header).await
+            let headers = [header, od_contracts::missing_files::ABSENT_HEADER];
+            api::post_bytes_with_headers(&format!("{base}/export/{kind}"), &body, headers).await
         }
     };
-    let (bytes, note_header) = match res {
+    let (bytes, [note_header, absent]) = match res {
         Ok(r) => r,
         Err(e) => return Some(Err(api::failure_with_ref(T::ExportFailed, &e))),
     };
@@ -701,8 +703,9 @@ async fn run_export(
                     .map_or_else(String::new, |n| format!(" · {n}")),
                 _ => audio_note(note_header.and_then(|n| n.trim().parse().ok())),
             };
+            let absent = absent_files_note(absent.as_deref());
             mark_exported(base).await;
-            Some(Ok(format!("{}{note}", tf(T::Exported, &[&saved]))))
+            Some(Ok(format!("{}{note}{absent}", tf(T::Exported, &[&saved]))))
         }
         Ok(None) => None,
         Err(e) => Some(Err(tf(T::ExportFailed, &[&e]))),
@@ -806,18 +809,30 @@ const MISSING_NAMED: usize = 3;
 /// export does not hold (#661): the
 /// [`od_contracts::missing_files::HEADER`] in words; nothing when absent.
 fn missing_files_note(header: Option<&str>) -> String {
+    files_note(T::ExportHtmlMissing, header)
+}
+
+/// What the export toast adds when the page uses files the project does not
+/// have (#693): the [`od_contracts::missing_files::ABSENT_HEADER`] in words;
+/// nothing when absent.
+fn absent_files_note(header: Option<&str>) -> String {
+    files_note(T::ExportAbsentFiles, header)
+}
+
+fn files_note(note: T, header: Option<&str>) -> String {
     use od_contracts::missing_files::MissingFiles;
     header
         .and_then(MissingFiles::parse)
         .map_or_else(String::new, |m| {
-            format!(" · {}", tf(T::ExportHtmlMissing, &[&m.list(MISSING_NAMED)]))
+            format!(" · {}", tf(note, &[&m.list(MISSING_NAMED)]))
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DesignMd, audio_note, design_md_state, missing_files_note, page_fit_note, toast_expired,
+        DesignMd, absent_files_note, audio_note, design_md_state, missing_files_note,
+        page_fit_note, toast_expired,
     };
     use od_contracts::{FileKind, ProjectFile};
 
@@ -919,6 +934,18 @@ mod tests {
         assert!(
             note.contains("img/tea.png, b.png, c.png +2") && note.contains("ZIP"),
             "{note}"
+        );
+    }
+
+    /// #693: no advice to export a ZIP, which would not have them either.
+    #[test]
+    fn an_export_names_the_files_the_project_does_not_have() {
+        assert_eq!(absent_files_note(None), "");
+        assert_eq!(absent_files_note(Some("garbage")), "");
+        let note = absent_files_note(Some("total=4; files=img/tea.png,b.png,c.png,d.png"));
+        assert_eq!(
+            note,
+            " · the page uses files that are not in the project: img/tea.png, b.png, c.png +1"
         );
     }
 

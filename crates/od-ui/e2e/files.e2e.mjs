@@ -861,9 +861,36 @@ try {
     async () => /files that are not in this HTML file: img\/menu\.png\. Export ZIP/.test(await page.getByTestId('export-status').textContent()),
     'the toast names the file missing',
   );
-  await write('index.html', pageBefore);
   await fetch(`${BASE}/api/projects/${pid}/files/img%2Fmenu.png`, { method: 'DELETE' });
   results.exportHtmlMissing = 'named';
+  // A picture the project does not have (#693): the file is made all the
+  // same, and the toast names the picture, with no advice to export a ZIP.
+  await write('index.html', '<!doctype html><h1 id="title">Tea shop</h1><img src="img/tea.png">');
+  assert.match(await tryExport('export-html', 'index.html'), /^download index\.html/);
+  await until(
+    async () => /files that are not in the project: img\/tea\.png/.test(await page.getByTestId('export-status').textContent()),
+    'the toast names the picture that is not there',
+  );
+  assert.doesNotMatch(await page.getByTestId('export-status').textContent(), /ZIP/);
+  // An image says it beside what it says of its size.
+  await page.route('**/export/image', (route) => route.fulfill({
+    status: 200,
+    headers: {
+      'content-type': 'image/png',
+      'content-disposition': 'attachment; filename="index.png"',
+      'x-od-page-fit': 'page=30379; scale=66',
+      'x-od-absent-files': 'total=1; files=img/tea.png',
+    },
+    body: Buffer.from('89504e470d0a1a0a', 'hex'),
+  }));
+  await tryExport('export-png', 'index.html');
+  await page.unroute('**/export/image');
+  await until(
+    async () => /scaled to 66% to fit.*not in the project: img\/tea\.png/.test(await page.getByTestId('export-status').textContent()),
+    'the toast of an image names the picture too',
+  );
+  await write('index.html', pageBefore);
+  results.exportAbsent = 'named';
   results.exportPptxEditable = await tryExport('export-pptx-editable', 'deck.html');
   results.exportPptxImages = await tryExport('export-pptx', 'deck.html');
   assert.ok(/download index\.webp|Chrome/.test(results.exportWebp), results.exportWebp);

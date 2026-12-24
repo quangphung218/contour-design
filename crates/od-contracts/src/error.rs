@@ -118,6 +118,20 @@ pub enum ErrorCode {
     /// MP4 export: the page waited for a file that did not load, and the
     /// film would miss it; `params.seconds`.
     FilmFileLate,
+    /// Export: a project file the page needs is there and cannot be read;
+    /// `params.name`.
+    ExportFileUnreadable,
+    /// Export: a page, stylesheet or script that is not UTF-8 text;
+    /// `params.name`.
+    ExportFileNotText,
+    /// Export: the page loads more files than allowed; `params.max`.
+    ExportTooManyFiles,
+    /// Export: the page with its files is larger than allowed;
+    /// `params.maxMb`.
+    ExportTooLarge,
+    /// Export: stylesheets that import each other in a circle;
+    /// `params.files`, in the order of the imports.
+    ExportStylesCircular,
 }
 
 /// Error payload: `{ "error": { "code": "...", "message": "...",

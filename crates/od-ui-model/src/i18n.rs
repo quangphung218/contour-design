@@ -270,6 +270,11 @@ messages! {
     ErrFilmFileTooLarge => "{0} is larger than {1} MB, and the film would miss it. Make the file smaller, then export again.", "{0} lớn hơn {1} MB nên video sẽ thiếu file này. Hãy giảm dung lượng file rồi xuất lại.";
     ErrFilmFileUnreadable => "{0} cannot be read, and the film would miss it. Check that the file opens and that you may read it, then export again.", "Không đọc được {0} nên video sẽ thiếu file này. Hãy kiểm tra file có mở được và có quyền đọc không, rồi xuất lại.";
     ErrFilmFileLate => "The page waited {0} s for a file that did not load, and the film would miss it. Export again. If it fails again, make the page’s pictures smaller.", "Trang chờ {0} giây mà một file vẫn chưa tải xong nên video sẽ thiếu file đó. Hãy xuất lại. Nếu vẫn lỗi, hãy giảm dung lượng ảnh trong trang.";
+    ErrExportFileUnreadable => "{0} cannot be read. Check that the file opens and that you may read it, then export again.", "Không đọc được {0}. Hãy kiểm tra file có mở được và có quyền đọc không, rồi xuất lại.";
+    ErrExportFileNotText => "{0} is not UTF-8 text. Save it as UTF-8, then export again.", "{0} không phải văn bản UTF-8. Hãy lưu file ở dạng UTF-8 rồi xuất lại.";
+    ErrExportTooManyFiles => "The page uses more than {0} files.", "Trang dùng hơn {0} file.";
+    ErrExportTooLarge => "The page and its files are larger than {0} MB together. Make its pictures and videos smaller, then export again.", "Tổng dung lượng trang và các file đi kèm lớn hơn {0} MB. Hãy giảm dung lượng ảnh và video rồi xuất lại.";
+    ErrExportStylesCircular => "These stylesheets import each other in a circle: {0}. Remove one of the imports, then export again.", "Các file CSS này import vòng qua nhau: {0}. Hãy bỏ một lệnh import rồi xuất lại.";
     ErrNotMotion => "This project is not a motion video, so it has no film to render. Make one with Motion on Home.", "Project này không phải video chuyển động nên không có gì để render. Hãy tạo project bằng Motion ở Trang chủ.";
     // What was not done, then why ({0}); an internal failure ends the
     // sentence with "Try again." instead (`api::failure`, QA-081).
@@ -1000,6 +1005,7 @@ messages! {
     ExportAudioTracks => "{0} audio tracks", "{0} track âm thanh";
     ExportImageScaled => "page is {0} px tall: image scaled to {1}% to fit", "trang cao {0} px: ảnh thu nhỏ còn {1}% cho vừa";
     ExportImageCut => "image cut at {0} px (page is {1} px): export PDF for the whole page", "ảnh bị cắt ở {0} px (trang cao {1} px): xuất PDF để có cả trang";
+    ExportAbsentFiles => "the page uses files that are not in the project: {0}", "trang dùng các file không có trong project: {0}";
     ExportHtmlMissing => "the page uses files that are not in this HTML file: {0}. Export ZIP to keep them", "trang dùng các file không nằm trong file HTML này: {0}. Xuất ZIP để giữ đủ file";
     NotInZip => "Not in the ZIP: {0}", "Không có trong ZIP: {0}";
     NotInCopy => "Not in the copy: {0}", "Không có trong bản sao: {0}";

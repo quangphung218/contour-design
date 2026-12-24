@@ -255,40 +255,194 @@ fn externals_are_listed_not_embedded() {
     assert_eq!(out.embedded, 16);
 }
 
-#[test]
-fn missing_dependency_fails_unless_lenient() {
-    let src = fixture().with(
-        "deck/index.html",
-        "text/html",
-        r#"<img src="nope.png"><img src="img/bg.png">"#,
-    );
-    match bundle(&src, &Options::default()) {
-        Err(StandaloneError::MissingDependency { dependency, chain }) => {
-            assert_eq!(dependency, "deck/nope.png");
-            assert_eq!(chain, ["deck/index.html"]);
+/// [`Mem`] that refuses `deck/out.*`, as a project does a link out of it,
+/// lets `deck/locked.*` be seen and not read, and has `deck/raced.*` gone
+/// between the two.
+struct Guarded(Mem);
+
+impl AssetSource for Guarded {
+    fn stat(&self, path: &str) -> std::io::Result<Option<AssetMeta>> {
+        if path.starts_with("deck/out.") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "path escapes the project",
+            ));
         }
-        other => panic!("expected missing dependency, got {other:?}"),
+        self.0.stat(path)
     }
-    let lenient = Options {
-        lenient: true,
-        ..Options::default()
-    };
-    let out = bundle(&src, &lenient).unwrap();
-    assert!(out.html.contains(r#"src="nope.png""#));
-    assert!(!out.html.contains(r#"src="img/bg.png""#));
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if path.starts_with("deck/locked.") {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        if path.starts_with("deck/raced.") {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        self.0.read(path)
+    }
 }
 
+/// #693: a file that is not there, wherever the page or a file of it loads
+/// it, takes nothing else from the page and is named; so is a path out of
+/// the project and one that the project refuses. The output has no local
+/// reference left; what feeds the renderer keeps a missing one as written.
 #[test]
-fn escaping_the_project_is_rejected() {
-    let src = Mem::default().with(
-        "deck/index.html",
-        "text/html",
-        r#"<img src="../../etc/passwd">"#,
+fn a_file_that_is_not_there_is_left_out_and_named() {
+    const SLOTS: [&str; 20] = [
+        r#"<img src="FILE.png">"#,
+        r#"<img srcset="FILE.png 1x, img/tea.png 2x">"#,
+        r#"<picture><source srcset="FILE.png"></picture>"#,
+        r#"<video poster="FILE.png"></video>"#,
+        r#"<video src="FILE.mp4"></video>"#,
+        r#"<link rel="icon" href="FILE.png">"#,
+        r#"<link rel="stylesheet" href="FILE.css">"#,
+        r#"<style>@import "FILE.css";</style>"#,
+        "<style>@font-face{font-family:X;src:url(FILE.woff2)}</style>",
+        r#"<p style="background:url(FILE.png)">"#,
+        r#"<link rel="stylesheet" href="by-url.css">"#,
+        r#"<link rel="stylesheet" href="by-import.css">"#,
+        r#"<object data="FILE.svg">instead</object>"#,
+        r#"<embed src="FILE.svg">"#,
+        r#"<iframe src="FILE.html"></iframe>"#,
+        r#"<iframe src="in.html"></iframe>"#,
+        r#"<script src="FILE.js"></script>"#,
+        r#"<script type="module" src="FILE.js"></script>"#,
+        r#"<script type="module">import "./FILE.js";</script>"#,
+        r#"<script type="module" src="by-import.js"></script>"#,
+    ];
+    let png = base64::engine::general_purpose::STANDARD.encode(PNG);
+    for slot in SLOTS {
+        // As written, as named, whether the source refuses it.
+        for (file, named, refused) in [
+            ("img/gone", "deck/img/gone.", false),
+            ("../../gone", "../../gone.", false),
+            ("out", "deck/out.", true),
+        ] {
+            let html = format!(
+                r#"<h1>Tea</h1><img src="img/tea.png">{}"#,
+                slot.replace("FILE", file)
+            );
+            let src = Guarded(
+                page(&html)
+                    .with(
+                        "deck/by-url.css",
+                        "text/css",
+                        format!("p{{background:url({file}.png)}}"),
+                    )
+                    .with(
+                        "deck/by-import.css",
+                        "text/css",
+                        format!("@import url({file}.css);"),
+                    )
+                    .with(
+                        "deck/in.html",
+                        "text/html",
+                        format!(r#"<p>in</p><img src="{file}.png">"#),
+                    )
+                    .with(
+                        "deck/by-import.js",
+                        "text/javascript",
+                        format!("import './{file}.js';"),
+                    ),
+            );
+            for lenient in [false, true] {
+                let what = format!("{slot} {file} lenient={lenient}");
+                let options = Options {
+                    lenient,
+                    ..Options::default()
+                };
+                let out = standalone::bundle("deck/index.html", &html, &src, &options)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(out.absent.len(), 1, "{what}: {:?}", out.absent);
+                let name = out.absent[0].trim_start_matches("./");
+                assert!(name.starts_with(named), "{what}: {name}");
+                assert_eq!(out.refused.is_some(), refused, "{what}");
+                assert_eq!(out.left_out, [""; 0], "{what}");
+                assert!(out.html.contains("<h1>Tea</h1>"), "{what}");
+                assert!(out.html.contains(&png), "{what}: {}", out.html);
+                if !lenient {
+                    assert_eq!(local_refs(&out.html), [""; 0], "{what}: {}", out.html);
+                } else if !file.starts_with("..") {
+                    assert!(!local_refs(&out.html).is_empty(), "{what}: {}", out.html);
+                }
+            }
+        }
+    }
+}
+
+/// A file that is not there fails to load, as in the preview, so the page
+/// shows what it holds for that case: `data:x` is no URL a browser loads,
+/// `data:,` is an empty file. A frame stays empty, and a `srcset` loses only
+/// that candidate.
+#[test]
+fn a_file_that_is_not_there_fails_to_load() {
+    for (slot, want) in [
+        (
+            r#"<object data="FILE.svg">instead</object>"#,
+            r#"<object data="data:x">instead</object>"#,
+        ),
+        (
+            r#"<script src="FILE.js" onerror="x()"></script>"#,
+            r#"<script src="data:x" onerror="x()"></script>"#,
+        ),
+        (
+            r#"<link rel="stylesheet" href="FILE.css" onerror="x()">"#,
+            r#"<link rel="stylesheet" href="data:x" onerror="x()">"#,
+        ),
+        (
+            r#"<script type="module" src="FILE.js"></script>"#,
+            r#"<script type="module" src="data:x"></script>"#,
+        ),
+        (
+            r#"<script type="module">import "FILE.js";</script>"#,
+            r#"<script type="module">import "data:x";</script>"#,
+        ),
+        (
+            r#"<iframe src="FILE.html"></iframe>"#,
+            r#"<iframe src="data:,"></iframe>"#,
+        ),
+        (
+            r#"<img srcset="FILE.png#a 1x, https://a.test/b.png 2x">"#,
+            r#"<img srcset="https://a.test/b.png 2x">"#,
+        ),
+    ] {
+        for file in ["./gone", "../../gone"] {
+            let slot = slot.replace("FILE", file);
+            let out = bundle(&page(&slot), &Options::default()).unwrap().html;
+            assert!(out.contains(want), "{slot}: {out}");
+        }
+    }
+}
+
+/// Each file is named once, in order, and a file that is there and cannot be
+/// read is no missing one: it still stops the export, by its name.
+#[test]
+fn missing_files_are_named_once_and_an_unreadable_one_stops_the_export() {
+    let html = r#"<img src="z.png"><img src="z.png"><style>p{background:url(a.png)}</style>"#;
+    let out = bundle(&page(html), &Options::default()).unwrap();
+    assert_eq!(out.absent, ["deck/a.png", "deck/z.png"]);
+    assert_eq!(out.embedded, 0);
+    assert_eq!(
+        bundle(&fixture(), &Options::default()).unwrap().absent,
+        [""; 0]
     );
-    assert!(matches!(
-        bundle(&src, &Options::default()),
-        Err(StandaloneError::PathOutsideProject { .. })
-    ));
+
+    let html = r#"<img src="raced.png"><img src="img/tea.png">"#;
+    let src = Guarded(page(html).with("deck/raced.png", "image/png", PNG));
+    let out = standalone::bundle("deck/index.html", html, &src, &Options::default()).unwrap();
+    assert_eq!(out.absent, ["deck/raced.png"]);
+    assert_eq!((out.left_out.len(), out.embedded), (0, 1));
+
+    let html = r#"<img src="locked.png">"#;
+    let src = Guarded(page(html).with("deck/locked.png", "image/png", PNG));
+    for lenient in [false, true] {
+        let options = Options {
+            lenient,
+            ..Options::default()
+        };
+        let e = standalone::bundle("deck/index.html", html, &src, &options).unwrap_err();
+        let file = e.unusable_file().map(|(path, _)| path);
+        assert_eq!(file, Some("deck/locked.png"), "{e}");
+    }
 }
 
 #[test]

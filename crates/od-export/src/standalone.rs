@@ -15,6 +15,9 @@
 //!   could read any other file's text back from there, and it would leave
 //!   with the export unseen. What is left out is reported
 //!   ([`StandaloneHtml::left_out`]).
+//! - A file that is not there, or that the source refuses, stops nothing: the
+//!   page goes on without it, as in the preview, and it is reported
+//!   ([`StandaloneHtml::absent`]).
 //!
 //! Limits (spec 4.2): entry 2 MiB, 2,500 graph nodes, 50 MiB per asset,
 //! 100 MiB output. Exceeding one is [`StandaloneError::LimitExceeded`], which
@@ -30,7 +33,7 @@ use lol_html::{RewriteStrSettings, element, rewrite_str, text};
 use od_contracts::srcset::{Candidate, candidates};
 use regex::Regex;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::sync::LazyLock;
 
@@ -70,9 +73,9 @@ impl Default for Limits {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
     pub limits: Limits,
-    /// Leave missing local references untouched instead of failing. Used when
-    /// the bundle only feeds the renderer, where a broken image beats no
-    /// export at all.
+    /// The bundle only feeds the renderer: references to files that are not
+    /// there stay as written (else they become [`NOT_THERE`]), and the scripts
+    /// are not read for the files they name.
     pub lenient: bool,
 }
 
@@ -137,11 +140,6 @@ pub enum StandaloneError {
         /// page loads.
         path: Option<String>,
     },
-    #[error("missing local dependency {dependency} (referenced from {})", chain.join(" -> "))]
-    MissingDependency {
-        dependency: String,
-        chain: Vec<String>,
-    },
     #[error("{dependency} points outside the project")]
     PathOutsideProject { dependency: String },
     #[error("dependency cycle: {}", chain.join(" -> "))]
@@ -164,7 +162,6 @@ impl StandaloneError {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::LimitExceeded { .. } => "limit-exceeded",
-            Self::MissingDependency { .. } => "missing-local-dependency",
             Self::PathOutsideProject { .. } => "path-outside-project",
             Self::DependencyCycle { .. } => "dependency-cycle",
             Self::InvalidSource { .. } => "invalid-source",
@@ -200,6 +197,13 @@ pub struct StandaloneHtml {
     /// (#661). Sorted. Found by reading the scripts, not running them, so
     /// one may be named and not needed. Empty when lenient.
     pub script_files: Vec<String>,
+    /// What the page loads and there is no file for: project paths, and URLs
+    /// as written that lead out of the project. Sorted. The page says these
+    /// names, no project does: one may be any text.
+    pub absent: Vec<String>,
+    /// Why the source refused a path of `absent` that is not just missing (a
+    /// link out of the project), the first one: a film stops at it.
+    pub refused: Option<String>,
     /// Project files the page loads where a file of their type is of no
     /// use, so the output holds them nowhere. Sorted.
     pub left_out: Vec<String>,
@@ -237,6 +241,8 @@ pub fn bundle(
         options: *options,
         nodes: HashSet::from([entry.clone()]),
         held: HashSet::from([entry.clone()]),
+        absent: BTreeSet::new(),
+        refused: None,
         cache: HashMap::new(),
         modules: BTreeMap::new(),
         external: Vec::new(),
@@ -272,6 +278,8 @@ pub fn bundle(
         html,
         script_files,
         left_out,
+        absent: bundler.absent.into_iter().collect(),
+        refused: bundler.refused,
         page_dir: bundler.page_dir,
         external_dependencies: bundler.external,
         embedded: bundler.held.len() - 1,
@@ -448,6 +456,11 @@ impl AssetKind {
 const NOTHING: &str = "data:,";
 /// [`NOTHING`] for a module, which loads as a script type only.
 const NO_MODULE: &str = "data:text/javascript,";
+/// Stands for a file that is not there. It has no comma, so it is no `data:`
+/// URL and the browser fails to load it as it fails the file itself: the page
+/// shows what `<object>` holds for that case, and `onerror` runs. [`NOTHING`]
+/// is a file that loads. Never written in a `srcset`: the browser may pick it.
+const NOT_THERE: &str = "data:x";
 
 struct Bundler<'a> {
     source: &'a dyn AssetSource,
@@ -457,6 +470,10 @@ struct Bundler<'a> {
     /// Those of `nodes` the output holds; the others were of no use where
     /// the page loads them.
     held: HashSet<String>,
+    /// [`StandaloneHtml::absent`].
+    absent: BTreeSet<String>,
+    /// [`StandaloneHtml::refused`].
+    refused: Option<String>,
     cache: HashMap<(String, AssetKind), String>,
     /// path → processed module data URL; `None` while in progress.
     modules: BTreeMap<String, Option<String>>,
@@ -509,20 +526,13 @@ impl Bundler<'_> {
         }
     }
 
-    /// Stats and reads one local file. `Ok(None)`: missing and lenient.
+    /// Stats and reads one local file. `Ok(None)`: there is none for the
+    /// page, and it is in `absent`.
     fn load(&mut self, path: &str) -> Result<Option<(String, Vec<u8>)>> {
-        let unreadable = |source| StandaloneError::Unreadable {
-            path: path.to_owned(),
-            source,
-        };
-        let Some(meta) = self.source.stat(path).map_err(unreadable)? else {
-            if self.options.lenient {
-                return Ok(None);
-            }
-            return Err(StandaloneError::MissingDependency {
-                dependency: path.to_owned(),
-                chain: self.stack.clone(),
-            });
+        let meta = match self.source.stat(path) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return self.without(path, &ErrorKind::NotFound.into()),
+            Err(e) => return self.without(path, &e),
         };
         let max = self.limits().asset_bytes;
         if meta.size > max {
@@ -533,9 +543,50 @@ impl Bundler<'_> {
                 path: Some(path.to_owned()),
             });
         }
-        self.visit(path)?;
-        let bytes = self.source.read(path).map_err(unreadable)?;
-        Ok(Some((base_mime(&meta.mime), bytes)))
+        match self.source.read(path) {
+            Ok(bytes) => {
+                self.visit(path)?;
+                Ok(Some((base_mime(&meta.mime), bytes)))
+            }
+            Err(e) => self.without(path, &e),
+        }
+    }
+
+    /// Goes on without the file at `path`, which `e` says is not there for
+    /// the page; an error when it is there and cannot be read.
+    fn without<T>(&mut self, path: &str, e: &std::io::Error) -> Result<Option<T>> {
+        if Unusable::of(e).is_some() {
+            return Err(StandaloneError::Unreadable {
+                path: path.to_owned(),
+                source: std::io::Error::new(e.kind(), e.to_string()),
+            });
+        }
+        if e.kind() != ErrorKind::NotFound {
+            self.refused.get_or_insert_with(|| e.to_string());
+        }
+        self.absent.insert(path.to_owned());
+        Ok(None)
+    }
+
+    /// What the page gets for a file in `absent`; `None` keeps what it has.
+    /// A frame is left empty: it would show the browser's error page.
+    fn in_place_of_absent(&self, kind: Option<AssetKind>) -> Option<String> {
+        let url = if kind == Some(AssetKind::Frame) {
+            NOTHING
+        } else {
+            NOT_THERE
+        };
+        (!self.options.lenient).then(|| url.to_owned())
+    }
+
+    /// What the page gets for `url`, which leads out of the project; a module
+    /// when `kind` is `None`. The renderer never sees such a URL.
+    fn outside(&mut self, url: String, kind: Option<AssetKind>) -> String {
+        self.absent.insert(url);
+        self.in_place_of_absent(kind).unwrap_or_else(|| {
+            let nothing = if kind.is_some() { NOTHING } else { NO_MODULE };
+            nothing.to_owned()
+        })
     }
 
     /// Resolves one reference from a file in `base_dir`; returns the value
@@ -550,13 +601,7 @@ impl Bundler<'_> {
             Ok(Reference::Local { path, fragment }) => Ok(self
                 .embed_path(&path, kind)?
                 .map(|url| format!("{url}{fragment}"))),
-            Err(dep) => {
-                if self.options.lenient {
-                    Ok(Some(NOTHING.to_owned()))
-                } else {
-                    Err(StandaloneError::PathOutsideProject { dependency: dep })
-                }
-            }
+            Err(url) => Ok(Some(self.outside(url, Some(kind)))),
         }
     }
 
@@ -566,7 +611,7 @@ impl Bundler<'_> {
             return Ok(Some(hit.clone()));
         }
         let Some((mime, bytes)) = self.load(path)? else {
-            return Ok(None);
+            return Ok(self.in_place_of_absent(Some(kind)));
         };
         if !kind.takes(&mime, path, &bytes) {
             self.cache.insert(key, NOTHING.to_owned());
@@ -627,6 +672,8 @@ impl Bundler<'_> {
             options: self.options,
             nodes: std::mem::take(&mut self.nodes),
             held: std::mem::take(&mut self.held),
+            absent: std::mem::take(&mut self.absent),
+            refused: self.refused.take(),
             cache: std::mem::take(&mut self.cache),
             modules: BTreeMap::new(),
             external: Vec::new(),
@@ -640,6 +687,8 @@ impl Bundler<'_> {
         let head = inner.head_block();
         self.nodes = std::mem::take(&mut inner.nodes);
         self.held = std::mem::take(&mut inner.held);
+        self.absent = std::mem::take(&mut inner.absent);
+        self.refused = inner.refused.take();
         self.cache = std::mem::take(&mut inner.cache);
         self.stack = std::mem::take(&mut inner.stack);
         self.scripts = std::mem::take(&mut inner.scripts);
@@ -659,7 +708,7 @@ impl Bundler<'_> {
             return Ok(entry.clone().or_else(|| Some(String::new())));
         }
         let Some((mime, bytes)) = self.load(path)? else {
-            return Ok(None);
+            return Ok(self.in_place_of_absent(None));
         };
         if !is_script(&mime, path) {
             return Ok(Some(NO_MODULE.to_owned()));
@@ -689,15 +738,14 @@ impl Bundler<'_> {
         }
         match classify(spec, base_dir) {
             Ok(Reference::Local { path, .. }) => Ok(self.embed_module(&path)?.map(|url| {
-                if url == NO_MODULE {
+                if url == NO_MODULE || url == NOT_THERE {
                     url
                 } else {
                     format!("{PROJECT_MODULE_PREFIX}{path}")
                 }
             })),
             Ok(_) => Ok(None),
-            Err(_) if self.options.lenient => Ok(Some(NO_MODULE.to_owned())),
-            Err(dep) => Err(StandaloneError::PathOutsideProject { dependency: dep }),
+            Err(url) => Ok(Some(self.outside(url, None))),
         }
     }
 
@@ -752,7 +800,8 @@ impl Bundler<'_> {
             let url = match self.embed_ref(url, base_dir, AssetKind::Picture)? {
                 Some(new) => {
                     changed = true;
-                    if new.starts_with(NOTHING) {
+                    let file = new.split('#').next();
+                    if file == Some(NOTHING) || file == Some(NOT_THERE) {
                         continue; // the browser picks among the others
                     }
                     new
@@ -1030,14 +1079,9 @@ fn rewrite_html(
                 }
                 Ok(Reference::External(url)) => cell.borrow_mut().external.push(url),
                 Ok(Reference::Keep) => {}
-                Err(dep) => {
-                    if cell.borrow().options.lenient {
-                        el.set_attribute("src", NO_MODULE)?;
-                    } else {
-                        return Err(fail(StandaloneError::PathOutsideProject {
-                            dependency: dep,
-                        }));
-                    }
+                Err(url) => {
+                    let url = cell.borrow_mut().outside(url, None);
+                    el.set_attribute("src", &url)?;
                 }
             }
             Ok(())
