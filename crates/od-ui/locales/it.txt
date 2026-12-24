@@ -1502,6 +1502,7 @@ RunProviderUnreachable = Contour non riesce a raggiungere il provider. Controlla
 RunProviderLost = La connessione al provider si è interrotta prima che la risposta fosse completa, quindi non è stato scritto alcun file. Controlla la rete, poi riprova.
 RunProviderKey = Il provider ha rifiutato la chiave API. Controlla la chiave in Impostazioni.
 RunProviderDenied = Il provider non lo consente con questa chiave API. Scegli un altro modello o controlla che cosa può usare la chiave.
+RunProviderCredit = L'account di questa chiave API non ha più credito. Aggiungi credito presso il provider, o scegli un altro provider in Impostazioni.
 RunProviderLimit = Il provider non accetta altre richieste da questa chiave API per ora. Attendi qualche minuto e riprova, o controlla la tua quota presso il provider.
 RunProviderDown = Il provider ha un errore. Riprova tra qualche minuto o scegli un altro modello.
 RunProviderRequest = Il provider non ha accettato la richiesta. Controlla il modello e l'indirizzo in Impostazioni.

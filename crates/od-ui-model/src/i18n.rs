@@ -1820,6 +1820,7 @@ messages! {
     RunProviderLost => "The connection to the provider stopped before the answer was complete, so no file was written. Check the network, then retry.", "Mất kết nối với provider khi câu trả lời chưa xong nên không có file nào được ghi. Kiểm tra mạng rồi bấm Thử lại.";
     RunProviderKey => "The provider rejected the API key. Check the key in Settings.", "Provider từ chối API key. Kiểm tra key trong Cài đặt.";
     RunProviderDenied => "The provider does not let this API key do this. Choose another model, or check what the key may use.", "Provider không cho API key này dùng tính năng vừa gọi. Chọn model khác, hoặc kiểm tra quyền của key.";
+    RunProviderCredit => "The account of this API key has no credit left. Add credit with the provider, or choose another provider in Settings.", "Tài khoản của API key này đã hết tiền. Nạp thêm với provider, hoặc chọn provider khác trong Cài đặt.";
     RunProviderLimit => "The provider takes no more requests from this API key now. Wait a few minutes and retry, or check your quota with the provider.", "Provider tạm thời không nhận thêm yêu cầu từ API key này. Chờ vài phút rồi bấm Thử lại, hoặc kiểm tra hạn mức với provider.";
     RunProviderDown => "The provider has an error on its side. Retry in a few minutes, or choose another model.", "Provider đang gặp lỗi. Bấm Thử lại sau vài phút, hoặc chọn model khác.";
     RunProviderRequest => "The provider did not accept the request. Check the model and the address in Settings.", "Provider không chấp nhận yêu cầu. Kiểm tra model và địa chỉ trong Cài đặt.";

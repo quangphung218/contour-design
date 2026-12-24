@@ -1501,6 +1501,7 @@ RunProviderUnreachable = Contour sağlayıcıya ulaşamıyor. Ağı ve Ayarlar'd
 RunProviderLost = Sağlayıcıyla bağlantı yanıt tamamlanmadan kesildi, bu yüzden hiçbir dosya yazılmadı. Ağı kontrol edip yeniden deneyin.
 RunProviderKey = Sağlayıcı API anahtarını reddetti. Anahtarı Ayarlar'da kontrol edin.
 RunProviderDenied = Sağlayıcı bu API anahtarıyla buna izin vermiyor. Başka bir model seçin veya anahtarın izinlerini kontrol edin.
+RunProviderCredit = Bu API anahtarının hesabında kredi kalmadı. Sağlayıcıdan kredi yükleyin veya Ayarlar'dan başka bir sağlayıcı seçin.
 RunProviderLimit = Sağlayıcı şu anda bu API anahtarından daha fazla istek kabul etmiyor. Birkaç dakika bekleyip yeniden deneyin veya sağlayıcıdaki kotanızı kontrol edin.
 RunProviderDown = Sağlayıcı tarafında bir hata var. Birkaç dakika sonra yeniden deneyin veya başka bir model seçin.
 RunProviderRequest = Sağlayıcı isteği kabul etmedi. Modeli ve adresi Ayarlar'da kontrol edin.

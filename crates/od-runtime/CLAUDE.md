@@ -101,7 +101,12 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
 13. Every way an API-key provider fails has its own `code` (`od_contracts::PROVIDER_*_CODE`, #706) that the UI words,
    with at most one detail in `params`. The key is in no message and no detail: `src/byok.rs:stream` takes it out of
    every failure, before a text is cut short, and an address is told without its path and query. A failure with a code
-   is sent once: `finish` adds an `error` event only for one with none.
+   is sent once: `finish` adds an `error` event only for one with none. What a provider's error means is read in one
+   place, for the chat and for Test in Settings (`src/byok_error.rs`): the names in the body, then its sentence, then
+   the HTTP status, as Gemini answers 400 to a wrong key and Qianfan 401 to a wrong model. A new preset needs a row in
+   its table, from the provider's documentation.
+   - `src/byok_error_tests.rs::every_provider_error_is_read_as_its_cause`, `::every_preset_has_a_row`,
+     `::errors_that_look_like_others_are_told_apart`
    - `tests/engine_m6.rs::a_byok_provider_failure_says_its_cause_and_never_the_key`,
      `::a_byok_provider_that_stays_silent_says_for_how_long`, `src/byok.rs::a_failure_never_holds_the_key`,
      `../od-ui-model/src/events.rs::a_provider_failure_is_told_in_the_language_of_the_ui`; e2e `../od-ui/e2e/byok.e2e.mjs`

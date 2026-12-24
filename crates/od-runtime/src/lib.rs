@@ -10,6 +10,7 @@ pub mod agent_cache;
 pub mod antigravity;
 pub mod artifact;
 pub mod byok;
+mod byok_error;
 pub mod byok_probe;
 pub mod critique;
 pub mod def;

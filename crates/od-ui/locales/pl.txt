@@ -1501,6 +1501,7 @@ RunProviderUnreachable = Contour nie może połączyć się z dostawcą. Sprawd�
 RunProviderLost = Połączenie z dostawcą zostało przerwane, zanim odpowiedź była kompletna, więc nie zapisano żadnego pliku. Sprawdź sieć i spróbuj ponownie.
 RunProviderKey = Dostawca odrzucił klucz API. Sprawdź klucz w Ustawieniach.
 RunProviderDenied = Dostawca nie pozwala na to z tym kluczem API. Wybierz inny model albo sprawdź uprawnienia klucza.
+RunProviderCredit = Na koncie tego klucza API nie ma już środków. Doładuj je u dostawcy albo wybierz innego dostawcę w Ustawieniach.
 RunProviderLimit = Dostawca nie przyjmuje teraz więcej żądań z tego klucza API. Odczekaj kilka minut i spróbuj ponownie albo sprawdź swój limit u dostawcy.
 RunProviderDown = Po stronie dostawcy wystąpił błąd. Spróbuj ponownie za kilka minut albo wybierz inny model.
 RunProviderRequest = Dostawca nie przyjął żądania. Sprawdź model i adres w Ustawieniach.

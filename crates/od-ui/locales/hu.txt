@@ -1502,6 +1502,7 @@ RunProviderUnreachable = A Contour nem éri el a szolgáltatót. Ellenőrizd a h
 RunProviderLost = A kapcsolat a szolgáltatóval megszakadt, mielőtt a válasz teljes lett volna, ezért nem készült fájl. Ellenőrizd a hálózatot, majd próbáld újra.
 RunProviderKey = A szolgáltató elutasította az API-kulcsot. Ellenőrizd a kulcsot a Beállításokban.
 RunProviderDenied = A szolgáltató ezt nem engedi ezzel az API-kulccsal. Válassz másik modellt, vagy ellenőrizd, mire használható a kulcs.
+RunProviderCredit = Az API-kulcshoz tartozó fióknak nincs több egyenlege. Töltsd fel a szolgáltatónál, vagy válassz másik szolgáltatót a Beállításokban.
 RunProviderLimit = A szolgáltató most nem fogad több kérést ettől az API-kulcstól. Várj néhány percet, és próbáld újra, vagy ellenőrizd a keretedet a szolgáltatónál.
 RunProviderDown = Hiba történt a szolgáltatónál. Próbáld újra néhány perc múlva, vagy válassz másik modellt.
 RunProviderRequest = A szolgáltató nem fogadta el a kérést. Ellenőrizd a modellt és a címet a Beállításokban.

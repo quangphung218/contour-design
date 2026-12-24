@@ -1502,6 +1502,7 @@ RunProviderUnreachable = Contour 無法連線到供應商。請檢查網路以�
 RunProviderLost = 與供應商的連線在回答完成之前中斷，因此沒有寫入任何檔案。請檢查網路，然後重試。
 RunProviderKey = 供應商拒絕了 API 金鑰。請在設定中檢查該金鑰。
 RunProviderDenied = 供應商不允許此 API 金鑰執行該操作。請選擇其他模型，或檢查該金鑰的權限。
+RunProviderCredit = 此 API 金鑰的帳戶餘額已用完。請向供應商儲值，或在設定中選擇其他供應商。
 RunProviderLimit = 供應商目前不再接受此 API 金鑰的請求。請等待幾分鐘後重試，或向供應商查詢您的配額。
 RunProviderDown = 供應商那邊發生錯誤。請幾分鐘後重試，或選擇其他模型。
 RunProviderRequest = 供應商沒有接受該請求。請在設定中檢查模型和位址。

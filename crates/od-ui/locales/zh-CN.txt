@@ -1502,6 +1502,7 @@ RunProviderUnreachable = Contour 无法连接到提供商。请检查网络以�
 RunProviderLost = 与提供商的连接在回答完成之前中断，因此没有写入任何文件。请检查网络，然后重试。
 RunProviderKey = 提供商拒绝了 API Key。请在设置中检查该 Key。
 RunProviderDenied = 提供商不允许此 API Key 执行该操作。请选择其他模型，或检查该 Key 的权限。
+RunProviderCredit = 此 API Key 的账户余额已用完。请向提供商充值，或在设置中选择其他提供商。
 RunProviderLimit = 提供商目前不再接受此 API Key 的请求。请等待几分钟后重试，或向提供商查询您的配额。
 RunProviderDown = 提供商那边出现错误。请几分钟后重试，或选择其他模型。
 RunProviderRequest = 提供商没有接受该请求。请在设置中检查模型和地址。

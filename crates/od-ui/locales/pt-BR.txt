@@ -1501,6 +1501,7 @@ RunProviderUnreachable = O Contour não consegue acessar o provedor. Verifique a
 RunProviderLost = A conexão com o provedor caiu antes de a resposta estar completa, então nenhum arquivo foi gravado. Verifique a rede e tente novamente.
 RunProviderKey = O provedor recusou a chave de API. Verifique a chave em Configurações.
 RunProviderDenied = O provedor não permite isso com esta chave de API. Escolha outro modelo ou verifique o que a chave pode usar.
+RunProviderCredit = A conta desta chave de API não tem mais crédito. Adicione crédito com o provedor ou escolha outro provedor em Configurações.
 RunProviderLimit = O provedor não aceita mais solicitações desta chave de API no momento. Aguarde alguns minutos e tente novamente, ou verifique sua cota com o provedor.
 RunProviderDown = O provedor está com um erro. Tente novamente em alguns minutos ou escolha outro modelo.
 RunProviderRequest = O provedor não aceitou a solicitação. Verifique o modelo e o endereço em Configurações.

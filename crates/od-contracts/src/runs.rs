@@ -267,8 +267,11 @@ pub const PROVIDER_KEY_CODE: &str = "PROVIDER_KEY";
 /// The key may not do this (HTTP 403); the detail is the provider's text.
 pub const PROVIDER_DENIED_CODE: &str = "PROVIDER_DENIED";
 
-/// Too many requests, or no quota left (HTTP 429, 402); the detail is the
-/// provider's text.
+/// The account has no credit left (HTTP 402, or as the body says); the detail
+/// is the provider's text.
+pub const PROVIDER_CREDIT_CODE: &str = "PROVIDER_CREDIT";
+
+/// Too many requests for now (HTTP 429); the detail is the provider's text.
 pub const PROVIDER_LIMIT_CODE: &str = "PROVIDER_LIMIT";
 
 /// An error on the provider's side (HTTP 5xx, or one it names in no known

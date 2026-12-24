@@ -9,12 +9,11 @@
 //! `byok` (written `0600` by the daemon) and is only ever sent to the
 //! configured endpoint.
 
-use crate::byok_probe::error_detail;
+use crate::byok_error::{ErrorCause, ProviderError};
 use od_contracts::{
-    AgentEvent, EMPTY_REPLY_CODE, FailureCategory, OUTPUT_LIMIT_CODE, PROVIDER_DENIED_CODE,
-    PROVIDER_DOWN_CODE, PROVIDER_KEY_CODE, PROVIDER_LIMIT_CODE, PROVIDER_LOST_CODE,
-    PROVIDER_NO_ADDRESS_CODE, PROVIDER_REQUEST_CODE, PROVIDER_UNREACHABLE_CODE, REPLY_CUT_CODE,
-    REPLY_REFUSED_CODE, artifact, next_step,
+    AgentEvent, EMPTY_REPLY_CODE, FailureCategory, OUTPUT_LIMIT_CODE, PROVIDER_LOST_CODE,
+    PROVIDER_NO_ADDRESS_CODE, PROVIDER_UNREACHABLE_CODE, REPLY_CUT_CODE, REPLY_REFUSED_CODE,
+    artifact, next_step,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -375,28 +374,6 @@ impl ByokFailure {
     }
 }
 
-/// Whether a provider's `error` object says that it refused the content.
-/// Azure answers a filtered prompt with HTTP 400 and a `code`. OpenRouter
-/// has the HTTP status there (403, as for a key without permission) and the
-/// cause in `metadata.error_type`. Moonshot answers HTTP 400 with only a
-/// `type`.
-fn is_refusal_error(error: &Value) -> bool {
-    [
-        error.get("code"),
-        error.get("type"),
-        error.pointer("/metadata/error_type"),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(Value::as_str)
-    .any(|cause| {
-        matches!(
-            cause,
-            "content_filter" | "content_policy_violation" | "refusal"
-        )
-    })
-}
-
 /// Checks the text of an answer that the provider says is whole. A
 /// `read_only` turn (Ask, Plan) saves no block.
 ///
@@ -450,44 +427,6 @@ fn cut_key(text: &str, key: &str) -> String {
     text.replace(key, "***").replace(&encode(key), "***")
 }
 
-/// The code that says what an HTTP status means for the user.
-fn code_of_status(status: u16) -> &'static str {
-    match status {
-        401 => PROVIDER_KEY_CODE,
-        403 => PROVIDER_DENIED_CODE,
-        402 | 429 => PROVIDER_LIMIT_CODE,
-        500..=599 => PROVIDER_DOWN_CODE,
-        _ => PROVIDER_REQUEST_CODE,
-    }
-}
-
-/// The code of an `error` object inside a stream that began well. It names
-/// its cause by a word (Anthropic's `type`, OpenAI's `code` or `type`) or by
-/// the HTTP status (OpenRouter). One not known here is the provider's own.
-fn code_of_error(error: &Value) -> &'static str {
-    let causes = [error.get("code"), error.get("type")];
-    for cause in causes.into_iter().flatten() {
-        if let Some(status) = cause.as_u64().and_then(|n| u16::try_from(n).ok()) {
-            return code_of_status(status);
-        }
-        let code = match cause.as_str().unwrap_or_default() {
-            "authentication_error" | "invalid_api_key" => PROVIDER_KEY_CODE,
-            "permission_error" => PROVIDER_DENIED_CODE,
-            "rate_limit_error" | "rate_limit_exceeded" | "insufficient_quota" | "billing_error" => {
-                PROVIDER_LIMIT_CODE
-            }
-            "invalid_request_error"
-            | "not_found_error"
-            | "model_not_found"
-            | "context_length_exceeded"
-            | "request_too_large" => PROVIDER_REQUEST_CODE,
-            _ => continue,
-        };
-        return code;
-    }
-    PROVIDER_DOWN_CODE
-}
-
 /// A provider's text as one line, not too long. `key` goes before the text
 /// is cut: a part of it is no less secret.
 pub(crate) fn brief(text: &str, key: &str) -> String {
@@ -497,21 +436,19 @@ pub(crate) fn brief(text: &str, key: &str) -> String {
 }
 
 fn http_failure(status: u16, body: &str) -> ByokFailure {
-    if serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| v.get("error").map(is_refusal_error))
-        == Some(true)
-    {
+    let error = ProviderError::of_body(body);
+    if error.is_refusal() {
         return ByokFailure::refused();
     }
-    let said = error_detail(body);
-    let category = match status {
-        429 => FailureCategory::RateLimit,
-        500..=599 => FailureCategory::Transient,
+    let cause = error.cause(Some(status));
+    let said = error.text();
+    let category = match cause {
+        ErrorCause::Limit => FailureCategory::RateLimit,
+        ErrorCause::Down => FailureCategory::Transient,
         _ => FailureCategory::AgentError,
     };
-    let what = match status {
-        401 | 403 => "the provider rejected the API key",
+    let what = match cause {
+        ErrorCause::Key | ErrorCause::Denied => "the provider rejected the API key",
         _ => "the provider returned an error",
     };
     let detail = if said.is_empty() {
@@ -521,7 +458,7 @@ fn http_failure(status: u16, body: &str) -> ByokFailure {
     };
     ByokFailure::coded(
         category,
-        code_of_status(status),
+        cause.code(),
         Some(detail),
         format!("{what} (HTTP {status}): {said}"),
     )
@@ -835,8 +772,8 @@ impl SseDecoder {
             }
             "message_stop" => self.finished = true,
             "error" => {
-                let error = v.get("error").unwrap_or(&Value::Null);
-                if is_refusal_error(error) {
+                let error = ProviderError::of_event(v);
+                if error.is_refusal() {
                     return Err(ByokFailure::refused());
                 }
                 let kind = v
@@ -854,7 +791,7 @@ impl SseDecoder {
                 };
                 return Err(ByokFailure::coded(
                     category,
-                    code_of_error(error),
+                    error.cause(None).code(),
                     Some(message.to_owned()),
                     format!("{kind}: {message}"),
                 ));
@@ -865,18 +802,15 @@ impl SseDecoder {
     }
 
     fn openai(&mut self, v: &Value, out: &mut Vec<AgentEvent>) -> Result<(), ByokFailure> {
-        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
-            if is_refusal_error(err) {
+        if v.get("error").is_some_and(|e| !e.is_null()) {
+            let error = ProviderError::of_event(v);
+            if error.is_refusal() {
                 return Err(ByokFailure::refused());
             }
-            let message = err
-                .get("message")
-                .unwrap_or(err)
-                .as_str()
-                .map_or_else(|| err.to_string(), str::to_owned);
+            let message = error.text().to_owned();
             return Err(ByokFailure::coded(
                 FailureCategory::AgentError,
-                code_of_error(err),
+                error.cause(None).code(),
                 Some(message.clone()),
                 message,
             ));
@@ -1059,7 +993,7 @@ mod tests {
         for (status, code, body, detail) in [
             (401, "PROVIDER_KEY", "", "HTTP 401"),
             (403, "PROVIDER_DENIED", "", "HTTP 403"),
-            (402, "PROVIDER_LIMIT", "", "HTTP 402"),
+            (402, "PROVIDER_CREDIT", "", "HTTP 402"),
             // Ollama's error is a text.
             (
                 404,
@@ -1080,29 +1014,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_error_in_the_stream_has_the_code_of_its_cause() {
-        for (error, code) in [
-            (json!({"type": "authentication_error"}), "PROVIDER_KEY"),
-            (json!({"type": "permission_error"}), "PROVIDER_DENIED"),
-            (json!({"type": "rate_limit_error"}), "PROVIDER_LIMIT"),
-            (json!({"type": "overloaded_error"}), "PROVIDER_DOWN"),
-            (json!({"code": 429}), "PROVIDER_LIMIT"),
-            (json!({"code": 502}), "PROVIDER_DOWN"),
-            (
-                json!({"code": null, "type": "insufficient_quota"}),
-                "PROVIDER_LIMIT",
-            ),
-            (
-                json!({"code": "model_not_found", "type": "x"}),
-                "PROVIDER_REQUEST",
-            ),
-            (json!("boom"), "PROVIDER_DOWN"),
-        ] {
-            assert_eq!(code_of_error(&error), code, "{error}");
-        }
-    }
-
     /// A provider may repeat the key it was sent; the text is cut at 300
     /// characters, which must not leave the first half of a key.
     #[test]
@@ -1115,7 +1026,7 @@ mod tests {
         }
         let f = ByokFailure::coded(
             FailureCategory::AgentError,
-            PROVIDER_DOWN_CODE,
+            PROVIDER_LOST_CODE,
             Some(format!("at ?key={}", encode(key))),
             format!("bad key {key}"),
         )

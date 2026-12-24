@@ -1119,7 +1119,21 @@ async fn a_byok_provider_failure_says_its_cause_and_never_the_key() {
     let limited = json!({"error": {"message": "Slow down"}}).to_string();
     // `None`: no server listens. The last is what the UI shows as a detail.
     type Answers = Option<Vec<(&'static str, String)>>;
-    let cases: [(&str, Answers, &str, &str); 8] = [
+    let gemini = json!([{"error": {"code": 400, "message": "Please pass a valid API key"}}]);
+    let broke = json!({"error": {"type": "billing_error", "message": "Add credit"}});
+    let cases: [(&str, Answers, &str, &str); 10] = [
+        (
+            "wrong key, as Gemini says it",
+            Some(vec![("400 Bad Request", gemini.to_string())]),
+            "PROVIDER_KEY",
+            "HTTP 400: Please pass a valid API key",
+        ),
+        (
+            "no credit",
+            Some(vec![("400 Bad Request", broke.to_string())]),
+            "PROVIDER_CREDIT",
+            "HTTP 400: Add credit",
+        ),
         (
             "no server",
             None,

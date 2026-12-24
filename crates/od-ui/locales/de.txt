@@ -1502,6 +1502,7 @@ RunProviderUnreachable = Contour erreicht den Anbieter nicht. Prüfe das Netzwer
 RunProviderLost = Die Verbindung zum Anbieter brach ab, bevor die Antwort vollständig war, daher wurde keine Datei geschrieben. Prüfe das Netzwerk und versuche es erneut.
 RunProviderKey = Der Anbieter hat den API-Key abgelehnt. Prüfe den Key in den Einstellungen.
 RunProviderDenied = Der Anbieter erlaubt das mit diesem API-Key nicht. Wähle ein anderes Modell oder prüfe, was der Key nutzen darf.
+RunProviderCredit = Das Konto dieses API-Keys hat kein Guthaben mehr. Lade es beim Anbieter auf, oder wähle in den Einstellungen einen anderen Anbieter.
 RunProviderLimit = Der Anbieter nimmt gerade keine weiteren Anfragen mit diesem API-Key an. Warte ein paar Minuten und versuche es erneut, oder prüfe dein Kontingent beim Anbieter.
 RunProviderDown = Beim Anbieter ist ein Fehler aufgetreten. Versuche es in ein paar Minuten erneut oder wähle ein anderes Modell.
 RunProviderRequest = Der Anbieter hat die Anfrage nicht angenommen. Prüfe das Modell und die Adresse in den Einstellungen.

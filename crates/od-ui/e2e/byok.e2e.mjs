@@ -314,6 +314,9 @@ try {
     ['no server', [], 'http://127.0.0.1:9/v1', /Contour không kết nối được với provider\. Kiểm tra mạng và địa chỉ trong Cài đặt\. Chi tiết: http:\/\/127\.0\.0\.1:9(?!\/)/, /Contour cannot reach the provider\. Check the network, and the address in Settings\. Details: http/],
     ['cut', [{ parts: ['I can start.', { cut: () => until(async () => (await assistant.last().innerText()).includes('I can start.'), 'the first words') }] }], own, /Mất kết nối với provider khi câu trả lời chưa xong/, /The connection to the provider stopped before the answer was complete/],
     ['wrong key', [{ status: 401, body: `{"error":{"message":"Incorrect API key: ${key}"}}` }], own, /Provider từ chối API key\. Kiểm tra key trong Cài đặt\. Chi tiết: HTTP 401: Incorrect API key: \*\*\*/, /The provider rejected the API key\. Check the key in Settings\./],
+    // Gemini answers a wrong key with HTTP 400 and a list.
+    ['wrong Gemini key', [{ status: 400, body: '[{"error":{"code":400,"message":"Please pass a valid API key","status":"INVALID_ARGUMENT"}}]' }], own, /Provider từ chối API key\. Kiểm tra key trong Cài đặt\. Chi tiết: HTTP 400: Please pass a valid API key/, /The provider rejected the API key\./],
+    ['no credit', [{ status: 400, body: '{"type":"error","error":{"type":"billing_error","message":"Your credit balance is too low"}}' }], own, /Tài khoản của API key này đã hết tiền\. .* Chi tiết: HTTP 400: Your credit balance is too low/, /The account of this API key has no credit left\./],
     ['too many', Array(2).fill({ status: 429, body: '{"error":{"message":"Slow down"}}' }), own, /Provider tạm thời không nhận thêm yêu cầu .* Chi tiết: HTTP 429: Slow down/, /The provider takes no more requests from this API key now/],
     ['bad gateway', Array(2).fill({ status: 502, body: '<html>bad gateway</html>' }), own, /Provider đang gặp lỗi\. .* Chi tiết: HTTP 502: <html>bad gateway<\/html>/, /The provider has an error on its side/],
   ]) {
@@ -332,7 +335,7 @@ try {
         .catch(async (e) => { throw new Error(`${e.message}: ${await assistant.last().innerText()}`); });
       assert.equal(await error.count(), 1, `${name}: one cause ${when}`);
       assert.ok(!(await assistant.last().innerText()).includes(key), `${name}: the key ${when}`);
-      if (when === 'live') await assistant.last().screenshot({ path: join(OUT, `byok-provider-${name.replace(' ', '-')}.png`) });
+      if (when === 'live') await assistant.last().screenshot({ path: join(OUT, `byok-provider-${name.replaceAll(' ', '-')}.png`) });
     }
     assert.equal(await raw(), html('With text'), 'the page stays');
   }
