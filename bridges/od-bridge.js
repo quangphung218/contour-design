@@ -259,8 +259,8 @@
   var ACTIVE_CLASSES = ['active', 'is-active', 'current', 'is-current', 'present'];
   var KEY_CODES = { ArrowRight: 39, ArrowLeft: 37, Home: 36, End: 35 };
   var STEP_TIMEOUT_MS = 700;
-  // The shortest waits for an arrow, and for Home or End, once they had
-  // STEP_TIMEOUT_MS. Home and End are short, so that a deck busy with its last
+  // The shortest waits for an arrow, and for Home or End, where a key may be
+  // pressed again before STEP_TIMEOUT_MS (`drive`). Home and End are short, so that a deck busy with its last
   // move is more likely to hear them next than the arrow.
   var ARROW_MS = 100;
   var EDGE_MS = 16;
@@ -276,8 +276,10 @@
   var MAX_STUCK = 20;
   // What this deck showed of itself: `hears`, a key moved it; by kind of
   // key (`arrow`, `edge`), `tried` in full and the longest time a move
-  // took (`speed`); `noEdge`, Home and End had their time and did nothing.
-  var keyed = { hears: false, tried: {}, speed: {} };
+  // took (`speed`); `noEdge`, Home and End had their time and did nothing;
+  // `locks`, it ignored a key and heard the same key later; `still`, by kind
+  // of key and `did.what`, a key did that alone in STEP_TIMEOUT_MS.
+  var keyed = { hears: false, tried: {}, speed: {}, locks: false, still: {} };
   var driving = 0;
   // `od:slide` commands move the deck one after the other: `moving` is the
   // one doing so, `moves` those that wait, `owed` those to answer once the
@@ -346,10 +348,9 @@
   function slides() {
     var all = document.querySelectorAll(SLIDE_SELECTOR);
     var out = [];
+    var copies = [];
     for (var i = 0; i < all.length; i++) {
       if (inCarousel(all[i])) continue;
-      // A copy in the deck's own overview (`html-ppt`'s runtime).
-      if (all[i].closest(EXPORT_SLIDE_CLONE_SELECTOR)) continue;
       var nested = false;
       for (var p = all[i].parentElement; p; p = p.parentElement) {
         if (p.matches(SLIDE_SELECTOR)) {
@@ -357,9 +358,15 @@
           break;
         }
       }
-      if (!nested) out.push(all[i]);
+      if (nested) continue;
+      // A copy in the deck's own overview (`html-ppt`'s runtime), not a
+      // slide that has such a class itself.
+      var box = all[i].parentElement;
+      var copy = box && box.closest(EXPORT_SLIDE_CLONE_SELECTOR) && !all[i].matches(EXPLICIT_SLIDE_SELECTOR);
+      (copy ? copies : out).push(all[i]);
     }
-    return out;
+    // Every slide in such a box: that is the deck.
+    return out.length ? out : copies;
   }
 
   function isMarked(el) {
@@ -507,26 +514,32 @@
     });
   }
 
-  // Presses `key` and waits for the slide to change: `silentMs` when the
-  // page does nothing on the key, `heardMs` when it does something. `then`
+  // Presses `key` and waits for the slide to change, up to `limit(what)` ms.
+  // `what` the page did so far: `silent` (nothing), `step` (a change inside
+  // a slide), `mark` (a change of a slide's own element), `aside` (a change
+  // elsewhere) or `scroll`. `then`
   // gets the slide now showing and what the press did: `step`, a change
   // inside a slide (a bullet that comes in); `aside`, a change elsewhere by
-  // a page that took the key (its counter); `taken` (`preventDefault`); and
-  // `ms`, how long it took. After a step a command that waits goes at once.
-  function pressAndWait(key, silentMs, heardMs, then) {
+  // a page that took the key (its counter); `taken` (`preventDefault`);
+  // `what`; and `ms`, how long it took. After a step a command that waits goes at once.
+  function pressAndWait(key, limit, then) {
     var cur = activeIndex();
     var start = Date.now();
     var changed = false;
     var inSlide = false;
+    var within = false;
     var scrolled = false;
     var watch = null;
     if (typeof MutationObserver === 'function') {
       watch = new MutationObserver(function (records) {
         changed = true;
-        for (var i = 0; i < records.length && !inSlide; i++) {
+        for (var i = 0; i < records.length; i++) {
           var el = records[i].target;
           if (el.nodeType !== 1) el = el.parentElement;
-          inSlide = !!el && el.closest(SLIDE_SELECTOR) !== null;
+          var slide = el && el.closest(SLIDE_SELECTOR);
+          if (!slide) continue;
+          inSlide = true;
+          within = within || slide !== el;
         }
       });
       watch.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
@@ -543,15 +556,17 @@
         watch.disconnect();
       });
     }
-    var heard = function () {
-      return taken || changed || scrolled;
+    var what = function () {
+      if (scrolled) return 'scroll';
+      if (inSlide) return within ? 'step' : 'mark';
+      return changed ? 'aside' : 'silent';
     };
     waitFor(function (idx) {
       if (idx !== cur || (moves.length && inSlide)) return true;
-      return Date.now() - start > (heard() ? heardMs : silentMs);
+      return Date.now() - start > limit(what());
     }, STEP_TIMEOUT_MS, function (idx) {
       document.removeEventListener('scroll', onScroll, true);
-      then(idx, { step: inSlide, aside: changed && taken && !inSlide, taken: taken, ms: Date.now() - start });
+      then(idx, { step: inSlide, aside: changed && taken && !inSlide, taken: taken, what: what(), ms: Date.now() - start });
     });
   }
 
@@ -580,13 +595,17 @@
     var hears = keyed.hears;
     // An arrow did nothing on a deck that hears keys.
     var busy = false;
+    // The kind of key that did nothing in full, until one works.
+    var ignored = null;
     // When Home and End got their time alone on a busy deck.
     var probed = 0;
     var closest = Infinity;
     var stuck = 0;
     var began = Date.now();
     var quietSince = began;
-    (function press() {
+    press();
+
+    function press() {
       var cur = activeIndex();
       if (cur === target || move.over) {
         then();
@@ -622,71 +641,104 @@
       }
       var arrow = kind === 'arrow';
       var speed = keyed.speed[kind];
-      var heardMs = STEP_TIMEOUT_MS;
-      if (speed !== undefined) heardMs = Math.min(heardMs, Math.max(ARROW_MS, speed * 3));
       // Home and End are known to work: on a busy deck they are pressed
       // alone for a while, not to walk it slide by slide.
       var alone = probing || (!arrow && speed !== undefined && quiet < BUSY_MS / 2);
-      // In full before another key: a deck that answers late would take
-      // that one too.
-      var silentMs = STEP_TIMEOUT_MS;
-      if (hears && keyed.tried[kind]) {
-        silentMs = Math.min(STEP_TIMEOUT_MS, Math.max(arrow || alone ? ARROW_MS : EDGE_MS, (speed || 0) * 3));
-      }
+      // In full before another key: a deck that answers late, or on one
+      // slide later than on the others, would take that one too. Less only
+      // where the deck showed that no slide comes after what the key did,
+      // and never for Next and Previous.
+      var limit = function (what) {
+        if (what === 'silent' && !arrow && speed === undefined && hears && keyed.tried.edge) {
+          return alone ? ARROW_MS : EDGE_MS;
+        }
+        var shown = what === 'silent' ? keyed.locks : keyed.still[kind + ' ' + what];
+        if (oneStep || !shown || speed === undefined) return STEP_TIMEOUT_MS;
+        return Math.min(STEP_TIMEOUT_MS, Math.max(ARROW_MS, speed * 3));
+      };
       left--;
-      pressAndWait(arrow ? (target > cur ? 'ArrowRight' : 'ArrowLeft') : edge, silentMs, heardMs, function (idx, did) {
+      pressAndWait(arrow ? (target > cur ? 'ArrowRight' : 'ArrowLeft') : edge, limit, function (idx, did) {
         var moved = idx !== cur;
         keyed.tried[kind] = true;
         if (moved) {
           hears = keyed.hears = true;
           keyed.speed[kind] = Math.max(speed || 0, did.ms);
+          keyed.locks = keyed.locks || ignored === kind;
+          ignored = null;
+        } else if (did.ms >= STEP_TIMEOUT_MS) {
+          if (did.what === 'silent') ignored = kind;
+          else if (did.what !== 'scroll') keyed.still[kind + ' ' + did.what] = true;
         }
-        if (arrow && oneStep && (moved || did.step)) {
+        // Something in a slide hears the key (a chart, a page's carousel)
+        // and no arrow has moved this deck: a page that scrolls is scrolled.
+        if (!moved && did.step && keyed.speed[kind] === undefined) {
+          byScroll(function () {
+            pressed(idx, moved, did, kind, alone);
+          });
+        } else {
+          pressed(idx, moved, did, kind, alone);
+        }
+      });
+    }
+
+    // Goes on from a press that left the deck on `idx`.
+    function pressed(idx, moved, did, kind, alone) {
+      var arrow = kind === 'arrow';
+      if (arrow && oneStep && (moved || did.step)) {
+        then();
+        return;
+      }
+      // The deck says it moved (its counter), and shows the same slide:
+      // its own scroll does not work here (`replit-deck`), or it keeps
+      // its steps elsewhere.
+      if (!moved && did.aside) {
+        showSlide(target, false);
+        if (oneStep) {
           then();
           return;
         }
-        // The deck says it moved (its counter), and shows the same slide:
-        // its own scroll does not work here (`replit-deck`), or it keeps
-        // its steps elsewhere.
-        if (!moved && did.aside) {
-          showSlide(target, false);
-          if (oneStep) {
-            then();
-            return;
-          }
-        }
-        if (moved || (arrow && (did.step || did.aside))) {
-          hears = true;
-          quietSince = Date.now();
-          var gap = Math.abs(target - idx);
-          stuck = gap < closest ? 0 : stuck + 1;
-          closest = Math.min(closest, gap);
-          // Busy again after this move: Home or End gets the next chance.
-          if (busy) turn = 'edge';
+      }
+      if (moved || (arrow && (did.step || did.aside))) {
+        hears = true;
+        quietSince = Date.now();
+        var gap = Math.abs(target - idx);
+        stuck = gap < closest ? 0 : stuck + 1;
+        closest = Math.min(closest, gap);
+        // Busy again after this move: Home or End gets the next chance.
+        if (busy) turn = 'edge';
+        press();
+        return;
+      }
+      hears = hears || did.taken;
+      busy = busy || (arrow && hears);
+      if (alone) {
+        press();
+        return;
+      }
+      turn = arrow ? 'edge' : 'arrow';
+      // The key does nothing, and the page scrolls: no other key needed.
+      byScroll(press);
+    }
+
+    // Scrolls to the target, or, when the page does not get there, goes on
+    // with `otherwise`.
+    function byScroll(otherwise) {
+      var back = scrollPage(target);
+      if (!back) {
+        otherwise();
+        return;
+      }
+      waitFor(function (at) {
+        return at === target;
+      }, SCROLLED_MS, function (at) {
+        if (at === target) {
           press();
           return;
         }
-        hears = hears || did.taken;
-        busy = busy || (arrow && hears);
-        if (alone) {
-          press();
-          return;
-        }
-        turn = arrow ? 'edge' : 'arrow';
-        // The key does nothing, and the page scrolls: no other key needed.
-        var back = scrollPage(target);
-        if (!back) {
-          press();
-          return;
-        }
-        waitFor(function (at) {
-          return at === target;
-        }, SCROLLED_MS, function (at) {
-          if (at !== target) back();
-          press();
-        });
+        back();
+        otherwise();
       });
-    })();
+    }
   }
 
   // Scrolls to a slide that the user could scroll to as well, and returns

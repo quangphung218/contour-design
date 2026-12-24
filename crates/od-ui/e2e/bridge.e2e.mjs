@@ -654,7 +654,8 @@ async function runDeckIdle(name) {
 
 // Decks that show one slide at a time, moved by the keys they hear (#694):
 // the arrows alone; every key, but none for 900 ms after a move; the arrows
-// 300 ms late and round from the last slide to the first. Each command is
+// 300 ms late and round from the last slide to the first; the arrows, one
+// slide 400 ms late. Each command is
 // answered with its slide, and the deck is still there a second later.
 const keyDecks = {
   arrows: "if (e.key === 'ArrowRight') show(at + 1); if (e.key === 'ArrowLeft') show(at - 1);",
@@ -663,6 +664,8 @@ const keyDecks = {
     if (to === undefined) return; window.busy = true; setTimeout(() => { window.busy = false; }, 900); show(to);`,
   late: `const by = { ArrowRight: 1, ArrowLeft: 9 }[e.key];
     if (by) setTimeout(() => show((at + by) % 10), 300);`,
+  uneven: `const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (by) setTimeout(() => show(at + by), at === 8 ? 400 : 0);`,
 };
 const keyMoves = [['last', 9], ['first', 0], ['next', 1], ['last', 9], ['prev', 8]];
 

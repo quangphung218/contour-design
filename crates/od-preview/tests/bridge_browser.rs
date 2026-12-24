@@ -905,6 +905,21 @@ impl Harness {
         assert_eq!(ready["count"], count, "{name}: {ready}");
     }
 
+    /// A command, its answer, and the deck still there a second later.
+    async fn nav_and_stay(&self, name: &str, msg: Value, want: i64) {
+        assert_eq!(self.nav(msg.clone()).await, want, "{name}: {msg}");
+        self.eval("new Promise((r) => setTimeout(r, 1000))").await;
+        let since = self.msg_count().await;
+        self.eval("window.__send({ type: 'od:slide-state-request' })")
+            .await;
+        let state = self
+            .eval(&format!(
+                "window.__after('od:slide-state', {since}, null, 3000)"
+            ))
+            .await;
+        assert_eq!(state["active"], want, "{name}: a second after {msg}");
+    }
+
     /// The `field` of each `test:…` message of type `ty` from `since` on.
     async fn told(&self, ty: &str, field: &str, since: u64) -> Vec<Value> {
         self.eval(&format!(
@@ -1134,11 +1149,10 @@ async fn decks_with_no_keys_reach_both_ends() {
     let marks = "<!doctype html><html><head><style>
       body{margin:0} .slide{position:absolute;inset:0;opacity:0;transform:translate(30px,30px)}
       .slide.is-active{opacity:1;transform:none}
-      .overview,.thumb{display:none}
+      .overview{display:none}
     </style></head><body>
       <section class='slide is-active'>0</section><section class='slide'>1</section>
       <section class='slide'>2</section>
-      <div class='slide thumb'>1</div>
       <div class='overview'><div class='slide is-active'>0</div><div class='slide is-active'>1</div></div>
     </body></html>";
     h.load_deck("marks", marks, 3).await;
@@ -1180,6 +1194,25 @@ async fn deck_steps_in_a_slide_are_no_deaf_deck() {
     h.nav_all(
         "bullets",
         &[(act("last"), 3), (act("first"), 0), (go(2), 2), (go(3), 3)],
+    )
+    .await;
+    // The same on a page that scrolls, once an arrow moved it: the bullet is
+    // the step, the page is not scrolled past it.
+    let page = "<!doctype html><html><head><style>body{margin:0} .slide{height:100vh}</style></head><body>
+      <section class='slide'>0</section><section class='slide'>1 <b></b></section><section class='slide'>2</section>
+      <script>
+        const all = [...document.querySelectorAll('.slide')];
+        document.addEventListener('keydown', (e) => {
+          const at = Math.round(scrollY / innerHeight);
+          const bullet = all[at].querySelector('b:not(.in)');
+          if (e.key === 'ArrowRight' && bullet) bullet.classList.add('in');
+          else if (e.key === 'ArrowRight' && all[at + 1]) all[at + 1].scrollIntoView({ behavior: 'instant' });
+        });
+      </script></body></html>";
+    h.load_deck("bullets on a page", page, 3).await;
+    h.nav_all(
+        "bullets on a page",
+        &[(act("next"), 1), (act("next"), 1), (act("next"), 2)],
     )
     .await;
     h.close().await;
@@ -1249,13 +1282,21 @@ async fn a_deck_that_scrolls_jumps_to_its_ends() {
         ("marks every key", "document.body.classList.add('keys')"),
         ("takes every key", "e.preventDefault()"),
         (
+            "changes a slide",
+            "document.querySelector('b').textContent = e.key",
+        ),
+        (
+            "changes a slide's own element",
+            "document.querySelector('.slide').title = e.key",
+        ),
+        (
             "counts every key",
             "e.preventDefault(); document.body.dataset.n = e.timeStamp",
         ),
     ] {
         let html = with_keys_told(&format!(
             "<!doctype html><html><head><style>body{{margin:0;overflow-x:hidden}} .slide{{height:100vh}}</style></head><body>
-              <section class='slide'>0</section><section class='slide'>1</section>
+              <section class='slide'>0 <b></b></section><section class='slide'>1</section>
               <section class='slide'>2</section><section class='slide'>3</section>
               <script>document.addEventListener('keydown', (e) => {{ {on_key}; }});</script></body></html>"
         ));
@@ -1434,18 +1475,109 @@ async fn a_late_deck_stays_on_its_slide() {
         let html = one_at_a_time(7, "", &keys.replace("LATE", late));
         h.load_deck(name, &html, 7).await;
         for (msg, want) in [(act("last"), 6), (act("first"), 0), (act("next"), 1)] {
-            assert_eq!(h.nav(msg.clone()).await, want, "{name}: {msg}");
-            h.eval("new Promise((r) => setTimeout(r, 1000))").await;
-            let since = h.msg_count().await;
-            h.eval("window.__send({ type: 'od:slide-state-request' })")
-                .await;
-            let state = h
-                .eval(&format!(
-                    "window.__after('od:slide-state', {since}, null, 3000)"
-                ))
-                .await;
-            assert_eq!(state["active"], want, "{name}: a second after {msg}");
+            h.nav_and_stay(name, msg, want).await;
         }
+    }
+    h.close().await;
+}
+
+/// One slide that comes later than the others: a wait cut to what the
+/// others took would press the arrow again, and the deck hears both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_slow_slide_takes_one_key() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    // From slide 2 a move takes 400 ms.
+    let to = "const to = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!to) return;";
+    let slow =
+        format!("{to} if (at === 2) setTimeout(() => show(at + to), 400); else show(at + to);");
+    // The slide, or something in it, says at once that it goes.
+    let leaving = |el: &str| {
+        format!(
+            "{to} const go = all[at]; {el}.classList.add('leaving'); \
+             setTimeout(() => {{ {el}.classList.remove('leaving'); show(at + to); }}, at === 2 ? 400 : 0);"
+        )
+    };
+    // Bullets first: the deck shows that a change in a slide may be all.
+    let bullets = format!(
+        "const b = all[at].querySelector('h1:not(.in)'); \
+         if (at === 1 && e.key === 'ArrowRight' && b) {{ b.classList.add('in'); return; }} {}",
+        leaving("go")
+    );
+    for (name, keys) in [
+        ("bullets, then a slide that leaves", bullets),
+        ("one slow slide", slow),
+        ("a slide that leaves", leaving("go")),
+        ("a title that leaves", leaving("go.querySelector('h1')")),
+    ] {
+        h.load_deck(name, &one_at_a_time(8, "<h1>t</h1>", &keys), 8)
+            .await;
+        if name.starts_with("bullets") {
+            for (msg, want) in [(go(3), 3), (go(1), 1), (go(4), 4), (act("prev"), 3)] {
+                h.nav_and_stay(name, msg, want).await;
+            }
+            continue;
+        }
+        for (msg, want) in [
+            (act("next"), 1),
+            (act("next"), 2),
+            (act("next"), 3),
+            (act("prev"), 2),
+            (go(1), 1),
+            (go(4), 4),
+            (act("first"), 0),
+            (act("last"), 7),
+        ] {
+            h.nav_and_stay(name, msg, want).await;
+        }
+    }
+    // It ignores keys while a slide comes in, and one slide comes late: that
+    // it ignored some does not say that it ignores the next.
+    let busy = format!(
+        "{to} if (window.busy) return; \
+         if (at === 4) {{ setTimeout(() => show(at + to), 400); return; }} \
+         window.busy = true; setTimeout(() => {{ window.busy = false; }}, 300); show(at + to);"
+    );
+    let name = "busy, with a slow slide";
+    h.load_deck(name, &one_at_a_time(8, "", &busy), 8).await;
+    for (msg, want) in [(go(3), 3), (act("next"), 4), (act("next"), 5)] {
+        h.nav_and_stay(name, msg, want).await;
+    }
+    h.close().await;
+}
+
+/// A slide that has a class of the deck's own overview is a slide; when the
+/// whole deck is in such a box, its slides are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slide_named_overview_is_a_slide() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    let deck = one_at_a_time(4, "", ARROWS);
+    let named = ["cover", "overview", "market", "thumb"]
+        .iter()
+        .fold(deck.clone(), |html, name| {
+            html.replacen("class='slide'>", &format!("class='slide {name}'>"), 1)
+        });
+    let boxed = deck.replacen("<body>", "<body class='overview'>", 1);
+    let outright = deck.replacen(
+        "<section class='slide'>slide 3 </section>",
+        "<div class='thumb'><section class='slide' data-od-slide>slide 3 </section></div>",
+        1,
+    );
+    assert!(outright.contains("data-od-slide"));
+    for (name, html) in [
+        ("named overview", named),
+        ("in an overview", boxed),
+        ("named outright", outright),
+    ] {
+        h.load_deck(name, &html, 4).await;
+        h.nav_all(
+            name,
+            &[(act("next"), 1), (act("next"), 2), (act("last"), 3)],
+        )
+        .await;
     }
     h.close().await;
 }
