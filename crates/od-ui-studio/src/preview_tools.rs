@@ -381,6 +381,7 @@ fn place_request(
         expect_tag: (!tag.is_empty()).then(|| tag.to_owned()),
         expect_text: Some(text.to_owned()),
         page: Some(page.to_owned()),
+        place_only: true,
     }
 }
 

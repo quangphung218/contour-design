@@ -952,6 +952,7 @@ impl StudioCtx {
             expect_tag: Some(i.tag.clone()),
             expect_text: Some(i.text.clone()),
             page: Some(self.tools.page_tag()),
+            place_only: false,
         };
         let shown = i.clone();
         self.tasks.spawn(async move {

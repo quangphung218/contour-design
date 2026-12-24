@@ -151,7 +151,7 @@ const config = (patch) => fetch(`${BASE}/api/app-config`, json(patch, 'PUT'));
 /** The panel's read of the element picked, which says whether the source has
  * it. A double-click sends one more, to note where the text typed is, and a
  * busy app may send that one first. */
-const panelRead = (request) => !!request.postDataJSON().expectTag;
+const panelRead = (request) => !request.postDataJSON().placeOnly;
 
 /** A new project open in the Studio, and what the cases do with it. */
 async function studio(browser, { width = 1440, height = 900, colorScheme = 'light' } = {}) {

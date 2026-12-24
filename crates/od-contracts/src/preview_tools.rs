@@ -350,6 +350,10 @@ pub struct SourceElementRequest {
     /// older page may name another element.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// Asked for the element's place alone (a text typed, a style tried), not
+    /// for the panel. The answer is the same: this tells the reads apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place_only: bool,
 }
 
 /// One attribute, in source order.
