@@ -121,6 +121,11 @@ const daemon = spawn(BIN, ['daemon', 'start', '--port', String(PORT)], {
 });
 const config = (patch) => fetch(`${BASE}/api/app-config`, json(patch, 'PUT'));
 
+/** The panel's read of the element picked, which says whether the source has
+ * it. A double-click sends one more, to note where the text typed is, and a
+ * busy app may send that one first. */
+const panelRead = (request) => !!request.postDataJSON().expectTag;
+
 /** A new project open in the Studio, and what the cases do with it. */
 async function studio(browser, { width = 1440, height = 900, colorScheme = 'light' } = {}) {
   const { project } = await (await fetch(`${BASE}/api/projects`, json({ name: 'Edit' }))).json();
@@ -174,7 +179,17 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await id(`manual-style-${prop}`).fill(value);
       await id(`manual-style-${prop}`).press('Enter');
     },
-    css: (selector, prop) => frame.locator(selector).evaluate((e, p) => getComputedStyle(e).getPropertyValue(p), prop),
+    /** As the page shows it. A reload may take the frame away while it is
+     * read: then it is read in the frame that comes. */
+    css: async (selector, prop) => {
+      for (;;) {
+        try {
+          return await frame.locator(selector).evaluate((e, p) => getComputedStyle(e).getPropertyValue(p), prop);
+        } catch (e) {
+          if (!/Frame was detached/.test(e.message)) throw e;
+        }
+      }
+    },
     versions: async () => (await (await fetch(`${base}/files/index.html/versions`)).json()).versions,
     /** `retype`, once the host read where the element is in the source: an
      * agent writes later than some milliseconds after a double-click. */
@@ -205,13 +220,13 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await sleep(400); // its key claimed
       return html;
     },
-    /** Holds the next request `match`es until `release`. */
-    hold: async (match) => {
+    /** Holds the next request `match`es (and is `one` of) until `release`. */
+    hold: async (match, one = () => true) => {
       let release;
       let sent = false;
       const gate = new Promise((r) => { release = r; });
       await page.route(match, async (route) => {
-        if (sent) return route.fallback();
+        if (sent || !one(route.request())) return route.fallback();
         sent = true;
         await gate;
         return route.fallback();
@@ -653,6 +668,35 @@ const CASES = {
     assert.equal(await s.id('text-edit-failed').count(), 0);
   },
 
+  /** The app busy while a text is typed and left: the press that leaves it
+   * is handled before the bridge's messages (Chromium runs a press first),
+   * and the text is written all the same, once. */
+  async unheard(s) {
+    const ways = [['the mode off', s.id('edit-mode')], ['a comment', s.id('comment-mode')],
+      ['another file', s.page.locator('[data-testid="file-row"][data-path="other.html"]')]];
+    for (const [way, button] of ways) {
+      const text = `Left by ${way}`;
+      await s.edit();
+      const title = await s.frame.locator('#title').boundingBox();
+      const to = await button.boundingBox();
+      // Raw presses: a locator would wait for the app to be free.
+      const busy = s.page.evaluate(() => { const end = performance.now() + 500; while (performance.now() < end); });
+      await s.page.mouse.dblclick(title.x + 20, title.y + title.height / 2);
+      await s.page.keyboard.type(text);
+      await s.page.mouse.click(to.x + to.width / 2, to.y + to.height / 2);
+      await busy;
+      await s.has(`>${text}</h1>`);
+      if (way === 'another file') break;
+      await s.frame.locator('#title', { hasText: text }).waitFor();
+      await sleep(900); // the reload after the write
+    }
+    await s.frame.locator('#other').waitFor();
+    await sleep(500);
+    assert.equal(s.writes.length, ways.length, 'each written once');
+    assert.equal(s.file('other.html'), OTHER);
+    assert.equal(await s.id('text-edit-failed').count(), 0);
+  },
+
   /** What is typed for an element is that element's. */
   async drafts(s) {
     const field = s.id('manual-text');
@@ -846,6 +890,45 @@ const CASES = {
     await s.id('manual-undo').focus();
     await s.page.keyboard.press('Enter');
     await until(async () => !s.file().includes('rgb(1, 2, 3)'), 'undone');
+    await sleep(1200);
+    assert.equal(await s.focus(), 'manual-undo');
+  },
+
+  /** The read after a write lands while the Undo pressed next is on its way:
+   * the focus is still Undo's once that is done. */
+  async refocused(s) {
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await s.id('manual-tab-content').click();
+    await s.id('manual-text').fill('First');
+    await s.id('manual-apply-content').click();
+    await s.has('>First</h1>');
+    await sleep(900); // the reload after the write
+    await s.id('manual-text').fill('Second');
+    // Every read from here on: a newer one makes the ones before it stale.
+    let land;
+    const lands = new Promise((r) => { land = r; });
+    let asked = 0;
+    const reads = /\/source-element$/;
+    await s.page.route(reads, async (route) => { asked += 1; await lands; await route.fallback(); });
+    await s.id('manual-apply-content').click();
+    await s.has('>Second</h1>');
+    await s.frame.locator('#title', { hasText: 'Second' }).waitFor();
+    await sleep(900); // the reload after the write
+    assert.ok(asked > 0, 'read again after the write');
+    await until(async () => !(await s.id('manual-undo').isDisabled()), 'the write done');
+    const undo = await s.hold(/\/restore$/);
+    await s.id('manual-undo').focus();
+    await s.page.keyboard.press('Enter');
+    await undo.sent();
+    const all = asked;
+    let answers = 0;
+    s.page.on('response', (r) => { if (reads.test(r.url())) answers += 1; });
+    land();
+    await until(async () => answers >= all, 'the reads answered');
+    await sleep(200); // the frame the focus would go in
+    undo.release();
+    await s.has('>First</h1>');
     await sleep(1200);
     assert.equal(await s.focus(), 'manual-undo');
   },
@@ -1068,7 +1151,7 @@ async function madeAtTheEdges(s, at, said, say) {
   await s.page.keyboard.type('Two shops');
   await s.page.keyboard.press('Enter');
   await s.id('text-edit-retry').waitFor();
-  const late = await s.hold(reads);
+  const late = await s.hold(reads, panelRead);
   await s.frame.locator('.card:nth-of-type(1) h3').dblclick();
   await s.typing('.card:nth-of-type(1) h3');
   await s.page.keyboard.type('Rose');
@@ -1198,7 +1281,7 @@ async function made(browser, name) {
     await until(async () => (await s.focus()) === 'composer', `${at}: the focus on the composer`);
     await s.id('composer').fill('');
     // Known too late: closed while nothing is typed.
-    let read = await s.hold(/\/source-element$/);
+    let read = await s.hold(/\/source-element$/, panelRead);
     await s.frame.locator(jasmine).dblclick();
     await s.typing(jasmine);
     read.release();
@@ -1211,7 +1294,7 @@ async function made(browser, name) {
     await s.frame.locator('#shop', { hasText: 'Our shop' }).waitFor();
     await s.frame.locator('#add').waitFor();
     await sleep(400);
-    read = await s.hold(/\/source-element$/);
+    read = await s.hold(/\/source-element$/, panelRead);
     await s.frame.locator(jasmine).dblclick();
     await s.typing(jasmine);
     await s.page.keyboard.type('Rose');
