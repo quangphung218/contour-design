@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The writes of `src/app/api.rs` that return the daemon's answer.
-const WRITES: [&str; 11] = [
+const WRITES: [&str; 12] = [
     "post",
     "put",
     "patch",
@@ -28,6 +28,7 @@ const WRITES: [&str; 11] = [
     "post_form",
     "post_bytes",
     "post_bytes_with_header",
+    "post_bytes_with_headers",
     "put_text",
     "put_text_now",
     "put_if_match",

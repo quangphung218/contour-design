@@ -10,8 +10,8 @@
 
 use crate::error::ApiResult;
 use crate::routes::export::{
-    Entry, ExportErr, ExportRequest, ExportResult, attachment, bundle, internal, resolve_entry,
-    scratch,
+    Entry, ExportErr, ExportRequest, ExportResult, Scratch, attachment, bundle, internal,
+    resolve_entry, scratch,
 };
 use crate::routes::library::assets::LIBRARY_PROJECT_ID;
 use crate::routes::media::renders;
@@ -79,6 +79,7 @@ pub(crate) async fn render_mp4(
     let sound_before = audio_now(audio).await;
     let scratch = scratch(state, entry, base)
         .await
+        .and_then(Scratch::for_film)
         .map_err(ExportErr::of_film)?;
     let frames_dir = scratch.dir.path().join("frames");
     let frames = renderer
@@ -142,6 +143,9 @@ async fn key_now(
 ) -> Option<String> {
     let sound = audio_now(audio).await?;
     let page = bundle(entry, true).await.ok()?;
+    if page.refused.is_some() {
+        return None; // such a film is never rendered (`Scratch::for_film`)
+    }
     Some(renders::render_key(
         &crate::cas::tag_of(page.html.as_bytes()),
         fps,

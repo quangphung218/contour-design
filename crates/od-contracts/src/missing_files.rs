@@ -4,12 +4,23 @@
 //! is of no use (text as a CSS background). The daemon sends
 //! them as the [`HEADER`] of `POST …/export/html`; the UI's export toast
 //! and `od export` name them.
+//!
+//! What the page uses and the project does not have either goes in a header
+//! of its own ([`ABSENT_HEADER`], #693), of the renders too (image, PDF,
+//! PPTX): a ZIP does not bring it.
 
-/// Response header naming the files; absent when there are none.
+/// Response header naming the files; not sent when there are none.
 pub const HEADER: &str = "x-od-missing-files";
+
+/// Response header naming what the page uses and Contour did not find in
+/// the project, in the form of [`HEADER`]; not sent when there is nothing.
+pub const ABSENT_HEADER: &str = "x-od-absent-files";
 
 /// How many files the header names; the rest is a count.
 pub const NAMED: usize = 20;
+
+/// The most characters of one name [`MissingFiles::of_absent`] keeps.
+const MOST_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +38,23 @@ impl MissingFiles {
         let total = files.len();
         files.truncate(NAMED);
         (total > 0).then_some(Self { files, total })
+    }
+
+    /// [`Self::of`] for [`ABSENT_HEADER`]. No file has these names, the page
+    /// says them: one may be a picture's whole data, or hold what a terminal
+    /// obeys. A long one is cut, and no control character is kept.
+    #[must_use]
+    pub fn of_absent(names: impl IntoIterator<Item = String>) -> Option<Self> {
+        let short = |name: String| {
+            let mut chars = name.chars().filter(|c| !c.is_control());
+            let mut out: String = chars.by_ref().take(MOST_CHARS).collect();
+            if chars.next().is_some() {
+                out.push('…');
+            }
+            out
+        };
+        let names = names.into_iter().map(short).filter(|n| !n.is_empty());
+        Self::of(names.collect())
     }
 
     /// The [`HEADER`] value: `total=2; files=img/tea.png,img/b%C3%A1n.png`
@@ -53,6 +81,15 @@ impl MissingFiles {
     pub fn describe(&self) -> String {
         format!(
             "the page uses files that are not in this HTML file: {}; export ZIP to keep them",
+            self.list(NAMED)
+        )
+    }
+
+    /// The note of [`ABSENT_HEADER`] in English, for `od export`.
+    #[must_use]
+    pub fn describe_absent(&self) -> String {
+        format!(
+            "the page uses files that are not in the project: {}",
             self.list(NAMED)
         )
     }
@@ -152,5 +189,25 @@ mod tests {
         );
         let one = MissingFiles::of(vec!["a.png".to_owned()]).unwrap();
         assert_eq!(one.list(3), "a.png");
+    }
+
+    /// #693: a name nothing on the disk bounds stays short in the header and
+    /// harmless in a terminal.
+    #[test]
+    fn a_name_only_the_page_says_is_cut_and_has_no_control_character() {
+        let names = [
+            "img/tea.png",
+            "\u{1b}[2Jcup.png",
+            "\n",
+            &"ả".repeat(100_000),
+        ];
+        let absent = MissingFiles::of_absent(names.map(str::to_owned)).unwrap();
+        let cut = format!("{}…", "ả".repeat(MOST_CHARS));
+        assert_eq!(absent.files, ["img/tea.png", "[2Jcup.png", &cut]);
+        assert_eq!(absent.total, 3);
+        assert_eq!(MissingFiles::of_absent(Vec::new()), None);
+        let note = absent.describe_absent();
+        assert!(note.contains("not in the project: img/tea.png, "), "{note}");
+        assert!(!note.contains("ZIP"), "{note}");
     }
 }

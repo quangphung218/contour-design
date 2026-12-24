@@ -416,6 +416,30 @@ async fn a_film_whose_script_loads_a_file_is_never_reused() {
     }
 }
 
+/// #693 keeps the rule of films (#687): one goes on without a picture that is
+/// not there, and stops at one that is a link out of the project, though a
+/// film of the same page is kept.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_film_kept_is_not_given_once_its_picture_is_a_link_out() {
+    let h = harness();
+    let id = h.project("Motion");
+    let page = COMPOSITION.replace("<body>", r#"<body><img src="tea.png">"#);
+    h.file(&id, "comp/index.html", page);
+    let uri = format!("/api/projects/{id}/export/mp4");
+    let download = || h.post(&uri, json!({ "fileName": "comp/index.html" }));
+    let res = download().await;
+    assert_eq!(res.status, StatusCode::OK);
+    let absent = od_contracts::missing_files::ABSENT_HEADER;
+    assert!(!res.headers.contains_key(absent));
+    assert_eq!(download().await.headers["x-od-mp4-reused"], "cache");
+
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let link = h.project_dir(&id).join("comp/tea.png");
+    std::os::unix::fs::symlink(outside.path(), link).unwrap();
+    assert_eq!(download().await.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
 /// Perf 01/12: a second download of the same source is the film
 /// downloaded before (22.5 s → a file read). Any asset the page uses
 /// changed renders again; put back, the film of those bytes comes back.

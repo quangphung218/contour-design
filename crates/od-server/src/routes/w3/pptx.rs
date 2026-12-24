@@ -51,9 +51,9 @@ pub async fn export_pptx_editable(
             e.to_string(),
         )
     })?;
-    Ok(attachment(
+    Ok(scratch.naming_absent(attachment(
         od_export::pptx::PPTX_MIME,
         &entry.filename(req.title.as_deref(), "pptx"),
         pptx,
-    ))
+    )))
 }

@@ -410,6 +410,53 @@ const own = new Image(); own.src = 'img/tea.png'; all.append(own);
     d.quit().await;
 }
 
+/// #693: a still export names what the page uses and the project does not
+/// have: in its HTML and CSS, and what a script asks for as it renders. A
+/// file that is there and is not given to a script is not said to be missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_still_export_names_what_the_project_does_not_have() {
+    use tower::ServiceExt as _;
+    let Some(d) = daemon() else { return };
+    let id = d.project();
+    d.file(&id, "img/tea.png", solid(TEA));
+    std::fs::write(d.dir(&id).join("img/.hidden.png"), solid(RED)).unwrap();
+    d.file(
+        &id,
+        "site/index.html",
+        r#"<!doctype html><style>#two{background:url(../img/bg.png)}</style>
+<section class="slide" id="one"><h1>Tea</h1><img src="../img/gone.png"></section>
+<section class="slide" id="two"></section>
+<script>for (const src of ['../img/late.png', '../img/tea.png', '../img/.hidden.png'])
+  one.append(Object.assign(new Image(), { src }));</script>"#,
+    );
+    for (kind, format) in [
+        ("image", "png"),
+        ("image", "jpeg"),
+        ("image", "webp"),
+        ("pdf", ""),
+        ("pdf-image", ""),
+        ("pptx", ""),
+        ("pptx-editable", ""),
+    ] {
+        let mut body = json!({ "fileName": "site/index.html" });
+        if kind == "image" {
+            body["imageFormat"] = json!(format);
+        }
+        let req = axum::http::Request::post(format!("/api/projects/{id}/export/{kind}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let res = d.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200, "{kind} {format}");
+        assert_eq!(
+            res.headers()[od_contracts::missing_files::ABSENT_HEADER],
+            "total=3; files=img/bg.png,img/gone.png,img/late.png",
+            "{kind} {format}"
+        );
+    }
+    d.quit().await;
+}
+
 /// A film whose page needs a project file over the limit, or one that cannot
 /// be read, fails with the file's name, the reason and what to do, whether
 /// the page has the file in its HTML or a script adds it. One that is not
@@ -495,8 +542,9 @@ async fn a_film_names_the_file_it_cannot_have() {
     assert_eq!(status, 413, "{error}");
     let words = "assetBytes 52428801 exceeds the limit of 52428800";
     assert_eq!(error["error"]["message"], words);
-    assert_eq!(error["error"]["code"], "PAYLOAD_TOO_LARGE");
-    assert!(error["error"]["params"].is_null(), "{error}");
+    assert_eq!(error["error"]["code"], "FILE_TOO_LARGE");
+    let params = json!({ "name": "img/big.png", "maxMb": "50" });
+    assert_eq!(error["error"]["params"], params);
 
     // A link out of the project is refused, in the words it had.
     #[cfg(unix)]
