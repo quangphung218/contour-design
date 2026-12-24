@@ -38,7 +38,7 @@ packages. `scripts/linux-deps.sh` installs the same packages that CI uses.
 | `make setup` | check the toolchain |
 | `make run` | daemon + UI at `http://127.0.0.1:7456` |
 | `make dev` | daemon on `:7456` and `trunk serve` with hot reload on `:8080` |
-| `make quick` | fmt, then clippy and tests of the crates changed since `origin/main` and their direct dependents ([Which check when](#which-check-when)) |
+| `make quick` | fmt, then clippy and tests of the crates changed since `origin/main` and their direct dependents, and the source guards of other crates ([Which check when](#which-check-when)) |
 | `make check` | `cargo fmt --check`, clippy `-D warnings`, all tests |
 | `make test` | tests only |
 | `make lint` | fmt, clippy native and clippy for `wasm32` |
@@ -285,7 +285,7 @@ Use this table to select a check:
 
 | Check | When | What it runs |
 |---|---|---|
-| `make quick` | after each change while you work | fmt, then clippy and tests of the crates you changed and the workspace crates that depend on them directly; aim: under 4 minutes |
+| `make quick` | after each change while you work | fmt, then clippy and tests of the crates you changed and the workspace crates that depend on them directly, and the source guards of other crates (tests that scan all crate sources); aim: under 5 minutes |
 | `make check` | before you ask for review, and before every push | every crate: fmt, clippy, all tests, script tests, licences |
 | `make e2e` | you changed the UI (`crates/od-ui`), the daemon's HTTP API, the preview bridge or content the UI shows | Playwright, about 13 minutes |
 | `make ci` | before review on macOS, where pull request CI runs only a light test job | everything CI runs, in its order |

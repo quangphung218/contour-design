@@ -8,11 +8,15 @@
 # content/, bridges/, od-content's prompts and the READMEs check the crates
 # whose tests read them (`readers`). A change to the build itself
 # (Cargo.toml, Cargo.lock, .cargo/, rust-toolchain, .config/nextest.toml)
-# checks every crate. A change to no crate runs fmt only.
+# checks every crate. A change to no crate runs fmt only. A changed .rs file
+# also runs the tests of other crates that scan every crate's sources
+# (`guards`): only CI ran them, and pull requests went red there.
 # Uses cargo-nextest when installed, `cargo test` otherwise.
 #   QUICK_BASE=<ref>   compare with another ref than origin/main
 # Usage: scripts/quick.sh               (or `make quick`)
 #        scripts/quick.sh --packages FILE…   print the crates FILEs select
+#        scripts/quick.sh --guards FILE…     print those guards, one per
+#          line, as in --ci below
 #        scripts/quick.sh --ci FILE…   what CI's test job runs for a pull
 #          request changing FILEs (ci.yml, `changed paths`), as lines:
 #            packages=A B…      the changed crates and every crate that
@@ -29,7 +33,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 # packages MODE FILE…: MODE "quick" prints the workspace packages to check,
-# one per line, "*" for all; MODE "ci" prints the --ci lines.
+# one per line, "*" for all; MODE "guards" the guards outside them; MODE
+# "ci" prints the --ci lines.
 packages() {
   local meta
   meta="$(cargo metadata --format-version 1 --no-deps --offline)" || return
@@ -110,7 +115,7 @@ else:
 # A reader alone: its dependents do not read the file.
 picked |= readers_hit
 direct |= readers_hit
-if not ci:
+if sys.argv[2] == "quick":
     print("*" if everything else "\n".join(sorted(picked)))
     sys.exit()
 # Tests that scan the sources of every crate and app (a guard for a whole
@@ -123,18 +128,24 @@ guards = [
 ]
 libs = {p["name"] for p in meta["packages"] if any("lib" in t["kind"] for t in p["targets"])}
 if everything:
+    if not ci: sys.exit()  # the whole workspace runs them
     print("packages=*"); print("doc-packages=*"); print("guards="); print("macos-packages=*")
     sys.exit()
 scans = any(f.endswith(".rs") and f.startswith(("crates/", "apps/")) for f in files)
+outside = [f"{p}:{t}" for p, t in guards if scans and p not in picked]
+if not ci:
+    print("\n".join(outside))
+    sys.exit()
 print("packages=" + " ".join(sorted(picked)))
 print("doc-packages=" + " ".join(sorted(picked & libs)))
-print("guards=" + " ".join(f"{p}:{t}" for p, t in guards if scans and p not in picked))
+print("guards=" + " ".join(outside))
 print("macos-packages=" + " ".join(sorted(direct)))
 ' "$root" "$@"
 }
 
 case "${1-}" in
   --packages) shift; packages quick "$@"; exit ;;
+  --guards) shift; packages guards "$@"; exit ;;
   --ci) shift; packages ci "$@"; exit ;;
 esac
 
@@ -150,8 +161,12 @@ started=$(date +%s)
 echo "quick: ${#files[@]} file(s) changed since $base_ref"
 cargo fmt --all --check
 
+# Assigned, not read from <(…): there a cargo that fails would look like a
+# change to no crate, and pass.
+crates="$(packages quick ${files[@]+"${files[@]}"})"
+outside="$(packages guards ${files[@]+"${files[@]}"})"
 picked=()
-while IFS= read -r p; do [ -z "$p" ] || picked+=("$p"); done < <(packages quick ${files[@]+"${files[@]}"})
+while IFS= read -r p; do [ -z "$p" ] || picked+=("$p"); done <<< "$crates"
 if [ "${#picked[@]}" -eq 0 ]; then
   echo "quick: no crate changed; fmt only ($(($(date +%s) - started)) s)"
   exit 0
@@ -171,8 +186,24 @@ if [ "${picked[0]}" = "*" ] || [[ " ${picked[*]} " =~ \ od-ui(-core|-library|-st
   cargo clippy -p od-ui -p od-ui-core -p od-ui-library -p od-ui-studio --target wasm32-unknown-unknown -- -D warnings
 fi
 if cargo nextest --version > /dev/null 2>&1; then
+  nextest=1
   cargo nextest run "${args[@]}"
 else
+  nextest=''
   cargo test "${args[@]}"
 fi
+# The guards of other crates, as in ci.yml (Tests): one build for all, and
+# only the scans of each binary (package:binary or package:binary:module).
+args=()
+filter=''
+while IFS=: read -r p t m; do
+  [ -n "$p" ] || continue
+  echo "quick: source guard $p $t${m:+ $m}"
+  args+=(-p "$p" --test "$t")
+  f="package($p) & binary($t)"
+  if [ -n "$m" ]; then f="$f & test(/^$m::/)"; fi
+  filter="${filter:+$filter | }($f)"
+  [ -n "$nextest" ] || cargo test -p "$p" --test "$t" ${m:+"$m::"} < /dev/null
+done <<< "$outside"
+if [ -n "$nextest" ] && [ "${#args[@]}" -gt 0 ]; then cargo nextest run "${args[@]}" -E "$filter"; fi
 echo "quick: passed in $(($(date +%s) - started)) s; \`make check\` before review"
