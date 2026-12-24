@@ -2783,6 +2783,56 @@
     return (el.textContent || '').trim().length > 0;
   }
 
+  // A computed colour as `#rrggbb`, its alpha left out, or `transparent`:
+  // what the swatches of the panel show (#709). Computed values keep their
+  // own notation (`oklch(…)`, `color(…)`), so a canvas paints the others.
+  var swatchPen;
+  function swatchOf(value) {
+    var hex = function (list) {
+      return '#' + [0, 1, 2].map(function (i) {
+        return ('0' + Math.round(Math.max(0, Math.min(255, +list[i]))).toString(16)).slice(-2);
+      }).join('');
+    };
+    var rgb = /^rgba?\(([^)]*)\)$/.exec(value);
+    if (rgb) {
+      var parts = rgb[1].split(/[\s,\/]+/).filter(Boolean);
+      return parts.length > 3 && parseFloat(parts[3]) === 0 ? 'transparent' : hex(parts);
+    }
+    try {
+      if (!swatchPen) {
+        var canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        swatchPen = canvas.getContext('2d', { willReadFrequently: true });
+      }
+      // A value the canvas does not know leaves the one before: ask twice.
+      swatchPen.fillStyle = '#000';
+      swatchPen.fillStyle = value;
+      var known = swatchPen.fillStyle;
+      swatchPen.fillStyle = '#fff';
+      swatchPen.fillStyle = value;
+      if (swatchPen.fillStyle !== known) return null;
+      swatchPen.clearRect(0, 0, 1, 1);
+      swatchPen.fillRect(0, 0, 1, 1);
+      var px = swatchPen.getImageData(0, 0, 1, 1).data;
+      return px[3] === 0 ? 'transparent' : hex(px);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Runs `change` on the style of `el` with no transition, so that what is
+  // read next is the end of it, not the first frame.
+  function atOnce(el, change) {
+    var was = el.style.getPropertyValue('transition-property');
+    var priority = el.style.getPropertyPriority('transition-property');
+    el.style.setProperty('transition-property', 'none', 'important');
+    change();
+    // Read once, or the change would still be seen with the transition on.
+    void getComputedStyle(el).color;
+    if (was) el.style.setProperty('transition-property', was, priority);
+    else el.style.removeProperty('transition-property');
+  }
+
   var inspectedAt = null; // the last `od:inspect-result`: { selector, el }
 
   // `text`: Find's match, as for `mark`; an element without it is missing.
@@ -2796,8 +2846,11 @@
     }
     var cs = getComputedStyle(el);
     var styles = {};
+    var colors = {};
     INSPECT_PROPS.forEach(function (p) {
       styles[p] = cs.getPropertyValue(p);
+      var swatch = /color$/.test(p) && swatchOf(styles[p]);
+      if (swatch) colors[p] = swatch;
     });
     var own = overrides[selector] || {};
     var set = {};
@@ -2814,6 +2867,7 @@
       text: info.text,
       rect: info.rect,
       styles: styles,
+      colors: colors,
       overrides: set,
       textOnly: isTextOnly(el)
     });
@@ -2828,7 +2882,9 @@
       own[prop] = { was: el.style.getPropertyValue(prop), wasPriority: el.style.getPropertyPriority(prop) };
     }
     own[prop].value = String(value);
-    el.style.setProperty(prop, own[prop].value);
+    atOnce(el, function () {
+      el.style.setProperty(prop, own[prop].value);
+    });
     redrawOutlines();
   }
 
@@ -2836,14 +2892,18 @@
     var own = overrides[selector];
     if (!own) return;
     var el = find(selector);
-    Object.keys(own).forEach(function (p) {
-      if (prop && p !== prop) return;
-      if (el) {
-        if (own[p].was) el.style.setProperty(p, own[p].was, own[p].wasPriority);
-        else el.style.removeProperty(p);
-      }
-      delete own[p];
-    });
+    var putBack = function () {
+      Object.keys(own).forEach(function (p) {
+        if (prop && p !== prop) return;
+        if (el) {
+          if (own[p].was) el.style.setProperty(p, own[p].was, own[p].wasPriority);
+          else el.style.removeProperty(p);
+        }
+        delete own[p];
+      });
+    };
+    if (el) atOnce(el, putBack);
+    else putBack();
     if (!Object.keys(own).length) delete overrides[selector];
     redrawOutlines();
   }

@@ -1,0 +1,1 @@
+- Show the colour of the page in the swatches of the Edit panel, for hex colours, names and variables too (#709).
