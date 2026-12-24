@@ -2191,7 +2191,8 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .edit-panel > .manual-edit { min-height: 96px; }
 .edit-panel > .tool-status { flex-wrap: wrap; }
 .edit-panel > .tool-status > .grow { flex-basis: 60%; }
-.manual-error { flex: none; margin: 0; padding: var(--space-1-5) var(--space-3); border-bottom: 1px solid var(--color-border-subtle); }
+/* It comes at the top, also when the panel is scrolled down to Undo. */
+.manual-error { position: sticky; top: 0; z-index: 1; flex: none; margin: 0; padding: var(--space-1-5) var(--space-3); border-bottom: 1px solid var(--color-border-subtle); background: var(--color-surface); }
 .typed-text { overflow-wrap: anywhere; }
 .layer-list { list-style: none; margin: 0; padding: var(--space-1); max-height: 240px; overflow-y: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); }
 .layer { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-1-5); width: 100%; min-height: var(--control-xs); padding: 0 var(--space-2); border-radius: var(--radius-xs); font-size: var(--text-sm); color: var(--color-text); cursor: pointer; }

@@ -113,9 +113,11 @@ those tests' doc comments.
     in stays one (`Tools::edits_here`), and `page_left` reads the last messages of a frame that went by its edit key.
     Undo reads them first too (`manual_history`).
     Source writes and undos go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
-    A failed write shows above what scrolls in the panel, and nothing may move Apply when a field loses the focus.
+    A failed write shows at the top of the panel, also where a low window scrolls the whole panel (`.manual-error`),
+    and nothing may move Apply when a field loses the focus.
     An element read again does not draw the panel anew (`../od-ui-studio/src/manual_edit.rs:Drawn`), and the focus
-    given back scrolls it only for the keyboard; Undo, Redo and Delete are beside what scrolls: else a press on one or
+    given back scrolls it only for the keyboard; Undo, Redo and Delete are beside the tab that scrolls
+    (in a low window the panel scrolls down to them): else a press on one or
     on Apply misses it.
     An element the source does not have (`ErrorCode::ElementNotInSource`, #692) is not typed in: the panel tells the
     bridge (`od:not-in-source`) once the first click was answered. Text typed before that is kept, with no Try again.

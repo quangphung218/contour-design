@@ -1762,6 +1762,30 @@ async function small(browser, name) {
       await until(() => seen(id), `${at}: ${id} in reach of the wheel`, 5000);
     }
     await s.page.screenshot({ path: `${OUT}edit-failed-footer-${name}-${width}.png` });
+    // Undo of a step is refused down there, beside a text that failed again:
+    // the reason comes at the top of the panel.
+    await s.id('text-edit-discard').click();
+    await s.id('text-edit-failed').waitFor({ state: 'detached' });
+    await s.frame.locator('#title', { hasText: 'The agent has it' }).waitFor();
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-apply-style').click();
+    await until(async () => s.file().includes('rgb(1, 2, 3)'), `${at}: the step`);
+    await s.settled();
+    await s.retype('#title');
+    await s.page.keyboard.type('Mine');
+    s.write('index.html', s.file().replace('The agent has it', 'The agent again'));
+    await s.page.keyboard.press('Enter');
+    await s.id('text-edit-failed').waitFor();
+    await s.id('manual-undo').scrollIntoViewIfNeeded();
+    await s.page.route(/\/restore$/, (route) => route.fulfill({ status: 500, json: { error: { code: 'INTERNAL', message: 'refused' } } }));
+    await s.id('manual-undo').click();
+    await s.id('manual-error').waitFor();
+    await until(() => seen('manual-error'), `${at}: manual-error in view`, 5000);
+    await s.page.screenshot({ path: `${OUT}edit-refused-undo-${name}-${width}.png` });
+    const room = (await s.id('manual-edit-panel').boundingBox()).height;
+    assert.ok(room >= 96, `${at}: ${room} px left for the tab`);
     await s.context.close();
   }
 }
