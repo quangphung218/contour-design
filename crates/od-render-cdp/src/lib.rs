@@ -28,7 +28,8 @@ mod warm;
 use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
 use chromiumoxide::cdp::browser_protocol::page::{
-    CaptureScreenshotFormat, CaptureScreenshotParams, PrintToPdfParams, Viewport,
+    AddScriptToEvaluateOnNewDocumentParams, CaptureScreenshotFormat, CaptureScreenshotParams,
+    PrintToPdfParams, Viewport,
 };
 use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
@@ -42,7 +43,7 @@ use od_export::pptx_editable::SlideLayout;
 use od_export::renderer::{MAX_PAGE_HEIGHT, MAX_SHOT_HEIGHT, fit_page, frame_file_name};
 use od_export::{
     Capture, CaptureOptions, DeckMode, FilmMiss, FrameOptions, FrameSet, ImageFormat, PageFit,
-    RenderError, RenderResult, RenderTarget, Renderer, Slides,
+    Printed, RenderError, RenderResult, RenderTarget, Rendered, Renderer, Slides,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -195,6 +196,8 @@ const FILES_TIMEOUT: Duration = Duration::from_secs(5);
 /// The first wait of [`Session::all_asked`] for an answer: far longer than
 /// one takes (some 2 ms), short beside [`FILES_TIMEOUT`].
 const FIRST_ASK: Duration = Duration::from_secs(1);
+/// What a wait for late content is called in errors.
+const LATE_STEP: &str = "waiting for the rest of the page";
 /// What a wait for files is called in errors.
 const FILES_STEP: &str = "waiting for the page's files";
 /// Longest wait in one export for files it already waited for, all its
@@ -203,6 +206,17 @@ const FILES_STEP: &str = "waiting for the page's files";
 /// waits as long as those take, within [`FRAME_CAPTURE_TIMEOUT`]; a page that
 /// asks for one file under a new query in every frame does not.
 const FILES_BUDGET: Duration = Duration::from_secs(60);
+/// Longest wait of a still export for what its page adds late (timers, what
+/// scrolling brings; [`Session::settle_page`]), all rounds together. Long
+/// enough for a chain of timers and a pass through the tallest page an image
+/// holds (some 75 stops of 40 ms). At most half a [`Session::step`].
+const LATE_BUDGET: Duration = Duration::from_secs(10);
+/// How many times a page is asked again whether it is whole: a picture that
+/// came late may bring more with its `load` event.
+const LATE_ROUNDS: usize = 3;
+/// What the page may take past its budget to answer, before it counts as
+/// still adding content.
+const LATE_GRACE: Duration = Duration::from_secs(2);
 /// How many times a page is measured again because files came in meanwhile.
 const SETTLE_ROUNDS: usize = 3;
 
@@ -527,7 +541,8 @@ impl CdpRenderer {
                 *deadline.get_or_insert(now - launch_took.unwrap_or_default() + OPEN_TIMEOUT);
             let limit = open_limit(deadline.saturating_duration_since(now), fresh);
             let retire = lease.retirer();
-            let opening = Session::open(lease, &exe, fresh, &allowed, target, step_timeout);
+            let opening =
+                Session::open(lease, &exe, fresh, &allowed, target, (step_timeout, frames));
             // A film does not wait for the page once a file it needs is lost.
             let opened = tokio::select! {
                 biased;
@@ -704,6 +719,8 @@ struct Waits {
 struct Session {
     /// Bound of each [`Session::step`].
     step_timeout: Duration,
+    /// Opened for MP4 frames ([`Self::watch`]).
+    frames: bool,
     tab: Tab,
     /// What every tab of it may load.
     allowed: Allowed,
@@ -1126,7 +1143,7 @@ impl Session {
         fresh: bool,
         allowed: &Allowed,
         target: &RenderTarget,
-        step_timeout: Duration,
+        (step_timeout, frames): (Duration, bool),
     ) -> Result<Self, (RenderError, warm::Lease, Blame)> {
         // Chrome that cannot start its sandbox quits here (#231); one kept
         // running that quit since is the caller's to start again.
@@ -1170,6 +1187,7 @@ impl Session {
                 left: FILES_BUDGET,
             }),
             step_timeout,
+            frames,
             width: target.width.max(1),
             height: target.height.max(1),
             lease,
@@ -1177,6 +1195,7 @@ impl Session {
         let opened = async {
             session.resize(session.width, session.height).await?;
             session.tab.gate = Some(Gate::over(&session.tab.page, allowed.clone()).await?);
+            session.watch(&session.tab.page).await?;
             session
                 .tab
                 .page
@@ -1417,12 +1436,25 @@ impl Session {
             gate: Some(Gate::over(&page, self.allowed.clone()).await?),
             page,
         };
+        self.watch(&tab.page).await?;
         self.step(
             "loading the page",
             tab.page.goto(self.allowed.page.as_str()),
         )
         .await?;
         Ok(tab)
+    }
+
+    /// Watches what the next page of `page` still has to add
+    /// ([`script::watch`]), for a still export. A film is shown frame by
+    /// frame: it has no moment at which it is whole.
+    async fn watch(&self, page: &Page) -> RenderResult<()> {
+        if self.frames {
+            return Ok(());
+        }
+        let watching = page.execute(AddScriptToEvaluateOnNewDocumentParams::new(script::watch()));
+        self.step("opening the page", watching).await?;
+        Ok(())
     }
 
     /// Sets `page`'s viewport to `width` × `height`.
@@ -1522,6 +1554,73 @@ impl Session {
             info = self.measure(&tab.page, animations).await?;
         }
         Ok(info)
+    }
+
+    /// The page in `tab` as a still export shows it.
+    ///
+    /// Settled as by [`Self::settle_in`]. A deck (`mode` allowing) is whole
+    /// then: its slides are shown one by one, each settled again. Any other
+    /// page is waited for ([`LATE_BUDGET`]) until it adds nothing more by
+    /// itself; with `scroll`, one that listens for scrolling is gone through
+    /// once ([`script::late`]); and measured again when it changed. So is a
+    /// deck that a script builds, which may have more slides to come; and,
+    /// in every other tab of a deck, what was in the first (`waited`): a tab
+    /// that looks a moment later may find slides there already.
+    async fn settle_page(
+        &self,
+        tab: &Tab,
+        mode: DeckMode,
+        mut scroll: bool,
+        waited: bool,
+    ) -> RenderResult<Settled> {
+        let mut info = self.settle_in(tab, script::Animations::Finish).await?;
+        let is_whole = mode != DeckMode::Page && info.slides > 0 && !info.builds;
+        if is_whole && !waited {
+            return Ok(Settled {
+                info,
+                late: false,
+                waited: false,
+            });
+        }
+        // A deck shows its slides itself, whatever listens for scrolling.
+        scroll &= mode == DeckMode::Page || info.slides == 0;
+        let budget = LATE_BUDGET.min(self.step_timeout / 2);
+        let files = || tab.gate.as_ref().map_or(0, Gate::count);
+        let mut spent = Duration::ZERO;
+        let mut late = false;
+        for _ in 0..LATE_ROUNDS {
+            let before = files();
+            let left = budget.saturating_sub(spent);
+            let started = std::time::Instant::now();
+            let js = script::late(left, scroll);
+            let answer = self
+                .eval_within(&tab.page, LATE_STEP, &js, left + LATE_GRACE)
+                .await?;
+            spent += started.elapsed();
+            let is = |key: &str| {
+                let answer = answer.as_ref().and_then(|a| a.get(key));
+                answer.and_then(Value::as_bool).unwrap_or(true)
+            };
+            late = is("late");
+            if late {
+                tracing::warn!("exporting a page that was still adding content");
+            }
+            if !is("moved") {
+                break;
+            }
+            info = self.settle_in(tab, script::Animations::Finish).await?;
+            // More on the page, or a file it had not asked for before, may
+            // bring more yet (`onload`).
+            if late || !(is("added") || files() > before) {
+                break;
+            }
+            scroll = false;
+        }
+        Ok(Settled {
+            info,
+            late,
+            waited: true,
+        })
     }
 
     /// Waits until the project files `tab` has asked for are there and
@@ -1690,6 +1789,7 @@ impl Session {
             slide_width: clamp(num("w")),
             slide_height: clamp(num("h")),
             scroll_height: clamp(num("scrollHeight")),
+            builds: v.get("builds").and_then(Value::as_bool) == Some(true),
         })
     }
 
@@ -1737,6 +1837,46 @@ impl Session {
         base64::engine::general_purpose::STANDARD
             .decode(data)
             .map_err(|e| RenderError::Failed(format!("decoding the screenshot: {e}")))
+    }
+
+    /// The image of the ordinary page `page`, at `options`.
+    async fn page_image(&self, page: &Settled, options: CaptureOptions) -> RenderResult<Capture> {
+        // A page taller than the image limit is scaled down to fit
+        // whole (#450), down to a floor; past it, cut and said so.
+        let max_image = options.format.max_page_image();
+        let fit = if options.full_page {
+            fit_page(page.info.scroll_height, max_image)
+        } else {
+            fit_page(self.height, max_image)
+        };
+        let bytes = if scaled_px(fit.height, fit.scale) <= MAX_SHOT_HEIGHT {
+            let mut clip = self.viewport_clip(0, fit.height);
+            clip.scale = fit.scale;
+            self.screenshot(clip, options.format, options.full_page)
+                .await?
+        } else {
+            // Only a PNG gets here (`max_page_image`): taken in strips
+            // one screenshot gets right, stitched here.
+            let strip = strip_height(fit.scale);
+            let mut strips = Vec::new();
+            let mut y = 0;
+            while y < fit.height {
+                let h = strip.min(fit.height - y);
+                let mut clip = self.viewport_clip(y, h);
+                clip.scale = fit.scale;
+                strips.push(self.screenshot(clip, ImageFormat::Png, true).await?);
+                y += h;
+            }
+            tokio::task::spawn_blocking(move || od_export::image::stitch_vertical(&strips))
+                .await
+                .map_err(|e| RenderError::Failed(format!("stitching the page: {e}")))?
+                .map_err(|e| RenderError::Failed(format!("stitching the page: {e}")))?
+        };
+        Ok(Capture {
+            bytes,
+            fit,
+            late: page.late,
+        })
     }
 
     fn viewport_clip(&self, y: u32, height: u32) -> Viewport {
@@ -1852,12 +1992,23 @@ async fn wait_profile_unused(dir: &Path) {
 #[cfg(not(unix))]
 async fn wait_profile_unused(_dir: &Path) {}
 
+/// A page as [`Session::settle_page`] leaves it.
+struct Settled {
+    info: PageInfo,
+    /// It was still adding content when the export stopped waiting.
+    late: bool,
+    /// It was waited for past its load: every tab of it then is.
+    waited: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PageInfo {
     slides: usize,
     slide_width: u32,
     slide_height: u32,
     scroll_height: u32,
+    /// A script put slides in after the page was parsed.
+    builds: bool,
 }
 
 fn file_url(path: &Path) -> RenderResult<String> {
@@ -1956,23 +2107,13 @@ impl CdpRenderer {
     async fn slides(&self, target: &RenderTarget, mode: DeckMode) -> RenderResult<Slides> {
         let mut s = self.open(target).await?;
         let result = async {
-            let info = s.settle(script::Animations::Finish).await?;
-            if is_deck(mode, &info)? {
-                s.fit_to_slides(&info).await?;
-                let images = self
-                    .across_tabs(&s, target, info.slides, slide_image)
-                    .await?;
-                Ok(Slides {
-                    deck: true,
-                    width: s.width,
-                    height: s.height,
-                    images,
-                    cut: None,
-                })
+            let page = s.settle_page(&s.tab, mode, true, false).await?;
+            if is_deck(mode, &page.info)? {
+                self.deck_slides(&mut s, target, &page).await
             } else {
                 // Slices have no image limit; the page stops where a
                 // full-page PNG would, and says so.
-                let fit = fit_page(info.scroll_height, MAX_PAGE_HEIGHT);
+                let fit = fit_page(page.info.scroll_height, MAX_PAGE_HEIGHT);
                 let total = fit.height;
                 let mut images = Vec::new();
                 let mut y = 0;
@@ -1993,6 +2134,7 @@ impl CdpRenderer {
                         .cut_at
                         .is_some()
                         .then_some(PageFit { scale: 1.0, ..fit }),
+                    late: page.late,
                 })
             }
         }
@@ -2001,12 +2143,57 @@ impl CdpRenderer {
         result
     }
 
-    async fn pdf(&self, target: &RenderTarget, mode: DeckMode) -> RenderResult<Vec<u8>> {
+    /// Every slide of the deck `page` in `s`, as a PNG.
+    async fn deck_slides(
+        &self,
+        s: &mut Session,
+        target: &RenderTarget,
+        page: &Settled,
+    ) -> RenderResult<Slides> {
+        s.fit_to_slides(&page.info).await?;
+        let images = self.across_tabs(s, target, page, slide_image).await?;
+        Ok(Slides {
+            deck: true,
+            width: s.width,
+            height: s.height,
+            images,
+            cut: None,
+            late: page.late,
+        })
+    }
+
+    /// A deck's slides or the image of an ordinary page, whichever `target`
+    /// is, from one load: which it is shows only once the page is whole, and
+    /// a page may take seconds for that.
+    async fn image(
+        &self,
+        target: &RenderTarget,
+        mode: DeckMode,
+        options: CaptureOptions,
+    ) -> RenderResult<Rendered> {
         let mut s = self.open(target).await?;
         let result = async {
-            let info = s.settle(script::Animations::Finish).await?;
-            let params = if is_deck(mode, &info)? {
-                s.fit_to_slides(&info).await?;
+            // An image of the first screen shows nothing a scroll brings.
+            let scroll = options.full_page;
+            let page = s.settle_page(&s.tab, mode, scroll, false).await?;
+            if is_deck(mode, &page.info)? {
+                let slides = self.deck_slides(&mut s, target, &page).await?;
+                Ok(Rendered::Deck(slides))
+            } else {
+                Ok(Rendered::Page(s.page_image(&page, options).await?))
+            }
+        }
+        .await;
+        s.close().await;
+        result
+    }
+
+    async fn pdf(&self, target: &RenderTarget, mode: DeckMode) -> RenderResult<Printed> {
+        let mut s = self.open(target).await?;
+        let result = async {
+            let page = s.settle_page(&s.tab, mode, true, false).await?;
+            let params = if is_deck(mode, &page.info)? {
+                s.fit_to_slides(&page.info).await?;
                 let paper_height = DECK_PAGE_WIDTH_IN * f64::from(s.height) / f64::from(s.width);
                 s.eval(
                     "laying out the slides for print",
@@ -2030,53 +2217,11 @@ impl CdpRenderer {
             } else {
                 PrintToPdfParams::builder().print_background(true).build()
             };
-            s.step("printing", s.tab.page.pdf(params)).await
-        }
-        .await;
-        s.close().await;
-        result
-    }
-
-    async fn capture(
-        &self,
-        target: &RenderTarget,
-        options: CaptureOptions,
-    ) -> RenderResult<Capture> {
-        let s = self.open(target).await?;
-        let result = async {
-            let info = s.settle(script::Animations::Finish).await?;
-            // A page taller than the image limit is scaled down to fit
-            // whole (#450), down to a floor; past it, cut and said so.
-            let max_image = options.format.max_page_image();
-            let fit = if options.full_page {
-                fit_page(info.scroll_height, max_image)
-            } else {
-                fit_page(s.height, max_image)
-            };
-            let bytes = if scaled_px(fit.height, fit.scale) <= MAX_SHOT_HEIGHT {
-                let mut clip = s.viewport_clip(0, fit.height);
-                clip.scale = fit.scale;
-                s.screenshot(clip, options.format, options.full_page)
-                    .await?
-            } else {
-                // Only a PNG gets here (`max_page_image`): taken in strips
-                // one screenshot gets right, stitched here.
-                let strip = strip_height(fit.scale);
-                let mut strips = Vec::new();
-                let mut y = 0;
-                while y < fit.height {
-                    let h = strip.min(fit.height - y);
-                    let mut clip = s.viewport_clip(y, h);
-                    clip.scale = fit.scale;
-                    strips.push(s.screenshot(clip, ImageFormat::Png, true).await?);
-                    y += h;
-                }
-                tokio::task::spawn_blocking(move || od_export::image::stitch_vertical(&strips))
-                    .await
-                    .map_err(|e| RenderError::Failed(format!("stitching the page: {e}")))?
-                    .map_err(|e| RenderError::Failed(format!("stitching the page: {e}")))?
-            };
-            Ok(Capture { bytes, fit })
+            let bytes = s.step("printing", s.tab.page.pdf(params)).await?;
+            Ok(Printed {
+                bytes,
+                late: page.late,
+            })
         }
         .await;
         s.close().await;
@@ -2187,18 +2332,17 @@ impl CdpRenderer {
     async fn layouts(&self, target: &RenderTarget) -> RenderResult<Vec<SlideLayout>> {
         let mut s = self.open(target).await?;
         let result = async {
-            let info = s.settle(script::Animations::Finish).await?;
-            is_deck(DeckMode::Deck, &info)?;
-            s.fit_to_slides(&info).await?;
-            self.across_tabs(&s, target, info.slides, slide_layout)
-                .await
+            let page = s.settle_page(&s.tab, DeckMode::Deck, true, false).await?;
+            is_deck(DeckMode::Deck, &page.info)?;
+            s.fit_to_slides(&page.info).await?;
+            self.across_tabs(&s, target, &page, slide_layout).await
         }
         .await;
         s.close().await;
         result
     }
 
-    /// `each` of a deck's `slides`, in slide order, captured in up to
+    /// `each` slide of the deck `page`, in slide order, captured in up to
     /// [`slide_tabs`] tabs of `s` at once: `s`'s own, settled and fitted to
     /// the slides, and more loaded on `target` at its size and fitted alike
     /// ([`Session::open_tab`]: same request gate, a window of its own), each
@@ -2209,9 +2353,10 @@ impl CdpRenderer {
         &self,
         s: &Session,
         target: &RenderTarget,
-        slides: usize,
+        page: &Settled,
         each: for<'p> fn(&'p Session, &'p Tab, usize) -> BoxFuture<'p, RenderResult<T>>,
     ) -> RenderResult<Vec<T>> {
+        let (slides, waited) = (page.info.slides, page.waited);
         let count = u32::try_from(slides)
             .map_err(|_| RenderError::Failed(format!("{slides} slides are too many")))?;
         let tabs = self.tabs_for(count, slide_tabs);
@@ -2221,7 +2366,8 @@ impl CdpRenderer {
             // the first tab was: a deck that measures the viewport on load
             // lays out the same in every tab.
             let tab = s.open_tab(loaded_at).await?;
-            let info = s.settle_in(&tab, script::Animations::Finish).await?;
+            let mode = DeckMode::Deck;
+            let info = s.settle_page(&tab, mode, true, waited).await?.info;
             if (s.width, s.height) != loaded_at {
                 s.size_tab(&tab.page, s.width, s.height).await?;
             }
@@ -2332,7 +2478,7 @@ impl Renderer for CdpRenderer {
         &'a self,
         target: &'a RenderTarget,
         mode: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+    ) -> BoxFuture<'a, RenderResult<Printed>> {
         Box::pin(self.pdf(target, mode))
     }
 
@@ -2341,7 +2487,22 @@ impl Renderer for CdpRenderer {
         target: &'a RenderTarget,
         options: CaptureOptions,
     ) -> BoxFuture<'a, RenderResult<Capture>> {
-        Box::pin(self.capture(target, options))
+        Box::pin(async move {
+            match self.image(target, DeckMode::Page, options).await? {
+                Rendered::Page(capture) => Ok(capture),
+                // `DeckMode::Page` finds no deck.
+                Rendered::Deck(_) => Err(RenderError::Unsupported("an image of a whole deck")),
+            }
+        })
+    }
+
+    fn render_image<'a>(
+        &'a self,
+        target: &'a RenderTarget,
+        mode: DeckMode,
+        options: CaptureOptions,
+    ) -> BoxFuture<'a, RenderResult<Rendered>> {
+        Box::pin(self.image(target, mode, options))
     }
 
     fn extract_layouts<'a>(
@@ -2668,6 +2829,7 @@ mod tests {
             slide_width: 0,
             slide_height: 0,
             scroll_height: 10,
+            builds: false,
         };
         let deck = PageInfo { slides: 3, ..page };
         assert!(matches!(

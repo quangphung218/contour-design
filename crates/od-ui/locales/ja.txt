@@ -723,6 +723,7 @@ ExportAudioTracks = 音声トラック {0} 本
 ExportImageScaled = ページの高さは {0} px：収まるよう画像を {1}% に縮小しました
 ExportImageCut = 画像は {0} px で切れています（ページは {1} px）：ページ全体は PDF で書き出してください
 ExportHtmlMissing = ページが使うファイルがこの HTML ファイルに入っていません: {0}。残すには ZIP で書き出してください
+ExportLate = ページがまだコンテンツを追加中でした：一部が欠けている可能性があります
 NotInZip = ZIP に含まれていません: {0}
 NotInCopy = コピーに含まれていません: {0}
 Handoff = ハンドオフ

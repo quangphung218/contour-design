@@ -119,6 +119,9 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
     if let Some(fit) = &download.page_fit {
         eprintln!("note: {}", fit.describe());
     }
+    if download.late_content {
+        eprintln!("note: {}", od_contracts::late_content::NOTE);
+    }
     if let Some(missing) = &download.missing_files {
         eprintln!("note: {}", missing.describe());
     }
@@ -148,6 +151,7 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
         mime,
         audio_tracks,
         page_fit,
+        late_content,
         missing_files,
         left_out,
         ..
@@ -155,7 +159,7 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
     if json {
         println!(
             "{}",
-            json!({ "path": target, "bytes": bytes, "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit, "missingFiles": missing_files, "leftOut": left_out })
+            json!({ "path": target, "bytes": bytes, "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit, "lateContent": late_content, "missingFiles": missing_files, "leftOut": left_out })
         );
     } else {
         println!(

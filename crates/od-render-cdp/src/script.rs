@@ -78,14 +78,53 @@ fn finish_animations_fn() -> &'static str {
   }"
 }
 
+/// Notes, from before the page's first script on, what a page still has to
+/// add: its timers, its growth, whether it listens for scrolling. For the
+/// pages of still exports, in each of their frames ([`late`]).
+pub fn watch() -> String {
+    include_str!("watch.js").replace("__OD_SLIDES__", &js_str(SLIDE_SELECTOR))
+}
+
+/// `function` returning the watch ([`watch`]) of the page and of every frame
+/// whose document can be read, at any depth and in open shadow roots.
+const WATCHES: &str = r"function odWatches() {
+    const out = [];
+    const visit = (view, root) => {
+      if (view && view[Symbol.for('od.watch')]) out.push(view[Symbol.for('od.watch')]);
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) visit(null, el.shadowRoot);
+        if (el.tagName === 'IFRAME' && el.contentDocument) visit(el.contentWindow, el.contentDocument);
+      }
+    };
+    visit(window, document);
+    return out;
+  }";
+
+/// Waits, at most `budget`, until the page adds nothing more by itself: no
+/// timer of up to 2 s is still to come (`watch.js` says which count) and
+/// nothing was added for a moment. With `scroll`, a page that listens for
+/// scrolling is gone through once, so that it shows what it shows on the
+/// way, and is put back where it was. Then `{late, moved, added}`: whether it
+/// was still adding content when the time was up, whether anything ran or
+/// changed since [`settle`] measured it, and whether it has more since.
+pub fn late(budget: std::time::Duration, scroll: bool) -> String {
+    format!(
+        "(() => {{\n{WATCHES}\nreturn ({})({{ budget: {}, scroll: {scroll} }});\n}})()",
+        include_str!("late.js").trim_end().trim_end_matches(';'),
+        budget.as_millis(),
+    )
+}
+
 /// Fonts, images (5 s budget), then the page's `animations` (finished or
 /// left running) and two animation frames; then
-/// `{slides, w, h, scrollHeight}` with the first measurable slide's size.
+/// `{slides, w, h, scrollHeight, builds}` with the first measurable slide's
+/// size, and whether a script put slides in after the page was parsed.
 pub fn settle(animations: Animations) -> String {
     format!(
         r#"(async () => {{
   {slides}
   {finish}
+  {watches}
   // An image below the fold would start to load only once the capture
   // reaches it.
   for (const img of document.images) if (img.loading === 'lazy') img.loading = 'eager';
@@ -96,6 +135,8 @@ pub fn settle(animations: Animations) -> String {
   await Promise.race([Promise.all([fonts, images]), budget]);
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   if ({finish_now}) await odFinishAnimations();
+  // What comes from here on is not measured.
+  for (const w of odWatches()) w.moved = w.added = false;
   const slides = odSlides();
   let w = 0, h = 0;
   for (const s of slides) {{
@@ -103,11 +144,13 @@ pub fn settle(animations: Animations) -> String {
   }}
   const doc = document.scrollingElement || document.documentElement;
   const scrollHeight = Math.max(doc ? doc.scrollHeight : 0, document.body ? document.body.scrollHeight : 0);
-  return {{ slides: slides.length, w, h, scrollHeight }};
+  const builds = odWatches().some((w) => w.builds);
+  return {{ slides: slides.length, w, h, scrollHeight, builds }};
 }})()"#,
         slides = slides_fn(),
         finish = finish_animations_fn(),
         finish_now = animations == Animations::Finish,
+        watches = WATCHES,
     )
 }
 
@@ -160,7 +203,10 @@ pub fn files_shown(urls: &[String]) -> String {
     return img.decode().catch(() => {{}});
   }});
   await Promise.all([fonts, ...pictures]);
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // Not the page's own frames, which `watch.js` counts.
+  const watch = window[Symbol.for('od.watch')];
+  const frame = watch ? watch.native.requestAnimationFrame : requestAnimationFrame;
+  await new Promise((r) => frame(() => frame(r)));
 }})()",
         urls = serde_json::json!(urls),
     )

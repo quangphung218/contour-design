@@ -61,7 +61,7 @@ impl Renderer for Fake {
         &'a self,
         _: &'a RenderTarget,
         _: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+    ) -> BoxFuture<'a, RenderResult<od_export::Printed>> {
         Box::pin(async { Err(RenderError::Unsupported("pdf")) })
     }
     fn capture_page<'a>(

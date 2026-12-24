@@ -18,6 +18,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use od_contracts::late_content;
 use od_contracts::left_out::{self, LeftOut};
 use od_contracts::missing_files::{self, MissingFiles};
 use od_contracts::{ErrorCode, Project};
@@ -25,7 +26,7 @@ use od_export::archive::{content_disposition, sanitize_filename, write_zip};
 use od_export::standalone::{self, MAX_ASSET_BYTES, MAX_ENTRY_BYTES, Unusable};
 use od_export::{
     AssetMeta, AssetSource, CaptureOptions, DeckMode, FilmMiss, ImageFormat, Options, PageFiles,
-    RenderError, RenderTarget, Renderer, StandaloneError,
+    RenderError, RenderTarget, Rendered, Renderer, StandaloneError,
 };
 use od_store::StoreError;
 use od_store::files::{LeftPaths, ProjectRoot};
@@ -1014,10 +1015,13 @@ pub async fn export_pdf(
     let entry = resolve_entry(&state, id, &req).await?;
     let scratch = scratch(&state, &entry, &req).await?;
     let pdf = renderer.print_pdf(&scratch.target, req.mode()).await?;
-    Ok(attachment(
-        "application/pdf",
-        &entry.filename(req.title.as_deref(), "pdf"),
-        pdf,
+    Ok(with_late(
+        attachment(
+            "application/pdf",
+            &entry.filename(req.title.as_deref(), "pdf"),
+            pdf.bytes,
+        ),
+        pdf.late,
     ))
 }
 
@@ -1033,7 +1037,7 @@ pub async fn export_pdf_image(
     let entry = resolve_entry(&state, id, &req).await?;
     let scratch = scratch(&state, &entry, &req).await?;
     let slides = renderer.render_slides(&scratch.target, req.mode()).await?;
-    let cut = slides.cut;
+    let (cut, late) = (slides.cut, slides.late);
     let pdf =
         crate::spawn::spawn_blocking_in_span(move || od_export::pdf::pngs_to_pdf(&slides.images))
             .await
@@ -1045,14 +1049,22 @@ pub async fn export_pdf_image(
                     e.to_string(),
                 )
             })?;
-    Ok(with_page_fit(
-        attachment(
-            "application/pdf",
-            &entry.filename(req.title.as_deref(), "pdf"),
-            pdf,
-        ),
-        cut,
-    ))
+    let res = attachment(
+        "application/pdf",
+        &entry.filename(req.title.as_deref(), "pdf"),
+        pdf,
+    );
+    Ok(with_late(with_page_fit(res, cut), late))
+}
+
+/// `res` with the [`late_content::HEADER`] when the page was still adding
+/// content (`late`, #691).
+fn with_late(mut res: Response, late: bool) -> Response {
+    if late {
+        let value = HeaderValue::from_static(late_content::VALUE);
+        res.headers_mut().insert(late_content::HEADER, value);
+    }
+    res
 }
 
 /// `res` with the [`od_contracts::page_fit::HEADER`] when the page did not
@@ -1100,41 +1112,42 @@ pub async fn export_image(
     };
     let entry = resolve_entry(&state, id, &req).await?;
     let scratch = scratch(&state, &entry, &req).await?;
-    let mode = req.mode();
+    let options = CaptureOptions {
+        format,
+        full_page: true,
+    };
+    let rendered = renderer
+        .render_image(&scratch.target, req.mode(), options)
+        .await?;
     // How a page went into its image; a deck's slides always go in as is.
-    let mut fit = None;
-    let image = if mode == DeckMode::Page {
-        let shot = page_capture(renderer.as_ref(), &scratch.target, format).await?;
-        fit = Some(shot.fit);
-        shot.bytes
-    } else {
-        let slides = renderer.render_slides(&scratch.target, mode).await?;
-        if !slides.deck {
-            let shot = page_capture(renderer.as_ref(), &scratch.target, format).await?;
-            fit = Some(shot.fit);
-            shot.bytes
-        } else if let Some(i) = req.index {
-            let count = slides.images.len();
-            slides.images.into_iter().nth(i).ok_or_else(|| {
-                ExportErr::new(
-                    StatusCode::BAD_REQUEST,
-                    ErrorCode::BadRequest,
-                    format!("slide index {i} out of range (deck has {count})"),
-                )
-            })?
-        } else {
-            crate::spawn::spawn_blocking_in_span(move || {
-                od_export::image::stitch_vertical(&slides.images)
-            })
-            .await
-            .map_err(internal)?
-            .map_err(|e| {
-                ExportErr::new(
-                    StatusCode::BAD_GATEWAY,
-                    ErrorCode::UpstreamUnavailable,
-                    e.to_string(),
-                )
-            })?
+    let (image, fit, late) = match rendered {
+        Rendered::Page(shot) => (shot.bytes, Some(shot.fit), shot.late),
+        Rendered::Deck(slides) => {
+            let late = slides.late;
+            let image = if let Some(i) = req.index {
+                let count = slides.images.len();
+                slides.images.into_iter().nth(i).ok_or_else(|| {
+                    ExportErr::new(
+                        StatusCode::BAD_REQUEST,
+                        ErrorCode::BadRequest,
+                        format!("slide index {i} out of range (deck has {count})"),
+                    )
+                })?
+            } else {
+                crate::spawn::spawn_blocking_in_span(move || {
+                    od_export::image::stitch_vertical(&slides.images)
+                })
+                .await
+                .map_err(internal)?
+                .map_err(|e| {
+                    ExportErr::new(
+                        StatusCode::BAD_GATEWAY,
+                        ErrorCode::UpstreamUnavailable,
+                        e.to_string(),
+                    )
+                })?
+            };
+            (image, None, late)
         }
     };
     // Slides are always PNG; JPEG and WebP apply to page captures.
@@ -1143,26 +1156,8 @@ pub async fn export_image(
     } else {
         (format.mime(), format.extension())
     };
-    Ok(with_page_fit(
-        attachment(mime, &entry.filename(req.title.as_deref(), ext), image),
-        fit,
-    ))
-}
-
-async fn page_capture(
-    renderer: &dyn Renderer,
-    target: &RenderTarget,
-    format: ImageFormat,
-) -> ExportResult<od_export::Capture> {
-    Ok(renderer
-        .capture_page(
-            target,
-            CaptureOptions {
-                format,
-                full_page: true,
-            },
-        )
-        .await?)
+    let res = attachment(mime, &entry.filename(req.title.as_deref(), ext), image);
+    Ok(with_late(with_page_fit(res, fit), late))
 }
 
 /// Image PPTX: one full-bleed screenshot per slide. Deck only.
@@ -1182,6 +1177,7 @@ pub async fn export_pptx(
         .title
         .clone()
         .unwrap_or_else(|| entry.project.name.clone());
+    let late = slides.late;
     let notes = speaker_notes(&scratch, slides.images.len()).await;
     let pptx = crate::spawn::spawn_blocking_in_span(move || {
         od_export::pptx::pngs_to_pptx_with_notes(&slides.images, &title, &notes)
@@ -1195,10 +1191,13 @@ pub async fn export_pptx(
             e.to_string(),
         )
     })?;
-    Ok(attachment(
-        od_export::pptx::PPTX_MIME,
-        &entry.filename(req.title.as_deref(), "pptx"),
-        pptx,
+    Ok(with_late(
+        attachment(
+            od_export::pptx::PPTX_MIME,
+            &entry.filename(req.title.as_deref(), "pptx"),
+            pptx,
+        ),
+        late,
     ))
 }
 

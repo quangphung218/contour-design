@@ -109,7 +109,11 @@ async fn two_exports_start_one_browser() {
     let renderer = common::renderer(&counting(dir.path(), &exe));
     let target = deck(dir.path());
 
-    let pdf = renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
+    let pdf = renderer
+        .print_pdf(&target, DeckMode::Auto)
+        .await
+        .unwrap()
+        .bytes;
     assert!(pdf.starts_with(b"%PDF"));
     let layouts = renderer.extract_layouts(&target).await.unwrap();
     assert_eq!(layouts.len(), 2);
@@ -342,7 +346,11 @@ async fn a_browser_killed_between_exports_is_started_again() {
     )
     .unwrap();
 
-    let pdf = renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
+    let pdf = renderer
+        .print_pdf(&target, DeckMode::Auto)
+        .await
+        .unwrap()
+        .bytes;
     assert!(pdf.starts_with(b"%PDF"));
     let started = starts(dir.path());
     assert_eq!(started.len(), 2, "{started:?}");
@@ -388,7 +396,11 @@ async fn a_hung_browser_is_let_go_of_and_the_export_opens_on_a_new_one() {
     signal(pid, nix::sys::signal::Signal::SIGSTOP);
 
     let started = Instant::now();
-    let pdf = renderer.print_pdf(&target, DeckMode::Auto).await.unwrap();
+    let pdf = renderer
+        .print_pdf(&target, DeckMode::Auto)
+        .await
+        .unwrap()
+        .bytes;
     assert!(pdf.starts_with(b"%PDF"));
     eprintln!("opened on a new browser in {:?}", started.elapsed());
     // The context wait (10 s) and a start (seconds), below the 30 s a
@@ -459,7 +471,7 @@ async fn a_context_that_cannot_be_disposed_takes_the_browser_with_it() {
         "the browser that kept a context was handed on: {started:?}"
     );
     let pdf = other.await.unwrap();
-    assert!(pdf.unwrap().starts_with(b"%PDF"));
+    assert!(pdf.unwrap().bytes.starts_with(b"%PDF"));
     assert!(
         ends_within(u32::try_from(pid).unwrap(), Duration::from_secs(20)).await,
         "the browser let go of still runs after its last export"
@@ -536,9 +548,9 @@ async fn a_failing_page_leaves_the_other_export_running() {
     let (pdf, took) = other.await.unwrap();
     eprintln!(
         "the other export: {:?} after {took:?}",
-        pdf.as_ref().map(Vec::len)
+        pdf.as_ref().map(|p| p.bytes.len())
     );
-    assert!(pdf.unwrap().starts_with(b"%PDF"));
+    assert!(pdf.unwrap().bytes.starts_with(b"%PDF"));
     let Err(e) = failed else {
         panic!("a page that never loads printed")
     };
@@ -583,7 +595,7 @@ async fn a_browser_that_hangs_while_the_page_loads_is_let_go_of() {
 
     let pdf = export.await.unwrap();
     eprintln!("opened on a new browser in {:?}", started.elapsed());
-    assert!(pdf.unwrap().starts_with(b"%PDF"));
+    assert!(pdf.unwrap().bytes.starts_with(b"%PDF"));
     // 30 s, the 5 s question, a start and the 4 s load: about 40 s. The
     // bound leaves a loaded runner room and stays below the 90 s limit.
     assert!(
@@ -632,9 +644,9 @@ async fn a_browser_let_go_of_under_another_export_quits_when_it_is_done() {
     }
     signal(pid, nix::sys::signal::Signal::SIGCONT);
 
-    assert!(first.await.unwrap().unwrap().starts_with(b"%PDF"));
+    assert!(first.await.unwrap().unwrap().bytes.starts_with(b"%PDF"));
     let pdf = other.await.unwrap();
-    assert!(pdf.unwrap().starts_with(b"%PDF"));
+    assert!(pdf.unwrap().bytes.starts_with(b"%PDF"));
     assert!(
         ends_within(u32::try_from(pid).unwrap(), Duration::from_secs(20)).await,
         "the browser let go of still runs after its last export"

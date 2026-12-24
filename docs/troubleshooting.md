@@ -433,6 +433,15 @@ can open it. Then export again.
 If the page waited too long for a file, export again. If the export fails
 again, make the pictures of the page smaller.
 
+### An export says that the page was still adding content
+
+**Cause:** Contour waits up to 10 seconds for a page to stop adding content.
+This page did not stop, for example because it is a feed without an end or
+types a long text. The export has what the page showed at that time.
+
+**Fix:** open the export and make sure that it has what you need. If content
+is missing, ask the agent to show all the content when the page loads.
+
 ### A PNG export says "image scaled to …% to fit" or "image cut at … px"
 
 **Cause:** a PNG of a whole page is at most 20,000 px tall.

@@ -48,7 +48,7 @@ async fn a_browser_that_never_exits_does_not_hang_the_export() {
     .await
     .expect("the export finished instead of waiting for the browser forever")
     .unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
+    assert!(pdf.bytes.starts_with(b"%PDF"));
     eprintln!("finished in {:?}", started.elapsed());
     // Once idle, asked to quit, then killed after the 10 s close limit: no
     // process runs the wrapper any more.

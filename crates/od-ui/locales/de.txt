@@ -723,6 +723,7 @@ ExportAudioTracks = {0} Audiospuren
 ExportImageScaled = Seite ist {0} px hoch: Bild auf {1} % verkleinert
 ExportImageCut = Bild bei {0} px abgeschnitten (Seite ist {1} px hoch): für die ganze Seite als PDF exportieren
 ExportHtmlMissing = die Seite nutzt Dateien, die nicht in dieser HTML-Datei sind: {0}. Als ZIP exportieren, um sie zu behalten
+ExportLate = die Seite hat noch Inhalte hinzugefügt: ein Teil davon kann fehlen
 NotInZip = Nicht in der ZIP-Datei: {0}
 NotInCopy = Nicht in der Kopie: {0}
 Handoff = Übergabe

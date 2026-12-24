@@ -820,7 +820,7 @@ mod tests {
             &'a self,
             _: &'a RenderTarget,
             _: DeckMode,
-        ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+        ) -> BoxFuture<'a, RenderResult<od_export::Printed>> {
             Box::pin(async { Err(RenderError::Unsupported("pdf")) })
         }
         fn capture_page<'a>(
@@ -834,6 +834,7 @@ mod tests {
                     Self::Shows => Ok(od_export::Capture {
                         bytes: b"png".to_vec(),
                         fit: od_export::fit_page(1080, od_export::renderer::MAX_PAGE_HEIGHT),
+                        late: false,
                     }),
                     Self::Fails => Err(RenderError::Failed("the browser quit".into())),
                     Self::Hangs => std::future::pending().await,

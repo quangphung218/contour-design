@@ -484,13 +484,24 @@ pub async fn post_bytes_with_header<B: Serialize>(
     body: &B,
     header: &str,
 ) -> ApiResult<(Vec<u8>, Option<String>)> {
+    post_bytes_with_headers(path, body, [header])
+        .await
+        .map(|(bytes, [value])| (bytes, value))
+}
+
+/// [`post_bytes_with_header`] for several `headers`, their values in order.
+pub async fn post_bytes_with_headers<B: Serialize, const N: usize>(
+    path: &str,
+    body: &B,
+    headers: [&str; N],
+) -> ApiResult<(Vec<u8>, [Option<String>; N])> {
     let req = Request::post(path).json(body).map_err(network)?;
     let res = req.send().await.map_err(network)?;
     if !res.ok() {
         return Err(error_of(path, res).await);
     }
-    let value = res.headers().get(header);
-    Ok((res.binary().await.map_err(network)?, value))
+    let values = headers.map(|h| res.headers().get(h));
+    Ok((res.binary().await.map_err(network)?, values))
 }
 
 /// `GET` returning raw bytes (archive download).

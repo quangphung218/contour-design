@@ -39,7 +39,7 @@ const RED: [u8; 3] = [255, 0, 0];
 /// `grew` is over the limit by then, one with `locked` cannot be read, and
 /// one with `shut` not even be looked at.
 #[derive(Default)]
-struct Any(Mutex<Vec<String>>);
+pub(crate) struct Any(pub(crate) Mutex<Vec<String>>);
 
 impl AssetSource for Any {
     fn stat(&self, path: &str) -> std::io::Result<Option<AssetMeta>> {
@@ -121,7 +121,7 @@ fn of_frame(n: usize) -> [u8; 3] {
 }
 
 /// `html` as `index.html` of a project of [`Any`] files.
-fn page(dir: &Path, html: &str) -> (RenderTarget, Arc<Any>) {
+pub(crate) fn page(dir: &Path, html: &str) -> (RenderTarget, Arc<Any>) {
     let source = Arc::new(Any::default());
     let mut target = common::write(dir, "index.html", html);
     target.files = Some(PageFiles {
@@ -131,7 +131,7 @@ fn page(dir: &Path, html: &str) -> (RenderTarget, Arc<Any>) {
     (target, source)
 }
 
-fn count(png: &[u8], rgb: [u8; 3]) -> usize {
+pub(crate) fn count(png: &[u8], rgb: [u8; 3]) -> usize {
     let image = decode_rgb(png).unwrap();
     let near = |p: &&[u8; 3]| p.iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 8);
     image.pixels.as_chunks::<3>().0.iter().filter(near).count()
@@ -357,7 +357,11 @@ async fn a_deck_is_printed_once_its_slow_files_are_there() {
     };
     let dir = tempfile::tempdir().unwrap();
     let target = slow_deck(dir.path(), "img/slower-back-N.png", "img/add-N.png", 0);
-    let pdf = renderer.print_pdf(&target, DeckMode::Deck).await.unwrap();
+    let pdf = renderer
+        .print_pdf(&target, DeckMode::Deck)
+        .await
+        .unwrap()
+        .bytes;
     let pdf = Pdf::new(pdf).unwrap();
     let shown: Vec<bool> = pdf
         .pages()

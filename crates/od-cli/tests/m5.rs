@@ -968,6 +968,31 @@ fn export_cli_writes_every_format() {
         v["pageFit"],
         serde_json::json!({ "pageHeight": 30_000, "scalePercent": 67 })
     );
+    assert_eq!(v["lateContent"], false);
+
+    // A page that never stops adding content (#691): exported all the same,
+    // and said.
+    let feed = "<!doctype html><body><script>setInterval(() => document.body.append(document.createElement('hr')), 100)</script></body>";
+    od_ok(&d, &["files", "write", &id, "feed.html", "--content", feed]);
+    let feed_out = work.join("feed.png");
+    let out = od_ok(
+        &d,
+        &[
+            "--json",
+            "export",
+            &id,
+            "feed.html",
+            "--page",
+            "--format",
+            "image",
+            "--out",
+            feed_out.to_str().unwrap(),
+        ],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("still adding content"), "{err}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["lateContent"], true);
 }
 
 /// `od export --format image` in the agent's working folder (the project).

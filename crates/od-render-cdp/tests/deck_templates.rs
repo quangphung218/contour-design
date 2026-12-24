@@ -481,7 +481,11 @@ async fn print_as_their_slides_look(decks: Vec<Deck>) {
         std::fs::write(&path, html).unwrap();
         let deck = RenderTarget::new(path);
 
-        let pdf = renderer.print_pdf(&deck, DeckMode::Auto).await.unwrap();
+        let pdf = renderer
+            .print_pdf(&deck, DeckMode::Auto)
+            .await
+            .unwrap()
+            .bytes;
         let slides = renderer.render_slides(&deck, DeckMode::Auto).await.unwrap();
         if let Some(dir) = std::env::var_os("OD_DECK_DUMP") {
             let dir = Path::new(&dir).join(name);
