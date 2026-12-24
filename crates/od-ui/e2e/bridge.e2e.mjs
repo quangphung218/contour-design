@@ -652,6 +652,74 @@ async function runDeckIdle(name) {
   }
 }
 
+// Decks that show one slide at a time, moved by the keys they hear (#694):
+// the arrows alone; every key, but none for 900 ms after a move; the arrows
+// 300 ms late and round from the last slide to the first. Each command is
+// answered with its slide, and the deck is still there a second later.
+const keyDecks = {
+  arrows: "if (e.key === 'ArrowRight') show(at + 1); if (e.key === 'ArrowLeft') show(at - 1);",
+  busy: `e.preventDefault(); if (window.busy) return;
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: 9 }[e.key];
+    if (to === undefined) return; window.busy = true; setTimeout(() => { window.busy = false; }, 900); show(to);`,
+  late: `const by = { ArrowRight: 1, ArrowLeft: 9 }[e.key];
+    if (by) setTimeout(() => show((at + by) % 10), 300);`,
+};
+const keyMoves = [['last', 9], ['first', 0], ['next', 1], ['last', 9], ['prev', 8]];
+
+async function runDeckKeys(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  try {
+    const got = {};
+    await Promise.all(Object.entries(keyDecks).map(async ([deck, keys]) => {
+      const html = `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
+<style>body{margin:0}.slide{display:none;height:100vh}.slide.active{display:block}</style></head>
+<body>${'<section class="slide">s</section>'.repeat(10)}<script>
+const all = [...document.querySelectorAll('.slide')];
+let at = 0;
+const show = (i) => { at = Math.max(0, Math.min(9, i)); all.forEach((s, k) => s.classList.toggle('active', k === at)); };
+show(0);
+document.addEventListener('keydown', (e) => { ${keys} });
+</script></body></html>`;
+      const page = await browser.newPage({ viewport: { width: 800, height: 450 } });
+      await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body style="margin:0"></body>' }));
+      await page.goto('http://keys.test/host.html');
+      got[deck] = await page.evaluate(async ([html, moves, deck]) => {
+        const frame = document.createElement('iframe');
+        const msgs = [];
+        addEventListener('message', (e) => { if (e.source === frame.contentWindow) msgs.push(e.data); });
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const said = async (pred) => {
+          for (let i = 0; i < 1000; i++) {
+            const m = msgs.find(pred);
+            if (m) return m;
+            await wait(20);
+          }
+          return {};
+        };
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.style.cssText = 'border:0;width:800px;height:450px';
+        frame.srcdoc = html;
+        document.body.append(frame);
+        await said((m) => m.type === 'od:deck-ready');
+        const seen = [];
+        for (const [i, [action]] of moves.entries()) {
+          frame.contentWindow.postMessage({ type: 'od:slide', action, requestId: i + 1 }, '*');
+          const { active } = await said((m) => m.type === 'od:slide-state' && m.requestId === i + 1);
+          // The next command finds the busy deck still busy.
+          if (deck !== 'busy') await wait(1000);
+          msgs.length = 0;
+          frame.contentWindow.postMessage({ type: 'od:slide-state-request' }, '*');
+          seen.push([action, active, (await said((m) => m.type === 'od:slide-state')).active]);
+        }
+        return seen;
+      }, [html, keyMoves, deck]);
+    }));
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
 // Whether a page is a deck, told by its size, when the frame has none as it
 // loads (#654): 1 px tall (the compare dialog before it is measured) or not
 // displayed (its Source tab). A deck is found once the frame has a size; a
@@ -1227,6 +1295,7 @@ try {
     results[name] = await runEngine(name);
     results[name].fonts = await runFonts(name);
     results[name].deckIdle = await runDeckIdle(name);
+    results[name].deckKeys = await runDeckKeys(name);
     results[name].deckSize = await runDeckSize(name);
     results[name].a11y = await runA11y(name);
     results[name].mark = await runMark(name);
@@ -1249,6 +1318,10 @@ try {
     assert.deepEqual(idle.moved, [1], `${name} the deck strip moved by its style`);
     assert.deepEqual(idle.whileHidden, { states: [], rects: 0 }, `${name} the bridge read the deck while hidden`);
     assert.deepEqual(idle.shownAgain, [2], `${name} shown again, the move is reported once`);
+    for (const deck of Object.keys(keyDecks)) {
+      assert.deepEqual(results[name].deckKeys[deck], keyMoves.map(([action, at]) => [action, at, at]),
+        `${name} ${deck} deck: [command, slide answered, slide a second later]`);
+    }
     sizeCases.forEach(([doc, before, after, count], i) => {
       assert.deepEqual(results[name].deckSize[i], { atLoad: 0, decks: count === null ? [] : [count] },
         `${name} ${doc} loaded at ${before}, then ${after}`);
