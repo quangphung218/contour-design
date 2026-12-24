@@ -135,8 +135,19 @@ pub fn settle(animations: Animations) -> String {
   for (const img of document.images) if (img.loading === 'lazy') img.loading = 'eager';
   const budget = new Promise((r) => setTimeout(r, 5000));
   const fonts = document.fonts ? document.fonts.ready.catch(() => {{}}) : Promise.resolve();
+  // One that the page asks for again and again before it came (a live
+  // picture) never says that it has loaded. The last one is waited for with
+  // the page's files (`Session::arrive`).
   const images = Promise.all(Array.from(document.images).map((img) =>
-    img.complete ? null : new Promise((r) => {{ img.addEventListener('load', r); img.addEventListener('error', r); }})));
+    img.complete ? null : new Promise((r) => {{
+      img.addEventListener('load', r);
+      img.addEventListener('error', r);
+      let again = 0;
+      new MutationObserver((records) => {{
+        again += records.length;
+        if (again >= 3) r();
+      }}).observe(img, {{ attributes: true, attributeFilter: ['src'] }});
+    }})));
   await Promise.race([Promise.all([fonts, images]), budget]);
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   if ({finish_now}) await odFinishAnimations();

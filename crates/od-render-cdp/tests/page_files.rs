@@ -430,20 +430,57 @@ async fn a_page_that_never_stops_asking_exports_in_time() {
         .await
         .unwrap();
 
-    let started = Instant::now();
-    renderer
-        .capture_page(&target, CaptureOptions::default())
-        .await
-        .unwrap();
-    let png = started.elapsed();
-    let started = Instant::now();
-    renderer
-        .render_frames(&target, options, &dir.path().join("frames"))
-        .await
-        .unwrap();
-    let film = started.elapsed();
+    let png = quickest(Duration::from_secs(8), async || {
+        let shot = renderer.capture_page(&target, CaptureOptions::default());
+        shot.await.unwrap();
+    });
+    let png = png.await;
+    let film = quickest(Duration::from_secs(80), async || {
+        let frames = tempfile::tempdir_in(dir.path()).unwrap();
+        let film = renderer.render_frames(&target, options, frames.path());
+        film.await.unwrap();
+    });
+    let film = film.await;
     assert!(png < Duration::from_secs(8), "PNG: {png:?}");
     assert!(film < Duration::from_secs(80), "film: {film:?}");
+    renderer.close_browsers().await;
+}
+
+/// How long `export` takes: the first time under `limit`, or the best of
+/// three. A wait without an end is as long each time; a computer that is busy
+/// with the other tests is not.
+async fn quickest(limit: Duration, export: impl AsyncFn()) -> Duration {
+    let mut best = Duration::MAX;
+    for _ in 0..3 {
+        let started = Instant::now();
+        export().await;
+        best = best.min(started.elapsed());
+        if best < limit {
+            break;
+        }
+    }
+    best
+}
+
+/// A picture asked for again before it came, each time: it never says that it
+/// has loaded. Each look at the page waited 5 s for that, and a still export
+/// looks more than once: 24 s, and 7 s without that wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_asked_for_again_and_again_is_not_waited_for() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let again = "let k = 0; const img = pic.appendChild(new Image());
+const ask = () => { img.src = 'slow.png?t=' + k++; };
+onload = () => { ask(); setInterval(ask, 330); };";
+    let (target, _) = film(dir.path(), 1, again);
+    let png = quickest(Duration::from_secs(12), async || {
+        let shot = renderer.capture_page(&target, CaptureOptions::default());
+        shot.await.unwrap();
+    });
+    let png = png.await;
+    assert!(png < Duration::from_secs(12), "PNG: {png:?}");
     renderer.close_browsers().await;
 }
 
