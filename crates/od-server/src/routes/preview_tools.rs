@@ -41,9 +41,9 @@ use std::sync::Arc;
 /// Label of the version an edit in the preview creates.
 const DEFAULT_EDIT_LABEL: &str = "Edited in preview";
 /// Edits accepted in one request.
-const MAX_EDITS: usize = 200;
+pub(crate) const MAX_EDITS: usize = 200;
 /// The elements a write says its effect on the place of.
-const MAX_HELD: usize = 64;
+pub(crate) const MAX_HELD: usize = 64;
 
 /// The whole accessibility check of one page, Chrome's start and every
 /// slide included: past it the lint answers without it (`a11yError`), so

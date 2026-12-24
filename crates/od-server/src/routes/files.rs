@@ -1,4 +1,5 @@
 use crate::error::{ApiErr, ApiJson, ApiResult};
+use crate::routes::preview_tools::{MAX_EDITS, MAX_HELD};
 use crate::slide_follow::follow_slides;
 use crate::state::AppState;
 use crate::version_diff;
@@ -12,6 +13,7 @@ use od_contracts::{
     RenameFileRequest, RestoreVersionRequest, RestoreVersionResponse, UploadResponse,
     VersionContentResponse, VersionDiffResponse, VersionResponse, WriteFileRequest,
 };
+use od_preview::source_patch::follow_restore;
 use od_store::paths::{sanitize_path, upload_name};
 
 const NO_STORE: [(header::HeaderName, &str); 1] = [(header::CACHE_CONTROL, "no-store")];
@@ -265,20 +267,38 @@ pub async fn post(
         Target::Restore(file, vid) => {
             let req: RestoreVersionRequest = json_or_default(&body)?;
             let (file, vid) = (file.to_owned(), vid.to_owned());
-            let (file, version) = state
+            let (file, version, followed) = state
                 .blocking(move |s| {
+                    let expect = req.expect_version_id.as_deref();
+                    // Told before the page is written, as its reload may ask
+                    // at once. The restore goes on only if the page is
+                    // `expect` byte for byte, and leaves it as `vid`.
+                    let read = |v: &str| s.read_version(&id, &file, v).ok().map(|(_, html)| html);
+                    let told = !req.held.is_empty() && (1..=MAX_EDITS).contains(&req.edits.len());
+                    let held = &req.held[..req.held.len().min(MAX_HELD)];
+                    let followed = expect
+                        .filter(|_| told)
+                        .and_then(|expect| read(expect).zip(read(&vid)))
+                        .map(|(before, after)| follow_restore(&before, &after, &req.edits, held))
+                        .unwrap_or_default();
                     // The order before a move restored: its comments go back.
-                    s.restore_version_seen(
+                    let (restored, version) = s.restore_version_seen(
                         &id,
                         &file,
                         &vid,
                         req.prompt,
-                        req.expect_version_id.as_deref(),
+                        expect,
                         &follow_slides(None),
-                    )
+                    )?;
+                    Ok((restored, version, followed))
                 })
                 .await?;
-            Ok(ApiJson(RestoreVersionResponse { file, version }).into_response())
+            Ok(ApiJson(RestoreVersionResponse {
+                file,
+                version,
+                followed,
+            })
+            .into_response())
         }
         _ => Err(ApiErr::not_found("no such route")),
     }
