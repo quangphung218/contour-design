@@ -1998,6 +1998,15 @@ pub(super) fn render_block(
             view! { <ToolRow call=call live=live/> }.into_any()
         }
         Block::Error(message) => view! { <div class="msg-error" role="alert">{icon(Glyph::Warning)}<span>{message}</span></div> }.into_any(),
+        Block::NotSent(lines) => {
+            let lines = lines.into_iter().map(|line| view! { <span>{line}</span> });
+            view! {
+                <div class="msg-note" role="status" data-testid="files-not-sent">
+                    {icon(Glyph::Warning)}<div>{lines.collect_view()}</div>
+                </div>
+            }
+            .into_any()
+        }
         Block::Steered(text) => view! { <div class="steered">{icon(Glyph::ArrowRight)}{tf(T::Steered, &[&text])}</div> }.into_any(),
     }
 }

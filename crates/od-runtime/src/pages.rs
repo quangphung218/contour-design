@@ -11,15 +11,16 @@
 use crate::artifact::Artifact;
 use od_contracts::artifact::{block_extension, identifier_for};
 use od_contracts::{
-    PAGE_CHANGED_CODE, PAGE_HOLDS_TAG_CODE, PAGE_NAME_SHARED_CODE, PAGE_NAME_TAKEN_CODE,
-    PAGE_NOT_SENT_CODE, PAGE_TOO_LARGE_CODE, PAGE_UNREADABLE_CODE, PAGES_TOO_LARGE_CODE,
+    AgentEvent, FileNotSent, PAGE_CHANGED_CODE, PAGE_HOLDS_TAG_CODE, PAGE_NAME_SHARED_CODE,
+    PAGE_NAME_TAKEN_CODE, PAGE_NOT_SENT_CODE, PAGE_TOO_LARGE_CODE, PAGE_UNREADABLE_CODE,
+    PAGES_TOO_LARGE_CODE,
 };
 use od_fs::at::Dir;
 use od_fs::nofollow::{TreeError, read_file_under};
 use od_store::paths::{as_on_disk, is_ignored_dir_name};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The largest page sent to a model. The answer holds the whole page
@@ -34,8 +35,10 @@ pub enum PageRead {
     Text(String),
     TooLarge,
     /// Something is there that cannot be sent: a link, a FIFO, a folder, a
-    /// file with no read permission, bytes that are not UTF-8.
+    /// file with no read permission.
     Unreadable,
+    /// Its bytes are not UTF-8.
+    NotText,
 }
 
 /// Reads `rel` in the project folder `root`: no link below it followed, no
@@ -43,9 +46,7 @@ pub enum PageRead {
 #[must_use]
 pub fn read_page(root: &Path, rel: &str) -> PageRead {
     match read_file_under(root, Path::new(rel), MAX_PAGE_BYTES) {
-        Ok(Some(file)) => {
-            String::from_utf8(file.bytes).map_or(PageRead::Unreadable, PageRead::Text)
-        }
+        Ok(Some(file)) => String::from_utf8(file.bytes).map_or(PageRead::NotText, PageRead::Text),
         // Not opened: nothing there, or something that is no regular file.
         Ok(None) => match std::fs::symlink_metadata(root.join(rel)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => PageRead::Missing,
@@ -56,14 +57,61 @@ pub fn read_page(root: &Path, rel: &str) -> PageRead {
     }
 }
 
+/// Reads the file `rel` that a request only shows, never one an answer
+/// replaces: as [`read_page`], and a file that is no text by its content is
+/// [`PageRead::NotText`], however large it is or whatever it is called.
+#[must_use]
+pub fn read_text(root: &Path, rel: &str) -> PageRead {
+    match read_page(root, rel) {
+        PageRead::Text(text) if is_binary(text.as_bytes()) => PageRead::NotText,
+        // A photo of 5 MB is no better sent when it is made smaller.
+        PageRead::TooLarge if starts_binary(root, rel) => PageRead::NotText,
+        read => read,
+    }
+}
+
+/// How each file of a kind starts that may hold only text bytes: PDF, ZIP
+/// (Office), GIF.
+const BINARY_STARTS: [&[u8]; 3] = [b"%PDF-", b"PK\x03\x04", b"GIF8"];
+
+/// Whether `bytes`, a file or its start, are no text: a NUL, bytes that are
+/// not UTF-8 (a letter cut at the end is), or the start of a binary format.
+fn is_binary(bytes: &[u8]) -> bool {
+    bytes.contains(&0)
+        || BINARY_STARTS.iter().any(|start| bytes.starts_with(start))
+        || std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some())
+}
+
+/// [`is_binary`] of the first 8 KB of the file `rel`; false when it cannot
+/// be read. No link below `root` is followed, no FIFO waited on.
+#[must_use]
+pub fn starts_binary(root: &Path, rel: &str) -> bool {
+    let start = || -> std::io::Result<Vec<u8>> {
+        let (dir, name) = Dir::parent_of(root, Path::new(rel))?;
+        let mut start = Vec::new();
+        dir.open_read(name)?.take(8192).read_to_end(&mut start)?;
+        Ok(start)
+    };
+    start().is_ok_and(|bytes| is_binary(&bytes))
+}
+
 /// The most files and folders looked at for the pages of a name.
 pub const MAX_FILES: usize = 20_000;
 
-/// The files of the project a block can replace ([`block_extension`]), those
-/// nearest its top first: hidden and ignored folders left out, no link
-/// followed, `left` entries read.
+/// The files of the project a block can replace ([`block_extension`]), of
+/// [`project_files`].
 #[must_use]
-pub fn block_files(root: &Path, mut left: usize) -> Vec<String> {
+pub fn block_files(root: &Path, left: usize) -> Vec<String> {
+    let mut files = project_files(root, left);
+    files.retain(|f| block_extension(f).is_some());
+    files
+}
+
+/// The files of the project, those nearest its top first: hidden files,
+/// hidden and ignored folders left out, no link followed, `left` entries
+/// read.
+#[must_use]
+pub fn project_files(root: &Path, mut left: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut dirs = VecDeque::from([String::new()]);
     while let Some(dir) = dirs.pop_front() {
@@ -91,7 +139,7 @@ pub fn block_files(root: &Path, mut left: usize) -> Vec<String> {
                 if !is_ignored_dir_name(&name) {
                     dirs.push_back(rel);
                 }
-            } else if block_extension(&name).is_some() {
+            } else {
                 out.push(rel);
             }
         }
@@ -309,7 +357,7 @@ impl PageRefusal {
     pub fn of(path: &str, read: &PageRead) -> Option<Self> {
         let code = match read {
             PageRead::TooLarge => PAGE_TOO_LARGE_CODE,
-            PageRead::Unreadable => PAGE_UNREADABLE_CODE,
+            PageRead::Unreadable | PageRead::NotText => PAGE_UNREADABLE_CODE,
             PageRead::Missing | PageRead::Text(_) => return None,
         };
         Some(Self::new(code, path))
@@ -396,11 +444,19 @@ pub struct Pages {
     pub unsent: Vec<UnsentPage>,
     /// Names an answer must not use alone.
     pub shared: Vec<SharedName>,
+    /// Files the user gave that no block can make (`app.js`), sent or not:
+    /// an answer called as one is no new page.
+    pub to_read: Vec<String>,
     /// The page the request is about cannot be sent: the run ends before
     /// it asks the provider.
     pub refused: Option<PageRefusal>,
     /// An Ask or Plan turn: its answer writes no file.
     pub read_only: bool,
+    /// The files the user gave that the request does not hold: the run says
+    /// so before it asks the provider ([`AgentEvent::FilesNotSent`]).
+    pub left_out: Vec<FileNotSent>,
+    /// How many more there are.
+    pub left_out_more: usize,
 }
 
 /// What a block of an answer becomes.
@@ -412,6 +468,17 @@ enum Target<'a> {
 }
 
 impl Pages {
+    /// What the run tells the user before its answer; `None`: nothing was
+    /// left out, or the run is refused, which says why itself.
+    #[must_use]
+    pub fn notice(&self) -> Option<AgentEvent> {
+        let tell = self.refused.is_none() && !self.left_out.is_empty();
+        tell.then(|| AgentEvent::FilesNotSent {
+            files: self.left_out.clone(),
+            more: self.left_out_more,
+        })
+    }
+
     /// What the block `a` of `artifacts` becomes, after those that go to
     /// `staged`. It replaces a page only when it is called just as the
     /// request says ([`SentPage::is_answered_by`]). A name that may mean a
@@ -433,6 +500,15 @@ impl Pages {
             } else {
                 Ok(Target::Page(page))
             };
+        }
+        // Else `app.js` would make `app-js.html`, and the turn look done.
+        let called = od_contracts::name_key(a.label().trim());
+        let is_called = |path: &&String| {
+            called == od_contracts::name_key(path)
+                || called == od_contracts::name_key(file_name(path))
+        };
+        if let Some(path) = self.to_read.iter().find(is_called) {
+            return Err(PageRefusal::taken(a.label().trim().to_owned(), path));
         }
         let there = |rel: &str| std::fs::symlink_metadata(root.join(rel)).is_ok();
         // `Index.html` there is the page `index.html` would replace.
@@ -1059,10 +1135,38 @@ mod tests {
         std::fs::write(root.join("index.html"), "x".repeat(limit + 1)).unwrap();
         assert_eq!(read_page(root, "index.html"), PageRead::TooLarge);
         std::fs::write(root.join("index.html"), [0xff, 0xfe, 0x00]).unwrap();
-        assert_eq!(read_page(root, "index.html"), PageRead::Unreadable);
+        assert_eq!(read_page(root, "index.html"), PageRead::NotText);
         std::fs::remove_file(root.join("index.html")).unwrap();
         std::fs::create_dir(root.join("index.html")).unwrap();
         assert_eq!(read_page(root, "index.html"), PageRead::Unreadable);
+    }
+
+    /// A text is known by its bytes, not its name or size: a letter cut by
+    /// the end of what is looked at makes no text a binary.
+    #[test]
+    fn a_file_to_read_is_text_by_its_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let read = |bytes: &[u8]| {
+            std::fs::write(tmp.path().join("f.txt"), bytes).unwrap();
+            read_text(tmp.path(), "f.txt")
+        };
+        let text = "\u{feff}Gi\u{e1}\r\n";
+        assert_eq!(read(text.as_bytes()), PageRead::Text(text.into()));
+        assert_eq!(read(b""), PageRead::Text(String::new()));
+        for bytes in [&b"a\0b"[..], b"caf\xe9", b"%PDF-1.7\n", b"PK\x03\x04"] {
+            assert_eq!(read(bytes), PageRead::NotText, "{bytes:?}");
+        }
+        // The byte 8192, where the look at the start ends, is inside a letter.
+        let cut = "x".to_owned() + &"\u{e1}".repeat(5_000);
+        assert_eq!(read(cut.as_bytes()), PageRead::Text(cut));
+        assert_eq!(read(b"\xff\xfea\0b\0"), PageRead::NotText, "UTF-16");
+        let full = "x".repeat(usize::try_from(MAX_PAGE_BYTES).unwrap());
+        assert_eq!(read(full.as_bytes()), PageRead::Text(full));
+        let long = "x".to_owned() + &"\u{e1}".repeat(150_000);
+        assert_eq!(read(long.as_bytes()), PageRead::TooLarge);
+        let mut photo = vec![b'x'; 300_000];
+        photo[9] = 0;
+        assert_eq!(read(&photo), PageRead::NotText);
     }
 
     #[cfg(unix)]

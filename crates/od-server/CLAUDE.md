@@ -159,6 +159,15 @@ guard tests; the details (error codes, fields, issue numbers) live in those test
     they held goes whole beside the files, not in the transcript (it cuts a long message), until it is saved (`said`), within
     the same limits. A page taken back by Undo is not saved, but one whose file the user deleted, moved or renamed is.
     A file that holds an `<artifact` tag goes unsent to a Design turn: given back, it would be cut.
+    Any other text file the user attaches or names (#690: `.txt`, `.js`…, told by its bytes) goes in `TurnPages::texts`,
+    never in `Pages::sent`: no answer replaces it. It shares the limits, after the pages the turn may replace. A hidden
+    one goes only when attached, and never from an opened folder. What this turn gives and does not go is told to the
+    user before the answer (`Pages::left_out`, event `files_not_sent`); what an earlier turn gave, once (`told_before`).
+    - `tests/byok_pages.rs::the_text_of_an_attached_or_named_file_is_sent`, `::a_file_sent_to_read_is_never_written_over`,
+      `::a_file_that_cannot_be_sent_is_told_with_its_reason`, `::a_hidden_file_is_sent_only_when_it_is_attached`,
+      `::a_text_given_in_ask_is_still_there_in_design`,
+      `src/routes/byok_pages.rs::a_text_never_takes_the_place_of_a_page_to_replace`,
+      `::a_hidden_file_of_an_opened_folder_is_never_sent`
     - `tests/byok_pages.rs::a_page_changed_by_hand_since_the_last_turn_is_sent_as_it_is_now`,
       `::a_page_that_cannot_be_sent_is_never_replaced`, `::a_page_and_its_stylesheet_are_replaced_together`,
       `::the_next_turn_finds_the_page_the_last_one_wrote`, `::a_large_page_to_look_at_does_not_stop_the_turn`,

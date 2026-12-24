@@ -1815,6 +1815,11 @@ messages! {
     RunPageUnreadable => "Contour cannot read {0} to send it to the model, so it did not replace the page.", "Contour không đọc được {0} để gửi cho model nên không thay trang này.";
     RunPageChanged => "{0} changed while the model answered, so Contour kept your version. Retry to send the model the new one.", "{0} đã thay đổi trong lúc model trả lời nên Contour giữ bản của bạn. Bấm Thử lại để gửi bản mới cho model.";
     RunPageNotSent => "The answer would replace {0}, which the model did not see, so Contour kept it. Name {0} in your message and send it again. If you asked for a new page, give it another name with its extension, such as contact.html.", "Câu trả lời sẽ thay {0}, trang mà model chưa được xem, nên Contour giữ nguyên trang. Nêu tên {0} trong tin nhắn rồi gửi lại. Nếu muốn tạo trang mới, đặt tên khác có đuôi file cho trang đó, ví dụ contact.html.";
+    FilesNotText => "Not sent to the model: {0}. Contour sends only UTF-8 text to an API-key model.", "Chưa gửi cho model: {0}. Contour chỉ gửi file chữ UTF-8 cho model dùng API key.";
+    FilesTooLarge => "Not sent to the model: {0}. A file can have 200 kB at most.", "Chưa gửi cho model: {0}. Mỗi file tối đa 200 kB.";
+    FilesNoRoom => "Not sent to the model: {0}. No room was left beside the other files. Name the page to change, and name or attach fewer files.", "Chưa gửi cho model: {0}. Request không còn chỗ bên cạnh các file khác. Nêu tên trang cần sửa, và nêu tên hoặc đính kèm ít file hơn.";
+    FilesNotReadable => "Not sent to the model: {0}. Contour found no file there that it can read.", "Chưa gửi cho model: {0}. Contour không thấy file nào đọc được ở đó.";
+    FilesHoldTag => "Not sent to the model: {0}. It contains the text <artifact or </artifact, which marks files in an answer. To change it, use a coding agent.", "Chưa gửi cho model: {0}. File có chứa chữ <artifact hoặc </artifact, là dấu đánh dấu file trong câu trả lời. Dùng coding agent để sửa file này.";
     ArtifactInAnswer => "Code in the answer: {0}", "Mã trong câu trả lời: {0}";
     ArtifactNotSaved => "Not saved: {0}", "Chưa lưu: {0}";
     RunAppClosedHint => "Lost the connection to Contour, so this turn was cut off. Retry once it is back.", "Mất kết nối với Contour nên lượt này bị ngắt. Bấm Thử lại khi đã kết nối lại.";

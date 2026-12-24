@@ -364,6 +364,8 @@ If you have no agent CLI, pick **API key (BYOK)**. The daemon then calls one of 
 - Azure OpenAI.
 
 The model has no tools and returns one HTML file. To change a CSS, SVG or Markdown file, name it in the message or attach it.
+To let the model read another text file (`.txt`, `.csv`, `.js`, `.json`), attach it or name it. The model cannot change this file.
+Contour does not send images, PDF files, or Office files. The chat names each file that the model did not get, with the reason.
 In Ask and Plan mode, Contour saves no file from the answer.
 
 ```bash

@@ -4,7 +4,7 @@
 //! listing works with the daemon down.
 
 use crate::brief::BriefStore;
-use crate::client::{Daemon, DaemonError, agent_text, end_artifact_paths};
+use crate::client::{Daemon, DaemonError, agent_text, end_artifact_paths, files_not_sent};
 use base64::Engine;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, VecDeque};
@@ -1234,6 +1234,9 @@ async fn get_run(daemon: &Daemon, args: &Map<String, Value>) -> ToolResult {
         let message = events.as_deref().map(agent_text).unwrap_or_default();
         if !message.trim().is_empty() {
             run["agentMessage"] = json!(message);
+        }
+        if let Some(files) = events.as_deref().and_then(files_not_sent) {
+            run["filesNotSent"] = files;
         }
     } else {
         run["hint"] = json!("Run still in flight. Keep polling get_run every 30-60 s.");

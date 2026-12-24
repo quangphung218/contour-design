@@ -124,6 +124,15 @@ pub enum AgentEvent {
     NextSteps {
         suggestions: Vec<String>,
     },
+    /// The files the user gave this turn that the request of an API-key run
+    /// does not hold (#690): its model has not seen them. Emitted once,
+    /// before the provider is asked.
+    FilesNotSent {
+        files: Vec<FileNotSent>,
+        /// How many more there are.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: usize,
+    },
     /// A media generation of this run (track C2), emitted by the daemon
     /// when the agent calls the media tool; the latest per task wins.
     Media {
@@ -135,6 +144,38 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
     },
+}
+
+/// serde asks for a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// A file of [`AgentEvent::FilesNotSent`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileNotSent {
+    /// Its path in the project; as the client sent it when no file of the
+    /// project is there.
+    pub path: String,
+    pub reason: NotSentReason,
+}
+
+/// Why a request does not hold a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotSentReason {
+    /// An image, a PDF, an Office file, text that is not UTF-8.
+    NotText,
+    /// Too large even alone.
+    TooLarge,
+    /// It did not fit beside the other files.
+    NoRoom,
+    /// Not there, a link, a folder, no permission, outside the project.
+    Unreadable,
+    /// It holds the tag that ends a file in an answer, and the turn could
+    /// replace it ([`PAGE_HOLDS_TAG_CODE`]).
+    HoldsTag,
 }
 
 impl AgentEvent {

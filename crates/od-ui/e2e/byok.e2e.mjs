@@ -233,6 +233,29 @@ try {
   await state(before + 3, 'succeeded');
   assert.ok(prompts.at(-1).includes(later) && !prompts.at(-1).includes(html('Asked')), 'saved: not sent again');
 
+  log('7. a text file is in the request, and a file that is not is named with why');
+  const upload = (name, type, body) => page.getByTestId('file-input').setInputFiles({ name, mimeType: type, buffer: Buffer.from(body) });
+  const chip = (name) => page.getByTestId('attachment-chip').filter({ hasText: name });
+  await upload('noi-dung.txt', 'text/plain', 'Giá: 50.000 đồng');
+  await chip('noi-dung.txt').waitFor();
+  await upload('logo.png', 'image/png', Buffer.from('iVBORw0KGgo=', 'base64'));
+  await chip('logo.png').waitFor();
+  const wait = gate();
+  answers.push({ parts: [wait, HEAD, html('With text'), '</artifact>'], finish: 'stop' });
+  await send('put the text of the attached file on the page');
+  const notice = assistant.last().getByTestId('files-not-sent');
+  await state(before + 4, 'running');
+  await until(async () => /Not sent to the model: \S*logo\.png\. Contour sends only UTF-8 text/.test(await notice.innerText()), 'the notice before the answer');
+  await assistant.last().screenshot({ path: join(OUT, 'byok-files-not-sent.png') });
+  wait.open();
+  await state(before + 4, 'succeeded');
+  assert.match(prompts.at(-1), /noi-dung\.txt`, to read only\nBEGIN PAGE \w+\nGiá: 50\.000 đồng\nEND PAGE/);
+  await config({ locale: 'vi' });
+  await open();
+  await until(async () => /Chưa gửi cho model: \S*logo\.png\./.test(await notice.innerText()), 'the notice after a reload, in Vietnamese');
+  assert.equal(await notice.count(), 1);
+  assert.equal(await assistant.last().locator('.msg-error').count(), 0, 'no error');
+
   assert.deepEqual(external, [], 'nothing leaves loopback');
   assert.deepEqual(pageErrors, []);
   log('ok');

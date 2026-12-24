@@ -640,12 +640,10 @@ async fn prepare_and_launch(
                 byok_pages::TurnPages::default()
             };
             let unsaved = if is_api_run {
-                let sent = shown.pages.sent.iter();
-                let sent = sent.map(|p| p.text.len()).sum();
                 byok_pages::said(
                     &prior,
                     &answers,
-                    sent,
+                    shown.bytes(),
                     |path| byok_pages::is_there(&root.dir, path),
                     |m, path| byok_pages::is_undone(s, m, path),
                 )
@@ -697,6 +695,7 @@ async fn prepare_and_launch(
                 let key = uuid::Uuid::new_v4().simple().to_string();
                 let run = prompt::ApiRun {
                     pages: &shown.shown(),
+                    texts: &shown.shown_texts(),
                     not_shown: &shown.not_shown,
                     taken: &shown.taken(),
                     said: &unsaved.pages,

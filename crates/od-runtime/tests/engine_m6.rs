@@ -643,14 +643,20 @@ async fn a_byok_answer_that_never_started_is_asked_again() {
         max_tokens: None,
         api_version: None,
     };
-    let outcome = h
-        .engine
-        .launch(byok_spec(&h, "byok-empty", config))
-        .await
-        .unwrap();
+    let mut spec = byok_spec(&h, "byok-empty", config);
+    spec.pages.left_out = vec![od_contracts::FileNotSent {
+        path: "logo.png".into(),
+        reason: od_contracts::NotSentReason::NotText,
+    }];
+    let run = spec.run.clone();
+    let outcome = h.engine.launch(spec).await.unwrap();
     assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
     // Before the provider: with no second request it waits for one.
     assert!(h.project.join("index.html").exists(), "the second answer");
+    // Both requests are the same: what they do not hold is said once.
+    let events = events_of(&run).await;
+    let told = events.iter().filter(|e| e.data["type"] == "files_not_sent");
+    assert_eq!(told.count(), 1);
     assert_eq!(server.await.unwrap().len(), 2);
 }
 
