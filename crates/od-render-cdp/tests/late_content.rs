@@ -375,7 +375,8 @@ async fn placeholders(ms: u32) {
 }
 
 /// The rule for all pages: one that is whole before it is scrolled exports
-/// the same as if nobody had scrolled it.
+/// the same as if nobody had scrolled it. Not so for what it hides for good
+/// once past: that looks like a placeholder that faded (`docs/spec.md`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_whole_without_scrolling_is_no_worse_for_it() {
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
