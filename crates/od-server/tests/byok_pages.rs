@@ -1757,6 +1757,22 @@ async fn a_file_that_cannot_be_sent_is_told_with_its_reason() {
     assert_eq!(kept.filter(|e| e["type"] == "files_not_sent").count(), 1);
 }
 
+/// An image in a comment is told of as an attached one is.
+#[tokio::test]
+async fn an_image_in_a_comment_is_told_as_not_sent() {
+    let c = case().await;
+    c.put("index.html", MINE);
+    c.put("shot.png", "\0");
+    let p = provider(vec![(block("index", "<p>1</p>"), None)]).await;
+    c.uses(&p).await;
+    let on_page = json!({"commentAttachments": [{
+        "id": "c1", "filePath": "index.html", "comment": "like this", "selector": "h1",
+        "images": ["shot.png"],
+    }]});
+    let (_, events) = c.turn("change it", on_page).await;
+    assert_eq!(not_sent(&events), told(&[("shot.png", "not_text")]));
+}
+
 /// The files only to read count for the pages shown in Ask too: one request
 /// never holds more than its 300 kB.
 #[tokio::test]
