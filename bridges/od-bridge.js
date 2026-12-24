@@ -288,8 +288,10 @@
   // When the deck last moved, or got a key that may keep it busy.
   var movedAt = 0;
   // A deck may keep its own slide number (`i++` on an arrow) and not see that
-  // the page was scrolled (#708). `at`: the slide its keys left it on, null
-  // when a key of the user moved it; `counts`: it was seen to go on from its own number.
+  // the page was scrolled (#708). `at`: the slide the bridge's keys left it
+  // on, null when that is not known. A key of the user does not change it: most
+  // move no deck (Shift, a copy), and after one that does, the arrows find the
+  // way from the slide that shows. `counts`: it was seen to go on from its own number.
   var own = { at: null, counts: false };
   var driving = 0;
   // `od:slide` commands move the deck one after the other: `moving` is the
@@ -450,11 +452,6 @@
       requestId: requestId
     });
   }
-
-  // The user's own keys move a deck too: its number is not known then.
-  document.addEventListener('keydown', function (e) {
-    if (e.isTrusted) own.at = null;
-  }, true);
 
   // Returns whether the page took the key (`preventDefault`).
   function pressKey(key) {

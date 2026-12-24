@@ -458,7 +458,13 @@ impl Harness {
             "Home" => 36,
             "ArrowLeft" => 37,
             "ArrowRight" => 39,
+            "Shift" => 16,
+            "Meta+c" => 67,
             _ => panic!("unmapped key {key}"),
+        };
+        let (key, modifiers) = match key.strip_prefix("Meta+") {
+            Some(key) => (key, 4),
+            None => (key, 0),
         };
         // Focus the frame's document first. The click is answered before
         // Chrome has moved the focus: a key sent then goes to the host page.
@@ -472,6 +478,7 @@ impl Harness {
                 .r#type(ty)
                 .key(key)
                 .code(key)
+                .modifiers(modifiers)
                 .windows_virtual_key_code(vk)
                 .build()
                 .unwrap();
@@ -918,6 +925,11 @@ impl Harness {
     async fn nav_and_stay(&self, name: &str, msg: Value, want: i64) {
         assert_eq!(self.nav(msg.clone()).await, want, "{name}: {msg}");
         self.eval("new Promise((r) => setTimeout(r, 1000))").await;
+        assert_eq!(self.shown().await, want, "{name}: a second after {msg}");
+    }
+
+    /// The slide that shows now.
+    async fn shown(&self) -> i64 {
         let since = self.msg_count().await;
         self.eval("window.__send({ type: 'od:slide-state-request' })")
             .await;
@@ -926,7 +938,7 @@ impl Harness {
                 "window.__after('od:slide-state', {since}, null, 3000)"
             ))
             .await;
-        assert_eq!(state["active"], want, "{name}: a second after {msg}");
+        state["active"].as_i64().unwrap()
     }
 
     /// The `field` of each `test:…` message of type `ty` from `since` on.
@@ -1381,6 +1393,40 @@ async fn a_deck_that_counts_goes_on_from_the_slide_shown() {
     h.load_deck("pairs", pairs, 6).await;
     h.nav_all("pairs", &[(act("last"), 5)]).await;
     h.nav_and_stay("pairs", act("prev"), 3).await;
+    h.close().await;
+}
+
+/// A key that the user presses in such a deck does not hide that its number is
+/// another one: one the deck does not hear (Shift, a copy) leaves the number
+/// as it is, an arrow takes the deck along (#708).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_of_the_user_in_a_deck_that_counts_loses_no_slide() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    let keynote = template("../skills/ppt-keynote/example.html");
+    for key in ["Shift", "Meta+c", "ArrowRight", "ArrowLeft"] {
+        h.load_deck(key, &keynote, 7).await;
+        h.frame_takes_input().await;
+        for known in [false, true] {
+            // Previous after Last tells that the deck counts.
+            if known {
+                h.nav_all(key, &[(act("last"), 6), (act("prev"), 5)]).await;
+                h.nav_and_stay(key, act("first"), 0).await;
+            }
+            h.nav_and_stay(key, act("last"), 6).await;
+            h.press(key).await;
+            h.eval("new Promise((r) => setTimeout(r, 1000))").await;
+            let shown = h.shown().await;
+            assert!(key.starts_with("Arrow") || shown == 6, "{key}: {shown}");
+            let (way, to) = if shown > 0 {
+                ("prev", shown - 1)
+            } else {
+                ("next", 1)
+            };
+            h.nav_and_stay(key, act(way), to).await;
+        }
+    }
     h.close().await;
 }
 
