@@ -148,7 +148,9 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
   // `agent`, the last one the app hears of from the file watcher alone;
   // `late`, how often it was told once `settled` was over.
   const at = { changed: 0, agent: 0, told: 0, asked: 0, claimed: 0, settled: 0, late: 0 };
-  let [shown, keyed] = ['', ''];
+  let shown = '';
+  // Each load that has its key: the answers can come in another order.
+  const keyed = new Set();
   // An agent's write is known from the watcher alone. The app's own is not:
   // on a busy macOS the watcher was silent for 10 s, and is not waited for.
   const heard = () => at.told > at.agent && (at.told > at.changed || Date.now() - at.changed > 3000);
@@ -164,7 +166,10 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
   });
   page.on('response', (r) => {
     const claim = r.url().match(/\/edit-keys\/([^/?]+)$/);
-    if (claim) [keyed, at.claimed] = [claim[1], Date.now()];
+    if (claim) {
+      keyed.add(claim[1]);
+      at.claimed = Date.now();
+    }
   });
   await page.goto(`${BASE}/projects/${project.id}`);
   const frame = page.frameLocator('[data-testid="preview"]');
@@ -184,8 +189,8 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
      * with the page. The app is told of its own write too, and loads the
      * page once more, up to 700 ms later if the page was just pressed. */
     settled: async () => {
-      await until(async () => (heard() && at.asked > at.changed && keyed === shown && Date.now() - at.claimed > 400
-        && Date.now() - at.told > (at.asked > at.told ? 400 : 1200)) || JSON.stringify({ ...at, shown, keyed }), 'the page loaded again after the change');
+      await until(async () => (heard() && at.asked > at.changed && keyed.has(shown) && Date.now() - at.claimed > 400
+        && Date.now() - at.told > (at.asked > at.told ? 400 : 1200)) || JSON.stringify({ ...at, shown, keyed: keyed.has(shown) }), 'the page loaded again after the change');
       at.settled = Date.now();
     },
     has: (needle, name = 'index.html') => until(async () => s.file(name).includes(needle) || s.file(name).slice(200), `${name} to hold ${needle}`),
