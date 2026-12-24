@@ -161,8 +161,12 @@ started=$(date +%s)
 echo "quick: ${#files[@]} file(s) changed since $base_ref"
 cargo fmt --all --check
 
+# Assigned, not read from <(…): there a cargo that fails would look like a
+# change to no crate, and pass.
+crates="$(packages quick ${files[@]+"${files[@]}"})"
+outside="$(packages guards ${files[@]+"${files[@]}"})"
 picked=()
-while IFS= read -r p; do [ -z "$p" ] || picked+=("$p"); done < <(packages quick ${files[@]+"${files[@]}"})
+while IFS= read -r p; do [ -z "$p" ] || picked+=("$p"); done <<< "$crates"
 if [ "${#picked[@]}" -eq 0 ]; then
   echo "quick: no crate changed; fmt only ($(($(date +%s) - started)) s)"
   exit 0
@@ -200,6 +204,6 @@ while IFS=: read -r p t m; do
   if [ -n "$m" ]; then f="$f & test(/^$m::/)"; fi
   filter="${filter:+$filter | }($f)"
   [ -n "$nextest" ] || cargo test -p "$p" --test "$t" ${m:+"$m::"} < /dev/null
-done < <(packages guards ${files[@]+"${files[@]}"})
+done <<< "$outside"
 if [ -n "$nextest" ] && [ "${#args[@]}" -gt 0 ]; then cargo nextest run "${args[@]}" -E "$filter"; fi
 echo "quick: passed in $(($(date +%s) - started)) s; \`make check\` before review"

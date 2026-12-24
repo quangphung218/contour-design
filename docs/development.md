@@ -38,7 +38,7 @@ packages. `scripts/linux-deps.sh` installs the same packages that CI uses.
 | `make setup` | check the toolchain |
 | `make run` | daemon + UI at `http://127.0.0.1:7456` |
 | `make dev` | daemon on `:7456` and `trunk serve` with hot reload on `:8080` |
-| `make quick` | fmt, then clippy and tests of the crates changed since `origin/main` and their direct dependents ([Which check when](#which-check-when)) |
+| `make quick` | fmt, then clippy and tests of the crates changed since `origin/main` and their direct dependents, and the source guards of other crates ([Which check when](#which-check-when)) |
 | `make check` | `cargo fmt --check`, clippy `-D warnings`, all tests |
 | `make test` | tests only |
 | `make lint` | fmt, clippy native and clippy for `wasm32` |

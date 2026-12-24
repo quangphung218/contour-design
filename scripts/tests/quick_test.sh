@@ -81,6 +81,51 @@ expect_guards "guards: a UI change runs every source guard" "$guards" crates/od-
 expect_guards "guards: not those of a crate that is tested whole" "od-store:name_key od-store:list_files_sites od-mcp:stdio_entry" crates/od-server/src/lib.rs
 expect_guards "guards: none without a .rs file" "" content/skills/a/SKILL.md README.md
 expect_guards "guards: none when every crate is tested" "" Cargo.lock crates/od-ui/src/app.rs
+# make quick itself, on a throwaway repository: scripts/quick.sh with a cargo
+# that logs its arguments and hands `metadata` a fixed crate graph.
+fake="$(mktemp -d)"
+mkdir -p "$fake/repo/scripts" "$fake/repo/crates/od-ui/src" "$fake/bin"
+cp "$script" "$fake/repo/scripts/quick.sh"
+echo 'fn a() {}' > "$fake/repo/crates/od-ui/src/app.rs"
+git -C "$fake/repo" init -q
+git -C "$fake/repo" add -A
+git -C "$fake/repo" -c user.email=t@t -c user.name=t commit -q -m one
+echo 'fn b() {}' >> "$fake/repo/crates/od-ui/src/app.rs"
+cat > "$fake/bin/cargo" <<'SH'
+#!/bin/sh
+case "$*" in
+  metadata*) [ -z "$FAKE_BROKEN" ] || exit 101
+     printf '{"packages":[{"name":"od-ui","manifest_path":"%s/crates/od-ui/Cargo.toml","dependencies":[],"targets":[{"kind":["lib"]}]}]}' "$FAKE_ROOT" ;;
+  "nextest --version") [ -n "$FAKE_NEXTEST" ] ;;
+  *) echo "$*" >> "$FAKE_LOG"
+     case "$*" in *"--test name_key"*) exit "${FAKE_GUARD:-0}" ;; esac ;;
+esac
+SH
+chmod +x "$fake/bin/cargo"
+# quick NEXTEST GUARD: runs it; the cargo calls in $fake/log, its exit code in $rc.
+quick() {
+  : > "$fake/log"
+  (cd "$fake/repo" && env PATH="$fake/bin:$PATH" QUICK_BASE=HEAD FAKE_ROOT="$(pwd -P)" FAKE_LOG="$fake/log" \
+    FAKE_NEXTEST="$1" FAKE_GUARD="$2" FAKE_BROKEN="${FAKE_BROKEN-}" scripts/quick.sh > "$fake/out" 2>&1)
+  rc=$?
+}
+holds() {
+  if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; sed 's/^/     /' "$fake/log" "$fake/out"; failures=$((failures + 1)); fi
+}
+quick 1 0
+holds "make quick runs the guards with nextest, each cut to its scan" \
+  '[ "$rc" = 0 ] && grep -qF "nextest run -p od-store --test name_key" "$fake/log" && grep -qF "(package(od-server) & binary(it) & test(/^cors_sites::/))" "$fake/log"'
+quick 1 1
+holds "make quick is red when a guard is (nextest)" '[ "$rc" != 0 ] && ! grep -q "quick: passed" "$fake/out"'
+quick "" 0
+holds "make quick runs every guard without nextest" \
+  '[ "$rc" = 0 ] && grep -qx "test -p od-server --test it cors_sites::" "$fake/log" && [ "$(grep -c "^test -p .* --test " "$fake/log")" = "$(wc -w <<< "$guards" | tr -d " ")" ]'
+quick "" 1
+holds "make quick is red when a guard is (cargo test)" '[ "$rc" != 0 ] && ! grep -q "quick: passed" "$fake/out"'
+FAKE_BROKEN=1 quick 1 0
+holds "make quick is red when cargo cannot read the workspace" '[ "$rc" != 0 ] && ! grep -q "fmt only" "$fake/out"'
+rm -rf "$fake"
+
 # Without cargo, --ci fails (CI then runs everything) instead of printing an empty list.
 if PATH="/usr/bin:/bin" CARGO_HOME=/nonexistent RUSTUP_HOME=/nonexistent "$script" --ci crates/od-ui/src/app.rs > /dev/null 2>&1; then
   echo "FAIL ci: --ci fails when cargo cannot read the workspace"; failures=$((failures + 1))
