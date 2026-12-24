@@ -84,6 +84,7 @@ Map: `../../docs/architecture.md`. Paths below are relative to this folder.
    a page answered twice) is refused and names the file. So is just the name
    of a page in a folder that the user gave (`SharedName`), unless that page has a block of its own. Any other is a new
    file under a free name. Never compare `Artifact::file_name`: `联系` and `关于` are both `artifact.html`. A block called as a file sent only to read (`Pages::to_read`, #690: `app.js`) is refused: it would make `app-js.html`.
+   A page called as one with no extension (`README`) is a new page.
    What the request does not hold is said once per run, before the first attempt (`Pages::notice`). A `read_only` turn (Ask, Plan) writes none. Not through `od_store::files`: "Undo this turn" leaves what the app writes.
    - `src/pages.rs::a_page_is_replaced_only_while_it_holds_what_was_sent`, `::a_page_not_sent_is_kept_and_nothing_else_is_written`,
      `::a_page_saved_during_the_write_is_kept`, `::a_block_replaces_only_what_it_is_called_as`, `::an_answer_for_a_page_not_sent_makes_no_new_file`,

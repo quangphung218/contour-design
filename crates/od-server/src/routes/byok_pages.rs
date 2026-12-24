@@ -359,7 +359,7 @@ pub(super) fn for_turn(
 ) -> TurnPages {
     let mut out = TurnPages::default();
     out.pages.read_only = !writes;
-    let about = candidates(root, entry, req, prior, answers);
+    let about = candidates(root, entry, req, prior, answers, writes);
     for path in about.lost {
         out.tell(path, NotSentReason::Unreadable);
     }
@@ -523,12 +523,18 @@ struct About {
 /// file the turn may replace: with them the order is what the user gave, the
 /// stylesheets of the latest answer, its other pages. When the message names
 /// the page to change, those pages go after them.
+///
+/// A turn that does not write (Ask, Plan) replaces no page, so none keeps a
+/// place from a file attached to its message: the comments' pages, all that
+/// is attached, the pages named, those an Ask turn showed a version of, the
+/// two pages meant, the texts named (a name can fit many files), then the rest.
 fn candidates(
     root: &ProjectRoot,
     entry: Option<&str>,
     req: &ChatRequest,
     prior: &[Message],
     answers: &[Answer],
+    writes: bool,
 ) -> About {
     let there = |raw: &str| {
         let rel = as_on_disk(&root.dir, &validate_project_path(raw).ok()?);
@@ -550,8 +556,9 @@ fn candidates(
     let attached = attachments.iter().filter_map(|a| file(a));
     let (attached, beside): (Vec<String>, Vec<String>) = attached.partition(|a| is_html_name(a));
     let named = named(&root.dir, &req.message);
-    let mut texts: Vec<String> = attachments.iter().filter_map(|a| text(a)).collect();
-    texts.extend(named.texts);
+    let to_read: Vec<String> = attachments.iter().filter_map(|a| text(a)).collect();
+    let attachments_now = [&attached[..], &beside, &to_read].concat();
+    let texts = [&to_read[..], &named.texts].concat();
     let lost = attachments
         .iter()
         .filter(|a| file(a).is_none() && text(a).is_none());
@@ -614,7 +621,9 @@ fn candidates(
     let earlier: Vec<String> = earlier.chain(&work).cloned().collect();
     let tiers = [given, written.to_vec(), cover.to_vec()];
     let rest = answers.iter().filter_map(|a| file(&a.path));
-    let others_after: Vec<String> = if texts.is_empty() && texts_before.is_empty() {
+    let others_after: Vec<String> = if !writes {
+        [named.texts, before, texts_before, meant].concat()
+    } else if texts.is_empty() && texts_before.is_empty() {
         [before, meant, beside].concat()
     } else {
         // What the answer may replace: one left out would have the whole
@@ -634,10 +643,16 @@ fn candidates(
         };
         [before, beside, styles, first, texts, texts_before, after].concat()
     };
+    let (first, kept) = if writes {
+        (attached, Vec::new())
+    } else {
+        let kept = [&commented[..], &attachments_now].concat();
+        (attachments_now, kept)
+    };
     let mut files: Vec<String> = Vec::new();
     for rel in commented
         .into_iter()
-        .chain(attached)
+        .chain(first)
         .chain(html)
         .chain(others)
         .chain(asked)
@@ -650,13 +665,16 @@ fn candidates(
             files.push(rel);
         }
     }
-    // Five icons named for the page leave it a place.
+    // Five icons named for the page leave it a place; the files attached to a
+    // question keep theirs (images among them take none).
+    let kept = files.iter().take_while(|f| kept.contains(f)).count();
+    let place = kept.max(MAX_PAGES - 1);
     if let Some(at) = files.iter().position(|f| Some(f) == work.as_ref())
-        && at >= MAX_PAGES
-        && !is_html_name(&files[MAX_PAGES - 1])
+        && at > place
+        && !is_html_name(&files[place])
     {
         let work = files.remove(at);
-        files.insert(MAX_PAGES - 1, work);
+        files.insert(place, work);
     }
     let (owners, shared) = names(&files, &tiers);
     About {
@@ -725,9 +743,10 @@ fn is_css(path: &str) -> bool {
 /// that leaves several, the name is shared. So is that of a page in a folder the user
 /// gave (the first tier), even one alone: who gives `en/about.html` may also
 /// ask for a new About page, and the two blocks must not be called alike.
+/// A file no block can make (`about.json`) has no such name.
 fn names(files: &[String], tiers: &[Vec<String>]) -> (HashMap<String, String>, Vec<SharedName>) {
     let mut called: Vec<(String, Vec<&String>)> = Vec::new();
-    for path in files {
+    for path in files.iter().filter(|p| block_extension(p).is_some()) {
         let name = name_of(path);
         match called.iter_mut().find(|(of, _)| *of == name) {
             Some((_, of)) => of.push(path),
@@ -1922,6 +1941,108 @@ mod tests {
             (sent, left),
             (vec!["b.txt".to_owned()], vec!["a.txt NoRoom".to_owned()])
         );
+    }
+
+    /// Ask and Plan replace no page, so none keeps a place from a file
+    /// attached to the message, by number or by bytes; Design does.
+    #[test]
+    fn a_file_attached_in_ask_goes_before_the_pages() {
+        let wrote = |names: &[&str]| -> Vec<Answer> {
+            let answer = |name: &&str| Answer {
+                message: "m1".into(),
+                block: (*name).into(),
+                label: stem(name).into(),
+                path: (*name).into(),
+            };
+            names.iter().map(answer).collect()
+        };
+        let turn = |root: &ProjectRoot, req: &ChatRequest, prior: &[Message], names, writes| {
+            let got = for_turn(root, None, req, prior, &wrote(names), writes);
+            assert_eq!(got.pages.refused, None);
+            let pages = got.pages.sent.iter().map(|p| p.path.clone());
+            let texts = got.texts.iter().map(|(path, _)| path.clone());
+            let left = got.pages.left_out.iter();
+            (
+                pages.collect::<Vec<_>>(),
+                texts.collect::<Vec<_>>(),
+                left.map(|f| format!("{} {:?}", f.path, f.reason))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let attach = |message: &str, files: &[&str]| {
+            let mut req = asks(message);
+            req.attachments = files.iter().map(|f| (*f).to_owned()).collect();
+            req
+        };
+        let mixed = ["index.html", "b.html", "c.html", "a.css", "b.css"];
+        let html = ["index.html", "b.html", "c.html", "d.html", "e.html"];
+        let texts = ["1.txt", "2.txt", "3.txt", "4.txt", "5.txt"];
+        let mut files: Vec<(&str, &str)> = [&mixed[..], &html[3..], &texts[..]]
+            .concat()
+            .into_iter()
+            .map(|f| (f, "x"))
+            .collect();
+        files.extend([("notes.txt", "x"), ("brief.md", "x")]);
+        let scripts: Vec<String> = (0..7).map(|n| format!("d{n}/main.js")).collect();
+        files.extend(scripts.iter().map(|f| (&**f, "x")));
+        let (_tmp, small) = root(&files);
+
+        let ask = "what does the attached text say?";
+        for names in [&mixed[..], &html[..]] {
+            let notes = attach(ask, &["notes.txt"]);
+            let (pages, sent, left) = turn(&small, &notes, &[], names, false);
+            assert_eq!((&*pages[0], pages.len()), ("index.html", 4));
+            assert_eq!((sent, left), (vec!["notes.txt".to_owned()], vec![]));
+            let (pages, _, left) = turn(&small, &notes, &[], names, true);
+            assert_eq!((pages.len(), &*left[0]), (5, "notes.txt NoRoom"));
+            // A Markdown file is one of them, though a block can make it.
+            let brief = attach(ask, &["brief.md"]);
+            let (pages, _, left) = turn(&small, &brief, &[], names, false);
+            assert!(pages.contains(&"brief.md".to_owned()), "{pages:?}");
+            assert!(left.is_empty(), "{left:?}");
+        }
+
+        // As many as a request holds.
+        let (pages, sent, left) = turn(&small, &attach(ask, &texts), &[], &html, false);
+        assert_eq!((pages.len(), sent.len()), (0, 5));
+        assert_eq!(left, ["index.html NoRoom"]);
+        let five = ["a.css", "b.css", "brief.md", "1.txt", "2.txt"];
+        let (pages, sent, _) = turn(&small, &attach(ask, &five), &[], &html, false);
+        assert_eq!((pages.len(), sent.len()), (3, 2));
+
+        // A text named goes too, after the page it may be about: a name can
+        // fit many files.
+        let (pages, sent, _) = turn(&small, &asks("see notes.txt"), &[], &html, false);
+        assert_eq!((&*pages[0], sent), ("index.html", vec!["notes.txt".into()]));
+        let (pages, sent, _) = turn(&small, &asks("why main.js?"), &[], &html, false);
+        assert_eq!((pages, sent.len()), (vec!["index.html".to_owned()], 4));
+
+        // Images attached leave the page its place beside icons named.
+        let icons = ["a.svg", "b.svg", "c.svg", "d.svg", "e.svg"];
+        let images = ["1.png", "2.png", "3.png", "4.png", "5.png"];
+        let mut files: Vec<(&str, &str)> = icons.map(|f| (f, "<svg/>")).to_vec();
+        files.extend(images.map(|f| (f, "\0")));
+        files.push(("index.html", "x"));
+        let (_tmp, drawn) = root(&files);
+        let why = "why are a.svg b.svg c.svg d.svg e.svg not on the page?";
+        for images in [&[][..], &images[..1], &images[..]] {
+            let (pages, _, _) = turn(&drawn, &attach(why, images), &[], &[], false);
+            assert!(pages.contains(&"index.html".to_owned()), "{pages:?}");
+            assert_eq!(pages.len(), 5);
+        }
+
+        // The next question is about it still.
+        let prior = [user(ask, &["notes.txt"])];
+        let (_, sent, _) = turn(&small, &asks("and then?"), &prior, &html, false);
+        assert_eq!(sent, ["notes.txt"]);
+
+        let page = "x".repeat(160_000);
+        let (_tmp, large) = root(&[("index.html", &page), ("a.txt", &page)]);
+        let req = attach(ask, &["a.txt"]);
+        let (pages, sent, left) = turn(&large, &req, &[], &[], false);
+        assert_eq!((pages.len(), &*sent[0]), (0, "a.txt"));
+        assert_eq!(left, ["index.html NoRoom"]);
+        assert_eq!(turn(&large, &req, &[], &[], true).0, ["index.html"]);
     }
 
     /// Images take no place, and a name thousands of files have is told of
