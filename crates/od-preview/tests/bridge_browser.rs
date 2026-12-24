@@ -19,6 +19,7 @@ use od_preview::inject_bridge_keyed;
 use serde_json::{Value, json};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const FRAME_W: u32 = 1280;
@@ -42,8 +43,11 @@ fn chrome_path() -> Option<PathBuf> {
 }
 
 /// Host page: one sandboxed iframe plus helpers that record every message
-/// the bridge posts.
-const HOST: &str = r#"<!doctype html><html><head><style>body{margin:0}</style></head><body>
+/// the bridge posts. The frame is taller than the window shows, so the host
+/// must not scroll by input: a wheel the frame missed moved the host 47 px,
+/// and each press after it landed 47 px lower in the frame (run 51496085334:
+/// a double-click under the heading). `scrollTo` still moves it.
+const HOST: &str = r#"<!doctype html><html><head><style>html{overflow:hidden}body{margin:0}</style></head><body>
 <iframe id="f" sandbox="allow-scripts allow-forms" style="border:0;width:__W__px;height:__H__px"></iframe>
 <script>
   window.__msgs = [];
@@ -109,6 +113,15 @@ const HOST: &str = r#"<!doctype html><html><head><style>body{margin:0}</style></
       setTimeout(tick, 10);
     })();
   });
+  // Once the frame has the focus, as this page sees it.
+  window.__frameFocused = (ms) => new Promise((resolve, reject) => {
+    const t0 = Date.now();
+    (function tick() {
+      if (document.activeElement === frame) return resolve(true);
+      if (Date.now() - t0 > ms) return reject(new Error('the frame got no focus in ' + ms + ' ms'));
+      setTimeout(tick, 5);
+    })();
+  });
   // The deck's state after `msg`, with what came since (`seen`).
   window.__nav = async (msg) => {
     const since = window.__msgs.length;
@@ -125,6 +138,8 @@ struct Harness {
     chrome_pid: Option<u32>,
     /// Bound of each step: [`STEP_LIMIT`], less in a test of the bound.
     step_limit: Duration,
+    /// The document in the frame takes input ([`Self::frame_takes_input`]).
+    takes_input: AtomicBool,
     _profile: tempfile::TempDir,
     /// Holds the host page file.
     _host: tempfile::TempDir,
@@ -217,6 +232,7 @@ impl Harness {
             page,
             chrome_pid,
             step_limit: STEP_LIMIT,
+            takes_input: AtomicBool::new(false),
             _profile: profile,
             _host: host_dir,
         })
@@ -239,11 +255,56 @@ impl Harness {
         }
     }
 
+    /// Waits until Chrome gives the frame the input over it. For a while
+    /// after a load it gives it to the host page: a wheel scrolled the host,
+    /// a press and the key after it never reached the deck. Moves the mouse
+    /// until the bridge reports it (`od:hover`), then turns that mode off.
+    async fn frame_takes_input(&self) {
+        let since = self.msg_count().await;
+        self.eval("window.__send({ type: 'od:select-mode', enabled: true })")
+            .await;
+        let started = Instant::now();
+        for x in [5.0, 6.0].into_iter().cycle() {
+            self.step("move_mouse", self.page.move_mouse(Point { x, y: 5.0 }))
+                .await
+                .unwrap();
+            let hover = format!(
+                "window.__after('od:hover', {since}, null, 100).then(() => true, () => false)"
+            );
+            if self.eval(&hover).await == json!(true) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_millis(LOAD_MS),
+                "the frame took no input"
+            );
+        }
+        // Answered after the mode is off.
+        self.eval(&format!(
+            "window.__send({{ type: 'od:select-mode', enabled: false }}); \
+             window.__send({{ type: 'od:inspect', selector: 'html' }}); \
+             window.__after('od:inspect-result', {since}, null, 5000).then(() => true)"
+        ))
+        .await;
+        self.takes_input.store(true, Ordering::Relaxed);
+    }
+
+    /// Before [`Self::frame_takes_input`], a press over the frame can go to
+    /// the host page.
+    fn assert_takes_input(&self) {
+        assert!(
+            self.takes_input.load(Ordering::Relaxed),
+            "call frame_takes_input after the load"
+        );
+    }
+
     async fn click(&self, at: Point) {
+        self.assert_takes_input();
         self.step("click", self.page.click(at)).await.unwrap();
     }
 
     async fn double_click(&self, at: Point) {
+        self.assert_takes_input();
         for count in [1, 2] {
             for ty in [
                 DispatchMouseEventType::MousePressed,
@@ -260,6 +321,20 @@ impl Harness {
                 self.execute(cmd).await;
             }
         }
+    }
+
+    /// Scrolls by `down` px at `at`, a point of the host page: not only over
+    /// the frame, so no [`Self::assert_takes_input`].
+    async fn wheel(&self, at: Point, down: f64) {
+        let cmd = DispatchMouseEventParams::builder()
+            .r#type(DispatchMouseEventType::MouseWheel)
+            .x(at.x)
+            .y(at.y)
+            .delta_x(0.0)
+            .delta_y(down)
+            .build()
+            .unwrap();
+        self.execute(cmd).await;
     }
 
     async fn execute<C: chromiumoxide::types::Command>(&self, cmd: C) {
@@ -298,6 +373,7 @@ impl Harness {
     async fn load_keyed(&self, html: &str, key: Option<&str>) {
         let doc =
             String::from_utf8(inject_bridge_keyed(html.as_bytes(), None, key).unwrap()).unwrap();
+        self.takes_input.store(false, Ordering::Relaxed);
         self.eval(&format!(
             "window.__load({})",
             serde_json::to_string(&doc).unwrap()
@@ -343,10 +419,24 @@ impl Harness {
         let pred = format!("(m) => m.active === {expect}");
         let got = self
             .eval(&format!(
-                "window.__after('od:slide-state', {since}, {pred}, 8000).then(m => m.active)"
+                "window.__after('od:slide-state', {since}, {pred}, 8000).then((m) => m.active, String)"
             ))
             .await;
-        assert_eq!(got, json!(expect), "after {key}");
+        if got != json!(expect) {
+            panic!("after {key}: {got}; host: {}", self.host_input().await);
+        }
+    }
+
+    /// The presses, keys and focus the host page got, and where it shows the
+    /// frame: for a step whose input the frame did not get.
+    async fn host_input(&self) -> Value {
+        self.eval(
+            "JSON.stringify({ downs: window.__hostDowns, keys: window.__hostKeys, \
+             active: document.activeElement.id || document.activeElement.tagName, \
+             focused: document.hasFocus(), \
+             frameTop: document.getElementById('f').getBoundingClientRect().top })",
+        )
+        .await
     }
 
     /// Raw CDP key press into the focused frame. chromiumoxide's
@@ -361,8 +451,10 @@ impl Harness {
             "ArrowRight" => 39,
             _ => panic!("unmapped key {key}"),
         };
-        // Focus the frame's document first.
+        // Focus the frame's document first. The click is answered before
+        // Chrome has moved the focus: a key sent then goes to the host page.
         self.click(Point { x: 5.0, y: 5.0 }).await;
+        self.eval("window.__frameFocused(5000)").await;
         for ty in [
             DispatchKeyEventType::RawKeyDown,
             DispatchKeyEventType::KeyUp,
@@ -589,6 +681,56 @@ async fn a_sandboxed_frame_leaves_chrome_running() {
     h.close().await;
 }
 
+/// A wheel over the host page, as when the frame does not take it yet,
+/// leaves the frame where it is: a press at a point of the frame lands there
+/// (run 51496085334: the double-click fell 47 px under the heading).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wheel_on_the_host_page_moves_no_press() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    let beside = f64::from(FRAME_W) + 20.0;
+    h.wheel(
+        Point {
+            x: beside,
+            y: 100.0,
+        },
+        400.0,
+    )
+    .await;
+    edit_key_stays_with_the_bridge(&h).await;
+    h.close().await;
+}
+
+/// Input waits for a frame that does not take it yet: here the host page
+/// gets what is over the frame for 600 ms, as Chrome does for a while after
+/// a load. The key after the click then reaches the deck, not the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_waits_until_the_frame_takes_it() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    // Before the load: turned off under a frame on screen, Chrome gives a
+    // while one event to the host and the next to the frame.
+    h.eval("document.getElementById('f').style.pointerEvents = 'none'; true")
+        .await;
+    h.load(&template("simple-deck/example.html")).await;
+    h.deck_ready(10_000).await;
+    h.step("click", h.page.click(Point { x: 5.0, y: 5.0 }))
+        .await
+        .unwrap();
+    assert_ne!(h.eval("window.__hostDowns").await, json!([]));
+    h.eval(
+        "window.__hostDowns = []; \
+         setTimeout(() => { document.getElementById('f').style.pointerEvents = ''; }, 600); true",
+    )
+    .await;
+    h.frame_takes_input().await;
+    h.key("End", 5).await;
+    assert_eq!(h.eval("window.__hostDowns").await, json!([]));
+    h.close().await;
+}
+
 async fn bridge_pass() {
     let Some(h) = Harness::start().await else {
         return;
@@ -638,6 +780,7 @@ async fn deck_navigation(h: &Harness) {
     }
 
     // Real keyboard inside the frame: Home and End reach both ends.
+    h.frame_takes_input().await;
     h.key("Home", 0).await;
     h.key("End", 5).await;
     h.key("ArrowLeft", 4).await;
@@ -1407,6 +1550,8 @@ async fn selection_snapshot_and_size(h: &Harness) {
     let size = h.wait("od:size", "null", 5_000).await;
     assert!(size["width"].as_f64().unwrap() > 0.0 && size["height"].as_f64().unwrap() > 0.0);
 
+    h.frame_takes_input().await;
+    let since = h.msg_count().await;
     h.eval("window.__send({ type: 'od:select-mode', enabled: true })")
         .await;
     // Inside the tagged card: the nearest data-od-id wins.
@@ -1418,7 +1563,9 @@ async fn selection_snapshot_and_size(h: &Harness) {
     assert_eq!(picked["odId"], "hero", "{picked}");
     assert_eq!(picked["selector"], "[data-od-id=\"hero\"]");
     assert_eq!(picked["tag"], "div");
-    let hover = h.wait("od:hover", "null", 5_000).await;
+    let hover = h
+        .eval(&format!("window.__after('od:hover', {since}, null, 5000)"))
+        .await;
     assert_eq!(hover["odId"], "hero");
 
     h.eval("window.__send({ type: 'od:snapshot', requestId: 's1' })")
@@ -1463,35 +1610,15 @@ async fn pins_follow_their_elements(h: &Harness) {
     assert_eq!(first["items"][0]["rect"]["y"], 600.0, "{first}");
     assert!(first["items"][1]["rect"].is_null(), "{first}");
 
-    // Scroll inside the frame through a real wheel event. Under load the
-    // first wheel can land before the frame takes input: send it again
-    // until the frame reports the move, a bounded number of times.
-    let mut moved = Value::Null;
-    for _ in 0..5 {
-        let since = h.msg_count().await;
-        h.execute(
-            chromiumoxide::cdp::browser_protocol::input::DispatchMouseEventParams::builder()
-                .r#type(
-                    chromiumoxide::cdp::browser_protocol::input::DispatchMouseEventType::MouseWheel,
-                )
-                .x(100.0)
-                .y(100.0)
-                .delta_x(0.0)
-                .delta_y(400.0)
-                .build()
-                .unwrap(),
-        )
+    // Scroll inside the frame through a real wheel event.
+    h.frame_takes_input().await;
+    let since = h.msg_count().await;
+    h.wheel(Point { x: 100.0, y: 100.0 }, 400.0).await;
+    let moved = h
+        .eval(&format!(
+            "window.__after('od:located', {since}, (m) => m.items[0].rect && m.items[0].rect.y < 600, 5000)"
+        ))
         .await;
-        moved = h
-            .eval(&format!(
-                "window.__after('od:located', {since}, (m) => m.items[0].rect && m.items[0].rect.y < 600, 3000).catch(() => null)"
-            ))
-            .await;
-        if !moved.is_null() {
-            break;
-        }
-    }
-    assert!(!moved.is_null(), "no od:located after 5 wheel events");
     let y = moved["items"][0]["rect"]["y"].as_f64().unwrap();
     assert!(y < 600.0, "{moved}");
 }
@@ -1895,6 +2022,7 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
     </script></head><body><h1 style="margin:40px;font:32px sans-serif">Hello</h1></body></html>"#;
     h.load_keyed(html, Some(KEY)).await;
     h.wait("od:ready", "null", LOAD_MS).await;
+    h.frame_takes_input().await;
     h.eval("window.__send({ type: 'od:edit-mode', enabled: true, doc: 'index.html' })")
         .await;
     h.eval("window.__send({ type: 'test:forge' })").await;
@@ -1963,7 +2091,8 @@ async fn edit_key_stays_with_the_bridge(h: &Harness) {
 
 /// The first `ty` from index `since` that passes `pred`, in
 /// [`edit_key_stays_with_the_bridge`]. If none comes in 5 s, fails with
-/// where the input went: the presses, keys and focus of the host page, and
+/// where the input went: the presses, keys and focus of the host page, where
+/// it shows the frame, what the bridge sent (the element picked), and focus
 /// of the frame (through the page's script).
 async fn edit_step(h: &Harness, ty: &str, since: u64, pred: &str) -> Value {
     let got = h
@@ -1975,12 +2104,9 @@ async fn edit_step(h: &Harness, ty: &str, since: u64, pred: &str) -> Value {
     let Some(missed) = got.get("missed") else {
         return got;
     };
-    let host = h
-        .eval(
-            "JSON.stringify({ downs: window.__hostDowns, keys: window.__hostKeys, \
-             active: document.activeElement.id || document.activeElement.tagName, \
-             focused: document.hasFocus() })",
-        )
+    let host = h.host_input().await;
+    let sent = h
+        .eval(&format!("JSON.stringify(window.__msgs.slice({since}))"))
         .await;
     let since = h.msg_count().await;
     h.eval("window.__send({ type: 'test:state' })").await;
@@ -1989,7 +2115,7 @@ async fn edit_step(h: &Harness, ty: &str, since: u64, pred: &str) -> Value {
             "window.__after('test:state', {since}, null, 5000).catch((e) => String(e))"
         ))
         .await;
-    panic!("no {ty}: {missed}; host: {host}; frame: {frame}");
+    panic!("no {ty}: {missed}; host: {host}; frame: {frame}; sent: {sent}");
 }
 
 /// Misses in a row after which [`bundled_decks_stay_decks`] stops.
