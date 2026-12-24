@@ -2048,6 +2048,28 @@ messages! {
     ManualHidden => "Hidden", "Ẩn";
     ManualEmpty => "Click an element in the preview or pick a layer.", "Bấm một phần tử trên preview hoặc chọn một layer.";
     ManualMissing => "This element is no longer on the page.", "Phần tử này không còn trên trang.";
+    // An element the page's source does not have (#692), and what asks the AI for it.
+    NotByHandText => "This text cannot be edited by hand.", "Chữ này không sửa tay được.";
+    NotByHandElement => "This element cannot be edited by hand.", "Phần tử này không sửa tay được.";
+    AskTheAi => "Ask the AI", "Nhờ AI sửa";
+    AskAiText => "In {0}, change the text “{1}” to:", "Trong {0}, đổi chữ “{1}” thành:";
+    AskAiTextTo => "In {0}, change the text “{1}” to “{2}”.", "Trong {0}, đổi chữ “{1}” thành “{2}”.";
+    AskAiElement => "In {0}, change this element ({1}):", "Trong {0}, sửa phần tử này ({1}):";
+    // The 14 properties of the Style tab by their plain names (#696).
+    PropColor => "Text colour", "Màu chữ";
+    PropBackground => "Background", "Nền";
+    PropOpacity => "Opacity", "Độ mờ";
+    PropFont => "Font", "Kiểu chữ";
+    PropFontSize => "Text size", "Cỡ chữ";
+    PropWeight => "Weight", "Độ đậm";
+    PropLineHeight => "Line spacing", "Giãn dòng";
+    PropLetterSpacing => "Letter spacing", "Giãn chữ";
+    PropAlign => "Align", "Canh lề";
+    PropPadding => "Inner space", "Khoảng cách trong";
+    PropMargin => "Outer space", "Khoảng cách ngoài";
+    PropRadius => "Corners", "Bo góc";
+    PropWidth => "Width", "Chiều rộng";
+    PropHeight => "Height", "Chiều cao";
     ManualUnapplied => "Not applied yet:", "Chưa áp dụng:";
     ManualDoubt => "This is not the element you typed for, or its text changed. Nothing is written yet.", "Nháp này gõ cho phần tử khác, hoặc chữ ở đây đã đổi. Chưa ghi gì.";
     ManualDoubtKeep => "Use it here", "Dùng ở đây";

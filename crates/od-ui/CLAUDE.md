@@ -111,7 +111,9 @@ those tests' doc comments.
     key came (`tools_ready` writes it then). Source writes and undos
     go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
     A failed write shows above what scrolls in the panel, and nothing may move Apply when a field loses the focus.
-    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "early", "tried", "small")
+    An element the source does not have (`ErrorCode::ElementNotInSource`, #692) is not typed in: the panel tells the
+    bridge (`od:not-in-source`) once the first click was answered. Text typed before that is kept, with no Try again.
+    - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "early", "tried", "small", "made")
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.

@@ -187,8 +187,10 @@ The middle pane shows the design in a sandboxed iframe. The iframe reloads when 
 - **Draw** on top of the preview (pen, box, text, undo/redo).
 - **Edit** mode: click an element to change its style, content, attributes, or HTML in a panel. The panel also lists the layers.
   Double-click a text to type in the page. Contour writes each change back to the source file as a version.
+  If the source does not have the element, for example because a script makes it, Contour says so.
+  Click **Ask the AI** to write a request for it in the chat.
   You can try styles on more than one element and write them in one step. **Extract CSS** shows them as CSS.
-  If an element holds child tags or a script generates it, the edit answers 409 with the reason.
+  If an element holds child tags, the text edit answers 409 with the reason.
 - **Tweaks** (controls that the artifact declares), and **palette swap** with 5 presets.
 - **Anti-slop lint**: it finds purple gradients, emoji icons, default indigo, and similar patterns.
   The lint also checks the accessibility of the rendered page. In a deck, it checks each slide.

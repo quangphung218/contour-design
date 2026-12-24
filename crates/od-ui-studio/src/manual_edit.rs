@@ -19,30 +19,30 @@ use crate::manual_model::{self as mm, History, Kind, Step};
 use crate::preview_bridge::{self as pb, Inspected, Layer, Override};
 use leptos::prelude::*;
 use od_contracts::{
-    ElementPlace, FollowedPlace, RestoreVersionRequest, RestoreVersionResponse, SourceEdit,
-    SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
+    ElementPlace, ErrorCode, FollowedPlace, RestoreVersionRequest, RestoreVersionResponse,
+    SourceEdit, SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
 };
 use std::collections::BTreeMap;
 
 /// Project folder for images uploaded from the Content tab.
 const IMAGES_DIR: &str = "assets";
 /// Inline style properties the Style tab offers, in order (all reported by
-/// the bridge's inspect).
-const STYLE_PROPS: [&str; 14] = [
-    "color",
-    "background-color",
-    "opacity",
-    "font-family",
-    "font-size",
-    "font-weight",
-    "line-height",
-    "letter-spacing",
-    "text-align",
-    "padding",
-    "margin",
-    "border-radius",
-    "width",
-    "height",
+/// the bridge's inspect), and the plain name it shows for each (#696).
+const STYLE_PROPS: [(&str, T); 14] = [
+    ("color", T::PropColor),
+    ("background-color", T::PropBackground),
+    ("opacity", T::PropOpacity),
+    ("font-family", T::PropFont),
+    ("font-size", T::PropFontSize),
+    ("font-weight", T::PropWeight),
+    ("line-height", T::PropLineHeight),
+    ("letter-spacing", T::PropLetterSpacing),
+    ("text-align", T::PropAlign),
+    ("padding", T::PropPadding),
+    ("margin", T::PropMargin),
+    ("border-radius", T::PropRadius),
+    ("width", T::PropWidth),
+    ("height", T::PropHeight),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,57 @@ pub enum Tab {
     Style,
     Attributes,
     Html,
+}
+
+/// Why the panel has no fields for the picked element.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unread {
+    /// The source does not have it, as the page shows it here (a script of
+    /// the page made it, for example): nothing can be written by hand (#692).
+    NotInSource(Box<Inspected>),
+    /// What failed, in the user's words.
+    Failed(String),
+}
+
+/// Whether the daemon refused for want of the element in the source.
+pub(super) fn not_in_source(e: &api::HttpError) -> bool {
+    e.code == Some(ErrorCode::ElementNotInSource)
+}
+
+/// Longest text of the page quoted in a request to the AI.
+const QUOTE_CHARS: usize = 160;
+
+/// `text` on one line, cut to [`QUOTE_CHARS`].
+fn quote(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = line.chars().take(QUOTE_CHARS).collect();
+    if out.len() < line.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// What "Ask the AI" puts in the composer for the text `was` of `file`:
+/// with the text typed (`now`) a whole request, else one to complete.
+pub(super) fn ask_for_text(file: &str, was: &str, now: Option<&str>) -> String {
+    match now {
+        Some(now) => tf(T::AskAiTextTo, &[file, &quote(was), now.trim()]),
+        None => format!("{} ", tf(T::AskAiText, &[file, &quote(was)])),
+    }
+}
+
+/// The same for the element `i` of `file`: by its text, else by its path.
+fn ask_for_element(file: &str, i: &Inspected) -> String {
+    if i.text_only {
+        return ask_for_text(file, &i.text, None);
+    }
+    let what = if i.text.trim().is_empty() {
+        i.selector.clone()
+    } else {
+        quote(&i.text)
+    };
+    let element = format!("<{}> {what}", i.tag);
+    format!("{} ", tf(T::AskAiElement, &[file, &element]))
 }
 
 /// The edit panel's state, kept in [`super::preview_tools::Tools`].
@@ -62,7 +113,7 @@ pub struct Manual {
     /// Selector of the picked element.
     pub selected: RwSignal<Option<String>>,
     /// The picked element as the source has it, once read.
-    pub element: RwSignal<Option<Result<SourceElementResponse, String>>>,
+    pub element: RwSignal<Option<Result<SourceElementResponse, Unread>>>,
     pub tab: RwSignal<Tab>,
     pub history: RwSignal<History>,
     pub busy: RwSignal<bool>,
@@ -649,6 +700,12 @@ impl Manual {
             .with_untracked(|el| el.as_ref()?.as_ref().ok()?.place)
     }
 
+    /// The picked element is one the source does not have.
+    pub(super) fn picked_not_in_source(self) -> bool {
+        self.element
+            .with_untracked(|el| matches!(el, Some(Err(Unread::NotInSource(_)))))
+    }
+
     /// A change is typed, and `el` is not the element it was typed for.
     fn doubts(self, el: &SourceElementResponse) -> bool {
         let typed = self.drafts();
@@ -818,7 +875,8 @@ impl StudioCtx {
             return;
         }
         if i.missing {
-            m.element.set(Some(Err(t(T::ManualMissing).to_owned())));
+            m.element
+                .set(Some(Err(Unread::Failed(t(T::ManualMissing).to_owned()))));
             return;
         }
         let Some(file) = self.active_untracked() else {
@@ -833,16 +891,26 @@ impl StudioCtx {
             expect_text: Some(i.text.clone()),
             page: Some(self.tools.page_tag()),
         };
+        let shown = i.clone();
         self.tasks.spawn(async move {
             let res = api::post::<_, SourceElementResponse>(
                 &format!("{}/source-element", self.base()),
                 &req,
             )
-            .await
-            .map_err(|e| self.failed_to(T::ManualReadFailed, &e));
+            .await;
             if m.read_seq.try_get_value() != Some(seq) {
                 return;
             }
+            let res = res.map_err(|e| {
+                if not_in_source(&e) {
+                    // The page types in it no more; a text already being
+                    // changed there goes on, and its write says the same.
+                    bridge::post_main(&pb::not_in_source(&req.selector));
+                    Unread::NotInSource(Box::new(shown))
+                } else {
+                    Unread::Failed(self.failed_to(T::ManualReadFailed, &e))
+                }
+            });
             // A read again of the same source (a reload, a key claimed)
             // keeps what the user typed; a changed element refills.
             if let Ok(el) = &res {
@@ -856,6 +924,17 @@ impl StudioCtx {
             }
             m.give_focus_back(true);
         });
+    }
+
+    /// Puts `request` in the composer, after what the user typed there, and
+    /// shows the chat. The user completes and sends it.
+    pub(super) fn ask_ai(self, request: &str) {
+        self.draft
+            .update(|d| *d = crate::chat::seed_draft(d, request));
+        // Folded, or behind the preview in a phone-width window.
+        self.chat.collapsed.set(false);
+        self.pane.set(super::studio::NarrowPane::Chat);
+        super::focus::focus_testid_next_frame("composer");
     }
 
     /// The picked element as the panel read it: what every write expects.
@@ -921,6 +1000,7 @@ impl StudioCtx {
             label: Some(version_label),
             claim: claim.clone(),
             held: Vec::new(),
+            page: None,
         };
         let file = req.file.clone();
         let (base, session) = (self.base(), self.draft_session.get_value());
@@ -940,6 +1020,7 @@ impl StudioCtx {
         let work = async move {
             turn.ready().await;
             req.held = self.held_places(&req.file);
+            req.page = tools.shown_page();
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
             if holds && sends.try_update_value(|s| s.end(&session)) == Some(true) {
                 super::drafts::release(&base, &session);
@@ -1448,7 +1529,23 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                     // Styles tried stay to write, or to put back.
                     {move || ctx.tools.overrides.with(|l| !l.is_empty()).then(|| view! { <StyleActions ctx=ctx/> })}
                 }.into_any(),
-                Some(Err(e)) => view! { <p class="error-text small" role="alert" data-testid="manual-read-error">{e}</p> }.into_any(),
+                Some(Err(Unread::Failed(e))) => view! { <p class="error-text small" role="alert" data-testid="manual-read-error">{e}</p> }.into_any(),
+                Some(Err(Unread::NotInSource(i))) => {
+                    let words = if i.text_only { T::NotByHandText } else { T::NotByHandElement };
+                    view! {
+                        <div class="manual-not-in-source" role="alert" data-testid="manual-not-in-source">
+                            <p class="small">{t(words)}</p>
+                            <button class="btn small" data-testid="manual-ask-ai" on:click=move |_| {
+                                if let Some(file) = ctx.active_untracked() {
+                                    ctx.ask_ai(&ask_for_element(&file, &i));
+                                }
+                            }>
+                                {t(T::AskTheAi)}
+                            </button>
+                        </div>
+                    }
+                    .into_any()
+                }
                 Some(Ok(el)) => {
                     let tag = el.tag.clone();
                     let path = m.selected.get_untracked();
@@ -1589,7 +1686,7 @@ fn StyleTab(ctx: StudioCtx) -> impl IntoView {
         Some(
             STYLE_PROPS
                 .into_iter()
-                .map(|prop| {
+                .map(|(prop, name)| {
                     let computed = i.styles.get(prop).cloned().unwrap_or_default();
                     let set = i.overrides.get(prop).cloned();
                     let shown = set.clone().unwrap_or(computed);
@@ -1601,7 +1698,7 @@ fn StyleTab(ctx: StudioCtx) -> impl IntoView {
                     ));
                     view! {
                         <label class="inspect-row" class:overridden=set.is_some()>
-                            <span class="mono small">{prop}</span>
+                            <span class="small" title=prop>{t(name)}</span>
                             <span class="inspect-value">
                                 {picker}
                                 <input class="input small" data-testid=format!("manual-style-{prop}") prop:value=shown
@@ -1736,6 +1833,47 @@ mod forget_tests {
         m.set_drafts(mm::Drafts::of(&el));
         m.element.set(Some(Ok(el)));
         m.text.set(typed.to_owned());
+    }
+
+    /// #692: what "Ask the AI" writes names the page and the element, on
+    /// one line; with the text typed it is whole.
+    #[test]
+    fn a_request_to_the_ai_names_the_element() {
+        use super::{QUOTE_CHARS, ask_for_element, ask_for_text};
+        use crate::preview_bridge::Inspected;
+        assert_eq!(
+            ask_for_text("a.html", "Lotus\n  tea", None),
+            "In a.html, change the text “Lotus tea” to: "
+        );
+        assert_eq!(
+            ask_for_text("a.html", "Lotus", Some(" Rose ")),
+            "In a.html, change the text “Lotus” to “Rose”."
+        );
+        let long = ask_for_text("a.html", &"é".repeat(QUOTE_CHARS + 1), None);
+        assert!(
+            long.contains(&format!("{}…”", "é".repeat(QUOTE_CHARS))),
+            "{long}"
+        );
+        let mut i = Inspected {
+            selector: "html > img".into(),
+            tag: "img".into(),
+            ..Inspected::default()
+        };
+        assert_eq!(
+            ask_for_element("a.html", &i),
+            "In a.html, change this element (<img> html > img): "
+        );
+        i.tag = "div".into();
+        i.text = "Lotus Jasmine".into();
+        assert_eq!(
+            ask_for_element("a.html", &i),
+            "In a.html, change this element (<div> Lotus Jasmine): "
+        );
+        i.text_only = true;
+        assert_eq!(
+            ask_for_element("a.html", &i),
+            "In a.html, change the text “Lotus Jasmine” to: "
+        );
     }
 
     #[test]
@@ -1966,7 +2104,8 @@ mod forget_tests {
             let m = Manual::new();
             pick_read(m, "p");
             m.text.set("Typed".to_owned());
-            m.element.set(Some(Err("missing".to_owned())));
+            m.element
+                .set(Some(Err(super::Unread::Failed("missing".to_owned()))));
             m.fill(&lead());
             assert_eq!(m.text.get_untracked(), "Typed");
         });

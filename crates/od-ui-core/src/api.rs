@@ -214,6 +214,7 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::FileTypeRefused => tf(Msg::ErrFileTypeRefused, &[p("name")?]),
         ErrorCode::TrashUnavailable => t(Msg::ErrTrashUnavailable).to_owned(),
         ErrorCode::TurnNotUndoable => t(turn_refusal(p("reason"))).to_owned(),
+        ErrorCode::ElementNotInSource => t(Msg::NotByHandElement).to_owned(),
         ErrorCode::NoTokens => t(Msg::ErrNoTokens).to_owned(),
         ErrorCode::TokensUnreadable => match p("name") {
             Some(name) => tf(Msg::ErrTokensUnreadableNamed, &[name]),
@@ -889,6 +890,14 @@ mod tests {
                 &[("a", "A.html"), ("b", "a.html")],
                 "A.html and a.html name the same file.",
                 "A.html và a.html trùng tên nhau.",
+            ),
+            // #692: neither the cause nor the selector of the daemon.
+            (
+                C::ElementNotInSource,
+                "no element in the source matches \"html > h3\" (it may be created by a script)",
+                &[],
+                "This element cannot be edited by hand.",
+                "Phần tử này không sửa tay được.",
             ),
             (
                 C::NoHtmlEntry,

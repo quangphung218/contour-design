@@ -144,6 +144,94 @@ async fn a_change_started_on_an_older_page_is_not_written_to_a_twin() {
     assert!(old["place"].is_null() && old["text"] == "30 USD", "{old}");
 }
 
+/// #692: an element a script of the page makes is refused with a code of
+/// its own, read or written; nothing else is taken for one.
+#[tokio::test]
+async fn an_element_the_source_does_not_have_has_its_own_code() {
+    let d = daemon().await;
+    let (project, _) = d.project().await;
+    let html = "<html><body><h1>Shop</h1><p>10 USD</p><p>10 USD</p><p id=\"t\">Old</p>\
+        <ul><li>One<li>Two</ul><table><tr><td>Cell</td></tr></table>\
+        <div id=\"m\"></div><script>m.innerHTML = '<h3>Lotus</h3><p>10 USD</p>'</script></body></html>";
+    write(&d, &project, "index.html", html).await;
+    let at = |step: &str| format!("html > body:nth-of-type(1) > {step}");
+    let post = |route: &str, body: Value| {
+        let (d, url) = (&d, format!("/api/projects/{project}/{route}"));
+        async move { status_and_json(d.post(&url, &body).await).await }
+    };
+    let read = |selector: String, text: &str, page: Option<&str>| json!({"file": "index.html", "selector": selector, "expectText": text, "page": page});
+    let edits = |edit: Value| json!({"file": "index.html", "edits": [edit]});
+    let refused = |(status, body): (u16, Value)| {
+        assert_eq!(status, 409, "{body}");
+        body["error"]["code"].as_str().unwrap().to_owned()
+    };
+    let lotus = at("div:nth-of-type(1) > h3:nth-of-type(1)");
+    let twin = at("div:nth-of-type(1) > p:nth-of-type(1)");
+    let by_id = "[data-od-id=\"made\"]".to_owned();
+    // In the source, but not where the browser has them.
+    let item = at("ul:nth-of-type(1) > li:nth-of-type(2)");
+    let cell =
+        at("table:nth-of-type(1) > tbody:nth-of-type(1) > tr:nth-of-type(1) > td:nth-of-type(1)");
+    for (made, text) in [
+        (&lotus, "Lotus"),
+        (&twin, "10 USD"),
+        (&by_id, "Made"),
+        (&item, "Two"),
+        (&cell, "Cell"),
+    ] {
+        let body = read(made.clone(), text, None);
+        assert_eq!(
+            refused(post("source-element", body).await),
+            "ELEMENT_NOT_IN_SOURCE"
+        );
+        for change in [
+            json!({"selector": made, "text": "New", "expectText": text}),
+            json!({"selector": made, "style": {"color": "red"}}),
+            json!({"selector": made, "remove": true}),
+        ] {
+            let answer = post("source-edits", edits(change.clone())).await;
+            assert_eq!(refused(answer), "ELEMENT_NOT_IN_SOURCE", "{change}");
+        }
+    }
+    // Those of the source, alike or not, are read.
+    for n in [1, 2] {
+        let body = read(at(&format!("p:nth-of-type({n})")), "10 USD", None);
+        let (status, el) = post("source-element", body).await;
+        assert_eq!(status, 200, "{el}");
+    }
+    // One whose text a script changed is in the source.
+    let changed = at("p:nth-of-type(3)");
+    let body = read(changed.clone(), "New", None);
+    assert_eq!(refused(post("source-element", body).await), "CONFLICT");
+    let edit = json!({"selector": changed, "text": "Newer", "expectText": "New"});
+    assert_eq!(refused(post("source-edits", edits(edit)).await), "CONFLICT");
+    // The page shown is not this file any more: an agent took it out.
+    let second = at("p:nth-of-type(2)");
+    let (_, el) = post("source-element", read(second.clone(), "10 USD", None)).await;
+    let other = html
+        .replacen("<p>10 USD</p>", "", 1)
+        .replace("<p id=\"t\">Old</p>", "");
+    write(&d, &project, "index.html", &other).await;
+    let old_page = read(second.clone(), "10 USD", Some("another"));
+    assert_eq!(refused(post("source-element", old_page).await), "CONFLICT");
+    for (place, page) in [(el["place"].clone(), None), (Value::Null, Some("another"))] {
+        let mut body = edits(json!({"selector": second, "text": "12 USD",
+            "expectText": "10 USD", "expectPlace": place}));
+        body["page"] = json!(page);
+        assert_eq!(
+            refused(post("source-edits", body).await),
+            "CONFLICT",
+            "{page:?}"
+        );
+    }
+    // Neither says so: the source of now is all that is known.
+    let edit = json!({"selector": second, "text": "12 USD"});
+    assert_eq!(
+        refused(post("source-edits", edits(edit)).await),
+        "ELEMENT_NOT_IN_SOURCE"
+    );
+}
+
 /// #675 review 3: a write says where it leaves the elements other changes
 /// are kept for, if they were still the same right before it.
 #[tokio::test]

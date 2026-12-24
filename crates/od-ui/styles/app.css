@@ -1581,6 +1581,9 @@ details[open] > summary .ico:last-child { transform: rotate(180deg); }
 .viewing strong { display: inline-flex; align-items: center; gap: var(--space-1-5); }
 .tool-panel { width: 316px; }
 .tool-body { display: flex; flex-direction: column; gap: var(--space-2-5); min-height: 0; padding: var(--space-3); overflow-y: auto; }
+/* An element the source does not have (#692): why, and the way to change it. */
+.manual-not-in-source { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.manual-not-in-source p { margin: 0; }
 .inspect-props { display: flex; flex-direction: column; gap: var(--space-1); }
 .inspect-row { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: var(--space-2); align-items: center; font-size: var(--text-sm); }
 .inspect-row > span:first-child { color: var(--color-text-secondary); }
