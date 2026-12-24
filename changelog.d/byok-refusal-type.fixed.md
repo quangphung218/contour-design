@@ -1,0 +1,1 @@
+- Say that the provider refused the request when Moonshot blocks its content, not the raw error of an API-key turn (#689).
