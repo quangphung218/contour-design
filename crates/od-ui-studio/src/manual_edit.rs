@@ -603,7 +603,14 @@ impl Manual {
     /// The panel was drawn again: the focus, if it went to the page's body,
     /// goes back to the control it was on, or to the open tab while that
     /// control is off. `last`: nothing more is drawn after this.
+    ///
+    /// Not while a write is on its way: a read that lands then finds the
+    /// control pressed off, and the focus would go to the tab for good. The
+    /// end of the write calls this again.
     fn give_focus_back(self, last: bool) {
+        if self.busy.try_get_untracked() != Some(false) {
+            return;
+        }
         let Some(testid) = self.focused.get_value() else {
             return;
         };
@@ -612,6 +619,9 @@ impl Manual {
         }
         request_animation_frame(move || {
             use wasm_bindgen::JsCast;
+            if self.busy.try_get_untracked() != Some(false) {
+                return;
+            }
             let lost = document()
                 .active_element()
                 .is_none_or(|el| el.tag_name() == "BODY" || el.has_attribute("disabled"));
