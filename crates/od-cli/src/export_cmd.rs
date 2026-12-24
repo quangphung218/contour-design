@@ -122,6 +122,9 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
     if let Some(missing) = &download.missing_files {
         eprintln!("note: {}", missing.describe());
     }
+    if let Some(absent) = &download.absent_files {
+        eprintln!("note: {}", absent.describe_absent());
+    }
     if let Some(left) = &download.left_out {
         eprintln!("note: not in the ZIP: {}", left.list(left.paths.len()));
     }
@@ -149,13 +152,14 @@ pub fn run(client: &Client, args: ExportArgs, json: bool) -> anyhow::Result<()> 
         audio_tracks,
         page_fit,
         missing_files,
+        absent_files,
         left_out,
         ..
     } = download;
     if json {
         println!(
             "{}",
-            json!({ "path": target, "bytes": bytes, "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit, "missingFiles": missing_files, "leftOut": left_out })
+            json!({ "path": target, "bytes": bytes, "contentType": mime, "audioTracks": audio_tracks, "pageFit": page_fit, "missingFiles": missing_files, "absentFiles": absent_files, "leftOut": left_out })
         );
     } else {
         println!(

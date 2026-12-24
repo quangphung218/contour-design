@@ -251,6 +251,9 @@ By default, files go to the current folder. `--out -` writes to stdout.
 | `pptx-editable` | PowerPoint with native text boxes and shapes, speaker notes kept | Chrome |
 | `mp4` | video from a HyperFrames composition, with its local `<audio>` tracks mixed in (Export ▸ MP4, `od export --format mp4` and `od media generate` alike) | Chrome, `ffmpeg`; 4.4 or newer for a film with 2 or more audio tracks |
 
+If the page uses a file that the project does not have, Contour exports the page without it.
+A note names the file, in the app and in the output of `od export`. An MP4 export has no such note.
+
 The UI also exports Markdown and saves a project as a template.
 
 If you download the same MP4 again and nothing in the film changed, Contour gives you the earlier render immediately.

@@ -839,6 +839,23 @@ fn export_cli_writes_every_format() {
             && html.contains("data:image/png;base64,")
     );
 
+    // A picture that is not there (#693): the file is made, the exit code is
+    // that of success, and stderr names the picture; `--json` has it too.
+    let page = "<h1>Tea shop</h1><img src='img/tea.png'>";
+    od_ok(&d, &["files", "write", &id, "tea.html", "--content", page]);
+    let tea = work.join("tea.html");
+    let args = ["export", &id, "tea.html", "--out", tea.to_str().unwrap()];
+    let out = od_ok(&d, &args);
+    let said = String::from_utf8_lossy(&out.stderr);
+    let note = "note: the page uses files that are not in the project: img/tea.png";
+    assert_eq!(said.trim(), note);
+    assert!(std::fs::read_to_string(&tea).unwrap().contains("Tea shop"));
+    let out = od_ok(&d, &[&["--json"], &args[..]].concat());
+    let line: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(line["absentFiles"]["files"], json!(["img/tea.png"]));
+    assert!(line["missingFiles"].is_null(), "{line}");
+    od_ok(&d, &["files", "delete", &id, "tea.html"]);
+
     // ZIP.
     let zip_path = work.join("p.zip");
     od_ok(

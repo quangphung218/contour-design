@@ -607,7 +607,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 | Interactive preview, bridge | Yes | Runs the artifact's JS and layout | Iframe in the renderer |
 | File serving, CSP, bridge injection, `<base>` | No | Header and string rewriting | Express |
 | Live reload | No | Watcher plus SSE | chokidar |
-| Standalone HTML | No | Walk the dependency graph, inline as `data:`, modules into an importmap. Each place takes only a file type that it can use: a CSS `url()` takes no JSON. Project files that only scripts load, and files of a wrong type, are not in the output: `x-od-missing-files` names them, in the toast and in `od export`. Limits: entry 2 MiB, 2,500 nodes, 50 MiB per asset, output 100 MiB; over that returns 413 | cheerio, postcss, babel [S `artifacts/standalone-html.ts`] |
+| Standalone HTML | No | Walk the dependency graph, inline as `data:`, modules into an importmap. Each place takes only a file type that it can use: a CSS `url()` takes no JSON. Project files that only scripts load, and files of a wrong type, are not in the output: `x-od-missing-files` names them, in the toast and in `od export`. A file that the project does not have stops no export: the page goes on without it, and `x-od-absent-files` names it. The image, PDF, and PPTX exports send this header too; MP4 does not. Limits: entry 2 MiB, 2,500 nodes, 50 MiB per asset, output 100 MiB; over that returns 413 | cheerio, postcss, babel [S `artifacts/standalone-html.ts`] |
 | ZIP | No | Streamed archive | [S] |
 | Transcript JSONL | No | Read SQLite, write a temp file then rename, with a lock | [S `transcript-export.ts`] |
 | Vector PDF | Yes | `@page`, print layout | Electron `printToPDF`; deck page 13.333×7.5 in [S `desktop/src/main/pdf-export.ts`] |
