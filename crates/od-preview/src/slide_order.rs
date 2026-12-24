@@ -4,7 +4,8 @@
 //!
 //! The bridge (`bridges/od-bridge.js`, `slides()`) takes the elements that
 //! match [`SLIDE_SELECTORS`], minus a `.slide` inside a page's carousel
-//! (unless named outright) and minus a slide inside another slide. The
+//! (unless named outright), a slide's copy in the deck's own overview or
+//! notes, and a slide inside another slide. The
 //! source has the same elements unless a script makes them; the caller
 //! compares the count with the one the preview showed and refuses a move
 //! when they differ.
@@ -36,6 +37,10 @@ const CAROUSELS: [&str; 10] = [
     ".flickity-slider",
 ];
 
+/// Copies of slides in a deck's own overview or notes
+/// (`EXPORT_SLIDE_CLONE_SELECTOR`): no slides, however named.
+const COPIES: [&str; 4] = [".mini-slide", ".overview", ".notes-overlay", ".thumb"];
+
 /// A slide found in the source: its start tag through its end tag.
 #[derive(Debug, Default, Clone, Copy)]
 struct Found {
@@ -43,6 +48,7 @@ struct Found {
     end: Option<usize>,
     explicit: bool,
     in_carousel: bool,
+    copy: bool,
 }
 
 /// The source after a move.
@@ -104,16 +110,13 @@ pub fn slide_spans(html: &str) -> Result<Vec<(usize, usize)>, PatchError> {
             });
         settings = settings.append_element_content_handler((Cow::Owned(selector(s)?), handlers));
     }
-    let mark = |seen: Rc<RefCell<BTreeMap<usize, Found>>>| {
+    let mark = |seen: Rc<RefCell<BTreeMap<usize, Found>>>, set: fn(&mut Found)| {
         ElementContentHandlers::default().element(move |el: &mut Element<'_, '_>| {
             let start = el.source_location().bytes().start;
-            seen.borrow_mut()
-                .entry(start)
-                .or_insert(Found {
-                    start,
-                    ..Found::default()
-                })
-                .in_carousel = true;
+            set(seen.borrow_mut().entry(start).or_insert(Found {
+                start,
+                ..Found::default()
+            }));
             Ok(())
         })
     };
@@ -122,8 +125,18 @@ pub fn slide_spans(html: &str) -> Result<Vec<(usize, usize)>, PatchError> {
         for s in [format!("{c} .slide"), format!(".slide{c}")] {
             settings = settings.append_element_content_handler((
                 Cow::Owned(selector(&s)?),
-                mark(Rc::clone(&found)),
+                mark(Rc::clone(&found), |f| f.in_carousel = true),
             ));
+        }
+    }
+    for c in COPIES {
+        for s in [".slide", "[data-od-slide]"] {
+            for s in [format!("{c} {s}"), format!("{s}{c}")] {
+                settings = settings.append_element_content_handler((
+                    Cow::Owned(selector(&s)?),
+                    mark(Rc::clone(&found), |f| f.copy = true),
+                ));
+            }
         }
     }
     let mut rewriter = HtmlRewriter::new(settings, |_: &[u8]| {});
@@ -133,7 +146,7 @@ pub fn slide_spans(html: &str) -> Result<Vec<(usize, usize)>, PatchError> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for f in found.into_values() {
         // A `.slide` of a carousel is the page's.
-        if f.in_carousel && !f.explicit {
+        if f.copy || (f.in_carousel && !f.explicit) {
             continue;
         }
         if out.last().is_some_and(|&(_, end)| f.start < end) {
@@ -454,6 +467,8 @@ mod tests {
         let html = "<body><div class=\"slide\"><div class=\"slide\">in</div></div>\
             <div class=\"carousel\"><div class=\"slide\">c1</div><div class=\"slide\">c2</div></div>\
             <div class=\"swiper\"><div class=\"slide\" data-od-slide>named</div></div>\
+            <div class=\"overview\"><div class=\"slide\" data-od-slide>copy</div></div>\
+            <div class=\"slide thumb\">copy</div>\
             <section class=\"slide\">last</section></body>";
         let spans = slide_spans(html).unwrap();
         let texts: Vec<&str> = spans.iter().map(|&(s, e)| &html[s..e]).collect();

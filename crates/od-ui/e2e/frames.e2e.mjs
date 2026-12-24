@@ -10,6 +10,9 @@
 //
 // Run through ./run.sh (builds the bundle and `od` first).
 //
+// Also (#694): the slide buttons, the thumbnails and Present get to both
+// ends of a deck that has no Home and End keys.
+//
 // Also (#430): a design's own font (`@font-face`) and module script load in
 // the preview frame, on Chromium and WebKit: the sandboxed frame has an
 // opaque origin, so both are CORS loads with `Origin: null` (WebKit loads a
@@ -68,19 +71,19 @@ const FAR = 2;
 const SLIDES = 40;
 // A deck that moves only by its own keys, as the agent's decks do: a thumb
 // shows its slide only once the bridge in it drove it there.
-const DECK = (tag) => `<!doctype html><html><head><meta charset="utf-8"><style>
+// `ends: false` leaves out Home and End, as many bundled templates do (#694).
+const DECK = (tag, { slides = SLIDES, ends = true } = {}) => `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:0;font:80px system-ui}.slide{display:none;width:100vw;height:100vh;padding:60px;box-sizing:border-box}
 .slide.active{display:block}
 </style></head><body>
-${Array.from({ length: SLIDES }, (_, k) => `<section class="slide${k ? '' : ' active'}"><h1>${tag} ${k + 1}</h1></section>`).join('\n')}
+${Array.from({ length: slides }, (_, k) => `<section class="slide${k ? '' : ' active'}"><h1>${tag} ${k + 1}</h1></section>`).join('\n')}
 <script>
 var i = 0, s = [].slice.call(document.querySelectorAll('.slide'));
 function show(n) { i = Math.max(0, Math.min(s.length - 1, n)); s.forEach(function (e, k) { e.classList.toggle('active', k === i); }); }
 addEventListener('keydown', function (e) {
   if (e.key === 'ArrowRight') show(i + 1);
   if (e.key === 'ArrowLeft') show(i - 1);
-  if (e.key === 'Home') show(0);
-  if (e.key === 'End') show(s.length - 1);
+  ${ends ? "if (e.key === 'Home') show(0); if (e.key === 'End') show(s.length - 1);" : ''}
 });
 </script></body></html>`;
 const PROJECTS = 150;
@@ -223,6 +226,46 @@ async function run(engine, name, deck) {
     await until(async () => (await page.getByTestId('deck-counter').textContent()) === `2 / ${SLIDES}`, 'the thumbnail goes to slide 2');
     results[`${name} deck`] = `${atOpen} of ${SLIDES} live at open (bound ${deckBound.open}), ≤ ${most} scrolling (bound ${deckBound.any}); emptied box keeps its size; back on their slides, on the deck written since; none while the rail is hidden`;
 
+    // A deck with the arrow keys alone (#694): each control gets to the last
+    // slide and the first, and the last thumbnail shows the last slide.
+    await deck.write(DECK('D', { slides: 10, ends: false }));
+    await until(async () => (await thumbs.count()) === 10 || `${await thumbs.count()} thumbs`, '10 thumbnails');
+    const main = page.getByTestId('preview');
+    const at = (n) => until(async () => {
+      const said = await page.getByTestId('deck-counter').textContent();
+      const slide = await shown(main);
+      return (said === `${n} / 10` && slide === `D ${n}`) || `counter ${said}, slide ${slide}`;
+    }, `the deck on slide ${n}`);
+    // The slide shown before (2) is kept over the write.
+    await at(2);
+    await page.getByTestId('deck-last').click();
+    await at(10);
+    await page.getByTestId('deck-first').click();
+    await at(1);
+    await rail.evaluate((r) => { r.scrollTop = r.scrollHeight; });
+    await onSlide(9, 'D 10');
+    await thumbs.nth(9).click();
+    await at(10);
+    await page.getByTestId('deck-prev').click();
+    await at(9);
+    await page.getByTestId('deck-next').click();
+    await at(10);
+    await page.getByTestId('deck-prev').click();
+    await at(9);
+    await page.getByTestId('deck-present-menu').click();
+    await page.getByTestId('present-fullscreen').click();
+    const presenting = async () => (await page.getByTestId('preview-pane').getAttribute('class')).includes('presenting');
+    await until(presenting, 'present fullscreen');
+    await page.keyboard.press('ArrowRight');
+    await at(10);
+    await page.keyboard.press('Home');
+    await at(1);
+    await page.keyboard.press('End');
+    await at(10);
+    await page.keyboard.press('Escape');
+    await until(async () => !(await presenting()), 'Esc leaves the presentation');
+    results[`${name} arrow-key deck`] = 'Last, First, Next, the last thumbnail and Present get to both ends';
+
     // --- Projects: covers load near the view and go far from it.
     await page.goto(`${BASE}/projects`);
     const cards = page.getByTestId('project-card');
@@ -265,7 +308,7 @@ async function run(engine, name, deck) {
       const frame = await (await firstCover.elementHandle()).contentFrame();
       return frame ? frame.content() : '';
     };
-    await until(async () => /<h1>C 1<\/h1>/.test(await coverHtml()) || 'not yet', 'the first cover shows its page');
+    await until(async () => /<h1>D 1<\/h1>/.test(await coverHtml()) || 'not yet', 'the first cover shows its page');
     assert.ok(peak <= projectBound.any, `${name}: ${peak} covers live while scrolling ${PROJECTS} projects, more than ${projectBound.any}`);
     results[`${name} projects`] = `${atTop} live at the top (bound ${projectBound.open}), ≤ ${peak} of ${PROJECTS} scrolling (bound ${projectBound.any}); the first goes at the bottom, its card keeps its height, and loads again at the top`;
 
