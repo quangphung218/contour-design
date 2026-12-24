@@ -223,6 +223,9 @@ fn refusal_text(code: ErrorCode, params: &BTreeMap<String, String>) -> Option<St
         ErrorCode::TokensMissingColours => t(Msg::ErrTokensMissingColours).to_owned(),
         ErrorCode::InvalidSearchPattern => t(Msg::ErrInvalidSearchPattern).to_owned(),
         ErrorCode::FileUnreadable => tf(Msg::ErrFileUnreadable, &[p("name")?]),
+        ErrorCode::FilmFileTooLarge => tf(Msg::ErrFilmFileTooLarge, &[p("name")?, p("maxMb")?]),
+        ErrorCode::FilmFileUnreadable => tf(Msg::ErrFilmFileUnreadable, &[p("name")?]),
+        ErrorCode::FilmFileLate => tf(Msg::ErrFilmFileLate, &[p("seconds")?]),
         _ => return None,
     })
 }
@@ -1020,6 +1023,27 @@ mod tests {
                 "metadata.json cannot be read, so it was left as it is. Fix the file or remove it.",
                 "Không đọc được metadata.json nên Contour giữ nguyên file. Hãy sửa hoặc xoá file đó.",
             ),
+            (
+                C::FilmFileTooLarge,
+                "render failed: img/big.png is over the 50 MiB limit for one file, and the film would miss it; make the file smaller, then export again",
+                &[("name", "img/big.png"), ("maxMb", "50")],
+                "img/big.png is larger than 50 MB, and the film would miss it. Make the file smaller, then export again.",
+                "img/big.png lớn hơn 50 MB nên video sẽ thiếu file này. Hãy giảm dung lượng file rồi xuất lại.",
+            ),
+            (
+                C::FilmFileUnreadable,
+                "render failed: img/tea.png could not be read, and the film would miss it; check that the file opens and that you may read it, then export again",
+                &[("name", "img/tea.png")],
+                "img/tea.png cannot be read, and the film would miss it. Check that the file opens and that you may read it, then export again.",
+                "Không đọc được img/tea.png nên video sẽ thiếu file này. Hãy kiểm tra file có mở được và có quyền đọc không, rồi xuất lại.",
+            ),
+            (
+                C::FilmFileLate,
+                "render failed: the page waited 45 s for a file that did not load, and the film would miss it; try again, and if it fails again, make the page's pictures smaller",
+                &[("seconds", "45")],
+                "The page waited 45 s for a file that did not load, and the film would miss it. Export again. If it fails again, make the page’s pictures smaller.",
+                "Trang chờ 45 giây mà một file vẫn chưa tải xong nên video sẽ thiếu file đó. Hãy xuất lại. Nếu vẫn lỗi, hãy giảm dung lượng ảnh trong trang.",
+            ),
         ];
         for (code, message, params, en, vi) in cases {
             let refusal = refused(*code, message, params);
@@ -1043,6 +1067,8 @@ mod tests {
                 "reserved",
                 "hidden path",
                 "too long",
+                "render failed",
+                "the film",
             ] {
                 assert!(!shown.contains(english), "{english} in {shown}");
             }

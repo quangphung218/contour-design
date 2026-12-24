@@ -1916,6 +1916,9 @@ ErrOfficeUnreadable = File rusak, atau bukan file Word, PowerPoint, atau Excel.
 ErrFileTypeRefused = {0}: hanya gambar (PNG, JPG, SVG…) dan font.
 ErrInvalidSearchPattern = Ekspresi reguler tidak valid. Periksa tanda kurung dan escape.
 ErrFileUnreadable = {0} tidak dapat dibaca, jadi dibiarkan apa adanya. Perbaiki atau hapus file tersebut.
+ErrFilmFileTooLarge = {0} lebih besar dari {1} MB dan tidak akan ada di video. Perkecil file, lalu ekspor lagi.
+ErrFilmFileUnreadable = {0} tidak dapat dibaca dan tidak akan ada di video. Pastikan file bisa dibuka dan Anda boleh membacanya, lalu ekspor lagi.
+ErrFilmFileLate = Halaman menunggu {0} dtk untuk file yang tidak termuat dan tidak akan ada di video. Ekspor lagi. Jika gagal lagi, perkecil gambar di halaman.
 McpSignOutFailed = Tidak dapat keluar: {0}
 PendingAttachFailed = Tidak dapat melampirkan file dan sebutan @ ke pesan pertama: {0}
 # Design system tokens export and import (#528)

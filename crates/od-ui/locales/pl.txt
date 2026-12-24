@@ -1921,6 +1921,9 @@ ErrOfficeUnreadable = Plik jest uszkodzony lub nie jest plikiem Word, PowerPoint
 ErrFileTypeRefused = {0}: tylko obrazy (PNG, JPG, SVG…) i czcionki.
 ErrInvalidSearchPattern = Nieprawidłowe wyrażenie regularne. Sprawdź nawiasy i znaki ucieczki.
 ErrFileUnreadable = Nie można odczytać {0}, więc plik pozostał bez zmian. Popraw go lub usuń.
+ErrFilmFileTooLarge = {0} jest większy niż {1} MB i zabrakłoby go w filmie. Zmniejsz plik i wyeksportuj ponownie.
+ErrFilmFileUnreadable = Nie można odczytać {0} i zabrakłoby go w filmie. Sprawdź, czy plik się otwiera i czy masz prawo go czytać, a potem wyeksportuj ponownie.
+ErrFilmFileLate = Strona czekała {0} s na plik, który się nie wczytał i którego zabrakłoby w filmie. Wyeksportuj ponownie. Jeśli znów się nie uda, zmniejsz obrazy na stronie.
 McpSignOutFailed = Nie udało się wylogować: {0}
 PendingAttachFailed = Nie udało się dołączyć plików i wzmianek @ do pierwszej wiadomości: {0}
 # Design system tokens export and import (#528)

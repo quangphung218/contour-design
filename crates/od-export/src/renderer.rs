@@ -242,6 +242,27 @@ pub fn frame_file_name(index: u32) -> String {
     format!("frame-{:08}.png", u64::from(index) + 1)
 }
 
+/// Why a film stops: a file its page needs would be missing from it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FilmMiss {
+    /// The project file is over [`MAX_ASSET_BYTES`].
+    #[error(
+        "{path} is over the {} MiB limit for one file, and the film would miss it; make the file smaller, then export again",
+        MAX_ASSET_BYTES / (1024 * 1024)
+    )]
+    TooLarge { path: String },
+    /// The disk or its permissions do not let the project file be read.
+    #[error(
+        "{path} could not be read, and the film would miss it; check that the file opens and that you may read it, then export again"
+    )]
+    Unreadable { path: String },
+    /// Some file did not load in `seconds`; which one is not known.
+    #[error(
+        "the page waited {seconds} s for a file that did not load, and the film would miss it; try again, and if it fails again, make the page's pictures smaller"
+    )]
+    Late { seconds: u64 },
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
     /// No browser engine on this machine (spec decision 2: Chrome only).
@@ -254,6 +275,10 @@ pub enum RenderError {
     Unsupported(&'static str),
     #[error("render failed: {0}")]
     Failed(String),
+    /// A film that would miss a file. Its own variant, so that the UI words
+    /// it in the user's language.
+    #[error("render failed: {0}")]
+    FilmMisses(FilmMiss),
 }
 
 impl RenderError {
@@ -262,14 +287,10 @@ impl RenderError {
     /// thousands of frames does not.
     #[must_use]
     pub fn film_misses(path: &str, why: Unusable) -> Self {
-        let mib = MAX_ASSET_BYTES / (1024 * 1024);
-        Self::Failed(match why {
-            Unusable::TooLarge => format!(
-                "{path} is over the {mib} MiB limit for one file, and the film would miss it; make the file smaller, then export again"
-            ),
-            Unusable::Unreadable => format!(
-                "{path} could not be read, and the film would miss it; check that the file opens and that you may read it, then export again"
-            ),
+        let path = path.to_owned();
+        Self::FilmMisses(match why {
+            Unusable::TooLarge => FilmMiss::TooLarge { path },
+            Unusable::Unreadable => FilmMiss::Unreadable { path },
         })
     }
 }

@@ -1921,6 +1921,9 @@ ErrOfficeUnreadable = Dosya bozuk ya da Word, PowerPoint veya Excel dosyası de�
 ErrFileTypeRefused = {0}: yalnızca görseller (PNG, JPG, SVG…) ve yazı tipleri.
 ErrInvalidSearchPattern = Geçerli bir düzenli ifade değil. Parantezleri ve kaçış karakterlerini kontrol edin.
 ErrFileUnreadable = {0} okunamıyor, bu yüzden olduğu gibi bırakıldı. Dosyayı düzeltin veya kaldırın.
+ErrFilmFileTooLarge = {0}, {1} MB’tan büyük ve videoda eksik kalır. Dosyayı küçültüp yeniden dışa aktarın.
+ErrFilmFileUnreadable = {0} okunamıyor ve videoda eksik kalır. Dosyanın açıldığını ve okuma izniniz olduğunu kontrol edip yeniden dışa aktarın.
+ErrFilmFileLate = Sayfa, yüklenmeyen bir dosyayı {0} sn bekledi; dosya videoda eksik kalır. Yeniden dışa aktarın. Yine başarısız olursa sayfadaki görselleri küçültün.
 McpSignOutFailed = Oturum kapatılamadı: {0}
 PendingAttachFailed = Dosyalar ve @ bahsetmeler ilk mesaja eklenemedi: {0}
 # Design system tokens export and import (#528)

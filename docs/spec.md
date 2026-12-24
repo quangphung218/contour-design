@@ -621,7 +621,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 1. The agent creates a composition in `.hyperframes-cache/<id>`, with `hyperframes.json`, `meta.json` and `index.html`. The page must register `window.__timelines`.
 2. Read width, height, fps (default 30) from the element with `data-composition-id`.
 3. Inject the HyperFrames runtime (an external Apache-2.0 library) and the frame bridge.
-4. For each frame i: seek to t = i/fps, capture a PNG.
+4. For each frame i: seek to t = i/fps, capture a PNG. If the page needs a project file that is over 50 MiB or cannot be read, the export stops and names the file. If a file does not load in time, the export stops and tells how long it waited.
 5. ffmpeg: libx264, `yuv420p`, `+faststart`, pad dimensions to even numbers, 5-minute timeout.
 
 **Boundary for the Rust version**: everything that needs a browser engine goes through **one `Renderer` trait** with 4 operations:

@@ -1922,6 +1922,9 @@ ErrOfficeUnreadable = Il file è danneggiato oppure non è un file Word, PowerPo
 ErrFileTypeRefused = {0}: solo immagini (PNG, JPG, SVG…) e font.
 ErrInvalidSearchPattern = Espressione regolare non valida. Controlla parentesi ed escape.
 ErrFileUnreadable = Impossibile leggere {0}, quindi è rimasto com'era. Correggi o rimuovi il file.
+ErrFilmFileTooLarge = {0} supera {1} MB e mancherebbe nel video. Riduci il file, poi esporta di nuovo.
+ErrFilmFileUnreadable = Impossibile leggere {0}, che mancherebbe nel video. Controlla che il file si apra e che tu possa leggerlo, poi esporta di nuovo.
+ErrFilmFileLate = La pagina ha atteso {0} s un file che non si è caricato e che mancherebbe nel video. Esporta di nuovo. Se non riesce ancora, riduci le immagini della pagina.
 McpSignOutFailed = Impossibile disconnettersi: {0}
 PendingAttachFailed = Impossibile allegare file e menzioni @ al primo messaggio: {0}
 # Design system tokens export and import (#528)

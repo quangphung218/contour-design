@@ -109,6 +109,15 @@ pub enum ErrorCode {
     /// (not the JSON expected, too large, not a regular file), so nothing
     /// was written over it; `params.name`.
     FileUnreadable,
+    /// MP4 export: a project file the page needs is over the limit of one
+    /// file, and the film would miss it; `params.name`, `params.maxMb`.
+    FilmFileTooLarge,
+    /// MP4 export: a project file the page needs is there and cannot be
+    /// read, and the film would miss it; `params.name`.
+    FilmFileUnreadable,
+    /// MP4 export: the page waited for a file that did not load, and the
+    /// film would miss it; `params.seconds`.
+    FilmFileLate,
 }
 
 /// Error payload: `{ "error": { "code": "...", "message": "...",

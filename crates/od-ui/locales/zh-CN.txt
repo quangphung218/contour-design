@@ -1921,6 +1921,9 @@ ErrOfficeUnreadable = 文件已损坏，或不是 Word、PowerPoint、Excel 文�
 ErrFileTypeRefused = {0}：仅支持图片（PNG、JPG、SVG…）和字体。
 ErrInvalidSearchPattern = 正则表达式无效。请检查括号和转义。
 ErrFileUnreadable = 无法读取 {0}，因此保持原样。请修复或删除该文件。
+ErrFilmFileTooLarge = {0} 大于 {1} MB，视频中会缺少它。请缩小该文件，然后重新导出。
+ErrFilmFileUnreadable = 无法读取 {0}，视频中会缺少它。请检查该文件能否打开以及是否有读取权限，然后重新导出。
+ErrFilmFileLate = 页面等待了 {0} 秒，仍有文件未加载，视频中会缺少它。请重新导出。如果再次失败，请缩小页面中的图片。
 McpSignOutFailed = 无法退出登录：{0}
 PendingAttachFailed = 无法将文件和 @ 提及附加到第一条消息：{0}
 # Design system tokens export and import (#528)

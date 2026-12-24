@@ -24,8 +24,8 @@ use od_contracts::{ErrorCode, Project};
 use od_export::archive::{content_disposition, sanitize_filename, write_zip};
 use od_export::standalone::{self, MAX_ASSET_BYTES, MAX_ENTRY_BYTES, Unusable};
 use od_export::{
-    AssetMeta, AssetSource, CaptureOptions, DeckMode, ImageFormat, Options, PageFiles, RenderError,
-    RenderTarget, Renderer, StandaloneError,
+    AssetMeta, AssetSource, CaptureOptions, DeckMode, FilmMiss, ImageFormat, Options, PageFiles,
+    RenderError, RenderTarget, Renderer, StandaloneError,
 };
 use od_store::StoreError;
 use od_store::files::{LeftPaths, ProjectRoot};
@@ -70,9 +70,17 @@ pub struct ExportErr {
     code: ErrorCode,
     message: String,
     details: Option<Value>,
+    /// Boxed: mostly empty, and every route returns this type.
+    more: Box<More>,
+}
+
+/// What only some [`ExportErr`]s have.
+#[derive(Debug, Default)]
+struct More {
+    /// The values the UI words the code with ([`ApiErr::params`]).
+    params: BTreeMap<String, String>,
     /// The project file that stopped the bundle although it is there.
-    /// Boxed: rare, and every route returns this type.
-    unusable: Option<Box<(String, Unusable)>>,
+    unusable: Option<(String, Unusable)>,
 }
 
 impl ExportErr {
@@ -92,7 +100,7 @@ impl ExportErr {
             code,
             message: message.into(),
             details: None,
-            unusable: None,
+            more: Box::default(),
         }
     }
 
@@ -100,10 +108,15 @@ impl ExportErr {
     /// as the renderer names one that a script adds
     /// ([`RenderError::film_misses`]).
     pub(crate) fn of_film(self) -> Self {
-        match self.unusable.as_deref() {
+        match &self.more.unusable {
             Some((path, why)) => RenderError::film_misses(path, *why).into(),
             None => self,
         }
+    }
+
+    fn with_params(mut self, params: BTreeMap<String, String>) -> Self {
+        self.more.params = params;
+        self
     }
 
     fn with_details(mut self, details: Value) -> Self {
@@ -114,7 +127,7 @@ impl ExportErr {
 
 impl From<ApiErr> for ExportErr {
     fn from(e: ApiErr) -> Self {
-        Self::new(e.status, e.code, e.message)
+        Self::new(e.status, e.code, e.message).with_params(e.params)
     }
 }
 
@@ -156,18 +169,17 @@ impl From<StandaloneError> for ExportErr {
                 (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::InternalError)
             }
         };
-        let unusable = e
-            .unusable_file()
-            .map(|(path, why)| Box::new((path.to_owned(), why)));
-        Self {
-            unusable,
-            ..Self::new(status, code, e.to_string()).with_details(details)
-        }
+        let unusable = e.unusable_file().map(|(path, why)| (path.to_owned(), why));
+        let mut error = Self::new(status, code, e.to_string()).with_details(details);
+        error.more.unusable = unusable;
+        error
     }
 }
 
 impl From<RenderError> for ExportErr {
     fn from(e: RenderError) -> Self {
+        let mut params = BTreeMap::new();
+        let mut param = |key: &str, value: String| params.insert(key.to_owned(), value);
         let (status, code) = match &e {
             RenderError::Unavailable(_) => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -178,8 +190,26 @@ impl From<RenderError> for ExportErr {
                 (StatusCode::NOT_IMPLEMENTED, ErrorCode::UpstreamUnavailable)
             }
             RenderError::Failed(_) => (StatusCode::BAD_GATEWAY, ErrorCode::UpstreamUnavailable),
+            RenderError::FilmMisses(miss) => {
+                let code = match miss {
+                    FilmMiss::TooLarge { path } => {
+                        param("name", path.clone());
+                        param("maxMb", (MAX_ASSET_BYTES / (1024 * 1024)).to_string());
+                        ErrorCode::FilmFileTooLarge
+                    }
+                    FilmMiss::Unreadable { path } => {
+                        param("name", path.clone());
+                        ErrorCode::FilmFileUnreadable
+                    }
+                    FilmMiss::Late { seconds } => {
+                        param("seconds", seconds.to_string());
+                        ErrorCode::FilmFileLate
+                    }
+                };
+                (StatusCode::BAD_GATEWAY, code)
+            }
         };
-        Self::new(status, code, e.to_string())
+        Self::new(status, code, e.to_string()).with_params(params)
     }
 }
 
@@ -189,6 +219,9 @@ impl IntoResponse for ExportErr {
         let mut error = json!({ "code": self.code, "message": self.message });
         if let Some(details) = self.details {
             error["details"] = details;
+        }
+        if !self.more.params.is_empty() {
+            error["params"] = json!(self.more.params);
         }
         (self.status, axum::Json(json!({ "error": error }))).into_response()
     }
@@ -1172,11 +1205,102 @@ pub async fn export_pptx(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // test helpers fail loudly by design
 mod tests {
-    use super::{AssetSource, HashSet, LiveSource, ProjectRoot, ZipPack};
+    use super::{
+        ApiErr, AssetSource, ErrorCode, ExportErr, FilmMiss, HashSet, LiveSource, ProjectRoot,
+        RenderError, StatusCode, ZipPack,
+    };
     #[cfg(unix)]
     use super::{StoreSource, Unusable, read_checked, source_error};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Only a film that would miss a file has a code of its own, with the
+    /// values the UI words it with; every other failure of the renderer
+    /// keeps its code, and each keeps its status and its English message.
+    #[test]
+    fn a_renderer_failure_has_its_status_code_and_values() {
+        use ErrorCode as C;
+        use StatusCode as S;
+        /// The error, its status, code and `params`, and its message.
+        type Case = (
+            RenderError,
+            S,
+            C,
+            &'static [(&'static str, &'static str)],
+            &'static str,
+        );
+        let path = || "img/tea.png".to_owned();
+        let cases: [Case; 7] = [
+            (
+                RenderError::Unavailable("no Chrome".to_owned()),
+                S::SERVICE_UNAVAILABLE,
+                C::UpstreamUnavailable,
+                &[],
+                "no Chrome",
+            ),
+            (
+                RenderError::NotADeck,
+                S::UNPROCESSABLE_ENTITY,
+                C::BadRequest,
+                &[],
+                "this artifact is not a slide deck; export it as PDF or an image instead",
+            ),
+            (
+                RenderError::Unsupported("editable PPTX"),
+                S::NOT_IMPLEMENTED,
+                C::UpstreamUnavailable,
+                &[],
+                "editable PPTX is not supported by this renderer",
+            ),
+            (
+                RenderError::Failed("the browser quit".to_owned()),
+                S::BAD_GATEWAY,
+                C::UpstreamUnavailable,
+                &[],
+                "render failed: the browser quit",
+            ),
+            (
+                RenderError::FilmMisses(FilmMiss::TooLarge { path: path() }),
+                S::BAD_GATEWAY,
+                C::FilmFileTooLarge,
+                &[("maxMb", "50"), ("name", "img/tea.png")],
+                "render failed: img/tea.png is over the 50 MiB limit for one file, and the film would miss it; make the file smaller, then export again",
+            ),
+            (
+                RenderError::FilmMisses(FilmMiss::Unreadable { path: path() }),
+                S::BAD_GATEWAY,
+                C::FilmFileUnreadable,
+                &[("name", "img/tea.png")],
+                "render failed: img/tea.png could not be read, and the film would miss it; check that the file opens and that you may read it, then export again",
+            ),
+            (
+                RenderError::FilmMisses(FilmMiss::Late { seconds: 45 }),
+                S::BAD_GATEWAY,
+                C::FilmFileLate,
+                &[("seconds", "45")],
+                "render failed: the page waited 45 s for a file that did not load, and the film would miss it; try again, and if it fails again, make the page's pictures smaller",
+            ),
+        ];
+        for (error, status, code, params, message) in cases {
+            let e = ExportErr::from(error);
+            let got: Vec<_> = e
+                .more
+                .params
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            assert_eq!((e.status, e.code), (status, code), "{message}");
+            assert_eq!(got, params, "{message}");
+            assert_eq!(e.message, message);
+        }
+    }
+
+    /// The values of a refusal are not lost on its way through an export.
+    #[test]
+    fn a_coded_refusal_keeps_its_values_in_an_export() {
+        let e = ApiErr::bad_request("no").with("name", "a.html");
+        assert_eq!(ExportErr::from(e).more.params["name"], "a.html");
+    }
 
     /// A listed file not there when it is added (deleted, or its folder
     /// renamed), or a link by then, itself or its folder: out of the ZIP and

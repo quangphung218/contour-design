@@ -267,6 +267,9 @@ messages! {
     ErrFileTypeRefused => "{0}: only images (PNG, JPG, SVG…) and fonts.", "{0}: chỉ nhận ảnh (PNG, JPG, SVG…) và font.";
     ErrInvalidSearchPattern => "Not a valid regular expression. Check the brackets and escapes.", "Biểu thức chính quy không hợp lệ. Hãy kiểm tra dấu ngoặc và ký tự thoát.";
     ErrFileUnreadable => "{0} cannot be read, so it was left as it is. Fix the file or remove it.", "Không đọc được {0} nên Contour giữ nguyên file. Hãy sửa hoặc xoá file đó.";
+    ErrFilmFileTooLarge => "{0} is larger than {1} MB, and the film would miss it. Make the file smaller, then export again.", "{0} lớn hơn {1} MB nên video sẽ thiếu file này. Hãy giảm dung lượng file rồi xuất lại.";
+    ErrFilmFileUnreadable => "{0} cannot be read, and the film would miss it. Check that the file opens and that you may read it, then export again.", "Không đọc được {0} nên video sẽ thiếu file này. Hãy kiểm tra file có mở được và có quyền đọc không, rồi xuất lại.";
+    ErrFilmFileLate => "The page waited {0} s for a file that did not load, and the film would miss it. Export again. If it fails again, make the page’s pictures smaller.", "Trang chờ {0} giây mà một file vẫn chưa tải xong nên video sẽ thiếu file đó. Hãy xuất lại. Nếu vẫn lỗi, hãy giảm dung lượng ảnh trong trang.";
     ErrNotMotion => "This project is not a motion video, so it has no film to render. Make one with Motion on Home.", "Project này không phải video chuyển động nên không có gì để render. Hãy tạo project bằng Motion ở Trang chủ.";
     // What was not done, then why ({0}); an internal failure ends the
     // sentence with "Try again." instead (`api::failure`, QA-081).
