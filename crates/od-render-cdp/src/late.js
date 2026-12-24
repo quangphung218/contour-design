@@ -1,9 +1,9 @@
 // Waits until the page a still export shows adds nothing more by itself, at
 // most `budget` ms; with `scroll`, goes through the page once and back when
 // it listens for that. `script::late` puts `WATCHES` before it and calls it.
-// Answers `late` (the page was still adding content at the end), `moved`
-// (measure it again) and `added` (it has more than it had: that may bring
-// more, so ask again).
+// Answers `late` (the page was still adding content at the end, or hid some
+// again), `moved` (measure it again) and `added` (it has more than it had:
+// that may bring more, so ask again).
 async ({ budget, scroll }) => {
   const own = window[Symbol.for('od.watch')];
   if (!own) return { late: false, moved: false, added: false };
@@ -35,6 +35,7 @@ async ({ budget, scroll }) => {
   // One that types for ever still has to be scrolled through.
   let whole = await stable(scroll && listens() ? end - budget / 2 : end);
   let cut = false;
+  let missing = false;
   if (scroll && scroller.scrollHeight > innerHeight && listens()) {
     own.moved = true;
     const from = [window.scrollX, window.scrollY];
@@ -53,6 +54,9 @@ async ({ budget, scroll }) => {
       }
       return false;
     };
+    const hasArea = (el) => { const box = el.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+    // What of the page itself is to see in `el`.
+    const contentOf = (el) => [el, ...el.querySelectorAll('*')].filter((e) => isShown(e) && hasArea(e) && !isPinned(e));
     // What is fixed to the window, and there to see.
     const overlays = () => Array.from(document.querySelectorAll('*'))
       .filter((el) => positionOf(el) === 'fixed' && isInView(el) && isShown(el));
@@ -70,12 +74,17 @@ async ({ budget, scroll }) => {
     const filled = new Set();
     // What the page changes by its own clock, a carousel, stays as it is.
     const ownClock = new Set();
+    // What the scrolling changed and has not been looked at in the window,
+    // and what of the page showed in it there.
+    const changed = new Set();
+    const shown = new Set();
     const began = now();
     const note = (records) => {
       const isOwn = own.isOlder(began);
       for (const r of records) {
         if (r.type === 'attributes') {
           if (isOwn) { ownClock.add(r.target); continue; }
+          changed.add(r.target);
           const was = before.get(r.target) || new Map();
           before.set(r.target, was);
           if (!was.has(r.attributeName)) was.set(r.attributeName, r.oldValue);
@@ -90,12 +99,20 @@ async ({ budget, scroll }) => {
     changes.observe(document, {
       subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: LOOKS,
     });
+    const look = () => {
+      for (const el of changed) {
+        const content = isInView(el) ? contentOf(el) : [];
+        for (const e of content) shown.add(e);
+        if (content.length || !isInView(el)) changed.delete(el);
+      }
+    };
     const deepest = Math.min(DEEPEST, scroller.scrollHeight + MOST_GROWTH * innerHeight);
     let y = 0;
     for (;;) {
       to(0, y);
       await twoFrames();
       for (let i = 0; i < 12 && odWatches().some((w) => w.putOff()); i++) await sleep(20);
+      look();
       const bottom = () => scroller.scrollHeight - innerHeight;
       if (y + innerHeight >= deepest) { cut = y < bottom() && deepest < DEEPEST; break; }
       if (now() >= end) { cut = y < bottom(); break; }
@@ -106,11 +123,35 @@ async ({ budget, scroll }) => {
       }
       y = Math.min(y + Math.max(innerHeight / 2, 100), bottom(), deepest - innerHeight);
     }
-    to(from[0], from[1]);
-    await twoFrames();
-    // A loop that follows the scroll little by little is still on its way.
-    for (const w of odWatches()) w.renewFrames();
-    whole = await stable(end);
+    const goBack = async () => {
+      to(from[0], from[1]);
+      await twoFrames();
+      // A loop that follows the scroll little by little is still on its way.
+      for (const w of odWatches()) w.renewFrames();
+      return stable(end);
+    };
+    whole = await goBack();
+    // Shown on the way and hidden now: a placeholder that has gone, or content
+    // that shows only while it is in the window, and that the export misses.
+    // Only the second shows again.
+    const REVISITS = 5;
+    const visited = [];
+    for (const el of shown) {
+      if (visited.length === REVISITS || now() >= end) break;
+      if (!el.isConnected || isShown(el)) continue;
+      let at = el;
+      while (at && !at.checkVisibility()) at = at.parentElement;
+      if (!at) continue;
+      const box = at.getBoundingClientRect();
+      const middle = window.scrollY + (box.top + box.bottom) / 2;
+      if (visited.some((y) => Math.abs(y - middle) < innerHeight / 2)) continue;
+      visited.push(middle);
+      to(0, middle - innerHeight / 2);
+      await twoFrames();
+      await stable(end);
+      if (isShown(el)) { missing = true; break; }
+    }
+    if (visited.length) whole = await goBack();
     changes.disconnect();
 
     const endAnimations = () => {
@@ -121,9 +162,6 @@ async ({ budget, scroll }) => {
     const put = (el, looks) => LOOKS.forEach((n, i) => {
       if (looks[i] === null) el.removeAttribute(n); else el.setAttribute(n, looks[i]);
     });
-    // What of the page itself is to see in `el`.
-    const contentOf = (el) => [el, ...el.querySelectorAll('*')].filter((e) => isShown(e) && hasArea(e) && !isPinned(e));
-    const hasArea = (el) => { const box = el.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
 
     // The page is back at its top, and so is what the scrolling changed of
     // the window: the first screen, and what is pinned to it. The rest of the
@@ -162,7 +200,7 @@ async ({ budget, scroll }) => {
   }
   const watches = odWatches();
   return {
-    late: cut || (!whole && watches.some((w) => w.growing())),
+    late: cut || missing || (!whole && watches.some((w) => w.growing())),
     moved: watches.some((w) => w.moved),
     added: watches.some((w) => w.added),
   };

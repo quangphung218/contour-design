@@ -440,6 +440,12 @@ It also stops when the page grew by five windows as it was scrolled.
 This page did not stop, for example because it is a feed without an end or
 types a long text. The export has what the page showed at that time.
 
+The message also comes in two other cases:
+
+- The page shows some content only while you scroll it, and then hides it.
+- The page closed itself or stopped its scripts during the wait. Contour then
+  loaded the page again and exported it at once.
+
 **Fix:** open the export and make sure that it has what you need. If content
 is missing, ask the agent to show all the content when the page loads.
 

@@ -24,7 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const TEA: [u8; 3] = [20, 160, 60];
+pub(crate) const TEA: [u8; 3] = [20, 160, 60];
 const RED: [u8; 3] = [255, 0, 0];
 const BLUE: [u8; 3] = [30, 60, 220];
 const GOLD: [u8; 3] = [240, 170, 20];
@@ -49,7 +49,7 @@ new IntersectionObserver(es => es.forEach(e => e.isIntersecting && e.target.clas
 
 /// How many pixels of every page of `pdf`, drawn at one pixel per point,
 /// are `rgb`.
-fn count_pdf(pdf: &[u8], rgb: [u8; 3]) -> usize {
+pub(crate) fn count_pdf(pdf: &[u8], rgb: [u8; 3]) -> usize {
     let pdf = Pdf::new(pdf.to_vec()).unwrap();
     let settings = PixmapSettings {
         x_scale: 1.0,
@@ -371,6 +371,74 @@ async fn placeholders(ms: u32) {
         }
     }
     assert!(wrong.is_empty(), "{ms} ms: {wrong:?}");
+    renderer.close_browsers().await;
+}
+
+/// Content that shows only while it is in the window is missing from the
+/// export, which says so. It says nothing of a placeholder that went, also
+/// one that comes for a moment each time, or of what belongs to the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn content_hidden_again_is_told_as_missing() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let watch = |what: &str, then: &str| {
+        format!(
+            "new IntersectionObserver((es) => es.forEach((e) => {{ {then} }})).observe({what});"
+        )
+    };
+    let toggle = "e.target.classList.toggle('in', e.isIntersecting);";
+    // Its name, its style, its script, green squares there, whether it says so.
+    let pages = [
+        ("itself", "#a,#b{opacity:0} .in{opacity:1!important}", watch("a", toggle) + &watch("b", toggle), 0, true),
+        ("cards by a class", "section i{opacity:0} .in i{opacity:1}", watch("a.parentNode", toggle), 0, true),
+        ("not displayed", "section i{display:none} .in i{display:block}", watch("s", toggle), 0, true),
+        (
+            "scrolled up past",
+            "#b{opacity:0} .in{opacity:1!important}",
+            "addEventListener('scroll', () => b.classList.toggle('in', b.getBoundingClientRect().top < innerHeight * .9));".to_owned(),
+            1,
+            true,
+        ),
+        // The page shows them for good.
+        ("once", "#a,#b{opacity:0} .in{opacity:1!important}", watch("a", "if (e.isIntersecting) a.className = b.className = 'in';"), 2, false),
+        // A placeholder, at each visit.
+        (
+            "loading again",
+            "u{opacity:0} .loading u{opacity:1}",
+            watch("s", "if (e.isIntersecting) { s.className = 'loading'; setTimeout(() => { s.className = ''; }, 800); }"),
+            2,
+            false,
+        ),
+        ("a mark", ".in i{margin-left:1px}", watch("s", toggle), 2, false),
+        (
+            "of the window",
+            "b{position:fixed;opacity:0;width:9px;height:9px;top:0;background:rgb(255,0,0)} .in{opacity:1}",
+            "addEventListener('scroll', () => up.classList.toggle('in', scrollY > 300));".to_owned(),
+            2,
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, style, script, squares, says) in pages {
+        let (target, _) = small(
+            dir.path(),
+            &format!(
+                r#"<!doctype html><style>*{{margin:0}} section{{height:900px}}
+i{{display:block;width:100px;height:100px;background:rgb(20,160,60)}} u{{display:block;width:50px;height:50px;background:rgb(255,0,0)}} {style}</style>
+<b id="up"></b><div style="height:1200px"></div><section id="s"><i id="a"></i><i id="b"></i><u></u></section><script>{script}</script>"#
+            ),
+        );
+        let started = Instant::now();
+        let shot = renderer.capture_page(&target, FULL).await.unwrap();
+        let found = (count(&shot.bytes, TEA) / 10_000, shot.late);
+        eprintln!("{name}: {found:?}, {:?}", started.elapsed());
+        if found != (squares, says) {
+            wrong.push((name, found));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
     renderer.close_browsers().await;
 }
 

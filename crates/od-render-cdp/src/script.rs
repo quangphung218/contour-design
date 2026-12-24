@@ -100,6 +100,11 @@ const WATCHES: &str = r"function odWatches() {
     return out;
   }";
 
+/// Marks the document an export waits on.
+pub const MARK_HERE: &str = "void (window[Symbol.for('od.here')] = true)";
+/// Whether the document is the one [`MARK_HERE`] marked.
+pub const IS_HERE: &str = "window[Symbol.for('od.here')] === true";
+
 /// Waits, at most `budget`, until the page adds nothing more by itself: no
 /// timer of up to 2 s is still to come (`watch.js` says which count) and
 /// nothing was added for a moment. With `scroll`, a page that listens for

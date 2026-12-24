@@ -10,6 +10,7 @@ Each invariant names its guard tests; the details live in those tests' doc comme
 - The browser kept running between operations, browser contexts of each operation's own (`src/warm.rs`).
 - Page settle, animations, captures (`src/script.rs`), ffmpeg helpers.
 - What a page adds late: `src/watch.js` runs before the page and notes it, `src/late.js` waits for it.
+- The dialogs a page opens (`src/dialogs.rs`): closed, as nobody is there to answer.
 - The request gate: what a page may load (`src/gate.rs`).
 
 ## Entry points
@@ -102,8 +103,15 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     (known limit: content it hides for good once past). A deck takes no part, unless a script builds it after the page is
     parsed (`PageInfo::builds`); then each tab waits as the first one did. `Renderer::render_image` loads a page once,
     whichever it is: do not call `render_slides` to find out, and `capture_page` after it.
+    What a page hides again after the scroll is not guessed at; it is told as missing if it shows on a second visit.
     `watch.js` wraps the page's timers. Our own scripts use its `native` ones, else the page counts as not stable.
     - `tests/late_content.rs` (real Chrome), `../od-server/tests/export.rs::an_export_of_a_page_still_adding_content_says_so`
+20. A page that exports without the wait of 19 exports with it, whatever it does meanwhile. Once loaded it stays: the
+    gate answers a navigation of the tab with `Aborted` (`BlockedByClient` puts an error page in its place), but not
+    while the page loads, as one may load itself once more. Dialogs are closed (`src/dialogs.rs`). Any other failure
+    after the wait began loads the page again and exports it at once, `late` (`CdpRenderer::still`, `Purpose::Plain`),
+    within `RESCUE_LIMIT`; a browser that quit still fails. Open a new still export through `CdpRenderer::still`.
+    - `tests/interrupted.rs` (real Chrome)
 
 ## Traps
 - A CSS background is in no list a page can wait on: the gate says which pictures it gave, and the page decodes them.
