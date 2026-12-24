@@ -1326,6 +1326,64 @@ async fn a_deck_that_scrolls_jumps_to_its_ends() {
     h.close().await;
 }
 
+/// A deck that keeps its own slide number and scrolls to it on an arrow does
+/// not see that the page was scrolled (#708): each control still goes from
+/// the slide that shows, and stays there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deck_that_counts_goes_on_from_the_slide_shown() {
+    let Some(h) = Harness::start().await else {
+        return;
+    };
+    // `away`: the page is scrolled to its slide 6 by its user.
+    let away = "<script>addEventListener('message', (e) => e.data === 'away' && \
+         document.querySelectorAll('.slide')[5].scrollIntoView({ behavior: 'instant', block: 'center' }));</script></body>";
+    let keynote = template("../skills/ppt-keynote/example.html").replacen("</body>", away, 1);
+    let instant = keynote.replacen("behavior:'smooth'", "behavior:'instant'", 1);
+    assert_ne!(instant, keynote);
+    for (name, html) in [("smooth", &keynote), ("instant", &instant)] {
+        // Right after Last, and with a number of its own that is not 0.
+        for before in [0, 2] {
+            let name = format!("{name} after {before} Next");
+            h.load_deck(&name, html, 7).await;
+            for at in 1..=before {
+                h.nav_all(&name, &[(act("next"), at)]).await;
+            }
+            h.nav_and_stay(&name, act("last"), 6).await;
+            h.nav_and_stay(&name, act("prev"), 5).await;
+            h.nav_all(&name, &[(act("prev"), 4), (act("next"), 5)])
+                .await;
+            // Known by now to count: the way there passes no other slide.
+            h.nav_all(&name, &[(act("last"), 6)]).await;
+            h.nav_and_stay(&name, act("prev"), 5).await;
+            h.nav_all(&name, &[(act("first"), 0)]).await;
+            h.nav_and_stay(&name, act("next"), 1).await;
+        }
+        h.load_deck(name, html, 7).await;
+        h.nav_all(name, &[(act("last"), 6)]).await;
+        h.nav_and_stay(name, go(3), 3).await;
+        h.load_deck(name, html, 7).await;
+        h.eval("window.__send('away')").await;
+        h.eval("new Promise((r) => setTimeout(r, 300))").await;
+        h.nav_and_stay(name, act("prev"), 4).await;
+    }
+
+    // A deck that reads its place from the page, and moves two slides an
+    // arrow: it does not count, and is left on the slide it went to.
+    let pairs = "<!doctype html><html><head><style>body{margin:0} .slide{height:100vh}</style></head><body>
+      <section class='slide'>0</section><section class='slide'>1</section><section class='slide'>2</section>
+      <section class='slide'>3</section><section class='slide'>4</section><section class='slide'>5</section>
+      <script>
+        document.addEventListener('keydown', (e) => {
+          const to = Math.round(scrollY / innerHeight) + ({ ArrowRight: 2, ArrowLeft: -2 }[e.key] || 0);
+          document.querySelectorAll('.slide')[to]?.scrollIntoView({ behavior: 'smooth' });
+        });
+      </script></body></html>";
+    h.load_deck("pairs", pairs, 6).await;
+    h.nav_all("pairs", &[(act("last"), 5)]).await;
+    h.nav_and_stay("pairs", act("prev"), 3).await;
+    h.close().await;
+}
+
 /// A deck that never shows the slide asked for, or changes on each key
 /// without moving, is answered all the same, and still moves after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2403,23 +2461,34 @@ async fn bundled_decks_stay_decks() {
     assert!(missed.is_empty(), "not announced as decks: {missed:#?}");
 }
 
-/// Decks that do not reach both ends with the controls, and why.
+/// Decks that do not go as the controls say, and why.
 const STOP_SHORT: [(&str, &str); 0] = [];
 
 /// Every bundled page that the bridge takes for a deck, starter templates
-/// included, goes to its last slide and back to the first (#694). Two tests
-/// with half of the pages each, so that no test has two Chromes.
+/// included, goes to its last slide and back to the first (#694), and from
+/// each of them one slide on (#708). Four tests with a quarter of the pages
+/// each: no test has two Chromes, or comes near the time limit of one test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bundled_decks_reach_both_ends_even() {
+async fn bundled_decks_reach_both_ends_first_quarter() {
     bundled_decks_reach_both_ends(0).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bundled_decks_reach_both_ends_odd() {
+async fn bundled_decks_reach_both_ends_second_quarter() {
     bundled_decks_reach_both_ends(1).await;
 }
 
-async fn bundled_decks_reach_both_ends(half: usize) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bundled_decks_reach_both_ends_third_quarter() {
+    bundled_decks_reach_both_ends(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bundled_decks_reach_both_ends_fourth_quarter() {
+    bundled_decks_reach_both_ends(3).await;
+}
+
+async fn bundled_decks_reach_both_ends(quarter: usize) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../content")
         .canonicalize()
@@ -2447,13 +2516,13 @@ async fn bundled_decks_reach_both_ends(half: usize) {
     let pages: Vec<_> = pages
         .iter()
         .enumerate()
-        .filter(|(i, _)| i % 2 == half)
+        .filter(|(i, _)| i % 4 == quarter)
         .collect();
     let Some((decks, stopped)) = both_ends(&pages).await else {
         return;
     };
     eprintln!("{decks} decks of {} pages", pages.len());
-    assert!(decks > 30, "only {decks} decks found");
+    assert!(decks > 15, "only {decks} decks found");
     let known = |name: &str| STOP_SHORT.iter().any(|(k, _)| *k == name);
     let news: Vec<_> = stopped.iter().filter(|(name, _)| !known(name)).collect();
     assert!(news.is_empty(), "do not reach both ends: {news:#?}");
@@ -2471,7 +2540,8 @@ async fn both_ends(pages: &Pages<'_>) -> Option<(usize, Vec<(String, String)>)> 
         eprintln!("page {i}: {name}");
         h.load_keyed(html, Some(&format!("ends{i}"))).await;
         // The answer to each command by its id: some of these decks post
-        // slide states of their own.
+        // slide states of their own. A smooth scroll passes the slide asked
+        // for on its way to another: Previous is read again at rest.
         let got = h
             .eval(&format!(
                 "(async () => {{ await window.__after('od:ready', 0, null, {LOAD_MS}); \
@@ -2481,8 +2551,15 @@ async fn both_ends(pages: &Pages<'_>) -> Option<(usize, Vec<(String, String)>)> 
                    const ask = (action, requestId) => {{ window.__send({{ type: 'od:slide', action, requestId }}); \
                      return window.__after('od:slide-state', 0, (m) => m.requestId === requestId, 20000); }}; \
                    const last = await ask('last', 1); \
-                   const first = await ask('first', 2); \
-                   return {{ count: last.count, last: last.active, first: first.active, \
+                   const prev = await ask('prev', 2); \
+                   await new Promise((r) => setTimeout(r, 900)); \
+                   const since = window.__msgs.length; \
+                   window.__send({{ type: 'od:slide-state-request' }}); \
+                   const stays = await window.__after('od:slide-state', since, null, 3000); \
+                   const first = await ask('first', 3); \
+                   const next = await ask('next', 4); \
+                   return {{ count: last.count, last: last.active, prev: prev.active, stays: stays.active, \
+                     first: first.active, next: next.active, \
                      ms: Math.round(performance.now() - t0) }}; }})()"
             ))
             .await;
@@ -2491,7 +2568,10 @@ async fn both_ends(pages: &Pages<'_>) -> Option<(usize, Vec<(String, String)>)> 
         }
         decks += 1;
         eprintln!("{name}: {got}");
-        if got["last"].as_i64() != got["count"].as_i64().map(|n| n - 1) || got["first"] != 0 {
+        let last = got["count"].as_i64().unwrap() - 1;
+        let before = (last - 1).max(0);
+        let want = [last, before, before, 0, last.min(1)];
+        if ["last", "prev", "stays", "first", "next"].map(|k| got[k].as_i64()) != want.map(Some) {
             stopped.push((name.clone(), got.to_string()));
         }
     }

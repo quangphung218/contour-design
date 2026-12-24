@@ -277,6 +277,8 @@
   // Arrow presses in a row that bring the target no closer (steps inside a
   // slide, or a deck that jumps over the target) before the bridge stops.
   var MAX_STUCK = 20;
+  // The longest smooth scroll that is waited for (`waitRest`).
+  var SCROLL_MS = 1500;
   // What this deck showed of itself: `hears`, a key moved it; by kind of
   // key (`arrow`, `edge`), `tried` in full and the longest time a move
   // took (`speed`); `noEdge`, Home and End had their time and did nothing;
@@ -285,6 +287,10 @@
   var keyed = { hears: false, tried: {}, speed: {}, locks: false, still: {} };
   // When the deck last moved, or got a key that may keep it busy.
   var movedAt = 0;
+  // A deck may keep its own slide number (`i++` on an arrow) and not see that
+  // the page was scrolled (#708). `at`: the slide its keys left it on, null
+  // when a key of the user moved it; `counts`: it was seen to go on from its own number.
+  var own = { at: null, counts: false };
   var driving = 0;
   // `od:slide` commands move the deck one after the other: `moving` is the
   // one doing so, `moves` those that wait, `owed` those to answer once the
@@ -445,6 +451,11 @@
     });
   }
 
+  // The user's own keys move a deck too: its number is not known then.
+  document.addEventListener('keydown', function (e) {
+    if (e.isTrusted) own.at = null;
+  }, true);
+
   // Returns whether the page took the key (`preventDefault`).
   function pressKey(key) {
     var target = document.activeElement || document.body || document.documentElement;
@@ -583,6 +594,33 @@
     });
   }
 
+  // Waits until `el` holds still on the screen, or `over(index)`.
+  function waitRest(el, over, then) {
+    var still = 0;
+    var last = null;
+    waitFor(function (idx) {
+      var r = el.getBoundingClientRect();
+      var now = r.left + ' ' + r.top;
+      still = now === last ? still + 1 : 0;
+      last = now;
+      return still >= 10 || over(idx);
+    }, SCROLL_MS, then);
+  }
+
+  // Presses arrows, all in one go, until the deck's own number is `target`:
+  // only the scroll of the last one is seen. One arrow away and one back
+  // when the number is there already, and the page is not.
+  function countTo(target, count) {
+    var n = target - own.at;
+    if (n === 0) {
+      var up = target + 1 < count;
+      pressKey(up ? 'ArrowRight' : 'ArrowLeft');
+      pressKey(up ? 'ArrowLeft' : 'ArrowRight');
+    }
+    for (var i = Math.abs(n); i > 0; i--) pressKey(n > 0 ? 'ArrowRight' : 'ArrowLeft');
+    own.at = target;
+  }
+
   // Home or End, when it is the target or, on a deck that takes one key at
   // a time (`busy`), the shorter way there.
   function edgeKey(cur, target, count, busy) {
@@ -619,7 +657,53 @@
     var stuck = 0;
     var began = Date.now();
     var quietSince = began;
-    press();
+    // The deck's number was brought to the target once in this command.
+    var counted = false;
+    if (own.at === null) own.at = activeIndex();
+    if (own.counts && own.at !== activeIndex() && activeIndex() !== target) recount();
+    else press();
+
+    // Brings the deck's own number to the target, and the page with it.
+    // Where that does not work out, the arrows go on one by one from the
+    // slide that shows, to the target: `oneStep` holds no more.
+    function recount() {
+      var from = activeIndex();
+      counted = true;
+      oneStep = false;
+      countTo(target, count);
+      // On the target already it may be on its way past it.
+      waitFor(function (idx) {
+        return idx !== from || idx === target || move.over;
+      }, STEP_TIMEOUT_MS, function () {
+        waitRest(slides()[target], function () {
+          return move.over;
+        }, function (idx) {
+          own.at = move.over ? null : idx;
+          movedAt = quietSince = Date.now();
+          press();
+        });
+      });
+    }
+
+    // An arrow moved the page from slide `cur`, where the deck's own number
+    // was another (`own.at`): did the deck go on from the slide that showed,
+    // or from its number? The first slide on a smooth scroll's way does not
+    // tell, so `then` gets the last one, and whether the deck counts. Two
+    // slides past the next one say it before the scroll ends.
+    function whichWay(cur, way, then) {
+      var next = Math.max(0, Math.min(count - 1, own.at + way));
+      var round = (own.at + way + count) % count;
+      var past = function (idx) {
+        return (idx - cur) * way > 2 && (next - idx) * way >= 0;
+      };
+      waitRest(slides()[target], function (idx) {
+        return move.over || past(idx);
+      }, function (idx) {
+        var counts = !move.over && idx !== cur + way && (past(idx) || idx === next || idx === round);
+        own.at = move.over ? null : past(idx) ? next : idx;
+        then(idx, counts);
+      });
+    }
 
     function press() {
       var cur = activeIndex();
@@ -694,7 +778,23 @@
       };
       left--;
       pressAndWait(arrow ? (target > cur ? 'ArrowRight' : 'ArrowLeft') : edge, limit, function (idx, did) {
+        if (!arrow || idx === cur || own.at === cur || own.at === null || counted) {
+          landed(idx, did);
+          return;
+        }
+        whichWay(cur, target > cur ? 1 : -1, function (at, counts) {
+          if (counts) {
+            own.counts = hears = keyed.hears = true;
+            recount();
+          } else {
+            landed(at, did);
+          }
+        });
+      });
+
+      function landed(idx, did) {
         var moved = idx !== cur;
+        if (moved && !move.over) own.at = idx;
         keyed.tried[kind] = true;
         if (moved) {
           hears = keyed.hears = true;
@@ -718,7 +818,7 @@
         } else {
           pressed(idx, moved, did, kind, alone);
         }
-      });
+      }
     }
 
     // Goes on from a press that left the deck on `idx`.
@@ -938,6 +1038,7 @@
     var list = slides();
     if (!list.length || !looksLikeDeck(list)) return;
     deckAnnounced = true;
+    own.at = activeIndex(list);
     post('od:deck-ready', {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: ['absolute-navigation', 'state-events'],
