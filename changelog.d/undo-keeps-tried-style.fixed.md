@@ -1,1 +1,1 @@
-- Keep a style you are trying when you press Undo or Redo twice in a row in the edit panel.
+- Keep a style you are trying when you press Undo or Redo twice in a row in the edit panel (#688).
