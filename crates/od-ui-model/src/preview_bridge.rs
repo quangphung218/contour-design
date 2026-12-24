@@ -521,6 +521,13 @@ pub fn text_start(selector: &str) -> Value {
     json!({ "type": "od:text-start", "selector": selector })
 }
 
+/// Host → bridge: the source has no element at `selector`, the one last
+/// inspected (#692), so its text is not typed in.
+#[must_use]
+pub fn not_in_source(selector: &str) -> Value {
+    json!({ "type": "od:not-in-source", "selector": selector })
+}
+
 /// Host → bridge: show `text` in `selector`, which the host writes to the
 /// source from its panel; answered by `od:text-prints`.
 #[must_use]

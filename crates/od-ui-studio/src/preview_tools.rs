@@ -19,7 +19,7 @@ use crate::preview_bridge::{
 use crate::sketch_model::{History, Pen, Stroke};
 use leptos::prelude::*;
 use od_contracts::{
-    ContentEncoding, DeliverableResponse, DeliverableValidation, ElementPlace, FileKind,
+    ContentEncoding, DeliverableResponse, DeliverableValidation, ElementPlace, ErrorCode, FileKind,
     FileResponse, FollowedPlace, HeldPlace, LintFinding, LintResponse, LintSeverity, SourceEdit,
     SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
     WriteFileRequest,
@@ -253,7 +253,18 @@ pub struct FailedText {
     pub place: Option<ElementPlace>,
     /// What failed, in the user's words.
     pub message: String,
+    /// The source does not have the element (#692): Try again cannot help.
+    pub not_in_source: bool,
     pub around: Around,
+}
+
+/// Why a text edit was not written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Refused {
+    /// In the user's words.
+    why: String,
+    /// See [`FailedText::not_in_source`].
+    not_in_source: bool,
 }
 
 impl FailedText {
@@ -285,8 +296,40 @@ fn source_text(
         .map_or_else(|| (e.before.clone(), None), |f| (f.before.clone(), f.place))
 }
 
-/// Where an element is in the source, once read; None inside: not known.
-type MarkedPlace = Rc<Cell<Option<ElementPlace>>>;
+/// Where the source the frame shows has an element.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Found {
+    /// Not read, or the file is not that source any more: nothing is known.
+    #[default]
+    Unknown,
+    At(ElementPlace),
+    /// That source does not have it (#692).
+    NotInSource,
+}
+
+impl Found {
+    fn place(self) -> Option<ElementPlace> {
+        match self {
+            Self::At(place) => Some(place),
+            Self::Unknown | Self::NotInSource => None,
+        }
+    }
+}
+
+/// What the source says of an element, once read.
+type MarkedPlace = Rc<Cell<Found>>;
+
+/// The daemon's refusal of a write to an element known to be missing from
+/// the source: not sent, as another element may have its path by then.
+fn refused_unsent() -> api::HttpError {
+    api::HttpError {
+        status: 409,
+        code: Some(ErrorCode::ElementNotInSource),
+        message: String::new(),
+        request_id: None,
+        params: BTreeMap::new(),
+    }
+}
 
 /// The element a text is typed in: where it was in the source when the
 /// typing began. The page stays as it is while a text is typed, so its path
@@ -302,17 +345,19 @@ const MARKS: usize = 16;
 
 /// Where `selector` of `file` is in the source, if that is still the source
 /// `page` (the one the frame shows).
-async fn read_place(base: &str, page: &str, file: &str, selector: &str) -> Option<ElementPlace> {
+async fn read_place(base: &str, page: &str, file: &str, selector: &str) -> Found {
     let req = SourceElementRequest {
         file: file.to_owned(),
         selector: selector.to_owned(),
         page: Some(page.to_owned()),
         ..SourceElementRequest::default()
     };
-    api::post::<_, SourceElementResponse>(&format!("{base}/source-element"), &req)
-        .await
-        .ok()?
-        .place
+    let path = format!("{base}/source-element");
+    match api::post::<_, SourceElementResponse>(&path, &req).await {
+        Ok(el) => el.place.map_or(Found::Unknown, Found::At),
+        Err(e) if super::manual_edit::not_in_source(&e) => Found::NotInSource,
+        Err(_) => Found::Unknown,
+    }
 }
 
 /// What the source says of the elements with a style tried, before the
@@ -381,14 +426,14 @@ impl Placed {
     }
 }
 
-/// Keeps `edits` of `file` that failed with `message`, in place of what
+/// Keeps `edits` of `file` that `refused` says failed, in place of what
 /// failed before on the same elements.
 fn keep_failed(
     failed: &mut Vec<FailedText>,
     file: &str,
     edits: &[SourceEdit],
     around: &Around,
-    message: &str,
+    refused: &Refused,
 ) {
     for e in edits {
         let Some(text) = &e.text else { continue };
@@ -399,10 +444,28 @@ fn keep_failed(
             before: e.expect_text.clone().unwrap_or_default(),
             text: text.clone(),
             place: e.expect_place,
-            message: message.to_owned(),
+            message: refused.why.clone(),
+            not_in_source: refused.not_in_source,
             around: around.clone(),
         });
     }
+}
+
+/// The failed edits of `file` that Try again writes, in one request: not
+/// those the source has no element for, which would be refused again, and
+/// the others with them.
+fn retried(failed: &[FailedText], file: &str) -> (Vec<SourceEdit>, Around) {
+    let mut around = Around::default();
+    let edits = failed
+        .iter()
+        .filter(|f| f.file == file && !f.not_in_source)
+        .map(|f| {
+            around.before.extend(f.around.before.iter().cloned());
+            around.after.extend(f.around.after.iter().cloned());
+            f.edit()
+        })
+        .collect();
+    (edits, around)
 }
 
 /// Drops the failed edits of `file` that `edits` wrote.
@@ -419,7 +482,7 @@ fn after_text_save(
     active: Option<&str>,
     req: &SourceEditRequest,
     around: &Around,
-    res: Result<(String, u32), String>,
+    res: Result<(String, u32), Refused>,
 ) {
     let shown = active == Some(req.file.as_str());
     match res {
@@ -437,12 +500,12 @@ fn after_text_save(
                 .update(|list| drop_written(list, &req.file, &req.edits));
             tools.saved(&path, version);
         }
-        Err(message) => {
+        Err(refused) => {
             tools.change_overrides(&req.file, shown, |list| reprint(list, &around.before));
             // One line says it, with Try again: not also the status line.
             tools
                 .failed_text
-                .update(|list| keep_failed(list, &req.file, &req.edits, around, &message));
+                .update(|list| keep_failed(list, &req.file, &req.edits, around, &refused));
         }
     }
 }
@@ -535,6 +598,12 @@ impl Tools {
         if same_paths && !r.tag.is_empty() && self.page.with_value(|page| *page == r.tag_before) {
             self.page.set_value(r.tag.clone());
         }
+    }
+
+    /// The tag of the source the frame shows, once its key came; none with
+    /// the Studio gone.
+    pub(super) fn shown_page(self) -> Option<String> {
+        self.page.try_get_value().filter(|page| !page.is_empty())
     }
 
     /// The source says where `selector` is: the styles tried on it before
@@ -940,18 +1009,23 @@ async fn write_early_text(
                 .unwrap_or_else(|| (e.before.clone(), None));
             // Typed before the page's tag was known: its place is the one in
             // the source that page shows, or not known.
-            let place = match place {
-                Some(place) => Some(place),
+            let found = match place {
+                Some(place) => Found::At(place),
                 None => read_place(base, &page, &file, &e.selector).await,
             };
             let req = SourceEditRequest {
                 held: ctx.held_places(&file),
                 file,
-                edits: vec![text_edit(&e, before, place)],
+                edits: vec![text_edit(&e, before, found.place())],
                 label: Some(label.to_owned()),
                 claim: Vec::new(),
+                page: Some(page.clone()),
             };
-            let res = api::post::<_, SourceEditResponse>(&path, &req).await;
+            let res = if found == Found::NotInSource {
+                Err(refused_unsent())
+            } else {
+                api::post::<_, SourceEditResponse>(&path, &req).await
+            };
             if let Ok(r) = &res {
                 if r.tag_before == page {
                     page.clone_from(&r.tag);
@@ -1326,7 +1400,7 @@ impl StudioCtx {
         });
         tools.marks.with_value(|marks| {
             let here = marks.iter().filter(|m| m.file == file);
-            held.extend(here.map(|m| (m.selector.clone(), m.place.get())));
+            held.extend(here.map(|m| (m.selector.clone(), m.place.get().place())));
         });
         let mut out: Vec<HeldPlace> = Vec::new();
         for (selector, place) in held {
@@ -1368,9 +1442,12 @@ impl StudioCtx {
         }
         tools.marks.with_value(|marks| {
             for m in marks.iter().filter(|m| m.file == file) {
-                let mut place = m.place.get();
+                let mut place = m.place.get().place();
+                if place.is_none() {
+                    continue;
+                }
                 mm::follow_place(moves, &m.selector, &mut place);
-                m.place.set(place);
+                m.place.set(place.map_or(Found::Unknown, Found::At));
             }
         });
     }
@@ -1382,7 +1459,8 @@ impl StudioCtx {
         let tools = self.tools;
         // The panel read it at the first click of the double one, if it had
         // the time; a write of the file since then changes nothing to that.
-        let place: MarkedPlace = Rc::new(Cell::new(tools.manual.place_of(&selector)));
+        let known = tools.manual.place_of(&selector);
+        let place: MarkedPlace = Rc::new(Cell::new(known.map_or(Found::Unknown, Found::At)));
         tools.marks.update_value(|marks| {
             marks.retain(|m| !(m.file == file && m.selector == selector));
             if marks.len() == MARKS {
@@ -1400,9 +1478,10 @@ impl StudioCtx {
             turn.ready().await;
             // `None`: the Studio is gone.
             if let Some(page) = tools.page.try_get_value()
-                && let Some(read) = read_place(&base, &page, &file, &selector).await
+                && let read = read_place(&base, &page, &file, &selector).await
+                && read != Found::Unknown
             {
-                place.set(Some(read));
+                place.set(read);
             }
             drop(turn);
         };
@@ -1472,9 +1551,12 @@ impl StudioCtx {
                 }
             }
             // An image, or a box of other elements: Content has the fields,
-            // or says where its markup is.
+            // or says where its markup is. One the source does not have has
+            // no fields: the panel says so already.
             BridgeMsg::TextRefused => {
-                if tools.tool.get_untracked() == Some(Tool::Edit) {
+                if tools.tool.get_untracked() == Some(Tool::Edit)
+                    && !tools.manual.picked_not_in_source()
+                {
                     tools.manual.tab.set(super::manual_edit::Tab::Content);
                 }
             }
@@ -1759,34 +1841,36 @@ impl StudioCtx {
     }
 
     /// Writes the shown file's text edits that failed again (Try again,
-    /// QA-087).
+    /// QA-087): those of [`retried`].
     pub fn retry_text_edits(self) {
         let Some(file) = self.active_untracked() else {
             return;
         };
-        let mut around = Around::default();
-        let edits: Vec<SourceEdit> = self.tools.failed_text.with_untracked(|list| {
-            list.iter()
-                .filter(|f| f.file == file)
-                .map(|f| {
-                    around.before.extend(f.around.before.iter().cloned());
-                    around.after.extend(f.around.after.iter().cloned());
-                    f.edit()
-                })
-                .collect()
-        });
+        let (edits, around) = self
+            .tools
+            .failed_text
+            .with_untracked(|list| retried(list, &file));
         if !edits.is_empty() {
             self.save_text(file, edits, None, around);
         }
     }
 
-    /// Drops the shown file's text edits that failed: the frame shows the
-    /// source again.
+    /// Drops the shown file's text edits that Try again would write: the
+    /// frame shows the source again.
     pub fn discard_text_edits(self) {
         let file = self.active_untracked();
         self.tools
             .failed_text
-            .update(|list| list.retain(|f| Some(&f.file) != file.as_ref()));
+            .update(|list| list.retain(|f| f.not_in_source || Some(&f.file) != file.as_ref()));
+        self.reload_preview();
+    }
+
+    /// Drops the failed text of `selector` alone, one the source has no
+    /// element for: the frame shows its page again.
+    fn discard_text_of(self, file: &str, selector: &str) {
+        self.tools
+            .failed_text
+            .update(|list| list.retain(|f| !(f.file == file && f.selector == selector)));
         self.reload_preview();
     }
 
@@ -1812,6 +1896,7 @@ impl StudioCtx {
             label: Some(label),
             claim: Vec::new(),
             held: Vec::new(),
+            page: None,
         };
         let path = format!("{}/source-edits", self.base());
         let writes = self.tools.text_writes;
@@ -1821,12 +1906,17 @@ impl StudioCtx {
         // show it only while the Studio is there.
         let work = async move {
             turn.ready().await;
-            if let Some(mark) = mark {
+            let found = mark.map(|mark| mark.get()).unwrap_or_default();
+            if let Some(place) = found.place() {
                 for e in &mut req.edits {
-                    e.expect_place = mark.get();
+                    e.expect_place = Some(place);
                 }
             }
+            if found == Found::NotInSource {
+                return (req, Err(refused_unsent()), turn);
+            }
             req.held = self.held_places(&req.file);
+            req.page = self.tools.shown_page();
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
             (req, res, turn)
         };
@@ -1876,9 +1966,15 @@ impl StudioCtx {
             }
         }
         let ok = res.is_ok();
-        let res = res
-            .map(|r| (r.file.path, r.version.version))
-            .map_err(|e| self.failed_to(T::SaveFailed, &e));
+        let res = res.map(|r| (r.file.path, r.version.version)).map_err(|e| {
+            let not_in_source = super::manual_edit::not_in_source(&e);
+            let why = if not_in_source {
+                t(T::NotByHandText).to_owned()
+            } else {
+                self.failed_to(T::SaveFailed, &e)
+            };
+            Refused { why, not_in_source }
+        });
         after_text_save(self.tools, active.as_deref(), req, around, res);
         if ok {
             self.release_reload();
@@ -2238,23 +2334,51 @@ pub(super) fn ToolStatus(ctx: StudioCtx) -> impl IntoView {
                 <button class="chip-x" title=t(T::Close) aria-label=t(T::Close) on:click=move |_| tools.status.set(None)>{icon(Glyph::Close)}</button>
             </p>
         })}
-        // A text edit not written: the frame keeps the text (QA-087).
+        // A text edit not written: the frame keeps the text (QA-087). The
+        // last one Try again can write, and the last one it cannot (#692):
+        // neither hides the other's buttons.
         {move || {
             let file = ctx.active()?;
-            let (message, text) = tools
-                .failed_text
-                .with(|list| list.iter().rev().find(|f| f.file == file).map(|f| (f.message.clone(), f.text.clone())))?;
-            Some(view! {
-                <p class="tool-status" role="alert" data-testid="text-edit-failed">
-                    {icon(Glyph::Info)}
-                    // With the text: an agent's rewrite may have taken it off
-                    // the page since.
-                    <span class="grow">{message}" "<q class="typed-text">{text}</q></span>
-                    <button class="btn small" data-testid="text-edit-retry" on:click=move |_| ctx.retry_text_edits()>{t(T::TryAgain)}</button>
-                    <button class="btn small ghost" data-testid="text-edit-discard" on:click=move |_| ctx.discard_text_edits()>{t(T::Discard)}</button>
-                </p>
-            })
+            let last = |not_in_source: bool| {
+                tools.failed_text.with(|list| {
+                    list.iter().rev().find(|f| f.file == file && f.not_in_source == not_in_source).cloned()
+                })
+            };
+            let lines = [last(false), last(true)];
+            Some(lines.into_iter().flatten().map(|f| failed_line(ctx, f)).collect_view())
         }}
+    }
+}
+
+/// The line of the text edit `f` that was not written.
+fn failed_line(ctx: StudioCtx, f: FailedText) -> impl IntoView {
+    let (message, text) = (f.message.clone(), f.text.clone());
+    let buttons = if f.not_in_source {
+        let dropped = f.clone();
+        view! {
+            <button class="btn small" data-testid="text-edit-ask-ai" on:click=move |_| {
+                ctx.ask_ai(&super::manual_edit::ask_for_text(&f.file, &f.before, Some(&f.text)));
+                ctx.discard_text_of(&f.file, &f.selector);
+            }>{t(T::AskTheAi)}</button>
+            <button class="btn small ghost" data-testid="text-edit-discard"
+                on:click=move |_| ctx.discard_text_of(&dropped.file, &dropped.selector)>{t(T::Discard)}</button>
+        }
+        .into_any()
+    } else {
+        view! {
+            <button class="btn small" data-testid="text-edit-retry" on:click=move |_| ctx.retry_text_edits()>{t(T::TryAgain)}</button>
+            <button class="btn small ghost" data-testid="text-edit-discard" on:click=move |_| ctx.discard_text_edits()>{t(T::Discard)}</button>
+        }
+        .into_any()
+    };
+    view! {
+        <p class="tool-status" role="alert" data-testid="text-edit-failed">
+            {icon(Glyph::Info)}
+            // With the text: an agent's rewrite may have taken it off the
+            // page since.
+            <span class="grow">{message}" "<q class="typed-text">{text}</q></span>
+            {buttons}
+        </p>
     }
 }
 
@@ -3283,6 +3407,7 @@ mod tests {
                 before: "was".to_owned(),
                 text: "typed".to_owned(),
                 message: "no".to_owned(),
+                not_in_source: false,
                 around: Around::default(),
                 place: None,
             }]);
@@ -3366,8 +3491,7 @@ mod tests {
                     ..SourceEdit::default()
                 }],
                 label: None,
-                claim: Vec::new(),
-                held: Vec::new(),
+                ..SourceEditRequest::default()
             };
             let texts = || {
                 tools
@@ -3379,7 +3503,7 @@ mod tests {
                 ov("h1", "color", "Hello"),
             ]);
             let a = Some("a.html");
-            after_text_save(tools, a, &req("a.html"), &around, Err("no".into()));
+            after_text_save(tools, a, &req("a.html"), &around, Err(no()));
             assert_eq!(texts(), ["Hello world", "Hello"], "refused: as before");
             assert_eq!(
                 tools.failed_text.with_untracked(|f| f[0].around.clone()),
@@ -3389,7 +3513,7 @@ mod tests {
             assert_eq!(texts(), ["Hi world", "Hi"]);
             assert!(tools.failed_text.with_untracked(Vec::is_empty));
             // Another file's answer changes only that file's own.
-            after_text_save(tools, a, &req("b.html"), &around, Err("no".into()));
+            after_text_save(tools, a, &req("b.html"), &around, Err(no()));
             assert_eq!(texts(), ["Hi world", "Hi"]);
         });
     }
@@ -3627,6 +3751,63 @@ mod tests {
         assert!(!keyed(Some("k1"), None));
     }
 
+    /// #692: the text typed in an element the source does not have is kept,
+    /// and known as one that Try again cannot write.
+    #[test]
+    fn a_text_the_source_has_no_element_for_is_kept_as_such() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let tools = Tools::new();
+            let req = |selector: &str| SourceEditRequest {
+                file: "a.html".into(),
+                edits: vec![SourceEdit {
+                    selector: selector.into(),
+                    text: Some("Rose".into()),
+                    expect_text: Some("Lotus".into()),
+                    ..SourceEdit::default()
+                }],
+                ..SourceEditRequest::default()
+            };
+            let made = Refused {
+                why: "by a script".to_owned(),
+                not_in_source: true,
+            };
+            let (a, around) = (Some("a.html"), Around::default());
+            after_text_save(tools, a, &req("h3"), &around, Err(made));
+            after_text_save(tools, a, &req("h1"), &around, Err(no()));
+            let kept = tools.failed_text.with_untracked(|l| {
+                l.iter()
+                    .map(|f| (f.text.clone(), f.message.clone(), f.not_in_source))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                kept,
+                [
+                    ("Rose".to_owned(), "by a script".to_owned(), true),
+                    ("Rose".to_owned(), "no".to_owned(), false),
+                ]
+            );
+            // Try again writes the other alone, though it would be refused
+            // with this one; written, this one stays.
+            let (edits, _) = tools.failed_text.with_untracked(|l| retried(l, "a.html"));
+            assert_eq!(edits.len(), 1);
+            assert_eq!(edits[0].selector, "h1");
+            after_text_save(tools, a, &req("h1"), &around, Ok(("a.html".into(), 2)));
+            assert_eq!(
+                tools.failed_text.with_untracked(|l| l[0].selector.clone()),
+                "h3"
+            );
+        });
+    }
+
+    /// A refusal that Try again may get past.
+    fn no() -> Refused {
+        Refused {
+            why: "no".to_owned(),
+            not_in_source: false,
+        }
+    }
+
     #[test]
     fn a_failed_text_edit_is_kept_and_still_expects_the_source_text() {
         let place = Some(at(1, 2, 3));
@@ -3643,7 +3824,7 @@ mod tests {
             "a.html",
             &[edit("h1", "Hello", "New")],
             &Around::default(),
-            "no",
+            &no(),
         );
         // Style edits carry no text: nothing to keep.
         keep_failed(
@@ -3651,7 +3832,7 @@ mod tests {
             "a.html",
             &[SourceEdit::default()],
             &Around::default(),
-            "no",
+            &no(),
         );
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].edit(), edit("h1", "Hello", "New"));
@@ -3686,14 +3867,14 @@ mod tests {
             "a.html",
             &[edit("h1", "Hello", "Newer")],
             &Around::default(),
-            "again",
+            &no(),
         );
         keep_failed(
             &mut failed,
             "a.html",
             &[edit("p", "Lead", "L2")],
             &Around::default(),
-            "again",
+            &no(),
         );
         assert_eq!(failed.len(), 2);
         assert_eq!(failed[0].edit(), edit("h1", "Hello", "Newer"));

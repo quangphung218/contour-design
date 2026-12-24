@@ -223,6 +223,33 @@ pub(crate) fn patch_err(err: PatchError) -> ApiErr {
     }
 }
 
+/// [`patch_err`] of an element the preview shows. One the source does not
+/// have gets a code of its own (#692), unless it `was_there`, or may have
+/// been: then the file changed since, as for the other refusals.
+pub(crate) fn element_err(err: PatchError, was_there: bool) -> ApiErr {
+    match err {
+        PatchError::NotFound(_) if !was_there => ApiErr::new(
+            StatusCode::CONFLICT,
+            ErrorCode::ElementNotInSource,
+            err.to_string(),
+        ),
+        _ => patch_err(err),
+    }
+}
+
+/// Whether the source may have had the element `err` misses when its edit
+/// began: the app read its place there, or `html` is not the page it shows.
+fn was_there(err: &PatchError, html: &str, req: &SourceEditRequest) -> bool {
+    let other_page = || {
+        req.page
+            .as_ref()
+            .is_some_and(|page| *page != cas::tag_of(html.as_bytes()))
+    };
+    matches!(err, PatchError::NotFound(at)
+        if req.edits.iter().any(|e| e.expect_place.is_some() && e.selector.trim() == at)
+            || other_page())
+}
+
 async fn source_edits(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -261,7 +288,10 @@ async fn source_edits(
             // Run again on the page an agent wrote meanwhile: only the last
             // run decides whether the page may be written.
             made.set(false);
-            let out = apply_edits(html, &req.edits).map_err(patch_err)?;
+            let out = apply_edits(html, &req.edits).map_err(|e| {
+                let there = was_there(&e, html, &req);
+                element_err(e, there)
+            })?;
             // Before the page is written, and the page only once they are
             // marked: an unmarked hold goes back to the draft at the next
             // start, so a mark that fails writes no page (`made` stays

@@ -91,6 +91,12 @@ pub enum ErrorCode {
     /// run went at the same time), `state` (already undone, not undone),
     /// `none` (no checkpoint taken), `linked` (its folder is a link) (#525).
     TurnNotUndoable,
+    /// The page's source has no element where the preview shows this one
+    /// (a script of the page makes it, or the browser reads the markup
+    /// another way), so no edit by hand can be written (#692). Said only of
+    /// the source the preview shows; an element that went out of the file
+    /// since is a [`Self::Conflict`].
+    ElementNotInSource,
     /// A design system with no tokens to export (no `tokens.css`, or one
     /// without a custom property).
     NoTokens,

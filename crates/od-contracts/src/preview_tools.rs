@@ -245,6 +245,11 @@ pub struct SourceEditRequest {
     /// take them for others ([`SourceEditResponse::followed`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<HeldPlace>,
+    /// The tag of the source the preview shows, as in
+    /// [`SourceElementRequest::page`]. It decides nothing but why an element
+    /// is missing: the source never had it, or the file changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// The file after the edits, and the manual version that records them.

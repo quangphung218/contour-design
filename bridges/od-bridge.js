@@ -2682,10 +2682,13 @@
     return (el.textContent || '').trim().length > 0;
   }
 
+  var inspectedAt = null; // the last `od:inspect-result`: { selector, el }
+
   // `text`: Find's match, as for `mark`; an element without it is missing.
   function inspectResult(selector, text) {
     var el = find(selector);
     if (el && text != null && !holdsMatch(el, text)) el = null;
+    inspectedAt = { selector: selector, el: el };
     if (!el) {
       postKeyed({ type: 'od:inspect-result', key: EDIT_KEY, selector: selector, missing: true });
       return;
@@ -2851,9 +2854,25 @@
     reportTyping();
   }
 
-  // `false` when `el` holds no text of its own alone.
+  // Elements the host found no source for (#692), such as those a script of
+  // the page made. By node, not by path: another may take the path later.
+  var notInSource = new WeakSet();
+
+  // The host's answer to the last inspect: it is about the element inspected
+  // then, if that is still the one at the path (a script may have put
+  // another before it meanwhile). It ends a text edit just started there,
+  // unless the text was changed: that is the user's, and the host keeps it.
+  function markNotInSource(selector) {
+    var el = find(selector);
+    if (!el || !inspectedAt || inspectedAt.selector !== selector || inspectedAt.el !== el) return;
+    notInSource.add(el);
+    if (editing && editing.el === el && (el.textContent || '') === editing.before) finishEdit();
+  }
+
+  // `false` when `el` holds no text of its own alone, or its text is not in
+  // the source.
   function startEdit(el) {
-    if (!editMode || !isTextOnly(el)) return false;
+    if (!editMode || !isTextOnly(el) || notInSource.has(el)) return false;
     if (editing && editing.el === el) return true;
     finishEdit();
     editing = {
@@ -3336,6 +3355,9 @@
         break;
       case 'od:text-start':
         if (!startEdit(find(String(data.selector || '')))) post('od:text-refused', {});
+        break;
+      case 'od:not-in-source':
+        markNotInSource(String(data.selector || ''));
         break;
       case 'od:text-set':
         setText(String(data.selector || ''), data.text);

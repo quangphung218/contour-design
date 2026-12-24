@@ -31,6 +31,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:inspect-extract` | | Replies `od:inspect-overrides` |
 | `od:edit-mode` | `enabled`, `doc` | Edit mode on or off for the host's file `doc`; off, it ends a text being typed |
 | `od:text-start` | `selector` | Types in the element's text, as a double-click on it does |
+| `od:not-in-source` | `selector` | The source does not have the element last inspected (a script of the page made it, for example): its text is not typed in; a text edit just started in it ends, unless the text changed |
 | `od:text-set` | `selector`, `text` | Shows a text the host writes to the source; replies `od:text-prints` |
 | `od:palette` | `id`: `coral` `electric` `acid-forest` `risograph` `mono-noir`, or `null` | Recolors the page, or restores it; replies `od:palette-state` |
 | `od:tweaks-request` | | Replies `od:tweaks` |
@@ -59,7 +60,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:text-edit` | `key`, `selector`, `odId`, `tag`, `before`, `text`, `doc`, `printsBefore`, `prints` | A text edit ended (Enter, Esc or blur) and changed the text; `prints`: `[{selector, text}]` of the overridden elements around it |
 | `od:text-typing` | `key`, `active`, `selector`, `before`, `text`, `doc` | A text edit started, changed or ended (`active: false`) |
 | `od:text-prints` | `key`, `prints` | After `od:text-set` |
-| `od:text-refused` | | A double-click, or Enter, on an element that is not text alone |
+| `od:text-refused` | | A double-click, or Enter, on an element that is not text alone, or that `od:not-in-source` named |
 | `od:edit-esc` | | Escape pressed in edit mode with no text being typed |
 | `od:palette-state` | `id` (or `null`) | After `od:palette` |
 | `od:tweaks` | `tweaks`: the valid declared tweaks (may be empty) | Each document load, and after `od:tweaks-request` |

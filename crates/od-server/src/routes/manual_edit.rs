@@ -5,7 +5,7 @@
 //! - `POST /api/projects/:id/source-element`: one element as the source has
 //!   it (attributes in order, its exact HTML, its text), for the panel.
 
-use super::preview_tools::{blocking, patch_err};
+use super::preview_tools::{blocking, element_err};
 use crate::error::{ApiErr, ApiJson, ApiResult};
 use crate::state::AppState;
 use axum::Router;
@@ -31,17 +31,19 @@ async fn source_element(
         let (_, bytes) = s.read_file(&id, &req.file)?;
         let html = std::str::from_utf8(&bytes)
             .map_err(|_| ApiErr::bad_request("HTML file is not valid UTF-8"))?;
+        // A path of another page than this file: nothing says the element
+        // was not in the source that page shows.
+        let other_page = req
+            .page
+            .is_some_and(|page| page != crate::cas::tag_of(&bytes));
         let mut element = read_element(
             html,
             &req.selector,
             req.expect_tag.as_deref(),
             req.expect_text.as_deref(),
         )
-        .map_err(patch_err)?;
-        if req
-            .page
-            .is_some_and(|page| page != crate::cas::tag_of(&bytes))
-        {
+        .map_err(|e| element_err(e, other_page))?;
+        if other_page {
             element.place = None;
         }
         Ok(element)

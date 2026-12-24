@@ -12,6 +12,9 @@
 //   switch, and are written in one step;
 // - the keyboard does it all, and Esc goes back one step at a time;
 // - the mode off, the page works as before;
+// - a text a script of the page makes says so at the first click and is not
+//   typed in; one typed before that was known is kept, with no Try again
+//   (#692); the 14 properties have plain names (#696);
 // - in the smallest window the panel lies beside the page, and no text of it
 //   is cut (vi, en), light and dark.
 //
@@ -74,6 +77,29 @@ body{margin:0;font:40px system-ui}.slide{display:none;width:100vw;height:100vh}.
 </style></head><body>
 <section class="slide active"><h1>Slide one</h1></section><section class="slide"><h1>Slide two</h1></section>
 </body></html>`;
+/** Cards a script makes (#692) beside texts of the source: two alike, one a
+ * script changes, one that says what a made one says; and a page made whole
+ * by a script a moment later, as React does. */
+const MADE = `<!doctype html><html><head><meta charset="utf-8"><style>
+body{font:18px system-ui;margin:24px;background:#fff;color:#111}h3,p{margin:6px 0}
+</style></head><body>
+<h1 id="shop">Shop</h1>
+<p class="price">10 USD</p><p class="price">10 USD</p>
+<p id="changed">Old words</p>
+<h3 id="same">Lotus</h3>
+<div id="m"></div><div id="root"></div>
+<script>
+document.getElementById('m').innerHTML = ['Lotus', 'Jasmine'].map(function (x) {
+  return '<div class="card"><h3>' + x + '</h3><p class="made">10 USD</p><img class="shot" width="30" height="20" alt=""></div>';
+}).join('');
+document.getElementById('changed').textContent = 'New words';
+setTimeout(function () {
+  var b = document.createElement('button');
+  b.id = 'add';
+  b.textContent = 'Add';
+  document.getElementById('root').appendChild(b);
+}, 50);
+</script></body></html>`;
 /** Cards alike but for their number: a price and a link in each. */
 const cards = (...list) => `<!doctype html><html><head><meta charset="utf-8"><style>body{font:18px system-ui;margin:24px;background:#fff}section{padding:12px}</style></head><body>
 ${list.map((n) => `<section class="c${n}"><h2>Card ${n}</h2><p><a href="card${n}.html">Learn more</a></p><p class="price">10 USD</p></section>`).join('\n')}
@@ -992,6 +1018,255 @@ const CASES = {
   },
 };
 
+/** What may go wrong around it: the page moves while the source is read, the
+ * file changes, another text failed too, the chat is not on screen. */
+async function madeAtTheEdges(s, at, said, say) {
+  const reads = /\/source-element$/;
+  const load = async (title) => {
+    await s.pick('#shop', 'h1');
+    s.write('index.html', MADE.replace('Shop', title));
+    await s.frame.locator('#shop', { hasText: title }).waitFor();
+    await s.frame.locator('#add').waitFor();
+    await sleep(400); // its key claimed
+  };
+  // Another element is at the path for a moment when the answer comes: it is
+  // not taken for the one asked about.
+  await load('Moving');
+  await s.frame.locator('body').evaluate((b) => b.insertAdjacentHTML('beforeend', '<p id="extra">Extra</p>'));
+  const read = await s.hold(reads);
+  await s.frame.locator('#extra').click();
+  await read.sent();
+  await s.frame.locator('body').evaluate((b) => b.insertAdjacentHTML('afterbegin', '<p id="first">First</p>'));
+  read.release();
+  await said.waitFor();
+  await sleep(200);
+  await s.frame.locator('#first').evaluate((e) => e.remove());
+  await s.retype('#changed');
+  await s.page.keyboard.press('Escape');
+  // An agent takes out the element being typed in before the source was
+  // read: the file changed, so it is said as before, with Try again.
+  await load('Agent');
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  await s.page.route(reads, async (route) => { await gate; await route.fallback(); });
+  await s.retype('#same');
+  await s.page.keyboard.type('Mine');
+  s.write('index.html', MADE.replace('Shop', 'Agent').replace('<h3 id="same">Lotus</h3>', ''));
+  await sleep(500); // the watcher told
+  release();
+  await s.page.keyboard.press('Enter');
+  await s.id('text-edit-failed').getByText('Mine').waitFor();
+  assert.equal(await s.id('text-edit-retry').count(), 1, `${at}: no Try again`);
+  assert.equal(await s.id('text-edit-ask-ai').count(), 0, `${at}: taken for a text of the script`);
+  await s.page.unroute(reads);
+  await s.id('text-edit-discard').click();
+  await s.frame.locator('#same').waitFor({ state: 'detached' });
+  // Two texts not written, one that Try again can write.
+  await load('Two');
+  await s.page.route(/\/source-edits$/, (route) => route.abort(), { times: 1 });
+  await s.retype('#shop');
+  await s.page.keyboard.type('Two shops');
+  await s.page.keyboard.press('Enter');
+  await s.id('text-edit-retry').waitFor();
+  const late = await s.hold(reads);
+  await s.frame.locator('.card:nth-of-type(1) h3').dblclick();
+  await s.typing('.card:nth-of-type(1) h3');
+  await s.page.keyboard.type('Rose');
+  late.release();
+  await said.waitFor();
+  await sleep(300);
+  // Known by now: nothing is sent, as another element may take its path.
+  let sent = 0;
+  const count = (r) => { if (/\/source-edits$/.test(r.url())) sent += 1; };
+  s.page.on('request', count);
+  await s.page.keyboard.press('Enter');
+  await s.id('text-edit-ask-ai').waitFor();
+  assert.equal(sent, 0, `${at}: a write was sent for it`);
+  await s.id('text-edit-retry').click();
+  await s.has('>Two shops</h1>');
+  await s.id('text-edit-retry').waitFor({ state: 'detached' });
+  await s.id('text-edit-failed').getByText('Rose').waitFor();
+  await s.id('text-edit-discard').click();
+  await s.id('text-edit-failed').waitFor({ state: 'detached' });
+  await s.frame.locator('.card:nth-of-type(1) h3', { hasText: 'Lotus' }).waitFor();
+  await sleep(400);
+  // Typed before the page's key came, and the file left: the same.
+  await s.open('other.html');
+  await s.frame.locator('#other').waitFor();
+  sent = 0;
+  const key = await s.hold(/\/edit-keys\//);
+  await s.open('index.html');
+  await key.sent();
+  await s.retype('.card:nth-of-type(1) h3');
+  await s.page.keyboard.type('Early');
+  await s.open('other.html');
+  await s.frame.locator('#other').waitFor();
+  await sleep(300);
+  key.release();
+  await sleep(500);
+  await s.open('index.html');
+  await s.frame.locator('#add').waitFor();
+  await s.id('text-edit-failed').getByText('Early').waitFor();
+  assert.equal(await s.id('text-edit-ask-ai').count(), 1, `${at}: early, no way on`);
+  assert.equal(sent, 0, `${at}: early, a write was sent for it`);
+  s.page.off('request', count);
+  await s.id('text-edit-discard').click();
+  await s.id('text-edit-failed').waitFor({ state: 'detached' });
+  await sleep(400); // its key claimed
+  // The chat folded, or behind the preview: asking shows it.
+  const asks = async (label) => {
+    await s.frame.locator('.card:nth-of-type(1) h3').click();
+    await said.waitFor();
+    assert.ok(!(await s.id('composer').isVisible()), `${at} ${label}: the chat is on screen`);
+    await s.id('manual-ask-ai').click();
+    await until(async () => (await s.focus()) === 'composer', `${at} ${label}: the focus on the composer`);
+    assert.equal((await s.id('composer').inputValue()).trim(), say.to, `${at} ${label}`);
+    await s.id('composer').fill('');
+  };
+  await s.id('conversation-menu').click();
+  await s.id('collapse-chat').click();
+  await s.id('show-chat').waitFor();
+  await asks('folded');
+  await s.page.setViewportSize({ width: 440, height: 800 });
+  await s.id('pane-preview').click();
+  await asks('phone');
+}
+
+/** A text the page's script makes (#692), in the language of the app. */
+async function made(browser, name) {
+  const SAY = {
+    vi: { text: 'Chữ này không sửa tay được.', element: 'Phần tử này không sửa tay được.', ask: 'Nhờ AI sửa', to: 'Trong index.html, đổi chữ “Lotus” thành:', typed: 'Trong index.html, đổi chữ “Jasmine” thành “Rose tea”.' },
+    en: { text: 'This text cannot be edited by hand.', element: 'This element cannot be edited by hand.', ask: 'Ask the AI', to: 'In index.html, change the text “Lotus” to:', typed: 'In index.html, change the text “Jasmine” to “Rose tea”.' },
+  };
+  for (const locale of ['vi', 'en']) {
+    await config({ locale });
+    const say = SAY[locale];
+    const s = await studio(browser);
+    const at = `${name} ${locale}`;
+    const typing = () => s.frame.locator('[contenteditable]').count();
+    const said = s.id('manual-not-in-source');
+    const lotus = '.card:nth-of-type(1) h3';
+    const jasmine = '.card:nth-of-type(2) h3';
+    /** Picked, and said why no hand edit. */
+    const refused = async (selector, words) => {
+      await s.frame.locator(selector).click();
+      await said.getByText(words, { exact: true }).waitFor();
+      assert.equal(await s.id('manual-element').count(), 0, `${at}: ${selector} has fields`);
+      assert.ok(await s.id('manual-delete').isDisabled(), `${at}: ${selector} can be deleted`);
+      assert.ok(await s.seenOnScreen('manual-ask-ai'), `${at}: the button is out of view`);
+    };
+    s.write('index.html', MADE);
+    await s.frame.locator('#add').waitFor();
+    await sleep(400); // its key claimed
+    await s.edit();
+    // One click: said at once, with nothing of the daemon's English.
+    await refused(lotus, say.text);
+    assert.equal((await said.innerText()).replace(/\s+/g, ' ').trim(), `${say.text} ${say.ask}`, at);
+    await s.page.screenshot({ path: `${OUT}edit-not-in-source-${name}-${locale}.png` });
+    // Neither a double-click, Enter, nor a layer types in it. The source is
+    // asked again at each click: its answer waits here, as it would close
+    // what should not have opened.
+    let answer;
+    const answered = new Promise((r) => { answer = r; });
+    const again = /\/source-element$/;
+    await s.page.route(again, async (route) => { await answered; await route.fallback(); });
+    const shut = async (how) => {
+      await sleep(300);
+      assert.equal(await typing(), 0, `${at}: ${how} types in a text of the script`);
+    };
+    await s.frame.locator(lotus).dblclick();
+    await shut('a double-click');
+    await s.page.keyboard.press('Enter');
+    await shut('Enter');
+    await s.id('manual-layers-toggle').click();
+    await s.page.locator('[data-testid="manual-layer"].selected').dblclick();
+    await shut('a layer');
+    answer();
+    await s.id('manual-layers-toggle').click();
+    await said.getByText(say.text, { exact: true }).waitFor();
+    await s.page.unroute(again);
+    await refused('#add', say.text);
+    await refused('.card:nth-of-type(2) .shot', say.element);
+    // The next element opens on Style, as ever.
+    await s.pick('#shop', 'h1');
+    assert.equal(await s.id('manual-tab-style').getAttribute('aria-selected'), 'true', `${at}: another tab`);
+    // Asked: in the composer, after what is there, and nothing is sent.
+    await s.id('composer').fill('First this.');
+    await refused(lotus, say.text);
+    await s.id('manual-ask-ai').click();
+    await until(async () => (await s.id('composer').inputValue()).trimEnd() === `First this.\n${say.to}` || s.id('composer').inputValue(), `${at}: the request in the composer`);
+    await until(async () => (await s.focus()) === 'composer', `${at}: the focus on the composer`);
+    await s.id('composer').fill('');
+    // Known too late: closed while nothing is typed.
+    let read = await s.hold(/\/source-element$/);
+    await s.frame.locator(jasmine).dblclick();
+    await s.typing(jasmine);
+    read.release();
+    await until(async () => (await typing()) === 0, `${at}: closed once known`);
+    await said.getByText(say.text, { exact: true }).waitFor();
+    // Something typed: the typing goes on, and the text is kept. In a page
+    // loaded again, which was not told of this text yet.
+    await s.pick('#shop', 'h1');
+    s.write('index.html', MADE.replace('Shop', 'Our shop'));
+    await s.frame.locator('#shop', { hasText: 'Our shop' }).waitFor();
+    await s.frame.locator('#add').waitFor();
+    await sleep(400);
+    read = await s.hold(/\/source-element$/);
+    await s.frame.locator(jasmine).dblclick();
+    await s.typing(jasmine);
+    await s.page.keyboard.type('Rose');
+    read.release();
+    await said.getByText(say.text, { exact: true }).waitFor();
+    await sleep(200);
+    await s.page.keyboard.type(' tea');
+    assert.equal(await s.frame.locator(jasmine).innerText(), 'Rose tea', `${at}: the typing was cut`);
+    const before = s.file();
+    await s.page.keyboard.press('Enter');
+    const failed = s.id('text-edit-failed');
+    await failed.waitFor();
+    assert.equal((await failed.locator('.grow').innerText()).trim(), `${say.text} Rose tea`, at);
+    assert.equal(await s.id('text-edit-retry').count(), 0, `${at}: Try again cannot help`);
+    assert.equal(s.file(), before, `${at}: the file changed`);
+    for (const id of ['text-edit-ask-ai', 'text-edit-discard']) assert.ok(await s.seenOnScreen(id), `${at}: ${id} is out of view`);
+    await s.id('text-edit-ask-ai').click();
+    await until(async () => (await s.id('composer').inputValue()).trim() === say.typed || s.id('composer').inputValue(), `${at}: the text typed in the composer`);
+    await failed.waitFor({ state: 'detached' });
+    await s.frame.locator(jasmine, { hasText: 'Jasmine' }).waitFor();
+    await s.id('composer').fill('');
+    // Of the source: typed in at once, also beside others alike.
+    await sleep(400);
+    await s.retype('.price:nth-of-type(2)');
+    await s.page.keyboard.type('12 USD');
+    await s.page.keyboard.press('Enter');
+    await s.has('<p class="price">10 USD</p><p class="price">12 USD</p>');
+    await s.frame.locator('.price:nth-of-type(2)', { hasText: '12 USD' }).waitFor();
+    await sleep(900);
+    await s.retype('#same');
+    await s.page.keyboard.type('White lotus');
+    await s.page.keyboard.press('Enter');
+    await s.has('<h3 id="same">White lotus</h3>');
+    await s.frame.locator('#same', { hasText: 'White lotus' }).waitFor();
+    await sleep(900);
+    // A text of the source that a script changes is not one a script makes.
+    await s.retype('#changed');
+    await s.page.keyboard.press('Escape');
+    assert.equal(await said.count(), 0, `${at}: taken for a text of the script`);
+    // Plain names, in the language; the CSS name is the tooltip's.
+    await s.pick('#shop', 'h1');
+    const names = await s.page.locator('.inspect-row > span:first-child').evaluateAll((l) => l.map((e) => [e.textContent, e.title]));
+    assert.equal(names.length, 14, at);
+    assert.deepEqual([names[0], names[7], names[11]], locale === 'vi'
+      ? [['Màu chữ', 'color'], ['Giãn chữ', 'letter-spacing'], ['Bo góc', 'border-radius']]
+      : [['Text colour', 'color'], ['Letter spacing', 'letter-spacing'], ['Corners', 'border-radius']]);
+    assert.deepEqual(names.filter(([text, css]) => text === css), [], `${at}: a CSS name shown`);
+    if (locale === 'en') await madeAtTheEdges(s, at, said, say);
+    assert.deepEqual(s.errors, [], `${at}: page errors`);
+    log(`${at} made ok`);
+    await s.context.close();
+  }
+  await config({ locale: 'en' });
+}
+
 /** Text cut or spilling out in the edit panel, the hint and the button. */
 const cut = (page) => page.evaluate(() => {
   const out = [];
@@ -1126,6 +1401,12 @@ try {
     for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
       const browser = await engine.launch();
       await small(browser, name).catch((e) => failed.push(`${name} small: ${e.stack}`)).finally(() => browser.close());
+    }
+  }
+  if (!ONLY || ONLY === 'made') {
+    for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
+      const browser = await engine.launch();
+      await made(browser, name).catch((e) => failed.push(`${name} made: ${e.stack}`)).finally(() => browser.close());
     }
   }
   if (!ONLY || ONLY === 'looks') {
