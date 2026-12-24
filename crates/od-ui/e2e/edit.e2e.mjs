@@ -1160,6 +1160,7 @@ const CASES = {
       await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
     });
     await s.retype('#title');
+    await s.picked('h1'); // read: the tab to give the focus to is there
     await s.page.keyboard.type('Not written');
     await s.page.keyboard.press('Enter');
     await until(async () => sent, 'the text sent');
