@@ -149,6 +149,45 @@ async fn a_page_that_opens_a_dialog_is_exported() {
     export(&pages, false).await;
 }
 
+/// A deck's slides are captured in several tabs, and each loads the page:
+/// the dialog of every tab is closed, not only the first one's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deck_that_opens_a_dialog_is_captured_in_every_tab() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let renderer = renderer
+        .with_step_timeout(Duration::from_secs(8))
+        .with_frame_tabs(4);
+    let dir = tempfile::tempdir().unwrap();
+    let slides = r#"<section class="slide"><b></b></section>"#.repeat(12);
+    let mut wrong = Vec::new();
+    for (name, script) in [
+        ("at load", "alert('Welcome')"),
+        ("later", "setTimeout(() => alert('Welcome'), 300)"),
+    ] {
+        let (deck, _) = page(
+            dir.path(),
+            &format!(
+                r#"<!doctype html><style>*{{margin:0}} b{{display:block;width:100px;height:100px;background:rgb(20,160,60)}}
+.slide{{display:none;width:1280px;height:720px;background:#fff}} .slide.active{{display:block}}</style>{slides}
+<script>document.querySelector('.slide').classList.add('active'); {script}</script>"#
+            ),
+        );
+        let slides = renderer.render_slides(&deck, DeckMode::Deck).await;
+        let green = slides.map(|s| {
+            let green: Vec<usize> = s.images.iter().map(|png| count(png, TEA)).collect();
+            (green, s.late)
+        });
+        eprintln!("{name}: {green:?}");
+        if !matches!(&green, Ok((g, false)) if *g == [10_000; 12]) {
+            wrong.push((name, green.map_err(|e| e.to_string())));
+        }
+    }
+    renderer.close_browsers().await;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A page lost during the wait, for whatever reason, is loaded again and
 /// exported as it is then, with a word that some may be missing. Nothing the
 /// gate sees takes these away.
