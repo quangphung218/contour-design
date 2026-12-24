@@ -1,0 +1,2 @@
+- Save the text typed in Edit mode when you leave it at once while the app is busy.
+- Keep the keyboard focus on Undo in the edit panel when the page loads again meanwhile.

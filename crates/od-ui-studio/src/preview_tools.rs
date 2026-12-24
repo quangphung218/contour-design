@@ -110,6 +110,12 @@ pub struct Tools {
     /// Where the elements whose text was typed in the page were when the
     /// typing began ([`Mark`]).
     marks: StoredValue<Vec<Mark>, LocalStorage>,
+    /// Edit mode was on in that load: a text of it is the user's, though the
+    /// mode went off before the app read the bridge's messages.
+    edited: StoredValue<bool>,
+    /// The load the frame showed before, while its last texts are not read
+    /// yet ([`StudioCtx::page_left`]).
+    left: StoredValue<Option<EditKeyResponse>>,
     /// Text edits the bridge sent before that key came back: written once
     /// it does, so typing right after a reload is not lost. One list per
     /// load, shared with the task that asks for its key: that task writes
@@ -534,6 +540,8 @@ impl Tools {
             claimed_kid: StoredValue::new(String::new()),
             edit_key: StoredValue::new(None),
             page: StoredValue::new(String::new()),
+            edited: StoredValue::new(false),
+            left: StoredValue::new(None),
             marks: StoredValue::new_local(Vec::new()),
             early_text_edits: StoredValue::new_local(EarlyEdits::default()),
             typing_early: StoredValue::new_local(EarlyEdits::default()),
@@ -556,10 +564,27 @@ impl Tools {
         let part = || (js_sys::Math::random() * f64::from(u32::MAX)) as u32;
         let kid = format!("load-{:08x}{:08x}{:08x}", part(), part(), part());
         self.frame_kid.set_value(kid.clone());
+        self.left.set_value(self.take_load());
         self.edit_key.set_value(None);
         self.page.set_value(String::new());
         self.early_text_edits.set_value(EarlyEdits::default());
         kid
+    }
+
+    /// The load shown, if it has its key and a text could be typed in it.
+    /// Once: its last texts are read one time.
+    fn take_load(self) -> Option<EditKeyResponse> {
+        let edited = self.edited.try_update_value(std::mem::take)?;
+        let key = self.edit_key.get_value().filter(|_| edited)?;
+        let page = self.page.get_value();
+        Some(EditKeyResponse { key, page })
+    }
+
+    /// Whether the text messages of the load shown are the user's: edit mode
+    /// is on, or was. The press that turns it off can be handled before the
+    /// messages the bridge sent earlier (Chromium runs a press first).
+    fn edits_here(self) -> bool {
+        self.tool.get_untracked() == Some(Tool::Edit) || self.edited.get_value()
     }
 
     /// Resolves once the frame's load has its edit key: a message sent while
@@ -927,24 +952,73 @@ fn same_inspected(a: &Inspected, b: &Inspected) -> bool {
     }
 }
 
-/// A text edit the host should write: from the bridge (keyed), only while
-/// edit mode is on, or was when the text began (`typing`: turning the mode
-/// off ends it), and for the file the bridge was told about.
+/// A text edit the host should write: from the bridge (keyed), only from a
+/// load edit mode is or was on in (`edits`: turning the mode off ends a text
+/// being typed), and for the file the bridge was told about.
 fn accepted_text_edit(
     e: &pb::TextEdit,
-    tool: Option<Tool>,
-    typing: bool,
+    edits: bool,
     active: Option<&str>,
     key: Option<&str>,
 ) -> bool {
-    keyed(e.key.as_deref(), key)
-        && (tool == Some(Tool::Edit) || typing)
-        && active.is_some()
-        && e.doc.as_deref() == active
+    keyed(e.key.as_deref(), key) && edits && active.is_some() && e.doc.as_deref() == active
 }
 
 /// Text edits typed into a load of the frame before its edit key came.
 type EarlyEdits = Rc<RefCell<Vec<pb::TextEdit>>>;
+
+/// How long the app listens for the last texts of a page that went. They
+/// were sent before it went, so they only wait for the app to read them.
+const LATE_TEXT_MS: u32 = 100;
+
+/// The texts of a page that went, from its bridge's messages in order.
+#[derive(Debug, Default)]
+struct LateTexts {
+    /// Being typed.
+    open: Option<pb::TextEdit>,
+    /// Typed to the end.
+    done: Vec<pb::TextEdit>,
+    /// The page's file, if the app knew of a text typed in it: renamed
+    /// meanwhile, the bridge still says its old name.
+    file: Option<String>,
+}
+
+impl LateTexts {
+    /// Reads `msg` if the load with `key` sent it.
+    fn hear(&mut self, msg: &BridgeMsg, key: &str) {
+        match msg {
+            BridgeMsg::TextEdit(e) if keyed(e.key.as_deref(), Some(key)) => {
+                self.open = None;
+                self.done.push(e.clone());
+            }
+            BridgeMsg::TextTyping { active, edit } if keyed(edit.key.as_deref(), Some(key)) => {
+                self.open = active.then(|| edit.clone());
+            }
+            _ => {}
+        }
+    }
+
+    /// After the text `known` to be typed.
+    fn after(known: Option<pb::TextEdit>) -> Self {
+        Self {
+            file: known.as_ref().and_then(|e| e.doc.clone()),
+            open: known,
+            done: Vec::new(),
+        }
+    }
+
+    /// The texts to write.
+    fn texts(self) -> Vec<pb::TextEdit> {
+        let mut out = self.done;
+        out.extend(self.open.filter(|e| e.text != e.before));
+        if self.file.is_some() {
+            for e in &mut out {
+                e.doc.clone_from(&self.file);
+            }
+        }
+        out
+    }
+}
 
 /// The texts `edits` change, for Undo.
 pub(super) fn text_steps(edits: &[SourceEdit]) -> Vec<mm::TextStep> {
@@ -987,6 +1061,7 @@ async fn write_early_text(
     claimed: &EditKeyResponse,
     label: &str,
     early: &EarlyEdits,
+    mark: Option<(String, MarkedPlace)>,
     ctx: StudioCtx,
 ) -> Vec<TextWritten> {
     let failed = ctx.tools.failed_text;
@@ -1007,11 +1082,17 @@ async fn write_early_text(
             let (before, place) = failed
                 .try_with_untracked(|f| source_text(f, &file, &e))
                 .unwrap_or_else(|| (e.before.clone(), None));
-            // Typed before the page's tag was known: its place is the one in
-            // the source that page shows, or not known.
-            let found = match place {
-                Some(place) => Found::At(place),
-                None => read_place(base, &page, &file, &e.selector).await,
+            // Read when the typing began (`mark`). Else its place is the one
+            // in the source that page shows, or not known.
+            let marked = mark
+                .as_ref()
+                .filter(|(selector, _)| *selector == e.selector)
+                .map(|(_, place)| place.get())
+                .filter(|found| *found != Found::Unknown);
+            let found = match (place, marked) {
+                (Some(place), _) => Found::At(place),
+                (None, Some(found)) => found,
+                (None, None) => read_place(base, &page, &file, &e.selector).await,
             };
             let req = SourceEditRequest {
                 held: ctx.held_places(&file),
@@ -1038,7 +1119,7 @@ async fn write_early_text(
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct EditKeyResponse {
     key: String,
     /// The tag of the source the load shows.
@@ -1129,6 +1210,7 @@ impl StudioCtx {
             self.manual_deselect();
         }
         if tool == Some(Tool::Edit) {
+            self.tools.edited.set_value(true);
             self.enter_edit();
         }
         bridge::post_main(&Tool::select_mode(tool, self.comment_mode.get_untracked()));
@@ -1196,6 +1278,7 @@ impl StudioCtx {
         let tools = self.tools;
         if let Some(t @ Tool::Edit) = tools.tool.get_untracked() {
             let doc = self.active_untracked();
+            tools.edited.set_value(true);
             bridge::post_main(&Tool::select_mode(Some(t), false));
             bridge::post_main(&pb::edit_mode(true, doc.as_deref()));
         }
@@ -1270,7 +1353,7 @@ impl StudioCtx {
                     mine.ready().await;
                     turn = Some(mine);
                 }
-                saved = write_early_text(&base, claimed, &label, &early, self).await;
+                saved = write_early_text(&base, claimed, &label, &early, None, self).await;
             }
             // Typed while the ones before were written, or, with no key,
             // edits that cannot be told whose they are: the reload they hold
@@ -1532,9 +1615,8 @@ impl StudioCtx {
                     // Checked now, with the key it brings: the Studio may
                     // be gone by the time the frame's key comes.
                     let active = self.active_untracked();
-                    let tool = tools.tool.get_untracked();
-                    let typing = tools.typing.with_untracked(Option::is_some);
-                    if accepted_text_edit(e, tool, typing, active.as_deref(), e.key.as_deref()) {
+                    let edits = tools.edits_here();
+                    if accepted_text_edit(e, edits, active.as_deref(), e.key.as_deref()) {
                         tools.overrides.update(|list| reprint(list, &e.prints));
                         tools
                             .early_text_edits
@@ -1617,10 +1699,7 @@ impl StudioCtx {
             tools.pressed();
             self.release_reload();
             self.take_waiting_step();
-        } else if tools.tool.get_untracked() == Some(Tool::Edit)
-            && edit.doc.is_some()
-            && edit.doc == self.active_untracked()
-        {
+        } else if tools.edits_here() && edit.doc.is_some() && edit.doc == self.active_untracked() {
             if !sure {
                 tools
                     .typing_early
@@ -1726,9 +1805,9 @@ impl StudioCtx {
         }
     }
 
-    /// The page went while a text was typed in it (another file shown, the
-    /// page loaded itself again): the text is written from what the bridge
-    /// said last.
+    /// The page went while a text was typed in it, and everything it sent is
+    /// read (it loaded itself again), or it does not answer: the text is
+    /// written from what the bridge said last.
     pub(super) fn rescue_typing(self) {
         let tools = self.tools;
         if tools.typing.with_untracked(Option::is_none) {
@@ -1747,6 +1826,69 @@ impl StudioCtx {
                 tools.typing_early.with_value(|l| l.borrow_mut().push(edit));
             }
         }
+        self.take_waiting_step();
+    }
+
+    /// The frame's page went for good (another file, a reload, the Studio
+    /// left): the text typed in it is written, once. The app may have yet to
+    /// read what the bridge sent before, so it reads that first: messages
+    /// already sent still come, from a window that is no frame of the app
+    /// any more. The load's key says whose they are.
+    pub(super) fn page_left(self) {
+        let tools = self.tools;
+        let left = tools.left.try_update_value(Option::take).flatten();
+        let Some(load) = left.or_else(|| tools.take_load()) else {
+            // Its key is on its way, or nothing was typed in it.
+            self.rescue_typing();
+            return;
+        };
+        let known = tools
+            .typing
+            .try_update(|t| t.take_if(|t| t.sure))
+            .flatten()
+            .map(|t| t.edit);
+        if known.is_some() {
+            tools.held_reload.set_value(false);
+        }
+        // Where it was when the typing began.
+        let mark = known.as_ref().and_then(|e| {
+            let place = tools.marked(e.doc.as_deref()?, &e.selector)?;
+            Some((e.selector.clone(), place))
+        });
+        let late = Rc::new(RefCell::new(LateTexts::after(known)));
+        let heard = Rc::clone(&late);
+        let key = load.key.clone();
+        let listener = window_event_listener(leptos::ev::message, move |ev| {
+            if let Some(msg) = bridge::decode_any(&ev) {
+                heard.borrow_mut().hear(&msg, &key);
+            }
+        });
+        let label = crate::manual_model::version_label(
+            &[SourceEdit {
+                text: Some(String::new()),
+                ..SourceEdit::default()
+            }],
+            t(T::VersionText),
+            self.shown_slide_untracked(),
+        );
+        // Taken now: an Undo pressed since comes after it.
+        let turn = tools.write_turn();
+        let base = self.base();
+        // The user's work: written even if the Studio is left meanwhile.
+        let work = async move {
+            gloo_timers::future::TimeoutFuture::new(LATE_TEXT_MS).await;
+            listener.remove();
+            let texts = Rc::new(RefCell::new(late.take().texts()));
+            turn.ready().await;
+            let saved = write_early_text(&base, &load, &label, &texts, mark, self).await;
+            (saved, turn)
+        };
+        self.tasks.spawn_then(work, move |(saved, turn)| {
+            for (req, around, res) in saved {
+                self.text_saved(&req, &around, res);
+            }
+            drop(turn);
+        });
         self.take_waiting_step();
     }
 
@@ -1811,8 +1953,7 @@ impl StudioCtx {
         let tools = self.tools;
         if accepted_text_edit(
             e,
-            tools.tool.get_untracked(),
-            tools.typing.with_untracked(Option::is_some),
+            tools.edits_here(),
             Some(&active),
             tools.edit_key.get_value().as_deref(),
         ) {
@@ -3182,7 +3323,7 @@ fn forget_unless_renamed(
     if rename {
         return;
     }
-    ctx.rescue_typing();
+    ctx.page_left();
     ctx.tools.forget_document(last, now);
     if ctx.tools.tool.get_untracked() == Some(Tool::Tweaks) {
         ctx.set_tool(None);
@@ -3666,47 +3807,104 @@ mod tests {
             doc: doc.map(str::to_owned),
             ..pb::TextEdit::default()
         };
-        let on = Some(Tool::Edit);
         assert!(accepted_text_edit(
             &e(Some("a.html")),
-            on,
-            false,
-            Some("a.html"),
-            K
-        ));
-        // A script posting while no tool (or another) is on.
-        assert!(!accepted_text_edit(
-            &e(Some("a.html")),
-            None,
-            false,
-            Some("a.html"),
-            K
-        ));
-        assert!(!accepted_text_edit(
-            &e(Some("a.html")),
-            Some(Tool::Draw),
-            false,
-            Some("a.html"),
-            K
-        ));
-        // Edit mode turned off while the text was typed: that ends it.
-        assert!(accepted_text_edit(
-            &e(Some("a.html")),
-            None,
             true,
+            Some("a.html"),
+            K
+        ));
+        // A script posting in a load edit mode was never on in.
+        assert!(!accepted_text_edit(
+            &e(Some("a.html")),
+            false,
             Some("a.html"),
             K
         ));
         // The edit of the file left behind, landing after a switch.
         assert!(!accepted_text_edit(
             &e(Some("a.html")),
-            on,
-            false,
+            true,
             Some("b.html"),
             K
         ));
-        assert!(!accepted_text_edit(&e(None), on, false, Some("a.html"), K));
-        assert!(!accepted_text_edit(&e(None), on, false, None, K));
+        assert!(!accepted_text_edit(&e(None), true, Some("a.html"), K));
+        assert!(!accepted_text_edit(&e(None), true, None, K));
+    }
+
+    /// The press that turns edit mode off is handled before the messages the
+    /// bridge sent earlier: the load stays one whose texts are the user's.
+    #[test]
+    fn a_load_stays_edited_once_the_mode_is_off() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let tools = Tools::new();
+            assert!(!tools.edits_here());
+            tools.tool.set(Some(Tool::Edit));
+            tools.edited.set_value(true);
+            tools.edit_key.set_value(Some("k1".into()));
+            tools.tool.set(None);
+            assert!(tools.edits_here());
+            // Its last texts are read once, with its own key.
+            assert_eq!(tools.take_load().map(|l| l.key).as_deref(), Some("k1"));
+            assert!(tools.take_load().is_none());
+            assert!(!tools.edits_here());
+        });
+    }
+
+    #[test]
+    fn the_last_texts_of_a_page_that_went_are_written_once() {
+        let e = |key: &str, selector: &str, text: &str| pb::TextEdit {
+            key: Some(key.into()),
+            selector: selector.into(),
+            before: "A".into(),
+            text: text.into(),
+            doc: Some("a.html".into()),
+            ..pb::TextEdit::default()
+        };
+        let typing = |edit: pb::TextEdit, active| BridgeMsg::TextTyping { active, edit };
+        let texts = |known: Option<pb::TextEdit>, msgs: &[BridgeMsg]| {
+            let mut late = LateTexts::after(known);
+            msgs.iter().for_each(|m| late.hear(m, "k1"));
+            let out = late.texts();
+            out.into_iter()
+                .map(|e| (e.selector, e.text))
+                .collect::<Vec<_>>()
+        };
+        let one = |s: &str, t: &str| vec![(s.to_owned(), t.to_owned())];
+        // Nothing more came: what was known. A longer text came: that one.
+        assert_eq!(texts(Some(e("k1", "h1", "Ty")), &[]), one("h1", "Ty"));
+        assert_eq!(
+            texts(
+                Some(e("k1", "h1", "Ty")),
+                &[typing(e("k1", "h1", "Typed"), true)]
+            ),
+            one("h1", "Typed")
+        );
+        // The end came too: once, not also as the text being typed.
+        let end = [
+            typing(e("k1", "h1", "Typed"), true),
+            BridgeMsg::TextEdit(e("k1", "h1", "Typed")),
+            typing(e("k1", "", ""), false),
+        ];
+        assert_eq!(texts(None, &end), one("h1", "Typed"));
+        // Two texts, the second not ended.
+        let mut two = end.to_vec();
+        two.push(typing(e("k1", "p", "More"), true));
+        assert_eq!(
+            texts(None, &two),
+            [one("h1", "Typed"), one("p", "More")].concat()
+        );
+        // Opened and not changed, or not from that load: nothing.
+        assert!(texts(None, &[typing(e("k1", "h1", "A"), true)]).is_empty());
+        assert!(texts(None, &[BridgeMsg::TextEdit(e("k2", "h1", "X"))]).is_empty());
+        // The file renamed while the text was typed: written to its new name.
+        let mut late = LateTexts::after(Some(pb::TextEdit {
+            doc: Some("b.html".into()),
+            ..e("k1", "h1", "Ty")
+        }));
+        late.hear(&BridgeMsg::TextEdit(e("k1", "h1", "Typed")), "k1");
+        let out = late.texts();
+        assert_eq!(out[0].doc.as_deref(), Some("b.html"));
     }
 
     #[test]
@@ -3719,11 +3917,9 @@ mod tests {
             doc: Some("a.html".into()),
             ..pb::TextEdit::default()
         };
-        let on = Some(Tool::Edit);
         assert!(!accepted_text_edit(
             &forged,
-            on,
-            false,
+            true,
             Some("a.html"),
             Some("k1")
         ));
@@ -3733,19 +3929,12 @@ mod tests {
         };
         assert!(!accepted_text_edit(
             &guessed,
-            on,
-            false,
+            true,
             Some("a.html"),
             Some("k1")
         ));
         // No key claimed yet: nothing is taken, not even a keyless edit.
-        assert!(!accepted_text_edit(
-            &forged,
-            on,
-            false,
-            Some("a.html"),
-            None
-        ));
+        assert!(!accepted_text_edit(&forged, true, Some("a.html"), None));
         assert!(keyed(Some("k1"), Some("k1")));
         assert!(!keyed(None, None));
         assert!(!keyed(Some("k1"), None));
