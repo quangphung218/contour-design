@@ -1017,14 +1017,19 @@ async fn deck_controls_reach_both_ends_with_arrows_alone() {
         }
     }
 
-    // It hears no key while a slide comes in.
-    let busy = format!(
-        "if (window.busy) return; window.busy = true; \
-         setTimeout(() => {{ window.busy = false; }}, 250); {ARROWS}"
-    );
-    h.load_deck("busy", &one_at_a_time(4, "", &busy), 4).await;
-    h.nav_all("busy", &[(act("last"), 3), (act("first"), 0), (go(2), 2)])
-        .await;
+    // It hears no key for a while after any key, Home and End too, which it
+    // has no use for: they must not keep the arrows out (at some of these
+    // times they did, each being the first key after every wait).
+    for ms in [200, 250, 300] {
+        let busy = format!(
+            "if (window.busy) return; window.busy = true; \
+             setTimeout(() => {{ window.busy = false; }}, {ms}); {ARROWS}"
+        );
+        let name = format!("busy for {ms} ms");
+        h.load_deck(&name, &one_at_a_time(4, "", &busy), 4).await;
+        h.nav_all(&name, &[(act("last"), 3), (act("first"), 0), (go(2), 2)])
+            .await;
+    }
 
     // The slide changes some time after the key.
     let slow = "if (e.key === 'ArrowRight') setTimeout(next, 150); \

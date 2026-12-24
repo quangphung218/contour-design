@@ -276,7 +276,7 @@
   var MAX_STUCK = 20;
   // What this deck showed of itself: `hears`, a key moved it; by kind of
   // key (`arrow`, `edge`), `tried` in full and the longest time a move
-  // took (`speed`).
+  // took (`speed`); `noEdge`, Home and End had their time and did nothing.
   var keyed = { hears: false, tried: {}, speed: {} };
   var driving = 0;
   // `od:slide` commands move the deck one after the other: `moving` is the
@@ -580,6 +580,8 @@
     var hears = keyed.hears;
     // An arrow did nothing on a deck that hears keys.
     var busy = false;
+    // When Home and End got their time alone on a busy deck.
+    var probed = 0;
     var closest = Infinity;
     var stuck = 0;
     var began = Date.now();
@@ -599,13 +601,32 @@
       }
       var edge = edgeKey(cur, target, count, busy);
       var kind = edge ? turn : 'arrow';
+      // The arrows work, Home and End are not known to. Taking turns is no
+      // use on a deck that any key keeps busy, one it does not hear too:
+      // Home could be the first key after each wait. So Home or End is
+      // pressed alone for a while, once for the deck, then the arrows alone.
+      var probing = false;
+      if (edge && keyed.speed.arrow !== undefined && keyed.speed.edge === undefined) {
+        if (busy && !oneStep && !keyed.noEdge) {
+          probed = probed || Date.now();
+          probing = Date.now() - probed < BUSY_MS / 2;
+          if (probing) {
+            kind = 'edge';
+          } else {
+            keyed.noEdge = true;
+            quietSince = Date.now();
+            quiet = 0;
+          }
+        }
+        if ((oneStep || keyed.noEdge) && quiet < BUSY_MS / 2) kind = 'arrow';
+      }
       var arrow = kind === 'arrow';
       var speed = keyed.speed[kind];
       var heardMs = STEP_TIMEOUT_MS;
       if (speed !== undefined) heardMs = Math.min(heardMs, Math.max(ARROW_MS, speed * 3));
       // Home and End are known to work: on a busy deck they are pressed
       // alone for a while, not to walk it slide by slide.
-      var alone = !arrow && speed !== undefined && quiet < BUSY_MS / 2;
+      var alone = probing || (!arrow && speed !== undefined && quiet < BUSY_MS / 2);
       // In full before another key: a deck that answers late would take
       // that one too.
       var silentMs = STEP_TIMEOUT_MS;
