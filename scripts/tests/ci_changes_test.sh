@@ -98,6 +98,19 @@ bump() {
 ALL="kind=code windows=true chrome=true"
 NONE_CODE="kind=code windows=false chrome=false"
 
+# More than a pipe holds, with the match on the first line: `| grep -q` stops
+# reading there, and the writer ends by SIGPIPE.
+change large-platform
+{ printf '#[cfg(windows)]\npub fn w() {}\n'; yes '// a line of a large file' | head -n 40000; } > "$repo/crates/od-server/src/large.rs"
+commit
+expect "a large file that branches on the platform on its first line" "kind=code windows=true chrome=false"
+
+change many-files; bump
+mkdir -p "$repo/docs/many"
+for n in $(seq 1 1500); do : > "$repo/docs/many/a-page-with-a-name-long-enough-to-fill-the-pipe-$n.md"; done
+commit
+expect "a version bump beside very many docs is version-only" "kind=version windows=false chrome=false"
+
 change version; bump; commit
 expect "make version output is version-only" "kind=version windows=false chrome=false"
 
