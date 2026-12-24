@@ -131,14 +131,19 @@ those tests' doc comments.
 19. Edit mode writes to the element pressed, or to none (#704). The bridge names an element of the source by its place in
     the source. The daemon marks that place on it (`../od-preview/src/source_marks.rs`). A place counted in the page is
     another one where a script moved elements, or where the browser ends a tag the source leaves open;
-    `:not([data-od-made])` and `:not([data-od-remade])` end the name of one that a script made. Pass a name on as it
+    `:not([data-od-made])` and `:not([data-od-remade])` end the name of one that a script made. A remade one is the
+    source's only with the same start tag, in it too, and the same text, and with no other like it (`remadeOf` in the
+    bridge, `source_patch::has_double`): an image has no text to tell it by, so add no case that asks for less. A
+    bridge change of an attribute goes through `touch`, or the element is taken for another one. Pass a name on as it
     is. A read or write of a remade one sends its tag and text. Post `edit_mode` before a message that holds such a
     name: the bridge reads names by its mode.
     - `../od-preview/src/source_patch.rs::an_element_a_script_made_is_never_written`,
       `::an_element_whose_text_a_script_changes_takes_a_style`,
       `../od-ui-studio/src/preview_tools.rs::a_style_on_a_text_a_script_changes_goes_by_the_source`,
-      `../od-preview/src/source_marks.rs::any_page_gives_each_element_its_own_path`;
-      e2e `e2e/edit.e2e.mjs` ("scripts", "unclosed", "unmarked", "counted", "rebuiltlate", "doubled", "reentered", "which")
+      `../od-preview/src/source_marks.rs::any_page_gives_each_element_its_own_path`,
+      `::every_tag_keeps_the_name_it_has_in_the_page`;
+      e2e `e2e/edit.e2e.mjs` ("scripts", "replaced", "redrawn", "tags", "unclosed", "unmarked", "counted", "rebuiltlate",
+      "doubled", "reentered", "which")
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.

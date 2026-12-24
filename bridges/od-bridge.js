@@ -84,8 +84,10 @@
   // Ends the path of an element a script made (od-preview `source_patch`).
   // Both match any element, so the path still finds it in the page.
   var MADE = ':not([data-od-made])';
-  // One a script made where an element of the source was that is gone.
+  // One a script made again as an element of the source that is gone was.
   var REMADE = ':not([data-od-remade])';
+  // Tags the daemon does not mark (od-preview `source_marks`).
+  var UNMARKED = /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|META|LINK|TITLE|BASE)$/;
   // Elements the parser makes where the source has no tag for them.
   var IMPLIED = /^(HEAD|BODY|TBODY|TR|COLGROUP)$/;
   var recOf = new WeakMap(); // element -> its record
@@ -102,9 +104,12 @@
     var tag = el.tagName.toLowerCase();
     var nth = parent ? (parent.tags[tag] || 0) + 1 : 1;
     var rec = {
-      el: el, parent: parent, up: up, step: step, live: parent ? tag + ':nth-of-type(' + nth + ')' : 'html',
-      id: el.getAttribute('data-od-id'), tags: Object.create(null), kids: Object.create(null)
+      el: el, parent: parent, up: up, step: step, tag: tag, nth: nth,
+      id: el.getAttribute('data-od-id'), tags: Object.create(null), kids: Object.create(null),
+      // Its start tag as loaded, and what the bridge put on it last.
+      attrs: Object.create(null), ours: Object.create(null)
     };
+    for (var i = 0; i < el.attributes.length; i++) rec.attrs[el.attributes[i].name] = el.attributes[i].value;
     if (parent) {
       parent.tags[tag] = nth;
       parent.kids[tag + ':' + nth] = rec;
@@ -112,7 +117,7 @@
       if (parent === rootRec && tag === 'head') headRec = rec;
       if (rec === bodyRec || rec === headRec) {
         rec.up = 'html';
-        rec.step = rec.live;
+        rec.step = tag + ':nth-of-type(' + nth + ')';
       }
     }
     recOf.set(el, rec);
@@ -171,6 +176,31 @@
     }, true);
   } else {
     MARKED = false;
+  }
+
+  // The bridge changes attributes too: a style tried, the text being typed
+  // in. `touched` has, by element and name, what the page had there and what
+  // the bridge left, so an element is compared as the page has it.
+  var touched = new WeakMap();
+
+  // The attribute `name` of `el` as the page has it, without the bridge's own.
+  function ownAttr(el, name) {
+    var t = touched.get(el);
+    var now = el.getAttribute(name);
+    return t && t[name] && t[name].left === now ? t[name].was : now;
+  }
+
+  // `change` sets the attribute `name` of `el` for the bridge.
+  function touch(el, name, change) {
+    var rec = MARKED && rootRec ? recOf.get(el) || remadeOf(el) : null;
+    var was = ownAttr(el, name);
+    change();
+    var left = el.getAttribute(name);
+    var t = touched.get(el) || Object.create(null);
+    t[name] = { was: was, left: left };
+    touched.set(el, t);
+    // A script that makes it again from the page's HTML copies this along.
+    if (rec) rec.ours[name] = left;
   }
 
   function later(fn, ms) {
@@ -932,7 +962,7 @@
       });
       if (!used) return;
       list.forEach(function (el, i) {
-        el.classList.toggle(name, i === target);
+        touch(el, 'class', function () { el.classList.toggle(name, i === target); });
       });
     });
   }
@@ -1967,11 +1997,16 @@
     return parts.join(' > ');
   }
 
-  // The element where the page had `rec` as it loaded.
+  // The element where the page had `rec` as it loaded, in the one its
+  // parent is now.
   function whereWas(rec) {
-    var parts = [];
-    for (var r = rec; r; r = r.parent) parts.unshift(r.live);
-    return find(parts.join(' > '));
+    if (rec.el.isConnected) return rec.el;
+    var above = rec.parent ? whereWas(rec.parent) : null;
+    var nth = 0;
+    for (var c = above && above.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName.toLowerCase() === rec.tag && ++nth === rec.nth) return c;
+    }
+    return null;
   }
 
   // Each element of the source by its paths there.
@@ -1988,9 +2023,10 @@
     return map;
   }
 
-  // The source element whose place in the source is `el`'s place in the page.
+  // The record of `el`, or of what the page had at its place as it loaded.
   function sourceAt(el) {
-    if (el === document.documentElement) return rootRec;
+    var rec = recOf.get(el);
+    if (rec) return rec;
     var above = el.parentElement ? sourceAt(el.parentElement) : null;
     if (!above) return null;
     var nth = 1;
@@ -2000,6 +2036,74 @@
     return above.kids[el.tagName.toLowerCase() + ':' + nth] || null;
   }
 
+  // Whether `el` has the start tag that `rec` was loaded with, and so has
+  // each element in it: an image has no text that tells it from another, nor
+  // has a box with only an image in it.
+  function asLoaded(el, rec) {
+    if (el.tagName !== rec.el.tagName) return false;
+    var names = Object.keys(rec.attrs).concat(Object.keys(touched.get(el) || {}));
+    for (var i = 0; i < el.attributes.length; i++) names.push(el.attributes[i].name);
+    var same = names.every(function (name) {
+      var now = ownAttr(el, name);
+      return now === (name in rec.attrs ? rec.attrs[name] : null) || (name in rec.ours && now === rec.ours[name]);
+    });
+    if (!same) return false;
+    var seen = Object.create(null);
+    var kids = 0;
+    for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
+      var tag = c.tagName.toLowerCase();
+      if (UNMARKED.test(tag.toUpperCase())) continue;
+      seen[tag] = (seen[tag] || 0) + 1;
+      var kid = rec.kids[tag + ':' + seen[tag]];
+      if (!kid || !asLoaded(c, kid)) return false;
+      kids++;
+    }
+    return kids === Object.keys(rec.kids).length;
+  }
+
+  function only(selector) {
+    var all = document.querySelectorAll(selector);
+    return all.length === 1 ? all[0] : null;
+  }
+
+  function named(id) {
+    return '[data-od-id=' + quoteAttr(id) + ']';
+  }
+
+  // The one rule for an element that a script made (#704): it is the source's
+  // only if that one is gone, was at its place or has its `data-od-id`, and
+  // had the same start tag. The daemon then asks for the same text, and that
+  // no other element of the source has both. All else is the script's. Its
+  // record, or null. `madeAgain` is the way back.
+  function remadeOf(el) {
+    if (recOf.has(el)) return null;
+    var id = el.getAttribute('data-od-id');
+    var own = id !== null && only(named(id)) === el ? sources()[named(id)] : null;
+    var rec = own ? recOf.get(own) : sourceAt(el);
+    return rec && !rec.el.isConnected && asLoaded(el, rec) ? rec : null;
+  }
+
+  // The element that is `rec` again, or null.
+  function madeAgain(rec) {
+    var el = (rec.id !== null && only(named(rec.id))) || whereWas(rec);
+    return el && remadeOf(el) === rec ? el : null;
+  }
+
+  // Whether another element of the page has the start tag and text of `el`.
+  function hasTwin(el) {
+    var text = plainText(el);
+    var all = document.getElementsByTagName(el.tagName);
+    var attrs = function (o) {
+      return [].map.call(o.attributes, function (a) { return a.name; }).sort().map(function (name) {
+        return [name, ownAttr(o, name)];
+      }).filter(function (a) { return a[1] !== null; });
+    };
+    var own = JSON.stringify(attrs(el));
+    return [].some.call(all, function (o) {
+      return o !== el && JSON.stringify(attrs(o)) === own && plainText(o) === text;
+    });
+  }
+
   // The name edit mode gives `el`, which every write goes by: its path in
   // the source, wherever a script put it; for an element that a script made,
   // its path in the page and a mark that says so.
@@ -2007,15 +2111,8 @@
     if (!MARKED || !rootRec) return selectorFor(el);
     var rec = recOf.get(el);
     if (rec) return sourceSelector(rec) || selectorFor(el, true) + MADE;
-    var id = el.getAttribute('data-od-id');
-    if (id !== null) {
-      // Its own name says which one it is, unless it is a copy's.
-      var named = '[data-od-id=' + quoteAttr(id) + ']';
-      var own = sources()[named];
-      if (!(own && own.isConnected) && document.querySelectorAll(named).length === 1) return named;
-    }
-    var at = sourceAt(el);
-    var was = at && !at.el.isConnected ? sourceSelector(at, true) : null;
+    var again = remadeOf(el);
+    var was = again && sourceSelector(again, true);
     return was ? was + REMADE : selectorFor(el, true) + MADE;
   }
 
@@ -2858,19 +2955,18 @@
   // The element that edit mode names `selector`: the one of the source,
   // wherever it is now. A script may make an element again after the host
   // got its name, or not yet have done so on a page that loaded again: the
-  // two names are of one element where no other reads the same. A path of one
-  // that a script made is else never one of the source.
+  // two names are of one element (`remadeOf`) where no other is like it. A
+  // path of one that a script made is else never one of the source.
   function findEdited(selector) {
     if (!MARKED || !rootRec) return find(selector);
     var map = sources();
     var path = String(selector);
     var again = path.slice(-REMADE.length) === REMADE;
-    var named = map[again ? path.slice(0, -REMADE.length) : path];
-    if (named) {
-      if (named.isConnected) return again && alike(named) ? null : named;
-      var now = whereWas(recOf.get(named));
-      if (!now || recOf.has(now) || now.tagName !== named.tagName) return null;
-      return again || !alike(now) ? now : null;
+    var own = map[again ? path.slice(0, -REMADE.length) : path];
+    if (own) {
+      if (own.isConnected) return again && hasTwin(own) ? null : own;
+      var now = madeAgain(recOf.get(own));
+      return now && (again || !hasTwin(now)) ? now : null;
     }
     var el = again ? null : find(path);
     return el && path.slice(-MADE.length) === MADE && recOf.has(el) ? null : el;
@@ -2986,7 +3082,7 @@
       own[prop] = { was: el.style.getPropertyValue(prop), wasPriority: el.style.getPropertyPriority(prop) };
     }
     own[prop].value = String(value);
-    el.style.setProperty(prop, own[prop].value);
+    touch(el, 'style', function () { el.style.setProperty(prop, own[prop].value); });
     redrawOutlines();
   }
 
@@ -2997,8 +3093,10 @@
     Object.keys(own).forEach(function (p) {
       if (prop && p !== prop) return;
       if (el) {
-        if (own[p].was) el.style.setProperty(p, own[p].was, own[p].wasPriority);
-        else el.style.removeProperty(p);
+        touch(el, 'style', function () {
+          if (own[p].was) el.style.setProperty(p, own[p].was, own[p].wasPriority);
+          else el.style.removeProperty(p);
+        });
       }
       delete own[p];
     });
@@ -3097,8 +3195,12 @@
     editing = null;
     var el = cur.el;
     if (cur.gone) cur.gone.disconnect();
-    el.removeAttribute('contenteditable');
-    if (cur.select) el.style.setProperty('-webkit-user-select', cur.select.was, cur.select.priority);
+    touch(el, 'contenteditable', function () { el.removeAttribute('contenteditable'); });
+    if (cur.select) {
+      touch(el, 'style', function () {
+        el.style.setProperty('-webkit-user-select', cur.select.was, cur.select.priority);
+      });
+    }
     showOverlay(null);
     var text = el.textContent || '';
     if (text !== cur.before) {
@@ -3161,9 +3263,9 @@
         was: el.style.getPropertyValue('-webkit-user-select'),
         priority: el.style.getPropertyPriority('-webkit-user-select')
       };
-      el.style.setProperty('-webkit-user-select', 'text', 'important');
+      touch(el, 'style', function () { el.style.setProperty('-webkit-user-select', 'text', 'important'); });
     }
-    el.setAttribute('contenteditable', 'plaintext-only');
+    touch(el, 'contenteditable', function () { el.setAttribute('contenteditable', 'plaintext-only'); });
     // Taken out by a script of the page: no focusout comes.
     if (typeof MutationObserver === 'function') {
       editing.gone = new MutationObserver(function () {
@@ -3403,7 +3505,7 @@
 
   function setInline(el, prop, value) {
     paletteUndo.push({ el: el, prop: prop, was: el.style.getPropertyValue(prop), pri: el.style.getPropertyPriority(prop) });
-    el.style.setProperty(prop, value, 'important');
+    touch(el, 'style', function () { el.style.setProperty(prop, value, 'important'); });
   }
 
   function rootTokens() {
@@ -3430,8 +3532,10 @@
   function applyPalette(id) {
     for (var i = paletteUndo.length - 1; i >= 0; i--) {
       var u = paletteUndo[i];
-      if (u.was) u.el.style.setProperty(u.prop, u.was, u.pri);
-      else u.el.style.removeProperty(u.prop);
+      touch(u.el, 'style', function () {
+        if (u.was) u.el.style.setProperty(u.prop, u.was, u.pri);
+        else u.el.style.removeProperty(u.prop);
+      });
     }
     paletteUndo = [];
     var palette = PALETTES[id];

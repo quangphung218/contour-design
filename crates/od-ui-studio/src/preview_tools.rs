@@ -469,8 +469,9 @@ async fn place_overrides(base: &str, page: &str, file: &str, overrides: &[Overri
         let path = format!("{base}/source-element");
         match api::post::<_, SourceElementResponse>(&path, &req).await {
             Ok(el) => out.land(o, el.place),
-            // The frame's to refuse.
-            Err(e) if super::manual_edit::not_in_source(&e) => {}
+            // Also one that a script made again, once the source has another
+            // like it (#704).
+            Err(e) if super::manual_edit::not_in_source(&e) => out.gone.push(o.selector.clone()),
             // The file is newer than the page and reads otherwise there.
             Err(_) => out.land(o, None),
         }

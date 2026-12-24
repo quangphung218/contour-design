@@ -1501,6 +1501,32 @@ const CASES = {
   },
 };
 
+// Every element of HTML that can stand in a body, and of SVG.
+const HTML_TAGS = 'a abbr acronym address article aside audio b bdi bdo big blockquote button canvas center cite code data datalist del details dfn dialog dir div dl dt dd em embed fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 header hgroup hr i img input ins kbd label legend li main map mark marquee menu meter nav nobr object ol output p picture pre progress q rp rt ruby s samp search section select slot small span strike strong sub summary sup textarea time tt u ul var video wbr x-tea'.split(' ');
+const SVG_TAGS = 'a circle ellipse foreignObject g image line path polygon polyline rect svg switch text use'.split(' ');
+const VOID = /^(embed|hr|img|input|wbr)$/;
+// Those a press does not read as themselves, as before the marks: a box around
+// what is drawn, a cell for its table, one with nothing to press.
+const TAGS_OTHER = {
+  't-audio': ['not drawn'], 't-embed': ['not drawn'], 't-wbr': ['not drawn'], 't-svg-use': ['not drawn'],
+  't-svg-a': ['in-a'], 't-svg-g': ['in-g'], 't-svg-svg': ['in-svg'], 't-svg-switch': ['in-switch'],
+  't-svg-foreignObject': ['in-foreignObject', 't-svg-foreignObject'],
+  't-table': ['t-th'], 't-thead': ['t-th'], 't-tr': ['t-th'], 't-tbody': ['t-td'], 't-tfoot': ['td'],
+};
+function tagsPage() {
+  const ids = [];
+  const at = (name) => { ids.push(`t-${name}`); return `id="t-${name}" class="t"`; };
+  const html = HTML_TAGS.map((t) => (VOID.test(t) ? `<${t} ${at(t)}>` : `<${t} ${at(t)}>${t}</${t}>`));
+  const shape = 'x="0" y="0" width="200" height="20" cx="40" cy="10" r="10" rx="9" ry="9" d="M0 0H200V20H0z" points="0,0 200,0 200,20 0,20" x1="0" y1="10" x2="200" y2="10" stroke="red" stroke-width="16" href="#none"';
+  const svg = SVG_TAGS.map((t) => {
+    const inner = /^(a|g|svg|switch)$/.test(t) ? '<rect width="200" height="20" pointer-events="none"></rect>' : t === 'text' || t === 'foreignObject' ? 'Words' : '';
+    return `<svg id="in-${t}" class="t"><${t} ${at(`svg-${t}`)} ${t === 'text' ? 'x="0" y="16"' : shape}>${inner}</${t}></svg>`;
+  });
+  const table = `<table ${at('table')}><caption ${at('caption')}>c</caption><thead ${at('thead')}><tr ${at('tr')}><th ${at('th')}>h</th></tr></thead><tbody ${at('tbody')}><tr><td ${at('td')}>d</td></tr></tbody><tfoot ${at('tfoot')}><tr><td>f</td></tr></tfoot></table>`;
+  const css = '.t{display:block;width:200px;height:20px;min-height:20px;margin:4px;padding:0;overflow:hidden;position:static}table.t,table .t{display:revert;height:auto}svg .t{margin:0;pointer-events:all}';
+  return { ids, page: `<!doctype html><html><head><style>${css}</style></head><body>\n<h1 id="home" style="position:fixed;top:0;right:0;margin:0">Home</h1>\n${html.join('\n')}\n${table}\n${svg.join('\n')}\n</body></html>` };
+}
+
 Object.assign(CASES, {
   /** Whatever a script does (#704, #705): the text, the style and the image
    * written are those of the card pressed, or nothing is; then Undo. */
@@ -1698,6 +1724,180 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await s.page.keyboard.type('20');
     await s.page.keyboard.press('Enter');
     await wrote(table.replace('Cake</td><td>10', 'Cake</td><td>20'), 'the cell pressed');
+  },
+
+  /** An element that a script put where one of the source was (#704): it is
+   * the source's only with the same start tag, in it too. Else nothing is
+   * written: an image has no text that tells it from another. */
+  async replaced(s) {
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    const PAGES = {
+      slideshow: ['<div id="stage"><img src="tea.png" width="90" height="60"></div>', `stage.innerHTML = '<img src="cake.png" width="90" height="60">'`, '#stage img'],
+      advert: ['<div id="stage"><img src="logo.png" alt="Logo" width="90" height="60"></div>', "stage.firstChild.remove(); var i = new Image(90, 60); i.src = 'ad.png'; stage.append(i)", '#stage img'],
+      link: ['<p id="stage"><a href="tea.html">Read more</a></p>', `stage.innerHTML = '<a href="cake.html">Read more</a>'`, '#stage a'],
+      box: ['<div id="stage"><div><img src="logo.png" width="90" height="60"></div></div>', `stage.innerHTML = '<div style="padding:9px"><img src="ad.png" width="90" height="60"></div>'; stage.firstChild.removeAttribute('style'); stage.style.padding = '9px'; document.head.insertAdjacentHTML('beforeend', '<style>#stage div{padding:9px}</style>')`, '#stage div'],
+      frame: ['<div id="stage"><input value="Tea"></div>', `stage.innerHTML = '<input value="Cake">'`, '#stage input'],
+    };
+    for (const [kind, [body, js, made]] of Object.entries(PAGES)) {
+      const page = `<!doctype html><html><head></head><body><h1 id="${kind}">Shop</h1>${body}<script>${js}</script></body></html>`;
+      s.write('index.html', page);
+      await s.frame.locator(`#${kind}`).waitFor();
+      await s.settled();
+      await s.pick('h1', 'h1');
+      await s.frame.locator(made).click({ position: { x: 3, y: 3 } });
+      await said.waitFor();
+      assert.equal(await s.id('manual-element').count(), 0, `${kind}: fields of another element`);
+      assert.ok(await s.id('manual-delete').isDisabled(), `${kind}: Delete`);
+      await s.frame.locator(made).dblclick({ position: { x: 3, y: 3 } });
+      await sleep(250);
+      assert.equal(await s.frame.locator('[contenteditable]').count(), 0, `${kind}: typed in`);
+      assert.equal(s.file(), page, `${kind}: written`);
+    }
+    // Put there once the image of the source was picked: nothing is tried
+    // on the new one.
+    const page = `<!doctype html><html><body><h1 id="later">Shop</h1><div id="stage"><img src="tea.png" width="90" height="60"></div>
+<script>window.go = function () { stage.innerHTML = '<img src="cake.png" width="90" height="60">'; };</script></body></html>`;
+    s.write('index.html', page);
+    await s.frame.locator('#later').waitFor();
+    await s.settled();
+    await s.pick('#stage img', 'img');
+    await s.frame.locator('body').evaluate(() => window.go());
+    await s.style('opacity', '0.5');
+    await sleep(250);
+    assert.equal(await s.css('#stage img', 'opacity'), '1', 'tried on an element not picked');
+    assert.equal(s.writes.length, 0, 'nothing sent');
+    // One of three alike, then drawn again in another order: which one it is
+    // now cannot be told.
+    const three = `<!doctype html><html><body><h1 id="three">Shop</h1><div id="stage">${['Sen', 'Oolong', 'Green'].map((n) => `<div><h3>${n}</h3><button>Buy</button></div>`).join('')}</div>
+<script>window.go = function () { stage.innerHTML = [2, 0, 1].map(function (i) { return stage.children[i].outerHTML; }).join(''); };</script></body></html>`;
+    s.write('index.html', three);
+    await s.frame.locator('#three').waitFor();
+    await s.settled();
+    await s.pick('#stage button >> nth=1', 'button');
+    await s.frame.locator('body').evaluate(() => window.go());
+    await s.style('opacity', '0.5');
+    await sleep(250);
+    const faded = await s.frame.locator('#stage button').evaluateAll((all) => all.filter((b) => getComputedStyle(b).opacity !== '1').length);
+    assert.equal(faded, 0, 'tried on one of three alike');
+  },
+
+  /** A list with names of its own (`data-od-id`), an image and a link that a
+   * script draws again as they were: every edit goes to its element. */
+  async redrawn(s) {
+    const page = (js) => `<!doctype html><html><head><style>button{user-select:none}</style></head><body><h1>Shop</h1><div id="l">
+<p><button data-od-id="b1">Buy</button></p>
+<p><button data-od-id="b2">Buy</button></p>
+<p><button data-od-id="b3">Buy</button></p>
+<img src="tea.png" alt="Tea" width="90" height="60"><a class="more" href="tea.html">More</a>
+</div><script>window.again = function () { l.innerHTML = l.innerHTML; }; ${js}; l.dataset.done = '1';</script></body></html>`;
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    // The box moved down by what a script put before it; one more of the same
+    // reading that an agent then adds.
+    const bar = "document.body.prepend(document.createElement('div')); var o = document.getElementById('box'); o.innerHTML = o.innerHTML; o.dataset.done = '1'";
+    const moved = (more) => `<!doctype html><html><body><div><p>First</p></div><div id="box"><p>Lotus</p></div>${more}<script>${bar}</script></body></html>`;
+    s.write('index.html', moved(''));
+    await s.frame.locator('#box[data-done]').waitFor();
+    await s.settled();
+    await s.pick('#box p', 'p');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await until(async () => (await s.css('#box p', 'color')) === 'rgb(1, 2, 3)', 'tried in the box that moved');
+    s.write('index.html', moved('<div id="more"><p>Lotus</p></div>'));
+    await s.frame.locator('#more').waitFor();
+    await s.settled();
+    assert.equal(await s.css('#box p', 'color'), 'rgb(0, 0, 0)', 'put back on one of two alike');
+    assert.equal(await s.css('#more p', 'color'), 'rgb(0, 0, 0)', 'put on the other');
+    s.write('index.html', moved(''));
+    await s.frame.locator('#more').waitFor({ state: 'detached' });
+    await s.settled();
+    assert.equal(await s.id('overrides-count').count(), 0, 'the style is kept for nothing');
+    const REVERSE = "l.innerHTML = [].map.call(l.querySelectorAll('p'), function (p) { return p.outerHTML; }).reverse().join('')";
+    for (const [kind, js] of [['in place', 'again()'], ['in another order', REVERSE]]) {
+      const from = page(js);
+      s.write('index.html', from);
+      await s.frame.locator('#l[data-done]').waitFor();
+      await s.settled();
+      const b2 = '[data-od-id="b2"]';
+      const wrote = (want, what) => until(async () => s.file() === want || s.file(), `${kind}: ${what}`);
+      const undone = async (what) => {
+        await s.settled();
+        await s.id('manual-undo').click();
+        await wrote(from, `${what} undone`);
+        await s.settled();
+      };
+      const now = (a, b) => { assert.ok(from.includes(a)); return from.replace(a, b); };
+      await s.retype(b2);
+      await s.page.keyboard.type('Order');
+      await s.page.keyboard.press('Enter');
+      await wrote(now('"b2">Buy', '"b2">Order'), 'the text');
+      await undone('the text');
+      await s.pick(b2, 'button');
+      await s.style('color', 'rgb(1, 2, 3)');
+      await until(async () => (await s.css(b2, 'color')) === 'rgb(1, 2, 3)', `${kind}: tried on the one pressed`);
+      // Drawn again from the page's HTML, with the style tried in it.
+      await s.frame.locator('body').evaluate(() => window.again());
+      await s.pick('h1', 'h1');
+      await s.pick(b2, 'button');
+      assert.equal(await said.count(), 0, `${kind}: the style tried made it another element`);
+      await s.id('manual-apply-style').click();
+      await wrote(now('data-od-id="b2"', 'data-od-id="b2" style="color: rgb(1, 2, 3)"'), 'the style');
+      await undone('the style');
+      await s.pick(b2, 'button');
+      await s.id('manual-tab-attributes').click();
+      await s.id('manual-attributes').fill('{"data-od-id":"b2","title":"Now"}');
+      await s.id('manual-apply-attributes').click();
+      await wrote(now('data-od-id="b2"', 'data-od-id="b2" title="Now"'), 'the attribute');
+      await undone('the attribute');
+      await s.pick(b2, 'button');
+      await until(async () => !(await s.id('manual-delete').isDisabled()), `${kind}: Delete`);
+      await s.id('manual-delete').click();
+      await wrote(now('<button data-od-id="b2">Buy</button>', ''), 'the removal');
+      await undone('the removal');
+      if (js === REVERSE) continue;
+      await s.pick('#l img', 'img');
+      await s.id('manual-tab-content').click();
+      await s.id('manual-src').fill('mug.png');
+      await s.id('manual-apply-content').click();
+      await wrote(now('tea.png', 'mug.png'), 'the image');
+      await undone('the image');
+      await s.pick('.more', 'a');
+      await s.id('manual-tab-content').click();
+      await s.id('manual-href').fill('mug.html');
+      await s.id('manual-apply-content').click();
+      await wrote(now('tea.html', 'mug.html'), 'the link');
+      await undone('the link');
+    }
+  },
+
+  /** With no script, a press on each element reads the one it read before
+   * the source was marked (#704). */
+  async tags(s) {
+    const { page, ids } = tagsPage();
+    s.write('index.html', page);
+    await s.frame.locator('#t-a').waitFor();
+    await s.settled();
+    await s.edit();
+    const out = {};
+    for (const id of ids) {
+      const el = s.frame.locator(`#${id}`);
+      const box = await el.boundingBox().catch(() => null);
+      if (!box || box.width < 2 || box.height < 2) { out[id] = 'not drawn'; continue; }
+      await el.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+      const at = await el.boundingBox();
+      // Two presses at one place are a double-click.
+      const home = await s.frame.locator('#home').boundingBox();
+      await s.page.mouse.click(home.x + 5, home.y + 5);
+      await until(async () => (await s.id('manual-element').getAttribute('data-tag').catch(() => null)) === 'h1', 'the neutral element');
+      const answer = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request())
+        && !r.request().postDataJSON().selector.endsWith('> h1:nth-of-type(1)'), { timeout: 1500 }).catch(() => null);
+      await s.page.mouse.click(at.x + (id.startsWith('t-svg') ? at.width / 2 : Math.min(8, at.width / 2)), at.y + at.height / 2);
+      const r = await answer;
+      const got = r && (await r.json());
+      out[id] = !r ? 'no answer' : r.ok() ? got.attributes.find((a) => a.name === 'id')?.value ?? got.tag : got.code;
+    }
+    const wrong = Object.entries(out).filter(([id, got]) => !(TAGS_OTHER[id] ?? [id]).includes(got));
+    assert.deepEqual(Object.fromEntries(wrong), {}, 'read as another element, or refused');
   },
 
   /** A page whose script makes its elements again a moment later, as a page

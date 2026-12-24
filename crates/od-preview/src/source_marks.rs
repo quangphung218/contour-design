@@ -14,9 +14,9 @@ use std::rc::Rc;
 pub const MARK_ATTR: &str = "data-od-n";
 /// Not marked: never edited in the page, or (`html`, `head`, `body`) known
 /// to the bridge by their tag.
-const UNMARKED_TAGS: [&str; 12] = [
+const UNMARKED_TAGS: [&str; 11] = [
     "html", "head", "body", "script", "style", "template", "noscript", "meta", "link", "title",
-    "base", "image",
+    "base",
 ];
 /// What they hold is no element of the page: a template's is copied, and a
 /// `noscript`'s is text where scripts run.
@@ -327,8 +327,63 @@ mod tests {
         ] {
             each_path_is_its_own(html);
         }
+        // An image of a drawing, not the old name of `<img>`.
+        each_path_is_its_own(
+            "<body><svg@><image@ href=a.png /><image@ href=b.png></image></svg></body>",
+        );
+        // The second would be named as the first.
+        let after = marked("<html><p>A</p></html><p>B</p>");
+        assert_eq!(after.matches(MARK_ATTR).count(), 1);
+        assert!(after.ends_with("</html><p>B</p>"));
         // After the end of the page nothing is sure.
         assert!(!marked("<html><body></body></html><p>x</p>").contains(MARK_ATTR));
+    }
+
+    /// Every element of HTML and SVG (and the wrong case of its name): with
+    /// no script, a mark's path is the place in the page, which names the
+    /// element as before the marks (#704). Those with no mark are never drawn.
+    #[test]
+    fn every_tag_keeps_the_name_it_has_in_the_page() {
+        let html = "a abbr acronym address area article aside audio b bdi bdo big blockquote \
+            br button canvas center cite code data datalist del details dfn dialog dir div dl \
+            dt dd em embed fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 \
+            header hgroup hr i iframe img input ins kbd label legend li main map mark marquee \
+            math menu meter nav nobr object ol optgroup option output p param picture pre \
+            progress q rp rt ruby s samp search section select slot small source span strike \
+            strong sub summary sup svg table textarea time track tt u ul var video wbr x-tea \
+            caption col colgroup tbody td tfoot th thead tr";
+        let svg = "a animate animateMotion animateTransform circle clipPath defs desc ellipse \
+            feBlend feColorMatrix feFlood feGaussianBlur feImage feMerge feMergeNode feOffset \
+            filter foreignObject g image line linearGradient marker mask metadata mpath path \
+            pattern polygon polyline radialGradient rect set stop svg switch symbol text \
+            textPath tspan use view";
+        let own = |open: &str, tags: &str, close: &str, at: &str| {
+            for tag in tags.split_whitespace() {
+                let page = format!(
+                    "<html><body>{open}<{tag} x=0></{tag}><{tag} x=1>{close}</body></html>"
+                );
+                let paths = paths(&page);
+                for n in 0..2 {
+                    let name = tag.to_lowercase();
+                    let want = format!(
+                        "html > body:nth-of-type(1) > {at}{name}:nth-of-type({})",
+                        n + 1
+                    );
+                    // The second is in the first where that has no end tag.
+                    let path = paths.iter().rev().nth(1 - n).unwrap();
+                    assert_eq!(path, &want, "{page}");
+                    assert_eq!(named_by(&page, path), [n.to_string()], "{page}");
+                }
+            }
+        };
+        own("", html, "", "");
+        own("<svg>", svg, "</svg>", "svg:nth-of-type(1) > ");
+        for tag in UNMARKED_TAGS {
+            assert!(
+                !format!(" {html} {svg} ").contains(&format!(" {tag} ")),
+                "{tag}"
+            );
+        }
     }
 
     /// Tags opened and closed in any order.

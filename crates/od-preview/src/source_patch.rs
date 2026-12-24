@@ -210,7 +210,7 @@ fn checked_target(
     if remade {
         let reads_same =
             expect_text.is_some_and(|text| reads_as(&read_text(&target), text, whole_text));
-        if !reads_same || place(html, &target)?.twin {
+        if !reads_same || has_double(html, &target)? {
             return Err(by_script());
         }
         return Ok(target);
@@ -319,10 +319,9 @@ fn whole_span(html: &str, target: &Target) -> Result<(usize, usize), PatchError>
 fn place(html: &str, target: &Target) -> Result<ElementPlace, PatchError> {
     let (start, end) = whole_span(html, target)?;
     let text = read_text(target);
-    let twin = texts_of(html, &target.tag)?
+    let twin = readings(html, &target.tag)?
         .iter()
-        .filter(|(at, _)| *at != start)
-        .any(|(_, other)| reads_like(&normalize(&decode_entities(other)), &text));
+        .any(|el| el.start != start && reads_like(&el.text(), &text));
     Ok(ElementPlace {
         twin,
         own: hash_of(&html[start..end]),
@@ -433,16 +432,24 @@ fn start_tag(html: &str, selector: &str) -> Result<(usize, usize), PatchError> {
         .ok_or_else(|| PatchError::NotFound(selector.to_owned()))
 }
 
-/// An element being read by [`texts_of`]: its start, its text in chunks,
-/// and whether its end tag is still to come.
+/// An element being read by [`readings`]: its start, its attributes, its text
+/// in chunks, and whether its end tag is still to come.
 struct Reading {
     start: usize,
+    attributes: Vec<(String, String)>,
     chunks: Vec<String>,
     open: bool,
 }
 
-/// The start and the raw text (without nested code) of each `tag` element.
-fn texts_of(html: &str, tag: &str) -> Result<Vec<(usize, String)>, PatchError> {
+impl Reading {
+    /// Its text as the page shows it with no script.
+    fn text(&self) -> String {
+        normalize(&decode_entities(&self.chunks.concat()))
+    }
+}
+
+/// Each `tag` element, its text without nested code.
+fn readings(html: &str, tag: &str) -> Result<Vec<Reading>, PatchError> {
     let all: Rc<RefCell<Vec<Reading>>> = Rc::default();
     {
         let seen = Rc::clone(&all);
@@ -460,6 +467,7 @@ fn texts_of(html: &str, tag: &str) -> Result<Vec<(usize, String)>, PatchError> {
                 });
                 seen.borrow_mut().push(Reading {
                     start: el.source_location().bytes().start,
+                    attributes: sorted_attributes(el),
                     chunks: Vec::new(),
                     open,
                 });
@@ -489,11 +497,30 @@ fn texts_of(html: &str, tag: &str) -> Result<Vec<(usize, String)>, PatchError> {
         rewriter.write(html.as_bytes())?;
         rewriter.end()?;
     }
-    Ok(all
-        .take()
-        .into_iter()
-        .map(|el| (el.start, el.chunks.concat()))
-        .collect())
+    Ok(all.take())
+}
+
+fn sorted_attributes(el: &Element<'_, '_>) -> Vec<(String, String)> {
+    let mut out: Vec<_> = (el.attributes().iter())
+        .map(|a| (a.name(), decode_entities(&a.value())))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Whether another element of the source has the start tag of `target` and
+/// reads the same: then nothing says which of them a script made again. The
+/// bridge names one so only when its start tag is the one of `target`.
+fn has_double(html: &str, target: &Target) -> Result<bool, PatchError> {
+    let (start, _) = whole_span(html, target)?;
+    let text = read_text(target);
+    let all = readings(html, &target.tag)?;
+    let Some(own) = all.iter().find(|el| el.start == start) else {
+        return Ok(true);
+    };
+    Ok(all.iter().any(|el| {
+        el.start != start && el.attributes == own.attributes && reads_like(&el.text(), &text)
+    }))
 }
 
 /// Whether `selector` names its element by its own `data-od-id`: that name
@@ -2133,6 +2160,19 @@ mod tests {
         refused(&at(only, REMADE), "p", Some("Other"));
         refused(&at(only, REMADE), "h2", Some("Only"));
         refused(&at(only, REMADE), "p", None);
+        // One of two that read the same: told by the whole start tag.
+        let ids = page.replacen("<button>", "<button data-od-id=\"b1\">", 1);
+        let first = read_element(&ids, &at(button, REMADE), Some("button"), Some("Buy"), true);
+        assert!(first.unwrap().place.unwrap().twin);
+        let both = ids.replacen("<button>", "<button data-od-id='b&#49;'>", 1);
+        let first = read_element(
+            &both,
+            &at(button, REMADE),
+            Some("button"),
+            Some("Buy"),
+            true,
+        );
+        assert!(matches!(first, Err(PatchError::NotFound(_))));
         // The page sends the start of a long text.
         let long = "Green tea ".repeat(20);
         let start = long.chars().take(160).collect::<String>();
