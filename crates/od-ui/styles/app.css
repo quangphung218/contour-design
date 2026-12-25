@@ -2245,7 +2245,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .ruler-band { position: absolute; bottom: 11px; height: 3px; border-radius: 2px; background: var(--color-accent); opacity: 0.45; }
 .ruler-handle { position: absolute; bottom: 14px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50% 50% 50% 0; background: var(--color-accent); box-shadow: 0 0 0 1.5px var(--color-surface); transform: rotate(-45deg); }
 .ruler.dragged .ruler-handle { width: 14px; height: 14px; margin-left: -7px; }
-.ruler-dot { position: absolute; bottom: 9px; width: 7px; height: 7px; margin-left: -3.5px; border-radius: 50%; background: var(--color-accent); box-shadow: 0 0 0 1.5px var(--color-surface); }
+.ruler-dot { position: absolute; bottom: 14px; width: 7px; height: 7px; margin-left: -3.5px; border-radius: 50%; background: var(--color-accent); box-shadow: 0 0 0 1.5px var(--color-surface); }
 .strip-size { flex: none; color: var(--color-text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* The font: a button as wide as the control, and its menu above it. */
 .strip-fonts { position: relative; width: 100%; min-width: 0; }

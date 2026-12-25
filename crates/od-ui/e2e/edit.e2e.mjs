@@ -972,6 +972,8 @@ html,body{height:100%;margin:0}body{font:18px system-ui;background:#0b0f19;color
     await until(async () => (await s.css('#title', 'text-align')) !== 'right', 'the side back');
     const pop = s.id('manual-fonts-pop');
     await until(() => s.page.evaluate(() => document.activeElement.dataset.testid === 'manual-font' && document.activeElement.getAttribute('aria-checked') === 'true'), 'the focus on its font');
+    const fonts = await pop.getByTestId('manual-font').allInnerTexts();
+    assert.deepEqual(fonts, [...new Set(fonts)], 'a font is there twice');
     await pop.getByRole('radio', { name: 'Georgia' }).hover();
     await until(async () => (await s.css('#title', 'font-family')) === 'Georgia, serif', 'Georgia');
     // Esc: the preview first, then the menu, then the element.
@@ -1255,6 +1257,8 @@ Element.prototype.getBoundingClientRect = function () {
     const pad = s.ruler('padding');
     await pad.locator('.ruler-dot').first().waitFor();
     assert.equal(await pad.locator('.ruler-dot').count(), 3);
+    const [dot, label] = [await pad.locator('.ruler-dot').first().boundingBox(), await pad.locator('.ruler-label').first().boundingBox()];
+    assert.ok(dot.y + dot.height <= label.y + 1, `a circle on the sizes ${JSON.stringify([dot, label])}`);
     assert.equal(await pad.getAttribute('aria-valuetext'), 'Mixed: 12, 20, 32');
     assert.equal(await s.size('padding'), 'Mixed');
     assert.equal(await s.size('border-radius'), '50%');

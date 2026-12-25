@@ -125,7 +125,7 @@ fn font_menu(
     }
     let others: Vec<String> = OTHER_FONTS
         .iter()
-        .filter(|f| !here.iter().any(|h| h == *f))
+        .filter(|f| !here.iter().any(|h| family_name(h) == family_name(f)))
         .map(|f| (*f).to_owned())
         .collect();
     let family = move |f: String| {
