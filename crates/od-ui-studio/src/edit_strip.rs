@@ -632,7 +632,9 @@ fn note(
             <button class="strip-note strip-force" data-testid="manual-change-it" title=t(T::EditKeepsOld) on:click=force>{t(T::EditChangeIt)}</button>
         })}
         {move || (mobile.get() && !unfollowed.get()).then(|| view! {
-            <span class="strip-note" title=t(T::EditMobileTip) data-testid="manual-mobile-too">{t(T::EditMobileToo)}</span>
+            <span class="strip-note strip-mobile" title=t(T::EditMobileTip) data-testid="manual-mobile-too">
+                {icon(Glyph::Phone)}<span class="strip-mobile-words">{t(T::EditMobileToo)}</span>
+            </span>
         })}
     }
 }

@@ -2294,7 +2294,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 /* What a changed control was, on the button that puts it back. */
 .strip-label > .strip-before { flex: none; gap: var(--space-1); height: 20px; padding: 0 var(--space-1-5); border: 0; border-radius: var(--radius-sm); background: var(--color-accent-soft); color: var(--color-accent-text); font-family: inherit; white-space: nowrap; cursor: pointer; }
 .strip-before:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
-.strip-note .strip-short { display: none; }
+.strip-note .strip-short, .strip-mobile > .ico { display: none; }
 /* In a narrow control the name of the colour goes first, then the words. */
 @container control (max-width: 260px) {
   .strip-label:has(> .strip-note:not(.strip-before)) > .strip-color-name { display: none; }
@@ -2312,6 +2312,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-label > .strip-color-name { display: none; }
   /* Two notes: the old value is in the tooltip. */
   .strip-label:has(> .strip-note:not(.strip-before)) .strip-before-words { display: none; }
+  /* A size and what it was too: an icon says "Mobile too", with its tooltip. */
+  .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile { flex: none; }
+  .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile > .ico { display: inline-flex; }
+  .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile > .strip-mobile-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .strip-label:has(> .strip-before) > .strip-control-name { min-width: min-content; font-size: var(--text-2xs); line-height: 12px; white-space: normal; }
 }
 .strip-all-panel { flex: none; display: flex; flex-direction: column; height: var(--strip-all-height); border-top: 1px solid var(--color-border-subtle); }

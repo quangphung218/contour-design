@@ -5418,7 +5418,12 @@ async function duringOne(s, by) {
 
 /** What of the strip is not whole: the kind of the element, the name of a
  * control or a button cut, spilling out of its control, or under another. */
-const squeezed = (page) => page.evaluate(() => {
+const squeezed = async (page) => {
+  // A ruler that was hidden has its marks once its width is known again.
+  await until(() => page.evaluate(() => [...document.querySelectorAll('.ruler')].every((r) => !r.offsetWidth || r.querySelector('.ruler-label'))), 'the marks of each ruler');
+  return page.evaluate(squeezedNow);
+};
+const squeezedNow = () => {
   const out = [];
   const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
   const say = (el, what) => out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 30)}" ${what}`);
@@ -5426,6 +5431,7 @@ const squeezed = (page) => page.evaluate(() => {
   for (const el of document.querySelectorAll('.strip-kind, .strip-control-name, .strip-size, .strip-force, .strip-label > .strip-note')) {
     if (!shown(el)) continue;
     if (el.matches('.warn')) continue; // its words are for a screen reader where there is no room
+    if (el.matches('.strip-mobile') && shown(el.querySelector('.ico'))) continue; // so are these, when its icon shows
     const [text, box] = [words(el).getBoundingClientRect(), el.getBoundingClientRect()];
     const lines = new Set([...words(el).getClientRects()].map((r) => Math.round(r.top))).size;
     if (text.right - box.right > 1 || box.left - text.left > 1 || lines > 2) say(el, `cut: ${Math.round(text.width)} px in ${Math.round(box.width)}, ${lines} lines`);
@@ -5434,7 +5440,8 @@ const squeezed = (page) => page.evaluate(() => {
   for (const ruler of document.querySelectorAll('.ruler')) {
     const around = ruler.closest('.strip-control').getBoundingClientRect();
     const labels = [...ruler.querySelectorAll('.ruler-label')].map((l) => [l, l.getBoundingClientRect()]);
-    if (labels.length < 2) say(ruler, 'has no marks');
+    if (ruler.offsetWidth && labels.length < 2) say(ruler, 'has no marks');
+    if (!ruler.offsetWidth) continue;
     labels.forEach(([l, r], i) => {
       if (r.left < around.left || r.right > around.right || r.bottom > around.bottom + 1) say(l, 'out of its control');
       if (i && r.left - labels[i - 1][1].right < 2) say(l, `${Math.round(r.left - labels[i - 1][1].right)} px from the one before`);
@@ -5451,7 +5458,7 @@ const squeezed = (page) => page.evaluate(() => {
     });
   }
   return out;
-});
+};
 
 /** The strip in the languages with the longest words, in the smallest window
  * and beside the open files, with "Not changed" and "Mobile too" shown. */
