@@ -734,18 +734,16 @@ impl Tools {
     /// The page answered for the styles `answers` names: whether it keeps its
     /// own value of each.
     fn answered(self, answers: impl Fn(&Override) -> Option<bool>) {
-        let changes = |o: &Override| {
-            answers(o).is_some_and(|unfollowed| o.asked || o.unfollowed != unfollowed)
-        };
-        if self.overrides.with_untracked(|l| l.iter().any(&changes)) {
-            self.overrides.update(|l| {
-                for o in l {
-                    if let Some(unfollowed) = answers(o) {
-                        o.asked = false;
-                        o.unfollowed = unfollowed;
-                    }
-                }
-            });
+        let mut now = self.overrides.get_untracked();
+        for o in &mut now {
+            if let Some(unfollowed) = answers(o) {
+                o.asked = false;
+                o.unfollowed = unfollowed;
+            }
+        }
+        strip::pair_backgrounds(&mut now);
+        if self.overrides.with_untracked(|was| *was != now) {
+            self.overrides.set(now);
         }
         self.wake_styles();
     }
@@ -1871,6 +1869,12 @@ impl StudioCtx {
                     if tools.tool.get_untracked() == Some(Tool::Edit) {
                         self.manual_inspected(i);
                     }
+                }
+            }
+            BridgeMsg::PageColors(c) => {
+                if keyed(c.key.as_deref(), tools.edit_key.get_value().as_deref()) {
+                    let shown = tools.inspected.get_untracked();
+                    tools.manual.colors_read(c, shown.as_ref());
                 }
             }
             BridgeMsg::A11yResult(res) => {

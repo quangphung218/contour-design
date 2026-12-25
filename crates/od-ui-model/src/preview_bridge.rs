@@ -94,8 +94,21 @@ pub struct Inspected {
     /// what the page shows, however the colour is written (#709).
     #[serde(default)]
     pub colors: BTreeMap<String, String>,
+    /// The same with their alpha: `#rrggbbaa` when they have one.
+    #[serde(default)]
+    pub exact: BTreeMap<String, String>,
+    /// The gradient or picture of its background, as computed.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// How well its own text, else the hardest one inside, is told from what
+    /// is behind it, when known.
+    #[serde(default)]
+    pub contrast: Option<Contrast>,
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
+    /// What the page had for each of `overrides`; a colour as in `exact`.
+    #[serde(default)]
+    pub before: BTreeMap<String, String>,
     #[serde(default)]
     pub text_only: bool,
     /// The properties set by hand that the page keeps its own value of.
@@ -109,6 +122,52 @@ pub struct Inspected {
     /// Which one it is, when others on the page read the same.
     #[serde(default)]
     pub alike: Option<Alike>,
+}
+
+/// The contrast of a text (WCAG), and the least that its size needs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+pub struct Contrast {
+    pub ratio: f64,
+    pub needs: f64,
+}
+
+/// The colours of the page (`od:page-colors`), as they are at `el`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct PageColors {
+    /// The frame's edit key: only the bridge has it (od-preview `edit_key`).
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(flatten)]
+    pub el: ElementName,
+    #[serde(default)]
+    pub vars: Vec<ColorVar>,
+    /// Those painted.
+    #[serde(default)]
+    pub colors: Vec<ColorUse>,
+}
+
+/// A custom property of the page that is a colour.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ColorVar {
+    pub name: String,
+    /// `#rrggbb`, or `#rrggbbaa`.
+    pub value: String,
+    /// How often the style sheets name it.
+    #[serde(default)]
+    pub refs: u32,
+}
+
+/// A colour that the page paints with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ColorUse {
+    /// `#rrggbb`, or `#rrggbbaa`.
+    pub value: String,
+    /// How often, on the open slide of a deck.
+    #[serde(default)]
+    pub open: u32,
+    /// How often elsewhere.
+    #[serde(default)]
+    pub other: u32,
 }
 
 /// What tells the kind of an element that its tag does not say (#696).
@@ -376,6 +435,8 @@ pub enum BridgeMsg {
     Located { items: Vec<Located> },
     #[serde(rename = "od:inspect-result")]
     InspectResult(Inspected),
+    #[serde(rename = "od:page-colors")]
+    PageColors(PageColors),
     #[serde(rename = "od:inspect-overrides")]
     InspectOverrides {
         #[serde(default)]
@@ -594,6 +655,12 @@ pub fn locate<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> Value 
 #[must_use]
 pub fn inspect(el: &ElementName) -> Value {
     about(el, json!({ "type": "od:inspect" }))
+}
+
+/// Host → bridge: read the colours of the page (`od:page-colors`) for `el`.
+#[must_use]
+pub fn page_colors_request(el: &ElementName) -> Value {
+    about(el, json!({ "type": "od:page-colors-request" }))
 }
 
 /// Host → bridge: [`inspect`], with the element missing unless it holds

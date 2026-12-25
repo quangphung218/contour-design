@@ -29,6 +29,11 @@
 // - the strip has one height, with and without an element; at 900×600 all four
 //   controls show with no scroll and no text of them is cut (vi, en), light
 //   and dark; nor beside "Not changed" in the languages with the longest words;
+// - a colour is three clicks: the element, a colour of the page, Save; on a
+//   page and on a deck, with colour variables, in a file too, and without; at
+//   most seven are shown, the rest is behind "+"; a gradient that a colour took
+//   the place of comes back whole; "before" puts one control back, and Save
+//   counts one less;
 // - Save and Undo do what they were pressed for, whatever shows by the time the
 //   page has answered; one that writes nothing says so.
 //
@@ -148,6 +153,29 @@ const row = (one, list) => `<!doctype html><html><head><meta charset="utf-8"><st
 </body></html>`;
 const link = (n) => `<a href="${n}.html">Learn more</a>`;
 const image = (n) => `<img src="${n}.png">`;
+/** A landing page: its colours are variables, one a gradient's, and some that
+ * are no colour. */
+const LANDING = `<!doctype html><html><head><meta charset="utf-8"><style>
+:root{--size:12px;--hsl:222 47% 11%;--text:currentColor;--ink:#101820;--sea:#0a5a8a;--gold:#c08a1e;--sand:#f4ead8}
+body{font:18px system-ui;margin:0;background:#fff;color:var(--ink)}section{padding:20px 32px}
+#hero{background:var(--sand)}#hero h1{color:var(--ink)}#cta{color:#fff;background:var(--sea);padding:8px 16px;display:inline-block}
+.rule{border-top:3px solid var(--gold);color:hsl(var(--hsl))}
+</style></head><body>
+<section id="hero"><h1 id="title">Tea house</h1><p>Words of it.</p><a id="cta" href="buy.html">Order now</a></section>
+<section id="plain"><h2 id="part">Our tea</h2><p class="rule">Fresh leaf.</p></section>
+</body></html>`;
+/** The same colours with no variable, as an old page has them, and a deck. */
+const OLD = LANDING.replace(/:root\{[^}]*\}/, '').replaceAll('var(--ink)', '#101820').replaceAll('var(--sea)', '#0a5a8a')
+  .replaceAll('var(--gold)', '#c08a1e').replaceAll('var(--sand)', '#f4ead8').replace('hsl(var(--hsl))', '#0f172a');
+const SLIDES = `<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;font:40px system-ui}.slide{display:none;box-sizing:border-box;padding:60px;width:100vw;height:100vh;background:#fdf6e3;color:#073642}.slide.active{display:block}
+h2{color:#268bd2}.slide+.slide{background:#200020;color:#ff00aa}
+</style></head><body>
+<section class="slide active" id="one"><h1 id="title">Slide one</h1><h2>Part</h2></section>
+<section class="slide" id="two"><h1>Slide two</h1>${'<p>Pink words</p>'.repeat(9)}</section>
+</body></html>`;
+/** Forty colours that all look different, the first the most used. */
+const FORTY = Array.from({ length: 40 }, (_, i) => `#${[(i % 4) * 80, (Math.floor(i / 4) % 4) * 80, Math.floor(i / 16) * 100].map((n) => n.toString(16).padStart(2, '0')).join('')}`);
 /** One element of each kind, and the four controls it has (#696). */
 const KINDS = `<!doctype html><html><head><meta charset="utf-8"><style>
 body{font:18px system-ui;margin:24px;background:#fff;color:#111}#sec{padding:28px 40px 60px;background:#eef}
@@ -314,6 +342,32 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await field.press('Enter');
       if (!opened) await s.all(false);
     },
+    /** The swatches of the colour `prop` in the strip, by their names; the
+     * colour that the element has, checked. */
+    colors: (prop) => id(`manual-colors-${prop}`).getByRole('radio').evaluateAll((l) => l.map((r) => r.getAttribute('aria-label'))),
+    checked: (prop) => id(`manual-colors-${prop}`).locator('[role=radio][aria-checked=true]').evaluateAll((l) => l.map((r) => r.getAttribute('aria-label')).join()),
+    swatch: (prop, name) => id(`manual-colors-${prop}`).getByRole('radio', { name, exact: true }),
+    /** The code field of a colour, behind its "+". */
+    code: async (prop) => {
+      if (!(await id(`manual-style-${prop}`).isVisible())) await id(`manual-more-${prop}`).click();
+      // Open, it takes the focus: typed before that, a key goes elsewhere.
+      await until(() => page.evaluate(() => !!document.activeElement.closest('[data-testid="manual-colors-pop"]')), 'the focus in the colours');
+      return id(`manual-style-${prop}`);
+    },
+    /** The list of files closed: room for seven colours in each control. */
+    wide: async () => {
+      if (await id('files-panel').isVisible()) await id('show-files').click();
+      await id('files-panel').waitFor({ state: 'hidden' });
+    },
+    /** `page` in place of the file shown, loaded. */
+    show: async (page, name = 'index.html') => {
+      s.write(name, page);
+      if (name !== 'index.html') await s.open(name);
+      const says = page.match(/<h1[^>]*>([^<]+)</)[1];
+      await frame.locator('h1', { hasText: says }).first().waitFor();
+      await until(async () => (await frame.locator('style').first().textContent()) === page.match(/<style>([^]*?)<\/style>/)[1], 'the new page');
+      await s.settled();
+    },
     /** The number in Save. */
     changes: async () => Number(await id('manual-save').getAttribute('data-count')),
     /** As the page shows it. A reload may take the frame away while it is
@@ -433,6 +487,454 @@ const CASES = {
       await s.id(`manual-style-reset-${prop}`).click();
       await shows('Reset', prop === 'color' ? '#111111' : 'transparent');
     }
+  },
+
+  /** A heading's colour and a section's background, three clicks each and
+   * nothing typed or scrolled: a page with variables, one without, a deck. */
+  async colours(s) {
+    const three = async (selector, tag, prop, name, want, file = 'index.html') => {
+      let clicks = 0;
+      const press = async (l) => {
+        clicks += 1;
+        const b = await l.boundingBox();
+        const view = s.page.viewportSize();
+        assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.width <= view.width && b.y + b.height <= view.height, `${name}: out of view`);
+        await l.click();
+      };
+      if (selector === '#title') await s.pick(selector, tag);
+      else {
+        // The section itself, beside what is in it.
+        await s.frame.locator(selector).click({ position: { x: 6, y: 6 } });
+        await s.picked(tag);
+      }
+      clicks += 1;
+      await s.swatch(prop, name).waitFor();
+      await press(s.swatch(prop, name));
+      await until(async () => (await s.changes()) === 1, `${name}: one change`);
+      assert.equal(await s.checked(prop), name);
+      await press(s.id('manual-save'));
+      await s.has(want, file);
+      assert.equal(clicks, 3);
+      await s.settled();
+    };
+    await s.show(LANDING);
+    await s.wide();
+    await s.edit();
+    await three('#title', 'h1', 'color', 'sea', '<h1 id="title" style="color: var(--sea)">');
+    // The most used first, and no variable that is no colour.
+    const list = await s.colors('color');
+    assert.deepEqual(list.slice(0, 4).sort(), ['gold', 'ink', 'sand', 'sea'], list.join());
+    assert.ok(list.length <= 7 && !list.includes('hsl') && !list.includes('text'), list.join());
+    await three('#plain', 'section', 'background-color', 'gold', '<section id="plain" style="background-color: var(--gold)">');
+    assert.equal((await s.colors('background-color'))[0], 'None');
+    await s.show(OLD);
+    await s.pick('#title', 'h1');
+    await s.swatch('color', '#0a5a8a').waitFor();
+    for (const one of ['#101820', '#c08a1e', '#f4ead8', '#ffffff']) assert.ok((await s.colors('color')).includes(one), `${one} in ${await s.colors('color')}`);
+    await three('#title', 'h1', 'color', '#0a5a8a', '<h1 id="title" style="color: #0a5a8a">');
+    await three('#plain', 'section', 'background-color', '#c08a1e', '<section id="plain" style="background-color: #c08a1e">');
+    // The open slide's colours before those of a hidden one, used more.
+    await s.show(SLIDES, 'deck.html');
+    await three('#title', 'h1', 'color', '#268bd2', '<h1 id="title" style="color: #268bd2">', 'deck.html');
+    assert.deepEqual((await s.colors('color')).slice(0, 3).sort(), ['#073642', '#268bd2', '#fdf6e3']);
+    await three('#one', 'section', 'background-color', '#268bd2', 'style="background-color: #268bd2"', 'deck.html');
+    assert.equal(s.writes.length, 6);
+  },
+
+  /** Forty colours: seven, and the others behind "+"; a colour code there. */
+  async morecolours(s) {
+    const page = `<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px system-ui;margin:16px;background:#fff}p{margin:0;display:inline-block;padding:2px}</style></head><body>
+<h1 id="title" style="color:${FORTY[30]}">Forty</h1><div>${FORTY.map((c, i) => `<p style="color:${c}">Words</p>`.repeat(i < 9 ? 3 : 1)).join('')}</div></body></html>`;
+    await s.show(page);
+    await s.wide();
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await until(async () => (await s.colors('color')).length === 7 || s.colors('color'), 'seven colours');
+    const first = await s.colors('color');
+    // The one it has, although hardly used.
+    assert.equal(first[0], FORTY[30]);
+    assert.equal(await s.checked('color'), FORTY[30]);
+    const plus = s.id('manual-more-color');
+    const pop = s.id('manual-colors-pop');
+    await plus.click();
+    const others = await pop.getByRole('radio').evaluateAll((l) => l.map((r) => r.getAttribute('aria-label')));
+    assert.deepEqual([...first, ...others].sort(), [...FORTY, '#ffffff'].sort(), 'all the colours of the page, once');
+    // Esc closes it alone; the focus goes back to "+".
+    await until(async () => (await s.focus()) === 'manual-more-color' && s.page.evaluate(() => !!document.activeElement.closest('[role=dialog]')), 'the focus in the colours');
+    await s.page.keyboard.press('Escape');
+    await pop.waitFor({ state: 'detached' });
+    await until(async () => s.page.evaluate(() => document.activeElement.getAttribute('aria-haspopup') === 'dialog'), 'the focus on "+"');
+    await s.picked('h1');
+    // One of them: in the last place, and the others stay in theirs.
+    await plus.click();
+    await pop.getByRole('radio', { name: others[5], exact: true }).click();
+    await pop.waitFor({ state: 'detached' });
+    await until(async () => (await s.checked('color')) === others[5] || s.checked('color'), 'the colour checked');
+    assert.deepEqual(await s.colors('color'), [...first.slice(0, 6), others[5]]);
+    // A press in the page closes it.
+    await plus.click();
+    await pop.waitFor();
+    await s.frame.locator('#title').click();
+    await pop.waitFor({ state: 'detached' });
+    // A code, by hand: Enter tries it.
+    const code = await s.code('color');
+    assert.equal(await code.inputValue(), others[5]);
+    await code.fill('#12345680');
+    await code.press('Enter');
+    await pop.waitFor({ state: 'detached' });
+    await until(async () => (await s.checked('color')) === '#12345680' || s.checked('color'), 'a colour with alpha');
+    // The app checks the swatch at once, the page follows.
+    await until(async () => /^rgba\(18, 52, 86, 0\.50?2?\)$/.test(await s.css('#title', 'color')) || s.css('#title', 'color'), 'its alpha on the page');
+    // No colour: said, and the page as it was.
+    await (await s.code('color')).fill('no-such-colour');
+    await s.page.keyboard.press('Enter');
+    await s.id('manual-not-changed').waitFor();
+    assert.match(await s.css('#title', 'color'), /^rgba\(18, 52, 86, 0\.50?2?\)$/);
+    await s.page.keyboard.press('Escape');
+    // Typed, and Save pressed at once.
+    await (await s.code('color')).fill('#0000ff');
+    await s.id('manual-save').click();
+    await s.has('<h1 id="title" style="color:#0000ff">'.replace('color:#', 'color: #'));
+  },
+
+  /** A gradient or a picture behind an element: a colour takes its place, and
+   * "before" puts it back as it was, on the page and in the source. */
+  async gradient(s) {
+    const grad = 'linear-gradient(90deg, var(--sea), #ffffff)';
+    const page = LANDING.replace('<section id="hero">', `<section id="hero" style="background: ${grad}">`)
+      .replace('<section id="plain">', '<section id="plain" style="background: linear-gradient(red, blue) !important">')
+      .replace('</style>', '#cta{background-image:linear-gradient(red,blue)!important}</style>');
+    await s.show(page);
+    await s.edit();
+    const pick = async (selector) => {
+      await s.frame.locator(selector).click({ position: { x: 6, y: 6 } });
+      await s.id(`manual-image-background-color`).waitFor();
+    };
+    const image = () => s.css('#hero', 'background-image');
+    const had = await image();
+    await pick('#hero');
+    assert.equal(await s.checked('background-color'), 'The present background');
+    assert.ok((await s.colors('background-color')).length <= 7);
+    await s.swatch('background-color', 'gold').click();
+    await until(async () => (await image()) === 'none', 'the gradient gone');
+    assert.equal(await s.css('#hero', 'background-color'), 'rgb(192, 138, 30)');
+    assert.equal(await s.changes(), 1, 'one change, not two');
+    await until(async () => (await s.checked('background-color')) === 'gold', 'the colour checked');
+    // "before", then another change saved: the source keeps its gradient.
+    const before = s.id('manual-before');
+    await before.click();
+    await until(async () => (await image()) === had || image(), 'the gradient back');
+    assert.equal(await s.changes(), 0);
+    await before.waitFor({ state: 'detached' });
+    await s.style('padding-top', '33px');
+    await s.id('manual-save').click();
+    await s.has(`<section id="hero" style="background: ${grad}; padding-top: 33px">`);
+    await s.settled();
+    // Saved with a colour, and undone.
+    await pick('#hero');
+    await s.swatch('background-color', 'gold').click();
+    await s.id('manual-save').click();
+    await s.has('background-image: none');
+    await s.settled();
+    assert.equal(await image(), 'none', 'the file shows the colour');
+    await s.id('manual-undo').click();
+    await s.has(`<section id="hero" style="background: ${grad}; padding-top: 33px">`);
+    await s.settled();
+    // The gradient's own swatch puts it back too; so does "All properties".
+    await pick('#hero');
+    await s.swatch('background-color', 'gold').click();
+    await until(async () => (await image()) === 'none', 'the gradient gone again');
+    await s.id('manual-image-background-color').click();
+    await until(async () => (await image()) === had && (await s.changes()) === 0, 'back by its swatch');
+    await s.view('props');
+    await s.id('manual-prop-background-color').fill('#00ff00');
+    await s.id('manual-prop-background-color').press('Enter');
+    await until(async () => (await image()) === 'none', 'a colour typed shows');
+    await s.id('manual-style-reset-background-color').click();
+    await until(async () => (await image()) === had && (await s.changes()) === 0, 'back by the property');
+    await s.all(false);
+    // With `!important` in the style attribute: the file shows the colour.
+    await pick('#plain');
+    await s.swatch('background-color', 'sand').click();
+    await until(async () => (await s.css('#plain', 'background-image')) === 'none', 'the important gradient gone');
+    await s.id('manual-save').click();
+    await s.has('background-image: none !important');
+    await s.settled();
+    assert.deepEqual([await s.css('#plain', 'background-image'), await s.css('#plain', 'background-color')], ['none', 'rgb(244, 234, 216)']);
+    // The style sheet keeps it with `!important`: nothing to see, no change.
+    await s.pick('#cta', 'a');
+    await s.swatch('background-color', 'gold').click();
+    await s.id('manual-not-changed').waitFor();
+    assert.equal(await s.changes(), 0, 'half a background counted');
+    assert.equal(await before.count(), 0);
+    await s.id('manual-change-it').click();
+    await until(async () => (await s.css('#cta', 'background-image')) === 'none' && (await s.changes()) === 1, 'changed all the same');
+    await until(async () => (await before.count()) === 1, 'before shown');
+    await before.click();
+    await until(async () => (await s.css('#cta', 'background-image')) !== 'none' && (await s.changes()) === 0, 'the gradient of the style sheet back');
+  },
+
+  /** The variables are in a file, late: the colour in use is there meanwhile,
+   * and the answer is for the element picked now. */
+  async colourfile(s) {
+    const css = LANDING.match(/<style>([^]*?)<\/style>/)[1].replace('#hero{', '#hero{--sea:#aa0000;');
+    const page = LANDING.replace(/<style>[^]*?<\/style>/, '<link rel="stylesheet" href="look.css"><style>i{}</style>');
+    s.write('look.css', css);
+    let gate = new Promise(() => {});
+    let release = () => {};
+    let fail = false;
+    let read = 0;
+    // The bridge's own read of the file: the one with CORS.
+    await s.context.route(/look\.css/, async (route) => {
+      if (!('origin' in route.request().headers())) return route.fallback();
+      read += 1;
+      if (fail) return route.abort();
+      await gate;
+      return route.fallback();
+    });
+    gate = new Promise((r) => { release = r; });
+    await s.show(page);
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await until(async () => (await s.checked('color')) === '#101820' || s.colors('color'), 'the colour in use, before the file');
+    await until(async () => read > 0, 'the file asked for');
+    // It would move away from under a press when the others come.
+    assert.equal(await s.id('manual-more-color').isVisible(), false, '"+" before the colours');
+    // The other section has another value for --sea.
+    await s.pick('#part', 'h2');
+    release();
+    await s.swatch('color', 'sea').waitFor();
+    const paint = (name) => s.swatch('color', name).locator('.strip-paint').evaluate((e) => getComputedStyle(e).backgroundColor);
+    assert.equal(await paint('sea'), 'rgb(10, 90, 138)', 'the value of the element picked before');
+    await s.pick('#title', 'h1');
+    await until(async () => (await paint('sea')) === 'rgb(170, 0, 0)' || paint('sea'), 'its own value in the first section');
+    await s.swatch('color', 'sea').click();
+    await s.id('manual-save').click();
+    await s.has('<h1 id="title" style="color: var(--sea)">');
+    await s.settled();
+    // No answer at all: the colours painted.
+    fail = true;
+    await s.show(page.replace('Tea house', 'Tea room'));
+    await s.pick('#title', 'h1');
+    await until(async () => (await s.colors('color')).includes('#aa0000') || s.colors('color'), 'the colours in use');
+    assert.equal(await s.checked('color'), '#101820');
+  },
+
+  /** "before": one control goes back, Save counts one less, whatever came
+   * between. */
+  async before(s) {
+    const page = LANDING.replace('</style>', '#part{color:rgb(1 2 3 / .5)}.rule{background:currentColor}#hard{color:#eee;background:#fff}</style>')
+      .replace('</section>\n</body>', '<p id="hard">Pale words</p></section>\n</body>');
+    await s.show(page);
+    await s.edit();
+    const before = (control) => s.page.locator(`[data-control="${control}"]`).getByTestId('manual-before');
+    await s.pick('#cta', 'a');
+    await s.swatch('color', 'gold').click();
+    await s.id('manual-href').fill('other.html');
+    await s.id('manual-href').press('Tab');
+    await until(async () => (await s.changes()) === 2 || s.changes(), 'two changes');
+    await before('Opens').click();
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'the address back');
+    assert.equal(await s.id('manual-href').inputValue(), 'buy.html');
+    await s.style('letter-spacing', '2px');
+    await until(async () => (await s.changes()) === 2, 'two again');
+    // By the keyboard: the focus stays at the control.
+    await before('TextColor').focus();
+    await s.page.keyboard.press('Enter');
+    await until(async () => (await s.changes()) === 1, 'the colour back');
+    await until(async () => s.page.evaluate(() => document.activeElement.getAttribute('aria-checked') === 'true' && !!document.activeElement.closest('[data-control=TextColor]')), 'the focus on its colour');
+    await until(async () => (await s.css('#cta', 'color')) === 'rgb(255, 255, 255)', 'the colour back on the page');
+    await s.id('manual-save').click();
+    await s.has('href="buy.html" style="letter-spacing: 2px"');
+    await s.settled();
+    // A size: what it was, in its words.
+    await s.pick('#title', 'h1');
+    await s.style('font-size', '44px');
+    await until(async () => (await before('TextSize').innerText()) === '36', 'the size before');
+    await s.style('font-size', '50px');
+    await until(async () => (await s.css('#title', 'font-size')) === '50px', 'changed again');
+    await sleep(100); // its answer
+    assert.equal(await before('TextSize').innerText(), '36', 'the first size, not the last');
+    await s.swatch('color', 'sea').click();
+    // The AI writes the page: the page of now is what it goes back to.
+    s.write('index.html', s.file().replace('#hero h1{color:var(--ink)}', '#hero h1{color:var(--gold)}').replace('Words of it.', 'Other words.'));
+    await s.frame.locator('p', { hasText: 'Other words.' }).waitFor();
+    await s.settled();
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(10, 90, 138)', 'still tried');
+    await before('TextColor').click();
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(192, 138, 30)' || s.css('#title', 'color'), 'back to what the AI wrote');
+    assert.equal(await s.changes(), 1);
+    // Another file and back: it still knows.
+    await s.open('other.html');
+    await s.frame.locator('#other').waitFor();
+    await s.open('index.html');
+    await s.frame.locator('#title').waitFor();
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await until(async () => (await s.css('#title', 'font-size')) === '50px', 'the size still tried');
+    await before('TextSize').click();
+    await until(async () => (await s.css('#title', 'font-size')) === '36px' && (await s.changes()) === 0, 'the size back');
+    // A colour that the page is seen through, and one of another property.
+    await s.pick('#part', 'h2');
+    await until(async () => (await s.checked('color')) === '#01020380' || s.checked('color'), 'a colour with alpha');
+    await s.swatch('color', 'sea').click();
+    await before('TextColor').click();
+    await until(async () => (await s.css('#part', 'color')) === 'rgba(1, 2, 3, 0.5)', 'its alpha back');
+    // Arrows go through the colours, and choose.
+    await s.swatch('color', '#01020380').focus();
+    const names = await s.colors('color');
+    await s.page.keyboard.press('ArrowRight');
+    const next = names[(names.indexOf('#01020380') + 1) % names.length];
+    await until(async () => (await s.checked('color')) === next || s.checked('color'), 'the next colour');
+    await before('TextColor').click();
+    await until(async () => (await s.changes()) === 0, 'and back');
+    // Hard to read, until it is not.
+    await s.pick('#hard', 'p');
+    await s.id('manual-hard-to-read').waitFor();
+    await s.swatch('color', 'ink').click();
+    await s.id('manual-hard-to-read').waitFor({ state: 'detached' });
+    // The nearest of the page's colours is its swatch: they look the same.
+    await s.pick('.rule', 'p');
+    await until(async () => (await s.checked('color')) === 'ink' || s.checked('color'), 'the colour of .rule');
+    // A background: the texts on it, but not one with its own.
+    await s.frame.locator('#plain').click({ position: { x: 6, y: 6 } });
+    await s.picked('section');
+    await s.swatch('background-color', 'sand').waitFor();
+    assert.equal(await s.id('manual-hard-to-read').count(), 0, 'the texts are readable');
+    await s.swatch('background-color', 'ink').click();
+    await s.page.locator('[data-control=Background]').getByTestId('manual-hard-to-read').waitFor();
+    await before('Background').click();
+    await s.id('manual-hard-to-read').waitFor({ state: 'detached' });
+    // A colour that follows the text.
+    await s.pick('#cta', 'a');
+    await (await s.code('background-color')).fill('currentColor');
+    await s.page.keyboard.press('Enter');
+    await until(async () => (await s.css('#cta', 'background-color')) === 'rgb(255, 255, 255)', 'the colour of its text');
+    await s.id('manual-hard-to-read').waitFor();
+    await until(async () => (await s.checked('background-color')) === '#ffffff' || s.checked('background-color'), 'its swatch');
+    await before('Background').click();
+    await until(async () => (await s.css('#cta', 'background-color')) === 'rgb(10, 90, 138)', 'the background back');
+    await s.id('manual-hard-to-read').waitFor({ state: 'detached' });
+    assert.equal(await s.changes(), 1, 'the pale words');
+  },
+
+  /** The project's design system names the colours, and adds its own; a page
+   * that asks for a picture behind it does not make the app load it. */
+  async designcolours(s) {
+    const id = 'airbnb';
+    const kit = await (await fetch(`${BASE}/api/design-systems/${id}/kit`)).json();
+    const named = kit.palette.find((c) => c.name !== c.hex);
+    assert.ok(named, 'a colour with a name');
+    const name = `${named.name}, ${kit.summary.title}`;
+    await s.show(OLD.replaceAll('#0a5a8a', named.hex).replace('</style>', '#plain{background:#fff url("behind.png")}</style>'));
+    await s.wide();
+    const asked = [];
+    s.page.on('request', (r) => { if (r.url().includes('behind.png') && r.frame() === s.page.mainFrame()) asked.push(r.url()); });
+    await s.edit();
+    await s.pick('#part', 'h2');
+    await s.swatch('color', named.hex.toLowerCase()).click();
+    assert.equal(await s.id('manual-color-name').count(), 0, 'a name with no design system');
+    await s.id('composer-design-system').selectOption(id);
+    // The strip is open meanwhile: its colours get their names.
+    await s.id('manual-color-name').getByText(name, { exact: true }).waitFor();
+    await until(async () => (await s.checked('color')) === named.name || s.checked('color'), 'the swatch named');
+    await s.id('manual-save').click();
+    await s.has(`<h2 id="part" style="color: ${named.hex.toLowerCase()}">`);
+    await s.settled();
+    // A picture: an icon stands for it.
+    await s.frame.locator('#plain').click({ position: { x: 6, y: 6 } });
+    const present = s.id('manual-image-background-color');
+    await present.waitFor();
+    assert.equal(await present.getAttribute('aria-checked'), 'true');
+    assert.equal(await present.locator('.ico').count(), 1, 'an icon for the picture');
+    assert.deepEqual(asked, [], 'the app loaded the picture of the page');
+  },
+
+  /** The page is read once for a pick, not for each style tried, and no more
+   * than 2,000 of its elements. */
+  /** A swatch stays where it was first drawn: the app draws the row once it
+   * knows how many have room. Else a press on one lands on its neighbour. */
+  async swatchplace(s) {
+    await s.show(LANDING.replace('</style>', '#part{color:rgb(1 2 3 / .5)}#hard{color:#eee;background:#fff}</style>')
+      .replace('</section>\n</body>', '<p id="hard">Pale words</p></section>\n</body>'));
+    await s.edit();
+    // The width of the row is told late, as on a busy machine.
+    await s.page.evaluate(() => {
+      const Own = window.ResizeObserver;
+      const held = [];
+      window.__told = 0;
+      window.addEventListener('message', (e) => { if (e.data?.type === 'od:page-colors') window.__told += 1; });
+      window.ResizeObserver = class extends Own {
+        constructor(tell) { super((...sizes) => (held.open ? tell(...sizes) : held.push(() => tell(...sizes)))); }
+      };
+      window.__measure = () => { held.open = true; held.splice(0).forEach((tell) => tell()); };
+    });
+    await s.pick('#hard', 'p');
+    await until(() => s.page.evaluate(() => window.__told > 0), 'the colours of the page');
+    const place = s.swatch('color', 'ink').boundingBox();
+    const frames = () => s.page.evaluate(() => new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); }));
+    await frames();
+    await s.page.evaluate(() => window.__measure());
+    const at = await place;
+    await frames();
+    const row = await s.colors('color');
+    assert.ok(row.length < 7 && !row.includes('#01020380'), `room for all seven, so nothing could move: ${row}`);
+    await s.page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+    await until(async () => (await s.checked('color')) === 'ink' || s.checked('color'), 'the swatch pressed');
+    await s.id('manual-hard-to-read').waitFor({ state: 'detached' });
+    assert.equal(await s.css('#hard', 'color'), 'rgb(16, 24, 32)');
+  },
+  async colourread(s) {
+    const many = Array.from({ length: 2600 }, (_, i) => `<i style="color:${i < 1500 ? '#00aa00' : i === 2500 ? '#ff00aa' : '#0000aa'}">a</i>`).join('');
+    await s.page.evaluate(() => {
+      window.__read = 0;
+      window.addEventListener('message', (e) => { if (e.data?.type === 'od:page-colors') window.__read += 1; });
+    });
+    const read = () => s.page.evaluate(() => window.__read);
+    await s.show(`<!doctype html><html><head><style>body{font:9px system-ui;color:#111}</style></head><body><h1 id="title">Many</h1><h2 id="part">Part</h2><div>${many}</div></body></html>`);
+    await s.wide();
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await s.swatch('color', '#0000aa').waitFor();
+    assert.ok(!(await s.colors('color')).includes('#ff00aa'), 'a colour of the 2,500th element');
+    assert.equal(await read(), 1);
+    await s.swatch('color', '#0000aa').click();
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(0, 0, 170)', 'the colour');
+    await s.style('font-size', '20px');
+    await s.id('manual-before').first().click();
+    await until(async () => (await s.changes()) === 1, 'one back');
+    assert.equal(await read(), 1, 'read again for a style');
+    await s.frame.locator('#title').click();
+    await sleep(300);
+    assert.equal(await read(), 1, 'read again for the same element');
+    await s.pick('#part', 'h2');
+    await until(async () => (await read()) === 2 || read(), 'read for the next element');
+  },
+
+  /** Elements a script made or changes: "before" where a style can be tried. */
+  async madebefore(s) {
+    await s.show(MADE);
+    await s.edit();
+    await s.pick('#changed', 'p');
+    await s.id('manual-colors-color').waitFor();
+    const had = await s.css('#changed', 'color');
+    await (await s.code('color')).fill('#0a5a8a');
+    await s.page.keyboard.press('Enter');
+    await until(async () => (await s.css('#changed', 'color')) === 'rgb(10, 90, 138)', 'the colour tried');
+    // The script writes the text again: the same element.
+    await s.frame.locator('#changed').evaluate((e) => { e.textContent = 'Newer words'; });
+    await s.id('manual-before').click();
+    await until(async () => (await s.css('#changed', 'color')) === had && (await s.changes()) === 0, 'back');
+    assert.ok(!(await s.frame.locator('#changed').getAttribute('style')), 'a style left on the page');
+    // One that the source does not have: no colours to choose, as no style.
+    const read = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request()));
+    await s.frame.locator('.card:nth-of-type(1) h3').click();
+    await read;
+    // #changed has that line too: wait until the strip has left it.
+    await s.id('manual-element').waitFor({ state: 'detached' });
+    await s.id('manual-not-in-source').waitFor();
+    assert.equal(await s.page.locator('.strip-swatch, .strip-before').count(), 0);
+    assert.equal(s.file(), MADE);
   },
 
   /** One click: picked at once, its controls there, the rest closed. */
@@ -1290,7 +1792,7 @@ const CASES = {
     await until(async () => (await s.changes()) === 0, 'written');
     await s.settled();
     await s.all(false);
-    await s.id('manual-style-color').fill('rgb(4, 5, 6)');
+    await s.id('manual-style-font-size').fill('41px');
     const pressed = await middle(undo);
     await s.page.mouse.move(...pressed);
     await s.page.mouse.down();
@@ -1369,7 +1871,7 @@ const CASES = {
     const again = panel();
     await s.frame.locator('#title').click();
     await again;
-    await s.id('manual-style-color').waitFor();
+    await s.id('manual-colors-color').waitFor();
     assert.equal(await said.count(), 0, 'failed: said a script changed it');
     assert.equal(s.file(), before);
     fail = false;
@@ -1594,7 +2096,7 @@ const CASES = {
     await s.settled();
     // Esc in a field: the panel; then "All properties" closed; then no
     // element; then out, to the button.
-    await s.id('manual-style-color').focus();
+    await s.id('manual-href').focus();
     await s.page.keyboard.press('Escape');
     await until(async () => (await s.focus()) === 'tool-panel', 'the focus on the panel');
     await s.page.keyboard.press('Escape');
@@ -2411,7 +2913,7 @@ Object.assign(CASES, {
     // Save pressed at once, before the page said that it does not follow.
     await s.id('manual-style-font-size').fill('50px');
     await s.id('manual-style-font-size').press('Enter');
-    await s.id('manual-style-color').fill('rgb(4, 5, 6)');
+    await (await s.code('color')).fill('rgb(4, 5, 6)');
     await s.id('manual-save').click();
     await s.has('<h1 id="title" style="font-size: 50px">');
     await s.settled();
@@ -2419,11 +2921,12 @@ Object.assign(CASES, {
     // Another element picked: it goes, as nothing shows it.
     await s.style('color', 'rgb(1, 2, 3)');
     await s.id('manual-change-it').click();
-    await until(async () => (await s.focus()) === 'manual-style-color' || s.focus(), 'the focus stays at the control');
+    await until(async () => (await s.page.evaluate(() => !!document.activeElement.closest('[data-control=TextColor]'))) || s.focus(), 'the focus stays at the control');
     await until(async () => (await s.css('#title', 'color')) === 'rgb(1, 2, 3)', 'changed all the same');
     await s.id('manual-not-changed').waitFor({ state: 'detached' });
     assert.equal(await s.changes(), 1);
-    assert.equal(await s.id('manual-style-color').inputValue(), 'rgb(1, 2, 3)', 'the field shows how it is written');
+    assert.equal(await (await s.code('color')).inputValue(), 'rgb(1, 2, 3)', 'the field shows how it is written');
+    await s.page.keyboard.press('Escape');
     // Changed again: still over the page's own.
     await s.style('color', 'rgb(7, 8, 9)');
     await until(async () => (await s.css('#title', 'color')) === 'rgb(7, 8, 9)', 'changed again');
@@ -3009,7 +3512,7 @@ list.insertAdjacentHTML('afterbegin','<li id="new">Trà mới</li>');m.innerHTML
       await s.pick(`#${id}`, tag);
       await read;
       await said.getByText(words, { exact: true }).waitFor();
-      await s.id('manual-style-color').waitFor();
+      await s.id('manual-colors-color').waitFor();
       assert.equal(await s.id('manual-read-error').count(), 0, `${id}: an error`);
       assert.equal(await s.id('manual-href').count(), id === 'more' ? 1 : 0, id);
       await s.frame.locator(`#${id}`).dblclick();
@@ -3248,9 +3751,9 @@ async function made(browser, name) {
 }
 
 /** Text cut or spilling out in the edit panel, the hint and the button. */
-const cut = (page) => page.evaluate(() => {
+const cut = (page, where = '[data-testid="tool-panel"], [data-testid="edit-hint"], [data-testid="edit-mode"]') => page.evaluate((where) => {
   const out = [];
-  for (const root of document.querySelectorAll('[data-testid="tool-panel"], [data-testid="edit-hint"], [data-testid="edit-mode"]')) {
+  for (const root of document.querySelectorAll(where)) {
     for (const el of [root, ...root.querySelectorAll('*')]) {
       if (/^(INPUT|TEXTAREA|SVG|PATH)$/i.test(el.tagName) || el.closest('svg') || !el.textContent.trim() || !el.clientWidth) continue;
       const s = getComputedStyle(el);
@@ -3260,7 +3763,7 @@ const cut = (page) => page.evaluate(() => {
     }
   }
   return out;
-});
+}, where);
 
 /** Small windows: the page keeps its size, and a text not written is said
  * where it is seen (`waitFor` takes one scrolled out of view as visible). */
@@ -3362,7 +3865,7 @@ async function strip(browser, name) {
     assert.equal(controls.length, 4, at);
     for (const c of controls) assert.ok(c.top >= strip.y && c.bottom <= height && c.over <= 1, `${at}: a control needs a scroll ${JSON.stringify([c, strip])}`);
     // Each field is on screen, with nothing over it.
-    for (const id of ['manual-style-color', 'manual-style-font-size', 'manual-style-font-family', 'manual-align-right']) {
+    for (const id of ['manual-more-color', 'manual-style-font-size', 'manual-style-font-family', 'manual-align-right']) {
       assert.ok(await s.seenOnScreen(id), `${at}: ${id} is out of view`);
     }
     const save = async () => { const b = await s.id('manual-save').boundingBox(); return [b.x, b.y, b.width]; };
@@ -3490,6 +3993,23 @@ async function tight(browser, name) {
         await s.id('manual-change-it').waitFor();
         wrong.push(...(await squeezed(s.page)).map((w) => `${selector}, not changed: ${w}`));
         await s.page.screenshot({ path: `${OUT}edit-tight-${name}-${locale}-${width}-${tag}.png` });
+        // Colours that change, one hard to read, and what they were.
+        await s.id('manual-change-it').click();
+        await (await s.code('color')).fill(selector === '#title' ? '#eeeeee' : '#112244');
+        await s.page.keyboard.press('Enter');
+        await s.id('manual-hard-to-read').waitFor();
+        await s.page.locator('[data-control=TextColor]').getByTestId('manual-before').waitFor();
+        wrong.push(...(await squeezed(s.page)).map((w) => `${selector}, before: ${w}`));
+        assert.deepEqual(await cut(s.page), [], `${at}: text cut`);
+        await s.id('manual-more-color').click();
+        const pop = await s.id('manual-colors-pop').boundingBox();
+        assert.ok(pop.x >= 0 && pop.y >= 0 && pop.x + pop.width <= width && pop.y + pop.height <= height, `${at}: the colours run out of the window ${JSON.stringify(pop)}`);
+        assert.ok(await s.seenOnScreen('manual-style-color'), `${at}: the code field is covered`);
+        assert.deepEqual(await cut(s.page, '[data-testid="manual-colors-pop"]'), [], `${at}, the colours: text cut`);
+        const high = (await s.id('tool-panel').boundingBox()).height;
+        assert.ok([134, 199].some((h) => Math.abs(h - high) < 1.5), `${at}: ${high} px high`);
+        await s.page.screenshot({ path: `${OUT}edit-tight-colours-${name}-${locale}-${width}-${tag}.png` });
+        await s.page.keyboard.press('Escape');
       }
       assert.deepEqual(wrong, [], `${at}: not whole`);
       assert.deepEqual(await cut(s.page), [], `${at}: text cut`);

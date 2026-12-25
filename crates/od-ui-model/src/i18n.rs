@@ -2104,6 +2104,16 @@ messages! {
     EditSpaceBelow => "Space below", "Khoảng dưới";
     EditColour => "Colour", "Màu";
     EditSize => "Size", "Cỡ";
+    EditBefore => "before", "lúc đầu";
+    EditBackTo => "Back to how it was", "Trả về lúc đầu";
+    EditHardToRead => "Hard to read here", "Khó đọc trên nền này";
+    EditHardShort => "Hard to read", "Khó đọc";
+    EditNoColour => "None", "Không nền";
+    EditBackgroundNow => "The present background", "Nền đang có";
+    EditMoreColours => "Other colour", "Màu khác";
+    EditColoursHere => "Other colours on this page", "Màu khác trên trang";
+    EditNoMoreColours => "No more colours", "Không còn màu nào";
+    EditColourCode => "Colour code", "Mã màu";
     EditLeft => "Left", "Trái";
     EditCentre => "Centre", "Giữa";
     EditRight => "Right", "Phải";

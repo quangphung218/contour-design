@@ -38,6 +38,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:tweak-set` | `id`, `value` | Sets a declared tweak |
 | `od:mark` | `selector` (or `null`), `scroll?`, `text?` | Outlines one element (scrolled into view with `scroll`: centred, or its top when taller than the frame) until the next mark; with `text` (Find's match, #563), only an element whose text or markup holds it, case and white space aside |
 | `od:layers-request` | | Replies `od:layers` |
+| `od:page-colors-request` | `selector`, `element?` | Replies `od:page-colors`, once. The host asks at a pick and after a load, not for each style tried |
 | `od:a11y-check` | `requestId` | Runs the accessibility check (`od-a11y.js`) on the page as it renders now; replies `od:a11y-result` |
 
 ## Bridge → host
@@ -54,7 +55,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:located` | `items`: `[{id, rect, text}]` (`rect` null when the selector matches nothing; `text` as `od:select` prints it) | After `od:locate`, scroll, resize |
 | `od:fonts-blocked` | `urls`: the blocked web fonts so far, first 10 | The preview CSP blocked a font file, or a stylesheet from a font service (`<link>`, `@import`); once per new URL |
 | `od:redirect-loop-blocked` | `hops` | The page reloaded itself more than 15 times, each < 1 s apart |
-| `od:inspect-result` | `key`, `selector`, `tag`, `text`, `rect`, `styles` (computed), `colors` (the computed colours as `#rrggbb` or `transparent`), `overrides`, `textOnly`, `alike`: `{n, of, near}` or `null` (which one it is of those that read the same, #707), `kept`: the overridden properties whose value the page keeps its own of, `mobile`: the properties that the page sets for a small screen, `facts`: what the strip names the element by (#696); or `key`, `selector`, `missing: true` | After `od:inspect`, `od:inspect-set`, `od:inspect-reset` |
+| `od:inspect-result` | `key`, `selector`, `tag`, `text`, `rect`, `styles` (computed), `colors` (the computed colours as `#rrggbb` or `transparent`), `exact` (the same with their alpha, `#rrggbbaa`), `image`: the computed gradient or picture behind it, or `null`, `contrast`: `{ratio, needs}` of its own text, else of the text inside that is hardest to read on its background, or `null` when it is not known, `overrides`, `before`: what the page had for each of them, `textOnly`, `alike`: `{n, of, near}` or `null` (which one it is of those that read the same, #707), `kept`: the overridden properties whose value the page keeps its own of, `mobile`: the properties that the page sets for a small screen, `facts`: what the strip names the element by (#696); or `key`, `selector`, `missing: true` | After `od:inspect`, `od:inspect-set`, `od:inspect-reset` |
 | `od:inspect-replay-skipped` | `items`: `[{selector, prop}]` | Overrides `od:inspect-replay` left out; the host drops them |
 | `od:inspect-tried` | `key`, `items`: `[{selector, prop, value, kept}]` | After `od:inspect-replay`: each override, and whether the page keeps its own value of it (`kept`) |
 | `od:inspect-overrides` | `items`: `[{selector, prop, value}]`, `css` | After `od:inspect-extract` |
@@ -67,6 +68,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:tweaks` | `tweaks`: the valid declared tweaks (may be empty) | Each document load, and after `od:tweaks-request` |
 | `od:a11y-result` | `key`, `requestId`, `findings`: `[{severity, id, message, fix, snippet, selector, measure, slide}]` (≤ 200; `slide` 1-based, the deck's slide holding the element, else `null`), `error` (or `null`) | After `od:a11y-check` |
 | `od:layers` | `key`, `items`: `[{selector, odId, tag, kind, label, depth, hidden}]` (≤ 400, depth ≤ 12; `kind` is `link`, `image`, `text` or `container`), `fonts`: the font families the page uses | After `od:layers-request` |
+| `od:page-colors` | `key`, `selector`, `element`, `vars`: `[{name, value, refs}]`, the custom properties that are a colour, as the element has them, `colors`: `[{value, open, other}]`, the colours painted by the first 2,000 elements; `open` counts the open slide of a deck | After `od:page-colors-request`. It waits 1 s at most for style sheets in files |
 | `od:open-link` | `key`, `href` (http or https) | A real plain click on a `target="_blank"` web link, or a real ⌘ / Ctrl-click on any web link, that the page did not cancel; or the page's `window.open` of a web address in its handler of a real click or key, a link or handler inside an open shadow root included. The desktop app opens `href` in the system browser |
 
 ## How each part works

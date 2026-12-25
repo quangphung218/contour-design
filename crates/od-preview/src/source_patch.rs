@@ -1046,7 +1046,7 @@ fn sides(prop: &str) -> &'static [&'static str] {
 /// `padding-top`, `background` sets `background-color`.
 fn covers(short: &str, prop: &str) -> bool {
     sides(short).contains(&prop)
-        || (short == "background" && prop == "background-color")
+        || (short == "background" && matches!(prop, "background-color" | "background-image"))
         || (short == "font"
             && matches!(
                 prop,
@@ -1805,6 +1805,12 @@ mod tests {
                 "background: url(a.png)",
                 ("background-color", "red"),
                 "background: url(a.png); background-color: red",
+            ),
+            // The gradient goes for a colour (#696), over a shorthand too.
+            (
+                "background-image: none; background: linear-gradient(red, blue) !important",
+                ("background-image", "none"),
+                "background: linear-gradient(red, blue) !important; background-image: none !important",
             ),
             // All sides, over single ones.
             (
