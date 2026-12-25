@@ -9,14 +9,16 @@
 //! top: the buttons below it stay where they are under a press.
 
 use super::bridge;
+use super::edit_colors::{self, color_field, has_image};
 use super::focus::{focus_while_open, group_keys, roving};
 use super::icons::{Glyph, icon};
 use super::manual_edit::{Problem, Unread, View, ask_for_element};
-use super::preview_tools::{ToolStatus, swatch_of};
+use super::preview_tools::ToolStatus;
 use super::studio::StudioCtx;
 use super::tasks::live;
 use crate::element_name::ElementName;
 use crate::i18n::{T, t, tf};
+use crate::manual_model::Drafts;
 use crate::preview_bridge::{self as pb, Inspected, Override};
 use crate::strip::{self, Control, ElementKind};
 use leptos::prelude::*;
@@ -123,6 +125,7 @@ pub fn EditStrip(ctx: StudioCtx) -> impl IntoView {
     let m = tools.manual;
     let node = NodeRef::<leptos::html::Aside>::new();
     focus_while_open(node, |_| None);
+    edit_colors::read_design(ctx);
     let what = Memo::new(move |before| what_now(ctx, before));
     let typing = Memo::new(move |_| tools.typing_now());
     // Not taken out while a text is typed: the fields stay as they are. But
@@ -373,7 +376,7 @@ fn body(ctx: StudioCtx, what: What, at: &'static str) -> AnyView {
         }
         What::Element(p) => view! {
             <div class="strip-controls" data-testid="manual-controls">
-                {p.controls.iter().map(|c| control(ctx, &p.el, *c)).collect_view()}
+                {p.controls.iter().map(|c| control(ctx, &p.el, *c, p.controls)).collect_view()}
             </div>
         }
         .into_any(),
@@ -381,14 +384,14 @@ fn body(ctx: StudioCtx, what: What, at: &'static str) -> AnyView {
 }
 
 /// The style tried for `prop` of `el`, if any.
-fn tried(ctx: StudioCtx, el: &ElementName, prop: &str) -> Option<Override> {
+pub(super) fn tried(ctx: StudioCtx, el: &ElementName, prop: &str) -> Option<Override> {
     ctx.tools
         .overrides
         .with(|l| l.iter().find(|o| o.el == *el && o.prop == prop).cloned())
 }
 
 /// The value of `prop` that `el` has: the one tried, else the page's.
-fn value_of(ctx: StudioCtx, el: &ElementName, prop: &str) -> String {
+pub(super) fn value_of(ctx: StudioCtx, el: &ElementName, prop: &str) -> String {
     if let Some(o) = tried(ctx, el, prop) {
         return strip::plain_value(&o.value).to_owned();
     }
@@ -402,9 +405,15 @@ fn value_of(ctx: StudioCtx, el: &ElementName, prop: &str) -> String {
 }
 
 /// Tries `value` for each of `props`. One that was made to win over the page's
-/// own (`!important`) goes on so. `false`: it is no value.
-fn try_value(ctx: StudioCtx, el: &ElementName, props: &[&'static str], value: &str) -> bool {
-    props.iter().all(|prop| {
+/// own (`!important`) goes on so. `false`: it is no value. A background's
+/// colour takes the place of its gradient or picture, which would hide it.
+pub(super) fn try_value(
+    ctx: StudioCtx,
+    el: &ElementName,
+    props: &[&'static str],
+    value: &str,
+) -> bool {
+    let one = |prop: &str, value: &str| {
         let strong = untrack(|| tried(ctx, el, prop))
             .is_some_and(|o| !o.unfollowed && strip::plain_value(&o.value) != o.value);
         if strong {
@@ -412,7 +421,23 @@ fn try_value(ctx: StudioCtx, el: &ElementName, props: &[&'static str], value: &s
         } else {
             ctx.set_override(el, prop, value)
         }
-    })
+    };
+    let [color, image] = strip::BACKGROUND;
+    let mut own = props.iter().filter(|p| **p != image);
+    own.all(|prop| one(prop, value))
+        && (!props.contains(&color) || !untrack(|| has_image(ctx, el)) || one(image, "none"))
+}
+
+/// Puts `props` of `el` back to what the page has; the parts of a background
+/// go together.
+pub(super) fn put_back(ctx: StudioCtx, el: &ElementName, props: &[&'static str]) {
+    let [color, image] = strip::BACKGROUND;
+    let more = props.contains(&color) && !props.contains(&image);
+    for prop in props.iter().copied().chain(more.then_some(image)) {
+        if untrack(|| tried(ctx, el, prop)).is_some() {
+            ctx.reset_override(el, prop);
+        }
+    }
 }
 
 /// A property whose value is a length, or up to four.
@@ -454,6 +479,97 @@ fn focus_field_of(ev: &web_sys::MouseEvent, prop: &'static str) {
             let _ = field.focus();
         }
     });
+}
+
+/// A changed control: what it was, on a button that puts it back.
+#[derive(Clone, PartialEq)]
+enum Before {
+    /// `transparent` for none.
+    Color(String),
+    Image(String),
+    /// A length, with no `px`.
+    Size(String),
+    Words,
+}
+
+fn before_of(ctx: StudioCtx, el: &ElementName, props: &[&'static str]) -> Option<Before> {
+    let changed = props
+        .iter()
+        .any(|p| tried(ctx, el, p).is_some_and(|o| !o.unfollowed));
+    if !changed {
+        return None;
+    }
+    ctx.tools.inspected.with(|i| {
+        let was = &i.as_ref().filter(|i| i.el == *el)?.before;
+        let [color, image] = strip::BACKGROUND;
+        if let Some(image) = was.get(image).filter(|v| *v != "none") {
+            return Some(Before::Image(image.clone()));
+        }
+        // Not told yet: nothing, for a moment.
+        let (prop, value) = props.iter().find_map(|p| Some((*p, was.get(*p)?)))?;
+        Some(match prop {
+            "color" => Before::Color(value.clone()),
+            p if p == color => Before::Color(value.clone()),
+            p if is_length(p) => strip::even(&strip::rounded(value)).map_or(Before::Words, |v| {
+                Before::Size(v.trim_end_matches("px").to_owned())
+            }),
+            _ => Before::Words,
+        })
+    })
+}
+
+/// The button of a changed control named `name`, which `back` puts back.
+fn before_button(
+    name: T,
+    was: Before,
+    prop: &'static str,
+    back: impl Fn() + 'static,
+) -> impl IntoView {
+    let (chip, words) = match was {
+        Before::Color(color) => (edit_colors::chip(Some(&color), None), None),
+        Before::Image(image) => (edit_colors::chip(None, Some(&image)), None),
+        Before::Size(size) => (icon(Glyph::Restore).into_any(), Some(size)),
+        Before::Words => (icon(Glyph::Restore).into_any(), None),
+    };
+    // A narrow control leaves the size out: it is here too.
+    let tip = match &words {
+        Some(size) => format!("{}: {size}", t(T::EditBackTo)),
+        None => t(T::EditBackTo).to_owned(),
+    };
+    let words = words.unwrap_or_else(|| t(T::EditBefore).to_owned());
+    // The words that show come first: a voice command names them.
+    let said = format!("{words}: {} ({})", t(T::EditBackTo), t(name));
+    view! {
+        <button class="strip-note strip-before" data-testid="manual-before" data-tip=tip aria-label=said
+            on:click=move |ev| {
+                back();
+                focus_field_of(&ev, prop);
+            }>
+            {chip}<span class="strip-before-words">{words}</span>
+        </button>
+    }
+}
+
+/// "before" of an attribute: `value` goes back to `field` as it was.
+fn attribute_note(
+    ctx: StudioCtx,
+    value: RwSignal<String>,
+    field: fn(&Drafts) -> &String,
+    name: T,
+) -> impl IntoView {
+    let m = ctx.tools.manual;
+    let was = Memo::new(move |_| value.with(|now| m.attribute_before(now, field)));
+    let changed = Memo::new(move |_| was.with(Option::is_some));
+    let back = move || {
+        if let Some(was) = was.get_untracked() {
+            value.set(was);
+        }
+    };
+    move || {
+        changed
+            .get()
+            .then(|| before_button(name, Before::Words, "", back))
+    }
 }
 
 /// What a control says of its value, beside its name.
@@ -515,7 +631,7 @@ fn note(
 /// how its value is shown; what is typed is tried once the field is left, or
 /// at Enter.
 #[component]
-fn StyleField(
+pub(super) fn StyleField(
     ctx: StudioCtx,
     el: ElementName,
     props: &'static [&'static str],
@@ -526,6 +642,9 @@ fn StyleField(
     /// Beside the field, + and - buttons.
     #[prop(optional)]
     buttons: bool,
+    /// Runs after Enter.
+    #[prop(optional, into)]
+    entered: Option<Callback<()>>,
 ) -> impl IntoView {
     let m = ctx.tools.manual;
     let prop = props[0];
@@ -608,7 +727,13 @@ fn StyleField(
                 let by = match ev.key().as_str() {
                     "ArrowUp" => 1.0,
                     "ArrowDown" => -1.0,
-                    "Enter" if !ev.is_composing() => { commit(); return; }
+                    "Enter" if !ev.is_composing() => {
+                        commit();
+                        if let Some(entered) = entered {
+                            entered.run(());
+                        }
+                        return;
+                    }
                     _ => return,
                 };
                 if let Some(unit) = unit {
@@ -622,7 +747,7 @@ fn StyleField(
 
 /// The colour input beside a colour's field, with the colour the page shows
 /// (#709): the field may say `var(--accent)`.
-fn color_input(
+pub(super) fn color_input(
     ctx: StudioCtx,
     el: &ElementName,
     prop: &'static str,
@@ -637,7 +762,7 @@ fn color_input(
                 let i = i.as_ref().filter(|i| i.el == el)?;
                 i.colors.get(prop).cloned()
             });
-            swatch_of(&page.unwrap_or_else(|| value_of(ctx, &el, prop)))
+            super::preview_tools::swatch_of(&page.unwrap_or_else(|| value_of(ctx, &el, prop)))
         })
     };
     let el = el.clone();
@@ -682,39 +807,21 @@ fn control_props(c: Control) -> &'static [&'static str] {
     match c {
         Control::IconSize => &["width", "height"],
         Control::Font => &["font-family", "font-weight"],
+        Control::Background => &strip::BACKGROUND,
         Control::SpaceAbove => &["padding-top"],
         Control::SpaceBelow => &["padding-bottom"],
         c => c.prop().map_or(&[], props_of),
     }
 }
 
-/// One of the four controls, for `el`.
-fn control(ctx: StudioCtx, el: &ElementName, c: Control) -> AnyView {
+/// One of the four controls, `all`, for `el`.
+fn control(ctx: StudioCtx, el: &ElementName, c: Control, all: &[Control]) -> AnyView {
     let refused = RwSignal::new(false);
     let props = control_props(c);
     let label = c.label();
     let field = match c {
         Control::TextColor | Control::Background | Control::IconColor => {
-            let prop = props[0];
-            // As hex, unless the user typed it another way.
-            let shown = {
-                let el = el.clone();
-                Memo::new(move |_| {
-                    if tried(ctx, &el, prop).is_some() {
-                        return value_of(ctx, &el, prop);
-                    }
-                    let page = ctx.tools.inspected.with(|i| {
-                        let i = i.as_ref().filter(|i| i.el == el)?;
-                        i.colors.get(prop).cloned()
-                    });
-                    page.unwrap_or_else(|| value_of(ctx, &el, prop))
-                })
-            };
-            view! {
-                {color_input(ctx, el, prop, label, format!("manual-style-{prop}-picker"), refused)}
-                <StyleField ctx=ctx el=el.clone() props=props label=label testid=format!("manual-style-{prop}") refused=refused shown=shown/>
-            }
-            .into_any()
+            color_field(ctx, el, props, label, refused).into_any()
         }
         Control::Font => font_field(ctx, el, refused).into_any(),
         Control::Align => align_field(ctx, el, refused).into_any(),
@@ -738,11 +845,40 @@ fn control(ctx: StudioCtx, el: &ElementName, c: Control) -> AnyView {
             .into_any()
         }
     };
+    let m = ctx.tools.manual;
+    let before = match c {
+        Control::Opens => attribute_note(ctx, m.href, |d| &d.href, label).into_any(),
+        Control::Description => attribute_note(ctx, m.alt, |d| &d.alt, label).into_any(),
+        Control::Picture => attribute_note(ctx, m.src, |d| &d.src, label).into_any(),
+        _ => {
+            let el = StoredValue::new(el.clone());
+            let was = Memo::new(move |_| el.with_value(|el| before_of(ctx, el, props)));
+            (move || {
+                was.get().map(|was| {
+                    before_button(label, was, props[0], move || {
+                        refused.set(false);
+                        put_back(ctx, &el.get_value(), props);
+                    })
+                })
+            })
+            .into_any()
+        }
+    };
+    // What is said of the text goes to its colour, or to what is behind it.
+    let colored = match c {
+        Control::TextColor => true,
+        Control::Background => !all.contains(&Control::TextColor),
+        _ => false,
+    };
     view! {
         <div class="strip-control" data-testid="manual-control" data-control=format!("{c:?}")>
             <div class="strip-label">
                 <span class="strip-control-name">{t(label)}</span>
                 {note(ctx, el, props, refused)}
+                {colored.then(|| edit_colors::hard_to_read(ctx, el))}
+                {matches!(c, Control::TextColor | Control::Background | Control::IconColor)
+                    .then(|| edit_colors::color_name(ctx, el, props[0]))}
+                {before}
             </div>
             <div class="strip-field">{field}</div>
         </div>
@@ -991,7 +1127,7 @@ fn prop_row(
                     <button class="chip-x" title=t(T::ResetProp) aria-label=format!("{}: {}", t(T::ResetProp), t(name))
                         data-testid=format!("manual-style-reset-{prop}")
                         on:click=move |ev| {
-                            ctx.reset_override(&back.get_value(), prop);
+                            put_back(ctx, &back.get_value(), props_of(prop));
                             focus_field_of(&ev, prop);
                         }>
                         {icon(Glyph::Reset)}

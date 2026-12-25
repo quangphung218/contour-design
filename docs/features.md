@@ -187,6 +187,10 @@ The middle pane shows the design in a sandboxed iframe. The iframe reloads when 
 - **Draw** on top of the preview (pen, box, text, undo/redo).
 - **Edit** mode: click an element. A strip under the page shows its kind and the four controls that fit that kind.
   **All properties** opens 14 style properties, the layers, the attributes, the HTML, and **Extract CSS**.
+  A colour control shows at most seven colours of the page. Click **+** for the others and for a colour code.
+  A changed control shows its old value. Click that value to put back only this control.
+  "Hard to read here" means that the contrast is less than 4.5, or less than 3 for large text.
+  For a background, Contour examines the texts on it.
   Double-click a text to type in the page. Contour writes the text back to the source file as a version.
   If the source does not have the element, for example because a script makes it, Contour says so.
   Click **Ask the AI** to write a request for it in the chat.

@@ -26,7 +26,8 @@ those tests' doc comments.
 - Studio: `../od-ui-studio/src/studio.rs:StudioCtx::send`, `StudioCtx::attach`, `StudioCtx::follow_moves`.
 - Tasks: `../od-ui-core/src/tasks.rs:Tasks::spawn_then`, `detached`.
 - Edit mode: `../od-ui-studio/src/edit_strip.rs:EditStrip` (the strip under the page, #696), its state and its one Save in
-  `../od-ui-studio/src/manual_edit.rs:StudioCtx::manual_save`; the kinds and their controls in `../od-ui-model/src/strip.rs`.
+  `../od-ui-studio/src/manual_edit.rs:StudioCtx::manual_save`; the kinds and their controls in `../od-ui-model/src/strip.rs`;
+  the colour controls in `../od-ui-studio/src/edit_colors.rs`, which colours they show in `../od-ui-model/src/page_colors.rs`.
 - Leave guard: `../od-ui-core/src/leave_guard.rs:use_leave`, `use_open_after_click`, `leave_then`, `guard_leaving`.
 - Comment drafts: `../od-ui-studio/src/preview_comments.rs:CommentDraft`; draft sessions: `../od-ui-core/src/drafts.rs`.
 
@@ -198,6 +199,19 @@ those tests' doc comments.
       `../od-ui-studio/src/manual_edit.rs::an_element_drawn_again_keeps_the_change_typed_for_it`;
       e2e `e2e/edit.e2e.mjs` ("scripts", "replaced", "redrawn", "tags", "unclosed", "unmarked", "counted", "rebuiltlate",
       "doubled", "reentered", "which", "quickdup", "kinds", "madeicon")
+20. The swatches of the strip (#696) are the colours of the page, read once for each pick and each load
+    (`od:page-colors`), never for a style tried. The answer names its element: a variable has another value elsewhere.
+    The order stays while the element is picked (`page_colors::kept_order`), and the colour it had is always shown.
+    Draw nothing to press at a place that it leaves: the swatches wait for the width of the row, "+" for the colours.
+    `CSS.supports('color', 'var(--x)')` is always true: a variable is a colour only if its value there is one.
+    `background-color` and `background-image` are one change (`strip::BACKGROUND`): a colour sets the image to `none`,
+    and both go back, are left out or are forced together. The bridge keeps an inline `background` whole, as a
+    shorthand with a `var()` in it reads as empty in each of its parts.
+    "before" shows what the page of now has (`Inspected::before`), not what it had when the style was tried. An
+    attribute has it from `DraftBook::clean`. The app draws a gradient of the page, but loads no picture of it.
+    - `../od-ui-model/src/page_colors.rs` (its tests), `../od-ui-model/src/strip.rs::a_style_the_page_does_not_follow_is_no_change`;
+      e2e `e2e/edit.e2e.mjs` ("colours", "morecolours", "gradient", "colourfile", "colourread", "swatchplace", "designcolours",
+      "before", "madebefore")
 
 ## Traps
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.
