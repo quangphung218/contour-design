@@ -109,9 +109,17 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     - `tests/late_content.rs` (real Chrome), `../od-server/tests/export.rs::an_export_of_a_page_still_adding_content_says_so`
 20. A page that exports without the wait of 19 exports with it, whatever it does meanwhile. Once loaded it stays: the
     gate answers a navigation of the tab with `Aborted` (`BlockedByClient` puts an error page in its place), but not
-    while the page loads, as one may load itself once more. Dialogs are closed (`src/dialogs.rs`). Any other failure
-    after the wait began loads the page again and exports it at once, `late` (`CdpRenderer::still`, `Purpose::Plain`),
-    within `RESCUE_LIMIT`; a browser that quit still fails. Open a new still export through `CdpRenderer::still`.
+    while the page loads, as one may load itself once more. Dialogs are closed (`src/dialogs.rs`). The gate does not see
+    `about:blank`, `blob:`, `history.back()` or `javascript:`. So any other failure after the wait began loads the page
+    again and exports it at once, `late` (`CdpRenderer::still`, `Purpose::Plain`), within `RESCUE_LIMIT`. So does a page
+    lost before the wait: Chrome refused a step (`Session::step`), or another document loaded (`has_loaded_its_page`). That
+    marks the page as it has loaded, and `is_on_its_page` looks for the mark at the end: between two steps it may go
+    without an error.
+    The second time the page's timers run for 250 ms of their own delays (`script::PLAIN_TIMERS`), or they take the page
+    away again on a busy computer; each slide shown has as long again (`script::RENEW_TIMERS`). Our own scripts take
+    their timer from `script::TIMERS`. A page that leaves the second time too, as it loads, fails with that reason. A browser that quit still
+    fails. Open a new still export through `CdpRenderer::still`, and handle no lost page in a step of its own.
+    Known limit: a page that hangs before it has settled fails after `STEP_TIMEOUT`, as without the wait.
     - `tests/interrupted.rs` (real Chrome)
 21. Frame N of a film shows the page's animations as they are at N / fps, however slow the computer is, in every tab.
     Their clock stands still from before the page loads (`src/film.rs:FilmClock`), so an animation that nothing puts at
@@ -122,8 +130,13 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     one there; each stop is a step of its own. When a timeline may start CSS animations, no frame is skipped on the way.
     **The page's own time wins.** The film puts at its time only what runs by the browser's clock, and does so before the
     timelines are sought. What a timeline gives a time of its own keeps it (`yieldToPage`), a paused `<svg>` is left
-    alone, and `requestAnimationFrame` gives the computer's time (`FRAME_TIME`). A page that registers its timeline
-    once an animation is over is taken ahead to that end, then back to 0 s. Add no case for one kind of page.
+    alone, and `requestAnimationFrame` gives the computer's time (`FRAME_TIME`). Add no case for one kind of page.
+    A page that registers its timeline once an animation is over is taken ahead to that end, then back to 0 s. Only the
+    time of the animations goes back: what the page did on the way (a next scene, a class) stays. So the film goes ahead
+    only when it fails without the timeline, and after 100 turns of a 50 ms timer. Count turns, never the clock: a timer
+    that the page set for earlier runs first, also on a busy computer.
+    Known limits: a timeline that the film can do without is there from the frame at which that animation ends, and a
+    required one that comes by a timer after more than 5 s finds the scenes before it over.
     A new kind of animation needs a row in `ROWS` of the test.
     - `tests/films.rs` (real Chrome)
 

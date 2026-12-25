@@ -603,10 +603,17 @@ intro.animate({{ opacity: [0, 1] }}, 6000).onfinish = () => {{
 }};</script>"#
     );
     for body in [&one, &two] {
-        for required in [true, false] {
-            let is = edges(&renderer, body, 1, required).await;
-            assert_eq!(is, steady(30), "required: {required}, {body}");
-        }
+        let is = edges(&renderer, body, 1, true).await;
+        assert_eq!(is, steady(30), "{body}");
+    }
+    // One that the film can do without is not looked for ahead of it: what
+    // else the page does on the way there cannot be undone. It comes when the
+    // film gets there, at 0.3 s.
+    let mut from_there = steady(30);
+    from_there[..3].fill(Some(0));
+    for tabs in [1, 4] {
+        let is = edges(&renderer, &one, tabs, false).await;
+        assert_eq!(is, from_there, "in {tabs} tabs");
     }
     // The animations it waited for are part of the film, one after the other.
     let shown = r#"<b id="box"></b><script>
@@ -623,7 +630,201 @@ box.animate(GO, 500).finished.then(() => box.animate(GO, 1000).finished).then(()
         .collect();
     assert_eq!(edges(&renderer, shown, 1, true).await, want);
     assert_eq!(edges(&renderer, shown, 4, true).await, want, "in four tabs");
+    // Also when a timer comes between them: longer than a stop on the way.
+    let apart = shown.replace(
+        ".then(() => box.animate",
+        ".then(() => new Promise((r) => setTimeout(r, 100))).then(() => box.animate",
+    );
+    for tabs in [1, 4] {
+        let is = edges(&renderer, &apart, tabs, true).await;
+        assert_eq!(is, want, "with a timer, in {tabs} tabs");
+    }
     renderer.close_browsers().await;
+}
+
+/// What a page does by a timer while its film waits for the timeline is not
+/// in the film's time: an animation it starts then begins at 0 s, and a scene
+/// that is on is not over yet. The film once went ahead of such a page, and
+/// the second scene was in all of its frames.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_takes_its_time_is_not_overtaken() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    const TIMELINE: &str =
+        "window.__timelines = { main: { duration: () => 2, pause() {}, seek() {} } };";
+    let ready = |start: &str| {
+        format!(
+            r#"<style>@keyframes go {{ to {{ transform: translateX(600px); }} }}
+#box.ready {{ animation: go 2s linear; }}</style><b id="box"></b><i id="intro"></i>
+<script>intro.animate({{ opacity: [0, 1] }}, 1000);
+setTimeout(() => {{ {start} {TIMELINE} }}, 800);</script>"#
+        )
+    };
+    let scenes = |timeline: &str| {
+        format!(
+            r#"<style>@keyframes one {{ to {{ opacity: 1; }} }}
+#box {{ animation: one 1.5s linear; }} #box.two {{ animation: none; left: 400px; }}</style><b id="box"></b>
+<script>box.addEventListener('animationend', () => box.classList.add('two'));
+{timeline}</script>"#
+        )
+    };
+    let second: Vec<_> = (0..20)
+        .map(|i| Some(if i < 15 { 0 } else { 400 }))
+        .collect();
+    let late = format!("setTimeout(() => {{ {TIMELINE} }}, 800);");
+    let films = [
+        (
+            "a class",
+            ready("box.classList.add('ready');"),
+            true,
+            steady(30),
+        ),
+        (
+            "an animation",
+            ready("box.animate({ transform: ['none', 'translateX(600px)'] }, 2000);"),
+            true,
+            steady(30),
+        ),
+        ("scenes", scenes(&late), true, second.clone()),
+        (
+            // Its `setTimeout` calls back at once: ours must still wait.
+            "scenes, with timers of its own",
+            scenes(&format!(
+                "{late} window.setTimeout = (f) => {{ Promise.resolve().then(f); return 1; }};"
+            )),
+            true,
+            second.clone(),
+        ),
+        (
+            "scenes, and no timeline ever",
+            scenes("window.__timelines = window.__timelines || {};"),
+            false,
+            second,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, body, has_timeline, want) in films {
+        for required in [true, false] {
+            // Without the timeline it needs, a film fails.
+            if required && !has_timeline {
+                continue;
+            }
+            for tabs in [1, 4] {
+                let is = edges(&renderer, &body, tabs, required).await;
+                if is != want {
+                    wrong.push(format!("{name}, required: {required}, {tabs} tabs: {is:?}"));
+                }
+            }
+        }
+    }
+    renderer.close_browsers().await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The film goes ahead of a page after 5 s: of its time, not of the
+/// computer's, so not while the page is only busy. What the page then starts
+/// as it registers the timeline begins at 0 s all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_takes_longer_still_begins_at_its_start() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    const TIMELINE: &str =
+        "window.__timelines = { main: { duration: () => 2, pause() {}, seek() {} } };";
+    let scenes = format!(
+        r#"<style>@keyframes one {{ to {{ opacity: 1; }} }}
+#box {{ animation: one 1.5s linear; }} #box.two {{ animation: none; left: 400px; }}</style><b id="box"></b>
+<script>box.addEventListener('animationend', () => box.classList.add('two'));
+setTimeout(() => {{ const end = performance.now() + 5500; while (performance.now() < end); }}, 700);
+setTimeout(() => {{ {TIMELINE} }}, 800);</script>"#
+    );
+    let ready = format!(
+        r#"<style>@keyframes go {{ to {{ transform: translateX(600px); }} }}
+#box.ready {{ animation: go 2s linear; }}</style><b id="box"></b><i id="intro"></i>
+<script>intro.animate({{ opacity: [0, 1] }}, 1000);
+setTimeout(() => {{ box.classList.add('ready'); {TIMELINE} }}, 6000);</script>"#
+    );
+    let second = (0..20)
+        .map(|i| Some(if i < 15 { 0 } else { 400 }))
+        .collect();
+    let films = [
+        ("busy for 5.5 s", scenes, second),
+        ("an animation with the timeline", ready, steady(30)),
+    ];
+    let mut wrong = Vec::new();
+    for tabs in [1, 4] {
+        // Side by side: most of it is waiting.
+        let all = films
+            .iter()
+            .map(|(_, body, _)| edges(&renderer, body, tabs, true));
+        let shown = futures_util::future::join_all(all).await;
+        for ((name, _, want), is) in films.iter().zip(shown) {
+            if is != *want {
+                wrong.push(format!("{name}, {tabs} tabs: {is:?}"));
+            }
+        }
+    }
+    renderer.close_browsers().await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A page that does not say how long it is, in a film of a known length, has
+/// no need of a timeline either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_without_a_length_or_a_timeline_is_not_overtaken() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut target = common::write(
+        dir.path(),
+        "film.html",
+        r#"<!doctype html><style>
+body { margin: 0; } @keyframes one { to { opacity: 1; } }
+#box { position: absolute; left: 0; width: 40px; height: 40px; background: #000; animation: one 1.5s linear; }
+#box.two { animation: none; left: 400px; }
+</style><div data-composition-id="main"><b id="box"></b></div>
+<script>box.addEventListener('animationend', () => box.classList.add('two'));</script>"#,
+    );
+    (target.width, target.height) = (800, 600);
+    let shots = shots(&renderer, &target, 1).await;
+    renderer.close_browsers().await;
+    let is: Vec<_> = shots.iter().map(|s| left_edge(s, 0)).collect();
+    let want: Vec<_> = (0..20)
+        .map(|i| Some(if i < 15 { 0 } else { 400 }))
+        .collect();
+    assert_eq!(is, want);
+}
+
+/// A film whose length only its timeline says needs it, also when nobody
+/// asks for one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timeline_that_says_the_length_is_waited_for() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut target = common::write(
+        dir.path(),
+        "film.html",
+        r#"<!doctype html><style>body { margin: 0; }
+#box { position: absolute; left: 0; width: 40px; height: 40px; background: #000; }</style>
+<div data-composition-id="main"><b id="box"></b><i id="intro"></i></div><script>
+intro.animate({ opacity: [0, 1] }, 300).onfinish = () => {
+  window.__timelines = { main: { duration: () => 2, pause() {}, seek(t) { box.style.transform = `translateX(${t * 300}px)`; } } };
+};</script>"#,
+    );
+    (target.width, target.height) = (800, 600);
+    let options = FrameOptions {
+        fps: FPS,
+        duration_ms: 0,
+        require_timeline: false,
+    };
+    let shots = shots_of(&renderer, &target, 1, options).await;
+    renderer.close_browsers().await;
+    let is: Vec<_> = shots.iter().map(|s| left_edge(s, 0)).collect();
+    assert_eq!(is, steady(30));
 }
 
 /// Text that comes in letter by letter: a tab that begins after 300 starts

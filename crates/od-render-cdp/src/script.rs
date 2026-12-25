@@ -82,6 +82,49 @@ const FINISH_ANIMATIONS: &str = r"async function odFinishAnimations() {
     }
   }";
 
+/// The browser's own `setTimeout`, for our scripts: [`PLAIN_TIMERS`] holds
+/// the page's, and a page may have replaced it. Set in films and in the go
+/// without a wait; `watch.js` counts none as long as ours.
+const TIMERS: &str = "(window[Symbol.for('od.timers')] || window)";
+/// Before a script of ours shows something new of a deck: see
+/// [`PLAIN_TIMERS`].
+const RENEW_TIMERS: &str =
+    "if (window[Symbol.for('od.timers')]) window[Symbol.for('od.timers')].renew();";
+
+/// Runs before any script of the page, in each of its frames, when it is
+/// loaded once more because it was lost ([`crate::Purpose::Plain`]). What
+/// took it away the first time is there again, most of all a timer that goes
+/// elsewhere or never ends, and on a busy computer the export is not done
+/// before that. So the page's timers run for 250 ms of their own time, the
+/// delays added up, and no further: which ones run does not depend on how
+/// long the export takes. An idle computer took about that long. A slide that
+/// is shown has as long again for the timers it sets (`renew`); those held
+/// before stay so.
+pub const PLAIN_TIMERS: &str = r"(() => {
+  const MOST = 250;
+  const { Math, Number, Reflect, Object, String, eval: runScript } = window;
+  // When, by the delays, the last timer that ran was due.
+  let time = 0;
+  let until = MOST;
+  const own = { renew() { until = time + MOST; } };
+  for (const name of ['setTimeout', 'setInterval']) {
+    const original = window[name].bind(window);
+    own[name] = original;
+    window[name] = { [name](fn, delay, ...args) {
+      const ms = Math.max(0, Number(delay) || 0);
+      const last = until;
+      let due = time + ms;
+      return original(() => {
+        if (due > last) return;
+        time = Math.max(time, due);
+        if (name === 'setInterval') due += Math.max(ms, 4);
+        if (typeof fn === 'function') Reflect.apply(fn, window, args); else runScript(String(fn));
+      }, delay);
+    } }[name];
+  }
+  Object.defineProperty(window, Symbol.for('od.timers'), { value: own });
+})();";
+
 /// Notes, from before the page's first script on, what a page still has to
 /// add: its timers, its growth, whether it listens for scrolling. For the
 /// pages of still exports, in each of their frames ([`late`]).
@@ -104,8 +147,8 @@ const WATCHES: &str = r"function odWatches() {
     return out;
   }";
 
-/// Marks the document an export waits on.
-pub const MARK_HERE: &str = "void (window[Symbol.for('od.here')] = true)";
+/// Marks the document that has loaded, and gives its URL.
+pub const MARK_HERE: &str = "((window[Symbol.for('od.here')] = true), location.href)";
 /// Whether the document is the one [`MARK_HERE`] marked.
 pub const IS_HERE: &str = "window[Symbol.for('od.here')] === true";
 
@@ -138,7 +181,7 @@ pub fn settle(animations: Animations) -> String {
   // An image below the fold would start to load only once the capture
   // reaches it.
   for (const img of document.images) if (img.loading === 'lazy') img.loading = 'eager';
-  const budget = new Promise((r) => setTimeout(r, 5000));
+  const budget = new Promise((r) => {timers}.setTimeout(r, 5000));
   const fonts = document.fonts ? document.fonts.ready.catch(() => {{}}) : Promise.resolve();
   // One that the page asks for again and again before it came (a live
   // picture) never says that it has loaded. The last one is waited for with
@@ -172,6 +215,7 @@ pub fn settle(animations: Animations) -> String {
         all = ALL_ANIMATIONS,
         finish = FINISH_ANIMATIONS,
         finish_now = animations == Animations::Finish,
+        timers = TIMERS,
         watches = WATCHES,
     )
 }
@@ -279,6 +323,7 @@ pub fn show_slide(i: usize, w: u32, h: u32) -> String {
   {slides}
   {all}
   {finish}
+  {renew}
   const slides = odSlides();
   let style = document.getElementById('od-capture-style');
   if (!style) {{
@@ -329,6 +374,7 @@ pub fn show_slide(i: usize, w: u32, h: u32) -> String {
         all = ALL_ANIMATIONS,
         finish = FINISH_ANIMATIONS,
         css = js_str(&css),
+        renew = RENEW_TIMERS,
         active = ACTIVE_CLASSES,
     )
 }
@@ -383,6 +429,7 @@ pub fn print_slides(w: u32, h: u32, paper_in: (f64, f64)) -> String {
   {slides}
   {all}
   {finish}
+  {renew}
   const slides = odSlides();
   const style = document.createElement('style');
   style.textContent = {css};
@@ -424,6 +471,7 @@ pub fn print_slides(w: u32, h: u32, paper_in: (f64, f64)) -> String {
         all = ALL_ANIMATIONS,
         finish = FINISH_ANIMATIONS,
         css = js_str(&css),
+        renew = RENEW_TIMERS,
         active = ACTIVE_CLASSES,
     )
 }
@@ -433,7 +481,9 @@ pub fn print_slides(w: u32, h: u32, paper_in: (f64, f64)) -> String {
 /// root composition's timeline to register: not at all without scripts,
 /// 1 s when the root declares `data-duration` and `require_timeline` is
 /// off, else up to 15 s (a required timeline may register late, after a
-/// declared duration). Resolves to
+/// declared duration). Without `has_duration` the film is as long as the page
+/// says. The seconds are counted in timers of ours, not on the clock, so that
+/// a timer of the page has its turn on a busy computer too. Resolves to
 /// `{duration, timelines, rootId, rootTimeline}`: `duration` in seconds is
 /// the root's `data-duration`, else the longest registered timeline;
 /// `rootTimeline` whether `window.__timelines[rootId]` exists.
@@ -444,7 +494,7 @@ pub fn print_slides(w: u32, h: u32, paper_in: (f64, f64)) -> String {
 /// meanwhile (`film::FilmClock`), so none of that depends on how fast the
 /// computer is. A tab that begins midway makes the same stops as one that
 /// begins at 0 s.
-pub fn frame_ready(require_timeline: bool) -> String {
+pub fn frame_ready(require_timeline: bool, has_duration: bool) -> String {
     r#"(async () => {
   const root = document.querySelector('[data-composition-id]');
   const id = root && root.getAttribute('data-composition-id');
@@ -556,23 +606,32 @@ pub fn frame_ready(require_timeline: bool) -> String {
   const requireTimeline = __OD_REQUIRE_TIMELINE__;
   const declaredAtStart = Number(root && root.getAttribute('data-duration'));
   const isDeclared = Number.isFinite(declaredAtStart) && declaredAtStart > 0;
-  const wait = !document.querySelector('script') ? 0 : !requireTimeline && isDeclared ? 1000 : 15000;
+  // Counted in turns of 50 ms, not on the clock: a timer the page has set for
+  // earlier runs before ours, however busy the computer is.
+  const turns = !document.querySelector('script') ? 0 : !requireTimeline && isDeclared ? 20 : 300;
   // One the page registers once an animation is over never comes while the
   // clock stands still. So the film goes on ahead, from one end to the next,
-  // when a timeline is to come and did not at once. The first `seek` puts
-  // it back.
-  const isToCome = requireTimeline || !isDeclared
-    || Array.from(document.scripts).some((s) => s.textContent.includes('__timelines'));
-  const began = Date.now();
-  while (Date.now() - began < wait) {
+  // and the first `seek` puts it back. That is the last resort: what the page
+  // does on the way, a next scene shown when the first is over, stays done.
+  // So only when there is no film without the timeline, and not before the
+  // page had 5 s to register it by itself.
+  const isNeeded = requireTimeline || !(isDeclared || __OD_HAS_DURATION__);
+  const PATIENCE = 100;
+  for (let turn = 0; turn < turns;) {
     const all = window.__timelines;
     if (all && (id ? all[id] : timelines().length > 0)) break;
-    if (isToCome && Date.now() - began >= 500) {
+    if (isNeeded && turn >= PATIENCE) {
+      // What the page has started since the last stop, by a timer that the
+      // end of an animation set: it begins there.
       note(at);
-      if (await stopBefore(Infinity)) continue;
+      // Two animation frames, a little less than a turn.
+      if (await stopBefore(Infinity)) { turn += 0.5; continue; }
     }
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => __OD_TIMERS__.setTimeout(r, 50));
+    turn++;
   }
+  // Every tab makes its way from the start, with the same stops.
+  at = 0;
   stops = STOPS;
 
   window.__odFrame = {
@@ -627,7 +686,9 @@ pub fn frame_ready(require_timeline: bool) -> String {
   return { duration, timelines: timelines().length, rootId: id, rootTimeline };
 })()"#
         .replace("__OD_ALL_ANIMATIONS__", ALL_ANIMATIONS)
-        .replace("__OD_REQUIRE_TIMELINE__", if require_timeline { "true" } else { "false" })
+        .replace("__OD_REQUIRE_TIMELINE__", &require_timeline.to_string())
+        .replace("__OD_HAS_DURATION__", &has_duration.to_string())
+        .replace("__OD_TIMERS__", TIMERS)
 }
 
 /// Goes on towards frame `i` at `fps`, the timelines and the animations, and

@@ -414,52 +414,44 @@ window.__timelines = {{ main: {{ duration: () => {seconds}, pause() {{}}, seek: 
 /// A page that asks for its picture under a new query in every frame it
 /// draws: there is always one more to wait for. The PNG once took 21 s, a
 /// film of 90 frames 189 s (review of #669); without files, 1 s and 4 s.
+/// Each look at the page asks for what is new, waits for it, and does so once
+/// more: four steps, however long they take. It once went on until its 5 s
+/// were over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_page_that_never_stops_asking_exports_in_time() {
+async fn a_page_that_never_stops_asking_is_not_waited_for() {
+    const FILES: &str = "waiting for the page's files";
     let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
     let again = "let k = 0; const img = pic.appendChild(new Image());
-(function ask() { img.src = 'tea.png?t=' + k++; requestAnimationFrame(ask); })();";
-    let (target, options) = film(dir.path(), 9, again);
-    // The browser's start is not what is timed.
-    let blank = common::write(dir.path(), "blank.html", "<!doctype html>");
-    renderer
-        .capture_page(&blank, CaptureOptions::default())
-        .await
-        .unwrap();
-
-    let png = quickest(Duration::from_secs(8), async || {
-        let shot = renderer.capture_page(&target, CaptureOptions::default());
-        shot.await.unwrap();
-    });
-    let png = png.await;
-    let film = quickest(Duration::from_secs(80), async || {
-        let frames = tempfile::tempdir_in(dir.path()).unwrap();
-        let film = renderer.render_frames(&target, options, frames.path());
-        film.await.unwrap();
-    });
-    let film = film.await;
-    assert!(png < Duration::from_secs(8), "PNG: {png:?}");
-    assert!(film < Duration::from_secs(80), "film: {film:?}");
+const ask = () => { img.src = 'tea.png?t=' + k++; requestAnimationFrame(ask); };
+// Before that it could hold up the page's own `load` on a busy computer.
+onload = ask;";
+    let (target, options) = film(dir.path(), 2, again);
+    let shot = renderer.capture_page(&target, CaptureOptions::default());
+    let (shot, png) = common::steps_of(shot).await;
+    shot.unwrap();
+    // In one tab, so that the looks come one after the other.
+    let one_tab = renderer.clone().with_frame_tabs(1);
+    let out = dir.path().join("frames");
+    let frames = one_tab.render_frames(&target, options, &out);
+    let (frames, film) = common::steps_of(frames).await;
+    assert_eq!(frames.unwrap().count, 20);
     renderer.close_browsers().await;
-}
-
-/// How long `export` takes: the first time under `limit`, or the best of
-/// three. A wait without an end is as long each time; a computer that is busy
-/// with the other tests is not.
-async fn quickest(limit: Duration, export: impl AsyncFn()) -> Duration {
-    let mut best = Duration::MAX;
-    for _ in 0..3 {
-        let started = Instant::now();
-        export().await;
-        best = best.min(started.elapsed());
-        if best < limit {
-            break;
-        }
+    for (name, steps) in [("PNG", png), ("film", film)] {
+        let looks = steps.chunk_by(|a, b| (a.what == FILES) == (b.what == FILES));
+        let looks: Vec<_> = looks
+            .filter(|run| run[0].what == FILES)
+            .map(<[_]>::len)
+            .collect();
+        eprintln!("{name}: {looks:?}");
+        assert!(
+            looks.contains(&4),
+            "{name}: no look had to go on: {looks:?}"
+        );
+        assert!(looks.iter().all(|n| *n <= 4), "{name}: {looks:?}");
     }
-    best
 }
 
 /// A picture asked for again before it came, each time: it never says that it

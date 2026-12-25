@@ -22,8 +22,10 @@ use tokio::sync::Mutex;
 /// `requestAnimationFrame` gives stops with the clock of the animations: a
 /// script that draws by it would draw the same for ever. It gets the
 /// computer's time instead, one for all callbacks of a frame: the first one
-/// asked for each frame is ours, and Chrome calls them in turn.
+/// asked for each frame is ours, and Chrome calls them in turn. Also keeps the
+/// browser's own `setTimeout` for `script::frame_ready`.
 const FRAME_TIME: &str = r"(() => {
+  Object.defineProperty(window, Symbol.for('od.timers'), { value: { setTimeout: window.setTimeout.bind(window) } });
   const ask = window.requestAnimationFrame.bind(window);
   const now = performance.now.bind(performance);
   let time = 0;
