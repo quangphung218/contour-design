@@ -508,9 +508,12 @@ impl CdpRenderer {
     /// page that exports without the wait must export with it. So a failure
     /// after the wait began, whatever it is, does not end the export: the
     /// page is loaded once more and exported at once ([`Purpose::Plain`]),
-    /// which says that content may be missing. Both together take at most
-    /// [`RESCUE_LIMIT`] from the start of the wait. A browser that quit fails
-    /// the export as ever.
+    /// which says that content may be missing. So is a page that was gone
+    /// before the wait began ([`Session::step`]), or before it had loaded: on
+    /// a busy computer the same timer comes first. Its timers are held the second time
+    /// ([`script::PLAIN_TIMERS`]), or they would take it away again. Both
+    /// together take at most [`RESCUE_LIMIT`] from the start of the wait. A
+    /// browser that quit fails the export as ever.
     async fn still<T, F>(
         &self,
         target: &RenderTarget,
@@ -519,21 +522,33 @@ impl CdpRenderer {
     where
         F: Future<Output = (Session, RenderResult<T>)>,
     {
-        let (s, mut result) = export(self.open(target).await?).await;
+        let s = self.open(target).await?;
+        let (s, mut result) = match s.has_loaded_its_page().await {
+            Ok(()) => export(s).await,
+            Err(e) => (s, Err(e)),
+        };
         if result.is_ok() && !s.is_on_its_page().await {
+            s.lost_since.get_or_init(std::time::Instant::now);
             result = Err(RenderError::Failed(
                 "the page went away while it was exported; try again".to_owned(),
             ));
         }
-        let waiting_since = s.waiting_since.get().copied();
+        let since = s.waiting_since.get().or(s.lost_since.get()).copied();
         let is_gone = s.lease.warm().gone.load(Ordering::Acquire);
         s.close().await;
-        let (Err(error), Some(since), false) = (&result, waiting_since, is_gone) else {
+        let (Err(error), Some(since), false) = (&result, since, is_gone) else {
             return result;
         };
         tracing::warn!(%error, "a page was lost while its export waited; exporting it without a wait");
         let again = async {
-            let (s, result) = export(self.open_for(target, Purpose::Plain).await?).await;
+            let s = self.open_for(target, Purpose::Plain).await?;
+            let (s, mut result) = match s.has_loaded_its_page().await {
+                Ok(()) => export(s).await,
+                Err(e) => (s, Err(e)),
+            };
+            if result.is_ok() && !s.is_on_its_page().await {
+                result = Err(RenderError::Failed("the page went away again".to_owned()));
+            }
             s.close().await;
             result
         };
@@ -800,6 +815,10 @@ struct Session {
     purpose: Purpose,
     /// Since when it waits for late content; empty before.
     waiting_since: OnceLock<std::time::Instant>,
+    /// Since when a page of it is lost: Chrome refused a [`Session::step`],
+    /// as the page had gone elsewhere under it, or it did not load at all
+    /// ([`Session::has_loaded_its_page`]).
+    lost_since: OnceLock<std::time::Instant>,
     tab: Tab,
     /// What every tab of it may load.
     allowed: Allowed,
@@ -1282,6 +1301,7 @@ impl Session {
             step_timeout,
             purpose,
             waiting_since: OnceLock::new(),
+            lost_since: OnceLock::new(),
             width: target.width.max(1),
             height: target.height.max(1),
             lease,
@@ -1548,10 +1568,12 @@ impl Session {
             return Ok(Watch::Film(FilmClock::stopped(self, page).await?));
         }
         let dialogs = Dialogs::closed_in(page).await?;
-        if self.purpose == Purpose::Still {
-            let watch = AddScriptToEvaluateOnNewDocumentParams::new(script::watch());
-            self.step("opening the page", page.execute(watch)).await?;
-        }
+        let before = match self.purpose {
+            Purpose::Plain => script::PLAIN_TIMERS.to_owned(),
+            _ => script::watch(),
+        };
+        let before = AddScriptToEvaluateOnNewDocumentParams::new(before);
+        self.step("opening the page", page.execute(before)).await?;
         Ok(Watch::Still(dialogs))
     }
 
@@ -1571,13 +1593,33 @@ impl Session {
         }
     }
 
-    /// Whether the session's tab still has the page it began to wait on, as
+    /// Fails when the tab has loaded another document than the page: one that
+    /// goes elsewhere while it loads is let go (`gate::stay`), as it may load
+    /// itself once more. A blank page was exported in its place. Marks the
+    /// page in the same step, for [`Self::is_on_its_page`]: between two steps
+    /// it may go without an error in either.
+    async fn has_loaded_its_page(&self) -> RenderResult<()> {
+        let url = self
+            .eval("waiting for the page to load", script::MARK_HERE)
+            .await?;
+        // A page may give itself a query (`history.replaceState`).
+        let bare = |url: &str| url.split(['?', '#']).next().unwrap_or_default().to_owned();
+        if url
+            .as_str()
+            .is_none_or(|url| same_file_url(&bare(url), &self.allowed.page))
+        {
+            return Ok(());
+        }
+        self.lost_since.get_or_init(std::time::Instant::now);
+        Err(RenderError::Failed(
+            "the page goes to another one while it loads; export that one, or take the change of page out of this one's script".to_owned(),
+        ))
+    }
+
+    /// Whether the session's tab still has the page it has loaded, as
     /// far as it says so soon: one that is busy is there. A blank page in
     /// its place is captured without an error.
     async fn is_on_its_page(&self) -> bool {
-        if self.waiting_since.get().is_none() {
-            return true;
-        }
         let what = "looking for the page";
         let here = self.eval_within(&self.tab.page, what, script::IS_HERE, LATE_GRACE);
         !matches!(here.await, Ok(Some(Value::Bool(false))) | Err(_))
@@ -1613,7 +1655,12 @@ impl Session {
         };
         let result = unless_gone(&self.lease.warm().gone, what, async {
             match tokio::time::timeout(limit, call).await {
-                Ok(answer) => answered(what, answer),
+                Ok(answer) => {
+                    if matches!(answer, Err(CdpError::Chrome(_))) {
+                        self.lost_since.get_or_init(std::time::Instant::now);
+                    }
+                    answered(what, answer)
+                }
                 Err(_) => Err(RenderError::Failed(format!(
                     "the page gave no answer within {} s while {what}; try again, and if it fails again, a script on the page may be holding it up",
                     limit.as_secs_f64().ceil()
@@ -1740,8 +1787,6 @@ impl Session {
         mut info: PageInfo,
         mut scroll: bool,
     ) -> RenderResult<Settled> {
-        self.eval_in(&tab.page, LATE_STEP, script::MARK_HERE)
-            .await?;
         let budget = LATE_BUDGET.min(self.step_timeout / 2);
         let files = || tab.gate.as_ref().map_or(0, Gate::count);
         let mut spent = Duration::ZERO;
@@ -2733,7 +2778,7 @@ async fn film_ready(s: &Session, tab: &Tab, options: &FrameOptions) -> RenderRes
         .eval_in(
             &tab.page,
             "waiting for the film's timeline",
-            &script::frame_ready(options.require_timeline),
+            &script::frame_ready(options.require_timeline, options.duration_ms > 0),
         )
         .await?;
     if options.require_timeline && meta.get("rootTimeline") != Some(&Value::Bool(true)) {

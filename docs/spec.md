@@ -596,7 +596,7 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 - **What the page does during the wait must not fail the export.** A page that exports without the wait exports with it:
   - A page that has loaded stays: a navigation, a form or a reload is canceled. A page that is still loading can load itself again.
   - An `alert`, a `confirm`, a `prompt` or a `beforeunload` dialog is closed at once. The answer is "no".
-  - If the wait or a later step fails for another reason, the export loads the page again and does not wait. The answer then has the header `x-od-late-content: 1`. The wait takes at most 30 s in this case. The export ends within 90 s of the start of the wait.
+  - If the wait or a later step fails for another reason, the export loads the page again and does not wait. It does the same if the page went to another document before the wait, for example to `about:blank`. The second time, a timer of the page runs only if its delay, with the delays of the timers before it, is at most 250 ms. The count starts again for each slide of a deck. The answer then has the header `x-od-late-content: 1`. The wait takes at most 30 s in this case. The export ends within 90 s of the start of the wait. If the page goes away again while it loads, the export fails and says why.
   - If the browser quits, or the user cancels, the export stops as before.
 - A deck does not wait, as before. There is one exception: a deck whose slides a script adds after the page is parsed. It waits for its last slide, in each tab. MP4 export does not use this rule.
 
