@@ -9,9 +9,11 @@
 //! `byok` (written `0600` by the daemon) and is only ever sent to the
 //! configured endpoint.
 
+use crate::byok_error::{ErrorCause, ProviderError};
 use od_contracts::{
-    AgentEvent, EMPTY_REPLY_CODE, FailureCategory, OUTPUT_LIMIT_CODE, REPLY_CUT_CODE,
-    REPLY_REFUSED_CODE, artifact, next_step,
+    AgentEvent, EMPTY_REPLY_CODE, FailureCategory, OUTPUT_LIMIT_CODE, PROVIDER_LOST_CODE,
+    PROVIDER_NO_ADDRESS_CODE, PROVIDER_UNREACHABLE_CODE, REPLY_CUT_CODE, REPLY_REFUSED_CODE,
+    artifact, next_step,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -272,14 +274,12 @@ impl ByokConfig {
         }
     }
 
-    /// `name:host` for the run's `start.bin`, never the key.
+    /// Protocol and host for the run's `start.bin`: the rest of the address
+    /// may hold the key.
     #[must_use]
     pub fn label(&self) -> String {
-        let model = self
-            .model
-            .as_deref()
-            .unwrap_or(self.protocol.default_model());
-        format!("byok:{} {}", self.protocol.name(), self.url(model))
+        let host = origin_of(&self.url("")).unwrap_or_default();
+        format!("byok:{} {host}", self.protocol.name())
     }
 }
 
@@ -301,6 +301,8 @@ pub struct ByokFailure {
     pub message: String,
     /// `error.code`, for a cause the UI words itself.
     pub code: Option<&'static str>,
+    /// `error.params`: the detail shown after those words.
+    pub params: Vec<String>,
 }
 
 impl ByokFailure {
@@ -309,6 +311,31 @@ impl ByokFailure {
             category,
             message: message.into(),
             code: None,
+            params: Vec::new(),
+        }
+    }
+
+    /// A failure the UI words itself, with `detail` after its words.
+    fn coded(
+        category: FailureCategory,
+        code: &'static str,
+        detail: Option<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: Some(code),
+            params: detail.into_iter().collect(),
+            ..Self::new(category, message)
+        }
+    }
+
+    /// As it is stored and shown: with no `key` in it, as a provider may
+    /// repeat the key in its error, and not too long.
+    fn told(self, key: &str) -> Self {
+        Self {
+            message: brief(&self.message, key),
+            params: self.params.iter().map(|p| brief(p, key)).collect(),
+            ..self
         }
     }
 
@@ -345,28 +372,6 @@ impl ByokFailure {
             ..Self::new(FailureCategory::AgentError, REPLY_REFUSED)
         }
     }
-}
-
-/// Whether a provider's `error` object says that it refused the content.
-/// Azure answers a filtered prompt with HTTP 400 and a `code`. OpenRouter
-/// has the HTTP status there (403, as for a key without permission) and the
-/// cause in `metadata.error_type`. Moonshot answers HTTP 400 with only a
-/// `type`.
-fn is_refusal_error(error: &Value) -> bool {
-    [
-        error.get("code"),
-        error.get("type"),
-        error.pointer("/metadata/error_type"),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(Value::as_str)
-    .any(|cause| {
-        matches!(
-            cause,
-            "content_filter" | "content_policy_violation" | "refusal"
-        )
-    })
 }
 
 /// Checks the text of an answer that the provider says is whole. A
@@ -407,33 +412,63 @@ fn is_blank_prose(prose: &str) -> bool {
     rest.is_empty() || (rest.ends_with("</think>") && !rest.contains("<think>"))
 }
 
+/// The shortest key taken out of a text: a local server takes any word as
+/// its key (`none`, `ollama`), which is no secret and may be in any text.
+const SECRET_CHARS: usize = 8;
+
+/// The longest detail shown.
+const DETAIL_CHARS: usize = 300;
+
+/// `text` with the API key taken out, as it is and percent-encoded.
+fn cut_key(text: &str, key: &str) -> String {
+    if key.chars().count() < SECRET_CHARS {
+        return text.to_owned();
+    }
+    text.replace(key, "***").replace(&encode(key), "***")
+}
+
+/// A provider's text as one line, not too long. `key` goes before the text
+/// is cut: a part of it is no less secret.
+pub(crate) fn brief(text: &str, key: &str) -> String {
+    let text = cut_key(text, key);
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(DETAIL_CHARS).collect()
+}
+
 fn http_failure(status: u16, body: &str) -> ByokFailure {
-    let body_json = serde_json::from_str::<Value>(body).ok();
-    if body_json
-        .as_ref()
-        .and_then(|v| v.get("error"))
-        .is_some_and(is_refusal_error)
-    {
+    let error = ProviderError::of_body(body);
+    if error.is_refusal() {
         return ByokFailure::refused();
     }
-    let detail = body_json
-        .and_then(|v| {
-            v.pointer("/error/message")
-                .or_else(|| v.get("message"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| body.chars().take(300).collect());
-    let category = match status {
-        429 => FailureCategory::RateLimit,
-        500..=599 => FailureCategory::Transient,
+    let cause = error.cause(Some(status));
+    let said = error.text();
+    let category = match cause {
+        ErrorCause::Limit => FailureCategory::RateLimit,
+        ErrorCause::Down => FailureCategory::Transient,
         _ => FailureCategory::AgentError,
     };
-    let what = match status {
-        401 | 403 => "the provider rejected the API key",
+    let what = match cause {
+        ErrorCause::Key | ErrorCause::Denied => "the provider rejected the API key",
         _ => "the provider returned an error",
     };
-    ByokFailure::new(category, format!("{what} (HTTP {status}): {detail}"))
+    let detail = if said.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!("HTTP {status}: {said}")
+    };
+    ByokFailure::coded(
+        category,
+        cause.code(),
+        Some(detail),
+        format!("{what} (HTTP {status}): {said}"),
+    )
+}
+
+/// Scheme, host and port of an address: the rest may hold a key.
+pub(crate) fn origin_of(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    let origin = url.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
 }
 
 impl ByokRequest {
@@ -494,6 +529,13 @@ impl ByokRequest {
 /// stopped at the output limit or before its end (#660), or that the
 /// provider refused (#689), after its `usage`.
 pub async fn stream(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<(), ByokFailure> {
+    let key = req.config.api_key.clone();
+    stream_answer(req, tx)
+        .await
+        .map_err(|failure| failure.told(&key))
+}
+
+async fn stream_answer(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<(), ByokFailure> {
     if req.config.protocol == ByokProtocol::Azure
         && req
             .config
@@ -501,8 +543,10 @@ pub async fn stream(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<()
             .as_deref()
             .is_none_or(|b| b.trim().is_empty())
     {
-        return Err(ByokFailure::new(
+        return Err(ByokFailure::coded(
             FailureCategory::AgentError,
+            PROVIDER_NO_ADDRESS_CODE,
+            None,
             AZURE_NEEDS_BASE,
         ));
     }
@@ -513,8 +557,9 @@ pub async fn stream(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| ByokFailure::new(FailureCategory::SpawnFailed, e.to_string()))?;
+    let url = req.config.url(&req.model());
     let builder = client
-        .post(req.config.url(&req.model()))
+        .post(&url)
         .header("content-type", "application/json")
         .header("accept", "text/event-stream");
     let mut res = req
@@ -524,9 +569,16 @@ pub async fn stream(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<()
         .send()
         .await
         .map_err(|e| {
-            ByokFailure::new(
+            // Its text without the address, whose path or query may hold a key.
+            let e = e.without_url();
+            let origin = origin_of(&url);
+            let at = origin.as_deref().unwrap_or("its address");
+            let message = format!("could not reach the provider at {at}: {e}");
+            ByokFailure::coded(
                 FailureCategory::Transient,
-                format!("could not reach the provider: {e}"),
+                PROVIDER_UNREACHABLE_CODE,
+                origin,
+                message,
             )
         })?;
     let status = res.status();
@@ -538,9 +590,11 @@ pub async fn stream(req: ByokRequest, tx: mpsc::Sender<AgentEvent>) -> Result<()
     let mut buf: Vec<u8> = Vec::new();
     loop {
         let chunk = res.chunk().await.map_err(|e| {
-            ByokFailure::new(
+            ByokFailure::coded(
                 FailureCategory::Transient,
-                format!("stream interrupted: {e}"),
+                PROVIDER_LOST_CODE,
+                None,
+                format!("stream interrupted: {}", e.without_url()),
             )
         })?;
         let Some(chunk) = chunk else { break };
@@ -718,7 +772,8 @@ impl SseDecoder {
             }
             "message_stop" => self.finished = true,
             "error" => {
-                if v.get("error").is_some_and(is_refusal_error) {
+                let error = ProviderError::of_event(v);
+                if error.is_refusal() {
                     return Err(ByokFailure::refused());
                 }
                 let kind = v
@@ -734,7 +789,12 @@ impl SseDecoder {
                     "overloaded_error" | "api_error" => FailureCategory::Transient,
                     _ => FailureCategory::AgentError,
                 };
-                return Err(ByokFailure::new(category, format!("{kind}: {message}")));
+                return Err(ByokFailure::coded(
+                    category,
+                    error.cause(None).code(),
+                    Some(message.to_owned()),
+                    format!("{kind}: {message}"),
+                ));
             }
             _ => {}
         }
@@ -742,15 +802,18 @@ impl SseDecoder {
     }
 
     fn openai(&mut self, v: &Value, out: &mut Vec<AgentEvent>) -> Result<(), ByokFailure> {
-        if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
-            if is_refusal_error(err) {
+        if v.get("error").is_some_and(|e| !e.is_null()) {
+            let error = ProviderError::of_event(v);
+            if error.is_refusal() {
                 return Err(ByokFailure::refused());
             }
-            let message = err
-                .get("message")
-                .and_then(Value::as_str)
-                .map_or_else(|| err.to_string(), str::to_owned);
-            return Err(ByokFailure::new(FailureCategory::AgentError, message));
+            let message = error.text().to_owned();
+            return Err(ByokFailure::coded(
+                FailureCategory::AgentError,
+                error.cause(None).code(),
+                Some(message.clone()),
+                message,
+            ));
         }
         if let Some(choice) = v.pointer("/choices/0") {
             let delta = choice.get("delta").unwrap_or(&Value::Null);
@@ -927,5 +990,55 @@ mod tests {
         let f = http_failure(401, r#"{"error":{"message":"invalid x-api-key"}}"#);
         assert_eq!(f.category, FailureCategory::AgentError);
         assert!(f.message.contains("invalid x-api-key"));
+        for (status, code, body, detail) in [
+            (401, "PROVIDER_KEY", "", "HTTP 401"),
+            (403, "PROVIDER_DENIED", "", "HTTP 403"),
+            (402, "PROVIDER_CREDIT", "", "HTTP 402"),
+            // Ollama's error is a text.
+            (
+                404,
+                "PROVIDER_REQUEST",
+                r#"{"error":"model 'x' not found"}"#,
+                "HTTP 404: model 'x' not found",
+            ),
+            (302, "PROVIDER_REQUEST", "", "HTTP 302"),
+            (
+                502,
+                "PROVIDER_DOWN",
+                "<html>\n bad  gateway</html>",
+                "HTTP 502: <html> bad gateway</html>",
+            ),
+        ] {
+            let f = http_failure(status, body).told("");
+            assert_eq!((f.code, f.params), (Some(code), vec![detail.to_owned()]));
+        }
+    }
+
+    /// A provider may repeat the key it was sent; the text is cut at 300
+    /// characters, which must not leave the first half of a key.
+    #[test]
+    fn a_failure_never_holds_the_key() {
+        let key = "sk-very/secret+key";
+        for before in [0, 270, 280] {
+            let body = format!("{}{key} is wrong", "x".repeat(before));
+            let f = http_failure(401, &body).told(key);
+            assert!(!format!("{f:?}").contains("sk-very"), "{before}: {f:?}");
+        }
+        let f = ByokFailure::coded(
+            FailureCategory::AgentError,
+            PROVIDER_LOST_CODE,
+            Some(format!("at ?key={}", encode(key))),
+            format!("bad key {key}"),
+        )
+        .told(key);
+        assert_eq!(f.message, "bad key ***");
+        assert_eq!(f.params, ["at ?key=***"]);
+        // Any word is the key of a local server.
+        assert_eq!(cut_key("ollama is down", "ollama"), "ollama is down");
+        assert_eq!(
+            origin_of("https://me:pass@host:8443/v1?key=abc").as_deref(),
+            Some("https://host:8443")
+        );
+        assert_eq!(origin_of("not an address"), None);
     }
 }

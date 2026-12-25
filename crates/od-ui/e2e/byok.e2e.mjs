@@ -6,7 +6,8 @@
 // and Retry sends it again. An Ask turn saves no file: a page in its answer
 // is offered as not saved, and the next request holds it until it is saved.
 // An empty or refused answer (#689) is a failed turn too, also on the card on
-// Home. Every request leaving loopback is blocked and fails the test.
+// Home. A provider that fails (#706) is told in the language of the UI with
+// what to do, live and after a reload, and never with the key. Every request leaving loopback is blocked and fails the test.
 //
 // Port: OD_E2E_PORT + 31 (or OD_E2E_BYOK_PORT). Run through ./run.sh.
 
@@ -47,10 +48,19 @@ const provider = createServer((req, res) => {
   req.on('end', async () => {
     prompts.push(JSON.parse(body).messages[1].content);
     const answer = answers.shift();
+    if (answer.status) {
+      res.writeHead(answer.status, { 'content-type': 'text/plain' });
+      res.end(answer.body);
+      return;
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const say = (o) => res.write(`data: ${JSON.stringify(o)}\n\n`);
     for (const part of answer.parts) {
       if (typeof part === 'string') say({ choices: [{ delta: { content: part } }] });
+      else if (part.cut) {
+        await part.cut();
+        return void res.socket.destroy();
+      }
       else await part.hold;
     }
     say({ choices: [{ delta: {}, finish_reason: answer.finish }] });
@@ -294,6 +304,41 @@ try {
   await until(async () => /Chưa gửi cho model: \S*logo\.png\./.test(await notice.innerText()), 'the notice after a reload, in Vietnamese');
   assert.equal(await notice.count(), 1);
   assert.equal(await assistant.last().locator('.msg-error').count(), 0, 'no error');
+
+  log('9. a provider that fails is told in the language of the UI, never with the key');
+  const key = 'sk-e2e-secret-key';
+  const own = `http://127.0.0.1:${provider.address().port}/v1`;
+  let now = await assistant.count();
+  for (const [name, answers_, base, vi, en] of [
+    // Nothing listens on port 9. The detail is the address, without its path.
+    ['no server', [], 'http://127.0.0.1:9/v1', /Contour không kết nối được với provider\. Kiểm tra mạng và địa chỉ trong Cài đặt\. Chi tiết: http:\/\/127\.0\.0\.1:9(?!\/)/, /Contour cannot reach the provider\. Check the network, and the address in Settings\. Details: http/],
+    ['cut', [{ parts: ['I can start.', { cut: () => until(async () => (await assistant.last().innerText()).includes('I can start.'), 'the first words') }] }], own, /Mất kết nối với provider khi câu trả lời chưa xong/, /The connection to the provider stopped before the answer was complete/],
+    ['wrong key', [{ status: 401, body: `{"error":{"message":"Incorrect API key: ${key}"}}` }], own, /Provider từ chối API key\. Kiểm tra key trong Cài đặt\. Chi tiết: HTTP 401: Incorrect API key: \*\*\*/, /The provider rejected the API key\. Check the key in Settings\./],
+    // Gemini answers a wrong key with HTTP 400 and a list.
+    ['wrong Gemini key', [{ status: 400, body: '[{"error":{"code":400,"message":"Please pass a valid API key","status":"INVALID_ARGUMENT"}}]' }], own, /Provider từ chối API key\. Kiểm tra key trong Cài đặt\. Chi tiết: HTTP 400: Please pass a valid API key/, /The provider rejected the API key\./],
+    ['no credit', [{ status: 400, body: '{"type":"error","error":{"type":"billing_error","message":"Your credit balance is too low"}}' }], own, /Tài khoản của API key này đã hết tiền\. .* Chi tiết: HTTP 400: Your credit balance is too low/, /The account of this API key has no credit left\./],
+    ['too many', Array(2).fill({ status: 429, body: '{"error":{"message":"Slow down"}}' }), own, /Provider tạm thời không nhận thêm yêu cầu .* Chi tiết: HTTP 429: Slow down/, /The provider takes no more requests from this API key now/],
+    ['bad gateway', Array(2).fill({ status: 502, body: '<html>bad gateway</html>' }), own, /Provider đang gặp lỗi\. .* Chi tiết: HTTP 502: <html>bad gateway<\/html>/, /The provider has an error on its side/],
+  ]) {
+    answers.length = 0;
+    answers.push(...answers_);
+    await config({ locale: 'vi', byok: { protocol: 'openai', apiKey: key, baseUrl: base, model: 'm' } });
+    await open();
+    await send('Add a booking button');
+    now += 1;
+    for (const [when, says] of [['live', vi], ['after a reload', vi], ['in English', en]]) {
+      if (when === 'in English') await config({ locale: 'en' });
+      if (when !== 'live') await open();
+      await state(now, 'failed');
+      const error = assistant.last().locator('.msg-error');
+      await until(async () => says.test(await error.innerText()), `${name} ${when}`)
+        .catch(async (e) => { throw new Error(`${e.message}: ${await assistant.last().innerText()}`); });
+      assert.equal(await error.count(), 1, `${name}: one cause ${when}`);
+      assert.ok(!(await assistant.last().innerText()).includes(key), `${name}: the key ${when}`);
+      if (when === 'live') await assistant.last().screenshot({ path: join(OUT, `byok-provider-${name.replaceAll(' ', '-')}.png`) });
+    }
+    assert.equal(await raw(), html('With text'), 'the page stays');
+  }
 
   assert.deepEqual(external, [], 'nothing leaves loopback');
   assert.deepEqual(pageErrors, []);
