@@ -206,12 +206,22 @@ fn left_edge(rgb: &Rgb, row: usize) -> Option<usize> {
 
 /// The frames of `target`, captured in `tabs` tabs.
 async fn shots(renderer: &CdpRenderer, target: &RenderTarget, tabs: usize) -> Vec<Rgb> {
-    let out = tempfile::tempdir().unwrap();
     let options = FrameOptions {
         fps: FPS,
         duration_ms: 2000,
         require_timeline: false,
     };
+    shots_of(renderer, target, tabs, options).await
+}
+
+/// [`shots`], with other `options`.
+async fn shots_of(
+    renderer: &CdpRenderer,
+    target: &RenderTarget,
+    tabs: usize,
+    options: FrameOptions,
+) -> Vec<Rgb> {
+    let out = tempfile::tempdir().unwrap();
     let frames = renderer
         .clone()
         .with_frame_tabs(tabs)
@@ -368,6 +378,251 @@ window.__timelines = { main: { duration: () => 2, pause() { playing = false; }, 
     let is: Vec<_> = shots.iter().map(|s| left_edge(s, 0)).collect();
     let want: Vec<_> = (0..20).map(|i| Some(i * 30)).collect();
     assert_eq!(is, want);
+    renderer.close_browsers().await;
+}
+
+/// The left edge of the box in each frame of a film of `body`, in `tabs` tabs.
+async fn edges(
+    renderer: &CdpRenderer,
+    body: &str,
+    tabs: usize,
+    require_timeline: bool,
+) -> Vec<Option<usize>> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut target = common::write(
+        dir.path(),
+        "film.html",
+        &format!(
+            r#"<!doctype html><style>
+body {{ margin: 0; }}
+#box {{ position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #000; }}
+</style><div data-composition-id="main" data-duration="2">{body}</div>"#
+        ),
+    );
+    (target.width, target.height) = (800, 600);
+    let options = FrameOptions {
+        fps: FPS,
+        duration_ms: 2000,
+        require_timeline,
+    };
+    let shots = shots_of(renderer, &target, tabs, options).await;
+    shots.iter().map(|s| left_edge(s, 0)).collect()
+}
+
+/// `px` a frame, from the left edge on.
+fn steady(px: usize) -> Vec<Option<usize>> {
+    (0..20).map(|i| Some(i * px)).collect()
+}
+
+const SVG: &str = r#"<svg id="s" width="800" height="40" style="position:absolute;left:0;top:0"><rect width="40" height="40"><animate attributeName="x" from="0" to="600" dur="2s" fill="freeze"/></rect></svg>"#;
+const MOVED: &str = r#"<b id="box"></b><script>window.a = box.animate({ transform: ['none', 'translateX(600px)'] }, 2000);</script>"#;
+
+/// Films whose timeline moves the box itself, by the means a page has: what
+/// it has set last is what the frame shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_timeline_sets_is_what_the_frame_shows() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let films = [
+        (
+            "the time of an SVG, at half speed",
+            SVG,
+            "s.pauseAnimations(); s.setCurrentTime(t / 2);",
+            15,
+        ),
+        (
+            "an animation made again for each frame",
+            r#"<b id="box"></b>"#,
+            "if (window.a) a.cancel(); window.a = box.animate(GO, 2000); a.pause(); a.currentTime = t * 1000;",
+            30,
+        ),
+        (
+            "the time of an animation made once, at half speed",
+            r#"<b id="box"></b>"#,
+            "window.a = window.a || box.animate(GO, 2000); a.pause(); a.currentTime = t * 500;",
+            15,
+        ),
+        (
+            "the time of an animation there from the start, at half speed",
+            MOVED,
+            "a.pause(); a.currentTime = t * 500;",
+            15,
+        ),
+        (
+            "the time of an animation that is not paused",
+            MOVED,
+            "a.currentTime = t * 500;",
+            15,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, html, seek, px) in films {
+        // With a transition on the page no frame is skipped on the way.
+        for (style, tabs) in [("", 1), ("<i style='transition: color 1s'></i>", 4)] {
+            let body = format!(
+                "{html}{style}<script>const GO = {{ transform: ['none', 'translateX(600px)'] }};
+window.__timelines = {{ main: {{ duration: () => 2, pause() {{}}, seek(t) {{ {seek} }} }} }};</script>"
+            );
+            let is = edges(&renderer, &body, tabs, true).await;
+            if is != steady(px) {
+                wrong.push(format!("{name}, {tabs} tabs, {style:?}: {is:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    renderer.close_browsers().await;
+}
+
+/// What a timeline sets once, at 1 s, stays so, or goes on from there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_timeline_sets_once_lasts() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let paused: Vec<_> = (0..20_usize).map(|i| Some(i.min(10) * 30)).collect();
+    let on = steady(30);
+    let back: Vec<_> = (0..20_usize)
+        .map(|i| Some(if i < 10 { i } else { 9 } * 30))
+        .collect();
+    let again: Vec<_> = (0..20_usize).map(|i| Some(i % 10 * 30)).collect();
+    let svg = SVG;
+    let moved = MOVED;
+    let mut wrong = Vec::new();
+    let once = [
+        ("an SVG paused", svg, "s.pauseAnimations();", &paused),
+        // `pause` alone is no time: pages stop what they play that way, and
+        // leave it to the export to move on.
+        ("an animation paused", moved, "a.pause();", &on),
+        (
+            "an animation paused at its middle",
+            moved,
+            "a.pause(); a.currentTime = 900;",
+            &back,
+        ),
+        (
+            "an animation begun again",
+            moved,
+            "a.currentTime = 0;",
+            &again,
+        ),
+    ];
+    for (name, html, set, want) in once {
+        let body = format!(
+            "{html}<i style='transition: color 1s'></i><script>let isSet = false;
+window.__timelines = {{ main: {{ duration: () => 2, pause() {{}}, seek(t) {{ if (t >= 1 && !isSet) {{ isSet = true; {set} }} }} }} }};</script>"
+        );
+        for tabs in [1, 4] {
+            let is = edges(&renderer, &body, tabs, true).await;
+            if is != *want {
+                wrong.push(format!("{name}, {tabs} tabs: {is:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    renderer.close_browsers().await;
+}
+
+/// A timeline that moves an element with a `transition` starts a new one at
+/// each frame, from where the one before it had come to. The box follows a
+/// little behind, as it does on the screen; it stood still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_element_with_a_transition_follows_its_timeline() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    // It reads the layout too, as many do: the transition begins right there.
+    let body = r#"<b id="box" style="transition: all .3s linear"></b><script>
+window.__timelines = { main: { duration: () => 2, pause() {}, seek(t) { box.style.transform = `translateX(${t * 300}px)`; box.getBoundingClientRect(); } } };</script>"#;
+    let one = edges(&renderer, body, 1, true).await;
+    // Each frame goes a third of the way that is left: 90 px behind for good
+    // are 60 px at the time the frame is taken.
+    let mut at = 0.0_f64;
+    let mut want = vec![0.0];
+    for i in 1..20 {
+        want.push(at);
+        at += (f64::from(i) * 30.0 - at) / 3.0;
+    }
+    #[allow(clippy::cast_precision_loss)] // at most 800
+    let is_right = one
+        .iter()
+        .zip(&want)
+        .all(|(is, want)| is.is_some_and(|is| (is as f64 - want).abs() <= 2.0));
+    assert!(is_right, "is {one:?}\nwant {want:.0?}");
+    assert_eq!(edges(&renderer, body, 4, true).await, one, "in four tabs");
+    renderer.close_browsers().await;
+}
+
+/// What a script draws by the time that `requestAnimationFrame` gives it
+/// moves on, by the computer's clock, and all callbacks of one frame get one
+/// time. That time stood still with the clock of the animations.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_time_of_an_animation_frame_goes_on() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let body = r#"<b id="box"></b><script>
+let first = null, drawn = null, apart = 0;
+(function draw(ts) {
+  if (ts !== undefined) {
+    if (first === null) first = ts;
+    drawn = ts;
+    box.style.transform = `translateX(${apart || Math.min((ts - first) / 20, 700)}px)`;
+  }
+  requestAnimationFrame(draw);
+  requestAnimationFrame((ts) => { if (ts !== drawn) apart = 700; });
+})();
+cancelAnimationFrame(requestAnimationFrame(() => { apart = 700; }));
+window.__timelines = { main: { duration: () => 2, pause() {}, seek() {} } };</script>"#;
+    let is = edges(&renderer, body, 1, true).await;
+    assert!(
+        is.windows(2).all(|w| w[0] < w[1]) && is[19] < Some(690),
+        "{is:?}"
+    );
+    renderer.close_browsers().await;
+}
+
+/// A page that registers its timeline once an animation is over gets there,
+/// and the film begins at 0 s: with the timeline, and with that animation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timeline_registered_after_an_animation_is_waited_for() {
+    let Some(renderer) = common::chrome_or_skip("Chrome is required") else {
+        return;
+    };
+    let timeline = "window.__timelines = { main: { duration: () => 2, pause() {}, seek(t) { box.style.transform = `translateX(${t * 300}px)`; } } };";
+    let one = format!(
+        r#"<b id="box"></b><i id="intro"></i><script>(async () => {{
+  await intro.animate({{ opacity: [0, 1] }}, 300).finished;
+  {timeline}
+}})();</script>"#
+    );
+    let two = format!(
+        r#"<b id="box"></b><i id="intro"></i><script>
+intro.animate({{ opacity: [0, 1] }}, 6000).onfinish = () => {{
+  intro.animate({{ opacity: [0, 1] }}, 6000).onfinish = () => {{ {timeline} }};
+}};</script>"#
+    );
+    for body in [&one, &two] {
+        for required in [true, false] {
+            let is = edges(&renderer, body, 1, required).await;
+            assert_eq!(is, steady(30), "required: {required}, {body}");
+        }
+    }
+    // The animations it waited for are part of the film, one after the other.
+    let shown = r#"<b id="box"></b><script>
+const GO = { transform: ['none', 'translateX(500px)'] };
+box.animate(GO, 500).finished.then(() => box.animate(GO, 1000).finished).then(() => {
+  window.__timelines = { main: { duration: () => 2, pause() {}, seek() {} } };
+});</script>"#;
+    let want: Vec<_> = (0..20_usize)
+        .map(|i| match i {
+            0..5 => Some(i * 100),
+            5..15 => Some((i - 5) * 50),
+            _ => Some(0),
+        })
+        .collect();
+    assert_eq!(edges(&renderer, shown, 1, true).await, want);
+    assert_eq!(edges(&renderer, shown, 4, true).await, want, "in four tabs");
     renderer.close_browsers().await;
 }
 

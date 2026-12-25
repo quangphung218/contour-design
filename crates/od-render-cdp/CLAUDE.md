@@ -120,6 +120,10 @@ Each invariant names its guard tests; the details live in those tests' doc comme
     SVG `<animate>` (SMIL) stops with the same clock and is in neither: each `<svg>` gets the time.
     On the way to a frame `Session::show_frame` stops where an animation begins or ends, as the page may start the next
     one there; each stop is a step of its own. When a timeline may start CSS animations, no frame is skipped on the way.
+    **The page's own time wins.** The film puts at its time only what runs by the browser's clock, and does so before the
+    timelines are sought. What a timeline gives a time of its own keeps it (`yieldToPage`), a paused `<svg>` is left
+    alone, and `requestAnimationFrame` gives the computer's time (`FRAME_TIME`). A page that registers its timeline
+    once an animation is over is taken ahead to that end, then back to 0 s. Add no case for one kind of page.
     A new kind of animation needs a row in `ROWS` of the test.
     - `tests/films.rs` (real Chrome)
 
@@ -145,6 +149,8 @@ Each invariant names its guard tests; the details live in those tests' doc comme
   `RTCPeerConnection` in a script of ours misses popups and sandboxed frames.
 - A CSS animation on a view timeline has a percentage as `endTime`, so `odFinishAnimations` pauses it at its start.
   `late.js` then puts it where it is in the middle of the window.
+- `Animation.setPlaybackRate` 0 stops more than animations: the time `requestAnimationFrame` gives, `finished`, SVG
+  `<animate>` and `document.timeline.currentTime`. `performance.now()` goes on.
 - `Animation.resolveAnimation` lets go of the object it gave before: use each one before you ask for the next.
 
 ## Check

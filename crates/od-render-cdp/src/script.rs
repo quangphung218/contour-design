@@ -453,41 +453,35 @@ pub fn frame_ready(require_timeline: bool) -> String {
     if (!all || typeof all !== 'object') return [];
     return Object.values(all).filter((tl) => tl && (typeof tl.seek === 'function' || typeof tl.totalTime === 'function'));
   };
-  // Scripts may register timelines late (GSAP loading). Nothing to wait
-  // for without scripts; with a declared duration, only a short grace:
-  // `seek` looks timelines up again on every frame anyway. A required
-  // timeline gets the full wait: the render fails without it.
-  const requireTimeline = __OD_REQUIRE_TIMELINE__;
-  const declaredAtStart = Number(root && root.getAttribute('data-duration'));
-  const wait = !document.querySelector('script') ? 0
-    : !requireTimeline && Number.isFinite(declaredAtStart) && declaredAtStart > 0 ? 1000 : 15000;
-  const deadline = Date.now() + wait;
-  while (Date.now() < deadline) {
-    const all = window.__timelines;
-    if (all && (id ? all[id] : timelines().length > 0)) break;
-    await new Promise((r) => setTimeout(r, 50));
-  }
   const clips = Array.from(document.querySelectorAll('[data-start][data-duration]')).filter((el) => el !== root);
   __OD_ALL_ANIMATIONS__
   const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // The film puts at its time what runs by the browser's clock, and that
+  // before the page's timelines have their turn: a time the page sets itself
+  // is the last word.
+  //
   // Every animation of the film, kept from when it is first seen: one that
   // is over and has fill `none` is no longer listed. `since`: the time of
-  // the film it began at, ms; `from`: its own time then, 0 but for one that
-  // runs backwards. What it has says nothing: a page that plays by itself
-  // until the export pauses it has moved it on already.
+  // the film it began at, ms; `from`: its own time then; `put`: the time it
+  // was last put at; `held`: its time is the page's to set.
   const film = new Map();
-  // The outermost `<svg>` elements of the page.
+  // The outermost `<svg>` elements of the page: each has a clock for the
+  // `<animate>` elements in it.
   let svgs = [];
   // Where the film is, ms, and the last frame the timelines were sought to.
   let at = 0;
   let last = -1;
   // Stops on the way left, two frames each: a page may start one short
   // animation after the other without end.
-  let stops = 500;
+  const STOPS = 500;
+  let stops = STOPS;
   const add = (a, since) => {
     // One that follows the scroll position takes no time: a percentage, or
     // nothing on a page that does not scroll.
     if (film.has(a) || (a.timeline && typeof a.timeline.currentTime !== 'number')) return;
+    // It began at 0, or at its end when it runs backwards. Its time now says
+    // nothing else: a page that plays by itself until the export pauses it
+    // has moved it on already.
     film.set(a, { since, from: a.playbackRate < 0 ? Math.max(0, a.currentTime || 0) : 0 });
   };
   const note = (since) => {
@@ -496,29 +490,53 @@ pub fn frame_ready(require_timeline: bool) -> String {
     // Setting the time of a canceled one would start it again.
     for (const a of film.keys()) if (a.playState === 'idle') film.delete(a);
   };
+  const put = (a, k) => {
+    const own = k.from + (at - k.since) * a.playbackRate;
+    // One that runs backwards shows nothing at the very end it starts from.
+    a.currentTime = a.playbackRate < 0 ? own - 0.001 : own;
+    k.put = a.currentTime;
+  };
   const place = () => {
-    for (const [a, { since, from }] of film) {
-      const own = from + Math.max(0, at - since) * a.playbackRate;
-      // One that runs backwards shows nothing at the very end it starts from.
-      a.currentTime = a.playbackRate < 0 ? own - 0.001 : own;
+    for (const [a, k] of film) if (!k.held) put(a, k);
+    for (const svg of svgs) if (!svg.animationsPaused()) svg.setCurrentTime(at / 1000);
+  };
+  // After the timelines had their turn: what they gave a time of their own
+  // keeps it, and goes on from there unless it is paused.
+  const yieldToPage = () => {
+    const known = new Set(film.keys());
+    // With frames skipped it is not known when one began that a timeline has
+    // just started: it counts from 0 s.
+    note(inOrder ? at : 0);
+    for (const [a, k] of film) {
+      const time = a.currentTime || 0;
+      const isSet = known.has(a) ? k.put !== undefined && Math.abs(time - k.put) > 0.01
+        : a.playState === 'paused' || (a.playbackRate > 0 && time > 0);
+      if (isSet || k.held) Object.assign(k, { since: at, from: time, put: time, held: a.playState === 'paused' });
+      else if (!known.has(a)) put(a, k);
     }
-    for (const svg of svgs) svg.setCurrentTime(at / 1000);
   };
   // When, in the film, `a` begins after its delay, and when it is over.
-  const edges = ([a, { since, from }]) => {
+  const edges = ([a, { since, from, held }]) => {
     const rate = a.playbackRate;
-    if (!a.effect || !rate) return [];
+    if (!a.effect || !rate || held) return [];
     const { delay, endTime } = a.effect.getComputedTiming();
     return (rate > 0 ? [delay, endTime] : [endTime, 0]).map((own) => since + (own - from) / rate);
   };
   // What the page does when an animation begins or ends, another one after
-  // it, is part of the film: the next such time up to `until`.
-  const nextEdge = (until) => {
+  // it, is part of the film: stops at the next such time up to `until`, if
+  // there is one.
+  const stopBefore = async (until) => {
     let next = Infinity;
     if (stops > 0 && document.scripts.length) {
       for (const one of film) for (const edge of edges(one)) if (edge > at && edge <= until && edge < next) next = edge;
     }
-    return next;
+    if (next === Infinity) return false;
+    stops--;
+    at = next;
+    place();
+    await frame();
+    note(at);
+    return true;
   };
   // Whether a timeline may start CSS animations midway, by a class. Then no
   // frame is skipped, or it would not be known when they began.
@@ -530,6 +548,33 @@ pub fn frame_ready(require_timeline: bool) -> String {
           return Array.from(sheet.cssRules).some((rule) => /\b(transition|animation)\b/.test(rule.cssText));
         } catch (_) { return true; }
       }));
+
+  // Scripts may register timelines late (GSAP loading). Nothing to wait
+  // for without scripts; with a declared duration, only a short grace:
+  // `seek` looks timelines up again on every frame anyway. A required
+  // timeline gets the full wait: the render fails without it.
+  const requireTimeline = __OD_REQUIRE_TIMELINE__;
+  const declaredAtStart = Number(root && root.getAttribute('data-duration'));
+  const isDeclared = Number.isFinite(declaredAtStart) && declaredAtStart > 0;
+  const wait = !document.querySelector('script') ? 0 : !requireTimeline && isDeclared ? 1000 : 15000;
+  // One the page registers once an animation is over never comes while the
+  // clock stands still. So the film goes on ahead, from one end to the next,
+  // when a timeline is to come and did not at once. The first `seek` puts
+  // it back.
+  const isToCome = requireTimeline || !isDeclared
+    || Array.from(document.scripts).some((s) => s.textContent.includes('__timelines'));
+  const began = Date.now();
+  while (Date.now() - began < wait) {
+    const all = window.__timelines;
+    if (all && (id ? all[id] : timelines().length > 0)) break;
+    if (isToCome && Date.now() - began >= 500) {
+      note(at);
+      if (await stopBefore(Infinity)) continue;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  stops = STOPS;
+
   window.__odFrame = {
     // One of `HAND_OVER`.
     add(a) { add(a, at); },
@@ -541,27 +586,17 @@ pub fn frame_ready(require_timeline: bool) -> String {
       for (let passed = 0; ; passed++) {
         const next = inOrder ? Math.min(last + 1, i) : i;
         const time = next * 1000 / fps;
-        const edge = nextEdge(time);
-        if (Number.isFinite(edge)) {
-          stops--;
-          at = edge;
-          place();
-          await frame();
-          note(at);
-          return false;
-        }
+        if (await stopBefore(time)) return false;
         if (passed === 60) return false;
         at = time;
         last = next;
+        place();
         const t = next / fps;
         for (const tl of timelines()) {
           if (typeof tl.pause === 'function') tl.pause();
           if (typeof tl.seek === 'function') tl.seek(t, false); else tl.totalTime(t, false);
         }
-        // One that a timeline has just started. With frames skipped it is not
-        // known when: it counts from 0 s.
-        note(inOrder ? at : 0);
-        place();
+        yieldToPage();
         if (next === i) break;
       }
       const t = i / fps;
