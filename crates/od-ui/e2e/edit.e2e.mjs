@@ -4333,6 +4333,67 @@ Object.assign(CASES, {
     assert.deepEqual(wrong, [], 'written over a change made after the HTML');
   },
 
+  /** A Save of HTML is on its way while a colour is previewed or a ruler is
+   * dragged, for the element or for one in it: the HTML typed on is kept and
+   * written, and what only showed is in no write. */
+  async previewflight(s) {
+    const { card, twinPage, typeHtml, save } = overTools(s);
+    const page = twinPage(false).replace('</style>', ':root{--sea:#0a5a8a}</style>');
+    const start = page.replace('<main>', '<main class="m">').replace('class="m"', 'class="m" style="color: var(--sea)"');
+    const [one, two] = ['one', 'one two'].map((title) => card.replace('<h2>', `<h2 title="${title}">`));
+    let first = true;
+    for (const how of ['a colour', 'the keys', 'a drag', 'a drag let go']) {
+      s.write('index.html', start);
+      await until(async () => (await s.frame.locator('main h2:not([title]):not([style])').count()) === 1, `${how}: the page`);
+      await s.settled();
+      if (first) { await s.wide(); await s.edit(); }
+      first = false;
+      const wrote = s.writes.length;
+      await typeHtml('main .card', 'div', one, { x: 4, y: 4 });
+      const saving = await s.hold(/\/source-edits$/);
+      await s.id('manual-save').click();
+      await saving.sent();
+      await s.view('html');
+      await s.id('manual-html').fill(two);
+      await s.all(false);
+      await s.pick('main h2', 'h2');
+      const had = [await s.css('main h2', 'color'), await s.css('main h2', 'font-size')];
+      const now = async () => [await s.css('main h2', 'color'), await s.css('main h2', 'font-size')];
+      const other = (await s.colors('color')).find((n) => n !== 'sea');
+      if (how === 'a colour') {
+        await s.swatch('color', other).hover();
+      } else if (how === 'the keys') {
+        await s.swatch('color', 'sea').focus();
+        await s.page.keyboard.press('ArrowRight');
+      } else {
+        await s.drag('font-size', 60, how === 'a drag');
+      }
+      await until(async () => String(await now()) !== String(had), `${how}: shown`);
+      const kept = how === 'a drag let go' ? 2 : 1;
+      await until(async () => (await s.changes()) === kept, `${how}: the changes before the answer`);
+      saving.release();
+      await s.has('<h2 title="one">');
+      await s.settled();
+      if (how === 'a drag') await s.page.mouse.up();
+      await s.page.locator('.strip-kind').hover();
+      if (how !== 'a drag let go') await until(async () => String(await now()) === String(had) || now(), `${how}: gone with the page`);
+      assert.equal(s.file(), start.replace(card, one), `${how}: the Save on its way wrote more`);
+      assert.equal(await s.changes(), kept, `${how}: the HTML typed on is lost`);
+      assert.equal(await save(), 200, `${how}: refused`);
+      await s.has('<h2 title="one two"');
+      await s.settled();
+      if (await s.changes()) {
+        assert.equal(await save(), 200, `${how}: the size refused`);
+        await until(async () => (await s.changes()) === 0, `${how}: all written`);
+        await s.settled();
+      }
+      const size = s.file().match(/<h2 title="one two"(?: style="font-size: (\d+)px")?>/);
+      assert.ok(size && Boolean(size[1]) === (kept === 2), `${how}: ${s.file().match(/<h2[^>]*>/)[0]}`);
+      assert.equal(s.file().replace(/ style="font-size: \d+px"/, ''), start.replace(card, two), `${how}: the file`);
+      assert.ok(!JSON.stringify(s.writes.slice(wrote)).includes('"color"'), `${how}: a colour written`);
+    }
+  },
+
   /** The chat hidden: "Show chat" is on no part of the strip, nor on the bar
    * above the page. Out of the mode it is in its corner. */
   async showchat(s) {
