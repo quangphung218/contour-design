@@ -138,7 +138,7 @@ those tests' doc comments.
     bridge, `source_patch::has_double`): an image has no text to tell it by, so add no case that asks for less. A
     bridge change of an attribute goes through `touch`, or the element is taken for another one. Pass a name on as it
     is. A redraw changes the selector of an element, not its key: state kept for an element holds an `ElementName`
-    (`../od-ui-model/src/element_name.rs`), equal by the key alone, and its selector only goes out (`to_send`).
+    (`../od-ui-model/src/element_name.rs`), equal by the key alone, and its selector only goes out (`to_send`). No two elements of the source share a key.
     A read or write of a remade one sends its tag and text. Post `edit_mode` before a message that holds such a
     name: the bridge reads names by its mode.
     - `../od-preview/src/source_patch.rs::an_element_a_script_made_is_never_written`,

@@ -1970,6 +1970,57 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       const linked = from.slice(0, at) + from.slice(at).replace('tea.html', 'mug.html');
       await until(async () => s.file() === linked || s.file(), `${el}: the address`);
     }
+    // Two cards of the source with one name (`data-od-id`): what is in the one
+    // is not in the other. A change of the second must not take the first's.
+    const cards = (first = '<p>Lotus', second = '<p>Rose') => `<!doctype html><html><head><style>#l p { padding: 6px; }</style></head><body><h1>Cards ${title}</h1><div id="l">
+<div class="c" data-od-id="card">${first}</p></div><div class="c" data-od-id="card">${second}</p></div>
+</div><script>l.innerHTML = l.innerHTML; l.dataset.done = '1';</script></body></html>`;
+    const [LOTUS, ROSE] = ['#l .c:nth-child(1) p', '#l .c:nth-child(2) p'];
+    const both = async () => {
+      title += 1;
+      s.write('index.html', cards());
+      await s.frame.locator('h1', { hasText: `Cards ${title}` }).waitFor();
+      await s.frame.locator('#l[data-done]').waitFor();
+      await s.settled();
+    };
+    const wrote = (want, what) => until(async () => s.file() === want || s.file(), `two of one name: ${what}`);
+    await both();
+    await s.pick(LOTUS, 'p');
+    await tried(LOTUS, RED);
+    await s.pick(ROSE, 'p');
+    await tried(ROSE, BLUE);
+    assert.equal(await s.id('overrides-count').count(), 1);
+    await s.id('manual-apply-style').click();
+    await wrote(cards(`<p style="color: ${RED}">Lotus`, `<p style="color: ${BLUE}">Rose`), 'both colours');
+    // A text that could not be written stays, whatever comes of the other.
+    let fail = true;
+    const edits = /\/source-edits$/;
+    await s.page.route(edits, (route) => (fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.fallback()));
+    const type = async (el, text) => {
+      await s.retype(el);
+      await s.page.keyboard.type(text);
+      await s.page.keyboard.press('Enter');
+    };
+    const failed = (text) => s.id('text-edit-failed').filter({ hasText: text }).waitFor();
+    for (const second of ['fails too', 'is written']) {
+      await both();
+      fail = true;
+      await type(LOTUS, 'One');
+      await failed('One');
+      fail = second === 'fails too';
+      await type(ROSE, 'Two');
+      // Only the last text not written has a line of its own.
+      if (!fail) {
+        await wrote(cards(undefined, '<p>Two'), 'the second alone');
+        await s.settled();
+      }
+      await failed(fail ? 'Two' : 'One');
+      fail = false;
+      await s.id('text-edit-retry').click();
+      await wrote(cards('<p>One', '<p>Two'), `the first, when the second ${second}`);
+      await s.settled();
+    }
+    await s.page.unroute(edits);
     // No mark of a script's element in what the panel shows of its path.
     await fresh();
     await again();

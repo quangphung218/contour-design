@@ -2197,10 +2197,13 @@
 
   // What the host tells `el` by, for as long as it is that element: a script
   // that makes it again changes its name, not its key. A path in the source
-  // from the nearest `data-od-id`; the name of one that a script made.
+  // from the nearest `data-od-id`, or from the root when another element of
+  // the source has that one too; the name of one that a script made.
   function editKey(el) {
     var rec = MARKED && rootRec ? recOf.get(el) || remadeOf(el) : null;
-    return (rec && sourceSelector(rec)) || editSelector(el);
+    var path = rec && sourceSelector(rec);
+    if (path && sources()[path] !== rec.el) path = sourceSelector(rec, true);
+    return path || editSelector(el);
   }
 
   // The key of the element that a message of the host is about.
