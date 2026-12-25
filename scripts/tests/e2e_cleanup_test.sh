@@ -149,6 +149,19 @@ OD_E2E_RETRIES=1 suite broken fine; rc=$?
 [ "$(runs broken)" = 2 ] || fail "retry: a failing scenario must run exactly twice, ran $(runs broken)"
 [ ! -s "$tmp/logs/flaky.txt" ] || fail "retry: a scenario failing twice is not flaky: $(cat "$tmp/logs/flaky.txt")"
 
+# A scenario that says which of its cases failed gets those alone; the run
+# before it and the scenarios beside it get none.
+counted cases "import { writeFileSync } from 'node:fs';
+appendFileSync('$tmp/cases.asked', (process.env.OD_SOME_ONLY ?? 'all') + ' ');
+if (runs === 1) { writeFileSync(process.env.OD_E2E_AGAIN, 'OD_SOME_ONLY=two,four'); throw new Error('two and four fail'); }"
+counted other "appendFileSync('$tmp/other.asked', (process.env.OD_SOME_ONLY ?? 'all') + ' ');
+if (runs === 1) throw new Error('fails, and says no case');"
+rm -f "$tmp"/*.asked
+OD_E2E_RETRIES=1 suite cases other; rc=$?
+[ "$rc" = 0 ] || fail "retry of cases: rc $rc: $(cat "$tmp/suite.log")"
+[ "$(cat "$tmp/cases.asked")" = "all two,four " ] || fail "retry of cases: want all, then two,four; got $(cat "$tmp/cases.asked")"
+[ "$(cat "$tmp/other.asked")" = "all all " ] || fail "retry with no case named: want all of it twice; got $(cat "$tmp/other.asked")"
+
 suite flip fine; rc=$?
 [ "$rc" != 0 ] || fail "no retry by default: a failed scenario passed the suite"
 [ "$(runs flip)" = 1 ] || fail "no retry by default: flip ran $(runs flip) times"
