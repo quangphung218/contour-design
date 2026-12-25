@@ -386,7 +386,8 @@ Use these options to change a run:
 - `OD_E2E_SHARD=K/N` runs every Nth scenario, starting with the Kth. CI
   splits the suite in two.
 - `OD_E2E_RETRIES=1` runs a failed scenario once more, alone. If it passes
-  then, `test-results/logs/flaky.txt` lists it.
+  then, `test-results/logs/flaky.txt` lists it. `edit.e2e.mjs` runs only its
+  failed cases then.
 
 A scenario that ends unexpectedly, or a stopped `run.sh`, leaves no daemon
 running. Each scenario runs in a process group of its own, which ends with
