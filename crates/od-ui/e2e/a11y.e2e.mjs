@@ -902,7 +902,8 @@ try {
     await page.getByTestId('tool-panel').waitFor();
     await until(() => page.getByTestId('tool-panel').evaluate((p) => p.contains(document.activeElement)), 'focus in the tool panel', 3000);
     await preview(page).locator('#title').click();
-    const swatch = page.getByTestId('manual-style-background-color-picker');
+    await page.getByTestId('manual-all').click();
+    const swatch = page.getByTestId('manual-prop-background-color-picker');
     await until(async () => /transparent/.test(await swatch.getAttribute('class')), 'checker swatch', 5000);
     await shot(page, 'edit-1440-light');
     // The side chat button (the chat hidden, #566) moves beside the tool
@@ -917,11 +918,11 @@ try {
   });
   await check('side chat button beside the preview panels', async () => {
     const fab = page.getByTestId('side-chat-fab');
-    // A preview over 760 px: the tool panel is a column at its right.
+    // A wide preview: the strip is under it.
     await page.setViewportSize({ width: 1920, height: 1000 });
     await until(async () => (await page.getByTestId('preview-pane').evaluate((e) => e.clientWidth)) > 800, 'a wide preview', 3000);
     let [panel, box] = [await settledBox(page.getByTestId('tool-panel')), await fab.boundingBox()];
-    assert.ok(apart(box, panel), `side chat button ${JSON.stringify(box)} on the tool panel column ${JSON.stringify(panel)}`);
+    assert.ok(apart(box, panel), `side chat button ${JSON.stringify(box)} on the tool panel ${JSON.stringify(panel)}`);
     assert.ok(await onTop(fab), 'side chat button is covered');
     // A narrow preview: History lies over its right side.
     await page.setViewportSize({ width: 1440, height: 900 });

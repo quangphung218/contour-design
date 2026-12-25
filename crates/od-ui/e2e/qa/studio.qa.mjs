@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, run, createProject, listFiles, until, writeFile, waitTurn, pickTool, openTool, toolAttr } from './lib.mjs';
+import { test, run, createProject, listFiles, until, writeFile, waitTurn, openView, pickTool, openTool, toolAttr } from './lib.mjs';
 import { toggleHistory } from '../studio-bar.mjs';
 
 // 1×1 PNGs, red and blue.
@@ -282,15 +282,15 @@ test('STU-19', 'Manual edit: clicking a paragraph inside a marked section picks 
   const { page } = await studio(newPage, d, { 'index.html': CARDS });
   await frame(page).locator('p.desc').first().waitFor();
   await pickTool(page, 'edit-mode');
-  const panel = page.getByTestId('manual-edit-panel');
+  const panel = page.getByTestId('tool-panel');
   const picked = async () => panel.getByTestId('manual-element').getAttribute('data-tag', { timeout: 3000 });
   // The section without data-od-id behaves: the paragraph is picked.
   await frame(page).locator('article:not([data-od-id]) p.desc').click();
   await until(async () => (await picked()) === 'p', 'the plain section\'s paragraph picked');
-  await panel.getByTestId('manual-tab-content').click();
+  await openView(panel, 'html');
   // Same click inside the marked section.
   await frame(page).locator('[data-od-id="dish-chin"] p.desc').click();
-  await until(async () => (await panel.getByTestId('manual-text').inputValue({ timeout: 200 })) === 'Nạm, gầu luộc chín.', 'paragraph text in Content', 5000)
+  await until(async () => (await panel.getByTestId('manual-html').inputValue({ timeout: 200 })).includes('>Nạm, gầu luộc chín.</p>'), 'the paragraph in HTML', 5000)
     .catch(async () => assert.fail(`picked <${await picked()}> instead of <p>: the user cannot edit the paragraph by clicking it`));
 });
 

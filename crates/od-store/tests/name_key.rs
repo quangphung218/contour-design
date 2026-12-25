@@ -216,7 +216,7 @@ const KEPT: &[(&str, &str, Rule, &str)] = &[
     ),
     (
         "crates/od-preview/src/source_patch.rs",
-        "p.eq_ignore_ascii_case(&key)",
+        "let is = |p: &str, name: &str| p.eq_ignore_ascii_case(name);",
         Rule::FoldedCompare,
         "a CSS property name, not a file",
     ),

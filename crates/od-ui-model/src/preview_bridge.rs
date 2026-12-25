@@ -98,9 +98,35 @@ pub struct Inspected {
     pub overrides: BTreeMap<String, String>,
     #[serde(default)]
     pub text_only: bool,
+    /// The properties set by hand that the page keeps its own value of.
+    #[serde(default)]
+    pub kept: Vec<String>,
+    /// The properties the page sets by the width of the window.
+    #[serde(default)]
+    pub mobile: Vec<String>,
+    #[serde(default)]
+    pub facts: Facts,
     /// Which one it is, when others on the page read the same.
     #[serde(default)]
     pub alike: Option<Alike>,
+}
+
+/// What tells the kind of an element that its tag does not say (#696).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Facts {
+    pub role: Option<String>,
+    /// A slide of the deck.
+    pub slide: bool,
+    /// Its class says so, or one like it stands beside it.
+    pub card: bool,
+    /// It has a background or a border, and room in it: a link drawn as a
+    /// button.
+    pub own_box: bool,
+    /// A text is right in it, maybe beside other elements.
+    pub own_text: bool,
+    /// An icon with a part in the text colour.
+    pub paints: bool,
 }
 
 /// One of several elements of the page that read the same (#707).
@@ -118,7 +144,7 @@ pub struct Alike {
 /// One inline style override, as set in the preview, with the tag and
 /// text its element had then: the bridge replays it, and the source takes
 /// it, only on an element that still reads the same.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct Override {
     #[serde(flatten)]
     pub el: ElementName,
@@ -136,6 +162,13 @@ pub struct Override {
     /// which element it is. Its `place` is known, and its own source tells.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scripted: bool,
+    /// The page keeps its own value (it has an `!important`, for example):
+    /// this is no change, and is not written.
+    #[serde(skip)]
+    pub unfollowed: bool,
+    /// The page did not say yet whether it keeps its own value.
+    #[serde(skip)]
+    pub asked: bool,
 }
 
 /// An unsaved override `od:inspect-replay` could not put back: its element
@@ -145,6 +178,17 @@ pub struct Skipped {
     #[serde(flatten)]
     pub el: ElementName,
     pub prop: String,
+}
+
+/// A style on the page, and whether the page `kept` its own value.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Tried {
+    #[serde(flatten)]
+    pub el: ElementName,
+    pub prop: String,
+    pub value: String,
+    #[serde(default)]
+    pub kept: bool,
 }
 
 /// The text an element with an unsaved override holds, as the source check
@@ -344,6 +388,15 @@ pub enum BridgeMsg {
         #[serde(default)]
         items: Vec<Skipped>,
     },
+    /// After a replay: whether the page keeps its own value for each style
+    /// put back.
+    #[serde(rename = "od:inspect-tried")]
+    InspectTried {
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        items: Vec<Tried>,
+    },
     #[serde(rename = "od:text-edit")]
     TextEdit(TextEdit),
     /// The text being typed in the page, on each change of it; `active` is
@@ -389,6 +442,9 @@ pub enum BridgeMsg {
         key: Option<String>,
         #[serde(default)]
         items: Vec<Layer>,
+        /// The fonts of the page's texts, the most used one first.
+        #[serde(default)]
+        fonts: Vec<String>,
     },
     /// A real click on a `target="_blank"` web link (QA-054).
     #[serde(rename = "od:open-link")]
@@ -862,11 +918,12 @@ mod tests {
 
     #[test]
     fn decodes_layers_and_builds_mark() {
-        let Some(BridgeMsg::Layers { key, items }) = BridgeMsg::decode(
-            r#"{"type":"od:layers","key":"k","items":[{"selector":"html > body:nth-of-type(1) > img:nth-of-type(1)","odId":null,"tag":"img","kind":"image","label":"Logo","depth":0,"hidden":false},{"selector":"p","depth":2,"hidden":true}]}"#,
+        let Some(BridgeMsg::Layers { key, items, fonts }) = BridgeMsg::decode(
+            r#"{"type":"od:layers","key":"k","items":[{"selector":"html > body:nth-of-type(1) > img:nth-of-type(1)","odId":null,"tag":"img","kind":"image","label":"Logo","depth":0,"hidden":false},{"selector":"p","depth":2,"hidden":true}],"fonts":["Charter, serif"]}"#,
         ) else {
             panic!("layers");
         };
+        assert_eq!(fonts, ["Charter, serif"]);
         assert_eq!(key.as_deref(), Some("k"));
         assert_eq!(items[0].kind, "image");
         assert_eq!(items[0].label, "Logo");

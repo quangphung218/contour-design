@@ -433,9 +433,26 @@ export async function openTool(scope, id) {
   await item.waitFor({ timeout: 3000 });
   return item;
 }
-/** The edit panel's layer list, closed each time edit mode starts. */
+/** `view` of the edit strip's "All properties": `layers`, `attributes`,
+ * `html`, or `props` (the 14 properties). */
+export async function openView(panel, view) {
+  const page = panel.page();
+  const all = page.getByTestId('manual-all');
+  if ((await all.getAttribute('aria-expanded')) !== 'true') await all.click();
+  const on = page.locator('[data-testid="manual-all-panel"] [aria-pressed="true"]');
+  if (view === 'props') {
+    if (await on.count()) await on.click();
+  } else if ((await page.getByTestId(`manual-view-${view}`).getAttribute('aria-pressed')) !== 'true') {
+    await page.getByTestId(`manual-view-${view}`).click();
+  }
+}
+/** Saves every change of the edit strip. */
+export async function saveEdit(panel) {
+  await panel.page().getByTestId('manual-save').click();
+}
+/** The layers of the page. */
 export async function openLayers(panel) {
-  await panel.getByTestId('manual-layers-toggle').click();
+  await openView(panel, 'layers');
   await panel.getByTestId('manual-layers').waitFor();
 }
 export async function pickTool(scope, id) {

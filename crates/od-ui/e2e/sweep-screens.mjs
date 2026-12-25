@@ -124,7 +124,7 @@ export function screens(project) {
       if (await p.getByTestId('studio-switch').isVisible()) return;
       const title = p.frameLocator('[data-testid="preview"]').locator('#title');
       await title.waitFor();
-      if (!(await p.getByTestId('manual-edit-panel').isVisible())) await p.getByTestId('edit-mode').click();
+      if (!(await p.getByTestId('tool-panel').isVisible())) await p.getByTestId('edit-mode').click();
       await until(async () => {
         if (await p.getByTestId('manual-element').count()) return true;
         await title.click();

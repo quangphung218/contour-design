@@ -1,8 +1,14 @@
 // UI e2e, the Edit button (#666), port OD_E2E_PORT + 33 (or
 // OD_E2E_EDIT_PORT), on Chromium and WebKit (the desktop app is WKWebView):
-// - one button, no menu: a click picks an element at once and opens the
-//   Style tab, the layer list closed; a double-click on a text types in it,
-//   in a link and a button too, and neither opens nor runs anything;
+// - one button, no menu: a click picks an element at once and the strip under
+//   the page shows its four controls, "All properties" closed; a double-click
+//   on a text types in it, in a link and a button too, and neither opens nor
+//   runs anything;
+// - each kind has its controls, an icon is picked whole, and a cell of a table
+//   with no <tbody> in the source is written;
+// - one Save writes every change, or none; it waits while the AI works; a
+//   value the page does not follow says so, and "Change it" writes
+//   !important; a value that covers a rule for phones says so;
 // - two texts in a row, an agent's write, another file, the mode turned off
 //   and a comment started while typing: every text reaches its own file, once;
 // - what is typed for an element stays when another is picked, and never
@@ -20,8 +26,9 @@
 //   panel says so (#704, #705); a request to the AI tells equal texts apart
 //   (#707);
 // - the swatch shows the colour of the page, however it is written (#709);
-// - in the smallest window the panel lies beside the page, and no text of it
-//   is cut (vi, en), light and dark.
+// - the strip has one height, with and without an element; at 900×600 all four
+//   controls show with no scroll and no text of them is cut (vi, en), light
+//   and dark.
 //
 // Run through ./run.sh. OD_EDIT_ONLY=name runs one case.
 
@@ -138,6 +145,24 @@ const row = (one, list) => `<!doctype html><html><head><meta charset="utf-8"><st
 </body></html>`;
 const link = (n) => `<a href="${n}.html">Learn more</a>`;
 const image = (n) => `<img src="${n}.png">`;
+/** One element of each kind, and the four controls it has (#696). */
+const KINDS = `<!doctype html><html><head><meta charset="utf-8"><style>
+body{font:18px system-ui;margin:24px;background:#fff;color:#111}#sec{padding:28px 40px 60px;background:#eef}
+.card{padding:12px;border:1px solid #ccc;width:200px}td{padding:6px;border:1px solid #ccc}#pic,#film{width:120px;height:60px;background:#ddd}
+#list{padding:20px}#field{width:160px;height:30px}
+</style></head><body>
+<h1 id="head">Tea house</h1><p id="para">Words.</p><p>Go to <a id="link" href="a.html">the menu</a></p>
+<button id="buy">Buy</button> <a id="cta" class="btn" role="button" href="buy.html" style="display:inline-block;padding:8px 16px;background:#063;color:#fff">Order</a>
+<img id="pic" src="logo.png" alt="Logo">
+<svg id="icon" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><g><path id="path" d="M4 4h16v16H4z" fill="currentColor"/></g></svg>
+<svg id="fixed" width="32" height="32" viewBox="0 0 24 24"><rect id="rect" width="24" height="24" fill="#c00"/></svg>
+<video id="film"></video>
+<ul id="list"><li id="item">One</li></ul>
+<table id="table"><tr id="row"><td id="cell">10 USD</td><td>Two</td></tr></table>
+<div class="card" id="card"><h3>Card</h3><p>In it.</p></div><div class="card"><h3>Card</h3><p>In it.</p></div>
+<input id="field" value="Type">
+<section id="sec"><h2>Part</h2></section>
+</body></html>`;
 /** The second goes; one comes right before it; it changes places with the next. */
 const MOVES = [[1, 3, 4], [1, 9, 2, 3, 4], [1, 3, 2, 4]];
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -234,20 +259,60 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await id('manual-edit-panel').waitFor();
     },
     picked: (tag) => id('manual-element').and(page.locator(`[data-tag="${tag}"]`)).waitFor(),
+    /** Clicks an element and waits until the strip is that element's. The tag
+     * is not enough: the one picked before may have the same. A name that is
+     * a place in the source may read otherwise in the page: 1 s at most. */
     pick: async (selector, tag) => {
       await frame.locator(selector).click();
       await s.picked(tag);
+      const start = Date.now();
+      while (Date.now() - start < 1000) {
+        const name = await id('manual-element').getAttribute('title', { timeout: 1000 }).catch(() => null);
+        const its = await frame.locator(selector).evaluate((e, n) => {
+          try { return (e.closest('svg') ?? e).matches(n); } catch { return false; }
+        }, name, { timeout: 1000 }).catch(() => false);
+        if (its) break;
+        await sleep(20);
+      }
     },
     typing: (selector) => frame.locator(`${selector}[contenteditable]`).waitFor(),
     retype: async (selector) => {
       await frame.locator(selector).dblclick();
       await s.typing(selector);
     },
-    style: async (prop, value) => {
-      await id('manual-tab-style').click();
-      await id(`manual-style-${prop}`).fill(value);
-      await id(`manual-style-${prop}`).press('Enter');
+    /** "All properties" open, or closed. */
+    all: async (open = true) => {
+      if (((await id('manual-all').getAttribute('aria-expanded')) === 'true') !== open) await id('manual-all').click();
+      await id('manual-all-panel').waitFor({ state: open ? 'attached' : 'detached' });
     },
+    /** `layers`, `attributes` or `html` in "All properties"; `props`: the
+     * 14 properties. */
+    view: async (name) => {
+      await s.all();
+      const on = page.locator('[data-testid="manual-all-panel"] [aria-pressed="true"]');
+      if (name === 'props') {
+        if (await on.count()) await on.click();
+      } else if ((await id(`manual-view-${name}`).getAttribute('aria-pressed')) !== 'true') {
+        await id(`manual-view-${name}`).click();
+      }
+    },
+    /** The field of a style property: in the strip, else in "All properties". */
+    field: async (prop) => {
+      await id('manual-controls').waitFor({ state: 'attached' });
+      const own = id('manual-controls').locator(`input[data-testid="manual-style-${prop}"]`);
+      if (await own.isVisible()) return own;
+      await s.view('props');
+      return id(`manual-prop-${prop}`);
+    },
+    style: async (prop, value) => {
+      const opened = (await id('manual-all').getAttribute('aria-expanded')) === 'true';
+      const field = await s.field(prop);
+      await field.fill(value);
+      await field.press('Enter');
+      if (!opened) await s.all(false);
+    },
+    /** The number in Save. */
+    changes: async () => Number(await id('manual-save').getAttribute('data-count')),
     /** As the page shows it. A reload may take the frame away while it is
      * read: then it is read in the frame that comes. */
     css: async (selector, prop) => {
@@ -337,8 +402,10 @@ const CASES = {
     await until(async () => (await s.css('#title', 'transition-duration')).includes('3s'), 'the new page');
     await s.edit();
     await s.pick('#title', 'h1');
+    await s.view('props');
     for (const prop of ['color', 'background-color']) {
-      const swatch = s.id(`manual-style-${prop}-picker`);
+      const field = s.id(`manual-prop-${prop}`);
+      const swatch = s.id(`manual-prop-${prop}-picker`);
       const shows = (typed, want) => until(async () => {
         const clear = /\btransparent\b/.test(await swatch.getAttribute('class'));
         const now = clear ? 'transparent' : await swatch.inputValue();
@@ -352,9 +419,10 @@ const CASES = {
         // Not a colour: the page stays as it was, and so does the swatch.
         ['no-such-colour', '#ffcc00'],
       ]) {
-        await s.style(prop, typed);
+        await field.fill(typed);
+        await field.press('Enter');
         await shows(typed, want);
-        assert.equal(await s.id(`manual-style-${prop}`).inputValue(), typed, 'the field keeps what was typed');
+        assert.equal(await field.inputValue(), typed, 'the field keeps what was typed');
       }
       // The picker goes on from there, and Reset takes the first colour back.
       await swatch.fill('#336699');
@@ -364,7 +432,7 @@ const CASES = {
     }
   },
 
-  /** One click: picked at once, Style first, the layers closed. */
+  /** One click: picked at once, its controls there, the rest closed. */
   async click(s) {
     await s.edit();
     assert.equal(await s.id('edit-mode').getAttribute('aria-pressed'), 'true');
@@ -375,12 +443,10 @@ const CASES = {
     await s.picked('a');
     const took = Date.now() - from;
     log(`  picked and read from the source in ${took} ms`);
-    assert.equal(await s.id('manual-tab-style').getAttribute('aria-selected'), 'true', 'Style first');
-    assert.deepEqual(await s.page.locator('.manual-tabs [role="tab"]').evaluateAll((l) => l.map((e) => e.dataset.testid)),
-      ['manual-tab-style', 'manual-tab-content', 'manual-tab-attributes', 'manual-tab-html']);
+    assert.equal(await s.id('manual-control').count(), 4, 'its four controls');
+    assert.equal(await s.id('manual-all').getAttribute('aria-expanded'), 'false', 'the rest closed');
     assert.equal(await s.id('manual-layers').count(), 0, 'the layers closed');
-    assert.equal(await s.id('manual-layers-toggle').getAttribute('aria-expanded'), 'false');
-    await s.id('manual-layers-toggle').click();
+    await s.view('layers');
     assert.ok((await s.id('manual-layer').count()) > 5);
     // The link stayed closed, and the page saw nothing.
     await s.frame.locator('#title').waitFor();
@@ -409,10 +475,11 @@ const CASES = {
     await s.page.keyboard.type('Buy three teas');
     await s.id('composer').click();
     await s.has('>Buy three teas</button>');
-    // A picture or a box has no text of its own: Content, no typing.
+    // A picture or a box has no text of its own: no typing.
     await s.frame.locator('#pic').dblclick();
     await s.picked('img');
-    await until(async () => (await s.id('manual-tab-content').getAttribute('aria-selected')) === 'true', 'Content for a picture');
+    await s.id('manual-src').waitFor();
+    assert.equal(await s.frame.locator('[contenteditable]').count(), 0, 'typing in a picture');
     assert.equal(s.writes.length, 3);
   },
 
@@ -555,8 +622,7 @@ const CASES = {
       await s.page.getByText(/unsaved style change\(s\) dropped/).first().waitFor();
       assert.notEqual(await s.css('.c3 .price', 'color'), color, `${label}: shown on the third card`);
       await s.pick('.c3 .price', 'p');
-      await s.id('manual-tab-style').click();
-      assert.ok(await s.id('manual-apply-style').isDisabled(), `${label}: something to apply`);
+      assert.ok(await s.id('manual-save').isDisabled(), `${label}: something to apply`);
       assert.ok(!s.file().includes(color), `${label}: written`);
     };
     // A: another file, the agent takes the first card out, and back.
@@ -611,8 +677,7 @@ const CASES = {
       await sleep(400);
       for (const n of list) assert.equal(await s.css(`img[src="${n}.png"]`, 'opacity'), '1', `images ${list}: shown on ${n}`);
       await s.pick(`img[src="${list[1]}.png"]`, 'img');
-      await s.id('manual-tab-style').click();
-      assert.ok(await s.id('manual-apply-style').isDisabled(), `images ${list}: something to apply`);
+      assert.ok(await s.id('manual-save').isDisabled(), `images ${list}: something to apply`);
       assert.equal(s.file(), html, `images ${list}: written`);
     }
     // A card added below: the style stays, and goes to its card.
@@ -621,8 +686,7 @@ const CASES = {
     await s.frame.locator('.c5').waitFor();
     await until(async () => (await s.css('.c2 .price', 'color')) === color, 'put back on its card');
     await s.pick('.c2 .price', 'p');
-    await s.id('manual-tab-style').click();
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     await until(async () => s.file() === onCard2([1, 2, 3, 4, 5]) || s.file(), 'written to its card');
   },
 
@@ -659,8 +723,7 @@ const CASES = {
     await kept('two undos');
     await s.page.unroute(/\/edit-keys\//);
     await s.pick('.c2 .price', 'p');
-    await s.id('manual-tab-style').click();
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     await until(async () => s.file() === cards(1, 2, 3, 4).replace('card2.html">Learn more</a></p><p class="price"', `card2.html">Learn more</a></p><p class="price" style="color: ${color}"`) || s.file(), 'written to its card');
     // Tried after the steps, or between them: no step, or one, knew of it.
     const title = (n, text) => [`.c${n} h2`, text];
@@ -688,7 +751,7 @@ const CASES = {
             await s.pick(one, 'h2');
             await s.style('font-size', '40px');
           }
-          await s.id('manual-apply-style').click();
+          await s.id('manual-save').click();
           await until(async () => s.file().split('font-size: 40px').length === 3 || s.file(), `${label}: two styles written`);
         } else {
           await s.retype(sel);
@@ -714,8 +777,7 @@ const CASES = {
       if (wait) await s.page.unroute(/\/edit-keys\//);
       if (late) await s.page.unroute(/\/restore$/);
       await s.pick('.c2 .price', 'p');
-      await s.id('manual-tab-style').click();
-      await s.id('manual-apply-style').click();
+      await s.id('manual-save').click();
       const styled = pages[2].replace(/(card2\.html">Learn more<\/a><\/p><p class="price")/, `$1 style="color: ${color}"`);
       assert.ok(styled.includes(color), 'the second card found');
       await until(async () => s.file() === styled || s.file(), `${label}: written to its card`);
@@ -884,19 +946,23 @@ const CASES = {
 
   /** What is typed for an element is that element's. */
   async drafts(s) {
-    const field = s.id('manual-text');
+    const field = s.id('manual-attributes');
+    const second = '{"title":"Second typed"}';
     await s.edit();
     await s.pick('p:text-is("Second words.")', 'p');
-    await s.id('manual-tab-content').click();
-    await field.fill('Second typed');
+    await s.view('attributes');
+    await field.fill(second);
     await s.pick('#title', 'h1');
-    await until(async () => (await field.inputValue()) === 'Tea house', 'the title its own text');
-    await s.id('manual-other').waitFor();
+    await s.view('attributes');
+    await until(async () => /"id": *"title"/.test(await field.inputValue()), 'the title its own attributes');
+    assert.equal(await s.changes(), 1, 'the change typed for the other counts');
+    await s.all(false);
     // Esc, the mode off and on, another file: still there.
     await s.page.keyboard.press('Escape');
-    await s.id('manual-empty').waitFor();
-    await s.id('manual-other').click();
-    await until(async () => (await field.inputValue()) === 'Second typed', 'back with its element');
+    await s.id('edit-hint').waitFor();
+    assert.equal(await s.changes(), 1, 'counted with nothing picked');
+    await s.pick('p:text-is("Second words.")', 'p');
+    await until(async () => (await field.inputValue()) === second, 'back with its element');
     await s.id('edit-mode').click();
     await s.id('manual-edit-panel').waitFor({ state: 'detached' });
     await s.open('other.html');
@@ -904,7 +970,7 @@ const CASES = {
     await s.open('index.html');
     await s.frame.locator('#title').waitFor();
     await s.edit();
-    await until(async () => (await field.inputValue()) === 'Second typed', 'back with its file');
+    await until(async () => (await field.inputValue()) === second, 'back with its file');
     // "First" goes: its place is the second's, and the third's is where the
     // second was. The change typed for the second is not the third's.
     await s.pick('p:text-is("First words.")', 'p');
@@ -913,10 +979,10 @@ const CASES = {
     await s.frame.locator('p:text-is("First words.")').waitFor({ state: 'detached' });
     await s.pick('p:text-is("Third words.")', 'p');
     await s.id('manual-doubt').waitFor();
-    await s.id('manual-tab-content').click();
-    assert.ok(await s.id('manual-apply-content').isDisabled(), 'Apply waits for the answer');
+    assert.ok(await s.id('manual-save').isDisabled(), 'Save waits for the answer');
     await s.id('manual-doubt-discard').click();
-    assert.equal(await field.inputValue(), 'Third words.');
+    await until(async () => !(await field.inputValue()).includes('Second typed'), 'the third its own');
+    assert.equal(await s.changes(), 0);
     assert.ok(s.file().includes('Second words.') && s.file().includes('Third words.'));
   },
 
@@ -928,10 +994,9 @@ const CASES = {
     await sleep(500);
     await s.edit();
     await s.pick('.c2 a', 'a');
-    await s.id('manual-tab-content').click();
     await s.id('manual-href').fill('typed-for-2.html');
     await s.pick('.c2 p:last-child', 'p');
-    await s.id('manual-tab-attributes').click();
+    await s.view('attributes');
     await s.id('manual-attributes').fill('{"class":"typed-for-2"}');
     await s.frame.locator('.c1').click({ position: { x: 5, y: 5 } });
     await s.picked('section');
@@ -941,10 +1006,6 @@ const CASES = {
     // The third card is where the second was.
     await s.pick('.c3 a', 'a');
     await s.id('manual-doubt').waitFor();
-    for (const tab of ['content', 'attributes', 'html']) {
-      await s.id(`manual-tab-${tab}`).click();
-      assert.ok(await s.id(`manual-apply-${tab}`).isDisabled(), `${tab}: Apply waits for the answer`);
-    }
     await s.pick('.c3 p:last-child', 'p');
     await s.id('manual-doubt').waitFor();
     // Retyped in the page: the question stays.
@@ -955,26 +1016,41 @@ const CASES = {
     await s.frame.locator('.c3 p:last-child', { hasText: '30 USD' }).waitFor();
     await s.settled();
     await s.id('manual-doubt').waitFor();
-    await s.id('manual-tab-attributes').click();
-    assert.ok(await s.id('manual-apply-attributes').isDisabled(), 'still waits after a text retyped');
-    assert.ok(!s.file().includes('typed-for-2'), 'nothing written to the third card');
+    // Save finds the other change's element at no place it knows: nothing is
+    // written, that one is named, and goes alone.
+    await s.id('manual-save').click();
+    await s.id('manual-error').waitFor();
+    assert.ok(!s.file().includes('typed-for-2'), 'written to the third card');
+    await s.id('manual-other-discard').click();
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'only the one asked about');
+    await s.id('manual-doubt').waitFor();
+    const sent = s.writes.length;
+    for (const view of ['props', 'attributes', 'html']) {
+      await s.view(view);
+      assert.ok(await s.id('manual-save').isDisabled(), `${view}: Save waits for the answer`);
+    }
+    await s.all(false);
+    assert.equal(s.writes.length, sent);
+    assert.ok(!s.file().includes('class="typed-for-2"'), 'written to the third card');
     await s.id('manual-doubt-discard').click();
     await s.id('manual-doubt').waitFor({ state: 'detached' });
+    await s.pick('.c3 a', 'a');
+    assert.equal(await s.id('manual-href').inputValue(), 'card3.html');
     // The app's own writes do not make it another element.
     await s.pick('.c4 a', 'a');
-    await s.id('manual-tab-attributes').click();
+    await s.view('attributes');
     await s.id('manual-attributes').fill('{"href":"card4.html","class":"kept"}');
-    await s.id('manual-tab-content').click();
+    await s.all(false);
     await s.id('manual-href').fill('new4.html');
-    await s.id('manual-apply-content').click();
+    await s.id('manual-save').click();
     await s.has('new4.html');
     await s.settled();
     await s.style('color', 'rgb(1, 2, 3)');
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     await s.has('color: rgb(1, 2, 3)');
     await s.settled();
     assert.equal(await s.id('manual-doubt').count(), 0, 'asked about its own writes');
-    await s.id('manual-tab-attributes').click();
+    await s.view('attributes');
     assert.match(await s.id('manual-attributes').inputValue(), /kept/);
   },
 
@@ -1002,9 +1078,10 @@ const CASES = {
   async tried(s) {
     await s.edit();
     await s.pick('.card', 'div');
-    const apply = s.id('manual-apply-style');
+    const apply = s.id('manual-save');
     await apply.scrollIntoViewIfNeeded();
-    await s.id('manual-style-padding').fill('30px');
+    await s.view('props');
+    await s.id('manual-prop-padding').fill('30px');
     await apply.scrollIntoViewIfNeeded();
     const at = await apply.boundingBox();
     await s.page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
@@ -1012,7 +1089,7 @@ const CASES = {
     await sleep(90);
     await s.page.mouse.up();
     await s.has('padding: 30px');
-    await until(async () => (await s.id('overrides-count').count()) === 0, 'nothing left to write');
+    await until(async () => (await s.changes()) === 0, 'nothing left to write');
     await s.settled();
     // The outlines follow the element.
     await s.pick('#title', 'h1');
@@ -1054,24 +1131,42 @@ const CASES = {
     await s.picked('h1');
   },
 
-  /** Apply by the keyboard: the focus stays in the panel. */
+  /** Save by the keyboard: the focus stays in the panel. */
   async focused(s) {
     await s.edit();
     await s.pick('#title', 'h1');
-    await s.id('manual-tab-content').click();
-    await s.id('manual-text').fill('By keyboard');
-    await s.id('manual-apply-content').focus();
+    await s.view('html');
+    // Save takes the focus in the very step it comes on: with reduced motion
+    // it was hidden for one more frame, and Enter went into the field.
+    await s.page.emulateMedia({ reducedMotion: 'reduce' });
+    const took = s.id('manual-save').evaluate((save) => new Promise((done) => {
+      new MutationObserver((_, all) => {
+        if (save.disabled || save.parentElement.classList.contains('unseen')) return;
+        all.disconnect();
+        const before = document.activeElement;
+        save.focus();
+        done(document.activeElement === save);
+        before.focus();
+      }).observe(save.parentElement, { attributes: true, subtree: true });
+    }));
+    await sleep(100);
+    await s.id('manual-html').fill('<h1 id="title">By keyboard</h1>');
+    assert.ok(await took, 'Save is on but takes no focus');
+    await until(async () => s.id('manual-save').isEnabled(), 'Save on');
+    await s.id('manual-save').focus();
     await s.page.keyboard.press('Enter');
     await s.has('>By keyboard</h1>');
     await sleep(1200);
-    assert.equal(await s.focus(), 'manual-apply-content');
+    assert.equal(await s.focus(), 'manual-all');
+    await s.all(false);
     await s.style('color', 'rgb(1, 2, 3)');
-    await s.id('manual-apply-style').focus();
+    await until(async () => s.id('manual-save').isEnabled(), 'Save on');
+    await s.id('manual-save').focus();
     await s.page.keyboard.press('Enter');
     await s.has('rgb(1, 2, 3)');
     await sleep(1200);
-    // Nothing left to apply: its button is off.
-    assert.equal(await s.focus(), 'manual-tab-style');
+    // Nothing left to save: its button is off.
+    assert.equal(await s.focus(), 'manual-all');
     await s.id('manual-undo').focus();
     await s.page.keyboard.press('Enter');
     await until(async () => !s.file().includes('rgb(1, 2, 3)'), 'undone');
@@ -1084,19 +1179,19 @@ const CASES = {
   async refocused(s) {
     await s.edit();
     await s.pick('#title', 'h1');
-    await s.id('manual-tab-content').click();
-    await s.id('manual-text').fill('First');
-    await s.id('manual-apply-content').click();
+    await s.view('html');
+    await s.id('manual-html').fill('<h1 id="title">First</h1>');
+    await s.id('manual-save').click();
     await s.has('>First</h1>');
     await s.settled();
-    await s.id('manual-text').fill('Second');
+    await s.id('manual-html').fill('<h1 id="title">Second</h1>');
     // Every read from here on: a newer one makes the ones before it stale.
     let land;
     const lands = new Promise((r) => { land = r; });
     let asked = 0;
     const reads = /\/source-element$/;
     await s.page.route(reads, async (route) => { asked += 1; await lands; await route.fallback(); });
-    await s.id('manual-apply-content').click();
+    await s.id('manual-save').click();
     await s.has('>Second</h1>');
     await s.frame.locator('#title', { hasText: 'Second' }).waitFor();
     await s.settled();
@@ -1131,7 +1226,7 @@ const CASES = {
       await s.has(`>${text}</h1>`);
       await s.settled();
     }
-    const [undo, redo, apply] = ['manual-undo', 'manual-redo', 'manual-apply-style'].map(s.id);
+    const [undo, redo, apply] = ['manual-undo', 'manual-redo', 'manual-save'].map(s.id);
     // A button shrinks around its middle while it is pressed.
     const middle = async (button) => { const b = await button.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
     const still = async (button, at, label) => {
@@ -1173,9 +1268,9 @@ const CASES = {
       s.page.off('response', count);
       await s.page.unroute(reads);
     };
-    // Apply is in what scrolls, Undo and Redo beside it.
-    await apply.scrollIntoViewIfNeeded();
-    assert.ok(await s.id('tool-panel').locator('.tool-body').evaluate((e) => e.scrollTop) > 0, 'the panel is scrolled');
+    // "All properties" scrolls; Save, Undo and Redo are above it.
+    await s.view('props');
+    await s.id('manual-prop-opacity').scrollIntoViewIfNeeded();
     const at = await middle(apply);
     await across(undo, 'First', undo);
     await s.has('>Tea house</h1>');
@@ -1189,19 +1284,20 @@ const CASES = {
     await s.has('color: rgb(1, 2, 3)');
     // A value typed and Undo pressed at once: the field loses the focus to
     // the press, the style is tried, and Undo stays under the pointer.
-    await until(async () => (await s.id('overrides-count').count()) === 0, 'written');
+    await until(async () => (await s.changes()) === 0, 'written');
     await s.settled();
+    await s.all(false);
     await s.id('manual-style-color').fill('rgb(4, 5, 6)');
     const pressed = await middle(undo);
     await s.page.mouse.move(...pressed);
     await s.page.mouse.down();
-    await s.id('overrides-count').waitFor();
+    await until(async () => (await s.changes()) > 0, 'a change to save');
     await still(undo, pressed, 'Undo moved as a style was tried');
     await s.page.mouse.up();
     await until(async () => !s.file().includes('color: rgb(1, 2, 3)'), 'the style undone');
     await s.settled();
-    await s.id('style-reset-all').click();
-    // By the keyboard: the tab that takes the focus is in view.
+    await s.id('manual-discard').click();
+    // By the keyboard: the button that takes the focus is in view.
     await apply.scrollIntoViewIfNeeded();
     await undo.focus();
     await s.page.keyboard.press('Enter');
@@ -1209,8 +1305,8 @@ const CASES = {
     await s.settled();
     await ready(redo);
     await sleep(200);
-    assert.equal(await s.focus(), 'manual-tab-style');
-    assert.ok(await s.seenOnScreen('manual-tab-style'), 'the focus out of view');
+    assert.equal(await s.focus(), 'manual-all');
+    assert.ok(await s.seenOnScreen('manual-all'), 'the focus out of view');
   },
 
   /** A text typed again before its write is done, or after it failed: the
@@ -1292,7 +1388,7 @@ const CASES = {
       await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
     });
     await s.retype('#title');
-    await s.picked('h1'); // read: the tab to give the focus to is there
+    await s.picked('h1'); // read: its controls are there
     await s.page.keyboard.type('Not written');
     await s.page.keyboard.press('Enter');
     await until(async () => sent, 'the text sent');
@@ -1300,7 +1396,7 @@ const CASES = {
     await s.page.keyboard.press('Enter');
     refuse();
     await s.id('text-edit-failed').waitFor();
-    await until(async () => (await s.focus()) === 'manual-tab-style' || s.focus(), 'the focus on the tab');
+    await until(async () => (await s.focus()) === 'manual-all' || s.focus(), 'the focus on "All properties"');
     assert.equal(s.file(), PAGE);
   },
 
@@ -1310,9 +1406,8 @@ const CASES = {
     await s.edit();
     const button = s.id('manual-upload');
     const reply = (status) => (route) => route.fulfill({ status, contentType: 'application/json', body: '{}' });
-    for (const [way, to] of [['failed', 'manual-upload'], ['written', 'manual-upload'], ['the image gone', 'tool-panel']]) {
+    for (const [way, to] of [['failed', 'manual-upload'], ['written', 'manual-upload'], ['the image gone', 'manual-all']]) {
       await s.pick('#pic', 'img');
-      await s.id('manual-tab-content').click();
       if (way === 'failed') await s.page.route(/\/upload$/, reply(500));
       const upload = await s.hold(/\/upload$/);
       await button.focus();
@@ -1371,19 +1466,17 @@ const CASES = {
   async late(s) {
     await s.edit();
     await s.pick('#pic', 'img');
-    await s.id('manual-tab-content').click();
     const upload = await s.hold(/\/upload$/);
     await s.id('manual-image-input').setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: PNG });
     await upload.sent();
     await s.pick('#title', 'h1');
     upload.release();
-    await s.id('manual-other').waitFor();
+    await until(async () => (await s.changes()) === 1, 'the picture kept for its element');
     await sleep(400);
     assert.equal(s.writes.length, 0, 'written to another element');
-    await s.id('manual-other').click();
-    await s.picked('img');
+    await s.pick('#pic', 'img');
     assert.equal(await s.id('manual-src').inputValue(), 'assets/new.png');
-    await s.id('manual-apply-content').click();
+    await s.id('manual-save').click();
     await s.has('src="assets/new.png"');
     await s.frame.locator('#pic[src="assets/new.png"]').waitFor({ state: 'attached' });
     await s.pick('#link', 'a');
@@ -1441,13 +1534,14 @@ const CASES = {
     await both('after another file');
     await s.page.getByRole('link', { name: /Projects|Dự án/ }).first().click();
     await s.id('leave-stay').click();
+    await s.all();
     await s.id('style-extract').click();
     await s.id('style-css').getByText('padding: 30px;').waitFor();
     const before = (await s.versions()).length;
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     await until(async () => /<h1[^>]*style="color: rgb\(10, 125, 59\)/.test(s.file()) && /class="card" style="padding: 30px/.test(s.file()), 'both written');
     assert.equal((await s.versions()).length, before + 1, 'one version');
-    await until(async () => (await s.id('overrides-count').count()) === 0, 'nothing left to write');
+    await until(async () => (await s.changes()) === 0, 'nothing left to write');
     await s.id('manual-undo').click();
     await until(async () => !s.file().includes('padding: 30px') && !s.file().includes('rgb(10, 125, 59)'), 'one Undo takes both');
     await s.settled();
@@ -1458,9 +1552,9 @@ const CASES = {
     await s.style('color', 'rgb(1, 2, 3)');
     await s.pick('.card', 'div');
     await s.style('padding', '40px');
-    await s.id('style-reset-all').click();
+    await s.id('manual-discard').click();
     await until(async () => (await s.css('#title', 'color')) === 'rgb(17, 17, 17)' && (await s.css('.card', 'padding-top')) === '12px', 'both put back');
-    await until(async () => (await s.id('overrides-count').count()) === 0, 'nothing left after Reset all');
+    await until(async () => (await s.changes()) === 0, 'nothing left after Reset all');
     assert.equal((await s.versions()).length, written, 'Reset all wrote a version');
   },
 
@@ -1469,7 +1563,8 @@ const CASES = {
     await s.id('edit-mode').focus();
     await s.page.keyboard.press('Enter');
     await s.id('manual-edit-panel').waitFor();
-    await s.id('manual-layers-toggle').focus();
+    // With nothing picked, "All properties" opens on the layers.
+    await s.id('manual-all').focus();
     await s.page.keyboard.press('Enter');
     const title = s.id('manual-layer').filter({ hasText: 'Tea house' }).first();
     await title.focus();
@@ -1494,13 +1589,16 @@ const CASES = {
     await s.has('>Keys too</a>');
     await s.frame.locator('#link', { hasText: 'Keys too' }).waitFor();
     await s.settled();
-    // Esc in a field: the panel; then no element; then out, to the button.
+    // Esc in a field: the panel; then "All properties" closed; then no
+    // element; then out, to the button.
     await s.id('manual-style-color').focus();
     await s.page.keyboard.press('Escape');
     await until(async () => (await s.focus()) === 'tool-panel', 'the focus on the panel');
+    await s.page.keyboard.press('Escape');
+    await s.id('manual-all-panel').waitFor({ state: 'detached' });
     await s.picked('a');
     await s.page.keyboard.press('Escape');
-    await s.id('manual-empty').waitFor();
+    await s.id('edit-hint').waitFor();
     await until(async () => (await s.focus()) === 'tool-panel', 'the focus still on the panel');
     await s.page.keyboard.press('Escape');
     await s.id('manual-edit-panel').waitFor({ state: 'detached' });
@@ -1509,7 +1607,7 @@ const CASES = {
     await s.edit();
     await s.pick('#title', 'h1');
     await s.page.keyboard.press('Escape');
-    await s.id('manual-empty').waitFor();
+    await s.id('edit-hint').waitFor();
     await s.page.keyboard.press('Escape');
     await s.id('manual-edit-panel').waitFor({ state: 'detached' });
     await until(async () => (await s.focus()) === 'edit-mode', 'the focus on the Edit button');
@@ -1543,6 +1641,8 @@ const VOID = /^(embed|hr|img|input|wbr)$/;
 // what is drawn, a cell for its table, one with nothing to press.
 const TAGS_OTHER = {
   't-audio': ['not drawn'], 't-embed': ['not drawn'], 't-wbr': ['not drawn'], 't-svg-use': ['not drawn'],
+  // A part of an icon is not picked, the icon is (#696).
+  ...Object.fromEntries('circle ellipse image line path polygon polyline rect text'.split(' ').map((t) => [`t-svg-${t}`, [`in-${t}`]])),
   't-svg-a': ['in-a'], 't-svg-g': ['in-g'], 't-svg-svg': ['in-svg'], 't-svg-switch': ['in-switch'],
   't-svg-foreignObject': ['in-foreignObject', 't-svg-foreignObject'],
   't-table': ['t-th'], 't-thead': ['t-th'], 't-tr': ['t-th'], 't-tbody': ['t-td'], 't-tfoot': ['td'],
@@ -1612,7 +1712,7 @@ Object.assign(CASES, {
         await s.picked('button');
         await s.style('color', 'rgb(1, 2, 3)');
         await until(async () => (await card(button).evaluate((e) => getComputedStyle(e).color)) === 'rgb(1, 2, 3)', `${kind}: the style tried on the card pressed`);
-        await s.id('manual-apply-style').click();
+        await s.id('manual-save').click();
         await wrote(second('<button>', '<button style="color: rgb(1, 2, 3)">'), 'the style of the second card');
         await undo('the style');
         out.style = 'right, Undo';
@@ -1623,9 +1723,8 @@ Object.assign(CASES, {
         out.image = await refused('the image');
       } else {
         await s.picked('img');
-        await s.id('manual-tab-content').click();
         await s.id('manual-src').fill('mug.png');
-        await s.id('manual-apply-content').click();
+        await s.id('manual-save').click();
         await wrote(second('cup.png', 'mug.png'), 'the image of the second card');
         await undo('the image');
         out.image = 'right, Undo';
@@ -1722,7 +1821,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await s.pick('#x', 'div');
       await s.style('color', 'rgb(1, 2, 3)');
       await until(async () => (await s.css('#x', 'color')) === 'rgb(1, 2, 3)', 'tried on the one pressed');
-      await s.id('manual-apply-style').click();
+      await s.id('manual-save').click();
       const styled = page.replace('<div id="x">', '<div id="x" style="color: rgb(1, 2, 3)">');
       await wrote(styled, `${x}: the style of the one pressed`);
       await s.settled();
@@ -1737,11 +1836,10 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await s.pick('#p', 'p');
       await said.waitFor();
       assert.ok(await s.id('manual-delete').isDisabled(), 'Delete would take more than the page shows');
-      await s.id('manual-tab-html').click();
-      assert.ok(await s.id('manual-apply-html').isDisabled(), 'the HTML would');
-      await s.id('manual-tab-style').click();
+      await s.view('html');
+      assert.ok(await s.id('manual-save').isDisabled(), 'the HTML would');
       await s.style('color', 'rgb(4, 5, 6)');
-      await s.id('manual-apply-style').click();
+      await s.id('manual-save').click();
       await wrote(typed.replace('<p id="p">', '<p id="p" style="color: rgb(4, 5, 6)">'), `${x}: the style of the paragraph`);
       await s.settled();
     }
@@ -1847,7 +1945,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     s.write('index.html', moved(''));
     await s.frame.locator('#more').waitFor({ state: 'detached' });
     await s.settled();
-    assert.equal(await s.id('overrides-count').count(), 0, 'the style is kept for nothing');
+    assert.equal(await s.changes(), 0, 'the style is kept for nothing');
     const ORDER = "var p = l.querySelectorAll('p'); l.innerHTML = [1, 2, 0].map(function (i) { return p[i].outerHTML; }).join('')";
     for (const [kind, js] of [['in place', 'again()'], ['in another order', ORDER]]) {
       const from = page(js);
@@ -1876,13 +1974,13 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await s.pick('h1', 'h1');
       await s.pick(b2, 'button');
       assert.equal(await said.count(), 0, `${kind}: the style tried made it another element`);
-      await s.id('manual-apply-style').click();
+      await s.id('manual-save').click();
       await wrote(now('data-od-id="b2"', 'data-od-id="b2" style="color: rgb(1, 2, 3)"'), 'the style');
       await undone('the style');
       await s.pick(b2, 'button');
-      await s.id('manual-tab-attributes').click();
+      await s.view('attributes');
       await s.id('manual-attributes').fill('{"data-od-id":"b2","title":"Now"}');
-      await s.id('manual-apply-attributes').click();
+      await s.id('manual-save').click();
       await wrote(now('data-od-id="b2"', 'data-od-id="b2" title="Now"'), 'the attribute');
       await undone('the attribute');
       await s.pick(b2, 'button');
@@ -1892,15 +1990,13 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await undone('the removal');
       if (js === ORDER) continue;
       await s.pick('#l img', 'img');
-      await s.id('manual-tab-content').click();
       await s.id('manual-src').fill('mug.png');
-      await s.id('manual-apply-content').click();
+      await s.id('manual-save').click();
       await wrote(now('tea.png', 'mug.png'), 'the image');
       await undone('the image');
       await s.pick('.more', 'a');
-      await s.id('manual-tab-content').click();
       await s.id('manual-href').fill('mug.html');
-      await s.id('manual-apply-content').click();
+      await s.id('manual-save').click();
       await wrote(now('tea.html', 'mug.html'), 'the link');
       await undone('the link');
     }
@@ -1918,7 +2014,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await s.settled();
       return from;
     };
-    const count = () => s.id('overrides-count').count();
+    const count = () => s.changes();
     const [RED, BLUE] = ['rgb(200, 0, 0)', 'rgb(0, 0, 200)'];
     const tried = async (el, colour) => {
       await s.style('color', colour);
@@ -1935,7 +2031,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       await s.pick('h1', 'h1');
       await s.pick(el, 'p');
       await tried(el, BLUE);
-      await s.id('manual-apply-style').click();
+      await s.id('manual-save').click();
       const blue = from.replace(el[0] === '#' ? '<p>Lotus' : '<p data-od-id="t2">', (m) => m.replace(/(<p[^>]*)>/, `$1 style="color: ${BLUE}">`));
       await until(async () => s.file() === blue || s.file(), `${el}: the colour shown is the one written`);
       // Two colours, the page drawn again between them: Reset all takes both.
@@ -1946,10 +2042,13 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       const own = await s.css(el, 'color');
       await tried(el, RED);
       await again(el[0] === '#' ? '<p>Lotus</p>' : '');
+      // The strip looks the same: the read that follows tells the app has it.
+      const read = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()));
       await s.frame.locator(el).click({ position: { x: 40, y: 8 } });
+      await read;
       await tried(el, BLUE);
       assert.equal(await count(), 1);
-      await s.id('style-reset-all').click();
+      await s.id('manual-discard').click();
       await until(async () => (await s.css(el, 'color')) === own || s.css(el, 'color'), `${el}: as it was`);
       assert.equal(await count(), 0, `${el}: a style is left`);
     }
@@ -1958,14 +2057,13 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
       const from = await fresh();
       await s.pick('h1', 'h1');
       await s.pick(el, 'a');
-      await s.id('manual-tab-content').click();
       await s.id('manual-href').fill('mug.html');
       await again();
       await s.frame.locator(el).click();
       await s.settled();
       assert.equal(await s.id('manual-href').inputValue(), 'mug.html', `${el}: what was typed went`);
-      assert.equal(await s.id('manual-others').count(), 0, `${el}: taken for another element`);
-      await s.id('manual-apply-content').click();
+      assert.equal(await s.id('manual-doubt').count(), 0, `${el}: taken for another element`);
+      await s.id('manual-save').click();
       const at = from.indexOf(el[0] === '#' ? '<a href' : '<a data-od-id');
       const linked = from.slice(0, at) + from.slice(at).replace('tea.html', 'mug.html');
       await until(async () => s.file() === linked || s.file(), `${el}: the address`);
@@ -1989,8 +2087,8 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await tried(LOTUS, RED);
     await s.pick(ROSE, 'p');
     await tried(ROSE, BLUE);
-    assert.equal(await s.id('overrides-count').count(), 1);
-    await s.id('manual-apply-style').click();
+    assert.equal(await s.changes(), 2, 'one for each card');
+    await s.id('manual-save').click();
     await wrote(cards(`<p style="color: ${RED}">Lotus`, `<p style="color: ${BLUE}">Rose`), 'both colours');
     // A text that could not be written stays, whatever comes of the other.
     let fail = true;
@@ -2025,7 +2123,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await fresh();
     await again();
     await s.pick('#l p:first-child', 'p');
-    assert.match(await s.id('manual-element').locator('header strong').getAttribute('title'), /p:nth-of-type\(1\)$/);
+    assert.match(await s.id('manual-element').getAttribute('title'), /p:nth-of-type\(1\)$/);
   },
 
   /** With no script, a press on each element reads the one it read before
@@ -2094,9 +2192,9 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await until(async () => (await colour()) === 'rgb(1, 2, 3) as loaded' || colour(), 'the style on the page that loaded again');
     await done();
     await s.settled();
-    assert.equal(await s.id('overrides-count').count(), 1, 'the style tried was dropped');
+    assert.equal(await s.changes(), 1, 'the style tried was dropped');
     await old();
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     const styled = agent.replace('<p>Green', '<p style="color: rgb(1, 2, 3)">Green');
     await until(async () => s.file() === styled || s.file(), 'the style of the paragraph made again');
     // Picked before the script makes it again: still its element after.
@@ -2107,7 +2205,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await done();
     await s.style('color', 'rgb(4, 5, 6)');
     await until(async () => (await s.css('#box h2', 'color')) === 'rgb(4, 5, 6)' || s.css('#box h2', 'color'), 'the style on the heading made again');
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     const both = styled.replace('<h2>', '<h2 style="color: rgb(4, 5, 6)">');
     await until(async () => s.file() === both || s.file(), 'the style of the heading');
   },
@@ -2148,7 +2246,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     await s.frame.locator('#track h3').nth(1).click();
     await s.picked('h3');
     await s.style('color', 'rgb(1, 2, 3)');
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     const styled = typed.replace('<h3>Rose', '<h3 style="color: rgb(1, 2, 3)">Rose');
     await until(async () => s.file() === styled || s.file(), 'its style');
   },
@@ -2163,7 +2261,7 @@ document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} va
     const button = s.frame.locator('.card:not(.copy)', { hasText: 'Tea 1' }).locator('button');
     await button.click();
     await s.picked('button');
-    await s.id('manual-tab-attributes').click();
+    await s.view('attributes');
     await s.id('manual-attributes').fill('{"class":"kept"}');
     await s.id('edit-mode').click();
     await s.id('manual-edit-panel').waitFor({ state: 'detached' });
@@ -2200,6 +2298,310 @@ flat.innerHTML='<b>Same</b> <b>Same</b> <i>One</i>'</script>`);
     assert.equal(await asked('b', 1), '2 elements on the page read the same. I mean number 2. In index.html, change the text “Same” to:', 'nothing is near one of them alone');
     assert.equal(await asked('i'), 'In index.html, change the text “One” to:');
     assert.match(await asked('img', 1), /^2 elements on the page read the same\. I mean number 2, near “Nhài”\. In index\.html, change this element \(<img> html > [^:]*(:nth-of-type\(\d\)[^:]*)+\):$/);
+  },
+});
+
+Object.assign(CASES, {
+  /** Each kind: its name, its four controls, and an icon picked whole. */
+  async kinds(s) {
+    s.write('index.html', KINDS);
+    await s.frame.locator('#sec').waitFor();
+    await s.settled();
+    await s.edit();
+    const text = 'TextColor,TextSize,Font,Align';
+    const box = 'Background,InnerSpace,Corners,Align';
+    const near = { position: { x: 3, y: 3 } };
+    for (const [id, name, controls, at] of [
+      ['head', 'Heading', text], ['para', 'Paragraph', text], ['item', 'List item', text],
+      ['link', 'Link', 'TextColor,TextSize,Font,Opens'],
+      ['buy', 'Button', 'Background,TextColor,Corners,InnerSpace'],
+      ['cta', 'Button', 'Background,TextColor,Corners,Opens'],
+      ['pic', 'Picture', 'Picture,Corners,Width,Description'],
+      ['path', 'Icon', 'IconColor,IconSize'], ['rect', 'Icon', 'IconSize'],
+      ['film', 'Video', 'Width,Corners'], ['list', 'List', box, near],
+      ['cell', 'Table cell', 'Background,TextColor,InnerSpace,Align'],
+      ['card', 'Card', box, near],
+      ['field', 'Element', 'Background,TextColor,InnerSpace,Corners'],
+      ['sec', 'Section', 'Background,SpaceAbove,SpaceBelow,Align', near],
+    ]) {
+      await s.frame.locator(`#${id}`).click(at);
+      const seen = async () => `${await s.page.locator('.strip-kind').innerText()}: ${(await s.id('manual-control').evaluateAll((l) => l.map((c) => c.dataset.control))).join()}`;
+      await until(async () => (await seen()) === `${name}: ${controls}` || seen(), `the controls of #${id}`);
+    }
+    // The whole icon, not the path pressed: its colour and size are written
+    // on the svg.
+    await s.pick('#path', 'svg');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.style('width', '48px');
+    await until(async () => (await s.css('#icon', 'height')) === '48px' || s.css('#icon', 'height'), 'as high as it is wide');
+    await s.id('manual-save').click();
+    await until(async () => /<svg id="icon"[^>]*style="color: rgb\(1, 2, 3\); height: 48px; width: 48px"[^>]*><g><path id="path" d=/.test(s.file()) || s.file().match(/<svg id="icon".*/)[0], 'the svg written');
+  },
+
+  /** A cell of a table whose source has no tbody: the browser adds one. */
+  async cell(s) {
+    s.write('index.html', KINDS);
+    await s.frame.locator('#cell').waitFor();
+    await s.settled();
+    await s.edit();
+    await s.pick('#cell', 'td');
+    await s.style('background-color', '#ffeeaa');
+    await s.id('manual-save').click();
+    const written = KINDS.replace('<td id="cell">', '<td id="cell" style="background-color: #ffeeaa">');
+    await until(async () => s.file() === written || s.file().match(/<table.*/)[0], 'the cell written');
+    await s.settled();
+    await s.retype('#cell');
+    await s.page.keyboard.type('12 USD');
+    await s.page.keyboard.press('Enter');
+    await s.has('>12 USD</td><td>Two');
+  },
+
+  /** The space above and below a section, one without the other; four that
+   * are not equal. */
+  async spaces(s) {
+    s.write('index.html', KINDS);
+    await s.frame.locator('#sec').waitFor();
+    await s.settled();
+    await s.edit();
+    const near = { position: { x: 3, y: 3 } };
+    await s.frame.locator('#sec').click(near);
+    await s.picked('section');
+    const [above, below] = ['padding-top', 'padding-bottom'].map((p) => s.id(`manual-style-${p}`));
+    assert.deepEqual([await above.inputValue(), await below.inputValue()], ['28px', '60px']);
+    await below.fill('72px');
+    await below.press('Enter');
+    await until(async () => (await s.css('#sec', 'padding-bottom')) === '72px', 'the space below');
+    assert.deepEqual([await s.css('#sec', 'padding-top'), await above.inputValue()], ['28px', '28px'], 'the space above moved');
+    // By steps: the button and the arrow keys.
+    await s.id('manual-step-padding-top-up').click();
+    await until(async () => (await s.css('#sec', 'padding-top')) === '29px', 'one step up');
+    await above.press('Shift+ArrowDown');
+    await until(async () => (await s.css('#sec', 'padding-top')) === '19px', 'ten steps down');
+    assert.equal(await s.changes(), 2, 'one for each space');
+    await s.id('manual-save').click();
+    await s.has('<section id="sec" style="padding-bottom: 72px; padding-top: 19px">');
+    await s.settled();
+    // The four sides are not equal: said, and set at once.
+    await s.view('props');
+    assert.equal(await s.id('manual-prop-padding').inputValue(), '19px 40px 72px');
+    await s.id('manual-prop-padding').fill('10px');
+    await s.id('manual-prop-padding').press('Enter');
+    await until(async () => (await above.inputValue()) === '10px' || above.inputValue(), 'the controls follow all sides');
+    await s.id('manual-save').click();
+    await s.has('<section id="sec" style="padding: 10px">');
+  },
+
+  /** A value the page does not follow, as its own has `!important`: said,
+   * not counted, and changed all the same if asked. */
+  async strong(s) {
+    const page = PAGE.replace('.card{', '#title{color:rgb(9, 9, 9)!important}.card{');
+    s.write('index.html', page);
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(9, 9, 9)', 'the new page');
+    await s.settled();
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-not-changed').waitFor();
+    assert.equal(await s.changes(), 0, 'counted as a change');
+    assert.ok(await s.id('manual-save').isDisabled());
+    assert.equal(await s.css('#title', 'color'), 'rgb(9, 9, 9)');
+    // Save pressed at once, before the page said that it does not follow.
+    await s.id('manual-style-font-size').fill('50px');
+    await s.id('manual-style-font-size').press('Enter');
+    await s.id('manual-style-color').fill('rgb(4, 5, 6)');
+    await s.id('manual-save').click();
+    await s.has('<h1 id="title" style="font-size: 50px">');
+    await s.settled();
+    assert.ok(!s.file().includes('rgb(4, 5, 6)'), 'a style with no effect was written');
+    // Another element picked: it goes, as nothing shows it.
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-change-it').click();
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(1, 2, 3)', 'changed all the same');
+    await s.id('manual-not-changed').waitFor({ state: 'detached' });
+    assert.equal(await s.changes(), 1);
+    assert.equal(await s.id('manual-style-color').inputValue(), 'rgb(1, 2, 3)', 'the field shows how it is written');
+    // Changed again: still over the page's own.
+    await s.style('color', 'rgb(7, 8, 9)');
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(7, 8, 9)', 'changed again');
+    await s.id('manual-save').click();
+    await s.has('color: rgb(7, 8, 9) !important');
+    await until(async () => (await s.css('#title', 'color')) === 'rgb(7, 8, 9)', 'the page saved');
+  },
+
+  /** "Mobile too": the page sets the property for a small screen, in the
+   * page or in a stylesheet of the project. */
+  async mobile(s) {
+    s.write('style.css', '@media (max-width: 600px){#title{font-size:20px}}');
+    s.write('index.html', PAGE.replace('<style>', '<link rel="stylesheet" href="style.css"><style>@media screen and (max-width:480px){.leaf{color:red}}@media print{#buy{color:red}}'));
+    await s.frame.locator('link[href*="style.css"]').waitFor({ state: 'attached' });
+    await s.settled();
+    await s.edit();
+    const said = s.id('manual-mobile-too');
+    await s.pick('.leaf', 'p');
+    assert.equal(await said.count(), 0, 'said before a change');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.page.locator('[data-control="TextColor"]').getByTestId('manual-mobile-too').waitFor();
+    await s.style('font-size', '30px');
+    await sleep(200);
+    assert.equal(await said.count(), 1, 'said of a size with no rule');
+    await s.pick('#buy', 'button');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await sleep(200);
+    assert.equal(await said.count(), 0, 'a rule for paper');
+    await s.pick('#title', 'h1');
+    await s.style('font-size', '40px');
+    await s.page.locator('[data-control="TextSize"]').getByTestId('manual-mobile-too').waitFor();
+  },
+
+  /** The AI changes the page: the changes stay, and Save waits. No line on
+   * top of the strip moves Save. */
+  async ai(s) {
+    await s.edit();
+    await s.pick('#title', 'h1');
+    const save = s.id('manual-save');
+    await s.style('color', 'rgb(1, 2, 3)');
+    const at = await save.boundingBox();
+    await s.id('composer').fill('slow please');
+    await s.id('composer').press('Enter');
+    await s.id('manual-ai-works').waitFor();
+    await s.page.getByText('step1', { exact: false }).first().waitFor();
+    await until(async () => save.isDisabled(), 'Save waits');
+    assert.deepEqual(await save.boundingBox(), at, 'Save moved');
+    assert.equal(s.writes.length, 0);
+    assert.equal(await s.changes(), 1, 'the change went');
+    await s.id('stop').click();
+    await s.id('manual-ai-works').waitFor({ state: 'detached' });
+    await until(async () => save.isEnabled(), 'Save on again');
+    await save.click();
+    await s.has('style="color: rgb(1, 2, 3)"');
+  },
+
+  /** One Save of all kinds of changes; one Undo takes them all. One that is
+   * refused is named, and can go alone. */
+  async batch(s) {
+    await s.edit();
+    await s.pick('#link', 'a');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-href').fill('menu.html');
+    await s.view('attributes');
+    await s.all(false);
+    await s.pick('#pic', 'img');
+    await s.id('manual-alt').fill('Our logo');
+    // Attributes with a style of their own, and a style tried over them.
+    await s.pick('.leaf', 'p');
+    await s.view('attributes');
+    await s.id('manual-attributes').fill('{"class":"leaf","style":"margin: 1px; opacity: 0.5"}');
+    await s.all(false);
+    await s.style('color', 'rgb(4, 5, 6)');
+    assert.equal(await s.changes(), 5);
+    const from = (await s.versions()).length;
+    await s.id('manual-save').click();
+    await s.has('<a id="link" href="menu.html" style="color: rgb(1, 2, 3)">');
+    await s.has('alt="Our logo"');
+    await s.has('<p class="leaf" style="margin: 1px; opacity: 0.5; color: rgb(4, 5, 6)">');
+    assert.equal((await s.versions()).length, from + 1, 'one version');
+    await until(async () => (await s.changes()) === 0, 'nothing left');
+    await s.id('manual-saved').waitFor();
+    await s.settled();
+    await s.id('manual-undo').click();
+    await until(async () => s.file() === PAGE, 'one Undo takes all');
+    await s.settled();
+    // The HTML of the card and a style of what is in it: the HTML first, the
+    // style is kept.
+    await s.pick('.leaf', 'p');
+    await s.style('color', 'rgb(4, 5, 6)');
+    await s.frame.locator('.card').click({ position: { x: 4, y: 4 } });
+    await s.picked('div');
+    await s.view('html');
+    await s.id('manual-html').fill('<div class="card"><h2>Black tea</h2><p class="leaf">Fresh leaf.</p></div>');
+    await s.pick('#title', 'h1');
+    await s.all(false);
+    await s.style('font-size', '50px');
+    assert.equal(await s.changes(), 3);
+    await s.id('manual-save').click();
+    await s.has('<h2>Black tea</h2><p class="leaf">Fresh leaf.</p>');
+    await s.has('<h1 id="title" style="font-size: 50px">');
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'the style in the card is kept');
+    await s.settled();
+    await s.id('manual-save').click();
+    await s.has('<p class="leaf" style="color: rgb(4, 5, 6)">');
+    await s.settled();
+    // An agent changes one of two elements with a change: nothing is
+    // written, that one is named, and the other is saved without it.
+    await s.pick('#title', 'h1');
+    await s.style('color', 'rgb(1, 1, 1)');
+    await s.pick('#link', 'a');
+    await s.id('manual-href').fill('mine.html');
+    const mine = s.file().replace('Read the menu', 'Their menu');
+    s.write('index.html', mine);
+    await s.id('manual-save').click();
+    await s.id('manual-error').waitFor();
+    assert.equal(s.file(), mine, 'written in part');
+    await until(async () => (await s.id('manual-other').innerText()) === '<a>' || s.id('manual-other').innerText(), 'the element refused named');
+    await s.settled();
+    await s.id('manual-other-discard').click();
+    await until(async () => (await s.changes()) === 1 || s.changes(), 'the other change kept');
+    await s.id('manual-save').click();
+    await s.has('rgb(1, 1, 1)');
+    assert.ok(s.file().includes('href="gone.html">Their menu'), 'the change let go was written');
+  },
+
+  /** Two cards of one name, only the second with a `<b>`, drawn again by a
+   * script: the text typed in the `<b>` is undone while its page still
+   * loads, and the style tried on the card stays (#716, review). */
+  async quickdup(s) {
+    const card = (inner) => `<div class="c" data-od-id="card">${inner}</div>`;
+    const page = `<!doctype html><html><head><meta charset="utf-8"><style>p,b{display:block;padding:8px;margin:0}.c{border:1px solid #ccc;padding:14px;margin:6px}</style></head><body>
+<h1>Shop</h1><div id="l">${card('<p>Lotus</p>')}${card('<p>Rose</p><b>Sale</b>')}</div>
+<script>l.innerHTML=l.innerHTML;l.dataset.done=1</script></body></html>`;
+    s.write('index.html', page);
+    await s.frame.locator('#l[data-done]').waitFor();
+    await s.settled();
+    await s.edit();
+    const second = s.frame.locator('.c').nth(1);
+    const colour = () => second.evaluate((e) => getComputedStyle(e).color).catch((e) => e.message);
+    await second.click({ position: { x: 5, y: 5 } });
+    await s.picked('div');
+    await s.style('color', 'rgb(0, 0, 200)');
+    await until(async () => (await colour()) === 'rgb(0, 0, 200)', 'the style tried');
+    const load = await s.hold(/[?&]key=load-/);
+    await s.retype('b');
+    await s.page.keyboard.type('Off');
+    await s.page.keyboard.press('Enter');
+    await s.has('<b>Off');
+    await load.sent();
+    await until(async () => !(await s.id('manual-undo').isDisabled()), 'Undo on');
+    await s.id('manual-undo').click();
+    await until(async () => s.file() === page, 'undone');
+    load.release();
+    await s.settled();
+    await s.frame.locator('#l[data-done]').waitFor();
+    await until(async () => (await colour()) === 'rgb(0, 0, 200)' || colour(), 'the style of the second card');
+    assert.equal(await s.changes(), 1, 'the style was dropped');
+    assert.notEqual(await s.css('.c >> nth=0', 'color'), 'rgb(0, 0, 200)', 'on the first card');
+  },
+
+  /** An icon a script makes, with text in it: not changed by hand, a
+   * double-click too. */
+  async madeicon(s) {
+    s.write('index.html', `<!doctype html><html><body><h1>Shop</h1><svg id="own" width="80" height="30"><text id="t" x="4" y="20">Tea</text></svg><div id="m"></div>
+<script>m.innerHTML = '<svg id="made" width="120" height="40"><text id="u" x="4" y="20">Made</text><foreignObject x="50" y="0" width="70" height="40"><p id="fo" xmlns="http://www.w3.org/1999/xhtml">In</p></foreignObject></svg>';</script></body></html>`);
+    await s.frame.locator('#made').waitFor();
+    await s.settled();
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    for (const id of ['u', 'fo']) {
+      await s.frame.locator(`#${id}`).click();
+      await said.waitFor();
+      await s.frame.locator(`#${id}`).dblclick();
+      await sleep(250);
+      assert.equal(await s.frame.locator('[contenteditable]').count(), 0, `#${id} typed in`);
+      await s.pick('h1', 'h1');
+      await said.waitFor({ state: 'detached' });
+    }
+    // The page's own: picked whole, and its text is typed in no more.
+    await s.pick('#t', 'svg');
+    assert.equal(await said.count(), 0);
   },
 });
 
@@ -2348,15 +2750,12 @@ list.insertAdjacentHTML('afterbegin','<li id="new">Trà mới</li>');m.innerHTML
       await said.getByText(words, { exact: true }).waitFor();
       await s.id('manual-style-color').waitFor();
       assert.equal(await s.id('manual-read-error').count(), 0, `${id}: an error`);
-      await s.id('manual-tab-content').click();
-      assert.equal(await s.id('manual-text').count(), 0, `${id}: its text has a field`);
       assert.equal(await s.id('manual-href').count(), id === 'more' ? 1 : 0, id);
       await s.frame.locator(`#${id}`).dblclick();
       await sleep(250);
       assert.equal(await s.frame.locator('[contenteditable]').count(), 0, `${id}: typed in`);
       await said.waitFor();
       await composer(`Trong index.html, đổi chữ “${text}” thành:`);
-      await s.id('manual-tab-style').click();
     }
     await s.pick('#count', 'p');
     await s.page.screenshot({ path: `${OUT}edit-text-by-script-${name}.png` });
@@ -2384,7 +2783,7 @@ list.insertAdjacentHTML('afterbegin','<li id="new">Trà mới</li>');m.innerHTML
     await s.settled();
     await s.pick('#count', 'p');
     await s.style('color', 'rgb(4, 5, 6)');
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     await s.has('<p id="count" style="color: rgb(4, 5, 6)">7</p>');
     await s.settled();
     // A counter that gets to the text of the source: typed in from then on.
@@ -2495,18 +2894,19 @@ async function made(browser, name) {
     await shut('a double-click');
     await s.page.keyboard.press('Enter');
     await shut('Enter');
-    await s.id('manual-layers-toggle').click();
+    await s.view('layers');
     await s.page.locator('[data-testid="manual-layer"].selected').dblclick();
     await shut('a layer');
     answer();
-    await s.id('manual-layers-toggle').click();
+    await s.view('layers');
     await said.getByText(say.text, { exact: true }).waitFor();
     await s.page.unroute(again);
     await refused('#add', say.text);
     await refused('.card:nth-of-type(2) .shot', say.element);
-    // The next element opens on Style, as ever.
+    // The next element has its controls, as ever.
+    await s.all(false);
     await s.pick('#shop', 'h1');
-    assert.equal(await s.id('manual-tab-style').getAttribute('aria-selected'), 'true', `${at}: another tab`);
+    assert.equal(await s.id('manual-control').count(), 4, `${at}: its controls`);
     // Asked: in the composer, after what is there, and nothing is sent.
     await s.id('composer').fill('First this.');
     await refused(lotus, say.text);
@@ -2643,24 +3043,23 @@ async function small(browser, name) {
       assert.ok(await seen(id), `${at}: ${id} is out of view`);
     }
     await s.page.screenshot({ path: `${OUT}edit-failed-text-${name}-${width}.png` });
-    // The wheel gets to the last row: `scrollIntoView` also scrolls a panel
-    // that a user cannot scroll.
-    const row = await s.id('text-edit-failed').boundingBox();
-    await s.page.mouse.move(row.x + row.width / 2, row.y + 8);
-    await s.page.mouse.wheel(0, 2000);
-    for (const id of ['manual-undo', 'manual-redo', 'manual-delete']) {
-      await until(() => seen(id), `${at}: ${id} in reach of the wheel`, 5000);
+    // The line takes none of the buttons away; in a narrow strip Delete is at
+    // the end of "All properties".
+    for (const id of ['manual-undo', 'manual-redo', 'manual-all', 'tool-close']) {
+      assert.ok(await seen(id), `${at}: ${id} is out of view`);
     }
-    await s.page.screenshot({ path: `${OUT}edit-failed-footer-${name}-${width}.png` });
-    // Undo of a step is refused down there, beside a text that failed again:
-    // the reason comes at the top of the panel.
+    if (!(await s.id('manual-delete').isVisible())) await s.all();
+    await until(async () => (await seen('manual-delete')) || seen('manual-delete-narrow'), `${at}: Delete in view`, 5000);
+    await s.all(false);
+    // Undo of a step is refused beside a text that failed again: the reason
+    // comes on top of the strip.
     await s.id('text-edit-discard').click();
     await s.id('text-edit-failed').waitFor({ state: 'detached' });
     await s.frame.locator('#title', { hasText: 'The agent has it' }).waitFor();
     await s.settled();
     await s.pick('#title', 'h1');
     await s.style('color', 'rgb(1, 2, 3)');
-    await s.id('manual-apply-style').click();
+    await s.id('manual-save').click();
     await until(async () => s.file().includes('rgb(1, 2, 3)'), `${at}: the step`);
     await s.settled();
     await s.retype('#title');
@@ -2675,7 +3074,69 @@ async function small(browser, name) {
     await until(() => seen('manual-error'), `${at}: manual-error in view`, 5000);
     await s.page.screenshot({ path: `${OUT}edit-refused-undo-${name}-${width}.png` });
     const room = (await s.id('manual-edit-panel').boundingBox()).height;
-    assert.ok(room >= 96, `${at}: ${room} px left for the tab`);
+    assert.ok(room >= 91, `${at}: ${room} px left for the controls`);
+    await s.context.close();
+  }
+}
+
+/** The strip: as high as the design says, with and without an element, in a
+ * wide and a narrow preview; its controls need no scroll, and the page stays
+ * in view with "All properties" open. */
+async function strip(browser, name) {
+  for (const [width, height, want] of [[1360, 860, 134], [900, 600, 199]]) {
+    const at = `${name} ${width}x${height}`;
+    const s = await studio(browser, { width, height });
+    const high = async () => (await s.id('tool-panel').boundingBox()).height;
+    const is = async (h, label) => { const now = await high(); assert.ok(Math.abs(now - h) < 1.5, `${at}: ${now} px ${label}, not ${h}`); };
+    if (width > 1000 && await s.id('files-panel').isVisible()) await s.id('show-files').click();
+    await s.edit();
+    await is(want, 'with no element');
+    await s.pick('#title', 'h1');
+    await is(want, 'with an element');
+    const strip = await s.id('tool-panel').boundingBox();
+    const controls = await s.id('manual-control').evaluateAll((l) => l.map((c) => { const r = c.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, over: c.scrollHeight - c.clientHeight }; }));
+    assert.equal(controls.length, 4, at);
+    for (const c of controls) assert.ok(c.top >= strip.y && c.bottom <= height && c.over <= 1, `${at}: a control needs a scroll ${JSON.stringify([c, strip])}`);
+    // Each field is on screen, with nothing over it.
+    for (const id of ['manual-style-color', 'manual-style-font-size', 'manual-style-font-family', 'manual-align-right']) {
+      assert.ok(await s.seenOnScreen(id), `${at}: ${id} is out of view`);
+    }
+    const save = async () => { const b = await s.id('manual-save').boundingBox(); return [b.x, b.y, b.width]; };
+    const undo = await s.id('manual-undo').boundingBox();
+    await s.style('color', 'rgb(1, 2, 3)');
+    await until(async () => (await s.changes()) === 1, 'a change');
+    await is(want, 'with a change');
+    assert.deepEqual(await s.id('manual-undo').boundingBox(), undo, `${at}: Undo moved as a change came`);
+    const saveAt = await save();
+    // A text not written: one line more, on top; Save stays where it is.
+    s.write('index.html', PAGE.replace('Fresh leaf.', 'Theirs.'));
+    await s.frame.locator('.leaf', { hasText: 'Theirs.' }).waitFor();
+    await s.settled();
+    await s.page.route(/\/source-edits$/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }));
+    await s.id('manual-save').click();
+    await s.id('manual-error').waitFor();
+    await is(want + 34, 'with a line');
+    assert.deepEqual(await save(), saveAt, `${at}: Save moved as a line came`);
+    await s.page.unroute(/\/source-edits$/);
+    await s.id('manual-retry').click();
+    await s.has('rgb(1, 2, 3)');
+    await s.id('manual-error').waitFor({ state: 'detached' });
+    await is(want, 'once saved');
+    await s.settled();
+    // A text typed in the page: a line in the strip, as high as ever.
+    await s.retype('#title');
+    await s.id('edit-typing').waitFor();
+    await is(want, 'while a text is typed');
+    await s.id('edit-typing-done').click();
+    await s.id('edit-typing').waitFor({ state: 'detached' });
+    await s.all();
+    const stage = await s.page.locator('.preview-stage').boundingBox();
+    const title = await s.frame.locator('#title').boundingBox();
+    assert.ok(stage.height >= 100 && title.y >= stage.y - 1 && title.y + title.height <= stage.y + stage.height + 1, `${at}: the page is out of view: ${JSON.stringify([stage, title])}`);
+    assert.deepEqual(await s.page.locator('.strip-prop').count(), 14, `${at}: the properties`);
+    await s.id('manual-prop-height').scrollIntoViewIfNeeded();
+    assert.ok(await s.seenOnScreen('manual-prop-height'), `${at}: the last property`);
+    assert.deepEqual(s.errors, [], `${at}: page errors`);
     await s.context.close();
   }
 }
@@ -2697,18 +3158,17 @@ async function looks(browser, name) {
       assert.ok(title.y >= stage.y - 1 && title.y + title.height <= stage.y + stage.height + 1, `${at}: the picked element is not in view`);
       await s.page.screenshot({ path: `${OUT}edit-${name}-${locale}-${colorScheme}-${size}.png` });
       await s.style('color', 'rgb(10, 125, 59)');
-      await s.id('overrides-count').waitFor();
-      await s.id('manual-tab-content').click();
-      await s.id('manual-text').fill('Typed');
+      await until(async () => (await s.changes()) > 0, 'a change to save');
       await s.pick('#link', 'a');
-      await s.id('manual-other').waitFor();
-      for (const tab of ['style', 'content', 'attributes', 'html']) {
-        await s.id(`manual-tab-${tab}`).click();
-        assert.deepEqual(await cut(s.page), [], `${at}, ${tab}: text cut`);
+      assert.deepEqual(await cut(s.page), [], `${at}, the strip: text cut`);
+      for (const view of ['props', 'attributes', 'html', 'layers']) {
+        await s.view(view);
+        assert.deepEqual(await cut(s.page), [], `${at}, ${view}: text cut`);
+        if (view === 'props') await s.page.screenshot({ path: `${OUT}edit-all-${name}-${locale}-${colorScheme}-${size}.png` });
       }
-      await s.id('manual-layers-toggle').click();
+      await s.all(false);
       await s.retype('#link');
-      await s.id('edit-hint').waitFor();
+      await s.id('edit-typing').waitFor();
       assert.deepEqual(await cut(s.page), [], `${at}, typing: text cut`);
       await s.page.screenshot({ path: `${OUT}edit-typing-${name}-${locale}-${colorScheme}-${size}.png` });
       assert.deepEqual(s.errors, [], `${at}: page errors`);
@@ -2727,7 +3187,7 @@ try {
     const browser = await engine.launch();
     try {
       for (const [label, run] of Object.entries(CASES)) {
-        if (ONLY && ONLY !== label) continue;
+        if (ONLY && !ONLY.split(',').includes(label)) continue;
         const start = Date.now();
         let s;
         try {
@@ -2747,10 +3207,12 @@ try {
       await browser.close();
     }
   }));
-  if (!ONLY || ONLY === 'small') {
+  for (const [label, run] of [['small', small], ['strip', strip]]) {
+    if (ONLY && !ONLY.split(',').includes(label)) continue;
     for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
       const browser = await engine.launch();
-      await small(browser, name).catch((e) => failed.push(`${name} small: ${e.stack}`)).finally(() => browser.close());
+      const start = Date.now();
+      await run(browser, name).then(() => log(`${name} ${label} ok ${Date.now() - start} ms`), (e) => failed.push(`${name} ${label}: ${e.stack}`)).finally(() => browser.close());
     }
   }
   // On its own: it sets the language of the app.

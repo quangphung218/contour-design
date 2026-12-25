@@ -303,7 +303,7 @@ try {
   // answer made to name one here), none is picked, and no "no longer on
   // the page" shows.
   await write('found.html', '<!doctype html><html><body><h2>Team plan</h2><p>Billed every year.</p></body></html>');
-  const manualPanel = page.getByTestId('manual-edit-panel');
+  const manualPanel = page.getByTestId('tool-panel');
   await page.getByTestId('edit-mode').click();
   await manualPanel.waitFor();
   await until(async () => (await panel.count()) === 1, 'Find still open beside the edit panel');
@@ -324,7 +324,7 @@ try {
   // line, column and preview are the same).
   await until(async () => (await groups.nth(0).locator('mark').innerText()) === 'Billed every', 'the row marks the new match');
   await groups.nth(0).getByTestId('find-show').click();
-  await until(async () => (await manualPanel.getByTestId('manual-empty').count()) === 1, 'no element picked').catch(async (e) => {
+  await until(async () => (await page.getByTestId('edit-hint').count()) === 1, 'no element picked').catch(async (e) => {
     throw new Error(`${e.message}; panel: ${await manualPanel.innerText()}`);
   });
   assert.equal(await manualPanel.getByTestId('manual-read-error').count(), 0, 'no "no longer on the page"');

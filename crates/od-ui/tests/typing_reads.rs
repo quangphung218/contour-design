@@ -28,6 +28,18 @@ const HELPERS: &[&str] = &[
 const KEPT: &[(&str, &str, usize, &str)] = &[
     (
         "app/preview_tools.rs",
+        "typing_now",
+        1,
+        "only shows the line about typing in the edit strip, in place of its controls",
+    ),
+    (
+        "app/edit_strip.rs",
+        "StripHead",
+        1,
+        "only draws Undo on or off (`text_pending`)",
+    ),
+    (
+        "app/preview_tools.rs",
         "typing_moved",
         2,
         "renames the text known; `late_texts` gives one read later the new name",
@@ -99,22 +111,10 @@ const KEPT: &[(&str, &str, usize, &str)] = &[
         "only words a read; the bridge says that a text is typed before it answers the inspect that shows it",
     ),
     (
-        "app/preview_tools.rs",
-        "ToolHints",
-        1,
-        "only chooses which of two hints shows",
-    ),
-    (
         "app/manual_edit.rs",
         "manual_history",
         2,
         "asks at once, and again after a timer that runs once the messages are read",
-    ),
-    (
-        "app/manual_edit.rs",
-        "ManualEditPanel",
-        1,
-        "only draws Undo on or off (`text_pending`)",
     ),
     (
         "app/preview_comments.rs",

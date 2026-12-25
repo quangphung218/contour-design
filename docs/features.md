@@ -185,11 +185,14 @@ The middle pane shows the design in a sandboxed iframe. The iframe reloads when 
 - **Comment** mode: pin a comment on an element. Contour attaches it to the next turn.
   The Comments tab shows anchored, stale, and lost comments, with images.
 - **Draw** on top of the preview (pen, box, text, undo/redo).
-- **Edit** mode: click an element to change its style, content, attributes, or HTML in a panel. The panel also lists the layers.
-  Double-click a text to type in the page. Contour writes each change back to the source file as a version.
+- **Edit** mode: click an element. A strip under the page shows its kind and the four controls that fit that kind.
+  **All properties** opens 14 style properties, the layers, the attributes, the HTML, and **Extract CSS**.
+  Double-click a text to type in the page. Contour writes the text back to the source file as a version.
   If the source does not have the element, for example because a script makes it, Contour says so.
   Click **Ask the AI** to write a request for it in the chat.
-  You can try styles on more than one element and write them in one step. **Extract CSS** shows them as CSS.
+  You can change more than one element. **Save** writes all changes in one step, and one **Undo** takes them back.
+  **Discard** drops the changes that are not saved.
+  If the page keeps its own value, the control says "Not changed". Click **Change it** to write the value with `!important`.
   If an element holds child tags, the text edit answers 409 with the reason.
 - **Tweaks** (controls that the artifact declares), and **palette swap** with 5 presets.
 - **Anti-slop lint**: it finds purple gradients, emoji icons, default indigo, and similar patterns.

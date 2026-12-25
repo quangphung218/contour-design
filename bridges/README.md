@@ -25,9 +25,9 @@ window, so a page cannot drive itself through the protocol.
 | `od:size-request` | | Replies `od:size` |
 | `od:locate` | `items`: `[{id, selector}]` (≤ 500) | Replies `od:located`, and again after every scroll or resize until the next `od:locate` |
 | `od:inspect` | `selector`, `text?` | Replies `od:inspect-result`; with `text` (Find's match), `missing: true` when the element does not hold it |
-| `od:inspect-set` | `selector`, `prop`, `value` | Overrides one inline style property, then replies `od:inspect-result` |
+| `od:inspect-set` | `selector`, `prop`, `value` | Overrides one inline style property, then replies `od:inspect-result`. A `value` that ends in `!important` is set with that priority |
 | `od:inspect-reset` | `selector?`, `prop?` | Undoes overrides of one property, one element, or (no `selector`) all |
-| `od:inspect-replay` | `items`: `[{selector, prop, value, tag, text, scripted?}]` | Sets overrides again (the host replays its unsaved ones after a reload), only on an element that still has `tag` and `text` (`tag` alone when the selector ends in the element's own `[data-od-id]`, or with `scripted`: a script changes its text, #705); replies `od:inspect-replay-skipped` for the rest |
+| `od:inspect-replay` | `items`: `[{selector, prop, value, tag, text, scripted?}]` | Sets overrides again (the host replays its unsaved ones after a reload), only on an element that still has `tag` and `text` (`tag` alone when the selector ends in the element's own `[data-od-id]`, or with `scripted`: a script changes its text, #705); replies `od:inspect-replay-skipped` for the rest, and `od:inspect-tried` |
 | `od:inspect-extract` | | Replies `od:inspect-overrides` |
 | `od:edit-mode` | `enabled`, `doc` | Edit mode on or off for the host's file `doc`; off, it ends a text being typed |
 | `od:text-start` | `selector` | Types in the element's text, as a double-click on it does |
@@ -54,8 +54,9 @@ window, so a page cannot drive itself through the protocol.
 | `od:located` | `items`: `[{id, rect, text}]` (`rect` null when the selector matches nothing; `text` as `od:select` prints it) | After `od:locate`, scroll, resize |
 | `od:fonts-blocked` | `urls`: the blocked web fonts so far, first 10 | The preview CSP blocked a font file, or a stylesheet from a font service (`<link>`, `@import`); once per new URL |
 | `od:redirect-loop-blocked` | `hops` | The page reloaded itself more than 15 times, each < 1 s apart |
-| `od:inspect-result` | `key`, `selector`, `tag`, `text`, `rect`, `styles` (computed), `colors` (the computed colours as `#rrggbb` or `transparent`), `overrides`, `textOnly`, `alike`: `{n, of, near}` or `null` (which one it is of those that read the same, #707); or `key`, `selector`, `missing: true` | After `od:inspect`, `od:inspect-set`, `od:inspect-reset` |
+| `od:inspect-result` | `key`, `selector`, `tag`, `text`, `rect`, `styles` (computed), `colors` (the computed colours as `#rrggbb` or `transparent`), `overrides`, `textOnly`, `alike`: `{n, of, near}` or `null` (which one it is of those that read the same, #707), `kept`: the overridden properties whose value the page keeps its own of, `mobile`: the properties that the page sets for a small screen, `facts`: what the strip names the element by (#696); or `key`, `selector`, `missing: true` | After `od:inspect`, `od:inspect-set`, `od:inspect-reset` |
 | `od:inspect-replay-skipped` | `items`: `[{selector, prop}]` | Overrides `od:inspect-replay` left out; the host drops them |
+| `od:inspect-tried` | `key`, `items`: `[{selector, prop, value, kept}]` | After `od:inspect-replay`: each override, and whether the page keeps its own value of it (`kept`) |
 | `od:inspect-overrides` | `items`: `[{selector, prop, value}]`, `css` | After `od:inspect-extract` |
 | `od:text-edit` | `key`, `selector`, `odId`, `tag`, `before`, `text`, `doc`, `alike`, `printsBefore`, `prints` | A text edit ended (Enter, Esc or blur) and changed the text; `prints`: `[{selector, text}]` of the overridden elements around it |
 | `od:text-typing` | `key`, `active`, `selector`, `tag`, `before`, `text`, `doc`, `alike` | A text edit started, changed or ended (`active: false`) |
@@ -65,7 +66,7 @@ window, so a page cannot drive itself through the protocol.
 | `od:palette-state` | `id` (or `null`) | After `od:palette` |
 | `od:tweaks` | `tweaks`: the valid declared tweaks (may be empty) | Each document load, and after `od:tweaks-request` |
 | `od:a11y-result` | `key`, `requestId`, `findings`: `[{severity, id, message, fix, snippet, selector, measure, slide}]` (≤ 200; `slide` 1-based, the deck's slide holding the element, else `null`), `error` (or `null`) | After `od:a11y-check` |
-| `od:layers` | `key`, `items`: `[{selector, odId, tag, kind, label, depth, hidden}]` (≤ 400, depth ≤ 12; `kind` is `link`, `image`, `text` or `container`) | After `od:layers-request` |
+| `od:layers` | `key`, `items`: `[{selector, odId, tag, kind, label, depth, hidden}]` (≤ 400, depth ≤ 12; `kind` is `link`, `image`, `text` or `container`), `fonts`: the font families the page uses | After `od:layers-request` |
 | `od:open-link` | `key`, `href` (http or https) | A real plain click on a `target="_blank"` web link, or a real ⌘ / Ctrl-click on any web link, that the page did not cancel; or the page's `window.open` of a web address in its handler of a real click or key, a link or handler inside an open shadow root included. The desktop app opens `href` in the system browser |
 
 ## How each part works
@@ -88,8 +89,20 @@ window, so a page cannot drive itself through the protocol.
   key, also when they share a `data-od-id`. The host tells elements apart by the key
   alone (`od_ui_model::element_name::ElementName`). The bridge keeps its overrides by it. With no `element`, the key is
   the `selector`.
+  The key of an element starts with the key of the element that holds it, then ` > `. The host asks by this
+  (`ElementName::holds`) which overrides are around a text. So a new form of key must keep the parent's key at its
+  start, also for elements that share a `data-od-id` (`editKey`).
+- **Icon**: in edit mode, a press on a part of an `svg` picks the whole outer `svg`. An element of the page in a
+  `foreignObject` is picked itself.
 - **Locate**: `querySelector` on each stored selector, `getBoundingClientRect` in viewport pixels, so the host can draw comment pins where the element is now.
 - **Inspect**: computed style of a fixed property list. An override is an inline `style.setProperty`; the bridge keeps the inline value it replaced, so a reset restores the element exactly. The host writes overrides back to the source with `POST /api/projects/:id/source-edits`, sending the tag and text (`expectTag`, `expectText`) the element had, so a path a script shifted onto another element is refused (409). It also sends the element's place in the source (`expectPlace`, from `source-element`), so a path that names another element with the same text is refused too. Before a replay, the host compares these places and drops the overrides whose element moved away. The text leaves out `script`/`style` code, as the source check does.
+  After each override the bridge compares the computed value with the one that it asks for. A page that has
+  `!important` keeps its own value: the property is then in `kept`, and the host does not count it or write it.
+  An override of all sides (`padding`) puts back the overrides of its sides.
+  For `mobile` the bridge reads the media rules of the page's style sheets (`max-width` up to a tablet). The page has
+  an origin of its own, so the rules of a file of the project are not readable. The bridge loads that file once more
+  with `crossorigin`, for no screen (`media="not all"`), and sends `od:inspect-result` again when it is read. The rules
+  of a style sheet from another site stay unknown.
 - **Edit mode**: a click posts `od:select` in the click itself. A double-click on a text-only element (no child elements; not `script`, `style`, form fields) makes it `contenteditable="plaintext-only"`. Enter, Esc or leaving the element commits. While the mode is on, window capture listeners stop every real press before the page's own handlers, so a link opens nothing and a button runs nothing; keys are stopped only while a text is typed. Only trusted (real) events count: what a page script dispatches passes, and starts no edit. The host writes the text back with `expectText` = the text before and `expectPlace` = the element's place when the typing began, so a source that moved on is refused (409), never overwritten. It takes an edit only for the file it named in `od:edit-mode`, while the mode is on or a text was being typed (the artifact's scripts share the bridge's window). While `od:text-typing` is active the host reloads nothing; if the frame goes first, the host writes the text itself.
 - **Edit key**: the artifact's scripts share the bridge's window, so they can post anything the bridge can. The host loads the frame with `raw?bridge=1&key=<id>`; the daemon puts a fresh secret on the bridge's own tag (`data-od-key`) for the first load of `<id>` only, and the bridge takes and removes it before any author script runs. The host claims the key once (`POST /api/projects/:id/edit-keys/<id>`, refused to `Origin: null`) and acts on `od:text-edit` and `od:inspect-result` only when they carry it. Keyed messages are built as one literal and posted directly, so no setter an author put on `Object.prototype` sees them.
 - **Layers**: the body's elements depth first, without `script`/`style`/`template`/`noscript`, `br`, the bridge's UI, and visible leaves smaller than 4px; `hidden` is inherited from a hidden ancestor. SVG and `select` contents are not listed. The host shows them as the manual-edit layer tree and reads the picked one from the source (`POST /api/projects/:id/source-element`).

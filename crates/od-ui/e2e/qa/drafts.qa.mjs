@@ -7,10 +7,10 @@
 // system in localStorage, and warns before leaving with unsaved manual edits.
 
 import assert from 'node:assert/strict';
-import { test, run, createProject, until, sleep, waitTurn, writeFile, listFiles, diskFiles, unzip, OUT, openLayers, pickTool, openTool, toolAttr } from './lib.mjs';
+import { test, run, createProject, until, sleep, waitTurn, writeFile, listFiles, diskFiles, unzip, OUT, openLayers, openView, saveEdit, pickTool, openTool, toolAttr } from './lib.mjs';
 
-const PAGE = '<!doctype html><html><body><h1 data-od-id="t">Hello tea</h1>' +
-  '<p class="lead" data-od-id="lead">Fresh leaves daily.</p></body></html>';
+const LEAD = '<p class="lead" data-od-id="lead">Fresh leaves daily.</p>';
+const PAGE = `<!doctype html><html><body><h1 data-od-id="t">Hello tea</h1>${LEAD}</body></html>`;
 
 const raw = async (d, id, path) => (await fetch(`${d.base}/api/projects/${id}/raw/${path}`)).text();
 
@@ -42,17 +42,17 @@ async function editLead(newPage, d, { init, crash = false, from } = {}) {
     await waitTurn(page, 0);
   }
   await pickTool(page, 'edit-mode');
-  const panel = page.getByTestId('manual-edit-panel');
+  const panel = page.getByTestId('tool-panel');
   await panel.waitFor();
   await frame.locator('p.lead').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="p"]')).waitFor();
-  await panel.getByTestId('manual-tab-content').click();
-  await until(async () => (await panel.getByTestId('manual-text').inputValue()) === 'Fresh leaves daily.', 'text read');
+  await openView(panel, 'html');
+  await until(async () => (await panel.getByTestId('manual-html').inputValue()) === LEAD, 'HTML read');
   return { ...p, id, panel, frame };
 }
 
 async function attributesTab(panel) {
-  await panel.getByTestId('manual-tab-attributes').click();
+  await openView(panel, 'attributes');
   await until(async () => (await panel.getByTestId('manual-attributes').inputValue()).includes('"class": "lead"'), 'attributes read');
 }
 
@@ -63,31 +63,31 @@ async function addTitle(panel, title) {
   await field.fill(JSON.stringify({ ...attrs, title }));
 }
 
-test('DL-01', 'Text typed in Content survives applying a change in Attributes', async ({ d, newPage }) => {
+test('DL-01', 'HTML and attributes typed for one element: the HTML is saved first, and the attributes are kept for the next Save', async ({ d, newPage }) => {
   const { page, panel, id } = await editLead(newPage, d);
-  await panel.getByTestId('manual-text').fill('Typed but not applied yet');
+  await panel.getByTestId('manual-html').fill(LEAD.replace('daily', 'every day'));
   await attributesTab(panel);
   await addTitle(panel, 'Fresh');
-  await panel.getByTestId('manual-apply-attributes').click();
-  await until(async () => (await raw(d, id, 'page.html')).includes('title="Fresh"'), 'attributes written');
-  await panel.getByTestId('manual-tab-content').click();
+  await saveEdit(panel);
+  await until(async () => (await raw(d, id, 'page.html')).includes('Fresh leaves every day.'), 'HTML written');
   await sleep(300); // the field re-reads the source after a write; let it land
-  const text = await panel.getByTestId('manual-text').inputValue();
-  assert.equal(text, 'Typed but not applied yet', 'the text typed in Content was replaced by the source');
+  assert.match(await panel.getByTestId('manual-attributes').inputValue(), /"title": *"Fresh"/, 'the attributes typed were replaced by the source');
+  await until(async () => (await page.getByTestId('manual-save').getAttribute('data-count')) === '1', 'one change left');
+  await saveEdit(panel);
+  await until(async () => /title="Fresh"[^>]*>Fresh leaves every day/.test(await raw(d, id, 'page.html')), 'attributes written');
   assert.equal(await page.getByTestId('manual-error').count(), 0);
 });
 
-test('DL-02', 'Text typed in Content survives applying a style', async ({ d, newPage }) => {
-  const { panel, id } = await editLead(newPage, d);
-  await panel.getByTestId('manual-text').fill('Still typing this');
-  await panel.getByTestId('manual-tab-style').click();
+test('DL-02', 'A style and HTML typed for one element: both are written, none is lost', async ({ d, newPage }) => {
+  const { page, panel, id } = await editLead(newPage, d);
   await panel.getByTestId('manual-style-font-size').fill('30px');
   await panel.getByTestId('manual-style-font-size').press('Enter');
-  await panel.getByTestId('manual-apply-style').click();
-  await until(async () => (await raw(d, id, 'page.html')).includes('font-size: 30px'), 'style written');
-  await panel.getByTestId('manual-tab-content').click();
-  await sleep(300); // as in DL-01
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Still typing this');
+  await panel.getByTestId('manual-html').fill(LEAD.replace('daily', 'every day'));
+  await saveEdit(panel);
+  await until(async () => (await raw(d, id, 'page.html')).includes('Fresh leaves every day.'), 'HTML written');
+  await until(async () => (await page.getByTestId('manual-save').getAttribute('data-count')) === '1', 'the style left to save');
+  await saveEdit(panel);
+  await until(async () => /font-size: 30px[^>]*>Fresh leaves every day/.test(await raw(d, id, 'page.html')), 'style written');
 });
 
 test('DL-03', 'Typing while an Apply is still saving keeps what was typed', async ({ d, newPage }) => {
@@ -104,22 +104,22 @@ test('DL-03', 'Typing while an Apply is still saving keeps what was typed', asyn
   });
   await attributesTab(panel);
   await addTitle(panel, 'Saving');
-  await panel.getByTestId('manual-apply-attributes').click();
+  await saveEdit(panel);
   await until(() => seen, 'save sent');
   await until(async () => (await raw(d, id, 'page.html')).includes('title="Saving"'), 'file written');
-  await panel.getByTestId('manual-tab-content').click();
-  await panel.getByTestId('manual-text').fill('Typed during the save');
+  await openView(panel, 'html');
+  await panel.getByTestId('manual-html').fill('Typed during the save');
   release();
   await page.waitForResponse(/\/source-edits$/).catch(() => {});
   await sleep(500); // the answer is handled after the response event
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Typed during the save');
+  assert.equal(await panel.getByTestId('manual-html').inputValue(), 'Typed during the save');
 });
 
 test('DL-04', 'Closing the page with a manual edit not applied asks before leaving', async ({ d, newPage }) => {
   const { page, panel } = await editLead(newPage, d);
-  await panel.getByTestId('manual-text').fill('Not applied');
+  await panel.getByTestId('manual-html').fill('Not applied');
   // Chromium only shows the prompt after a real user gesture on the page.
-  await panel.getByTestId('manual-text').press('End');
+  await panel.getByTestId('manual-html').press('End');
   let asked = false;
   page.on('dialog', async (dlg) => {
     if (dlg.type() === 'beforeunload') asked = true;
@@ -180,12 +180,12 @@ async function tryLeave(page, state, leave, act) {
 
 /** Cancel on the question stays with the text; then OK leaves. */
 async function stayThenLeave({ page, panel, id }, act) {
-  await panel.getByTestId('manual-text').fill('Not applied');
+  await panel.getByTestId('manual-html').fill('Not applied');
   const state = leaveAnswers(page);
   assert.ok(await tryLeave(page, state, false, act), 'left the page without asking; the edit not applied is gone');
   await sleep(300); // a refused leave must not navigate a moment later
   assert.equal(new URL(page.url()).pathname, `/projects/${id}`, 'Cancel still left the page');
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Not applied', 'Cancel stayed but lost the text');
+  assert.equal(await panel.getByTestId('manual-html').inputValue(), 'Not applied', 'Cancel stayed but lost the text');
   assert.ok(await tryLeave(page, state, true, act), 'the second try did not ask');
   await until(() => new URL(page.url()).pathname !== `/projects/${id}`, 'OK leaves the page', 3000);
 }
@@ -201,7 +201,7 @@ const viaPalette = (page, label) => async () => {
 
 test('DL-13', 'In the desktop app, choosing Leave on the unapplied-edit question leaves the page', async ({ d, newPage }) => {
   const { page, panel, id } = await editLead(newPage, d, { init: DESKTOP_CONFIRM });
-  await panel.getByTestId('manual-text').fill('Not applied');
+  await panel.getByTestId('manual-html').fill('Not applied');
   const state = leaveAnswers(page);
   const asked = await tryLeave(page, state, true, () => page.getByRole('link', { name: 'Projects' }).first().click());
   assert.ok(asked, 'left the page without asking');
@@ -393,7 +393,7 @@ test('DL-21', 'A message sent and answered is not back in the composer after a r
 
 test('DL-22', 'Duplicating the project with an edit not applied asks first: Cancel stays with the text', async ({ d, newPage }) => {
   const { page, panel, id } = await editLead(newPage, d);
-  await panel.getByTestId('manual-text').fill('Not applied');
+  await panel.getByTestId('manual-html').fill('Not applied');
   // The browser's own "leave site?" is not the app asking: stay, and count it.
   let native = 0;
   page.on('dialog', async (dlg) => {
@@ -412,7 +412,7 @@ test('DL-22', 'Duplicating the project with an edit not applied asks first: Canc
   await dialog.getByTestId('leave-stay').click();
   await sleep(300);
   assert.equal(new URL(page.url()).pathname, `/projects/${id}`, 'Cancel still left for the copy');
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Not applied', 'Cancel stayed but lost the text');
+  assert.equal(await panel.getByTestId('manual-html').inputValue(), 'Not applied', 'Cancel stayed but lost the text');
   await duplicate();
   await dialog.getByTestId('leave-go').click();
   await until(() => /^\/projects\/[^/]+$/.test(new URL(page.url()).pathname) && new URL(page.url()).pathname !== `/projects/${id}`,
@@ -421,14 +421,14 @@ test('DL-22', 'Duplicating the project with an edit not applied asks first: Canc
 
 test('DL-23', 'Ctrl/Cmd-click on a link with an edit not applied opens a new tab and keeps this one', async ({ d, newPage }) => {
   const { page, panel, context, id } = await editLead(newPage, d);
-  await panel.getByTestId('manual-text').fill('Not applied');
+  await panel.getByTestId('manual-html').fill('Not applied');
   const opened = context.waitForEvent('page', { timeout: 5000 }).catch(() => null);
   await page.getByRole('link', { name: 'Projects' }).first().click({ modifiers: ['ControlOrMeta'] });
   const tab = await opened;
   await sleep(300);
   assert.equal(await page.getByTestId('leave-dialog').count(), 0, 'a Ctrl/Cmd-click (new tab) asked as if this tab were leaving');
   assert.equal(new URL(page.url()).pathname, `/projects/${id}`, 'this tab left the page');
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Not applied');
+  assert.equal(await panel.getByTestId('manual-html').inputValue(), 'Not applied');
   assert.ok(tab, 'no new tab opened');
   await tab.waitForURL('**/projects', { timeout: 5000 });
 });
@@ -448,7 +448,7 @@ test('DL-27', "A preview reload with an edit not applied does not take the brows
   // QA-033 made certain: the page saved again (the agent, or a late file
   // event) reloads the preview between the edit and Back.
   const { page, panel, id } = await editLead(newPage, d, { from: '/projects' });
-  await panel.getByTestId('manual-text').fill('Not applied');
+  await panel.getByTestId('manual-html').fill('Not applied');
   const loads = [];
   page.on('framenavigated', (f) => { if (f !== page.mainFrame()) loads.push(f.url()); });
   await writeFile(d, id, 'page.html', PAGE);
@@ -459,14 +459,14 @@ test('DL-27', "A preview reload with an edit not applied does not take the brows
   assert.ok(await tryLeave(page, state, false, back), 'Back after a preview reload did not ask');
   await sleep(300);
   assert.equal(new URL(page.url()).pathname, `/projects/${id}`, 'Cancel still left the page');
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Not applied', 'the reload lost the text');
+  assert.equal(await panel.getByTestId('manual-html').inputValue(), 'Not applied', 'the reload lost the text');
   assert.ok(await tryLeave(page, state, true, back), 'the second Back did not ask');
   await until(() => new URL(page.url()).pathname === '/projects', 'Leave goes back to Projects', 3000);
 });
 
 test('DL-25', 'The unapplied-edit question opens with the focus on Cancel', async ({ d, newPage }) => {
   const { page, panel } = await editLead(newPage, d);
-  await panel.getByTestId('manual-text').fill('Not applied');
+  await panel.getByTestId('manual-html').fill('Not applied');
   await page.getByRole('link', { name: 'Projects' }).first().click();
   await page.getByTestId('leave-dialog').waitFor();
   const focused = () => page.evaluate(() => {
@@ -479,13 +479,13 @@ test('DL-25', 'The unapplied-edit question opens with the focus on Cancel', asyn
   // Enter on the focused Cancel stays: the safe answer is the default.
   await page.keyboard.press('Enter');
   await page.getByTestId('leave-dialog').waitFor({ state: 'detached' });
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Not applied');
+  assert.equal(await panel.getByTestId('manual-html').inputValue(), 'Not applied');
 });
 
 test('DL-26', 'A Duplicate that fails after Leave stays on the page, and a reload still asks', async ({ d, newPage }) => {
   const { page, panel, id } = await editLead(newPage, d);
   await page.route('**/duplicate', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"message":"disk full"}}' }));
-  await panel.getByTestId('manual-text').fill('Not applied');
+  await panel.getByTestId('manual-html').fill('Not applied');
   await page.getByTestId('project-menu').click();
   await page.getByTestId('project-duplicate').click();
   await page.getByTestId('leave-dialog').getByTestId('leave-go').click();
@@ -500,7 +500,7 @@ test('DL-26', 'A Duplicate that fails after Leave stays on the page, and a reloa
   await until(() => asked > 0, 'the browser asks before the reload', 3000).catch(() => {
     assert.fail('after a failed Duplicate a reload no longer asks; the edit not applied would be lost');
   });
-  assert.equal(await panel.getByTestId('manual-text').inputValue(), 'Not applied');
+  assert.equal(await panel.getByTestId('manual-html').inputValue(), 'Not applied');
 });
 
 // ------------------------------------------- §23: comment drafts (beta.35)
@@ -727,15 +727,15 @@ test('DL-35', 'Renaming the file shown with a Manual edit change not applied kee
   const { page, panel, id } = await editLead(newPage, d);
   await writeFile(d, id, 'z.html', CPAGE('Zed'));
   await fileRow(page, 'z.html').waitFor();
-  const field = panel.getByTestId('manual-text');
+  const field = panel.getByTestId('manual-html');
   await field.click();
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
   await page.keyboard.type('Typed, not applied');
   await renameRow(page, 'page.html', 'renamed.html');
   await fileRow(page, 'renamed.html').waitFor();
   // Still in the field, not tucked away under the old name and dropped.
-  await until(async () => (await panel.getByTestId('manual-text').inputValue()) === 'Typed, not applied', 'the change in its field', 3000).catch(async () => {
-    assert.fail(`the field now reads ${JSON.stringify(await panel.getByTestId('manual-text').inputValue().catch(() => null))}`);
+  await until(async () => (await panel.getByTestId('manual-html').inputValue()) === 'Typed, not applied', 'the change in its field', 3000).catch(async () => {
+    assert.fail(`the field now reads ${JSON.stringify(await panel.getByTestId('manual-html').inputValue().catch(() => null))}`);
   });
   assert.deepEqual(await leaveToProjects(page), ['renamed.html'], 'leaving still asks, with the new name');
 });
@@ -883,12 +883,11 @@ test('DL-42', 'Manual edit: an image uploaded, another file shown, then Leave: t
   await fileRow(page, 'img.html').click();
   await frame.locator('#pic').waitFor({ state: 'attached' });
   await pickTool(page, 'edit-mode');
-  const panel = page.getByTestId('manual-edit-panel');
+  const panel = page.getByTestId('tool-panel');
   await panel.waitFor();
   await openLayers(panel);
   await panel.locator('[data-testid="manual-layer"][title="html > body:nth-of-type(1) > img:nth-of-type(1)"]').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="img"]')).waitFor();
-  await panel.getByTestId('manual-tab-content').click();
   let release;
   const held = new Promise((r) => { release = r; });
   let seen = false;
@@ -919,12 +918,11 @@ test('DL-47', 'Manual edit: an image uploaded and written into the page stays, s
   await fileRow(page, 'img.html').click();
   await frame.locator('#pic').waitFor({ state: 'attached' });
   await pickTool(page, 'edit-mode');
-  const panel = page.getByTestId('manual-edit-panel');
+  const panel = page.getByTestId('tool-panel');
   await panel.waitFor();
   await openLayers(panel);
   await panel.locator('[data-testid="manual-layer"][title="html > body:nth-of-type(1) > img:nth-of-type(1)"]').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="img"]')).waitFor();
-  await panel.getByTestId('manual-tab-content').click();
   await panel.getByTestId('manual-image-input').setInputFiles({ name: 'hero.png', mimeType: 'image/png', buffer: PNG });
   await until(async () => (await raw(d, id, 'img.html')).includes('src="assets/hero.png"'), 'the image written into the page');
   await until(async () => (await zipNames(d, id)).includes('assets/hero.png'), 'the page\'s image ships');
@@ -988,7 +986,7 @@ test('DL-50', 'Manual edit: a change kept on a file not shown follows that file 
   const { page, panel, frame, id } = await editLead(newPage, d);
   await writeFile(d, id, 'z.html', CPAGE('Zed'));
   await fileRow(page, 'z.html').waitFor();
-  const field = panel.getByTestId('manual-text');
+  const field = panel.getByTestId('manual-html');
   await field.click();
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
   await page.keyboard.type('Kept aside');
@@ -1000,8 +998,8 @@ test('DL-50', 'Manual edit: a change kept on a file not shown follows that file 
   await page.getByTestId('file-dialog').waitFor({ state: 'detached' });
   await fileRow(page, 'renamed.html').click();
   await frame.locator('p.lead').waitFor();
-  await until(async () => (await panel.getByTestId('manual-text').inputValue().catch(() => null)) === 'Kept aside', 'the change back on renamed.html', 4000).catch(async () => {
-    assert.fail(`renamed.html shows ${JSON.stringify(await panel.getByTestId('manual-text').inputValue().catch(() => null))}`);
+  await until(async () => (await panel.getByTestId('manual-html').inputValue().catch(() => null)) === 'Kept aside', 'the change back on renamed.html', 4000).catch(async () => {
+    assert.fail(`renamed.html shows ${JSON.stringify(await panel.getByTestId('manual-html').inputValue().catch(() => null))}`);
   });
 });
 
@@ -1014,12 +1012,11 @@ test('DL-51', 'Manual edit: an image applied, then leaving before the write is s
   await fileRow(page, 'img.html').click();
   await frame.locator('#pic').waitFor({ state: 'attached' });
   await pickTool(page, 'edit-mode');
-  const panel = page.getByTestId('manual-edit-panel');
+  const panel = page.getByTestId('tool-panel');
   await panel.waitFor();
   await openLayers(panel);
   await panel.locator('[data-testid="manual-layer"][title="html > body:nth-of-type(1) > img:nth-of-type(1)"]').click();
   await panel.getByTestId('manual-element').and(page.locator('[data-tag="img"]')).waitFor();
-  await panel.getByTestId('manual-tab-content').click();
   // The write held until the Studio is left.
   let release;
   const held = new Promise((r) => { release = r; });
@@ -1146,13 +1143,12 @@ test('DL-53', 'Back from the back-forward cache: a Manual edit image not applied
   await fileRow(page, 'img.html').click();
   await frame.locator('#pic').waitFor({ state: 'attached' });
   await pickTool(page, 'edit-mode');
-  const panel = page.getByTestId('manual-edit-panel');
+  const panel = page.getByTestId('tool-panel');
   await panel.waitFor();
   const img = panel.getByTestId('manual-element').and(page.locator('[data-tag="img"]'));
   await openLayers(panel);
   await panel.locator('[data-testid="manual-layer"][title="html > body:nth-of-type(1) > img:nth-of-type(1)"]').click();
   await img.waitFor();
-  await panel.getByTestId('manual-tab-content').click();
   await panel.getByTestId('manual-alt').fill('Typed alt');
   // The upload lands while another file shows: img.html keeps the change,
   // its src the image uploaded, not written.
@@ -1176,13 +1172,12 @@ test('DL-53', 'Back from the back-forward cache: a Manual edit image not applied
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await fileRow(page, 'img.html').click();
   await img.waitFor();
-  await panel.getByTestId('manual-tab-content').click();
   assert.equal(await panel.getByTestId('manual-alt').inputValue(), 'Typed alt', 'the alt typed stays');
   await until(async () => (await panel.getByTestId('manual-src').inputValue()) === 'x.png', 'the src back to the page\'s own', 4000).catch(async () => {
     assert.fail(`the src points to the image deleted: ${await panel.getByTestId('manual-src').inputValue()}`);
   });
   // Applied now: the page keeps its own image, nothing fails.
-  await panel.getByTestId('manual-apply-content').click();
+  await saveEdit(panel);
   await until(async () => (await raw(d, id, 'img.html')).includes('alt="Typed alt"'), 'the alt written');
   assert.ok((await raw(d, id, 'img.html')).includes('src="x.png"'));
   assert.equal(await page.getByTestId('manual-error').count(), 0);

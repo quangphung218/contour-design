@@ -256,7 +256,7 @@ the guard, so that is what is checked.
 
 | ID | Scenario | Precondition | Steps | Expected | P | Status |
 |---|---|---|---|---|---|---|
-| DL-01 | Text typed in Content survives an Apply in Attributes | Edit panel on a paragraph | Type in Content, Attributes ▸ Apply, back | Typed text still there | P1 | auto (QA-006) |
+| DL-01 | HTML and attributes typed for one element are both written | Edit strip on a paragraph | Type in HTML and in Attributes, Save, Save again | The HTML is written first, then the attributes; no typed change goes | P1 | auto (QA-006) |
 | DL-02 | Text typed in Content survives a style Apply | Same | Type in Content, Style ▸ Apply, back | Typed text still there | P1 | auto (QA-006) |
 | DL-03 | Typing while an Apply is saving is kept | Same, save answer held | Apply Attributes, type in Content before the answer | Typed text still there | P1 | auto (QA-006) |
 | DL-04 | Closing with a manual edit not applied asks first | Typed in Content | Close the tab | A "leave page?" prompt | P1 | auto (QA-007) |

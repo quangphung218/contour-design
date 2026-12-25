@@ -9,6 +9,7 @@ use super::tasks::{Tasks, live};
 use crate::comment_board::AnchorState;
 use crate::i18n::{T, t, tf};
 use crate::preview_bridge::{self as pb, Located, Picked, Slide};
+use crate::strip;
 use leptos::prelude::*;
 use od_contracts::{
     CommentRect, CommentResponse, CommentStatus, CreateCommentRequest, PreviewComment, SlideAnchor,
@@ -515,7 +516,7 @@ impl StudioCtx {
         let mut files = self.comment_drafts.with(unsent_files);
         let shown = self.active();
         files.extend(self.tools.manual.unapplied_files(shown.as_deref()));
-        files.extend(shown.filter(|_| self.tools.overrides.with(|l| !l.is_empty())));
+        files.extend(shown.filter(|_| self.tools.overrides.with(|l| strip::style_changes(l) > 0)));
         files.extend(self.tools.typing_file());
         files.sort();
         files.dedup();
