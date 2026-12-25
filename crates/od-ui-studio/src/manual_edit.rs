@@ -9,11 +9,11 @@
 
 use super::api;
 use super::bridge;
-use super::preview_tools::{drop_sent, rewritten, stepped_overrides, style_edits};
+use super::preview_tools::{drop_sent, follow_styles, stepped_overrides, style_edits};
 use super::studio::StudioCtx;
 use crate::element_name::{ElementEdit, ElementName, Held, Moved};
 use crate::i18n::{T, t, tf};
-use crate::manual_model::{self as mm, History, Step};
+use crate::manual_model::{self as mm, DraftBook, History, Step};
 use crate::page_colors::{self, DesignColors, Swatch};
 use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override, PageColors};
 use crate::strip;
@@ -121,6 +121,28 @@ impl Batch {
         self.styles = styles;
         out
     }
+}
+
+/// Whether `edits` may give elements another name: one got new HTML or went.
+fn moves_elements<'a>(edits: impl IntoIterator<Item = &'a SourceEdit>) -> bool {
+    edits
+        .into_iter()
+        .any(|e| e.outer_html.is_some() || e.remove)
+}
+
+/// Whether the HTML `old` has an element that `selector` finds. In a
+/// `<template>` nothing of it runs or loads.
+fn has_in(old: &str, selector: &str) -> bool {
+    use wasm_bindgen::JsCast;
+    let find = || {
+        let template = document().create_element("template").ok()?;
+        template.set_inner_html(old);
+        let content = js_sys::Reflect::get(&template, &"content".into()).ok()?;
+        let query = js_sys::Reflect::get(&content, &"querySelector".into()).ok()?;
+        let query: js_sys::Function = query.dyn_into().ok()?;
+        query.call1(&content, &selector.into()).ok()
+    };
+    find().is_some_and(|found| !found.is_null())
 }
 
 /// What came of a [`Batch`].
@@ -491,25 +513,57 @@ impl Manual {
         out
     }
 
-    /// The app wrote `file`: those elements are where `moves` says.
+    /// The app wrote `file`: those elements are where `moves` says, by the
+    /// names it says.
     pub fn follow(self, file: &str, shown: bool, moves: &[Moved]) {
         if shown && let Some(sel) = self.selected.get_untracked() {
-            self.book.update_value(|b| b.follow(moves, &sel));
+            let mut now = sel.clone();
             // The place alone: nothing is drawn again.
             self.element.update_untracked(|e| {
                 if let Some(Ok(e)) = e {
-                    mm::follow_place(moves, &sel, &mut e.place);
+                    mm::follow_place(moves, &mut now, &mut e.place);
                 }
             });
+            let mut typed_for = sel.clone();
+            self.book.update_value(|b| b.follow(moves, &mut typed_for));
+            if now == sel {
+                now = typed_for;
+            }
+            if now != sel {
+                self.selected.set(Some(now));
+            }
         }
         self.change_kept(file, |k| {
             for e in &mut k.elements {
-                e.book.follow(moves, &e.selected);
+                e.book.follow(moves, &mut e.selected);
             }
-            for o in &mut k.styles {
-                mm::follow_place(moves, &o.el, &mut o.place);
-            }
+            follow_styles(moves, &mut k.styles);
         });
+    }
+
+    /// What the source of `file` has by now of `el`, as far as the app knows:
+    /// what a change typed for it expects. None with nothing typed, or while
+    /// the user must say more of it (`doubt`).
+    fn expects(
+        self,
+        file: &str,
+        shown: bool,
+        el: &ElementName,
+    ) -> Option<(String, Option<ElementPlace>)> {
+        if self.in_fields(shown, el) {
+            return (!self.doubt.get_untracked()).then(|| self.book.with_value(DraftBook::expects));
+        }
+        self.kept.with_untracked(|k| {
+            let kept = k.get(file)?.elements.iter().find(|e| e.selected == *el)?;
+            Some(kept.book.expects())
+        })
+    }
+
+    /// The styles tried in `file` and kept while another one shows.
+    fn kept_styles(self, file: &str) -> Vec<Override> {
+        self.kept
+            .with_untracked(|k| k.get(file).map(|k| k.styles.clone()))
+            .unwrap_or_default()
     }
 
     /// How many changes typed for elements of `file`, the one shown, are not
@@ -781,9 +835,11 @@ impl Manual {
             return;
         };
         let typed = self.drafts();
-        let drafts = self
-            .book
-            .try_update_value(|book| book.read(&typed, &el, keep));
+        let drafts = self.book.try_update_value(|book| {
+            let drafts = book.read(&typed, &el, keep);
+            book.agreed(&el);
+            drafts
+        });
         if let Some(drafts) = drafts {
             self.set_drafts(drafts);
         }
@@ -923,8 +979,6 @@ impl Manual {
         edits: &[ElementEdit],
         moved: Vec<Moved>,
     ) {
-        let edited = ElementEdit::to_send(edits);
-        let moves = edited.iter().any(|e| e.outer_html.is_some() || e.remove);
         if let Some(before) = r.previous_version_id.clone() {
             self.history.update(|h| {
                 h.record(Step {
@@ -933,7 +987,7 @@ impl Manual {
                     after: r.version.id.clone(),
                     texts: super::preview_tools::text_steps(edits),
                     followed: moved,
-                    edits: if moves { Vec::new() } else { edited },
+                    edits: ElementEdit::to_send(edits),
                 });
             });
         }
@@ -1380,15 +1434,18 @@ impl StudioCtx {
                 writes.take()
             };
             turn.ready().await;
+            self.catch_up(&mut batch);
             let kept = batch.leave_out_unfollowed();
             let edits = batch.all();
             let load = tools.frame_id();
             let mut held = Held::default();
-            // A page that loads before the answer waits for it: it says how
-            // an element reads with its new HTML.
-            let answer = (!batch.whole.is_empty())
-                .then(|| tools.restoring())
-                .flatten();
+            // A page that loads before the answer waits for it: it says what
+            // each element is called then, and how it reads.
+            let moves = moves_elements(edits.iter().map(|e| &e.edit));
+            let answer = moves.then(|| tools.restoring()).flatten();
+            if moves {
+                self.place_all_styles(&batch.file).await;
+            }
             let res = if edits.is_empty() {
                 None
             } else {
@@ -1447,14 +1504,25 @@ impl StudioCtx {
                     }
                     tools.saved(&r.file.path, r.version.version);
                     m.wrote(file, shown, &edits);
-                    self.follow_places(file, &moved);
                     for s in &batch.sent {
                         m.written(file, shown, &s.el, s.part, &s.drafts);
                     }
                     m.uploaded
                         .update_value(|u| u.retain(|p| !claim.contains(p)));
                     self.styles_written(file, shown, &batch.styles, &load);
-                    tools.change_overrides(file, shown, |list| rewritten(list, &batch.whole));
+                    // Last: what was written is found by the names it had.
+                    let picked = m.selected.get_untracked();
+                    self.follow_places(file, &moved);
+                    let now = m.selected.get_untracked();
+                    // The page that loaded meanwhile was asked by the old one.
+                    if shown
+                        && now != picked
+                        && tools.frame_id() != load
+                        && let Some(now) = now
+                    {
+                        bridge::post_main(&pb::mark_picked(&now, false, None));
+                        bridge::post_main(&pb::inspect(&now));
+                    }
                 }
                 Some(Err(e)) => problem = Some(self.refused(&e, &edits, shown)),
                 None => {}
@@ -1487,6 +1555,45 @@ impl StudioCtx {
     pub(super) fn shows(self, file: &str) -> bool {
         let active = self.tabs.try_with_untracked(|t| t.active.clone());
         active.flatten().as_deref() == Some(file)
+    }
+
+    /// `batch` comes to its turn. A text typed in the page and written before
+    /// it changed what its changes expect: they expect that from now on. Not
+    /// what is typed as HTML: it holds the text of before, and would take the
+    /// new one away. It is refused then, as its element reads otherwise.
+    fn catch_up(self, batch: &mut Batch) {
+        let tools = self.tools;
+        if tools.overrides.try_with_untracked(|_| ()).is_none() {
+            return; // The Studio is gone.
+        }
+        let (m, file) = (tools.manual, batch.file.as_str());
+        let shown = self.shows(file);
+        for e in batch.edits.iter_mut().filter(|e| !e.edit.remove) {
+            if let Some((text, place)) = m.expects(file, shown, &e.el) {
+                e.edit.expect_text = Some(text);
+                e.edit.expect_place = place;
+            }
+        }
+        // What its own source was stays: HTML is made from it.
+        for e in &mut batch.whole {
+            let own = |place: Option<ElementPlace>| place.map(|p| p.own);
+            if let Some((_, place)) = m.expects(file, shown, &e.el)
+                && own(place) == own(e.edit.expect_place)
+            {
+                e.edit.expect_place = place;
+            }
+        }
+        let now = if shown {
+            tools.overrides.get_untracked()
+        } else {
+            m.kept_styles(file)
+        };
+        for o in &mut batch.styles {
+            let same = |n: &&Override| n.el == o.el && n.prop == o.prop && n.value == o.value;
+            if let Some(n) = now.iter().find(same) {
+                *o = n.clone();
+            }
+        }
     }
 
     /// The styles `sent` are in the source of `file` now. The page showed load
@@ -1523,6 +1630,10 @@ impl StudioCtx {
                 (edit.el.clone(), tag)
             });
         let changed = e.code == Some(ErrorCode::Conflict);
+        // HTML is made from the element as it was: it is refused each time.
+        let html = at
+            .and_then(|at| edits.get(at))
+            .is_some_and(|edit| edit.edit.outer_html.is_some());
         Problem {
             text: if changed {
                 t(T::EditNotSaved).to_owned()
@@ -1530,7 +1641,7 @@ impl StudioCtx {
                 self.failed_to(T::ManualApplyFailed, e)
             },
             of,
-            retry: !not_in_source(e),
+            retry: !not_in_source(e) && !html,
         }
     }
 
@@ -1546,6 +1657,8 @@ impl StudioCtx {
         }
         let mut edits = Vec::new();
         let mut whole = Vec::new();
+        // The elements with new HTML, and the HTML they had.
+        let mut html: Vec<(ElementName, String)> = Vec::new();
         let mut sent = Vec::new();
         for (el, book, drafts) in m.typed_for(&file) {
             match book.edit(&drafts) {
@@ -1554,6 +1667,7 @@ impl StudioCtx {
                 Ok(Some((edit, part))) => {
                     let edit = ElementEdit::new(el.clone(), edit);
                     if part == mm::Part::Html {
+                        html.push((el.clone(), book.html().to_owned()));
                         whole.push(edit);
                     } else {
                         edits.push(edit);
@@ -1575,12 +1689,16 @@ impl StudioCtx {
         styles.retain(|o| !o.unfollowed);
         // New HTML takes the place of all that is in its element: a change in
         // there would be lost with a Save that said it was written. It stays.
-        let html: Vec<ElementName> = whole.iter().map(|e| e.el.clone()).collect();
-        let lost = |el: &ElementName| html.iter().any(|h| h.holds(el));
+        let lost = |el: &ElementName| {
+            html.iter().any(|(h, old)| {
+                h.holds(el) || h != el && el.anchor().is_some_and(|id| has_in(old, id))
+            })
+        };
+        let typed = |el: &ElementName| html.iter().any(|(h, _)| h == el);
         edits.retain(|e| !lost(&e.el));
         whole.retain(|e| !lost(&e.el));
         sent.retain(|s| !lost(&s.el));
-        styles.retain(|o| !lost(&o.el) && !html.contains(&o.el));
+        styles.retain(|o| !lost(&o.el) && !typed(&o.el));
         if edits.is_empty() && styles.is_empty() && whole.is_empty() {
             return;
         }
@@ -1744,6 +1862,9 @@ impl StudioCtx {
                 .flatten()
                 .filter(|_| self.shows(&file));
             let Some(step) = step else { return Err(file) };
+            if moves_elements(&step.edits) {
+                self.place_all_styles(&file).await;
+            }
             let moves = step.moves(undo);
             let (to, expect) = if undo {
                 (step.before, step.after)
@@ -1791,8 +1912,9 @@ impl StudioCtx {
                 Ok((moved, r)) => {
                     // The banner names the version the restore wrote.
                     self.tools.saved(&r.file.path, r.version.version);
-                    self.follow_places(&file, &moves);
+                    // The answer first: it alone knows the names of now.
                     self.follow_places(&file, &moved);
+                    self.follow_places(&file, &moves);
                     // A restore of another slide order moved the comments.
                     self.reload_comments();
                     if shown {

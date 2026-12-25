@@ -102,19 +102,22 @@ pub struct Step {
     pub texts: Vec<TextStep>,
     /// Where it left the elements other changes were kept for then.
     pub followed: Vec<Moved>,
-    /// What it wrote, if that moved no element: the daemon tells by it
-    /// where an undo or a redo leaves the elements held by then.
+    /// What it wrote: the daemon tells by it where an undo or a redo leaves
+    /// the elements held by then, and what they are called.
     pub edits: Vec<SourceEdit>,
 }
 
 impl Step {
     /// What its undo, or its redo, does to those places: the file is then
-    /// byte for byte what it was before the step, or after it.
+    /// byte for byte what it was before the step, or after it. Not of one the
+    /// step gave another name: only the daemon's answer says how it reads.
     #[must_use]
     pub fn moves(&self, undo: bool) -> Vec<Moved> {
         let mut out = self.followed.clone();
-        if undo {
-            for f in &mut out {
+        out.retain(|f| !f.renames());
+        for f in &mut out {
+            f.to = None;
+            if undo {
                 (f.was, f.now) = (f.now, f.now.then(f.was));
             }
         }
@@ -122,12 +125,21 @@ impl Step {
     }
 }
 
-/// A write of the app left `el`, held at `place`, where `moves` says.
-pub fn follow_place(moves: &[Moved], el: &ElementName, place: &mut Option<ElementPlace>) {
-    let to = moves.iter().find(|m| m.el == *el && Some(m.was) == *place);
-    if let Some(m) = to {
-        *place = Some(m.now);
+/// A write of the app left `el`, held at `place`, where `moves` says, by the
+/// name it says. Returns that move.
+pub fn follow_place<'a>(
+    moves: &'a [Moved],
+    el: &mut ElementName,
+    place: &mut Option<ElementPlace>,
+) -> Option<&'a Moved> {
+    let to = moves
+        .iter()
+        .find(|m| m.el == *el && Some(m.was) == *place)?;
+    *place = Some(to.now);
+    if let Some(reads) = &to.to {
+        el.clone_from(&reads.el);
     }
+    Some(to)
 }
 
 /// An element's text before and after a [`Step`].
@@ -333,6 +345,32 @@ pub struct DraftBook {
     ident: Ident,
     /// As it was before the app's own writes.
     past: Vec<Ident>,
+    /// What the typed HTML was made from: it holds all of that, so it is not
+    /// written over anything else, which it would take away. Known from the
+    /// first read on, never what the element is at some later time.
+    html_over: HtmlOver,
+    /// Its HTML was just saved: the [`Self::follow`] of that write, which
+    /// comes next, says what HTML typed from now on is made from.
+    html_saved: bool,
+}
+
+/// The source of an element that HTML was made from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HtmlOver {
+    /// None: only the app wrote it so far, nothing read it.
+    text: Option<String>,
+    /// [`ElementPlace::own`]: an image or an attribute that changed is not in
+    /// the text.
+    own: u64,
+}
+
+impl HtmlOver {
+    fn of(el: &SourceElementResponse) -> Self {
+        Self {
+            text: Some(one_line(&el.text)),
+            own: ElementPlace::hash(&el.outer_html),
+        }
+    }
 }
 
 impl DraftBook {
@@ -350,6 +388,11 @@ impl DraftBook {
             self.past.clear();
         }
         let was = self.ident.place.filter(|_| !self.past.is_empty());
+        let html_typed = out.html != after.html;
+        let over = HtmlOver::of(el);
+        if !html_typed || over.own == self.html_over.own {
+            self.html_over = over;
+        }
         self.clean = Some(after);
         self.ident = Ident::of(el);
         if let (Some(was), Some(now)) = (was, self.ident.place) {
@@ -379,10 +422,39 @@ impl DraftBook {
         self.ident.place
     }
 
-    /// The app wrote the file: the element, `el`, is where `moves`
-    /// says ([`follow_place`]).
-    pub fn follow(&mut self, moves: &[Moved], el: &ElementName) {
+    /// The app wrote the file: the element, `el`, is where `moves` says, by
+    /// that name ([`follow_place`]). Not how it reads now: a change typed over
+    /// what the element was is refused, not written over what it is. Called
+    /// after each write, also with no `moves`: the write that saved the HTML
+    /// of the element says what it left there, and no later one does.
+    pub fn follow(&mut self, moves: &[Moved], el: &mut ElementName) {
+        if std::mem::take(&mut self.html_saved)
+            && let Some(saved) = moves.iter().find(|m| m.el == *el)
+        {
+            self.html_over = HtmlOver {
+                text: None,
+                own: saved.now.own,
+            };
+        }
         follow_place(moves, el, &mut self.ident.place);
+    }
+
+    /// What a write to the element expects of the source: its text and place.
+    #[must_use]
+    pub fn expects(&self) -> (String, Option<ElementPlace>) {
+        (self.ident.text.clone(), self.ident.place)
+    }
+
+    /// Its HTML as the source had it when that field was last clean.
+    #[must_use]
+    pub fn html(&self) -> &str {
+        self.clean.as_ref().map_or("", |clean| &clean.html)
+    }
+
+    /// The user said that what is typed is for `el`, the element last read,
+    /// as it is there.
+    pub fn agreed(&mut self, el: &SourceElementResponse) {
+        self.html_over = HtmlOver::of(el);
     }
 
     /// The tag of the element last read.
@@ -498,6 +570,13 @@ impl DraftBook {
         };
         if typed.html != clean.html {
             edit.outer_html = Some(typed.html.clone());
+            // The place goes with the element; its own source is the one
+            // that this HTML was made from, never a later one.
+            edit.expect_text.clone_from(&self.html_over.text);
+            edit.expect_place = Some(ElementPlace {
+                own: self.html_over.own,
+                ..self.ident.place.unwrap_or_default()
+            });
             return Ok(Some((edit, Part::Html)));
         }
         if !json_same(&typed.attrs, &clean.attrs) {
@@ -556,7 +635,10 @@ impl DraftBook {
                 clean.attrs.clone_from(&sent.attrs);
             }
             Part::Picture => clean.src.clone_from(&sent.src),
-            Part::Html => clean.html.clone_from(&sent.html),
+            Part::Html => {
+                clean.html.clone_from(&sent.html);
+                self.html_saved = true;
+            }
         }
     }
 }
@@ -1115,7 +1197,7 @@ mod tests {
             before,
             after: 2,
         };
-        let p = ElementName::of_source("p");
+        let mut p = ElementName::of_source("p");
         let step = Step {
             label: String::new(),
             before: "v1".into(),
@@ -1125,18 +1207,261 @@ mod tests {
                 el: p.clone(),
                 was: at(1, false),
                 now: at(9, true),
+                to: None,
             }],
             edits: Vec::new(),
         };
+        let mut a = ElementName::of_source("a");
         let mut place = Some(at(1, false));
-        follow_place(&step.moves(false), &ElementName::of_source("a"), &mut place);
+        follow_place(&step.moves(false), &mut a, &mut place);
         assert_eq!(place, Some(at(1, false)), "another element's");
-        follow_place(&step.moves(false), &p, &mut place);
+        follow_place(&step.moves(false), &mut p, &mut place);
         assert_eq!(place, Some(at(9, true)));
-        follow_place(&step.moves(true), &p, &mut place);
+        follow_place(&step.moves(true), &mut p, &mut place);
         assert_eq!(place, Some(at(1, true)), "told by its place for good");
         let mut other = Some(at(5, true));
-        follow_place(&step.moves(false), &p, &mut other);
+        follow_place(&step.moves(false), &mut p, &mut other);
         assert_eq!(other, Some(at(5, true)), "held at another place");
+    }
+
+    /// HTML holds the text it was made from: a text typed in the page since
+    /// is not written over, however often the element is read again.
+    #[test]
+    fn typed_html_expects_the_text_it_was_made_from() {
+        let read = |text: &str| SourceElementResponse {
+            tag: "h1".into(),
+            attributes: vec![SourceAttribute {
+                name: "id".into(),
+                value: "t".into(),
+            }],
+            outer_html: format!("<h1 id=\"t\">{text}</h1>"),
+            text: text.into(),
+            ..SourceElementResponse::default()
+        };
+        let expects = |book: &DraftBook, typed: &Drafts| {
+            let (edit, _) = book.edit(typed).unwrap().unwrap();
+            edit.expect_text.unwrap()
+        };
+        let mut book = DraftBook::default();
+        let mut typed = book.read(&Drafts::default(), &read("Tea"), false);
+        typed.html = "<h1 id=\"t\" class=\"x\">Tea</h1>".into();
+        book.retext("Tea", "Coffee");
+        assert_eq!(expects(&book, &typed), "Tea");
+        for _ in 0..2 {
+            typed = book.read(&typed, &read("Coffee"), true);
+            assert_eq!(expects(&book, &typed), "Tea");
+        }
+        // The address of the element still goes with the text of now.
+        let href = Drafts {
+            html: book.html().to_owned(),
+            href: "a.html".into(),
+            ..typed.clone()
+        };
+        assert_eq!(expects(&book, &href), "Coffee");
+        // The user said that it is for the element as it reads now.
+        book.agreed(&read("Coffee"));
+        assert_eq!(expects(&book, &typed), "Coffee");
+        book.retext("Coffee", "Cocoa");
+        assert_eq!(expects(&book, &typed), "Coffee", "not one typed after that");
+        // Written: the next HTML is made from what is there then.
+        book.written(Part::Html, &typed);
+        let mut el = ElementName::of_source("h1");
+        let saved = Moved {
+            el: el.clone(),
+            was: ElementPlace::default(),
+            now: ElementPlace {
+                own: ElementPlace::hash(&read("Tea").outer_html),
+                ..ElementPlace::default()
+            },
+            to: None,
+        };
+        book.follow(&[saved], &mut el);
+        typed.html = "<h1 id=\"t\">Milk</h1>".into();
+        typed = book.read(&typed, &read("Tea"), true);
+        assert_eq!(expects(&book, &typed), "Tea");
+        // Nothing typed as HTML: it follows the source.
+        let clean = book.read(&Drafts::default(), &read("Milk"), false);
+        let clean = book.read(&clean, &read("Juice"), true);
+        let typed = Drafts {
+            html: "<h1>Juice!</h1>".into(),
+            ..clean
+        };
+        assert_eq!(expects(&book, &typed), "Juice");
+    }
+
+    /// The app wrote in the element, or around it: the place goes with it,
+    /// but its HTML still expects the source it was made from.
+    #[test]
+    fn typed_html_expects_the_source_it_was_made_from() {
+        let read = |html: &str, before: u64| SourceElementResponse {
+            tag: "div".into(),
+            text: "Tea".into(),
+            outer_html: html.into(),
+            place: Some(ElementPlace {
+                twin: true,
+                own: ElementPlace::hash(html),
+                before,
+                after: 2,
+            }),
+            ..SourceElementResponse::default()
+        };
+        let was = read("<div><img src=\"a.png\">Tea</div>", 1);
+        let now = read("<div>Tea</div>", 1);
+        let place = |book: &DraftBook, typed: &Drafts| {
+            let (edit, _) = book.edit(typed).unwrap().unwrap();
+            edit.expect_place.unwrap()
+        };
+        let mut book = DraftBook::default();
+        let mut typed = book.read(&Drafts::default(), &was, false);
+        typed.html = "<div class=\"big\"><img src=\"a.png\">Tea</div>".into();
+        let mut el = ElementName::of_source("div");
+        let moved = |was: &SourceElementResponse, now: &SourceElementResponse| Moved {
+            el: ElementName::of_source("div"),
+            was: was.place.unwrap(),
+            now: now.place.unwrap(),
+            to: None,
+        };
+        book.follow(&[moved(&was, &now)], &mut el);
+        assert_eq!(
+            book.expects().1,
+            now.place,
+            "a style takes the place of now"
+        );
+        assert_eq!(place(&book, &typed).own, was.place.unwrap().own);
+        typed = book.read(&typed, &now, true);
+        assert_eq!(
+            place(&book, &typed).own,
+            was.place.unwrap().own,
+            "read again"
+        );
+        // Undone, with another change before it: it is written again.
+        let back = read(&was.outer_html, 9);
+        book.follow(&[moved(&now, &back)], &mut el);
+        assert_eq!(place(&book, &typed), back.place.unwrap());
+        // The user said that it is for the element as it is.
+        book.agreed(&now);
+        assert_eq!(place(&book, &typed).own, now.place.unwrap().own);
+    }
+
+    /// HTML typed on while a Save of it was on its way is made from what that
+    /// Save left, whatever is written in the element after it. The place that
+    /// goes with the element is never what it expects.
+    #[test]
+    fn html_typed_on_during_a_save_expects_what_that_save_left() {
+        let read = |html: &str| SourceElementResponse {
+            tag: "div".into(),
+            text: "Tea".into(),
+            outer_html: html.into(),
+            place: Some(ElementPlace {
+                own: ElementPlace::hash(html),
+                before: 1,
+                after: 2,
+                twin: false,
+            }),
+            ..SourceElementResponse::default()
+        };
+        let name = || ElementName::of_source("div");
+        let moved = |was: &SourceElementResponse, now: &SourceElementResponse| Moved {
+            el: name(),
+            was: was.place.unwrap(),
+            now: now.place.unwrap(),
+            to: None,
+        };
+        let was = read("<div><img>Tea</div>");
+        let saved = read("<div class=\"one\"><img>Tea</div>");
+        let gone = read("<div class=\"one\">Tea</div>");
+        let was_gone = read("<div>Tea</div>");
+        let own = |el: &SourceElementResponse| el.place.unwrap().own;
+        // Saved, and typed on before the answer.
+        let after_save = || {
+            let mut book = DraftBook::default();
+            let mut typed = book.read(&Drafts::default(), &was, false);
+            typed.html.clone_from(&saved.outer_html);
+            let (edit, part) = book.edit(&typed).unwrap().unwrap();
+            let sent = typed.clone();
+            typed.html = "<div class=\"one two\"><img>Tea</div>".into();
+            (book, typed, edit, part, sent)
+        };
+        let expects = |book: &DraftBook, typed: &Drafts| {
+            let (edit, part) = book.edit(typed).unwrap().unwrap();
+            assert_eq!(part, Part::Html);
+            (edit.expect_place.unwrap().own, edit.expect_text)
+        };
+        let (mut book, mut typed, edit, part, sent) = after_save();
+        book.wrote(&edit);
+        book.written(part, &sent);
+        assert_eq!(expects(&book, &typed).0, own(&was), "not known yet");
+        book.follow(&[moved(&was, &saved)], &mut name());
+        assert_eq!(expects(&book, &typed), (own(&saved), None));
+        book.follow(&[moved(&saved, &gone)], &mut name());
+        assert_eq!(expects(&book, &typed).0, own(&saved), "the image went");
+        assert_eq!(book.expects().1, gone.place, "a style goes to it as it is");
+        typed = book.read(&typed, &gone, true);
+        assert_eq!(expects(&book, &typed).0, own(&saved), "read again");
+
+        // That write does not say where the element is: no later one does.
+        let (mut book, typed, edit, part, sent) = after_save();
+        book.wrote(&edit);
+        book.written(part, &sent);
+        book.follow(&[], &mut name());
+        book.follow(&[moved(&was, &was_gone)], &mut name());
+        assert_eq!(expects(&book, &typed).0, own(&was), "undone, then changed");
+
+        // The element was read before the answer came.
+        let (mut book, mut typed, edit, part, sent) = after_save();
+        typed = book.read(&typed, &saved, true);
+        book.wrote(&edit);
+        book.written(part, &sent);
+        book.follow(&[moved(&was, &saved)], &mut name());
+        assert_eq!(expects(&book, &typed).0, own(&saved));
+        // Read as it was left: its text is known again.
+        typed = book.read(&typed, &saved, true);
+        assert_eq!(expects(&book, &typed), (own(&saved), Some("Tea".into())));
+    }
+
+    /// New HTML gave the element another name: a draft for it goes on by that
+    /// name, still over what it read as. The step alone does not say how the
+    /// element reads once it is undone, so it moves it nowhere.
+    #[test]
+    fn a_draft_goes_with_its_element_renamed() {
+        let at = |own| ElementPlace {
+            own,
+            ..ElementPlace::default()
+        };
+        let source = SourceElementResponse {
+            tag: "p".into(),
+            text: "Two".into(),
+            place: Some(at(1)),
+            ..SourceElementResponse::default()
+        };
+        let mut book = DraftBook::default();
+        let mut typed = book.read(&Drafts::default(), &source, false);
+        typed.href = "a.html".into();
+        let (mut el, now) = (
+            ElementName::of_source("p:nth-of-type(2)"),
+            ElementName::of_source("p:nth-of-type(1)"),
+        );
+        let moved = Moved {
+            el: el.clone(),
+            was: at(1),
+            now: at(2),
+            to: Some(crate::element_name::Reads {
+                el: now.clone(),
+                tag: "p".into(),
+                text: "Black".into(),
+            }),
+        };
+        book.follow(std::slice::from_ref(&moved), &mut el);
+        assert_eq!(el, now);
+        assert_eq!(book.expects(), ("Two".to_owned(), Some(at(2))));
+        let step = Step {
+            label: String::new(),
+            before: "v1".into(),
+            after: "v2".into(),
+            texts: Vec::new(),
+            followed: vec![moved],
+            edits: Vec::new(),
+        };
+        assert_eq!((step.moves(true), step.moves(false)), (vec![], vec![]));
     }
 }

@@ -1,0 +1,1 @@
+- Keep a style you are trying when you save new HTML, or undo or redo it, in Edit (#718).

@@ -67,7 +67,27 @@ those tests' doc comments.
     Every write of the source sends `expect_place`, the place its element had when the user started the change
     (`source_patch::check_place`). An element that another one reads like is still it only when its own source is the
     same, and so is all of the file before it or all after it. Else the daemon refuses (409), and a style tried is
-    dropped with a notice. Nothing less proves it, so add no case to that rule.
+    dropped with a notice. Nothing less proves it, so add no case to that rule: it is for a file that another one writes.
+    The app's own new HTML and removals give elements other names. The daemon has both pages and the edits, so it alone
+    pairs their elements (`../od-preview/src/source_follow.rs`), and answers the name, the tag and the text of each one
+    held (`FollowedPlace::named`): for a write, its undo and its redo. A style takes all three (`follow_styles`). A
+    draft takes the name and the place only, so it is refused where its element reads otherwise. What was written is
+    dropped by the old names first, then `follow_places` gives the new ones.
+    A style is lost, with the notice, only when its element went, or when nothing tells where it is in the new HTML:
+    several elements of one tag in one parent that all got another text; one in it with both its text and its start tag
+    changed; one of several alike when their number changed; an element changed and put in a new box at once.
+    An element that takes the place of another one of the same start tag (`<li>A</li>` typed over as `<li>C</li>`)
+    is that one with another text: the two cannot be told apart.
+    An element with a `data-od-id` starts a key of its own, so `ElementName::holds` does not say what is around it: Save
+    also looks for that id in the old HTML (`has_in`) before it writes a change under new HTML.
+    A text written while a Save waited for its turn is what its styles and attributes expect from then on
+    (`StudioCtx::catch_up`). HTML holds all that was in its element, so it expects the source it was made from
+    (`DraftBook::html_over`): the daemon refuses it (409) over any other (`source_patch::check_place`). That is also so
+    for an element with a `data-od-id`, for a change by the app itself, and however often the element is read again or
+    Save is pressed. Never take that hash from the place that goes along with the element, and never go by the text
+    alone: it does not tell an image or a class, and only the start of a long text is compared. The hash is known at any
+    time: the HTML field stays open during a Save, and HTML typed on then is made from what that Save left. Only the
+    `DraftBook::follow` of that same write says so, no later one and no read.
     A place is read only for the source the frame shows (`Tools::page_tag`). After the app's own write, a place comes
     from its answer (`followed`), never from a read by the old path. A new write path sends `expect_place` and `held`
     too. An undo or a redo sends `held` and the edits of its step, for the changes begun after that step
@@ -88,13 +108,22 @@ those tests' doc comments.
       `../od-ui-studio/src/preview_tools.rs::a_text_edit_keeps_the_styles_tried_around_it`,
       `::a_style_tried_never_goes_to_a_twin`, `../od-preview/src/source_patch.rs::a_write_lands_on_its_own_element_or_nowhere`
       (made-up pages), `::the_apps_own_writes_take_the_held_places_along`, `::undos_and_redos_take_the_held_places_along`,
-      `::a_restore_that_moved_elements_follows_none`,
+      `::a_restore_that_moved_elements_follows_each_or_none`,
+      `../od-preview/src/source_follow.rs::a_style_goes_with_its_element_or_nowhere` (each kind of new HTML),
+      `::one_change_never_takes_a_style_to_another_element` (made-up pages), `::one_of_several_alike_is_not_guessed`,
+      `../od-ui-studio/src/preview_tools.rs::a_step_is_told_by_each_kind_of_edit`,
+      `::a_style_goes_by_the_new_name_of_its_element`,
+      `../od-ui-model/src/manual_model.rs::a_draft_goes_with_its_element_renamed`,
+      `::typed_html_expects_the_text_it_was_made_from`, `::typed_html_expects_the_source_it_was_made_from`,
+      `::html_typed_on_during_a_save_expects_what_that_save_left`,
+      `../od-preview/src/source_patch.rs::new_html_is_written_only_over_the_source_it_was_made_from`,
+      `../od-preview/src/source_follow.rs::a_name_of_a_script_goes_on_as_it_is_or_nowhere`,
       `../od-server/tests/preview_tools.rs::a_restore_says_where_the_held_elements_are_now`;
       `../od-ui-studio/src/manual_edit.rs::a_save_takes_every_change_but_one_in_doubt`,
       `../od-server/tests/preview_tools.rs::a_refused_write_says_which_of_its_edits`,
       `../od-ui-studio/src/preview_tools.rs::a_save_takes_the_last_answer_for_its_own_styles`;
       e2e `e2e/edit.e2e.mjs` ("twins", "agent", "moved", "ownwrites", "batch", "strong", "saveleft", "savepress",
-      "undoleft", "readfirst", "htmlstyle", "sides")
+      "undoleft", "readfirst", "htmlstyle", "htmlkeeps", "htmlnames", "typedload", "htmltext", "htmlover", "htmlflight", "sides")
 11. Only the composer's Send takes the draft's files, comments and chips; a turn a button writes goes through `send_prepared`.
     - `tests/prepared_turns.rs` (scan), `../od-ui-studio/src/chat_view.rs::a_retry_sends_the_request_and_shows_the_name_again`
 12. A window nobody sees does no work: repeated work goes through `../od-ui-core/src/visible.rs:every`, a loop waits with
@@ -130,7 +159,7 @@ those tests' doc comments.
     Undo reads them first too (`manual_history`).
     Source writes and undos go one at a time (`Tools::write_turn`). In edit mode nothing may come above the preview: it would move the second click.
     A failed write shows as a line on top of the strip (`StripLines`). Its buttons are below the lines and at the
-    bottom of the window, so no line moves them. Save and Discard keep their room while there is nothing to save. Else a
+    bottom of the window, so no line moves them. "Show chat" is right above the strip (`.strip-dock`). Save and Discard keep their room while there is nothing to save. Else a
     press on Save or Undo misses it when a field loses the focus.
     An element read again does not draw the controls anew (`../od-ui-studio/src/edit_strip.rs:what_now`), and the focus
     given back scrolls only for the keyboard. The strip has one height, with and without an element.
@@ -142,7 +171,7 @@ those tests' doc comments.
     still edited, but not the HTML, and the element is not deleted (`Manual::whole`). Its own source, not its text,
     says which one it is (`Override::scripted`).
     - e2e `e2e/edit.e2e.mjs` ("texts", "agent", "leaving", "unheard", "unheardtwo", "unheardearly", "unheardundo", "unheardrefused", "early", "tried", "steady", "refocused", "nostep", "uploadfocus",
-      "leftplace", "small", "strip", "ai", "made", "counted", "retyped"), `tests/typing_reads.rs` (scan),
+      "leftplace", "small", "strip", "ai", "made", "counted", "retyped", "showchat"), `tests/typing_reads.rs` (scan),
       `../od-ui-studio/src/preview_tools.rs::the_last_texts_of_a_page_that_went_are_written_once`,
       `::a_load_stays_edited_once_the_mode_is_off`
 19. Edit mode writes to the element pressed, or to none (#704). The bridge names an element of the source by its place in
@@ -154,7 +183,8 @@ those tests' doc comments.
     bridge change of an attribute goes through `touch`, or the element is taken for another one. Pass a name on as it
     is. A redraw changes the selector of an element, not its key: state kept for an element holds an `ElementName`
     (`../od-ui-model/src/element_name.rs`), equal by the key alone, and its selector only goes out (`to_send`). No two elements of the source share a key.
-    The key of an element starts with the key of the element that holds it, also where two share a `data-od-id`:
+    The key of an element starts with the key of the element that holds it, also where two share a `data-od-id`. One with
+    a `data-od-id` of its own alone starts anew (`ElementName::anchor`):
     `ElementName::holds` finds the styles around a text by it. A new form of key keeps this rule (`editKey` in the bridge).
     A press on a part of an `svg` picks the whole icon.
     A read or write of a remade one sends its tag and text. Post `edit_mode` before a message that holds such a
