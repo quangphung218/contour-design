@@ -1830,11 +1830,15 @@ impl StudioCtx {
     /// then no reason to take it for another one.
     pub(super) fn follow_places(self, file: &str, moves: &[Moved]) {
         let tools = self.tools;
-        if moves.is_empty() || tools.page.try_get_value().is_none() {
+        if tools.page.try_get_value().is_none() {
             return;
         }
         let shown = self.active_untracked().as_deref() == Some(file);
+        // Also with none: HTML just saved waits for this one ([`DraftBook`]).
         tools.manual.follow(file, shown, moves);
+        if moves.is_empty() {
+            return;
+        }
         if shown && tools.overrides.with_untracked(|l| !l.is_empty()) {
             tools.overrides.update(|list| follow_styles(moves, list));
         }

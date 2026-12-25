@@ -84,7 +84,9 @@ those tests' doc comments.
     (`DraftBook::html_over`): the daemon refuses it (409) over any other (`source_patch::check_place`). That is also so
     for an element with a `data-od-id`, for a change by the app itself, and however often the element is read again or
     Save is pressed. Never take that hash from the place that goes along with the element, and never go by the text
-    alone: it does not tell an image or a class, and only the start of a long text is compared.
+    alone: it does not tell an image or a class, and only the start of a long text is compared. The hash is known at any
+    time: the HTML field stays open during a Save, and HTML typed on then is made from what that Save left. Only the
+    `DraftBook::follow` of that same write says so, no later one and no read.
     A place is read only for the source the frame shows (`Tools::page_tag`). After the app's own write, a place comes
     from its answer (`followed`), never from a read by the old path. A new write path sends `expect_place` and `held`
     too. An undo or a redo sends `held` and the edits of its step, for the changes begun after that step
@@ -112,6 +114,7 @@ those tests' doc comments.
       `::a_style_goes_by_the_new_name_of_its_element`,
       `../od-ui-model/src/manual_model.rs::a_draft_goes_with_its_element_renamed`,
       `::typed_html_expects_the_text_it_was_made_from`, `::typed_html_expects_the_source_it_was_made_from`,
+      `::html_typed_on_during_a_save_expects_what_that_save_left`,
       `../od-preview/src/source_patch.rs::new_html_is_written_only_over_the_source_it_was_made_from`,
       `../od-preview/src/source_follow.rs::a_name_of_a_script_goes_on_as_it_is_or_nowhere`,
       `../od-server/tests/preview_tools.rs::a_restore_says_where_the_held_elements_are_now`;
@@ -119,7 +122,7 @@ those tests' doc comments.
       `../od-server/tests/preview_tools.rs::a_refused_write_says_which_of_its_edits`,
       `../od-ui-studio/src/preview_tools.rs::a_save_takes_the_last_answer_for_its_own_styles`;
       e2e `e2e/edit.e2e.mjs` ("twins", "agent", "moved", "ownwrites", "batch", "strong", "saveleft", "savepress",
-      "undoleft", "readfirst", "htmlstyle", "htmlkeeps", "htmlnames", "typedload", "htmltext", "htmlover", "sides")
+      "undoleft", "readfirst", "htmlstyle", "htmlkeeps", "htmlnames", "typedload", "htmltext", "htmlover", "htmlflight", "sides")
 11. Only the composer's Send takes the draft's files, comments and chips; a turn a button writes goes through `send_prepared`.
     - `tests/prepared_turns.rs` (scan), `../od-ui-studio/src/chat_view.rs::a_retry_sends_the_request_and_shows_the_name_again`
 12. A window nobody sees does no work: repeated work goes through `../od-ui-core/src/visible.rs:every`, a loop waits with

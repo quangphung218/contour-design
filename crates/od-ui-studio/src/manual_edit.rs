@@ -1548,6 +1548,10 @@ impl StudioCtx {
                 (edit.el.clone(), tag)
             });
         let changed = e.code == Some(ErrorCode::Conflict);
+        // HTML is made from the element as it was: it is refused each time.
+        let html = at
+            .and_then(|at| edits.get(at))
+            .is_some_and(|edit| edit.edit.outer_html.is_some());
         Problem {
             text: if changed {
                 t(T::EditNotSaved).to_owned()
@@ -1555,7 +1559,7 @@ impl StudioCtx {
                 self.failed_to(T::ManualApplyFailed, e)
             },
             of,
-            retry: !not_in_source(e),
+            retry: !not_in_source(e) && !html,
         }
     }
 
