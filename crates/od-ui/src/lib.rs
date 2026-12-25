@@ -4,10 +4,11 @@
 //! The model's modules keep their old paths (`crate::fuzzy`, `od_ui::chat`).
 
 pub use od_ui_model::{
-    brand_step, byok, chat, comment_board, events, file_tree, fuzzy, guide, handoff, highlight,
-    i18n, intent, jury_replay, manual_model, markdown, media_error, media_row, memory_toast,
-    mention, models, preview_bridge, project_panel, question_form, schedule, scroll_follow,
-    settings, sketch_model, speaker_notes, template_find, toolbox, turns, usage, workspace,
+    brand_step, byok, chat, comment_board, element_name, events, file_tree, fuzzy, guide, handoff,
+    highlight, i18n, intent, jury_replay, manual_model, markdown, media_error, media_row,
+    memory_toast, mention, models, preview_bridge, project_panel, question_form, schedule,
+    scroll_follow, settings, sketch_model, speaker_notes, template_find, toolbox, turns, usage,
+    workspace,
 };
 
 pub mod app;

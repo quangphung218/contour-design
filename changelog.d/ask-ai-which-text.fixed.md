@@ -1,0 +1,1 @@
+- Tell the AI which text you mean when several texts on the page read the same (#707).

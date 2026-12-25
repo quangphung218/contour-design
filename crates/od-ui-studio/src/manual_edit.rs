@@ -14,13 +14,14 @@ use super::icons::{Glyph, icon};
 use super::preview_tools::{drop_sent, panel_head, stepped_overrides, style_edits};
 use super::studio::StudioCtx;
 use super::tasks::live;
+use crate::element_name::{ElementEdit, ElementName, Moved};
 use crate::i18n::{T, t, tf};
 use crate::manual_model::{self as mm, History, Kind, Step};
-use crate::preview_bridge::{self as pb, Inspected, Layer, Override};
+use crate::preview_bridge::{self as pb, Alike, Inspected, Layer, Override};
 use leptos::prelude::*;
 use od_contracts::{
-    ElementPlace, ErrorCode, FollowedPlace, RestoreVersionRequest, RestoreVersionResponse,
-    SourceEdit, SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
+    ElementPlace, ErrorCode, RestoreVersionRequest, RestoreVersionResponse, SourceEdit,
+    SourceEditRequest, SourceEditResponse, SourceElementRequest, SourceElementResponse,
 };
 use std::collections::BTreeMap;
 
@@ -81,27 +82,49 @@ fn quote(text: &str) -> String {
     out
 }
 
+/// `request`, after which element it is about when others on the page read
+/// the same (#707).
+fn with_which(alike: Option<&Alike>, request: &str) -> String {
+    let Some(Alike { n, of, near }) = alike else {
+        return request.to_owned();
+    };
+    let (n, of) = (n.to_string(), of.to_string());
+    let which = if near.trim().is_empty() {
+        tf(T::AskAiWhich, &[&n, &of])
+    } else {
+        tf(T::AskAiWhichNear, &[&n, &of, &quote(near)])
+    };
+    format!("{which} {request}")
+}
+
 /// What "Ask the AI" puts in the composer for the text `was` of `file`:
 /// with the text typed (`now`) a whole request, else one to complete.
-pub(super) fn ask_for_text(file: &str, was: &str, now: Option<&str>) -> String {
-    match now {
+pub(super) fn ask_for_text(
+    file: &str,
+    was: &str,
+    now: Option<&str>,
+    alike: Option<&Alike>,
+) -> String {
+    let request = match now {
         Some(now) => tf(T::AskAiTextTo, &[file, &quote(was), now.trim()]),
         None => format!("{} ", tf(T::AskAiText, &[file, &quote(was)])),
-    }
+    };
+    with_which(alike, &request)
 }
 
 /// The same for the element `i` of `file`: by its text, else by its path.
 fn ask_for_element(file: &str, i: &Inspected) -> String {
     if i.text_only {
-        return ask_for_text(file, &i.text, None);
+        return ask_for_text(file, &i.text, None, i.alike.as_ref());
     }
     let what = if i.text.trim().is_empty() {
-        i.selector.clone()
+        i.el.shown().to_owned()
     } else {
         quote(&i.text)
     };
     let element = format!("<{}> {what}", i.tag);
-    format!("{} ", tf(T::AskAiElement, &[file, &element]))
+    let request = format!("{} ", tf(T::AskAiElement, &[file, &element]));
+    with_which(i.alike.as_ref(), &request)
 }
 
 /// The edit panel's state, kept in [`super::preview_tools::Tools`].
@@ -110,8 +133,7 @@ pub struct Manual {
     pub layers: RwSignal<Vec<Layer>>,
     /// The layer list shows; closed each time edit mode starts.
     layers_open: RwSignal<bool>,
-    /// Selector of the picked element.
-    pub selected: RwSignal<Option<String>>,
+    pub selected: RwSignal<Option<ElementName>>,
     /// The picked element as the source has it, once read.
     pub element: RwSignal<Option<Result<SourceElementResponse, Unread>>>,
     pub tab: RwSignal<Tab>,
@@ -139,7 +161,7 @@ pub struct Manual {
     uploaded: StoredValue<Vec<String>>,
     /// The element an image is being uploaded for: it is kept when another
     /// one is picked meanwhile, to take the image.
-    uploading: StoredValue<Option<String>>,
+    uploading: StoredValue<Option<ElementName>>,
     /// The element read at the picked path is not the one the fields'
     /// change was typed for, or its text changed: the user says which
     /// before anything of it is written.
@@ -173,7 +195,7 @@ impl KeptFile {
 /// element, or another file, shows.
 #[derive(Clone)]
 struct Kept {
-    selected: String,
+    selected: ElementName,
     // Not what was read of it: the page may have changed since.
     drafts: mm::Drafts,
     book: mm::DraftBook,
@@ -247,13 +269,25 @@ impl Manual {
         self.book.set_value(mm::DraftBook::default());
     }
 
-    /// `selector` of `file` is picked, with what was typed for it before.
-    fn pick(self, file: Option<&str>, selector: &str) {
+    /// `el` of `file` is picked, with what was typed for it before.
+    fn pick(self, file: Option<&str>, el: &ElementName) {
         self.put_aside(file);
-        if !file.is_some_and(|f| self.bring_back(f, |e| e.selected == selector)) {
-            self.selected.set(Some(selector.to_owned()));
+        if file.is_some_and(|f| self.bring_back(f, |e| e.selected == *el)) {
+            self.name_again(el);
+        } else {
+            self.selected.set(Some(el.clone()));
         }
         self.error.set(None);
+    }
+
+    /// The element picked is found by `el` from now on, if a script drew it
+    /// again since. It is the same one: nothing is drawn again.
+    fn name_again(self, el: &ElementName) {
+        self.selected.update_untracked(|s| {
+            if s.as_ref() == Some(el) {
+                *s = Some(el.clone());
+            }
+        });
     }
 
     /// Picks the kept element of `file` left last, if any.
@@ -296,9 +330,9 @@ impl Manual {
         });
     }
 
-    /// The change kept for `selector` of `file` goes: the user let it go.
-    fn drop_element(self, file: &str, selector: &str) {
-        self.change_kept(file, |k| k.elements.retain(|e| e.selected != selector));
+    /// The change kept for `el` of `file` goes: the user let it go.
+    fn drop_element(self, file: &str, el: &ElementName) {
+        self.change_kept(file, |k| k.elements.retain(|e| e.selected != *el));
     }
 
     /// Keeps the `styles` tried in `file` while another one shows.
@@ -322,7 +356,7 @@ impl Manual {
     }
 
     /// The elements of `file` with a change kept for them, as `Tools::held`.
-    pub fn held(self, file: &str, shown: bool) -> Vec<(String, Option<ElementPlace>)> {
+    pub fn held(self, file: &str, shown: bool) -> Vec<(ElementName, Option<ElementPlace>)> {
         let mut out = Vec::new();
         if shown && let Some(sel) = self.selected.get_untracked() {
             out.push((sel.clone(), self.place_of(&sel)));
@@ -333,13 +367,13 @@ impl Manual {
             let elements = kept.elements.iter();
             out.extend(elements.map(|e| (e.selected.clone(), e.book.place())));
             let styles = kept.styles.iter();
-            out.extend(styles.map(|o| (o.selector.clone(), o.place)));
+            out.extend(styles.map(|o| (o.el.clone(), o.place)));
         });
         out
     }
 
     /// The app wrote `file`: those elements are where `moves` says.
-    pub fn follow(self, file: &str, shown: bool, moves: &[FollowedPlace]) {
+    pub fn follow(self, file: &str, shown: bool, moves: &[Moved]) {
         if shown && let Some(sel) = self.selected.get_untracked() {
             self.book.update_value(|b| b.follow(moves, &sel));
             // The place alone: nothing is drawn again.
@@ -354,14 +388,14 @@ impl Manual {
                 e.book.follow(moves, &e.selected);
             }
             for o in &mut k.styles {
-                mm::follow_place(moves, &o.selector, &mut o.place);
+                mm::follow_place(moves, &o.el, &mut o.place);
             }
         });
     }
 
-    /// The kept elements of `file`, as `(selector, tag)`: a change typed for
+    /// The kept elements of `file`, as `(element, tag)`: a change typed for
     /// each is not applied.
-    fn others_unapplied(self, file: &str) -> Vec<(String, String)> {
+    fn others_unapplied(self, file: &str) -> Vec<(ElementName, String)> {
         self.kept.with(|k| {
             let Some(kept) = k.get(file) else {
                 return Vec::new();
@@ -403,25 +437,22 @@ impl Manual {
         files
     }
 
-    /// Whether `selector` of `file` is the element in the fields; `shown`:
-    /// the file is on screen.
-    fn in_fields(self, shown: bool, selector: &str) -> bool {
-        shown
-            && self
-                .selected
-                .with_untracked(|s| s.as_deref() == Some(selector))
+    /// Whether `el` of `file` is the element in the fields; `shown`: the
+    /// file is on screen.
+    fn in_fields(self, shown: bool, el: &ElementName) -> bool {
+        shown && self.selected.with_untracked(|s| s.as_ref() == Some(el))
     }
 
     /// A write of `file` saved the drafts `sent` for `part` of the element
-    /// `selector`: in the fields, or kept (another element or file shows
+    /// `el`: in the fields, or kept (another element or file shows
     /// now), where it goes once nothing is left to apply.
-    fn written(self, file: &str, shown: bool, selector: &str, part: mm::Part, sent: &mm::Drafts) {
-        if self.in_fields(shown, selector) {
+    fn written(self, file: &str, shown: bool, el: &ElementName, part: mm::Part, sent: &mm::Drafts) {
+        if self.in_fields(shown, el) {
             self.book.update_value(|book| book.written(part, sent));
             return;
         }
         self.change_kept(file, |k| {
-            for e in k.elements.iter_mut().filter(|e| e.selected == selector) {
+            for e in k.elements.iter_mut().filter(|e| e.selected == *el) {
                 e.book.written(part, sent);
             }
             k.elements.retain(|e| e.book.dirty(&e.drafts));
@@ -461,7 +492,7 @@ impl Manual {
         });
     }
 
-    /// The image being uploaded for `selector` of `page` came (`src`), or
+    /// The image being uploaded for `el` of `page` came (`src`), or
     /// did not; `shown` is the file on screen now. True when that element is
     /// in the fields and took it, to apply now; else its kept draft takes it,
     /// to apply there (never here).
@@ -469,11 +500,11 @@ impl Manual {
         self,
         page: &str,
         shown: Option<&str>,
-        selector: &str,
+        el: &ElementName,
         src: Option<String>,
     ) -> bool {
         self.uploading.set_value(None);
-        if self.in_fields(shown == Some(page), selector) {
+        if self.in_fields(shown == Some(page), el) {
             let came = src.is_some();
             if let Some(src) = src {
                 self.src.set(src);
@@ -482,7 +513,7 @@ impl Manual {
         }
         self.change_kept(page, |k| {
             if let Some(src) = src
-                && let Some(e) = k.elements.iter_mut().find(|e| e.selected == selector)
+                && let Some(e) = k.elements.iter_mut().find(|e| e.selected == *el)
             {
                 e.drafts.src = src;
             }
@@ -537,11 +568,18 @@ impl Manual {
         self.doubt.set(false);
     }
 
-    /// The text of `selector` in `file` changed in the page from `before`,
+    /// The text of `el` in `file` changed in the page from `before`,
     /// or back: what is typed for it stays that element's. What is typed
     /// for another one (`doubt`) is still the other's.
-    pub(super) fn retext(self, file: &str, shown: bool, selector: &str, before: &str, text: &str) {
-        if self.in_fields(shown, selector) {
+    pub(super) fn retext(
+        self,
+        file: &str,
+        shown: bool,
+        el: &ElementName,
+        before: &str,
+        text: &str,
+    ) {
+        if self.in_fields(shown, el) {
             if !self.doubt.get_untracked() {
                 let mut typed = self.drafts();
                 let was = typed.clone();
@@ -552,14 +590,17 @@ impl Manual {
                 }
             }
             self.element.update(|e| {
-                if let Some(Ok(el)) = e {
+                // The source keeps its own while a script changes the page's.
+                if let Some(Ok(el)) = e
+                    && !el.text_by_script
+                {
                     el.text = mm::one_line(text);
                 }
             });
             return;
         }
         self.change_kept(file, |k| {
-            for e in k.elements.iter_mut().filter(|e| e.selected == selector) {
+            for e in k.elements.iter_mut().filter(|e| e.selected == *el) {
                 e.book.retext(&mut e.drafts, before, text);
             }
         });
@@ -567,19 +608,15 @@ impl Manual {
 
     /// The app wrote `edits` to `file`: what is typed for those elements is
     /// still theirs.
-    fn wrote(self, file: &str, shown: bool, edits: &[SourceEdit]) {
-        for edit in edits {
-            if self.in_fields(shown, &edit.selector) {
+    fn wrote(self, file: &str, shown: bool, edits: &[ElementEdit]) {
+        for ElementEdit { el, edit } in edits {
+            if self.in_fields(shown, el) {
                 if !self.doubt.get_untracked() {
                     self.book.update_value(|b| b.wrote(edit));
                 }
             } else {
                 self.change_kept(file, |k| {
-                    for e in k
-                        .elements
-                        .iter_mut()
-                        .filter(|e| e.selected == edit.selector)
-                    {
+                    for e in k.elements.iter_mut().filter(|e| e.selected == *el) {
                         e.book.wrote(edit);
                     }
                 });
@@ -657,19 +694,20 @@ impl Manual {
         self,
         label: &str,
         r: &SourceEditResponse,
-        texts: Vec<mm::TextStep>,
-        edits: &[SourceEdit],
+        edits: &[ElementEdit],
+        moved: Vec<Moved>,
     ) {
-        let moves = edits.iter().any(|e| e.outer_html.is_some() || e.remove);
+        let edited = ElementEdit::to_send(edits);
+        let moves = edited.iter().any(|e| e.outer_html.is_some() || e.remove);
         if let Some(before) = r.previous_version_id.clone() {
             self.history.update(|h| {
                 h.record(Step {
                     label: label.to_owned(),
                     before,
                     after: r.version.id.clone(),
-                    texts,
-                    followed: r.followed.clone(),
-                    edits: if moves { Vec::new() } else { edits.to_vec() },
+                    texts: super::preview_tools::text_steps(edits),
+                    followed: moved,
+                    edits: if moves { Vec::new() } else { edited },
                 });
             });
         }
@@ -713,20 +751,40 @@ impl Manual {
         self.html.set(d.html);
     }
 
-    /// Where the source has `selector`, when it is the element picked and
+    /// Where the source has `el`, when it is the element picked and
     /// read.
-    pub(super) fn place_of(self, selector: &str) -> Option<ElementPlace> {
-        if self.selected.get_untracked().as_deref() != Some(selector) {
+    pub(super) fn place_of(self, el: &ElementName) -> Option<ElementPlace> {
+        if !self.in_fields(true, el) {
             return None;
         }
         self.element
             .with_untracked(|el| el.as_ref()?.as_ref().ok()?.place)
     }
 
-    /// The picked element is one the source does not have.
-    pub(super) fn picked_not_in_source(self) -> bool {
+    /// The panel says that no text can be typed in the picked element: the
+    /// source does not have it, or a script changes its text.
+    pub(super) fn picked_by_script(self) -> bool {
+        self.element.with_untracked(|el| match el {
+            Some(Ok(el)) => el.text_by_script,
+            Some(Err(why)) => matches!(why, Unread::NotInSource(_)),
+            None => false,
+        })
+    }
+
+    /// The picked element is read, and the page shows what the source has in
+    /// it. Else it is not taken out or written whole: the page does not show
+    /// all that would go.
+    fn whole(self) -> bool {
         self.element
-            .with_untracked(|el| matches!(el, Some(Err(Unread::NotInSource(_)))))
+            .with(|el| matches!(el, Some(Ok(el)) if !el.text_by_script))
+    }
+
+    /// `el` is the element picked, read, and a script changes its text.
+    pub(super) fn scripted(self, el: &ElementName) -> bool {
+        self.in_fields(true, el)
+            && self
+                .element
+                .with_untracked(|el| matches!(el, Some(Ok(el)) if el.text_by_script))
     }
 
     /// A change is typed, and `el` is not the element it was typed for.
@@ -836,10 +894,10 @@ impl StudioCtx {
         super::focus::focus_testid_next_frame("edit-mode");
     }
 
-    /// Types in `selector`'s text in the page, as a double-click does.
-    fn type_in(self, selector: &str) {
+    /// Types in the text of `el` in the page, as a double-click does.
+    fn type_in(self, el: &ElementName) {
         bridge::focus_main();
-        bridge::post_main(&pb::text_start(selector));
+        bridge::post_main(&pb::text_start(el));
     }
 
     /// A new document in the frame (after an edit, an undo, a live
@@ -850,10 +908,10 @@ impl StudioCtx {
         if let Some(sel) = m.selected.get_untracked() {
             if let Some(text) = m.found_text.get_value() {
                 // Still to be told whether it holds Find's match: ask so.
-                bridge::post_main(&pb::mark_holding(&sel, &text));
+                bridge::post_main(&pb::mark_picked(&sel, true, Some(&text)));
                 bridge::post_main(&pb::inspect_holding(&sel, &text));
             } else {
-                bridge::post_main(&pb::mark(Some(&sel), false));
+                bridge::post_main(&pb::mark_picked(&sel, false, None));
                 bridge::post_main(&pb::inspect(&sel));
             }
         }
@@ -863,15 +921,16 @@ impl StudioCtx {
     /// be out of view). A pick in the preview moves nothing: the second
     /// click of a double one must land on the same text. What was typed for
     /// the element left is kept; the same one picked again keeps its fields.
-    pub(super) fn manual_select(self, selector: &str, scroll: bool) {
+    pub(super) fn manual_select(self, el: &ElementName, scroll: bool) {
         let m = self.tools.manual;
-        if m.in_fields(true, selector) {
+        if m.in_fields(true, el) {
             m.found_text.set_value(None);
+            m.name_again(el);
         } else {
-            m.pick(self.active_untracked().as_deref(), selector);
+            m.pick(self.active_untracked().as_deref(), el);
         }
-        bridge::post_main(&pb::mark(Some(selector), scroll));
-        self.inspect(selector);
+        bridge::post_main(&pb::mark_picked(el, scroll, None));
+        self.inspect(el);
     }
 
     /// Find's pick of `selector`, which must hold the match `text`: the
@@ -879,18 +938,19 @@ impl StudioCtx {
     /// picked (#563).
     pub(super) fn manual_select_found(self, selector: &str, text: &str) {
         let m = self.tools.manual;
-        m.pick(self.active_untracked().as_deref(), selector);
+        let el = ElementName::of_source(selector);
+        m.pick(self.active_untracked().as_deref(), &el);
         m.found_text.set_value(Some(text.to_owned()));
-        bridge::post_main(&pb::mark_holding(selector, text));
+        bridge::post_main(&pb::mark_picked(&el, true, Some(text)));
         self.tools.extracted.set(None);
-        bridge::post_main(&pb::inspect_holding(selector, text));
+        bridge::post_main(&pb::inspect_holding(&el, text));
     }
 
     /// The frame answered the inspect of the picked element: read it from
     /// the source, as the preview showed it.
     pub(super) fn manual_inspected(self, i: &Inspected) {
         let m = self.tools.manual;
-        if m.selected.get_untracked().as_deref() != Some(i.selector.as_str()) {
+        if !m.in_fields(true, &i.el) {
             return;
         }
         if m.found_answered(i.missing) {
@@ -907,29 +967,43 @@ impl StudioCtx {
         };
         m.read_seq.update_value(|n| *n = n.wrapping_add(1));
         let seq = m.read_seq.get_value();
-        let req = SourceElementRequest {
-            file,
-            selector: i.selector.clone(),
-            expect_tag: Some(i.tag.clone()),
-            expect_text: Some(i.text.clone()),
-            page: Some(self.tools.page_tag()),
-        };
         let shown = i.clone();
+        let path = format!("{}/source-element", self.base());
         self.tasks.spawn(async move {
-            let res = api::post::<_, SourceElementResponse>(
-                &format!("{}/source-element", self.base()),
-                &req,
-            )
-            .await;
-            if m.read_seq.try_get_value() != Some(seq) {
-                return;
-            }
+            let mut waited = false;
+            let res = loop {
+                let Some(text) = self.tools.source_print(&file, &shown.el, &shown.text) else {
+                    return;
+                };
+                let req = SourceElementRequest {
+                    file: file.clone(),
+                    selector: shown.el.to_send(),
+                    expect_tag: Some(shown.tag.clone()),
+                    expect_text: Some(text),
+                    page: Some(self.tools.page_tag()),
+                    place_only: false,
+                };
+                let res = api::post::<_, SourceElementResponse>(&path, &req).await;
+                if m.read_seq.try_get_value() != Some(seq) {
+                    return;
+                }
+                // The user may have typed that text, and its write is on its
+                // way: no script did, so it is read again after that.
+                if waited || !res.as_ref().is_ok_and(|el| el.text_by_script) {
+                    break res;
+                }
+                waited = true;
+                self.tools.write_turn().ready().await;
+                if m.read_seq.try_get_value() != Some(seq) {
+                    return;
+                }
+            };
             let res = res.map_err(|e| {
                 if not_in_source(&e) {
                     // The page types in it no more; a text already being
                     // changed there goes on, and its write says the same.
-                    bridge::post_main(&pb::not_in_source(&req.selector));
-                    Unread::NotInSource(Box::new(shown))
+                    bridge::post_main(&pb::not_in_source(&shown.el));
+                    Unread::NotInSource(Box::new(shown.clone()))
                 } else {
                     Unread::Failed(self.failed_to(T::ManualReadFailed, &e))
                 }
@@ -937,7 +1011,15 @@ impl StudioCtx {
             // A read again of the same source (a reload, a key claimed)
             // keeps what the user typed; a changed element refills.
             if let Ok(el) = &res {
-                self.tools.place_styles(&req.selector, el.place);
+                self.tools
+                    .place_styles(&shown.el, el.place, el.text_by_script);
+                // Its text is not typed in; what its start tag says is
+                // still changed.
+                bridge::post_main(&if el.text_by_script {
+                    pb::not_in_source(&shown.el)
+                } else {
+                    pb::in_source(&shown.el)
+                });
             }
             if !res.as_ref().is_ok_and(|el| m.only_moved(el)) {
                 if let Ok(el) = &res {
@@ -963,19 +1045,19 @@ impl StudioCtx {
     /// The picked element as the panel read it: what every write expects.
     /// Not as the page shows it now, which may be loaded again since with
     /// another element at that path.
-    fn manual_target(self) -> Option<SourceEdit> {
+    fn manual_target(self) -> Option<ElementEdit> {
         let m = self.tools.manual;
         let sel = m.selected.get_untracked()?;
         let Some(Ok(el)) = m.element.get_untracked() else {
             return None;
         };
-        Some(SourceEdit {
-            selector: sel,
+        let edit = SourceEdit {
             expect_tag: Some(el.tag),
             expect_text: Some(el.text),
             expect_place: el.place,
             ..SourceEdit::default()
-        })
+        };
+        Some(ElementEdit::new(sel, edit))
     }
 
     /// Writes `edits` as one manual version and records it for undo;
@@ -983,7 +1065,7 @@ impl StudioCtx {
     /// hears whether it was written, and whether its file is still shown.
     fn manual_write(
         self,
-        edits: Vec<SourceEdit>,
+        edits: Vec<ElementEdit>,
         label: String,
         part: mm::Part,
         after: impl FnOnce(bool, bool) + 'static,
@@ -1000,7 +1082,7 @@ impl StudioCtx {
         m.error.set(None);
         let file_now = file.clone();
         let tools = self.tools;
-        let selector = m.selected.get_untracked().unwrap_or_default();
+        let picked = m.selected.get_untracked().unwrap_or_default();
         // As sent: what is typed while it saves is not written yet.
         let sent = m.drafts();
         // An image uploaded for this element and written now is the
@@ -1016,10 +1098,11 @@ impl StudioCtx {
         } else {
             Vec::new()
         };
-        let version_label = mm::version_label(&edits, &label, self.shown_slide_untracked());
+        let to_send = ElementEdit::to_send(&edits);
+        let version_label = mm::version_label(&to_send, &label, self.shown_slide_untracked());
         let mut req = SourceEditRequest {
             file,
-            edits,
+            edits: to_send,
             label: Some(version_label),
             claim: claim.clone(),
             held: Vec::new(),
@@ -1039,18 +1122,18 @@ impl StudioCtx {
         }
         let path = format!("{base}/source-edits");
         let turn = tools.write_turn();
-        let texts = super::preview_tools::text_steps(&req.edits);
         let work = async move {
             turn.ready().await;
-            req.held = self.held_places(&req.file);
+            let held = self.held_places(&req.file);
+            req.held = held.to_send();
             req.page = tools.shown_page();
             let res = api::post::<_, SourceEditResponse>(&path, &req).await;
             if holds && sends.try_update_value(|s| s.end(&session)) == Some(true) {
                 super::drafts::release(&base, &session);
             }
-            (res, req.edits, turn)
+            (res, held, turn)
         };
-        self.tasks.spawn_then(work, move |(res, edits, turn)| {
+        self.tasks.spawn_then(work, move |(res, held, turn)| {
             // Another file shown meanwhile: the panel, its history and its
             // selection are that file's; only `file`'s kept draft follows.
             let shown = self.active_untracked().as_deref() == Some(file.as_str());
@@ -1061,14 +1144,15 @@ impl StudioCtx {
                     if holds {
                         self.refresh_files();
                     }
+                    let moved = held.moved(&r.followed);
                     if shown {
-                        m.record(&label, &r, texts, &edits);
+                        m.record(&label, &r, &edits, moved.clone());
                     }
                     tools.page_written(&r, &edits);
                     tools.saved(&r.file.path, r.version.version);
                     m.wrote(&file, shown, &edits);
-                    self.follow_places(&file, &r.followed);
-                    m.written(&file, shown, &selector, part, &sent);
+                    self.follow_places(&file, &moved);
+                    m.written(&file, shown, &picked, part, &sent);
                     m.uploaded
                         .update_value(|u| u.retain(|p| !claim.contains(p)));
                 }
@@ -1093,7 +1177,7 @@ impl StudioCtx {
         let Some(mut edit) = self.manual_target() else {
             return;
         };
-        change(&mut edit);
+        change(&mut edit.edit);
         self.manual_write(vec![edit], t(label).to_owned(), part, |_, _| {});
     }
 
@@ -1136,7 +1220,7 @@ impl StudioCtx {
         let Some(mut edit) = self.manual_target() else {
             return;
         };
-        edit.attributes = attributes;
+        edit.edit.attributes = attributes;
         if !new_text {
             self.manual_write(
                 vec![edit],
@@ -1148,18 +1232,18 @@ impl StudioCtx {
         }
         // Shown at once, so a style tried on this element or around it is
         // told the text it goes with now; put back if the write fails.
-        let (selector, was) = (edit.selector.clone(), el.text.clone());
+        let (picked, was) = (edit.el.clone(), el.text.clone());
         if !m.busy.get_untracked() {
-            bridge::post_main(&pb::text_set(&selector, text.trim()));
+            bridge::post_main(&pb::text_set(&picked, text.trim()));
         }
-        edit.text = Some(text);
+        edit.edit.text = Some(text);
         self.manual_write(
             vec![edit],
             t(T::ManualApplyContent).to_owned(),
             mm::Part::Content,
             move |ok, shown| {
                 if !ok && shown {
-                    bridge::post_main(&pb::text_set(&selector, &was));
+                    bridge::post_main(&pb::text_set(&picked, &was));
                 }
             },
         );
@@ -1191,7 +1275,7 @@ impl StudioCtx {
                 // put back on it, over the same ones from the source.
                 if tools.frame_id() != load {
                     for o in &sent {
-                        bridge::post_main(&pb::inspect_reset(Some(&o.selector), Some(&o.prop)));
+                        bridge::post_main(&pb::inspect_reset(&o.el, &o.prop));
                     }
                 }
             },
@@ -1234,15 +1318,15 @@ impl StudioCtx {
         let Some(mut edit) = self.manual_target() else {
             return;
         };
-        edit.remove = true;
-        let selector = edit.selector.clone();
+        edit.edit.remove = true;
+        let picked = edit.el.clone();
         self.manual_write(
             vec![edit],
             t(T::ManualDelete).to_owned(),
             mm::Part::None,
             move |ok, shown| {
                 // What was typed for it goes with it.
-                if ok && m.in_fields(shown, &selector) {
+                if ok && m.in_fields(shown, &picked) {
                     m.put_aside(None);
                     bridge::post_main(&pb::mark(None, false));
                 }
@@ -1293,13 +1377,13 @@ impl StudioCtx {
                 } else {
                     (&s.before, &s.after)
                 };
-                bridge::post_main(&pb::text_set(&s.selector, text));
+                bridge::post_main(&pb::text_set(&s.el, text));
                 // The page may still load, and not hear it: the styles tried
                 // are told here too.
                 tools
                     .overrides
-                    .update(|list| stepped_overrides(list, &s.selector, was, text));
-                m.retext(file, true, &s.selector, was, text);
+                    .update(|list| stepped_overrides(list, &s.el, was, text));
+                m.retext(file, true, &s.el, was, text);
             }
         };
         let work = async move {
@@ -1328,15 +1412,17 @@ impl StudioCtx {
                 api::file_path(&file),
                 api::seg(&to)
             );
+            // Also those of changes begun after the step.
+            let held = self.held_places(&file);
             let req = RestoreVersionRequest {
                 prompt: None,
                 expect_version_id: Some(expect),
-                // Also those of changes begun after the step.
-                held: self.held_places(&file),
+                held: held.to_send(),
                 edits: step.edits,
             };
             let answer = tools.restoring();
             let res = api::post::<_, RestoreVersionResponse>(&url, &req).await;
+            let res = res.map(|r| (held.moved(&r.followed), r));
             Some((file, step.texts, moves, res, (turn, answer)))
         };
         self.tasks.spawn_then(work, move |done| {
@@ -1350,11 +1436,11 @@ impl StudioCtx {
             match res {
                 // The fields follow the restored source on its read,
                 // except what was typed and not applied.
-                Ok(r) => {
+                Ok((moved, r)) => {
                     // The banner names the version the restore wrote.
                     self.tools.saved(&r.file.path, r.version.version);
                     self.follow_places(&file, &moves);
-                    self.follow_places(&file, &r.followed);
+                    self.follow_places(&file, &moved);
                     // A restore of another slide order moved the comments.
                     self.reload_comments();
                     if shown {
@@ -1383,13 +1469,13 @@ impl StudioCtx {
 
     fn manual_upload(self, file: web_sys::File) {
         let m = self.tools.manual;
-        let (Some(page), Some(selector)) = (self.active_untracked(), m.selected.get_untracked())
+        let (Some(page), Some(picked)) = (self.active_untracked(), m.selected.get_untracked())
         else {
             return;
         };
         m.keep_focus();
         m.busy.set(true);
-        m.uploading.set_value(Some(selector.clone()));
+        m.uploading.set_value(Some(picked.clone()));
         // As this page's draft's: until a write takes it, it is no part of
         // the project, and it goes with the page (`drafts`).
         let session = self.draft_session.get_value();
@@ -1411,7 +1497,7 @@ impl StudioCtx {
                         mm::relative_url(&page, path)
                     });
                     let shown = self.active_untracked();
-                    if m.take_upload(&page, shown.as_deref(), &selector, src) {
+                    if m.take_upload(&page, shown.as_deref(), &picked, src) {
                         self.manual_save_content();
                     }
                     // Nothing to write: the element went, or is not picked.
@@ -1420,7 +1506,7 @@ impl StudioCtx {
                 Err(e) => {
                     m.busy.set(false);
                     m.give_focus_back(false);
-                    m.take_upload(&page, self.active_untracked().as_deref(), &selector, None);
+                    m.take_upload(&page, self.active_untracked().as_deref(), &picked, None);
                     m.error.set(Some(e));
                 }
             }
@@ -1443,17 +1529,20 @@ fn kind_glyph(kind: &str) -> Glyph {
 /// engines replaced Apply: a press at that moment missed its button.
 #[derive(Clone, PartialEq, Eq)]
 struct Drawn {
-    path: Option<String>,
+    el: Option<ElementName>,
     tag: String,
     text_only: bool,
+    /// A script changes its text (#705).
+    text_by_script: bool,
 }
 
 impl Drawn {
-    fn of(path: Option<String>, el: &SourceElementResponse) -> Self {
+    fn of(picked: Option<ElementName>, el: &SourceElementResponse) -> Self {
         Self {
-            path,
+            el: picked,
             tag: el.tag.clone(),
             text_only: el.text_only,
+            text_by_script: el.text_by_script,
         }
     }
 }
@@ -1468,11 +1557,11 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
         }
         list.into_iter()
             .map(|l| {
-                let sel = l.selector.clone();
+                let sel = l.el.clone();
                 let (sel_type, sel_enter) = (sel.clone(), sel.clone());
                 let is_selected = {
                     let sel = sel.clone();
-                    move || m.selected.with(|s| s.as_deref() == Some(sel.as_str()))
+                    move || m.selected.with(|s| s.as_ref() == Some(&sel))
                 };
                 let name = if l.label.trim().is_empty() {
                     format!("<{}>", l.tag)
@@ -1487,7 +1576,7 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                             class:hidden-layer=l.hidden
                             data-testid="manual-layer"
                             data-kind=l.kind.clone()
-                            title=l.selector.clone()
+                            title=l.el.shown().to_owned()
                             style=format!("padding-left:calc(var(--space-2) + {}px)", l.depth.min(12) * 12)
                             on:click=move |_| ctx.manual_select(&sel, true)
                             on:dblclick=move |_| ctx.type_in(&sel_type)
@@ -1535,7 +1624,7 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                     {list
                         .into_iter()
                         .map(|(sel, tag)| {
-                            let (title, gone) = (sel.clone(), sel.clone());
+                            let (title, gone) = (sel.shown().to_owned(), sel.clone());
                             let file = file.clone();
                             view! {
                                 <span class="manual-other">
@@ -1561,10 +1650,10 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
         })
     };
     let drawn = Memo::new(move |_| {
-        let path = m.selected.get();
+        let picked = m.selected.get();
         m.element.with(|e| {
             Some(match e.as_ref()? {
-                Ok(el) => Ok(Drawn::of(path, el)),
+                Ok(el) => Ok(Drawn::of(picked, el)),
                 Err(e) => Err(e.clone()),
             })
         })
@@ -1604,27 +1693,24 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
                 Some(Err(Unread::Failed(e))) => view! { <p class="error-text small" role="alert" data-testid="manual-read-error">{e}</p> }.into_any(),
                 Some(Err(Unread::NotInSource(i))) => {
                     let words = if i.text_only { T::NotByHandText } else { T::NotByHandElement };
-                    view! {
-                        <div class="manual-not-in-source" role="alert" data-testid="manual-not-in-source">
-                            <p class="small">{t(words)}</p>
-                            <button class="btn small" data-testid="manual-ask-ai" on:click=move |_| {
-                                if let Some(file) = ctx.active_untracked() {
-                                    ctx.ask_ai(&ask_for_element(&file, &i));
-                                }
-                            }>
-                                {t(T::AskTheAi)}
-                            </button>
-                        </div>
-                    }
-                    .into_any()
+                    not_by_hand(ctx, words, move || Some((*i).clone())).into_any()
                 }
                 Some(Ok(el)) => {
-                    let (tag, path) = (el.tag.clone(), el.path.clone());
+                    let (tag, at) = (el.tag.clone(), el.el.clone());
+                    let path = at.as_ref().map(|at| at.shown().to_owned());
+                    // As the page shows it, not as the source has it.
+                    let shown = move || {
+                        let i = ctx.tools.inspected.get_untracked().filter(|i| Some(&i.el) == at.as_ref())?;
+                        let text_only = i.text_only || el.text_only;
+                        Some(Inspected { text_only, ..i })
+                    };
+                    let words = if el.text_only { T::NotByHandText } else { T::NotByHandElement };
                     view! {
                     <section class="manual-section" data-testid="manual-element" data-tag=tag.clone()>
                         <header class="manual-section-head">
                             <strong class="mono" title=path>{format!("<{tag}>")}</strong>
                         </header>
+                        {el.text_by_script.then(|| not_by_hand(ctx, words, shown))}
                         <div class="segmented small manual-tabs" role="tablist" on:keydown=move |ev| super::focus::group_keys(&ev, true) aria-label=t(T::Edit)>
                             {tab_button(Tab::Style, T::ManualTabStyle, "manual-tab-style")}
                             {tab_button(Tab::Content, T::ManualTabContent, "manual-tab-content")}
@@ -1666,9 +1752,30 @@ pub fn ManualEditPanel(ctx: StudioCtx) -> impl IntoView {
             </button>
             <span class="spacer"></span>
             <button class="btn small danger-ghost" data-testid="manual-delete"
-                disabled=move || m.busy.get() || !m.element.with(|e| matches!(e, Some(Ok(_))))
+                disabled=move || m.busy.get() || !m.whole()
                 on:click=move |_| ctx.manual_delete()>
                 {icon(Glyph::Delete)}{t(T::ManualDelete)}
+            </button>
+        </div>
+    }
+}
+
+/// `words`: why the `element` cannot be changed by hand (#692, #705), and a
+/// button that asks the AI for it, as the page shows it at the press.
+fn not_by_hand(
+    ctx: StudioCtx,
+    words: T,
+    element: impl Fn() -> Option<Inspected> + 'static,
+) -> impl IntoView {
+    view! {
+        <div class="manual-not-in-source" role="alert" data-testid="manual-not-in-source">
+            <p class="small">{t(words)}</p>
+            <button class="btn small" data-testid="manual-ask-ai" on:click=move |_| {
+                if let (Some(file), Some(i)) = (ctx.active_untracked(), element()) {
+                    ctx.ask_ai(&ask_for_element(&file, &i));
+                }
+            }>
+                {t(T::AskTheAi)}
             </button>
         </div>
     }
@@ -1704,6 +1811,8 @@ fn field(
 fn ContentTab(ctx: StudioCtx, el: Drawn) -> impl IntoView {
     let m = ctx.tools.manual;
     let kind = Kind::of(&el.tag, el.text_only);
+    // Not one a script changes: the page would not show what is typed.
+    let by_hand = el.text_only && !el.text_by_script;
     let upload = NodeRef::<leptos::html::Input>::new();
     let picked = move |_| {
         let Some(input) = upload.get() else { return };
@@ -1714,9 +1823,11 @@ fn ContentTab(ctx: StudioCtx, el: Drawn) -> impl IntoView {
         }
     };
     let body = match kind {
-        Kind::Text => field(T::ManualText, m.text, "manual-text", Some(4)).into_any(),
+        Kind::Text => by_hand
+            .then(|| field(T::ManualText, m.text, "manual-text", Some(4)))
+            .into_any(),
         Kind::Link => view! {
-            {el.text_only.then(|| field(T::ManualText, m.text, "manual-text", Some(2)))}
+            {by_hand.then(|| field(T::ManualText, m.text, "manual-text", Some(2)))}
             {field(T::ManualHref, m.href, "manual-href", None)}
         }
         .into_any(),
@@ -1735,7 +1846,7 @@ fn ContentTab(ctx: StudioCtx, el: Drawn) -> impl IntoView {
     view! {
         <div class="manual-tab" role="tabpanel">
             {body}
-            {(kind != Kind::Container).then(|| view! {
+            {(kind != Kind::Container && (kind != Kind::Text || by_hand)).then(|| view! {
                 <div class="row end">
                     <button class="btn small primary" data-testid="manual-apply-content" disabled=move || m.busy.get() || m.doubt.get()
                         on:click=move |_| ctx.manual_save_content()>
@@ -1756,7 +1867,7 @@ fn StyleTab(ctx: StudioCtx) -> impl IntoView {
         let i = tools
             .inspected
             .get()
-            .filter(|i| i.selector == sel && !i.missing)?;
+            .filter(|i| i.el == sel && !i.missing)?;
         Some(
             STYLE_PROPS
                 .into_iter()
@@ -1871,7 +1982,7 @@ fn HtmlTab(ctx: StudioCtx) -> impl IntoView {
                     prop:value=move || m.html.get() on:input=live(move |ev| m.html.set(event_target_value(&ev)))></textarea>
             </label>
             <div class="row end">
-                <button class="btn small primary" data-testid="manual-apply-html" disabled=move || m.busy.get() || m.doubt.get()
+                <button class="btn small primary" data-testid="manual-apply-html" disabled=move || m.busy.get() || m.doubt.get() || !m.whole()
                     on:click=move |_| ctx.manual_save_html()>
                     {t(T::ManualApply)}
                 </button>
@@ -1883,6 +1994,11 @@ fn HtmlTab(ctx: StudioCtx) -> impl IntoView {
 #[cfg(test)]
 mod forget_tests {
     use super::*;
+
+    fn named(selector: &str) -> ElementName {
+        ElementName::of_source(selector)
+    }
+
     use od_contracts::SourceElementResponse;
 
     fn lead() -> SourceElementResponse {
@@ -1892,6 +2008,7 @@ mod forget_tests {
             outer_html: "<p class=\"lead\">was</p>".to_owned(),
             text: "was".to_owned(),
             text_only: true,
+            text_by_script: false,
             place: None,
         }
     }
@@ -1900,7 +2017,7 @@ mod forget_tests {
     /// its text field.
     fn picked(m: Manual, typed: &str) {
         let el = lead();
-        m.selected.set(Some("p.lead".to_owned()));
+        m.selected.set(Some(named("p.lead")));
         m.book.update_value(|book| {
             book.read(&mm::Drafts::of(&el), &el, false);
         });
@@ -1916,20 +2033,20 @@ mod forget_tests {
         use super::{QUOTE_CHARS, ask_for_element, ask_for_text};
         use crate::preview_bridge::Inspected;
         assert_eq!(
-            ask_for_text("a.html", "Lotus\n  tea", None),
+            ask_for_text("a.html", "Lotus\n  tea", None, None),
             "In a.html, change the text “Lotus tea” to: "
         );
         assert_eq!(
-            ask_for_text("a.html", "Lotus", Some(" Rose ")),
+            ask_for_text("a.html", "Lotus", Some(" Rose "), None),
             "In a.html, change the text “Lotus” to “Rose”."
         );
-        let long = ask_for_text("a.html", &"é".repeat(QUOTE_CHARS + 1), None);
+        let long = ask_for_text("a.html", &"é".repeat(QUOTE_CHARS + 1), None, None);
         assert!(
             long.contains(&format!("{}…”", "é".repeat(QUOTE_CHARS))),
             "{long}"
         );
         let mut i = Inspected {
-            selector: "html > img".into(),
+            el: named("html > img"),
             tag: "img".into(),
             ..Inspected::default()
         };
@@ -1947,6 +2064,43 @@ mod forget_tests {
         assert_eq!(
             ask_for_element("a.html", &i),
             "In a.html, change the text “Lotus Jasmine” to: "
+        );
+    }
+
+    /// #707: of several that read the same, the request says which one.
+    #[test]
+    fn a_request_to_the_ai_tells_elements_that_read_the_same_apart() {
+        use super::{ask_for_element, ask_for_text};
+        use crate::preview_bridge::{Alike, Inspected};
+        let buy = |n, near: &str| Inspected {
+            text: "Buy".into(),
+            text_only: true,
+            alike: Some(Alike {
+                n,
+                of: 2,
+                near: near.into(),
+            }),
+            ..Inspected::default()
+        };
+        assert_eq!(
+            ask_for_element("a.html", &buy(2, " Jasmine\n tea")),
+            "2 elements on the page read the same. I mean number 2, near “Jasmine tea”. \
+             In a.html, change the text “Buy” to: "
+        );
+        assert_eq!(
+            ask_for_text("a.html", "Buy", Some("Get"), buy(1, "").alike.as_ref()),
+            "2 elements on the page read the same. I mean number 1. \
+             In a.html, change the text “Buy” to “Get”."
+        );
+        // One that a script made: its path, without the mark.
+        let shot = Inspected {
+            el: named("html > img:nth-of-type(2):not([data-od-made])"),
+            tag: "img".into(),
+            ..Inspected::default()
+        };
+        assert_eq!(
+            ask_for_element("a.html", &shot),
+            "In a.html, change this element (<img> html > img:nth-of-type(2)): "
         );
     }
 
@@ -1969,7 +2123,7 @@ mod forget_tests {
             );
             m.forget(Some("b.html"), Some("a.html"));
             assert_eq!(m.text.get_untracked(), "Typed not applied");
-            assert_eq!(m.selected.get_untracked().as_deref(), Some("p.lead"));
+            assert_eq!(m.selected.get_untracked(), Some(named("p.lead")));
             assert_eq!(m.tab.get_untracked(), Tab::Html);
             assert!(m.unapplied(), "still to apply, on a.html");
             assert_eq!(m.unapplied_files(Some("a.html")), ["a.html"]);
@@ -1984,13 +2138,13 @@ mod forget_tests {
         let owner = Owner::new();
         owner.with(|| {
             let m = Manual::new();
-            m.selected.set(Some("div:nth-of-type(1)".to_owned()));
+            m.selected.set(Some(named("div:nth-of-type(1)")));
             m.found_text.set_value(Some("49 USD".to_owned()));
             assert!(m.found_answered(true));
             assert!(m.selected.get_untracked().is_none());
             assert!(m.found_text.get_value().is_none());
 
-            m.selected.set(Some("div:nth-of-type(2)".to_owned()));
+            m.selected.set(Some(named("div:nth-of-type(2)")));
             m.found_text.set_value(Some("49 USD".to_owned()));
             assert!(!m.found_answered(false), "it holds the match");
             assert!(m.found_text.get_value().is_none(), "asked once");
@@ -1999,8 +2153,8 @@ mod forget_tests {
                 "an edit took it away: missing as usual"
             );
             assert_eq!(
-                m.selected.get_untracked().as_deref(),
-                Some("div:nth-of-type(2)")
+                m.selected.get_untracked(),
+                Some(named("div:nth-of-type(2)"))
             );
 
             m.found_text.set_value(Some("x".to_owned()));
@@ -2068,7 +2222,7 @@ mod forget_tests {
             m.forget(Some("a.html"), Some("b.html"));
             // b.html's own element, typed too.
             picked(m, "On b");
-            m.written("a.html", false, "p.lead", mm::Part::Content, &sent);
+            m.written("a.html", false, &named("p.lead"), mm::Part::Content, &sent);
             assert!(m.unapplied(), "b.html's text is still not applied");
             assert_eq!(
                 m.unapplied_files(Some("b.html")),
@@ -2086,7 +2240,7 @@ mod forget_tests {
             picked(m, "Typed");
             m.forget(Some("a.html"), Some("b.html"));
             let src = Some("assets/new.png".to_owned());
-            let now = m.take_upload("a.html", Some("b.html"), "p.lead", src);
+            let now = m.take_upload("a.html", Some("b.html"), &named("p.lead"), src);
             assert!(!now, "nothing applied to b.html");
             assert_eq!(m.src.get_untracked(), "", "b.html's field untouched");
             m.forget(Some("b.html"), Some("a.html"));
@@ -2096,7 +2250,7 @@ mod forget_tests {
 
     /// `m` with `selector` picked, as a click on it does, and read.
     fn pick_read(m: Manual, selector: &str) {
-        m.pick(Some("a.html"), selector);
+        m.pick(Some("a.html"), &named(selector));
         let el = lead();
         m.fill(&el);
         m.element.set(Some(Ok(el)));
@@ -2116,7 +2270,7 @@ mod forget_tests {
             assert_eq!(m.text.get_untracked(), "was", "p shows its own text");
             assert_eq!(
                 m.others_unapplied("a.html"),
-                [("h1".to_owned(), "p".to_owned())]
+                [(named("h1"), "p".to_owned())]
             );
             m.attrs.set("{\"id\": \"x\"}".to_owned());
             assert_eq!(m.unapplied_files(Some("a.html")), ["a.html"], "listed once");
@@ -2129,7 +2283,7 @@ mod forget_tests {
                 attrs: "{\"id\": \"x\"}".to_owned(),
                 ..mm::Drafts::of(&lead())
             };
-            m.written("a.html", true, "p", mm::Part::Attributes, &sent);
+            m.written("a.html", true, &named("p"), mm::Part::Attributes, &sent);
             assert!(m.others_unapplied("a.html").is_empty());
             assert!(m.unapplied(), "h1's is not");
             // Esc: none picked, h1's change kept.
@@ -2139,7 +2293,7 @@ mod forget_tests {
             m.bring_back_last(Some("a.html"));
             assert_eq!(m.text.get_untracked(), "Title typed");
             m.put_aside(Some("a.html"));
-            m.drop_element("a.html", "h1");
+            m.drop_element("a.html", &named("h1"));
             assert!(m.unapplied_files(Some("a.html")).is_empty(), "let go");
         });
     }
@@ -2161,10 +2315,10 @@ mod forget_tests {
             other.outer_html = "<p>was</p>".to_owned();
             m.fill(&other);
             assert!(m.doubt.get_untracked());
-            m.retext("a.html", true, "p.lead", "was", "retyped");
+            m.retext("a.html", true, &named("p.lead"), "was", "retyped");
             assert!(m.doubt.get_untracked());
             assert_eq!(m.text.get_untracked(), "was", "not the other's text");
-            m.retext("b.html", false, "p.lead", "was", "retyped");
+            m.retext("b.html", false, &named("p.lead"), "was", "retyped");
             assert_eq!(m.text.get_untracked(), "was");
         });
     }
@@ -2195,13 +2349,38 @@ mod forget_tests {
             for (src, kept) in [(Some("new.png".to_owned()), 1), (None, 0)] {
                 m.forget(None, None);
                 pick_read(m, "img");
-                m.uploading.set_value(Some("img".to_owned()));
+                m.uploading.set_value(Some(named("img")));
                 pick_read(m, "p");
-                assert!(!m.take_upload("a.html", Some("a.html"), "img", src));
+                assert!(!m.take_upload("a.html", Some("a.html"), &named("img"), src));
                 assert_eq!(m.src.get_untracked(), "", "p has none of it");
                 assert_eq!(m.others_unapplied("a.html").len(), kept);
                 m.drop_gone(|_| false);
             }
+        });
+    }
+
+    /// #704: a script drew the element again: a press on it finds what was
+    /// typed for it, in the fields or kept, and it goes by its new selector.
+    #[test]
+    fn an_element_drawn_again_keeps_the_change_typed_for_it() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let m = Manual::new();
+            pick_read(m, "p");
+            m.text.set("Typed".to_owned());
+            let again: ElementName = serde_json::from_value(
+                serde_json::json!({ "selector": "p:not([data-od-remade])", "element": "p" }),
+            )
+            .unwrap();
+            assert!(m.in_fields(true, &again), "still in the fields");
+            m.pick(Some("a.html"), &named("h1"));
+            assert_eq!(m.others_unapplied("a.html").len(), 1);
+            m.pick(Some("a.html"), &again);
+            assert_eq!(m.text.get_untracked(), "Typed", "back with it");
+            let picked = m.selected.get_untracked().unwrap();
+            assert_eq!(picked.to_send(), again.to_send());
+            m.name_again(&named("h1"));
+            assert_eq!(m.selected.get_untracked(), Some(again), "another's name");
         });
     }
 }

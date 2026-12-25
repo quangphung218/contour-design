@@ -33,16 +33,16 @@ async fn source_element(
             .map_err(|_| ApiErr::bad_request("HTML file is not valid UTF-8"))?;
         // A path of another page than this file: nothing says the element
         // was not in the source that page shows.
-        let other_page = req
-            .page
-            .is_some_and(|page| page != crate::cas::tag_of(&bytes));
+        let page = req.page.map(|page| page == crate::cas::tag_of(&bytes));
+        let other_page = page == Some(false);
         let mut element = read_element(
             html,
             &req.selector,
             req.expect_tag.as_deref(),
             req.expect_text.as_deref(),
+            page == Some(true),
         )
-        .map_err(|e| element_err(e, other_page))?;
+        .map_err(|e| element_err(e, other_page, page == Some(true)))?;
         if other_page {
             element.place = None;
         }

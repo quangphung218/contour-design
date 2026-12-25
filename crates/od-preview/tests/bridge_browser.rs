@@ -1972,7 +1972,7 @@ async fn inspect_prints_survive_scripts(h: &Harness) {
         .await;
     assert_eq!(
         skipped["items"],
-        json!([{ "selector": div2, "prop": "color" }]),
+        json!([{ "selector": div2, "element": div2, "prop": "color" }]),
         "{skipped}"
     );
     let since = h.msg_count().await;

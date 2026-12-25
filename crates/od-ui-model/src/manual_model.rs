@@ -3,10 +3,9 @@
 //! image's `src` relative to the page, and the undo/redo history of the
 //! versions each edit wrote.
 
+use crate::element_name::{ElementName, Moved};
 use crate::i18n::{T, t, tf};
-use od_contracts::{
-    ElementPlace, FollowedPlace, SourceAttribute, SourceEdit, SourceElementResponse,
-};
+use od_contracts::{ElementPlace, SourceAttribute, SourceEdit, SourceElementResponse};
 use std::collections::BTreeMap;
 
 /// What the Content tab offers for the selected element.
@@ -124,7 +123,7 @@ pub struct Step {
     /// so the styles tried around them are told what they go with.
     pub texts: Vec<TextStep>,
     /// Where it left the elements other changes were kept for then.
-    pub followed: Vec<FollowedPlace>,
+    pub followed: Vec<Moved>,
     /// What it wrote, if that moved no element: the daemon tells by it
     /// where an undo or a redo leaves the elements held by then.
     pub edits: Vec<SourceEdit>,
@@ -134,7 +133,7 @@ impl Step {
     /// What its undo, or its redo, does to those places: the file is then
     /// byte for byte what it was before the step, or after it.
     #[must_use]
-    pub fn moves(&self, undo: bool) -> Vec<FollowedPlace> {
+    pub fn moves(&self, undo: bool) -> Vec<Moved> {
         let mut out = self.followed.clone();
         if undo {
             for f in &mut out {
@@ -145,21 +144,18 @@ impl Step {
     }
 }
 
-/// A write of the app left the element of `selector`, held at `place`,
-/// where `moves` says.
-pub fn follow_place(moves: &[FollowedPlace], selector: &str, place: &mut Option<ElementPlace>) {
-    let to = moves
-        .iter()
-        .find(|f| f.selector == selector && Some(f.was) == *place);
-    if let Some(f) = to {
-        *place = Some(f.now);
+/// A write of the app left `el`, held at `place`, where `moves` says.
+pub fn follow_place(moves: &[Moved], el: &ElementName, place: &mut Option<ElementPlace>) {
+    let to = moves.iter().find(|m| m.el == *el && Some(m.was) == *place);
+    if let Some(m) = to {
+        *place = Some(m.now);
     }
 }
 
 /// An element's text before and after a [`Step`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextStep {
-    pub selector: String,
+    pub el: ElementName,
     pub before: String,
     pub after: String,
 }
@@ -416,10 +412,10 @@ impl DraftBook {
         self.ident.place
     }
 
-    /// The app wrote the file: the element of `selector` is where `moves`
+    /// The app wrote the file: the element, `el`, is where `moves`
     /// says ([`follow_place`]).
-    pub fn follow(&mut self, moves: &[FollowedPlace], selector: &str) {
-        follow_place(moves, selector, &mut self.ident.place);
+    pub fn follow(&mut self, moves: &[Moved], el: &ElementName) {
+        follow_place(moves, el, &mut self.ident.place);
     }
 
     /// The tag of the element last read.
@@ -598,6 +594,7 @@ mod tests {
             outer_html: "<p>Fresh</p>".into(),
             text: "Fresh".into(),
             text_only: true,
+            text_by_script: false,
             place: None,
         }
     }
@@ -640,6 +637,7 @@ mod tests {
             outer_html: html.into(),
             text: text.into(),
             text_only: true,
+            text_by_script: false,
             place: None,
         }
     }
@@ -906,6 +904,7 @@ mod tests {
             outer_html: format!("<{tag} {attrs:?}>{text}</{tag}>"),
             text: text.into(),
             text_only: true,
+            text_by_script: false,
             place: None,
         };
         let book = |el: &SourceElementResponse| {
@@ -968,6 +967,7 @@ mod tests {
             outer_html: format!("<a {attrs:?}>{text}</a>"),
             text: text.into(),
             text_only: true,
+            text_by_script: false,
             ..SourceElementResponse::default()
         };
         let old = el(&[("href", "a.html")], "Old");
@@ -1009,6 +1009,7 @@ mod tests {
             tag: "p".into(),
             text: "Old".into(),
             text_only: true,
+            text_by_script: false,
             ..element("x", None)
         };
         let mut book = DraftBook::default();
@@ -1043,27 +1044,28 @@ mod tests {
             before,
             after: 2,
         };
+        let p = ElementName::of_source("p");
         let step = Step {
             label: String::new(),
             before: "v1".into(),
             after: "v2".into(),
             texts: Vec::new(),
-            followed: vec![FollowedPlace {
-                selector: "p".into(),
+            followed: vec![Moved {
+                el: p.clone(),
                 was: at(1, false),
                 now: at(9, true),
             }],
             edits: Vec::new(),
         };
         let mut place = Some(at(1, false));
-        follow_place(&step.moves(false), "a", &mut place);
+        follow_place(&step.moves(false), &ElementName::of_source("a"), &mut place);
         assert_eq!(place, Some(at(1, false)), "another element's");
-        follow_place(&step.moves(false), "p", &mut place);
+        follow_place(&step.moves(false), &p, &mut place);
         assert_eq!(place, Some(at(9, true)));
-        follow_place(&step.moves(true), "p", &mut place);
+        follow_place(&step.moves(true), &p, &mut place);
         assert_eq!(place, Some(at(1, true)), "told by its place for good");
         let mut other = Some(at(5, true));
-        follow_place(&step.moves(false), "p", &mut other);
+        follow_place(&step.moves(false), &p, &mut other);
         assert_eq!(other, Some(at(5, true)), "held at another place");
     }
 }

@@ -2074,6 +2074,9 @@ messages! {
     AskAiText => "In {0}, change the text “{1}” to:", "Trong {0}, đổi chữ “{1}” thành:";
     AskAiTextTo => "In {0}, change the text “{1}” to “{2}”.", "Trong {0}, đổi chữ “{1}” thành “{2}”.";
     AskAiElement => "In {0}, change this element ({1}):", "Trong {0}, sửa phần tử này ({1}):";
+    // Before the request, when others on the page read the same (#707): {0} of {1}, near the text {2}.
+    AskAiWhich => "{1} elements on the page read the same. I mean number {0}.", "Trên trang có {1} phần tử giống nhau. Ý tôi là cái thứ {0}.";
+    AskAiWhichNear => "{1} elements on the page read the same. I mean number {0}, near “{2}”.", "Trên trang có {1} phần tử giống nhau. Ý tôi là cái thứ {0}, gần “{2}”.";
     // The 14 properties of the Style tab by their plain names (#696).
     PropColor => "Text colour", "Màu chữ";
     PropBackground => "Background", "Nền";

@@ -54,7 +54,7 @@ Priority levels:
 | Deck viewer | Thumbnail rail, prev/next/first/last via keys, present mode (Esc exits), speaker notes | `components/DeckThumbnailRail.tsx`, `runtime/slide-nav.ts`, `runtime/speaker-notes.ts` [S] | P0 for navigation, P1 for thumbnails, present and notes |
 | Comments on preview | Enable comment mode, hover or click an element, pin a note. Notes are sent with the next turn as context | `runtime/comment-bridge.ts`, `routes/project/comments.ts` [S] | P1 |
 | Edit style | In edit mode, click an element and edit its style live (set, reset, extract, write several at once) | `runtime/srcdoc.ts` (`od:inspect-*`) [S] | P2 |
-| Direct text editing | In edit mode, double-click a text in the preview and type; written back to source. A text that the source does not have (a script makes it) is not typed in: the panel says so at the first click (#692) | `edit-mode/bridge.ts`, `edit-mode/source-patches.ts` [S] | P2 |
+| Direct text editing | In edit mode, double-click a text in the preview and type; written back to source. A text that a script makes or changes is not typed in: the panel says so at the first click and offers to ask the AI (#692, #705) | `edit-mode/bridge.ts`, `edit-mode/source-patches.ts` [S] | P2 |
 | Tweaks panel | The artifact declares its own parameter panel; the host shows it | `design-templates/tweaks/`, `srcdoc.ts` (`od:tweaks-*`) [S] | P2 |
 | Palette swap | Quickly swap the preview palette among 5 presets | `srcdoc.ts` (palette bridge) [S] | P2 |
 | Annotation drawing | Draw over the preview and send a screenshot to the agent | `components/PreviewDrawOverlay.tsx` [S] | P2 |

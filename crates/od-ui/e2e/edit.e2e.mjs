@@ -15,6 +15,10 @@
 // - a text a script of the page makes says so at the first click and is not
 //   typed in; one typed before that was known is kept, with no Try again
 //   (#692); the 14 properties have plain names (#696);
+// - whatever a script does to the page (puts in, copies, sorts, takes out,
+//   wraps, rewrites), the element written is the one pressed, or none and the
+//   panel says so (#704, #705); a request to the AI tells equal texts apart
+//   (#707);
 // - the swatch shows the colour of the page, however it is written (#709);
 // - in the smallest window the panel lies beside the page, and no text of it
 //   is cut (vi, en), light and dark.
@@ -101,6 +105,29 @@ setTimeout(function () {
   document.getElementById('root').appendChild(b);
 }, 50);
 </script></body></html>`;
+/** Three cards alike but for their name, and a script that changes the page. */
+const SHELF = (script, head = '') => `<!doctype html><html><head><meta charset="utf-8">${head}<style>
+body{font:18px system-ui;margin:16px;background:#fff;color:#111}#list{display:flex;flex-wrap:wrap;gap:8px}
+.card{width:150px;padding:8px;border:1px solid #ccc}h3{margin:4px 0}img{display:block;background:#ddd}
+</style></head><body><h1 id="shop">Shop</h1><div id="list">
+${[1, 2, 3].map((n) => `<div class="card" id="c${n}"><h3>Tea ${n}</h3><button>Buy</button><img src="cup.png" alt="Cup" width="40" height="30"></div>`).join('\n')}
+</div><script>var list = document.getElementById('list');${script}</script></body></html>`;
+/** What scripts do to a page. `gone`: what cannot be written by hand. */
+const SCRIPTS = {
+  none: { js: '' },
+  before: { js: `list.insertAdjacentHTML('afterbegin', '<div class="card"><h3>New</h3><button>Buy</button><img src="cup.png" alt="Cup" width="40" height="30"></div>');` },
+  copy: { js: `var a = list.firstElementChild.cloneNode(true), z = list.lastElementChild.cloneNode(true);
+[a, z].forEach(function (c) { c.removeAttribute('id'); c.classList.add('copy'); }); list.append(a); list.prepend(z);` },
+  order: { js: '[].slice.call(list.children).reverse().forEach(function (c) { list.append(c); });' },
+  remove: { js: 'list.firstElementChild.remove();' },
+  wrap: { js: `[].slice.call(list.children).forEach(function (c) { var w = document.createElement('div'); w.className = 'wrap'; c.replaceWith(w); w.append(c); });` },
+  text: { js: `list.querySelectorAll('button').forEach(function (b) { b.textContent = 'Mua'; });`, gone: ['text'] },
+  tag: { js: `list.querySelectorAll('button').forEach(function (b) { var a = document.createElement('a'); a.className = 'btn'; a.textContent = b.textContent; b.replaceWith(a); });
+list.querySelectorAll('img').forEach(function (i) { var c = document.createElement('canvas'); c.width = 40; c.height = 30; i.replaceWith(c); });`, gone: ['text', 'style', 'image'], button: '.btn', image: 'canvas' },
+  // Inside it: what is pressed is the script's.
+  inside: { js: `list.querySelectorAll('button').forEach(function (b) { b.innerHTML = '<span>Buy</span>'; });`, gone: ['text', 'style'], button: 'button span' },
+  rebuild: { js: 'list.innerHTML = list.innerHTML;', gone: ['text', 'style', 'image'] },
+};
 /** Cards alike but for their number: a price and a link in each. */
 const cards = (...list) => `<!doctype html><html><head><meta charset="utf-8"><style>body{font:18px system-ui;margin:24px;background:#fff}section{padding:12px}</style></head><body>
 ${list.map((n) => `<section class="c${n}"><h2>Card ${n}</h2><p><a href="card${n}.html">Learn more</a></p><p class="price">10 USD</p></section>`).join('\n')}
@@ -125,7 +152,7 @@ const config = (patch) => fetch(`${BASE}/api/app-config`, json(patch, 'PUT'));
 /** The panel's read of the element picked, which says whether the source has
  * it. A double-click sends one more, to note where the text typed is, and a
  * busy app may send that one first. */
-const panelRead = (request) => !!request.postDataJSON().expectTag;
+const panelRead = (request) => !request.postDataJSON().placeOnly;
 
 /** A new project open in the Studio, and what the cases do with it. */
 async function studio(browser, { width = 1440, height = 900, colorScheme = 'light' } = {}) {
@@ -236,7 +263,7 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
     /** `retype`, once the host read where the element is in the source: an
      * agent writes later than some milliseconds after a double-click. */
     retypeMarked: async (selector) => {
-      const read = page.waitForResponse((r) => /\/source-element$/.test(r.url()) && !r.request().postDataJSON().expectTag, { timeout: 2000 }).catch(() => {});
+      const read = page.waitForResponse((r) => /\/source-element$/.test(r.url()) && !panelRead(r.request()), { timeout: 2000 }).catch(() => {});
       await s.retype(selector);
       await read;
     },
@@ -1186,6 +1213,72 @@ const CASES = {
     assert.ok(await s.seenOnScreen('manual-tab-style'), 'the focus out of view');
   },
 
+  /** A text typed again before its write is done, or after it failed: the
+   * page and the source differ, and no script did that (#705). */
+  async retyped(s) {
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    const type = async (text) => {
+      await s.retype('#title');
+      await s.page.keyboard.type(text);
+      await s.page.keyboard.press('Enter');
+    };
+    const panel = () => s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request()));
+    // The write answers late, and then: done, or refused with a 500.
+    for (const [status, words] of [[200, ['One', 'Two']], [500, ['Three', 'Four']]]) {
+      const from = s.file();
+      let go;
+      const gate = new Promise((r) => { go = r; });
+      let first = true;
+      await s.page.route(/\/source-edits$/, async (route) => {
+        if (!first) return route.fallback();
+        first = false;
+        await gate;
+        return status === 200 ? route.fallback() : route.fulfill({ status, contentType: 'application/json', body: '{}' });
+      });
+      await type(words[0]);
+      await until(async () => !first, 'the first write on its way');
+      const read = panel();
+      await s.retype('#title');
+      // The panel read the page's text, which the file does not have yet.
+      await read;
+      await s.page.keyboard.type(words[1]);
+      await sleep(300);
+      assert.equal(await s.frame.locator('#title').innerText(), words[1], `${status}: the second text went`);
+      go();
+      await s.page.keyboard.press('Enter');
+      await s.has(`>${words[1]}</h1>`);
+      await s.settled();
+      assert.equal(await said.count(), 0, `${status}: said a script changed it`);
+      assert.equal(await s.id('text-edit-failed').count(), 0, `${status}: written after all`);
+      assert.notEqual(s.file(), from);
+      await s.page.unroute(/\/source-edits$/);
+    }
+    // At once, many times, nothing held.
+    for (let i = 0; i < 8; i += 1) {
+      await type(`Again ${i}`);
+      await type(`And again ${i}`);
+      await s.has(`>And again ${i}</h1>`);
+    }
+    await s.settled();
+    // A write that failed: picked and typed in again.
+    const before = s.file();
+    let fail = true;
+    await s.page.route(/\/source-edits$/, (route) => (fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.fallback()));
+    await type('Not written');
+    await s.id('text-edit-failed').getByText('Not written').waitFor();
+    const again = panel();
+    await s.frame.locator('#title').click();
+    await again;
+    await s.id('manual-style-color').waitFor();
+    assert.equal(await said.count(), 0, 'failed: said a script changed it');
+    assert.equal(s.file(), before);
+    fail = false;
+    await type('Written now');
+    await s.has('>Written now</h1>');
+    await s.id('text-edit-failed').waitFor({ state: 'detached' });
+  },
+
   /** An Undo that finds no step, as the text it waited for was refused: the
    * focus is still in the panel. */
   async nostep(s) {
@@ -1442,6 +1535,674 @@ const CASES = {
   },
 };
 
+// Every element of HTML that can stand in a body, and of SVG.
+const HTML_TAGS = 'a abbr acronym address article aside audio b bdi bdo big blockquote button canvas center cite code data datalist del details dfn dialog dir div dl dt dd em embed fieldset figcaption figure font footer form h1 h2 h3 h4 h5 h6 header hgroup hr i img input ins kbd label legend li main map mark marquee menu meter nav nobr object ol output p picture pre progress q rp rt ruby s samp search section select slot small span strike strong sub summary sup textarea time tt u ul var video wbr x-tea'.split(' ');
+const SVG_TAGS = 'a circle ellipse foreignObject g image line path polygon polyline rect svg switch text use'.split(' ');
+const VOID = /^(embed|hr|img|input|wbr)$/;
+// Those a press does not read as themselves, as before the marks: a box around
+// what is drawn, a cell for its table, one with nothing to press.
+const TAGS_OTHER = {
+  't-audio': ['not drawn'], 't-embed': ['not drawn'], 't-wbr': ['not drawn'], 't-svg-use': ['not drawn'],
+  't-svg-a': ['in-a'], 't-svg-g': ['in-g'], 't-svg-svg': ['in-svg'], 't-svg-switch': ['in-switch'],
+  't-svg-foreignObject': ['in-foreignObject', 't-svg-foreignObject'],
+  't-table': ['t-th'], 't-thead': ['t-th'], 't-tr': ['t-th'], 't-tbody': ['t-td'], 't-tfoot': ['td'],
+};
+function tagsPage() {
+  const ids = [];
+  const at = (name) => { ids.push(`t-${name}`); return `id="t-${name}" class="t"`; };
+  const html = HTML_TAGS.map((t) => (VOID.test(t) ? `<${t} ${at(t)}>` : `<${t} ${at(t)}>${t}</${t}>`));
+  const shape = 'x="0" y="0" width="200" height="20" cx="40" cy="10" r="10" rx="9" ry="9" d="M0 0H200V20H0z" points="0,0 200,0 200,20 0,20" x1="0" y1="10" x2="200" y2="10" stroke="red" stroke-width="16" href="#none"';
+  const svg = SVG_TAGS.map((t) => {
+    const inner = /^(a|g|svg|switch)$/.test(t) ? '<rect width="200" height="20" pointer-events="none"></rect>' : t === 'text' || t === 'foreignObject' ? 'Words' : '';
+    return `<svg id="in-${t}" class="t"><${t} ${at(`svg-${t}`)} ${t === 'text' ? 'x="0" y="16"' : shape}>${inner}</${t}></svg>`;
+  });
+  const table = `<table ${at('table')}><caption ${at('caption')}>c</caption><thead ${at('thead')}><tr ${at('tr')}><th ${at('th')}>h</th></tr></thead><tbody ${at('tbody')}><tr><td ${at('td')}>d</td></tr></tbody><tfoot ${at('tfoot')}><tr><td>f</td></tr></tfoot></table>`;
+  const css = '.t{display:block;width:200px;height:20px;min-height:20px;margin:4px;padding:0;overflow:hidden;position:static}table.t,table .t{display:revert;height:auto}svg .t{margin:0;pointer-events:all}';
+  return { ids, page: `<!doctype html><html><head><style>${css}</style></head><body>\n<h1 id="home" style="position:fixed;top:0;right:0;margin:0">Home</h1>\n${html.join('\n')}\n${table}\n${svg.join('\n')}\n</body></html>` };
+}
+
+Object.assign(CASES, {
+  /** Whatever a script does (#704, #705): the text, the style and the image
+   * written are those of the card pressed, or nothing is; then Undo. */
+  async scripts(s) {
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    for (const [kind, { js, gone = [], button = 'button', image: img = 'img' }] of Object.entries(SCRIPTS)) {
+      const page = SHELF(js);
+      s.write('index.html', page);
+      await s.settled();
+      // The second card of the source, wherever the page has it now.
+      const card = (what) => s.frame.locator('.card:not(.copy)', { hasText: 'Tea 2' }).locator(what);
+      const second = (from, to) => page.replace(/(id="c2">.*)/, (row) => row.replace(from, to));
+      const wrote = (want, what) => until(async () => s.file() === want || s.file().match(/<div id="list">[^]*?<\/div><script>/)[0], `${kind}: ${what}`);
+      const refused = async (what) => {
+        await said.waitFor();
+        assert.equal(s.file(), page, `${kind}: ${what} written`);
+        return 'refused, Ask the AI';
+      };
+      const undo = async (what) => {
+        await s.settled();
+        await s.id('manual-undo').click();
+        await wrote(page, `${what} undone`);
+        await s.settled();
+      };
+      const out = {};
+      // Text.
+      if (gone.includes('text')) {
+        await card(button).click();
+        out.text = await refused('the text');
+        await card(button).dblclick();
+        await sleep(250);
+        assert.equal(await s.frame.locator('[contenteditable]').count(), 0, `${kind}: typed in`);
+      } else {
+        await card(button).dblclick();
+        await s.frame.locator('button[contenteditable]').waitFor();
+        await s.page.keyboard.type('Order');
+        await s.page.keyboard.press('Enter');
+        await wrote(second('>Buy<', '>Order<'), 'the text of the second card');
+        await undo('the text');
+        out.text = 'right, Undo';
+      }
+      // Style.
+      await card(button).click();
+      if (gone.includes('style')) {
+        out.style = await refused('the style');
+        assert.equal(await s.id('manual-element').count(), 0, `${kind}: fields`);
+      } else {
+        await s.picked('button');
+        await s.style('color', 'rgb(1, 2, 3)');
+        await until(async () => (await card(button).evaluate((e) => getComputedStyle(e).color)) === 'rgb(1, 2, 3)', `${kind}: the style tried on the card pressed`);
+        await s.id('manual-apply-style').click();
+        await wrote(second('<button>', '<button style="color: rgb(1, 2, 3)">'), 'the style of the second card');
+        await undo('the style');
+        out.style = 'right, Undo';
+      }
+      // Image.
+      await card(img).click();
+      if (gone.includes('image')) {
+        out.image = await refused('the image');
+      } else {
+        await s.picked('img');
+        await s.id('manual-tab-content').click();
+        await s.id('manual-src').fill('mug.png');
+        await s.id('manual-apply-content').click();
+        await wrote(second('cup.png', 'mug.png'), 'the image of the second card');
+        await undo('the image');
+        out.image = 'right, Undo';
+      }
+      if (kind === 'copy') {
+        // The copy of card 3 stands where the source has card 1.
+        for (const what of ['button', 'img']) {
+          await s.frame.locator('.copy').first().locator(what).click();
+          await refused(`the ${what} of a copy`);
+          assert.equal(await s.id('manual-element').count(), 0, 'fields for a copy');
+        }
+        out.copy = 'refused, Ask the AI';
+      }
+      if (kind === 'rebuild') {
+        // A name alone of its kind can be no other.
+        await card('h3').dblclick();
+        await s.frame.locator('h3[contenteditable]').waitFor();
+        await s.page.keyboard.type('Oolong');
+        await s.page.keyboard.press('Enter');
+        await wrote(second('>Tea 2<', '>Oolong<'), 'the name of the second card');
+        out.alone = 'right';
+      }
+      log(`  ${kind}: ${JSON.stringify(out)}`);
+    }
+  },
+
+  /** The marks on the source are off before any script of the page looks,
+   * however it runs, and a copy it makes is a copy. */
+  async unmarked(s) {
+    const look = (name) => `;(window.__saw = window.__saw || []).push('${name}' + document.querySelectorAll('[data-od-n],[data-od-marks]').length);`;
+    s.write('late.js', look('defer'));
+    const page = SHELF(`${look('inline')}
+document.write('<div class="card"><h3>Written</h3></div>');
+var t = document.getElementById('row').content.firstElementChild.cloneNode(true); list.prepend(t);`,
+    `<script>${look('head')}
+customElements.define('x-tea', class extends HTMLElement { connectedCallback() { ${look('element')} } });
+document.addEventListener('readystatechange', function () { ${look('ready')} });
+document.addEventListener('DOMContentLoaded', function () { ${look('loaded')} var c = list.children[1].cloneNode(true); c.id = 'late'; list.prepend(c); });
+</script><script src="late.js" defer></script><script type="module">${look('module')}</script>`)
+      .replace('<h1', '<template id="row"><div class="card row"><h3>Tea 0</h3><button>Buy</button></div></template><x-tea><b>One</b></x-tea><p><b>Bold</p><i id="after">After</i> and on</b><h1');
+    s.write('index.html', page);
+    await s.frame.locator('#late').waitFor();
+    await s.settled();
+    const saw = await s.frame.locator('body').evaluate(() => window.__saw);
+    // An element the page defines runs as the parser makes it: it can see its
+    // own number, and no other.
+    assert.ok(saw.includes('element1') || saw.includes('element0'), `element: ${saw}`);
+    for (const name of ['head', 'inline', 'ready', 'loaded', 'defer', 'module']) {
+      assert.ok(saw.includes(`${name}0`), `${name} saw a mark, or did not run: ${saw}`);
+    }
+    assert.ok(saw.every((x) => /[a-z]0$|^element1$/.test(x)), `a mark was seen: ${saw}`);
+    assert.equal(await s.frame.locator('[data-od-n]').count(), 0, 'a mark is left');
+    await s.edit();
+    for (const [made, tag] of [['#late', 'button'], ['.row', 'button']]) {
+      await s.frame.locator(`${made} ${tag}`).click();
+      await s.id('manual-not-in-source').waitFor();
+      await s.pick('#shop', 'h1');
+    }
+    await s.retype('#c1 button');
+    await s.page.keyboard.type('First');
+    await s.page.keyboard.press('Enter');
+    await s.has('<h3>Tea 1</h3><button>First</button>');
+    const first = page.replace('<h3>Tea 1</h3><button>Buy<', '<h3>Tea 1</h3><button>First<');
+    assert.equal(s.file(), first);
+    // The parser puts a second `<b>` around what follows a tag left open.
+    await s.settled();
+    const twice = s.frame.locator('b:has(#after)');
+    const { width, height } = await twice.boundingBox();
+    await twice.click({ position: { x: width - 4, y: height / 2 } });
+    await s.id('manual-not-in-source').waitFor();
+    await s.retype('#after');
+    await s.page.keyboard.type('Then');
+    await s.page.keyboard.press('Enter');
+    await until(async () => s.file() === first.replace('>After<', '>Then<') || s.file(), 'the text in a tag that the parser made twice');
+  },
+
+  /** A page with no script, where the browser ends a tag that the source
+   * leaves open: the element pressed is the one written. */
+  async unclosed(s) {
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    const show = async (body) => {
+      const page = `<!doctype html><html><body>\n${body}\n</body></html>`;
+      s.write('index.html', page);
+      await s.frame.locator('#y').waitFor();
+      await s.settled();
+      return page;
+    };
+    const wrote = (want, what) => until(async () => s.file() === want || s.file(), what);
+    // The browser ends the `<p>` at the `<div>`, also with two alike.
+    for (const [x, y] of [['Badge', 'Card'], ['Buy', 'Buy']]) {
+      const page = await show(`<h4 id="n">${x} ${y}</h4><p id="p">Lead <div id="x">${x}</div></p><div id="y">${y}</div>`);
+      await s.frame.locator('#n', { hasText: `${x} ${y}` }).waitFor();
+      await s.pick('#x', 'div');
+      await s.style('color', 'rgb(1, 2, 3)');
+      await until(async () => (await s.css('#x', 'color')) === 'rgb(1, 2, 3)', 'tried on the one pressed');
+      await s.id('manual-apply-style').click();
+      const styled = page.replace('<div id="x">', '<div id="x" style="color: rgb(1, 2, 3)">');
+      await wrote(styled, `${x}: the style of the one pressed`);
+      await s.settled();
+      await s.retype('#x');
+      await s.page.keyboard.type('New');
+      await s.page.keyboard.press('Enter');
+      const typed = styled.replace(`>${x}</div></p>`, '>New</div></p>');
+      await wrote(typed, `${x}: the text of the one pressed`);
+      await s.settled();
+      // The source has the `<div>` in this one, and the page does not: its
+      // start tag is written, and what is in it is left.
+      await s.pick('#p', 'p');
+      await said.waitFor();
+      assert.ok(await s.id('manual-delete').isDisabled(), 'Delete would take more than the page shows');
+      await s.id('manual-tab-html').click();
+      assert.ok(await s.id('manual-apply-html').isDisabled(), 'the HTML would');
+      await s.id('manual-tab-style').click();
+      await s.style('color', 'rgb(4, 5, 6)');
+      await s.id('manual-apply-style').click();
+      await wrote(typed.replace('<p id="p">', '<p id="p" style="color: rgb(4, 5, 6)">'), `${x}: the style of the paragraph`);
+      await s.settled();
+    }
+    const list = await show('<p>Lead <ul id="x"><li>one</li><li>1</li></ul></p><p>Next</p><ul id="y"><li>two</li><li>2</li></ul>');
+    await s.frame.locator('#x li').first().click();
+    await s.picked('li');
+    await until(async () => !(await s.id('manual-delete').isDisabled()), 'Delete');
+    await s.id('manual-delete').click();
+    await wrote(list.replace('<li>one</li>', ''), 'the item pressed is taken out');
+    await s.settled();
+    // The browser makes the `<tbody>`.
+    const table = await show('<table id="y"><tr><td>Tea</td><td>10</td></tr><tr><td>Cake</td><td>10</td></tr></table>');
+    await s.retype('#y tr:nth-child(2) td:nth-child(2)');
+    await s.page.keyboard.type('20');
+    await s.page.keyboard.press('Enter');
+    await wrote(table.replace('Cake</td><td>10', 'Cake</td><td>20'), 'the cell pressed');
+  },
+
+  /** An element that a script put where one of the source was (#704): it is
+   * the source's only with the same start tag, in it too. Else nothing is
+   * written: an image has no text that tells it from another. */
+  async replaced(s) {
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    const PAGES = {
+      slideshow: ['<div id="stage"><img src="tea.png" width="90" height="60"></div>', `stage.innerHTML = '<img src="cake.png" width="90" height="60">'`, '#stage img'],
+      advert: ['<div id="stage"><img src="logo.png" alt="Logo" width="90" height="60"></div>', "stage.firstChild.remove(); var i = new Image(90, 60); i.src = 'ad.png'; stage.append(i)", '#stage img'],
+      link: ['<p id="stage"><a href="tea.html">Read more</a></p>', `stage.innerHTML = '<a href="cake.html">Read more</a>'`, '#stage a'],
+      box: ['<div id="stage"><div><img src="logo.png" width="90" height="60"></div></div>', `stage.innerHTML = '<div style="padding:9px"><img src="ad.png" width="90" height="60"></div>'; stage.firstChild.removeAttribute('style'); stage.style.padding = '9px'; document.head.insertAdjacentHTML('beforeend', '<style>#stage div{padding:9px}</style>')`, '#stage div'],
+      fewer: ['<div id="stage"><p style="padding:9px"><img src="logo.png" width="90" height="60"><img src="seal.png" width="90" height="60"></p></div>', `stage.innerHTML = '<p style="padding:9px"><img src="logo.png" width="90" height="60"></p>'`, '#stage p'],
+      copy: ['<div id="stage"><p>Lotus</p></div>', 'stage.prepend(stage.firstChild.cloneNode(true))', '#stage p >> nth=0'],
+      frame: ['<div id="stage"><input value="Tea"></div>', `stage.innerHTML = '<input value="Cake">'`, '#stage input'],
+    };
+    for (const [kind, [body, js, made]] of Object.entries(PAGES)) {
+      const page = `<!doctype html><html><head></head><body><h1 id="${kind}">Shop</h1>${body}<script>${js}</script></body></html>`;
+      s.write('index.html', page);
+      await s.frame.locator(`#${kind}`).waitFor();
+      await s.settled();
+      await s.pick('h1', 'h1');
+      await s.frame.locator(made).click({ position: { x: 3, y: 3 } });
+      await said.waitFor();
+      assert.equal(await s.id('manual-element').count(), 0, `${kind}: fields of another element`);
+      assert.ok(await s.id('manual-delete').isDisabled(), `${kind}: Delete`);
+      await s.frame.locator(made).dblclick({ position: { x: 3, y: 3 } });
+      await sleep(250);
+      assert.equal(await s.frame.locator('[contenteditable]').count(), 0, `${kind}: typed in`);
+      assert.equal(s.file(), page, `${kind}: written`);
+    }
+    // Put there once the image of the source was picked: nothing is tried
+    // on the new one.
+    const page = `<!doctype html><html><body><h1 id="later">Shop</h1><div id="stage"><img src="tea.png" width="90" height="60"></div>
+<script>window.go = function () { stage.innerHTML = '<img src="cake.png" width="90" height="60">'; };</script></body></html>`;
+    s.write('index.html', page);
+    await s.frame.locator('#later').waitFor();
+    await s.settled();
+    await s.pick('#stage img', 'img');
+    await s.frame.locator('body').evaluate(() => window.go());
+    await s.style('opacity', '0.5');
+    await sleep(250);
+    assert.equal(await s.css('#stage img', 'opacity'), '1', 'tried on an element not picked');
+    assert.equal(s.writes.length, 0, 'nothing sent');
+    // One of three alike, then drawn again in another order: which one it is
+    // now cannot be told.
+    const three = `<!doctype html><html><body><h1 id="three">Shop</h1><div id="stage">${['Sen', 'Oolong', 'Green'].map((n) => `<div><h3>${n}</h3><button>Buy</button></div>`).join('')}</div>
+<script>window.go = function () { stage.innerHTML = [2, 0, 1].map(function (i) { return stage.children[i].outerHTML; }).join(''); };</script></body></html>`;
+    s.write('index.html', three);
+    await s.frame.locator('#three').waitFor();
+    await s.settled();
+    await s.pick('#stage button >> nth=1', 'button');
+    await s.frame.locator('body').evaluate(() => window.go());
+    await s.style('opacity', '0.5');
+    await sleep(250);
+    const faded = await s.frame.locator('#stage button').evaluateAll((all) => all.filter((b) => getComputedStyle(b).opacity !== '1').length);
+    assert.equal(faded, 0, 'tried on one of three alike');
+  },
+
+  /** A list with names of its own (`data-od-id`), an image and a link that a
+   * script draws again as they were: every edit goes to its element. */
+  async redrawn(s) {
+    const page = (js) => `<!doctype html><html><head><style>button{user-select:none}</style></head><body><h1>Shop</h1><div id="l">
+<p><button data-od-id="b1">Buy</button></p>
+<p><button data-od-id="b2">Buy</button></p>
+<p><button data-od-id="b3">Buy</button></p>
+<img src="tea.png" alt="Tea" width="90" height="60"><a class="more" href="tea.html">More</a>
+</div><script>window.again = function () { l.innerHTML = l.innerHTML; }; ${js}; l.dataset.done = '1';</script></body></html>`;
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    // The box moved down by what a script put before it; one more of the same
+    // reading that an agent then adds.
+    const bar = "document.body.prepend(document.createElement('div')); var o = document.getElementById('box'); o.innerHTML = o.innerHTML; o.dataset.done = '1'";
+    const moved = (more) => `<!doctype html><html><body><div><p>First</p></div><div id="box"><p>Lotus</p></div>${more}<script>${bar}</script></body></html>`;
+    s.write('index.html', moved(''));
+    await s.frame.locator('#box[data-done]').waitFor();
+    await s.settled();
+    await s.pick('#box p', 'p');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await until(async () => (await s.css('#box p', 'color')) === 'rgb(1, 2, 3)', 'tried in the box that moved');
+    s.write('index.html', moved('<div id="more"><p>Lotus</p></div>'));
+    await s.frame.locator('#more').waitFor();
+    await s.settled();
+    assert.equal(await s.css('#box p', 'color'), 'rgb(0, 0, 0)', 'put back on one of two alike');
+    assert.equal(await s.css('#more p', 'color'), 'rgb(0, 0, 0)', 'put on the other');
+    s.write('index.html', moved(''));
+    await s.frame.locator('#more').waitFor({ state: 'detached' });
+    await s.settled();
+    assert.equal(await s.id('overrides-count').count(), 0, 'the style is kept for nothing');
+    const ORDER = "var p = l.querySelectorAll('p'); l.innerHTML = [1, 2, 0].map(function (i) { return p[i].outerHTML; }).join('')";
+    for (const [kind, js] of [['in place', 'again()'], ['in another order', ORDER]]) {
+      const from = page(js);
+      s.write('index.html', from);
+      await s.frame.locator('#l[data-done]').waitFor();
+      await s.settled();
+      const b2 = '[data-od-id="b2"]';
+      const wrote = (want, what) => until(async () => s.file() === want || s.file(), `${kind}: ${what}`);
+      const undone = async (what) => {
+        await s.settled();
+        await s.id('manual-undo').click();
+        await wrote(from, `${what} undone`);
+        await s.settled();
+      };
+      const now = (a, b) => { assert.ok(from.includes(a)); return from.replace(a, b); };
+      await s.retype(b2);
+      await s.page.keyboard.type('Order');
+      await s.page.keyboard.press('Enter');
+      await wrote(now('"b2">Buy', '"b2">Order'), 'the text');
+      await undone('the text');
+      await s.pick(b2, 'button');
+      await s.style('color', 'rgb(1, 2, 3)');
+      await until(async () => (await s.css(b2, 'color')) === 'rgb(1, 2, 3)', `${kind}: tried on the one pressed`);
+      // Drawn again from the page's HTML, with the style tried in it.
+      await s.frame.locator('body').evaluate(() => window.again());
+      await s.pick('h1', 'h1');
+      await s.pick(b2, 'button');
+      assert.equal(await said.count(), 0, `${kind}: the style tried made it another element`);
+      await s.id('manual-apply-style').click();
+      await wrote(now('data-od-id="b2"', 'data-od-id="b2" style="color: rgb(1, 2, 3)"'), 'the style');
+      await undone('the style');
+      await s.pick(b2, 'button');
+      await s.id('manual-tab-attributes').click();
+      await s.id('manual-attributes').fill('{"data-od-id":"b2","title":"Now"}');
+      await s.id('manual-apply-attributes').click();
+      await wrote(now('data-od-id="b2"', 'data-od-id="b2" title="Now"'), 'the attribute');
+      await undone('the attribute');
+      await s.pick(b2, 'button');
+      await until(async () => !(await s.id('manual-delete').isDisabled()), `${kind}: Delete`);
+      await s.id('manual-delete').click();
+      await wrote(now('<button data-od-id="b2">Buy</button>', ''), 'the removal');
+      await undone('the removal');
+      if (js === ORDER) continue;
+      await s.pick('#l img', 'img');
+      await s.id('manual-tab-content').click();
+      await s.id('manual-src').fill('mug.png');
+      await s.id('manual-apply-content').click();
+      await wrote(now('tea.png', 'mug.png'), 'the image');
+      await undone('the image');
+      await s.pick('.more', 'a');
+      await s.id('manual-tab-content').click();
+      await s.id('manual-href').fill('mug.html');
+      await s.id('manual-apply-content').click();
+      await wrote(now('tea.html', 'mug.html'), 'the link');
+      await undone('the link');
+    }
+    // Drawn again between two changes, one element has two selectors: the app
+    // must take them for one. By its path, and by a `data-od-id` with twins.
+    const twice = (title) => `<!doctype html><html><head><style>#l p, #l a { display: block; padding: 6px; }</style></head><body><h1>${title}</h1><div id="l">
+<p>Lotus</p><p data-od-id="t1">Tea</p><p data-od-id="t2">Tea</p><a href="tea.html">More</a><a data-od-id="a2" href="tea.html">More</a>
+</div><script>window.again = function (more) { l.innerHTML = l.innerHTML + more; };</script></body></html>`;
+    const again = (more = '') => s.frame.locator('body').evaluate((_, html) => window.again(html), more);
+    let title = 0;
+    const fresh = async () => {
+      const from = twice(`Shop ${++title}`);
+      s.write('index.html', from);
+      await s.frame.locator('h1', { hasText: `Shop ${title}` }).waitFor();
+      await s.settled();
+      return from;
+    };
+    const count = () => s.id('overrides-count').count();
+    const [RED, BLUE] = ['rgb(200, 0, 0)', 'rgb(0, 0, 200)'];
+    const tried = async (el, colour) => {
+      await s.style('color', colour);
+      await until(async () => (await s.css(el, 'color')) === colour || s.css(el, 'color'), `${el}: ${colour} tried`);
+    };
+    for (const el of ['#l p:first-child', '[data-od-id="t2"]']) {
+      // Red once drawn again, blue on the page that loaded after that.
+      await fresh();
+      await again();
+      await s.pick(el, 'p');
+      await tried(el, RED);
+      let from = await fresh();
+      await until(async () => (await s.css(el, 'color')) === RED || s.css(el, 'color'), `${el}: red put back`);
+      await s.pick('h1', 'h1');
+      await s.pick(el, 'p');
+      await tried(el, BLUE);
+      await s.id('manual-apply-style').click();
+      const blue = from.replace(el[0] === '#' ? '<p>Lotus' : '<p data-od-id="t2">', (m) => m.replace(/(<p[^>]*)>/, `$1 style="color: ${BLUE}">`));
+      await until(async () => s.file() === blue || s.file(), `${el}: the colour shown is the one written`);
+      // Two colours, the page drawn again between them: Reset all takes both.
+      // It is pressed again at once: no other element was picked meanwhile.
+      // With a copy on the page, only its new selector finds the first one.
+      await fresh();
+      await s.pick(el, 'p');
+      const own = await s.css(el, 'color');
+      await tried(el, RED);
+      await again(el[0] === '#' ? '<p>Lotus</p>' : '');
+      await s.frame.locator(el).click({ position: { x: 40, y: 8 } });
+      await tried(el, BLUE);
+      assert.equal(await count(), 1);
+      await s.id('style-reset-all').click();
+      await until(async () => (await s.css(el, 'color')) === own || s.css(el, 'color'), `${el}: as it was`);
+      assert.equal(await count(), 0, `${el}: a style is left`);
+    }
+    for (const el of ['#l a:nth-of-type(1)', '[data-od-id="a2"]']) {
+      // An address typed stays in its field, and goes to its link.
+      const from = await fresh();
+      await s.pick('h1', 'h1');
+      await s.pick(el, 'a');
+      await s.id('manual-tab-content').click();
+      await s.id('manual-href').fill('mug.html');
+      await again();
+      await s.frame.locator(el).click();
+      await s.settled();
+      assert.equal(await s.id('manual-href').inputValue(), 'mug.html', `${el}: what was typed went`);
+      assert.equal(await s.id('manual-others').count(), 0, `${el}: taken for another element`);
+      await s.id('manual-apply-content').click();
+      const at = from.indexOf(el[0] === '#' ? '<a href' : '<a data-od-id');
+      const linked = from.slice(0, at) + from.slice(at).replace('tea.html', 'mug.html');
+      await until(async () => s.file() === linked || s.file(), `${el}: the address`);
+    }
+    // Two cards of the source with one name (`data-od-id`): what is in the one
+    // is not in the other. A change of the second must not take the first's.
+    const cards = (first = '<p>Lotus', second = '<p>Rose') => `<!doctype html><html><head><style>#l p { padding: 6px; }</style></head><body><h1>Cards ${title}</h1><div id="l">
+<div class="c" data-od-id="card">${first}</p></div><div class="c" data-od-id="card">${second}</p></div>
+</div><script>l.innerHTML = l.innerHTML; l.dataset.done = '1';</script></body></html>`;
+    const [LOTUS, ROSE] = ['#l .c:nth-child(1) p', '#l .c:nth-child(2) p'];
+    const both = async () => {
+      title += 1;
+      s.write('index.html', cards());
+      await s.frame.locator('h1', { hasText: `Cards ${title}` }).waitFor();
+      await s.frame.locator('#l[data-done]').waitFor();
+      await s.settled();
+    };
+    const wrote = (want, what) => until(async () => s.file() === want || s.file(), `two of one name: ${what}`);
+    await both();
+    await s.pick(LOTUS, 'p');
+    await tried(LOTUS, RED);
+    await s.pick(ROSE, 'p');
+    await tried(ROSE, BLUE);
+    assert.equal(await s.id('overrides-count').count(), 1);
+    await s.id('manual-apply-style').click();
+    await wrote(cards(`<p style="color: ${RED}">Lotus`, `<p style="color: ${BLUE}">Rose`), 'both colours');
+    // A text that could not be written stays, whatever comes of the other.
+    let fail = true;
+    const edits = /\/source-edits$/;
+    await s.page.route(edits, (route) => (fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' }) : route.fallback()));
+    const type = async (el, text) => {
+      await s.retype(el);
+      await s.page.keyboard.type(text);
+      await s.page.keyboard.press('Enter');
+    };
+    const failed = (text) => s.id('text-edit-failed').filter({ hasText: text }).waitFor();
+    for (const second of ['fails too', 'is written']) {
+      await both();
+      fail = true;
+      await type(LOTUS, 'One');
+      await failed('One');
+      fail = second === 'fails too';
+      await type(ROSE, 'Two');
+      // Only the last text not written has a line of its own.
+      if (!fail) {
+        await wrote(cards(undefined, '<p>Two'), 'the second alone');
+        await s.settled();
+      }
+      await failed(fail ? 'Two' : 'One');
+      fail = false;
+      await s.id('text-edit-retry').click();
+      await wrote(cards('<p>One', '<p>Two'), `the first, when the second ${second}`);
+      await s.settled();
+    }
+    await s.page.unroute(edits);
+    // No mark of a script's element in what the panel shows of its path.
+    await fresh();
+    await again();
+    await s.pick('#l p:first-child', 'p');
+    assert.match(await s.id('manual-element').locator('header strong').getAttribute('title'), /p:nth-of-type\(1\)$/);
+  },
+
+  /** With no script, a press on each element reads the one it read before
+   * the source was marked (#704). */
+  async tags(s) {
+    const { page, ids } = tagsPage();
+    s.write('index.html', page);
+    await s.frame.locator('#t-a').waitFor();
+    await s.settled();
+    await s.edit();
+    const out = {};
+    for (const id of ids) {
+      const el = s.frame.locator(`#${id}`);
+      const box = await el.boundingBox().catch(() => null);
+      if (!box || box.width < 2 || box.height < 2) { out[id] = 'not drawn'; continue; }
+      await el.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+      const at = await el.boundingBox();
+      // Two presses at one place are a double-click.
+      const home = await s.frame.locator('#home').boundingBox();
+      await s.page.mouse.click(home.x + 5, home.y + 5);
+      await until(async () => (await s.id('manual-element').getAttribute('data-tag').catch(() => null)) === 'h1', 'the neutral element');
+      const answer = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request())
+        && !r.request().postDataJSON().selector.endsWith('> h1:nth-of-type(1)'), { timeout: 1500 }).catch(() => null);
+      await s.page.mouse.click(at.x + (id.startsWith('t-svg') ? at.width / 2 : Math.min(8, at.width / 2)), at.y + at.height / 2);
+      const r = await answer;
+      const got = r && (await r.json());
+      out[id] = !r ? 'no answer' : r.ok() ? got.attributes.find((a) => a.name === 'id')?.value ?? got.tag : got.code;
+    }
+    const wrong = Object.entries(out).filter(([id, got]) => !(TAGS_OTHER[id] ?? [id]).includes(got));
+    assert.deepEqual(Object.fromEntries(wrong), {}, 'read as another element, or refused');
+  },
+
+  /** A page whose script makes its elements again a moment later, as a page
+   * drawn from a `fetch` does: what reads like no other is still edited. */
+  async rebuiltlate(s) {
+    const long = 'Green tea from the hills, picked by hand. '.repeat(6).trim();
+    const page = `<!doctype html><html><body><h1 id="shop">Shop</h1><div id="box"><h2>Lotus</h2><p>${long}</p></div>
+<script>setTimeout(function () { box.innerHTML = box.innerHTML; box.dataset.done = 'made again'; }, 2500);</script></body></html>`;
+    const done = () => s.frame.locator('#box[data-done]').waitFor();
+    const colour = () => s.frame.locator('#box').evaluate((b) => `${getComputedStyle(b.querySelector('p')).color} ${b.dataset.done || 'as loaded'}`);
+    // The page there now goes, and the next one is there.
+    const old = () => s.frame.locator('body').evaluate(() => { window.__old = true; });
+    const loaded = () => until(() => s.frame.locator('#box').evaluate(() => !window.__old), 'the page loaded again');
+    s.write('index.html', page);
+    await done();
+    await s.settled();
+    await s.edit();
+    // Typed in the page.
+    await old();
+    await s.retype('#box h2');
+    await s.page.keyboard.type('Jasmine');
+    await s.page.keyboard.press('Enter');
+    const typed = page.replace('Lotus', 'Jasmine');
+    await until(async () => s.file() === typed || s.file(), 'the heading made again');
+    await loaded();
+    await done();
+    await s.settled();
+    // Picked once made again, a long text too: its style is there on the
+    // source's own paragraph, as the page loads again.
+    await s.pick('#box p', 'p');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await old();
+    const agent = typed.replace('Shop', 'Our shop');
+    s.write('index.html', agent);
+    await loaded();
+    await until(async () => (await colour()) === 'rgb(1, 2, 3) as loaded' || colour(), 'the style on the page that loaded again');
+    await done();
+    await s.settled();
+    assert.equal(await s.id('overrides-count').count(), 1, 'the style tried was dropped');
+    await old();
+    await s.id('manual-apply-style').click();
+    const styled = agent.replace('<p>Green', '<p style="color: rgb(1, 2, 3)">Green');
+    await until(async () => s.file() === styled || s.file(), 'the style of the paragraph made again');
+    // Picked before the script makes it again: still its element after.
+    await loaded();
+    await s.frame.locator('#box h2').click();
+    await s.picked('h2');
+    assert.equal(await s.frame.locator('#box[data-done]').count(), 0, 'picked too late to tell');
+    await done();
+    await s.style('color', 'rgb(4, 5, 6)');
+    await until(async () => (await s.css('#box h2', 'color')) === 'rgb(4, 5, 6)' || s.css('#box h2', 'color'), 'the style on the heading made again');
+    await s.id('manual-apply-style').click();
+    const both = styled.replace('<h2>', '<h2 style="color: rgb(4, 5, 6)">');
+    await until(async () => s.file() === both || s.file(), 'the style of the heading');
+  },
+
+  /** A page that doubles its content (`innerHTML +=`), as a strip that runs
+   * in a loop does. Which of several alike is pressed cannot be proved: none
+   * is written. One that reads like no other in the source is. */
+  async doubled(s) {
+    const page = `<!doctype html><html><body><h1>Shop</h1><div id="track"><h3>Lotus</h3><button>Buy</button><h3>Jasmine</h3><button>Buy</button></div>
+<script>track.innerHTML += track.innerHTML;</script></body></html>`;
+    s.write('index.html', page);
+    await s.frame.locator('#track button').nth(3).waitFor();
+    await s.settled();
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    for (const n of [0, 1, 2, 3]) {
+      await s.frame.locator('#track button').nth(n).click();
+      await said.waitFor();
+      await s.id('manual-ask-ai').click();
+      await until(async () => (await s.id('composer').inputValue()).startsWith(`4 elements on the page read the same. I mean number ${n + 1}`) || s.id('composer').inputValue(), `button ${n + 1} in the request`);
+      await s.id('composer').fill('');
+      await s.frame.locator('#track button').nth(n).dblclick();
+      await sleep(250);
+      assert.equal(await s.frame.locator('[contenteditable]').count(), 0, `button ${n + 1}: typed in`);
+      await s.frame.locator('h1').click();
+      await said.waitFor({ state: 'detached' });
+    }
+    await s.frame.locator('#track h3').nth(2).click(); // the copy of Lotus
+    await said.waitFor();
+    assert.equal(s.file(), page, 'a copy was written');
+    await s.frame.locator('#track h3').nth(1).dblclick();
+    await s.frame.locator('h3[contenteditable]').waitFor();
+    await s.page.keyboard.type('Rose');
+    await s.page.keyboard.press('Enter');
+    const typed = page.replace('Jasmine', 'Rose');
+    await until(async () => s.file() === typed || s.file(), 'the text that is alone in the source');
+    await s.settled();
+    await s.frame.locator('#track h3').nth(1).click();
+    await s.picked('h3');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-apply-style').click();
+    const styled = typed.replace('<h3>Rose', '<h3 style="color: rgb(1, 2, 3)">Rose');
+    await until(async () => s.file() === styled || s.file(), 'its style');
+  },
+
+  /** Edit mode on again with a change kept in the panel: the outline and
+   * Enter are of its element, not of the one at its place in the page. */
+  async reentered(s) {
+    s.write('index.html', SHELF(SCRIPTS.copy.js));
+    await s.frame.locator('.copy').first().waitFor();
+    await s.settled();
+    await s.edit();
+    const button = s.frame.locator('.card:not(.copy)', { hasText: 'Tea 1' }).locator('button');
+    await button.click();
+    await s.picked('button');
+    await s.id('manual-tab-attributes').click();
+    await s.id('manual-attributes').fill('{"class":"kept"}');
+    await s.id('edit-mode').click();
+    await s.id('manual-edit-panel').waitFor({ state: 'detached' });
+    await s.id('edit-mode').click();
+    await s.picked('button');
+    await until(() => button.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const boxes = [...document.querySelectorAll('[data-od-bridge-ui]')].filter((b) => b.style.display === 'block').map((b) => b.getBoundingClientRect());
+      return (boxes.length > 0 && boxes.every((b) => Math.abs(b.left - r.left) < 4 && Math.abs(b.top - r.top) < 4)) || JSON.stringify([r, ...boxes]);
+    }), 'the outline on the button of card 1');
+  },
+
+  /** Two equal texts (#707): the request says which one. */
+  async which(s) {
+    s.write('index.html', `<h1>Shop</h1><div id=m></div><p id=flat></p><script>m.innerHTML=['Sen','Nhài'].map(x=>'<div class=c><h3>'+x+'</h3><button>Mua</button><img width=30 height=20 alt=""></div>').join('');
+flat.innerHTML='<b>Same</b> <b>Same</b> <i>One</i>'</script>`);
+    await s.frame.locator('.c').first().waitFor();
+    await s.settled();
+    await s.edit();
+    const asked = async (selector, nth = 0) => {
+      await s.frame.locator(selector).nth(nth).click();
+      await s.id('manual-not-in-source').waitFor();
+      // The answer about the one before is there until this one's.
+      await sleep(400);
+      await s.id('manual-ask-ai').click();
+      await until(async () => (await s.id('composer').inputValue()).length > 0, 'a request');
+      const text = (await s.id('composer').inputValue()).trim();
+      await s.id('composer').fill('');
+      return text;
+    };
+    const buy = 'In index.html, change the text “Mua” to:';
+    assert.equal(await asked('button', 0), `2 elements on the page read the same. I mean number 1, near “Sen”. ${buy}`);
+    assert.equal(await asked('button', 1), `2 elements on the page read the same. I mean number 2, near “Nhài”. ${buy}`);
+    assert.equal(await asked('b', 1), '2 elements on the page read the same. I mean number 2. In index.html, change the text “Same” to:', 'nothing is near one of them alone');
+    assert.equal(await asked('i'), 'In index.html, change the text “One” to:');
+    assert.match(await asked('img', 1), /^2 elements on the page read the same\. I mean number 2, near “Nhài”\. In index\.html, change this element \(<img> html > [^:]*(:nth-of-type\(\d\)[^:]*)+\):$/);
+  },
+});
+
 /** What may go wrong around it: the page moves while the source is read, the
  * file changes, another text failed too, the chat is not on screen. */
 async function madeAtTheEdges(s, at, said, say) {
@@ -1456,16 +2217,16 @@ async function madeAtTheEdges(s, at, said, say) {
   // Another element is at the path for a moment when the answer comes: it is
   // not taken for the one asked about.
   await load('Moving');
-  await s.frame.locator('body').evaluate((b) => b.insertAdjacentHTML('beforeend', '<p id="extra">Extra</p>'));
+  await s.frame.locator('body').evaluate((b) => b.insertAdjacentHTML('beforeend', '<h3 id="extra">Extra</h3>'));
   const read = await s.hold(reads);
   await s.frame.locator('#extra').click();
   await read.sent();
-  await s.frame.locator('body').evaluate((b) => b.insertAdjacentHTML('afterbegin', '<p id="first">First</p>'));
+  await s.frame.locator('body').evaluate((b) => b.insertAdjacentHTML('afterbegin', '<h3 id="first">First</h3>'));
   read.release();
   await said.waitFor();
   await sleep(200);
   await s.frame.locator('#first').evaluate((e) => e.remove());
-  await s.retype('#changed');
+  await s.retype('#same');
   await s.page.keyboard.press('Escape');
   // An agent takes out the element being typed in before the source was
   // read: the file changed, so it is said as before, with Try again.
@@ -1544,7 +2305,7 @@ async function madeAtTheEdges(s, at, said, say) {
     assert.ok(!(await s.id('composer').isVisible()), `${at} ${label}: the chat is on screen`);
     await s.id('manual-ask-ai').click();
     await until(async () => (await s.focus()) === 'composer', `${at} ${label}: the focus on the composer`);
-    assert.equal((await s.id('composer').inputValue()).trim(), say.to, `${at} ${label}`);
+    assert.equal((await s.id('composer').inputValue()).trim(), `${say.which} ${say.to}`, `${at} ${label}`);
     await s.id('composer').fill('');
   };
   await s.id('conversation-menu').click();
@@ -1556,11 +2317,140 @@ async function madeAtTheEdges(s, at, said, say) {
   await asks('phone');
 }
 
+/** A text of the source that a script changes (#705), and what is near. */
+async function counted(browser, name) {
+  const s = await studio(browser);
+  await config({ locale: 'vi' });
+  try {
+    const page = `<!doctype html><html><head><meta charset="utf-8"><style>body{font:18px system-ui;margin:24px;background:#fff}h2{min-height:30px}</style></head><body>
+<h1 id="shop">Shop</h1><p id="count">0</p><p id="load">Đang tải…</p><h2 id="empty"></h2><h3 id="title">Welcome</h3><p><a id="more" href="a.html">More</a></p>
+<ul id="list"><li>Trà xanh</li><li>Trà đen</li></ul><div id="m"></div>
+<script>count.textContent='1.250';load.textContent='Mở cửa 8:00';empty.textContent='Ưu đãi tháng này';title.textContent='Xin chào';more.textContent='Xem thêm';
+list.insertAdjacentHTML('afterbegin','<li id="new">Trà mới</li>');m.innerHTML='<h3>Sen</h3>';</script></body></html>`;
+    s.write('index.html', page);
+    await s.page.reload(); // in the language
+    await s.open('index.html');
+    await s.frame.locator('#new').waitFor();
+    await s.settled();
+    await s.edit();
+    const said = s.id('manual-not-in-source');
+    const words = 'Chữ này không sửa tay được.';
+    const composer = async (want) => {
+      await s.id('manual-ask-ai').click();
+      await until(async () => (await s.id('composer').inputValue()).trim() === want || s.id('composer').inputValue(), 'the request');
+      await s.id('composer').fill('');
+    };
+    for (const [id, text, tag] of [['count', '1.250', 'p'], ['load', 'Mở cửa 8:00', 'p'], ['empty', 'Ưu đãi tháng này', 'h2'], ['title', 'Xin chào', 'h3'], ['more', 'Xem thêm', 'a']]) {
+      // Read: the one before may have the same tag, and the same words said.
+      const read = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && panelRead(r.request()));
+      await s.pick(`#${id}`, tag);
+      await read;
+      await said.getByText(words, { exact: true }).waitFor();
+      await s.id('manual-style-color').waitFor();
+      assert.equal(await s.id('manual-read-error').count(), 0, `${id}: an error`);
+      await s.id('manual-tab-content').click();
+      assert.equal(await s.id('manual-text').count(), 0, `${id}: its text has a field`);
+      assert.equal(await s.id('manual-href').count(), id === 'more' ? 1 : 0, id);
+      await s.frame.locator(`#${id}`).dblclick();
+      await sleep(250);
+      assert.equal(await s.frame.locator('[contenteditable]').count(), 0, `${id}: typed in`);
+      await said.waitFor();
+      await composer(`Trong index.html, đổi chữ “${text}” thành:`);
+      await s.id('manual-tab-style').click();
+    }
+    await s.pick('#count', 'p');
+    await s.page.screenshot({ path: `${OUT}edit-text-by-script-${name}.png` });
+    // One a script put first in a list, and the source's own after it.
+    await s.frame.locator('#new').click();
+    await said.waitFor();
+    await until(async () => (await s.id('manual-element').count()) === 0, 'no fields for a made one');
+    await s.retype('#list li:nth-child(2)');
+    await s.page.keyboard.type('Trà xanh Thái');
+    await s.page.keyboard.press('Enter');
+    const typed = page.replace('Trà xanh', 'Trà xanh Thái');
+    await until(async () => s.file() === typed || s.file(), 'the item of the source');
+    await s.settled();
+    // Its style: tried, kept over a reload, written.
+    await s.pick('#count', 'p');
+    await s.style('color', 'rgb(1, 2, 3)');
+    const moved = typed.replace('Shop', 'Our shop');
+    s.write('index.html', moved);
+    await s.frame.locator('#shop', { hasText: 'Our shop' }).waitFor();
+    await s.settled();
+    await until(async () => (await s.css('#count', 'color')) === 'rgb(1, 2, 3)', 'the style tried kept over a reload');
+    // Not onto another element that an agent puts in its place.
+    s.write('index.html', moved.replace('<p id="count">0</p>', '<p id="count">0</p>'.replace('0', '7')));
+    await until(async () => (await s.css('#count', 'color')) !== 'rgb(1, 2, 3)', 'the style tried on another element');
+    await s.settled();
+    await s.pick('#count', 'p');
+    await s.style('color', 'rgb(4, 5, 6)');
+    await s.id('manual-apply-style').click();
+    await s.has('<p id="count" style="color: rgb(4, 5, 6)">7</p>');
+    await s.settled();
+    // A counter that gets to the text of the source: typed in from then on.
+    const counts = (to) => `<!doctype html><html><body><p id="n">1250</p><script>n.textContent = '7'; window.go = function () { n.textContent = '1250'; };</script></body></html>`.replace('1250</p>', `${to}</p>`);
+    s.write('other.html', counts('1250'));
+    await s.open('other.html');
+    await s.frame.locator('#n', { hasText: '7' }).waitFor();
+    await s.settled();
+    await s.pick('#n', 'p');
+    await said.waitFor();
+    await s.frame.locator('body').evaluate(() => window.go());
+    await s.frame.locator('#n').click();
+    await said.waitFor({ state: 'detached' });
+    await s.retype('#n');
+    await s.page.keyboard.type('1300');
+    await s.page.keyboard.press('Enter');
+    await until(async () => s.file('other.html') === counts('1300') || s.file('other.html'), 'the text of a counter that ended');
+    await s.open('index.html');
+    await s.frame.locator('#new').waitFor();
+    await s.settled();
+    // Typed before the source was read: kept, nothing to try again.
+    const read = await s.hold(/\/source-element$/, panelRead);
+    await s.retype('#title');
+    await s.page.keyboard.type('Chào bạn');
+    await read.sent();
+    read.release();
+    await said.waitFor();
+    const before = s.file();
+    await s.page.keyboard.press('Enter');
+    const failed = s.id('text-edit-failed');
+    await failed.waitFor();
+    assert.equal((await failed.locator('.grow').innerText()).trim(), `${words} Chào bạn`);
+    assert.equal(await s.id('text-edit-retry').count(), 0, 'Try again cannot help');
+    assert.equal(s.file(), before);
+    await s.id('text-edit-ask-ai').click();
+    await until(async () => (await s.id('composer').inputValue()).trim() === 'Trong index.html, đổi chữ “Xin chào” thành “Chào bạn”.' || s.id('composer').inputValue(), 'the text typed in the request');
+    await s.id('composer').fill('');
+    await s.settled();
+    // Only a script has it, and the file changes while it is typed.
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    await s.page.route(/\/source-element$/, async (route) => { await gate; await route.fallback(); });
+    await s.retype('#m h3');
+    await s.page.keyboard.type('Nhài');
+    s.write('index.html', s.file().replace('Our shop', 'Shop 2'));
+    await sleep(500); // the watcher told
+    release();
+    await s.page.keyboard.press('Enter');
+    await failed.getByText(words).waitFor();
+    assert.equal(await s.id('text-edit-retry').count(), 0, 'Try again for a text of the script');
+    await s.page.unroute(/\/source-element$/);
+    await s.id('text-edit-discard').click();
+    await failed.waitFor({ state: 'detached' });
+    assert.deepEqual(s.errors, [], 'page errors');
+    log(`${name} counted ok`);
+  } finally {
+    await config({ locale: 'en' });
+    await s.context.close();
+  }
+}
+
 /** A text the page's script makes (#692), in the language of the app. */
 async function made(browser, name) {
   const SAY = {
-    vi: { text: 'Chữ này không sửa tay được.', element: 'Phần tử này không sửa tay được.', ask: 'Nhờ AI sửa', to: 'Trong index.html, đổi chữ “Lotus” thành:', typed: 'Trong index.html, đổi chữ “Jasmine” thành “Rose tea”.' },
-    en: { text: 'This text cannot be edited by hand.', element: 'This element cannot be edited by hand.', ask: 'Ask the AI', to: 'In index.html, change the text “Lotus” to:', typed: 'In index.html, change the text “Jasmine” to “Rose tea”.' },
+    vi: { text: 'Chữ này không sửa tay được.', element: 'Phần tử này không sửa tay được.', ask: 'Nhờ AI sửa', which: 'Trên trang có 2 phần tử giống nhau. Ý tôi là cái thứ 2, gần “10 USD”.', to: 'Trong index.html, đổi chữ “Lotus” thành:', typed: 'Trong index.html, đổi chữ “Jasmine” thành “Rose tea”.' },
+    en: { text: 'This text cannot be edited by hand.', element: 'This element cannot be edited by hand.', ask: 'Ask the AI', which: '2 elements on the page read the same. I mean number 2, near “10 USD”.', to: 'In index.html, change the text “Lotus” to:', typed: 'In index.html, change the text “Jasmine” to “Rose tea”.' },
   };
   for (const locale of ['vi', 'en']) {
     await config({ locale });
@@ -1621,7 +2511,7 @@ async function made(browser, name) {
     await s.id('composer').fill('First this.');
     await refused(lotus, say.text);
     await s.id('manual-ask-ai').click();
-    await until(async () => (await s.id('composer').inputValue()).trimEnd() === `First this.\n${say.to}` || s.id('composer').inputValue(), `${at}: the request in the composer`);
+    await until(async () => (await s.id('composer').inputValue()).trimEnd() === `First this.\n${say.which} ${say.to}` || s.id('composer').inputValue(), `${at}: the request in the composer`);
     await until(async () => (await s.focus()) === 'composer', `${at}: the focus on the composer`);
     await s.id('composer').fill('');
     // Known too late: closed while nothing is typed.
@@ -1674,10 +2564,10 @@ async function made(browser, name) {
     await s.has('<h3 id="same">White lotus</h3>');
     await s.frame.locator('#same', { hasText: 'White lotus' }).waitFor();
     await sleep(900);
-    // A text of the source that a script changes is not one a script makes.
-    await s.retype('#changed');
-    await s.page.keyboard.press('Escape');
-    assert.equal(await said.count(), 0, `${at}: taken for a text of the script`);
+    // A text of the source that a script changes: said too, with the fields
+    // of its style (case `counted`).
+    await s.pick('#changed', 'p');
+    await said.getByText(say.text, { exact: true }).waitFor();
     // Plain names, in the language; the CSS name is the tooltip's.
     await s.pick('#shop', 'h1');
     const names = await s.page.locator('.inspect-row > span:first-child').evaluateAll((l) => l.map((e) => [e.textContent, e.title]));
@@ -1861,6 +2751,13 @@ try {
     for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
       const browser = await engine.launch();
       await small(browser, name).catch((e) => failed.push(`${name} small: ${e.stack}`)).finally(() => browser.close());
+    }
+  }
+  // On its own: it sets the language of the app.
+  if (!ONLY || ONLY === 'counted') {
+    for (const [engine, name] of [[chromium, 'chromium'], [webkit, 'webkit']]) {
+      const browser = await engine.launch();
+      await counted(browser, name).catch((e) => failed.push(`${name} counted: ${e.stack}`)).finally(() => browser.close());
     }
   }
   if (!ONLY || ONLY === 'made') {
