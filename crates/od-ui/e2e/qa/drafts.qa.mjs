@@ -80,6 +80,7 @@ test('DL-01', 'HTML and attributes typed for one element: the HTML is saved firs
 
 test('DL-02', 'A style and HTML typed for one element: both are written, none is lost', async ({ d, newPage }) => {
   const { page, panel, id } = await editLead(newPage, d);
+  await panel.locator('.ruler-mark').first().waitFor();
   await panel.getByTestId('manual-ruler-font-size').press('Home');
   await panel.getByTestId('manual-html').fill(LEAD.replace('daily', 'every day'));
   await saveEdit(panel);

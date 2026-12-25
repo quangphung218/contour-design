@@ -391,6 +391,7 @@ try {
   // Style: one property, written inline.
   await pickLayer(LEAD);
   await element.and(page.locator('[data-tag="p"]')).waitFor();
+  await panel.locator('.ruler-mark').first().waitFor();
   await panel.getByTestId('manual-ruler-font-size').press('Home');
   await saveEdit(panel);
   await waitSource('<p class="lead" style="font-size: 12px">Fresh leaves daily.</p>', 'style written');
