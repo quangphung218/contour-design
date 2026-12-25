@@ -300,6 +300,76 @@ async fn a_page_that_goes_while_it_loads_is_not_exported_blank() {
     export(&pages, true).await;
 }
 
+/// What a timer showed before the wait, here while a picture takes 1.2 s to
+/// load, is there when the page is loaded again. It was held then if its
+/// delay was over 250 ms, and the content was missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_page_has_what_its_timers_showed_as_it_loaded() {
+    let show = "document.querySelector('b').style.display = ''";
+    let shown = |timers: &str, leave: &str| {
+        format!(
+            "document.write('<img src=red-slower.png>'); document.querySelector('b').style.display = 'none'; const show = () => {{ {show}; }}; {timers}; {leave}"
+        )
+    };
+    // As it is scrolled through, and by a timer that is set when the page has
+    // loaded: its own delay is shorter than that of the one that ran.
+    let scrolled = "addEventListener('scroll', () => { location.href = 'about:blank'; });";
+    let timed = "addEventListener('load', () => setTimeout(() => { location.href = 'about:blank'; }, 300));";
+    let pages = [
+        ("400 ms", shown("setTimeout(show, 400)", scrolled)),
+        ("800 ms", shown("setTimeout(show, 800)", scrolled)),
+        (
+            "a chain",
+            shown("setTimeout(() => setTimeout(show, 300), 300)", scrolled),
+        ),
+        (
+            "an interval",
+            shown(
+                "let n = 0; setInterval(() => { if (++n === 4) show(); }, 150)",
+                scrolled,
+            ),
+        ),
+        (
+            "400 ms, left by a timer",
+            shown("setTimeout(show, 400)", timed),
+        ),
+        (
+            "a script as a string",
+            shown("window.show = show; setTimeout('show()', 400)", scrolled),
+        ),
+        (
+            "no delay",
+            shown("setTimeout(show, 400); setTimeout(() => {}, Infinity)", scrolled),
+        ),
+        // The page has loaded by then: it is the export that waits.
+        (
+            "a lazy picture",
+            shown("setTimeout(show, 400)", scrolled)
+                .replace("<img src", "<img loading=lazy style=margin-top:4000px src"),
+        ),
+        (
+            "a picture added on load",
+            shown("setTimeout(show, 400)", scrolled).replace(
+                "document.write('<img src=red-slower.png>');",
+                "addEventListener('load', () => document.body.append(Object.assign(new Image(), { src: 'red-slower.png' })));",
+            ),
+        ),
+    ];
+    let pages: Vec<_> = pages.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    export(&pages, true).await;
+}
+
+/// The same when one of those timers takes it away the second time: it is
+/// loaded a last time, and they are held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_lost_again_by_a_timer_that_had_run_is_exported() {
+    let script = "document.write('<img src=red-slower.png>');
+const watched = window[Symbol.for('od.watch')];
+if (watched) addEventListener('scroll', () => { location.href = 'about:blank'; });
+setTimeout(() => { if (!watched) location.href = 'about:blank'; }, 600);";
+    export(&[("again", script)], true).await;
+}
+
 /// The page's timers are held then, ours are not: a picture that does not
 /// come is given up after 5 s as ever. These take 18 s, one after the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
