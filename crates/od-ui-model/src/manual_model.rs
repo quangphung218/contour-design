@@ -345,6 +345,10 @@ pub struct DraftBook {
     ident: Ident,
     /// As it was before the app's own writes.
     past: Vec<Ident>,
+    /// The text of the element in the HTML that the typed one was made from.
+    /// None: the text it has now. The typed HTML holds that text, so it is
+    /// not written over another one, which it would take away.
+    html_over: Option<String>,
 }
 
 impl DraftBook {
@@ -362,6 +366,10 @@ impl DraftBook {
             self.past.clear();
         }
         let was = self.ident.place.filter(|_| !self.past.is_empty());
+        let html_typed = out.html != after.html;
+        if !(html_typed && self.html_over.is_some()) {
+            self.html_over = Some(one_line(&el.text));
+        }
         self.clean = Some(after);
         self.ident = Ident::of(el);
         if let (Some(was), Some(now)) = (was, self.ident.place) {
@@ -408,6 +416,12 @@ impl DraftBook {
     #[must_use]
     pub fn html(&self) -> &str {
         self.clean.as_ref().map_or("", |clean| &clean.html)
+    }
+
+    /// The user said that what is typed is for the element last read, as it
+    /// reads now.
+    pub fn agreed(&mut self) {
+        self.html_over = None;
     }
 
     /// The tag of the element last read.
@@ -517,6 +531,9 @@ impl DraftBook {
         };
         if typed.html != clean.html {
             edit.outer_html = Some(typed.html.clone());
+            if let Some(text) = &self.html_over {
+                edit.expect_text = Some(text.clone());
+            }
             return Ok(Some((edit, Part::Html)));
         }
         if !json_same(&typed.attrs, &clean.attrs) {
@@ -575,7 +592,10 @@ impl DraftBook {
                 clean.attrs.clone_from(&sent.attrs);
             }
             Part::Picture => clean.src.clone_from(&sent.src),
-            Part::Html => clean.html.clone_from(&sent.html),
+            Part::Html => {
+                clean.html.clone_from(&sent.html);
+                self.html_over = None;
+            }
         }
     }
 }
@@ -1159,6 +1179,58 @@ mod tests {
         let mut other = Some(at(5, true));
         follow_place(&step.moves(false), &mut p, &mut other);
         assert_eq!(other, Some(at(5, true)), "held at another place");
+    }
+
+    /// HTML holds the text it was made from: a text typed in the page since
+    /// is not written over, however often the element is read again.
+    #[test]
+    fn typed_html_expects_the_text_it_was_made_from() {
+        let read = |text: &str| SourceElementResponse {
+            tag: "h1".into(),
+            attributes: vec![SourceAttribute {
+                name: "id".into(),
+                value: "t".into(),
+            }],
+            outer_html: format!("<h1 id=\"t\">{text}</h1>"),
+            text: text.into(),
+            ..SourceElementResponse::default()
+        };
+        let expects = |book: &DraftBook, typed: &Drafts| {
+            let (edit, _) = book.edit(typed).unwrap().unwrap();
+            edit.expect_text.unwrap()
+        };
+        let mut book = DraftBook::default();
+        let mut typed = book.read(&Drafts::default(), &read("Tea"), false);
+        typed.html = "<h1 id=\"t\" class=\"x\">Tea</h1>".into();
+        book.retext("Tea", "Coffee");
+        assert_eq!(expects(&book, &typed), "Tea");
+        for _ in 0..2 {
+            typed = book.read(&typed, &read("Coffee"), true);
+            assert_eq!(expects(&book, &typed), "Tea");
+        }
+        // The address of the element still goes with the text of now.
+        let href = Drafts {
+            html: book.html().to_owned(),
+            href: "a.html".into(),
+            ..typed.clone()
+        };
+        assert_eq!(expects(&book, &href), "Coffee");
+        // The user said that it is for the element as it reads now.
+        book.agreed();
+        assert_eq!(expects(&book, &typed), "Coffee");
+        // Written: the next HTML is made from what is there then.
+        book.written(Part::Html, &typed);
+        typed.html = "<h1 id=\"t\">Milk</h1>".into();
+        typed = book.read(&typed, &read("Tea"), true);
+        assert_eq!(expects(&book, &typed), "Tea");
+        // Nothing typed as HTML: it follows the source.
+        let clean = book.read(&Drafts::default(), &read("Milk"), false);
+        let clean = book.read(&clean, &read("Juice"), true);
+        let typed = Drafts {
+            html: "<h1>Juice!</h1>".into(),
+            ..clean
+        };
+        assert_eq!(expects(&book, &typed), "Juice");
     }
 
     /// New HTML gave the element another name: a draft for it goes on by that

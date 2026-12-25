@@ -759,9 +759,11 @@ impl Manual {
             return;
         };
         let typed = self.drafts();
-        let drafts = self
-            .book
-            .try_update_value(|book| book.read(&typed, &el, keep));
+        let drafts = self.book.try_update_value(|book| {
+            let drafts = book.read(&typed, &el, keep);
+            book.agreed();
+            drafts
+        });
         if let Some(drafts) = drafts {
             self.set_drafts(drafts);
         }

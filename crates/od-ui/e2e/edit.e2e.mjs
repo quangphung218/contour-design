@@ -19,6 +19,7 @@
 // - new HTML and a delete take the styles tried on, in, around and beside the
 //   element along, by the names the elements have then, over Save, Undo and
 //   Redo; one whose element went is dropped, and that is said;
+// - a text typed in an element stays, also with HTML typed for it before;
 // - "Show chat" covers no part of the strip, whatever its height;
 // - the keyboard does it all, and Esc goes back one step at a time;
 // - the mode off, the page works as before;
@@ -2907,30 +2908,96 @@ Object.assign(CASES, {
     await s.has('<a id="link" href="menu.html" style="font-size: 30px">See the menu</a>');
     await until(async () => (await s.changes()) === 0 || s.changes(), 'all of it saved');
     assert.equal(await s.id('manual-error').count(), 0, 'Save said that it failed');
-    // HTML typed before the text: it holds the text of before, and does not
-    // go over the new one.
-    await s.settled();
-    await s.pick('#title', 'h1');
-    await s.view('html');
-    await s.id('manual-html').fill('<h1 id="title" class="big">Tea house</h1>');
-    await s.all(false);
-    await s.pick('#link', 'a');
-    // The page that loads says late whether it follows it: Save waits, and
-    // the text is written first.
-    await s.style('color', 'rgb(1, 2, 3)');
-    const again = await s.hold(/\/edit-keys\//);
-    s.write('index.html', s.file().replace('Their words.', 'First words.'));
-    await again.sent();
-    await s.frame.locator('p', { hasText: 'First words.' }).waitFor();
+  },
+
+  /** HTML typed for an element, then a text typed in that element in the page:
+   * the HTML holds the text of before, so Save writes it neither before the
+   * page answers nor after, nor when it is pressed again: the text stays. */
+  async htmltext(s) {
+    await s.edit();
+    const typeHtml = async (selector, tag, html, at) => {
+      await s.frame.locator(selector).click(at ? { position: at } : {});
+      await s.picked(tag);
+      await s.view('html');
+      await s.id('manual-html').fill(html);
+      await s.all(false);
+    };
+    // Pressed twice: the second time all that was written is known.
+    const refused = async (label, text) => {
+      for (const press of ['Save', 'Save again']) {
+        const answer = s.page.waitForResponse((r) => /\/source-edits$/.test(r.url()) && (r.request().postData() ?? '').includes('outerHtml'));
+        await s.id('manual-save').click();
+        if (press === 'Save') await label.meanwhile?.();
+        assert.equal((await answer).status(), 409, `${label.name}, ${press}: the HTML was written`);
+        await s.id('manual-error').waitFor();
+        await sleep(200);
+        assert.ok(s.file().includes(text), `${label.name}, ${press}: the text typed went: ${s.file()}`);
+        assert.ok(!s.file().includes('class="big"'), `${label.name}, ${press}`);
+        assert.ok((await s.changes()) >= 1, `${label.name}, ${press}: the HTML is still a change`);
+      }
+      await s.id('manual-discard').click();
+      await until(async () => (await s.changes()) === 0, 'discarded');
+      s.write('index.html', PAGE);
+      await s.settled();
+      await s.frame.locator('#title', { hasText: 'Tea house' }).waitFor();
+    };
+    const html = '<h1 id="title" class="big">Tea house</h1>';
+    // Save pressed while the text is typed: whichever of the two is written
+    // first, the text is there after both.
+    await typeHtml('#title', 'h1', html);
     await s.retype('#title');
     await s.page.keyboard.type('Coffee house');
     await s.id('manual-save').click();
-    await sleep(300);
-    again.release();
-    // Whichever is written first, the text stays.
     await s.has('Coffee house</h1>');
-    await sleep(600);
-    assert.ok(s.file().includes('Coffee house</h1>'), 'the HTML went over the text typed');
+    await s.settled();
+    assert.ok(s.file().includes('Coffee house</h1>'), `at once: the text typed went: ${s.file()}`);
+    if ((await s.changes()) > 0) await s.id('manual-discard').click();
+    s.write('index.html', PAGE);
+    await s.settled();
+    // The element is still picked, or another one is.
+    for (const other of [false, true]) {
+      await typeHtml('#title', 'h1', html);
+      await s.retype('#title');
+      await s.page.keyboard.type('Coffee house');
+      await s.page.keyboard.press('Enter');
+      await s.has('Coffee house</h1>');
+      if (other) await s.pick('#link', 'a');
+      await refused({ name: other ? 'another picked' : 'still picked' }, '<h1 id="title">Coffee house</h1>');
+    }
+    // In one inside it, with and without an id of the one around.
+    await typeHtml('.card', 'div', '<div class="card" title="x"><h2>Green tea</h2><p class="big">Fresh leaf.</p></div>', { x: 4, y: 4 });
+    await s.retype('.card h2');
+    await s.page.keyboard.type('Black tea');
+    await s.page.keyboard.press('Enter');
+    await s.has('Black tea</h2>');
+    await s.pick('#link', 'a');
+    await refused({ name: 'one inside it' }, '<h2>Black tea</h2>');
+    // The page has no key yet, and Save waits to hear of a style: the text is
+    // written first, then the Save comes to its turn.
+    await typeHtml('#title', 'h1', html);
+    await s.pick('#link', 'a');
+    const key = await s.hold(/\/edit-keys\//);
+    s.write('index.html', PAGE.replace('First words.', 'Their words.'));
+    await key.sent();
+    await s.frame.locator('p', { hasText: 'Their words.' }).waitFor();
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.retype('#title');
+    await s.page.keyboard.type('Coffee house');
+    const meanwhile = async () => { await sleep(300); key.release(); };
+    await refused({ name: 'the page loads', meanwhile }, '<h1 id="title">Coffee house</h1>');
+    // HTML typed after the text holds it, and is written.
+    await s.retype('#title');
+    await s.page.keyboard.type('Coffee house');
+    await s.page.keyboard.press('Enter');
+    await s.has('Coffee house</h1>');
+    await s.settled();
+    await s.frame.locator('#title').click();
+    await s.picked('h1');
+    await s.view('html');
+    await until(async () => (await s.id('manual-html').inputValue()).includes('Coffee house') || s.id('manual-html').inputValue(), 'the HTML of now');
+    await s.id('manual-html').fill('<h1 id="title" class="big">Coffee house</h1>');
+    await s.id('manual-save').click();
+    await s.has('<h1 id="title" class="big">Coffee house</h1>');
   },
 
   /** The chat hidden: "Show chat" is on no part of the strip, nor on the bar
@@ -2987,7 +3054,44 @@ Object.assign(CASES, {
       await s.id('manual-edit-panel').waitFor({ state: 'detached' });
       await corner(`${size}, the mode off`);
     }
+    // The notes of a deck are under the strip.
+    await s.open('deck.html');
+    await s.id('deck-notes').click();
+    await s.id('speaker-notes').waitFor();
+    await s.settled();
+    for (const [width, height] of [[1360, 860], [900, 600]]) {
+      await s.page.setViewportSize({ width, height });
+      await s.edit();
+      const [strip, notes] = [await box(s.page.locator('.edit-strip')), await box(s.id('speaker-notes'))];
+      assert.ok(notes.y >= strip.y + strip.height - 1, `the notes are at ${notes.y}`);
+      await clear(`notes, ${width}`);
+      await s.id('edit-mode').click();
+      await s.id('manual-edit-panel').waitFor({ state: 'detached' });
+    }
+    await s.id('deck-notes').click();
+    await s.open('index.html');
+    await s.frame.locator('#title').waitFor();
+    await s.settled();
+    // The chat over the preview: the strip is not at the bottom, and the
+    // button stays where it is.
+    await s.page.setViewportSize({ width: 700, height: 800 });
+    const place = await box(button);
     await s.edit();
+    await clear('700×800');
+    assert.deepEqual(await box(button), place, '700×800: the button moved');
+    // A terminal takes the place of the page and its strip.
+    await s.page.setViewportSize({ width: 1360, height: 860 });
+    await clear('wide again');
+    await s.id('tab-launcher').click();
+    await s.id('new-terminal').click();
+    await s.id('terminal-tab').waitFor();
+    await s.page.locator('.edit-strip').waitFor({ state: 'hidden' });
+    await corner('a terminal');
+    await s.open('index.html');
+    await s.page.locator('.edit-strip').waitFor();
+    await clear('the page again');
+    // A notice of WebKit as the terminal goes, on the app of before too.
+    s.errors.splice(0, s.errors.length, ...s.errors.filter((e) => !e.startsWith('ResizeObserver loop')));
     await button.click();
     await s.id('conversation-menu').waitFor();
     assert.equal(await button.count(), 0);

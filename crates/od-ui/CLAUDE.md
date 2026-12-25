@@ -80,7 +80,8 @@ those tests' doc comments.
     An element with a `data-od-id` starts a key of its own, so `ElementName::holds` does not say what is around it: Save
     also looks for that id in the old HTML (`has_in`) before it writes a change under new HTML.
     A text written while a Save waited for its turn is what its styles and attributes expect from then on
-    (`StudioCtx::catch_up`). HTML typed for that element is refused: it would take that text away.
+    (`StudioCtx::catch_up`). HTML expects the text it was made from (`DraftBook::html_over`), however often its element
+    is read again or Save is pressed: a text typed in the page since is refused to be written over.
     A place is read only for the source the frame shows (`Tools::page_tag`). After the app's own write, a place comes
     from its answer (`followed`), never from a read by the old path. A new write path sends `expect_place` and `held`
     too. An undo or a redo sends `held` and the edits of its step, for the changes begun after that step
@@ -107,12 +108,13 @@ those tests' doc comments.
       `../od-ui-studio/src/preview_tools.rs::a_step_is_told_by_each_kind_of_edit`,
       `::a_style_goes_by_the_new_name_of_its_element`,
       `../od-ui-model/src/manual_model.rs::a_draft_goes_with_its_element_renamed`,
+      `::typed_html_expects_the_text_it_was_made_from`,
       `../od-server/tests/preview_tools.rs::a_restore_says_where_the_held_elements_are_now`;
       `../od-ui-studio/src/manual_edit.rs::a_save_takes_every_change_but_one_in_doubt`,
       `../od-server/tests/preview_tools.rs::a_refused_write_says_which_of_its_edits`,
       `../od-ui-studio/src/preview_tools.rs::a_save_takes_the_last_answer_for_its_own_styles`;
       e2e `e2e/edit.e2e.mjs` ("twins", "agent", "moved", "ownwrites", "batch", "strong", "saveleft", "savepress",
-      "undoleft", "readfirst", "htmlstyle", "htmlkeeps", "htmlnames", "typedload", "sides")
+      "undoleft", "readfirst", "htmlstyle", "htmlkeeps", "htmlnames", "typedload", "htmltext", "sides")
 11. Only the composer's Send takes the draft's files, comments and chips; a turn a button writes goes through `send_prepared`.
     - `tests/prepared_turns.rs` (scan), `../od-ui-studio/src/chat_view.rs::a_retry_sends_the_request_and_shows_the_name_again`
 12. A window nobody sees does no work: repeated work goes through `../od-ui-core/src/visible.rs:every`, a loop waits with

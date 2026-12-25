@@ -1,0 +1,1 @@
+- Keep a text typed in the page when you save HTML typed before it in Edit (#718).
