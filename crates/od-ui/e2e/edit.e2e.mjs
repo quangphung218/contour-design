@@ -642,14 +642,20 @@ const CASES = {
     await s.open('index.html');
     await s.frame.locator('.c3').waitFor();
     await gone('A');
-    // B: the first card deleted in the panel.
+    // B: the first card deleted in the panel: the app knows where the second
+    // one is then.
     await tryIt();
     await s.frame.locator('.c1').click({ position: { x: 5, y: 5 } });
     await s.picked('section');
     await s.id('manual-delete').click();
     await until(async () => !s.file().includes('Card 1'), 'the first card deleted');
     await s.frame.locator('.c1').waitFor({ state: 'detached' });
-    await gone('B');
+    await s.settled();
+    await until(async () => (await s.css('.c2 .price', 'color')) === color, 'B: went with its card');
+    assert.notEqual(await s.css('.c3 .price', 'color'), color, 'B: shown on the third card');
+    await s.id('manual-save').click();
+    await until(async () => s.file().replace('\n\n', '\n') === onCard2([2, 3, 4]) || s.file(), 'B: written to its card');
+    await s.settled();
     // The first card deleted, and a text typed before the page loads again:
     // the page still shows the card, its path names the next one. The page
     // loads 0.7 s after the click, so a slow machine types in the new page:
@@ -792,7 +798,7 @@ const CASES = {
       await s.settled();
     }
     // The first card deleted, the style tried on the one now first: undone,
-    // the path names the first card again, and the style goes to neither.
+    // the path names the first card again, and the style is on the second.
     await s.cards(1, 2, 3, 4);
     await s.frame.locator('.c1').click({ position: { x: 5, y: 5 } });
     await s.picked('section');
@@ -802,8 +808,8 @@ const CASES = {
     await tryPrice('a card deleted');
     await s.id('manual-undo').click();
     await s.frame.locator('.c1').waitFor();
-    await s.page.getByText(/unsaved style change\(s\) dropped/).first().waitFor();
-    for (const n of [1, 2]) assert.notEqual(await s.css(`.c${n} .price`, 'color'), color, `shown on card ${n}`);
+    await kept('the delete undone');
+    assert.notEqual(await s.css('.c1 .price', 'color'), color, 'shown on the first card');
     assert.equal(s.file(), cards(1, 2, 3, 4), 'the deleted card back, nothing else');
   },
 
@@ -979,17 +985,27 @@ const CASES = {
     await s.frame.locator('#title').waitFor();
     await s.edit();
     await until(async () => (await field.inputValue()) === second, 'back with its file');
-    // "First" goes: its place is the second's, and the third's is where the
-    // second was. The change typed for the second is not the third's.
+    // "First" goes, deleted here: the third is where the second was. The
+    // change typed for the second goes with the second.
     await s.pick('p:text-is("First words.")', 'p');
     await s.id('manual-delete').click();
     await until(async () => !s.file().includes('First words.'), 'the first deleted');
     await s.frame.locator('p:text-is("First words.")').waitFor({ state: 'detached' });
+    await s.settled();
     await s.pick('p:text-is("Third words.")', 'p');
+    await until(async () => !(await field.inputValue()).includes('Second typed'), 'the third its own');
+    assert.equal(await s.id('manual-doubt').count(), 0, 'asked about its own delete');
+    assert.equal(await s.changes(), 1);
+    await s.pick('p:text-is("Second words.")', 'p');
+    await until(async () => (await field.inputValue()) === second, 'the change went with the second');
+    // An agent puts one before it: that one is where the second was, and the
+    // app cannot tell. It asks.
+    s.write('index.html', s.file().replace('<p>Second words.</p>', '<p>New words.</p>\n<p>Second words.</p>'));
+    await s.pick('p:text-is("New words.")', 'p');
     await s.id('manual-doubt').waitFor();
     assert.ok(await s.id('manual-save').isDisabled(), 'Save waits for the answer');
     await s.id('manual-doubt-discard').click();
-    await until(async () => !(await field.inputValue()).includes('Second typed'), 'the third its own');
+    await until(async () => !(await field.inputValue()).includes('Second typed'), 'the new one its own');
     assert.equal(await s.changes(), 0);
     assert.ok(s.file().includes('Second words.') && s.file().includes('Third words.'));
   },
@@ -1006,12 +1022,10 @@ const CASES = {
     await s.pick('.c2 p:last-child', 'p');
     await s.view('attributes');
     await s.id('manual-attributes').fill('{"class":"typed-for-2"}');
-    await s.frame.locator('.c1').click({ position: { x: 5, y: 5 } });
-    await s.picked('section');
-    await s.id('manual-delete').click();
-    await until(async () => !s.file().includes('Card 1'), 'the first card deleted');
+    // An agent takes the first card out: the third is where the second was.
+    s.write('index.html', s.file().replace(`${card(1)}\n`, ''));
     await s.frame.locator('.c1').waitFor({ state: 'detached' });
-    // The third card is where the second was.
+    await s.settled();
     await s.pick('.c3 a', 'a');
     await s.id('manual-doubt').waitFor();
     await s.pick('.c3 p:last-child', 'p');
