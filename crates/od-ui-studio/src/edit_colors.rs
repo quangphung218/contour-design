@@ -4,11 +4,14 @@
 //! [`crate::page_colors`].
 
 use super::api;
+use super::edit_preview::{Look, look, styles_before, value_styles};
 use super::edit_strip::{StyleField, color_input, put_back, tried, try_value, value_of};
-use super::focus::{group_keys, roving};
+use super::focus::roving;
 use super::icons::{Glyph, icon};
+use super::manual_edit::Manual;
 use super::menu_scrim::MenuFocus;
 use super::studio::StudioCtx;
+use super::tasks::live;
 use crate::element_name::ElementName;
 use crate::i18n::{T, rebrand, t};
 use crate::page_colors::{self, DesignColors, Named, Row, Swatch};
@@ -163,19 +166,25 @@ fn name_of(ctx: StudioCtx, swatch: &Swatch) -> String {
     named.or_else(var).unwrap_or_else(|| swatch.value.clone())
 }
 
-/// One radio of a group of colours.
+/// One radio of a group of colours. `look`: shows it on the page.
 fn radio(
-    name: String,
-    testid: String,
+    m: Manual,
+    (name, testid): (String, String),
     paint: AnyView,
     on: Signal<bool>,
     stop: Signal<bool>,
+    look: Callback<Look>,
     pick: impl Fn() + 'static,
 ) -> impl IntoView {
     view! {
         <button class="strip-swatch" role="radio" aria-label=name.clone() data-tip=name data-testid=testid
             aria-checked=move || on.get().to_string() tabindex=move || roving(stop.get())
-            on:click=move |_| pick()>
+            on:mouseenter=move |_| look.run(Look::Enter) on:mousemove=move |_| look.run(Look::Move) on:mouseleave=move |_| look.run(Look::Leave)
+            on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur))
+            on:click=move |_| {
+                pick();
+                m.preview.end();
+            }>
             {paint}
         </button>
     }
@@ -240,12 +249,28 @@ pub(super) fn color_field(
         let el = el.get_value();
         let had = untrack(|| color_before(ctx, &el, prop));
         refused.set(false);
-        // The one it had: no change.
-        if had.as_ref() == Some(&s.value) && image.with_untracked(Option::is_none) {
+        // The one it had: no change. With nothing tried, what the page shows may
+        // be its `:hover` until it was read at rest, so the colour is set.
+        let changed = untrack(|| props.iter().any(|p| tried(ctx, &el, p).is_some()));
+        if (changed || m.at_rest.get_value())
+            && had.as_ref() == Some(&s.value)
+            && image.with_untracked(Option::is_none)
+        {
             put_back(ctx, &el, props);
         } else {
             refused.set(!try_value(ctx, &el, props, &s.css()));
         }
+    };
+    // A colour rested on shows as a press would set it.
+    let show = move |value: String, on: Signal<bool>| {
+        el.with_value(|el| {
+            look(
+                ctx,
+                el,
+                move || on.get(),
+                move |el| value_styles(ctx, el, props, &value),
+            )
+        })
     };
     let none = background.then(|| {
         let clear = Swatch {
@@ -253,22 +278,35 @@ pub(super) fn color_field(
             var: None,
         };
         radio(
-            t(T::EditNoColour).to_owned(),
-            format!("manual-none-{prop}"),
+            m,
+            (t(T::EditNoColour).to_owned(), format!("manual-none-{prop}")),
             chip(Some("transparent"), None),
             none_on,
             Signal::derive(move || none_on.get() || nothing.get()),
+            show(clear.css(), none_on),
             move || pick(&clear),
         )
     });
     let present = move || {
         image.get().map(|image| {
+            let before = el.with_value(|el| {
+                look(
+                    ctx,
+                    el,
+                    move || image_on.get(),
+                    move |el| styles_before(ctx, el, props),
+                )
+            });
             radio(
-                t(T::EditBackgroundNow).to_owned(),
-                format!("manual-image-{prop}"),
+                m,
+                (
+                    t(T::EditBackgroundNow).to_owned(),
+                    format!("manual-image-{prop}"),
+                ),
                 chip(None, Some(&image)),
                 image_on.into(),
                 image_on.into(),
+                before,
                 move || {
                     refused.set(false);
                     put_back(ctx, &el.get_value(), props);
@@ -292,11 +330,12 @@ pub(super) fn color_field(
                 let stop =
                     Signal::derive(move || on.get() || (i == 0 && !background && nothing.get()));
                 radio(
-                    name_of(ctx, &s),
-                    format!("manual-color-{prop}"),
+                    m,
+                    (name_of(ctx, &s), format!("manual-color-{prop}")),
                     chip(Some(&s.value), None),
                     on,
                     stop,
+                    show(s.css(), on),
                     move || pick(&s),
                 )
             })
@@ -315,13 +354,14 @@ pub(super) fn color_field(
         }
         view! {
             <div class="strip-colors-grid" role="radiogroup" aria-label=t(T::EditColoursHere) data-testid="manual-more-colors"
-                on:keydown=move |ev| group_keys(&ev, false)>
+                on:keydown=move |ev| m.preview.arrows(&ev)>
                 {more.into_iter().enumerate().map(|(i, s)| radio(
-                    name_of(ctx, &s),
-                    "manual-more-color".to_owned(),
+                    m,
+                    (name_of(ctx, &s), "manual-other-color".to_owned()),
                     chip(Some(&s.value), None),
                     Signal::derive(|| false),
                     Signal::derive(move || i == 0),
+                    show(s.css(), Signal::derive(|| false)),
                     move || {
                         pick(&s);
                         open.set(false);
@@ -342,24 +382,17 @@ pub(super) fn color_field(
         })
     });
     view! {
-        <div class="strip-colors" node_ref=wrap>
+        <div class="strip-colors" node_ref=wrap on:focusout=live(move |ev| leaves(&ev, open, wrap))>
             <div class="strip-swatches" role="radiogroup" aria-label=t(label) data-testid=format!("manual-colors-{prop}")
-                on:keydown=move |ev| group_keys(&ev, true)>
+                on:keydown=move |ev| m.preview.arrows(&ev)>
                 {none}
                 {present}
                 {swatches}
             </div>
-            <button class="strip-swatch strip-more" class:waiting=waiting aria-label=t(T::EditMoreColours) data-tip=t(T::EditMoreColours) aria-haspopup="dialog"
+            <button class="strip-swatch strip-more" class:waiting=waiting tabindex="0" aria-label=t(T::EditMoreColours) data-tip=t(T::EditMoreColours) aria-haspopup="dialog"
                 aria-expanded=move || open.get().to_string() data-testid=format!("manual-more-{prop}")
                 on:click=move |ev| {
-                    // WebKit gives a button no focus at a press: Esc would
-                    // have nothing to go back to.
-                    let _ = event_target::<web_sys::Element>(&ev)
-                        .closest("button")
-                        .ok()
-                        .flatten()
-                        .and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok())
-                        .map(|b| b.focus());
+                    focus_pressed(&ev);
                     open.update(|o| *o = !*o);
                 }>
                 {icon(Glyph::Add)}
@@ -388,9 +421,35 @@ pub(super) fn color_field(
     }
 }
 
+/// Focuses the button pressed. WebKit does not: Esc in the menu that it opens
+/// would have nothing to go back to.
+pub(super) fn focus_pressed(ev: &web_sys::MouseEvent) {
+    let button = event_target::<web_sys::Element>(ev)
+        .closest("button")
+        .ok()
+        .flatten()
+        .and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(button) = button {
+        let _ = button.focus();
+    }
+}
+
+/// Closes `open` as the focus goes from `wrap` to another control: Tab from
+/// the last field, say. A press closes it too, and tries what is typed
+/// ([`close_and_keep`]).
+pub(super) fn leaves(ev: &web_sys::FocusEvent, open: RwSignal<bool>, wrap: NodeRef<Div>) {
+    let to = ev
+        .related_target()
+        .and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+    let inside = |to: &web_sys::Node| wrap.get_untracked().is_some_and(|w| w.contains(Some(to)));
+    if open.get_untracked() && to.is_some_and(|to| !inside(&to)) {
+        open.set(false);
+    }
+}
+
 /// Closes `open` on a press outside `wrap`, in the page too. A code being
 /// typed is tried first: the press may be on Save.
-fn close_and_keep(open: RwSignal<bool>, wrap: NodeRef<Div>) {
+pub(super) fn close_and_keep(open: RwSignal<bool>, wrap: NodeRef<Div>) {
     let close = move || {
         let field = document()
             .active_element()

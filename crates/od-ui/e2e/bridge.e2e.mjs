@@ -915,6 +915,132 @@ window.send = (m) => document.getElementById('f').contentWindow.postMessage(m, '
   }
 }
 
+// #696: a preview is no change. Whatever message comes next reads the page as
+// it was, not a colour on its way back in a transition of the page; the
+// `style` attribute is the same to the letter, and the element stays where it
+// was in the window though its size moves it.
+const previewStyle = 'color: rgb(1, 2, 3);  letter-spacing: 0';
+const previewPage = `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
+<style>html{overflow-anchor:none}body{margin:0;font:20px/1.2 sans-serif}#a{transition:color .3s}
+.top{height:300px}.mid{height:900px;display:flex;align-items:center}h2{font-size:20px;margin:0}</style></head><body>
+<p id="a" style="${previewStyle}">Words</p><div class="top"></div>
+<div class="mid"><h2 id="b">A long heading that takes more lines as it gets larger, so that its box is higher</h2></div></body></html>`;
+
+async function runPreview(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 800, height: 450 }, reducedMotion: 'reduce' });
+    await context.route('**/*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.hostname !== 'preview.test') return route.abort();
+      if (url.pathname === '/page.html') return route.fulfill({ contentType: 'text/html', body: previewPage });
+      return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="border:0;width:800px;height:450px" src="http://preview.test/page.html"></iframe>
+<script>window.msgs = []; addEventListener('message', (e) => { if (e.data && e.data.type) window.msgs.push(e.data); });
+window.send = (m) => document.getElementById('f').contentWindow.postMessage(m, '*');</script></body>` });
+    });
+    const page = await context.newPage();
+    await page.goto('http://preview.test/host.html');
+    await page.waitForFunction(() => window.msgs.some((m) => m.type === 'od:ready'), null, { timeout: 10000 });
+    const frame = page.frames().find((f) => f.url().endsWith('/page.html'));
+    const A = 'html > body:nth-of-type(1) > p:nth-of-type(1)';
+    const B = 'html > body:nth-of-type(1) > div:nth-of-type(2) > h2:nth-of-type(1)';
+    const send = (m) => page.evaluate((m) => window.send(m), m);
+    // Sends `m`; the answer about the element.
+    const told = async (m) => {
+      const since = await page.evaluate(() => window.msgs.length);
+      await send(m);
+      return page.waitForFunction((since) => window.msgs.slice(since).find((m) => m.type === 'od:inspect-result'), since, { timeout: 5000 }).then((h) => h.jsonValue());
+    };
+    const show = async (selector, id, prop, value, want = value) => {
+      await send({ type: 'od:preview-set', selector, styles: [{ prop, value }] });
+      await frame.waitForFunction(([id, prop, want]) => getComputedStyle(document.getElementById(id)).getPropertyValue(prop) === want, [id, prop, want], { timeout: 5000 });
+      // Longer than the transition of the page.
+      await new Promise((r) => { setTimeout(r, 350); });
+    };
+    const attribute = () => frame.evaluate(() => document.getElementById('a').getAttribute('style'));
+    const got = {};
+    await show(A, 'a', 'color', 'rgb(200, 0, 0)');
+    got.read = (await told({ type: 'od:inspect', selector: A })).styles.color;
+    got.attribute = await attribute();
+    await show(A, 'a', 'color', 'rgb(200, 0, 0)');
+    got.before = (await told({ type: 'od:inspect-set', selector: A, prop: 'color', value: 'rgb(0, 200, 0)' })).before.color;
+    await send({ type: 'od:inspect-reset', selector: A });
+    // In a window scrolled so that the heading is in it.
+    const top = () => frame.evaluate(() => [Math.round(document.getElementById('b').getBoundingClientRect().top), Math.round(window.scrollY)]);
+    await frame.evaluate(() => window.scrollTo(0, 500));
+    const at = await top();
+    await show(B, 'b', 'font-size', '64px');
+    got.kept = (await top())[0] - at[0];
+    await send({ type: 'od:preview-clear' });
+    await frame.waitForFunction(() => getComputedStyle(document.getElementById('b')).fontSize === '20px', null, { timeout: 5000 });
+    got.back = (await top()).map((n, i) => n - at[i]);
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
+// The colours and the sizes of a page whose style sheets are on their way
+// (#696): told after a second as they are, and once more with the last sheet,
+// also one that fails. A link that no browser loads delays nothing.
+const latePage = (never) => `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
+<link rel="stylesheet" href="off.css" disabled>${never}
+<link rel="stylesheet" href="good.css"><link rel="stylesheet" href="gone.css"></head><body>
+<p id="a">Words</p><img src="slow.png" alt=""></body></html>`;
+
+async function runLateSheets(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  const got = {};
+  try {
+    for (const order of [['good', 'gone'], ['gone', 'good'], []]) {
+      const context = await browser.newContext({ viewport: { width: 800, height: 450 } });
+      const go = {};
+      const gate = Object.fromEntries(['good', 'gone', 'slow'].map((k) => [k, new Promise((r) => { go[k] = r; })]));
+      if (!order.length) Object.values(go).forEach((f) => f());
+      await context.route('**/*', async (route) => {
+        const url = new URL(route.request().url());
+        if (url.hostname !== 'preview.test') return route.abort();
+        const file = url.pathname.match(/^\/(good|gone|slow)\./)?.[1];
+        // Not the bridge's own read, with CORS: there is one after the page's.
+        if (file) await gate[file];
+        if (file === 'good') return route.fulfill({ contentType: 'text/css', headers: { 'access-control-allow-origin': '*' }, body: 'p{color:#0a5a8a}' });
+        if (file) return route.fulfill({ status: 404, body: '' });
+        if (url.pathname === '/page.html') return route.fulfill({ contentType: 'text/html', body: latePage(order.length ? '' : '<link rel="stylesheet" type="text/less" href="look.less">') });
+        return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="border:0;width:800px;height:450px" src="http://preview.test/page.html"></iframe>
+<script>window.told = []; window.ready = false; addEventListener('message', (e) => { const m = e.data || {}; if (m.type === 'od:ready') window.ready = true; if (m.type === 'od:page-colors') window.told.push(m.colors.some((c) => c.value === '#0a5a8a')); });
+window.ask = () => document.getElementById('f').contentWindow.postMessage({ type: 'od:page-colors-request', selector: 'html > body:nth-of-type(1) > p:nth-of-type(1)' }, '*');</script></body>` });
+      });
+      const page = await context.newPage();
+      await page.goto('http://preview.test/host.html', { waitUntil: 'commit' });
+      await page.waitForFunction(() => window.ready, null, { timeout: 10000 });
+      if (order.length) {
+        await page.evaluate(() => window.ask());
+        for (const [i, file] of order.entries()) {
+          await page.waitForFunction(() => window.told.length === 1, null, { timeout: 5000 });
+          if (i) await new Promise((r) => { setTimeout(r, 200); });
+          go[file]();
+        }
+        await page.waitForFunction(() => window.told.length === 2, null, { timeout: 5000 }).catch(() => {});
+        got[order.join()] = await page.evaluate(() => window.told);
+        go.slow();
+      } else {
+        const frame = page.frames().find((f) => f.url().endsWith('/page.html'));
+        await frame.waitForFunction(() => document.readyState === 'complete', null, { timeout: 5000 });
+        // In the page itself: a slow computer makes both late.
+        got.loaded = await page.evaluate(() => new Promise((done) => {
+          setTimeout(() => done('late'), 800);
+          addEventListener('message', (e) => { if (e.data?.type === 'od:page-colors') done('at once'); });
+          window.ask();
+        }));
+      }
+      await context.close();
+    }
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
 // #564: the target-size rule on a 24 px grid against the pairwise check it
 // replaced (`pairwiseSpacedApart`, the rule's code before #564, kept here
 // as the reference), on random pages: hundreds of targets laid over and
@@ -1310,6 +1436,8 @@ try {
     results[name].deckSize = await runDeckSize(name);
     results[name].a11y = await runA11y(name);
     results[name].mark = await runMark(name);
+    results[name].preview = await runPreview(name);
+    results[name].lateSheets = await runLateSheets(name);
     results[name].targetGrid = await runTargetGrid(name);
     results[name].snapshot = await runSnapshot(name);
   }
@@ -1359,6 +1487,10 @@ try {
     assert.deepEqual(a11y['/deck.html'].found, [['image-alt', 2, null, true]], `${name} a deck's finding names its slide`);
     checkSnapshot(name, results[name].snapshot);
     assert.deepEqual(results[name].mark, markCases.map(([, , outlined]) => ({ outlined, missing: !outlined })), `${name} Find's outline holds the match`);
+    const { kept, ...shown } = results[name].preview;
+    assert.deepEqual(shown, { read: 'rgb(1, 2, 3)', attribute: previewStyle, before: '#010203', back: [0, 0] }, `${name} a preview is no change`);
+    assert.ok(Math.abs(kept) <= 1, `${name} the element moved by ${kept} px as it was previewed`);
+    assert.deepEqual(results[name].lateSheets, { 'good,gone': [false, true], 'gone,good': [false, true], loaded: 'at once' }, `${name} the colours of a page whose style sheets come late`);
     const grid = results[name].targetGrid;
     for (const s of grid.seeds) {
       assert.ok(s.same, `${name} seed ${s.seed}: the grid's findings are the pairwise check's (${s.small} small targets)`);

@@ -340,7 +340,40 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await s.view('props');
       return id(`manual-prop-${prop}`);
     },
+    ruler: (prop) => id(`manual-ruler-${prop}`),
+    /** The size that a ruler says, beside its name. */
+    size: async (prop) => (await id(`manual-size-${prop}`).innerText()).replace('\u00a0', ' '),
+    /** The ruler of `prop` to `px`, by the keyboard. */
+    slide: async (prop, px) => {
+      await s.ruler(prop).locator('.ruler-mark').first().waitFor();
+      await s.ruler(prop).focus();
+      await page.keyboard.press('Home');
+      const low = Number(await s.ruler(prop).getAttribute('aria-valuemin'));
+      await until(async () => Number(await s.ruler(prop).getAttribute('aria-valuenow')) === low, `the ruler of ${prop} at its start`);
+      for (let at = low; at < px; at++) await page.keyboard.press('Shift+ArrowRight');
+      // Its first mark may be a part of a pixel off (13.33 px, a button).
+      await until(async () => Math.abs(Number(await s.ruler(prop).getAttribute('aria-valuenow')) - px) < 1, `the ruler of ${prop} at ${px}`);
+    },
+    /** Presses the ruler of `prop` and drags to `value`, then lets go unless
+     * `hold`. */
+    drag: async (prop, value, hold = false) => {
+      await s.ruler(prop).locator('.ruler-mark').first().waitFor();
+      const track = await s.ruler(prop).locator('.ruler-track').boundingBox();
+      const marks = await s.marks(prop);
+      const i = Math.max(1, marks.findIndex((m) => m >= value));
+      const part = (value - marks[i - 1]) / (marks[i] - marks[i - 1]);
+      const x = track.x + track.width * (i - 1 + part) / (marks.length - 1);
+      const from = await s.ruler(prop).locator('.ruler-handle, .ruler-dot').first().boundingBox();
+      await page.mouse.move(from.x + from.width / 2, track.y + 12);
+      await page.mouse.down();
+      await page.mouse.move(x, track.y + 12, { steps: 6 });
+      if (!hold) await page.mouse.up();
+    },
+    marks: (prop) => s.ruler(prop).locator('.ruler-mark').evaluateAll((l) => l.map((m) => Number(m.dataset.value))),
+    /** The style attribute of `selector` in the page. */
+    inline: (selector) => frame.locator(selector).getAttribute('style'),
     style: async (prop, value) => {
+      if (/^padding-(top|bottom)$/.test(prop)) return s.slide(prop, parseInt(value, 10));
       const opened = (await id('manual-all').getAttribute('aria-expanded')) === 'true';
       const field = await s.field(prop);
       await field.fill(value);
@@ -602,7 +635,7 @@ const CASES = {
     const others = await pop.getByRole('radio').evaluateAll((l) => l.map((r) => r.getAttribute('aria-label')));
     assert.deepEqual([...first, ...others].sort(), [...FORTY, '#ffffff'].sort(), 'all the colours of the page, once');
     // Esc closes it alone; the focus goes back to "+".
-    await until(async () => (await s.focus()) === 'manual-more-color' && s.page.evaluate(() => !!document.activeElement.closest('[role=dialog]')), 'the focus in the colours');
+    await until(async () => (await s.focus()) === 'manual-other-color', 'the focus in the colours');
     await s.page.keyboard.press('Escape');
     await pop.waitFor({ state: 'detached' });
     await until(async () => s.page.evaluate(() => document.activeElement.getAttribute('aria-haspopup') === 'dialog'), 'the focus on "+"');
@@ -613,6 +646,14 @@ const CASES = {
     await pop.waitFor({ state: 'detached' });
     await until(async () => (await s.checked('color')) === others[5] || s.checked('color'), 'the colour checked');
     assert.deepEqual(await s.colors('color'), [...first.slice(0, 6), others[5]]);
+    // Tab goes on to the next control: it closes, and keeps the focus there.
+    await plus.click();
+    await until(async () => s.page.evaluate(() => !!document.activeElement.closest('[role=dialog]')), 'the focus in the colours again');
+    assert.equal(await pop.getByTestId('manual-more-color').count(), 0, 'two of one name');
+    await s.id('manual-style-color').focus();
+    await s.page.keyboard.press('Tab');
+    await pop.waitFor({ state: 'detached' });
+    assert.ok(await s.page.evaluate(() => !!document.activeElement.closest('.strip-control') && !document.activeElement.closest('.strip-colors')), 'the focus went on');
     // A press in the page closes it.
     await plus.click();
     await pop.waitFor();
@@ -714,6 +755,604 @@ const CASES = {
     await until(async () => (await before.count()) === 1, 'before shown');
     await before.click();
     await until(async () => (await s.css('#cta', 'background-image')) !== 'none' && (await s.changes()) === 0, 'the gradient of the style sheet back');
+    // The same typed in "All properties".
+    await s.view('props');
+    await s.id('manual-prop-background-color').fill('#00ff00');
+    await s.id('manual-prop-background-color').press('Enter');
+    await s.page.locator('.strip-prop').getByTestId('manual-change-it').click();
+    await until(async () => (await s.css('#cta', 'background-image')) === 'none' && (await s.changes()) === 1, 'changed from "All properties"');
+    assert.equal(await s.css('#cta', 'background-color'), 'rgb(0, 255, 0)');
+  },
+
+  /** The colour of a `:hover` is not the one that the element has: its swatch
+   * is a change. */
+  async hover(s) {
+    await s.show(LANDING.replace('Fresh leaf.', '<a id="leaf" href="leaf.html">Fresh leaf.</a>')
+      .replace('</style>', '#cta:hover{background:var(--gold)}#leaf{color:var(--ink)}#leaf:hover{color:var(--gold)}</style>'));
+    await s.edit();
+    const gold = 'rgb(192, 138, 30)';
+    for (const [selector, prop, name, had] of [['#cta', 'background-color', 'sea', 'rgb(10, 90, 138)'], ['#leaf', 'color', 'ink', 'rgb(16, 24, 32)']]) {
+      await s.pick(selector, 'a');
+      // At once: the page may not have told yet that the pointer left it.
+      await s.swatch(prop, 'gold').click();
+      await until(async () => (await s.css(selector, prop)) === gold || s.css(selector, prop), `${selector}: the colour of its :hover`);
+      assert.equal(await s.changes(), 1);
+      await s.id('manual-before').click();
+      await until(async () => (await s.css(selector, prop)) === had && (await s.changes()) === 0, `${selector}: back`);
+      // The pointer out of the page, nothing tried: the colour it really has.
+      await s.pick('#title', 'h1');
+      await s.pick(selector, 'a');
+      await until(async () => (await s.checked(prop)) === 'gold' || s.checked(prop), `${selector}: hovered`);
+      await s.page.locator('.strip-kind').hover();
+      await until(async () => (await s.checked(prop)) === name || s.checked(prop), `${selector}: its own colour`);
+      // Chosen by the keyboard, the pointer still on the element.
+      await s.pick('#title', 'h1');
+      await s.pick(selector, 'a');
+      await until(async () => (await s.checked(prop)) === 'gold' || s.checked(prop), `${selector}: hovered again`);
+      await s.swatch(prop, 'sand').focus();
+      await s.page.keyboard.press('Enter');
+      await until(async () => (await s.css(selector, prop)) === 'rgb(244, 234, 216)', `${selector}: by the keyboard`);
+      await s.page.locator('.strip-kind').hover();
+      const reads = s.page.waitForRequest(/source-element/, { timeout: 700 }).then(() => 'read', () => 'none');
+      assert.equal(await reads, 'none', 'the source read again as the pointer left');
+      await s.swatch(prop, name).click();
+      await until(async () => (await s.css(selector, prop)) === had && (await s.changes()) === 0, `${selector}: its own colour is no change`);
+    }
+    await s.swatch('color', 'gold').click();
+    await s.id('manual-save').click();
+    await s.has('<a id="leaf" href="leaf.html" style="color: var(--gold)">');
+    await s.settled();
+    // One that takes its time: read when it is over, not on the way.
+    await s.show(LANDING.replace('</style>', '#cta{transition:background-color .4s}#cta:hover{background:var(--gold)}</style>').replace('Tea house', 'Slow tea'));
+    await s.frame.locator('#cta').hover();
+    await until(async () => (await s.css('#cta', 'background-color')) === gold, 'the :hover over');
+    await s.pick('#cta', 'a');
+    await until(async () => (await s.checked('background-color')) === 'gold', 'hovered slowly');
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await s.checked('background-color')) === 'sea' || s.checked('background-color'), 'its own colour, slowly');
+  },
+
+  /** "Hard to read" where the dark background is that of the page, whose box
+   * ends above the text; where a layer is that no press lands on; and with
+   * text that is seen through. */
+  async canvas(s) {
+    const page = (css, more = '') => `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{height:100%;margin:0}body{font:18px system-ui;background:#0b0f19;color:#fff}section{height:70vh;padding:20px;position:relative}${css}
+</style></head><body><section><h1 id="title">Night</h1></section><section></section><section></section><section id="far"><h2 id="deep">Deep words</h2><p>So it goes.</p>${more}</section></body></html>`;
+    const hard = s.id('manual-hard-to-read');
+    // Its answer is there: the colour of the text is checked.
+    const look = async (selector, tag, color) => {
+      await s.pick('#title', 'h1');
+      await s.pick(selector, tag);
+      await until(async () => (await s.checked('color')) === color || s.checked('color'), `${selector}: ${color}`);
+    };
+    await s.show(page(''));
+    await s.edit();
+    await look('#deep', 'h2', '#ffffff');
+    assert.equal(await hard.count(), 0, 'white on the dark page');
+    await s.swatch('color', '#0b0f19').click();
+    await hard.waitFor();
+    await s.id('manual-discard').click();
+    await until(async () => (await s.changes()) === 0, 'discarded');
+    // A slide out of the flow: the body has no height at all.
+    await s.show(page('html,body{height:auto}section{position:absolute;inset:0;height:auto;display:none}#far{display:block}')
+      .replace('<h2 id="deep">Deep words</h2>', '<h1 id="title">Slide</h1><h2 id="deep">Deep words</h2>').replace('<h1 id="title">Night</h1>', ''));
+    await look('#deep', 'h2', '#ffffff');
+    assert.equal(await hard.count(), 0, 'white on a slide of the dark page');
+    await s.show(page('#far{opacity:.99}').replace('Night', 'Night two'));
+    await look('#deep', 'h2', '#ffffff');
+    assert.equal(await hard.count(), 0, 'text a little seen through');
+    // Black text over a picture that no press lands on: not known.
+    await s.show(page('body{background:#fff;color:#000}#veil{position:absolute;inset:0;pointer-events:none;background:#eee}#deep,#far p{position:relative}#deep{color:#ddd}', '<i id="veil"></i>').replace('Night', 'Night three'));
+    await look('#deep', 'h2', '#dddddd');
+    assert.equal(await hard.count(), 0, 'a layer that no press lands on');
+    // Over a dark box that is half seen through: not known, so nothing said.
+    await s.show(page('body{background:#fff;color:#000}#veil{position:absolute;inset:0;background:#000;opacity:.5}#deep,#far p{position:relative}#deep{color:#222}').replace('<h2 id="deep">', '<i id="veil"></i><h2 id="deep">').replace('Night', 'Night three b'));
+    await look('#deep', 'h2', '#222222');
+    assert.equal(await hard.count(), 0, 'a box half seen through');
+    // Dark text, hardly to be seen: said, though its colour is black.
+    await s.show(page('body{background:#fff;color:#000}#deep{opacity:.3}').replace('Night', 'Night four'));
+    await look('#deep', 'h2', '#000000');
+    await hard.waitFor();
+    await s.show(page('body{background:url("sky.png") #fff}').replace('Night', 'Night five'));
+    await look('#deep', 'h2', '#ffffff');
+    assert.equal(await hard.count(), 0, 'a picture behind the page');
+  },
+
+  /** A choice rested on shows on the page, and nowhere else: no change, no
+   * request, the strip as it was. It goes with the pointer. */
+  async rest(s) {
+    await s.show(LANDING);
+    await s.wide();
+    await s.edit();
+    await s.pick('#title', 'h1');
+    await s.swatch('color', 'sea').waitFor();
+    const [ink, sea, gold] = ['rgb(16, 24, 32)', 'rgb(10, 90, 138)', 'rgb(192, 138, 30)'];
+    const color = () => s.css('#title', 'color');
+    await s.page.evaluate(() => {
+      window.__read = [];
+      window.addEventListener('message', (e) => { if (/^od:(page-|inspect)/.test(e.data?.type)) window.__read.push(e.data.type); });
+    });
+    await s.frame.locator('#title').evaluate((el) => {
+      window.__styled = 0;
+      new MutationObserver((l) => { window.__styled += l.length; }).observe(el, { attributes: true, attributeFilter: ['style'] });
+    });
+    const styled = () => s.frame.locator('body').evaluate(() => window.__styled);
+    await s.page.locator('.strip-kind').hover();
+    await sleep(300); // the read as the pointer left the page
+    const asked = [];
+    s.page.on('request', (q) => { if (/\/api\/(?!runs$)/.test(q.url())) asked.push(q.url()); }); // but the poll of runs
+    await s.page.evaluate(() => { window.__read = []; });
+    const strip = await s.id('tool-panel').boundingBox();
+    const same = async (label) => {
+      assert.equal(await s.changes(), 0, `${label}: a change`);
+      assert.equal(await s.id('manual-save').isVisible(), false, `${label}: Save shows`);
+      assert.equal(await s.id('manual-before').count(), 0, `${label}: before shows`);
+      assert.equal(await s.checked('color'), 'ink', `${label}: chosen`);
+      assert.deepEqual(await s.id('tool-panel').boundingBox(), strip, `${label}: the strip moved`);
+    };
+    // Over all of them, 20 ms each: nothing on the page.
+    await s.id('manual-colors-color').evaluate(async (group) => {
+      for (const swatch of group.querySelectorAll('[role=radio]')) {
+        swatch.dispatchEvent(new MouseEvent('mouseenter'));
+        swatch.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+        await new Promise((r) => { setTimeout(r, 20); });
+        swatch.dispatchEvent(new MouseEvent('mouseleave'));
+      }
+      await new Promise((r) => { setTimeout(r, 200); });
+    });
+    assert.equal(await styled(), 0, 'a colour passed over showed');
+    await s.swatch('color', 'sea').hover();
+    await until(async () => (await color()) === sea, 'sea rested on');
+    await same('rested on');
+    await s.swatch('color', 'gold').hover();
+    await until(async () => (await color()) === gold, 'then gold');
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await color()) === ink, 'back');
+    assert.equal(await s.inline('#title'), null, 'a style left on the page');
+    await same('left');
+    // By the keyboard: the arrows show, Esc goes back, Enter chooses.
+    await s.swatch('color', 'ink').focus();
+    const names = await s.colors('color');
+    await s.page.keyboard.press('ArrowRight');
+    const next = names[(names.indexOf('ink') + 1) % names.length];
+    await until(async () => (await s.page.evaluate(() => document.activeElement.getAttribute('aria-label'))) === next, 'the focus on the next');
+    await until(async () => (await color()) !== ink, 'the next one shown');
+    await same('by the keyboard');
+    await s.page.keyboard.press('Escape');
+    await until(async () => (await color()) === ink, 'back by Esc');
+    await until(async () => (await s.page.evaluate(() => document.activeElement.getAttribute('aria-label'))) === 'ink', 'the focus on its own');
+    await s.picked('h1');
+    // Not while the pointer stays: Esc a second time leaves the element.
+    assert.deepEqual(asked, [], 'a request for a preview');
+    assert.deepEqual(await s.page.evaluate(() => window.__read), [], 'the page was read for a preview');
+    // Shown by the keyboard, and the pointer passes over another one.
+    await s.swatch('color', 'ink').focus();
+    await s.page.keyboard.press('ArrowRight');
+    await until(async () => (await color()) !== ink, 'by the keyboard');
+    await s.swatch('color', 'gold').hover();
+    await until(async () => (await color()) === gold, 'the pointer goes first');
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await color()) === ink, 'none of both');
+    // The focus goes elsewhere, or its menu with it.
+    await s.swatch('color', 'ink').focus();
+    await s.page.keyboard.press('ArrowRight');
+    await until(async () => (await color()) !== ink, 'by the keyboard again');
+    await s.page.keyboard.press('Tab');
+    await until(async () => (await color()) === ink, 'none as the focus went');
+    await s.id('manual-style-font-family').click();
+    await until(() => s.page.evaluate(() => document.activeElement.dataset.testid === 'manual-font'), 'the focus in the fonts');
+    const had = await s.css('#title', 'font-family');
+    await s.page.keyboard.press('ArrowDown');
+    await until(async () => (await s.css('#title', 'font-family')) !== had, 'a font by the keyboard');
+    await s.page.locator('.strip-kind').click();
+    await s.id('manual-fonts-pop').waitFor({ state: 'detached' });
+    await until(async () => (await s.css('#title', 'font-family')) === had, 'its font as the menu closed');
+    // Its own colour pressed is no change.
+    await s.swatch('color', 'ink').click();
+    await sleep(200);
+    await same('its own pressed');
+    assert.equal(await s.inline('#title'), null, 'its own colour is set');
+    // A choice that comes under a pointer nobody moves does not show.
+    await s.swatch('color', 'sea').evaluate((b) => b.dispatchEvent(new MouseEvent('mouseenter')));
+    await sleep(250);
+    assert.equal(await color(), ink, 'shown with no move');
+    await s.swatch('color', 'sea').evaluate((b) => b.dispatchEvent(new MouseEvent('mouseleave')));
+    // The focus in the page, as it is after a pick: Esc takes the preview only.
+    await s.frame.locator('#title').click();
+    await s.swatch('color', 'sea').hover();
+    await until(async () => (await color()) === sea, 'sea, the focus in the page');
+    await s.page.keyboard.press('Escape');
+    await until(async () => (await color()) === ink, 'back by Esc in the page');
+    await s.picked('h1');
+    await s.page.locator('.strip-kind').hover();
+    // Alignment, and a font with its weight.
+    await s.id('manual-align-right').hover();
+    await until(async () => (await s.css('#title', 'text-align')) === 'right', 'to the right');
+    const font = s.id('manual-style-font-family');
+    const own = await s.css('#title', 'font-family');
+    await font.click();
+    await until(async () => (await s.css('#title', 'text-align')) !== 'right', 'the side back');
+    const pop = s.id('manual-fonts-pop');
+    await until(() => s.page.evaluate(() => document.activeElement.dataset.testid === 'manual-font' && document.activeElement.getAttribute('aria-checked') === 'true'), 'the focus on its font');
+    const fonts = await pop.getByTestId('manual-font').allInnerTexts();
+    assert.deepEqual(fonts, [...new Set(fonts)], 'a font is there twice');
+    await pop.getByRole('radio', { name: 'Georgia' }).hover();
+    await until(async () => (await s.css('#title', 'font-family')) === 'Georgia, serif', 'Georgia');
+    // Esc: the preview first, then the menu, then the element.
+    await s.page.keyboard.press('Escape');
+    await until(async () => (await s.css('#title', 'font-family')) === own, 'its own font');
+    assert.ok(await pop.isVisible(), 'the menu closed with the preview');
+    await s.page.keyboard.press('Escape');
+    await pop.waitFor({ state: 'detached' });
+    await s.picked('h1');
+    await until(async () => (await s.focus()) === 'manual-style-font-family', 'the focus on the button');
+    await font.click();
+    await pop.getByRole('radio', { name: 'Regular' }).hover();
+    await until(async () => (await s.css('#title', 'font-weight')) === '400', 'a weight');
+    await same('fonts');
+    await pop.getByRole('radio', { name: 'Georgia' }).click();
+    await pop.waitFor({ state: 'detached' });
+    await until(async () => (await s.changes()) === 1 && (await s.css('#title', 'font-family')) === 'Georgia, serif', 'Georgia chosen');
+    assert.equal(await s.css('#title', 'font-weight'), '700', 'the weight stayed');
+    await s.page.locator('[data-control=Font]').getByTestId('manual-before').click();
+    await until(async () => (await s.changes()) === 0 && (await s.css('#title', 'font-family')) === own, 'its font again');
+    await until(async () => (await s.focus()) === 'manual-style-font-family', 'the focus on the font');
+    await font.click();
+    await pop.getByRole('radio', { name: 'Georgia' }).click();
+    await until(async () => (await s.changes()) === 1, 'Georgia again');
+    // Over a colour tried: back to that one.
+    await s.swatch('color', 'gold').click();
+    await until(async () => (await s.changes()) === 2, 'gold');
+    await s.swatch('color', 'sea').hover();
+    await until(async () => (await color()) === sea, 'sea over gold');
+    assert.equal(await s.checked('color'), 'gold');
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await color()) === gold, 'gold again');
+    // The button that puts it back, pressed with a preview on.
+    await s.swatch('color', 'ink').focus();
+    await s.page.keyboard.press('Enter');
+    await until(async () => (await color()) === ink && (await s.changes()) === 1, 'its own colour is no change');
+    await s.id('manual-save').click();
+    await s.has('<h1 id="title" style="font-family: Georgia, serif">');
+    await s.settled();
+    // A background whose gradient has a variable: as it was, to the letter.
+    const grad = 'background: linear-gradient(90deg, var(--sea), #ffffff)';
+    await s.show(LANDING.replace('<section id="hero">', `<section id="hero" style="${grad}">`).replace('Tea house', 'Tea hall'));
+    await s.frame.locator('#hero').click({ position: { x: 6, y: 6 } });
+    await s.picked('section');
+    await s.swatch('background-color', 'gold').hover();
+    await until(async () => (await s.css('#hero', 'background-image')) === 'none' && (await s.css('#hero', 'background-color')) === gold, 'gold behind');
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await s.inline('#hero')) === grad || s.inline('#hero'), 'the gradient back');
+    // The gradient itself, once a colour took its place.
+    await s.swatch('background-color', 'gold').click();
+    await until(async () => (await s.changes()) === 1, 'gold chosen');
+    await s.id('manual-image-background-color').hover();
+    await until(async () => (await s.css('#hero', 'background-image')).includes('gradient'), 'the gradient shown');
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await s.css('#hero', 'background-image')) === 'none', 'gold again behind');
+    assert.equal(await s.changes(), 1);
+  },
+
+  /** Pages that fight a preview: a transition of their own, `!important`, a
+   * script that draws the element again, a deck with its keys. */
+  async fights(s) {
+    const page = LANDING.replace('</style>', '#title{transition:color .3s,background-color .3s}#part{color:rgb(9, 9, 9)!important}</style>')
+      .replace('</body>', '<div id="box"><p class="again" style="margin: 0">Drawn again</p></div></body>');
+    await s.show(page);
+    await s.wide();
+    await s.edit();
+    const [ink, sea] = ['rgb(16, 24, 32)', 'rgb(10, 90, 138)'];
+    // "before" is the colour of the page, not one on its way.
+    await s.pick('#title', 'h1');
+    await s.page.locator('.strip-kind').hover();
+    await s.swatch('color', 'sea').hover();
+    await until(async () => (await s.css('#title', 'color')) === sea, 'sea');
+    await sleep(350); // the transition of the page would be over
+    await s.swatch('color', 'sea').click();
+    await until(async () => (await s.changes()) === 1, 'sea chosen');
+    const before = s.page.locator('[data-control=TextColor]').getByTestId('manual-before');
+    await before.click();
+    await until(async () => (await s.changes()) === 0, 'put back');
+    await until(async () => (await s.css('#title', 'color')) === ink || s.css('#title', 'color'), 'the colour it had');
+    await until(async () => (await s.checked('color')) === 'ink' || s.checked('color'), 'ink is the one it has');
+    // One that was made to win shows so too.
+    await s.pick('#part', 'h2');
+    await s.swatch('color', 'sea').click();
+    await s.id('manual-change-it').click();
+    await until(async () => (await s.css('#part', 'color')) === sea, 'made to win');
+    await s.swatch('color', 'gold').hover();
+    await until(async () => (await s.css('#part', 'color')) === 'rgb(192, 138, 30)', 'gold over !important');
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await s.css('#part', 'color')) === sea, 'sea again');
+    await s.id('manual-discard').click();
+    // A script makes the element again, with the preview in its HTML.
+    await s.pick('.again', 'p');
+    await s.swatch('color', 'sea').hover();
+    await until(async () => (await s.css('.again', 'color')) === sea, 'sea on it');
+    await s.frame.locator('#box').evaluate((box) => { box.innerHTML = box.innerHTML; });
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await s.inline('.again')) === 'margin: 0' || s.inline('.again'), 'the preview gone from the new one');
+    assert.equal(await s.changes(), 0);
+    assert.equal(s.file(), page);
+    // The keys of the strip do not turn the slide.
+    await s.show(SLIDES, 'deck.html');
+    await s.frame.locator('#title').click();
+    await s.picked('h1');
+    await s.frame.locator('body').evaluate(() => {
+      window.__turned = 0;
+      new MutationObserver(() => { window.__turned += 1; }).observe(document.querySelector('.slide'), { attributes: true, attributeFilter: ['class'] });
+    });
+    const turned = () => s.frame.locator('body').evaluate(() => window.__turned);
+    await s.swatch('color', '#268bd2').focus();
+    for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'Space', 'Home', 'End']) await s.page.keyboard.press(key);
+    await s.ruler('font-size').focus();
+    for (const key of ['ArrowRight', 'ArrowDown', 'Home', 'End', 'Space', 'PageDown']) await s.page.keyboard.press(key);
+    await s.id('manual-style-font-family').focus();
+    for (const key of ['ArrowRight', 'ArrowDown']) await s.page.keyboard.press(key);
+    await sleep(300);
+    assert.equal(await turned(), 0, 'a key of the strip turned the slide');
+    // The app takes a key for the slides: one that no control has a use for.
+    await s.page.evaluate(() => window.addEventListener('keydown', (e) => { window.__taken = e.defaultPrevented; }));
+    const taken = async (l) => { await l.focus(); await s.page.keyboard.press('PageDown'); return s.page.evaluate(() => window.__taken); };
+    for (const l of [s.swatch('color', '#268bd2'), s.ruler('font-size'), s.id('manual-style-font-family')]) assert.equal(await taken(l), false, 'a key of the strip went to the slides');
+    assert.equal(await taken(s.id('show-files')), true, 'a key outside the strip');
+    // Elsewhere they do, so the count above counts.
+    await until(async () => (await turned()) > 0, 'a slide turned');
+    await s.page.keyboard.press('PageUp');
+    await s.picked('h1');
+    // The colour shown goes from the row, which got narrower: its preview too.
+    const many = `<!doctype html><html><head><meta charset="utf-8"><style>body{font:16px system-ui;background:#fff}#title{color:${FORTY[30]}}</style></head><body>
+<h1 id="title">Forty</h1>${FORTY.map((c) => `<p style="color:${c}">Words</p>`).join('')}</body></html>`;
+    await s.open('index.html');
+    await s.show(many);
+    await s.pick('#title', 'h1');
+    await s.swatch('color', FORTY[30]).focus();
+    const [had, wide] = [await s.css('#title', 'color'), (await s.colors('color')).length];
+    await s.page.keyboard.press('End');
+    await until(async () => (await s.css('#title', 'color')) !== had, 'the last one of the row');
+    await s.page.setViewportSize({ width: 900, height: 600 });
+    await until(async () => (await s.colors('color')).length < wide, 'a shorter row');
+    await until(async () => (await s.css('#title', 'color')) === had, 'none as its swatch went');
+  },
+
+  /** Whatever comes while a preview shows, it is in no Save, no Undo and not
+   * in the source, and the page has it no more. */
+  async during(s) {
+    await s.wide();
+    await s.edit();
+    for (const by of ['pointer', 'keys']) await duringOne(s, by);
+  },
+
+  /** Slow previews of one property stop, until the page loads again. With
+   * reduced motion there is no transition, else a short one of a colour. */
+  async slow(s) {
+    const page = LANDING.replace('</body>', `<script>
+const own = Element.prototype.getBoundingClientRect;
+Element.prototype.getBoundingClientRect = function () {
+  const end = performance.now() + (window.__slow || 0);
+  while (performance.now() < end);
+  return own.call(this);
+};
+</script></body>`);
+    await s.show(page);
+    await s.wide();
+    await s.edit();
+    const color = () => s.css('#title', 'color');
+    const away = async () => {
+      await s.page.locator('.strip-kind').hover();
+      await until(async () => (await color()) === 'rgb(16, 24, 32)', 'back');
+    };
+    const slow = (ms) => s.frame.locator('body').evaluate((_, n) => { window.__slow = n; }, ms);
+    await s.pick('#title', 'h1');
+    await s.swatch('color', 'sea').waitFor();
+    await away();
+    await slow(60);
+    await s.swatch('color', 'sea').hover();
+    await until(async () => (await color()) === 'rgb(10, 90, 138)', 'the first slow one');
+    await away();
+    // One that is not breaks the row.
+    await slow(0);
+    await s.swatch('color', 'gold').hover();
+    await until(async () => (await color()) === 'rgb(192, 138, 30)', 'a quick one');
+    await away();
+    await slow(60);
+    for (const [name, rgb] of [['sea', 'rgb(10, 90, 138)'], ['gold', 'rgb(192, 138, 30)']]) {
+      await s.swatch('color', name).hover();
+      await until(async () => (await color()) === rgb, `${name}, slow`);
+      await away();
+    }
+    await slow(0);
+    await s.swatch('color', 'sea').hover();
+    await sleep(300);
+    assert.equal(await color(), 'rgb(16, 24, 32)', 'a third one');
+    // Another property still shows, and a press still chooses.
+    await s.id('manual-align-right').hover();
+    await until(async () => (await s.css('#title', 'text-align')) === 'right', 'another property');
+    await s.swatch('color', 'sea').click();
+    await until(async () => (await color()) === 'rgb(10, 90, 138)' && (await s.changes()) === 1, 'chosen all the same');
+    await s.id('manual-save').click();
+    await s.has('color: var(--sea)');
+    await s.settled();
+    await s.pick('#part', 'h2');
+    await s.swatch('color', 'gold').hover();
+    await until(async () => (await s.css('#part', 'color')) === 'rgb(192, 138, 30)', 'again in the page loaded anew');
+    assert.equal(await s.css('#part', 'transition-property'), 'none', 'a transition with reduced motion');
+    await s.page.emulateMedia({ reducedMotion: 'no-preference' });
+    await s.swatch('color', 'sand').hover();
+    await until(async () => (await s.css('#part', 'transition-property')) === 'color' && (await s.css('#part', 'color')) === 'rgb(244, 234, 216)', 'a transition');
+    assert.equal(await s.css('#part', 'transition-duration'), '0.12s');
+    await s.page.locator('.strip-kind').hover();
+    await until(async () => (await s.inline('#part')) === null, 'nothing left');
+  },
+
+  /** The rulers: the marks of the page, a drag that stops at them, the keys,
+   * and what a screen reader hears. */
+  async rulers(s) {
+    const page = KINDS.replace('</style>', '#four{padding:20px 32px 12px 20px;border-radius:50%;background:#eef;width:200px}#head{font-size:38px}h3{font-size:22px}#mid{min-height:120vh;display:flex;align-items:center;background:#fafafa}#tall{font-size:24px;margin:0}</style>')
+      .replace('</body>', '<div id="four"><i>four</i></div><section id="mid"><h2 id="tall">A long heading that wraps into more lines as it gets larger, so that its box is higher</h2></section></body>');
+    await s.show(page);
+    await s.wide();
+    await s.edit();
+    await s.pick('#head', 'h1');
+    const size = s.ruler('font-size');
+    await size.locator('.ruler-mark').first().waitFor();
+    assert.equal(await size.getAttribute('role'), 'slider');
+    assert.equal(await size.getAttribute('aria-label'), 'Text size');
+    assert.equal(await size.getAttribute('aria-valuetext'), '38\u00a0px');
+    const marks = await s.marks('font-size');
+    const own = await size.locator('.ruler-mark.ruler-used').evaluateAll((l) => l.map((m) => m.dataset.value));
+    for (const one of ['18', '38']) assert.ok(own.includes(one), `${one} of the page: ${own}`);
+    assert.ok(marks.at(-1) === 80 && !own.includes('80'), marks.join());
+    // A drag: the page follows, nothing is changed until it is let go. It
+    // stops at a mark near it.
+    const [a, b] = [marks.indexOf(18), marks.indexOf(18) + 1];
+    await s.drag('font-size', marks[b] - (marks[b] - marks[a]) * 0.12, true);
+    await until(async () => (await s.css('#head', 'font-size')) === `${marks[b]}px` || s.css('#head', 'font-size'), 'at the mark');
+    assert.equal(await s.size('font-size'), `${marks[b]} px`);
+    assert.equal(await s.changes(), 0, 'a change before it is let go');
+    await s.page.mouse.up();
+    await until(async () => (await s.changes()) === 1 && (await s.css('#head', 'font-size')) === `${marks[b]}px`, 'let go');
+    assert.equal(await s.page.locator('[data-control=TextSize]').getByTestId('manual-before').innerText(), '38');
+    // Over the page, which is a frame: it goes on; Esc takes it back.
+    await s.drag('font-size', 50, true);
+    const track = await size.boundingBox();
+    await s.page.mouse.move(track.x + track.width + 200, track.y - 200, { steps: 4 });
+    await until(async () => (await s.css('#head', 'font-size')) === '80px', 'over the page, at the end');
+    await s.page.keyboard.press('Escape');
+    await until(async () => (await s.css('#head', 'font-size')) === `${marks[b]}px`, 'back by Esc');
+    await s.page.mouse.move(track.x + 20, track.y + 5);
+    await s.page.mouse.up();
+    await sleep(200);
+    assert.deepEqual([await s.css('#head', 'font-size'), await s.changes()], [`${marks[b]}px`, 1], 'changed after Esc');
+    // The AI writes the page while a size is dragged: letting go sets nothing.
+    await s.id('manual-discard').click();
+    await until(async () => (await s.css('#head', 'font-size')) === '38px', 'discarded');
+    await s.drag('font-size', 50, true);
+    await until(async () => (await s.css('#head', 'font-size')) !== '38px', 'dragged');
+    s.write('index.html', page.replace('10 USD', '12 USD'));
+    await s.frame.getByText('12 USD').waitFor();
+    await s.settled();
+    await s.page.mouse.up();
+    await sleep(200);
+    assert.deepEqual([await s.css('#head', 'font-size'), await s.changes()], ['38px', 0], 'set on the page loaded anew');
+    await s.slide('font-size', marks[b]);
+    await until(async () => (await s.changes()) === 1, 'a size again');
+    // The keys: from mark to mark, by one pixel, and to the ends.
+    await size.focus();
+    const key = async (name, want) => {
+      await s.page.keyboard.press(name);
+      await until(async () => (await s.css('#head', 'font-size')) === `${want}px` || s.css('#head', 'font-size'), name);
+    };
+    await key('ArrowRight', marks[b + 1]);
+    await key('ArrowLeft', marks[b]);
+    await key('Shift+ArrowRight', marks[b] + 1);
+    await key('ArrowLeft', marks[b]);
+    await key('End', 80);
+    await key('Home', marks[0]);
+    assert.equal(await s.changes(), 1);
+    assert.deepEqual(await s.marks('font-size'), marks, 'the marks moved');
+    await s.id('manual-discard').click();
+    // Four sides that are not equal: circles, and one drag for all of them.
+    await s.frame.locator('#four').click({ position: { x: 100, y: 3 } });
+    await s.picked('div');
+    const pad = s.ruler('padding');
+    await pad.locator('.ruler-dot').first().waitFor();
+    assert.equal(await pad.locator('.ruler-dot').count(), 3);
+    const [dot, label] = [await pad.locator('.ruler-dot').first().boundingBox(), await pad.locator('.ruler-label').first().boundingBox()];
+    assert.ok(dot.y + dot.height <= label.y + 1, `a circle on the sizes ${JSON.stringify([dot, label])}`);
+    assert.equal(await pad.getAttribute('aria-valuetext'), 'Mixed: 12, 20, 32');
+    assert.equal(await s.size('padding'), 'Mixed');
+    assert.equal(await s.size('border-radius'), '50%');
+    await s.drag('padding', 24);
+    await until(async () => (await s.css('#four', 'padding')) === '24px' || s.css('#four', 'padding'), 'all four sides');
+    assert.equal(await s.changes(), 1);
+    await s.page.locator('[data-control=InnerSpace]').getByTestId('manual-before').click();
+    await until(async () => (await s.css('#four', 'padding')) === '20px 32px 12px 20px' && (await s.changes()) === 0, 'the four sides back');
+    await until(async () => (await s.focus()) === 'manual-ruler-padding' || s.focus(), 'the focus on the ruler');
+    await s.slide('border-radius', 8);
+    await until(async () => (await s.css('#four', 'border-radius')) === '8px', 'corners from 50%');
+    await s.id('manual-discard').click();
+    // An icon: both its sides.
+    await s.frame.locator('#icon').click();
+    await s.picked('svg');
+    await s.slide('width', 40);
+    await until(async () => (await s.css('#icon', 'width')) === '40px' && (await s.css('#icon', 'height')) === '40px', 'both sides');
+    await s.id('manual-discard').click();
+    // The element keeps its place in the window as its size changes.
+    await s.pick('#tall', 'h2');
+    const top = () => s.frame.locator('#tall').evaluate((el) => el.getBoundingClientRect().top);
+    const at = await top();
+    await s.drag('font-size', 80, true);
+    await until(async () => (await s.css('#tall', 'font-size')) === '80px', 'larger');
+    assert.ok(Math.abs((await top()) - at) <= 1, `the heading moved from ${at} to ${await top()}`);
+    await s.page.keyboard.press('Escape');
+    await until(async () => (await s.css('#tall', 'font-size')) === '24px', 'small again');
+    assert.ok(Math.abs((await top()) - at) <= 1, `back at ${await top()}, not ${at}`);
+    await s.page.mouse.up();
+    await s.drag('font-size', 80);
+    await until(async () => (await s.changes()) === 1, 'chosen');
+    assert.ok(Math.abs((await top()) - at) <= 1, `chosen, at ${await top()}, not ${at}`);
+    await s.id('manual-save').click();
+    await s.has('<h2 id="tall" style="font-size: 80px">');
+  },
+
+  /** The tasks of #696 in as many clicks as it says, with nothing typed or
+   * scrolled: a page and a deck. */
+  async clicks(s) {
+    const card = '<div class="card" id="tea"><h3>Green</h3></div><div class="card"><h3>Black</h3></div>';
+    const landing = LANDING.replace('</style>', '.card{width:200px;padding:12px;border-radius:4px;background:#f4ead8}</style>').replace('</section>\n</body>', `${card}</section>\n</body>`);
+    const deck = SLIDES.replace('</style>', '.card{width:400px;padding:12px;border-radius:4px;background:#ffffff}p{font-size:30px}</style>').replace('<h2>Part</h2>', `<h2>Part</h2><p class="rule">Fresh leaf.</p>${card}`);
+    for (const [name, page, colour, back] of [['index.html', landing, 'sea', 'gold'], ['deck.html', deck, '#268bd2', '#268bd2']]) {
+      await s.show(page, name);
+      if (name === 'index.html') { await s.wide(); await s.edit(); }
+      let clicks = 0;
+      const press = async (x, y) => {
+        const view = s.page.viewportSize();
+        assert.ok(x > 0 && y > 0 && x < view.width && y < view.height, 'out of view');
+        clicks += 1;
+        await s.page.mouse.click(x, y);
+      };
+      const on = async (l) => { const b = await l.boundingBox(); await press(b.x + b.width / 2, b.y + b.height / 2); };
+      const element = async (selector, tag, at) => {
+        clicks += 1;
+        await s.frame.locator(selector).click(at);
+        await s.picked(tag);
+      };
+      const mark = async (prop, which) => {
+        await s.ruler(prop).locator('.ruler-mark').first().waitFor();
+        const m = s.ruler(prop).locator('.ruler-mark').nth(which);
+        const px = await m.getAttribute('data-value');
+        await on(m);
+        return px;
+      };
+      const saved = async (want, needle) => {
+        await until(async () => (await s.changes()) > 0, 'a change');
+        await on(s.id('manual-save'));
+        await s.has(needle, name);
+        assert.equal(clicks, want, needle);
+        clicks = 0;
+        await s.settled();
+      };
+      await element('#title', 'h1');
+      await s.swatch('color', colour).waitFor();
+      await on(s.swatch('color', colour));
+      await saved(3, 'id="title" style="color: ');
+      await element('.rule', 'p');
+      const px = await mark('font-size', (await s.marks('font-size')).length - 2);
+      assert.ok(Number(px) > 30, px);
+      await saved(3, `class="rule" style="font-size: ${px}px"`);
+      const section = name === 'index.html' ? '#plain' : '#one';
+      await element(section, 'section', { position: { x: 6, y: 6 } });
+      await s.swatch('background-color', back).waitFor();
+      await on(s.swatch('background-color', back));
+      await saved(3, 'background-color: ');
+      await element('#tea', 'div', { position: { x: 90, y: 2 } }); // a slide is drawn smaller
+      const pad = await mark('padding', 4);
+      const round = await mark('border-radius', 3);
+      await saved(4, `id="tea" style="border-radius: ${round}px; padding: ${pad}px"`);
+    }
   },
 
   /** The variables are in a file, late: the colour in use is there meanwhile,
@@ -726,9 +1365,13 @@ const CASES = {
     let release = () => {};
     let fail = false;
     let read = 0;
+    let own; // holds the file for the page itself
     // The bridge's own read of the file: the one with CORS.
     await s.context.route(/look\.css/, async (route) => {
-      if (!('origin' in route.request().headers())) return route.fallback();
+      if (!('origin' in route.request().headers())) {
+        await own;
+        return route.fallback();
+      }
       read += 1;
       if (fail) return route.abort();
       await gate;
@@ -754,6 +1397,31 @@ const CASES = {
     await s.id('manual-save').click();
     await s.has('<h1 id="title" style="color: var(--sea)">');
     await s.settled();
+    // Later than the app waits: the colours painted, then their names.
+    gate = new Promise((r) => { release = r; });
+    await s.show(page.replace('Tea house', 'Tea shop'));
+    await s.pick('#title', 'h1');
+    await until(async () => (await s.colors('color')).includes('#c08a1e') || s.colors('color'), 'the colours painted');
+    const painted = await s.colors('color');
+    release();
+    await s.swatch('color', 'gold').waitFor();
+    assert.equal((await s.colors('color')).indexOf('gold'), painted.indexOf('#c08a1e'), 'gold moved');
+    // The file comes to the page itself after the app asked: what the page
+    // painted without it is no answer, for the colours nor for the ruler.
+    const [names, marks] = [await s.colors('color'), await s.marks('font-size')];
+    let came = () => {};
+    own = new Promise((r) => { came = r; });
+    const asked = s.page.waitForRequest((q) => /look\.css/.test(q.url()));
+    s.write('index.html', page.replace('Tea house', 'Tea garden'));
+    await asked;
+    await s.frame.locator('h1', { hasText: 'Tea garden' }).waitFor({ state: 'attached' });
+    await sleep(300);
+    came();
+    own = null;
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await until(async () => String(await s.colors('color')) === String(names) || s.colors('color'), 'the names again');
+    assert.deepEqual(await s.marks('font-size'), marks, 'the marks of a page with no style');
     // No answer at all: the colours painted.
     fail = true;
     await s.show(page.replace('Tea house', 'Tea room'));
@@ -820,13 +1488,23 @@ const CASES = {
     await s.pick('#part', 'h2');
     await until(async () => (await s.checked('color')) === '#01020380' || s.checked('color'), 'a colour with alpha');
     await s.swatch('color', 'sea').click();
+    await s.page.evaluate(() => {
+      const held = [];
+      const raf = window.requestAnimationFrame;
+      window.requestAnimationFrame = (f) => held.push(f);
+      window.lateFrame = () => { window.requestAnimationFrame = raf; held.forEach((f) => f(performance.now())); };
+    });
     await before('TextColor').click();
     await until(async () => (await s.css('#part', 'color')) === 'rgba(1, 2, 3, 0.5)', 'its alpha back');
-    // Arrows go through the colours, and choose.
+    // Arrows go through the colours, and Enter chooses. On a slow computer the
+    // frame in which the app gives the focus back comes between the two keys.
     await s.swatch('color', '#01020380').focus();
     const names = await s.colors('color');
     await s.page.keyboard.press('ArrowRight');
     const next = names[(names.indexOf('#01020380') + 1) % names.length];
+    assert.equal(await s.checked('color'), '#01020380', 'an arrow key chose');
+    await s.page.evaluate(() => window.lateFrame());
+    await s.page.keyboard.press('Enter');
     await until(async () => (await s.checked('color')) === next || s.checked('color'), 'the next colour');
     await before('TextColor').click();
     await until(async () => (await s.changes()) === 0, 'and back');
@@ -1847,8 +2525,8 @@ const CASES = {
     // the press, the style is tried, and Undo stays under the pointer.
     await until(async () => (await s.changes()) === 0, 'written');
     await s.settled();
-    await s.all(false);
-    await s.id('manual-style-font-size').fill('41px');
+    await s.view('props');
+    await s.id('manual-prop-font-size').fill('41px');
     const pressed = await middle(undo);
     await s.page.mouse.move(...pressed);
     await s.page.mouse.down();
@@ -2893,7 +3571,7 @@ Object.assign(CASES, {
     // on the svg.
     await s.pick('#path', 'svg');
     await s.style('color', 'rgb(1, 2, 3)');
-    await s.style('width', '48px');
+    await s.slide('width', 48);
     await until(async () => (await s.css('#icon', 'height')) === '48px' || s.css('#icon', 'height'), 'as high as it is wide');
     await s.id('manual-save').click();
     await until(async () => /<svg id="icon"[^>]*style="color: rgb\(1, 2, 3\); height: 48px; width: 48px"[^>]*><g><path id="path" d=/.test(s.file()) || s.file().match(/<svg id="icon".*/)[0], 'the svg written');
@@ -2927,17 +3605,17 @@ Object.assign(CASES, {
     const near = { position: { x: 3, y: 3 } };
     await s.frame.locator('#sec').click(near);
     await s.picked('section');
-    const [above, below] = ['padding-top', 'padding-bottom'].map((p) => s.id(`manual-style-${p}`));
-    assert.deepEqual([await above.inputValue(), await below.inputValue()], ['28px', '60px']);
-    await below.fill('72px');
-    await below.press('Enter');
+    const [above, below] = ['padding-top', 'padding-bottom'].map((p) => s.ruler(p));
+    assert.deepEqual([await s.size('padding-top'), await s.size('padding-bottom')], ['28 px', '60 px']);
+    await s.slide('padding-bottom', 72);
     await until(async () => (await s.css('#sec', 'padding-bottom')) === '72px', 'the space below');
-    assert.deepEqual([await s.css('#sec', 'padding-top'), await above.inputValue()], ['28px', '28px'], 'the space above moved');
-    // By steps: the button and the arrow keys.
-    await s.id('manual-step-padding-top-up').click();
+    assert.deepEqual([await s.css('#sec', 'padding-top'), await s.size('padding-top')], ['28px', '28 px'], 'the space above moved');
+    // By single steps.
+    await above.press('Shift+ArrowUp');
     await until(async () => (await s.css('#sec', 'padding-top')) === '29px', 'one step up');
-    await above.press('Shift+ArrowDown');
+    for (let i = 0; i < 10; i++) await above.press('Shift+ArrowDown');
     await until(async () => (await s.css('#sec', 'padding-top')) === '19px', 'ten steps down');
+    assert.equal(await below.getAttribute('aria-valuetext'), '72\u00a0px');
     assert.equal(await s.changes(), 2, 'one for each space');
     await s.id('manual-save').click();
     await s.has('<section id="sec" style="padding-bottom: 72px; padding-top: 19px">');
@@ -2947,7 +3625,7 @@ Object.assign(CASES, {
     assert.equal(await s.id('manual-prop-padding').inputValue(), '19px 40px 72px');
     await s.id('manual-prop-padding').fill('10px');
     await s.id('manual-prop-padding').press('Enter');
-    await until(async () => (await above.inputValue()) === '10px' || above.inputValue(), 'the controls follow all sides');
+    await until(async () => (await s.size('padding-top')) === '10 px' || s.size('padding-top'), 'the controls follow all sides');
     await s.id('manual-save').click();
     await s.has('<section id="sec" style="padding: 10px">');
   },
@@ -2967,8 +3645,7 @@ Object.assign(CASES, {
     assert.ok(await s.id('manual-save').isDisabled());
     assert.equal(await s.css('#title', 'color'), 'rgb(9, 9, 9)');
     // Save pressed at once, before the page said that it does not follow.
-    await s.id('manual-style-font-size').fill('50px');
-    await s.id('manual-style-font-size').press('Enter');
+    await s.style('font-size', '50px');
     await (await s.code('color')).fill('rgb(4, 5, 6)');
     await s.id('manual-save').click();
     await s.has('<h1 id="title" style="font-size: 50px">');
@@ -3688,7 +4365,97 @@ Object.assign(CASES, {
         await until(async () => (await s.changes()) === 0, `${label}: discarded`);
       }
     }
+    // The new HTML has the id of the card twice, so the answer does not tell
+    // where the card is. The HTML typed on is still made from that Save: not
+    // from the page that the agent wrote back, nor from the one with no image.
+    const name = 'an id that is there twice';
+    const [plain, twice] = ['<h2>', '<h2 data-od-id="x">'].map((h2) => card.replace('class="card"', 'class="card" data-od-id="x"').replace('<h2>', h2));
+    const page = twinPage(false).replace(card, plain);
+    s.write('index.html', page);
+    await s.frame.locator('main div[data-od-id=x]').waitFor();
+    await s.settled();
+    await typeHtml('main .card', 'div', twice, { x: 4, y: 4 });
+    const saving = await s.hold(/\/source-edits$/);
+    await s.id('manual-save').click();
+    await saving.sent();
+    await s.view('html');
+    await s.id('manual-html').fill(twice.replace('<h2 ', '<h2 title="two" '));
+    await s.all(false);
+    await s.pick('main img', 'img');
+    saving.release();
+    await s.has('<h2 data-od-id="x">');
+    await s.settled();
+    s.write('index.html', page);
+    await until(async () => (await s.frame.locator('main h2:not([data-od-id])').count()) === 1, `${name}: the agent's page`);
+    await s.settled();
+    await removeImage();
+    await s.settled();
+    const left = s.file();
+    const status = await save();
+    if (status !== 409 || s.file() !== left) wrong.push(`${name}: ${status}`);
     assert.deepEqual(wrong, [], 'written over a change made after the HTML');
+  },
+
+  /** A Save of HTML is on its way while a colour is previewed or a ruler is
+   * dragged, for the element or for one in it: the HTML typed on is kept and
+   * written, and what only showed is in no write. */
+  async previewflight(s) {
+    const { card, twinPage, typeHtml, save } = overTools(s);
+    const page = twinPage(false).replace('</style>', ':root{--sea:#0a5a8a}</style>');
+    const start = page.replace('<main>', '<main class="m">').replace('class="m"', 'class="m" style="color: var(--sea)"');
+    const [one, two] = ['one', 'one two'].map((title) => card.replace('<h2>', `<h2 title="${title}">`));
+    let first = true;
+    for (const how of ['a colour', 'the keys', 'a drag', 'a drag let go']) {
+      s.write('index.html', start);
+      await until(async () => (await s.frame.locator('main h2:not([title]):not([style])').count()) === 1, `${how}: the page`);
+      await s.settled();
+      if (first) { await s.wide(); await s.edit(); }
+      first = false;
+      const wrote = s.writes.length;
+      await typeHtml('main .card', 'div', one, { x: 4, y: 4 });
+      const saving = await s.hold(/\/source-edits$/);
+      await s.id('manual-save').click();
+      await saving.sent();
+      await s.view('html');
+      await s.id('manual-html').fill(two);
+      await s.all(false);
+      await s.pick('main h2', 'h2');
+      const had = [await s.css('main h2', 'color'), await s.css('main h2', 'font-size')];
+      const now = async () => [await s.css('main h2', 'color'), await s.css('main h2', 'font-size')];
+      await until(async () => (await s.colors('color')).length > 1, `${how}: the colours of the page`);
+      const other = (await s.colors('color')).find((n) => n !== 'sea');
+      if (how === 'a colour') {
+        await s.swatch('color', other).hover();
+      } else if (how === 'the keys') {
+        await s.swatch('color', 'sea').focus();
+        await s.page.keyboard.press('ArrowRight');
+      } else {
+        await s.drag('font-size', 60, how === 'a drag');
+      }
+      await until(async () => String(await now()) !== String(had), `${how}: shown`);
+      const kept = how === 'a drag let go' ? 2 : 1;
+      await until(async () => (await s.changes()) === kept, `${how}: the changes before the answer`);
+      saving.release();
+      await s.has('<h2 title="one">');
+      await s.settled();
+      if (how === 'a drag') await s.page.mouse.up();
+      await s.page.locator('.strip-kind').hover();
+      if (how !== 'a drag let go') await until(async () => String(await now()) === String(had) || now(), `${how}: gone with the page`);
+      assert.equal(s.file(), start.replace(card, one), `${how}: the Save on its way wrote more`);
+      assert.equal(await s.changes(), kept, `${how}: the HTML typed on is lost`);
+      assert.equal(await save(), 200, `${how}: refused`);
+      await s.has('<h2 title="one two"');
+      await s.settled();
+      if (await s.changes()) {
+        assert.equal(await save(), 200, `${how}: the size refused`);
+        await until(async () => (await s.changes()) === 0, `${how}: all written`);
+        await s.settled();
+      }
+      const size = s.file().match(/<h2 title="one two"(?: style="font-size: (\d+)px")?>/);
+      assert.ok(size && Boolean(size[1]) === (kept === 2), `${how}: ${s.file().match(/<h2[^>]*>/)[0]}`);
+      assert.equal(s.file().replace(/ style="font-size: \d+px"/, ''), start.replace(card, two), `${how}: the file`);
+      assert.ok(!JSON.stringify(s.writes.slice(wrote)).includes('"color"'), `${how}: a colour written`);
+    }
   },
 
   /** The chat hidden: "Show chat" is on no part of the strip, nor on the bar
@@ -4376,6 +5143,8 @@ const cut = (page, where = '[data-testid="tool-panel"], [data-testid="edit-hint"
     for (const el of [root, ...root.querySelectorAll('*')]) {
       if (/^(INPUT|TEXTAREA|SVG|PATH)$/i.test(el.tagName) || el.closest('svg') || !el.textContent.trim() || !el.clientWidth) continue;
       const s = getComputedStyle(el);
+      // A size is wider than its mark; `squeezed` looks at those.
+      if (el.closest('.ruler') || el.matches('.visually-hidden')) continue;
       // Clipped: for a screen reader alone.
       if (/auto|scroll/.test(s.overflowX) || s.textOverflow === 'ellipsis' || s.clipPath !== 'none') continue;
       if (el.scrollWidth - el.clientWidth > 1) out.push(`${el.tagName}.${el.className} "${el.textContent.trim().slice(0, 30)}" +${el.scrollWidth - el.clientWidth}`);
@@ -4484,7 +5253,7 @@ async function strip(browser, name) {
     assert.equal(controls.length, 4, at);
     for (const c of controls) assert.ok(c.top >= strip.y && c.bottom <= height && c.over <= 1, `${at}: a control needs a scroll ${JSON.stringify([c, strip])}`);
     // Each field is on screen, with nothing over it.
-    for (const id of ['manual-more-color', 'manual-style-font-size', 'manual-style-font-family', 'manual-align-right']) {
+    for (const id of ['manual-more-color', 'manual-ruler-font-size', 'manual-style-font-family', 'manual-align-right']) {
       assert.ok(await s.seenOnScreen(id), `${at}: ${id} is out of view`);
     }
     const save = async () => { const b = await s.id('manual-save').boundingBox(); return [b.x, b.y, b.width]; };
@@ -4560,23 +5329,159 @@ async function strip(browser, name) {
   }
 }
 
+/** `CASES.during`, with the preview shown by the pointer or by the keys. */
+async function duringOne(s, by) {
+  const wrote = s.writes.length;
+  await s.open('index.html');
+  await s.show(LANDING);
+  if (!(await s.id('tool-panel').isVisible())) await s.id('edit-mode').click();
+  const [ink, sea] = ['rgb(16, 24, 32)', 'rgb(10, 90, 138)'];
+  const color = () => s.css('#title', 'color');
+  const press = (testid) => s.id(testid).evaluate((b) => b.click()); // the pointer stays on the colour
+  const shows = async () => {
+    if (by === 'pointer') {
+      await s.swatch('color', 'sea').hover();
+    } else {
+      // From the one before it, as the arrows go.
+      await s.swatch('color', 'sea').waitFor();
+      const names = await s.colors('color');
+      await s.swatch('color', names[names.indexOf('sea') - 1]).focus();
+      await s.page.keyboard.press('ArrowRight');
+    }
+    await until(async () => (await color()) === sea, `sea shown by the ${by}`);
+  };
+  // The pointer, or the focus, goes from it.
+  const leave = async () => {
+    if (by === 'keys') await s.id('tool-panel').focus();
+    await s.page.locator('.strip-kind').hover();
+  };
+  const none = async (label, want = ink) => {
+    await until(async () => (await color()) === want || color(), `${label}: the preview gone`);
+    assert.ok(!/var\(--sea\)"/.test(s.file()) && !JSON.stringify(s.writes).includes('--sea'), `${label}: written`);
+  };
+  await s.pick('#title', 'h1');
+  await s.slide('font-size', 20);
+  await until(async () => (await s.changes()) === 1, 'a change to save');
+  await shows();
+  assert.equal(await s.changes(), 1);
+  await press('manual-save');
+  await s.has('<h1 id="title" style="font-size: 20px">');
+  await none('Save');
+  await s.settled();
+  await leave();
+  await shows();
+  await press('manual-undo');
+  await until(async () => s.file() === LANDING, 'undone');
+  await none('Undo');
+  await s.settled();
+  await leave();
+  await shows();
+  await press('manual-redo');
+  await s.has('font-size: 20px');
+  await none('Redo');
+  await s.settled();
+  // Another element, by its layer; the first has nothing of it.
+  await leave();
+  await shows();
+  await s.frame.locator('#part').click();
+  await s.picked('h2');
+  await none('another element');
+  assert.equal(await s.css('#part', 'color'), ink);
+  // Another file, and back.
+  await s.pick('#title', 'h1');
+  await shows();
+  if (!(await s.id('files-panel').isVisible())) await s.id('show-files').evaluate((b) => b.click());
+  await s.page.locator('[data-testid="file-row"][data-path="other.html"]').evaluate((b) => b.click());
+  await s.frame.locator('#other').waitFor();
+  assert.equal(await s.changes(), 0);
+  await s.open('index.html');
+  await s.frame.locator('#title').waitFor();
+  await s.settled();
+  await none('another file');
+  // The AI writes the page, and the page loads again.
+  await s.pick('#title', 'h1');
+  await shows();
+  s.write('index.html', s.file().replace('Words of it.', 'Other words.'));
+  await s.frame.locator('p', { hasText: 'Other words.' }).waitFor();
+  await s.settled();
+  await none('the AI');
+  assert.equal(await s.changes(), 0);
+  // Discard, a window nobody sees, and out of the mode.
+  await leave();
+  await s.style('letter-spacing', '2px');
+  await shows();
+  await press('manual-discard');
+  await none('Discard');
+  assert.equal(await s.changes(), 0);
+  await leave();
+  await shows();
+  await s.page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await none('hidden');
+  await s.page.evaluate(() => {
+    delete document.hidden;
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await leave();
+  await shows();
+  // A palette opened over it has its own Esc.
+  await s.page.keyboard.press('ControlOrMeta+k');
+  await s.page.getByRole('dialog').first().waitFor();
+  await s.page.keyboard.press('Escape');
+  await s.page.getByRole('dialog').first().waitFor({ state: 'detached' });
+  await s.picked('h1');
+  await leave();
+  await shows();
+  // A script of the page sets a style of its own meanwhile: it stays.
+  await s.frame.locator('#title').evaluate((el) => { el.style.outline = '1px solid red'; });
+  await leave();
+  await none('a script');
+  assert.match(await s.inline('#title'), /^font-size: 20px; outline: (1px solid red|red solid 1px);$/);
+  await shows();
+  await press('tool-close');
+  await s.id('tool-panel').waitFor({ state: 'detached' });
+  await none('out of the mode');
+  assert.equal(s.writes.length - wrote, 1);
+}
+
 /** What of the strip is not whole: the kind of the element, the name of a
  * control or a button cut, spilling out of its control, or under another. */
-const squeezed = (page) => page.evaluate(() => {
+const squeezed = async (page) => {
+  // A ruler that was hidden has its marks once its width is known again.
+  await until(() => page.evaluate(() => [...document.querySelectorAll('.ruler')].every((r) => !r.offsetWidth || r.querySelector('.ruler-label'))), 'the marks of each ruler');
+  return page.evaluate(squeezedNow);
+};
+const squeezedNow = () => {
   const out = [];
   const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden'; };
   const say = (el, what) => out.push(`${el.className || el.tagName} "${el.textContent.trim().slice(0, 30)}" ${what}`);
   const words = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r; };
-  for (const el of document.querySelectorAll('.strip-kind, .strip-control-name, .strip-force, .strip-label > .strip-note')) {
+  for (const el of document.querySelectorAll('.strip-kind, .strip-control-name, .strip-size, .strip-force, .strip-label > .strip-note')) {
     if (!shown(el)) continue;
     if (el.matches('.warn')) continue; // its words are for a screen reader where there is no room
+    if (el.matches('.strip-mobile') && shown(el.querySelector('.ico'))) continue; // so are these, when its icon shows
     const [text, box] = [words(el).getBoundingClientRect(), el.getBoundingClientRect()];
     const lines = new Set([...words(el).getClientRects()].map((r) => Math.round(r.top))).size;
     if (text.right - box.right > 1 || box.left - text.left > 1 || lines > 2) say(el, `cut: ${Math.round(text.width)} px in ${Math.round(box.width)}, ${lines} lines`);
   }
+  // The sizes of a ruler: apart from each other, and inside its control.
+  for (const ruler of document.querySelectorAll('.ruler')) {
+    const around = ruler.closest('.strip-control').getBoundingClientRect();
+    const labels = [...ruler.querySelectorAll('.ruler-label')].map((l) => [l, l.getBoundingClientRect()]);
+    if (ruler.offsetWidth && labels.length < 2) say(ruler, 'has no marks');
+    if (!ruler.offsetWidth) continue;
+    labels.forEach(([l, r], i) => {
+      if (r.left < around.left || r.right > around.right || r.bottom > around.bottom + 1) say(l, 'out of its control');
+      if (i && r.left - labels[i - 1][1].right < 2) say(l, `${Math.round(r.left - labels[i - 1][1].right)} px from the one before`);
+    });
+  }
   for (const row of document.querySelectorAll('.strip-head, .strip-label')) {
     const around = row.getBoundingClientRect();
-    const items = [...row.querySelectorAll('.strip-kind, .strip-control-name, .strip-note, button')].filter(shown);
+    const items = [...row.querySelectorAll('.strip-kind, .strip-control-name, .strip-size, .strip-note, button')].filter(shown);
     items.forEach((el, i) => {
       const r = el.getBoundingClientRect();
       if (r.right - around.right > 1 || around.left - r.left > 1 || r.bottom - around.bottom > 1 || around.top - r.top > 1) say(el, `out of its row by ${Math.round(r.right - around.right)}`);
@@ -4585,7 +5490,7 @@ const squeezed = (page) => page.evaluate(() => {
     });
   }
   return out;
-});
+};
 
 /** The strip in the languages with the longest words, in the smallest window
  * and beside the open files, with "Not changed" and "Mobile too" shown. */

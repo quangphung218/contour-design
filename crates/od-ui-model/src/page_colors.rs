@@ -195,12 +195,17 @@ fn apart(all: impl Iterator<Item = Swatch>) -> Vec<Swatch> {
 }
 
 /// `now` read for the same element as `was`: those shown stay where they are,
-/// and new ones go last. A variable that the page has no more is its colour.
+/// and new ones go last. A variable that the page has no more is its colour; a
+/// colour whose variable was told late (a style sheet in a file) gets it.
 #[must_use]
 pub fn kept_order(was: &[Swatch], now: Vec<Swatch>) -> Vec<Swatch> {
     let old = was.iter().map(|o| {
         let same = now.iter().find(|n| n.is(o)).cloned();
-        same.unwrap_or_else(|| Swatch {
+        let named = || {
+            let same = |n: &&Swatch| n.var.is_some() && near(&n.value, &o.value).is_some();
+            now.iter().find(same).filter(|_| o.var.is_none()).cloned()
+        };
+        same.or_else(named).unwrap_or_else(|| Swatch {
             value: o.value.clone(),
             var: None,
         })
@@ -544,6 +549,19 @@ mod tests {
             ["var(--accent)", "#c08a1e", "#777777", "#00ff00"]
         );
         assert_eq!(kept[0].value, "#aa0000");
+    }
+
+    /// The style sheet with the variables came late: the colour painted gets
+    /// its name, at its place.
+    #[test]
+    fn a_colour_gets_its_variable_when_it_is_told() {
+        let was = [plain("#777777"), plain("#c08a1e")];
+        let gold = Swatch {
+            value: "#c08a1e".into(),
+            var: Some("--gold".into()),
+        };
+        let kept = kept_order(&was, vec![gold, plain("#777777")]);
+        assert_eq!(css(&kept), ["#777777", "var(--gold)"]);
     }
 
     #[test]

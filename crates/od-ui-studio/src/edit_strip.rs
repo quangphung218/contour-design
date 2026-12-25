@@ -10,7 +10,10 @@
 
 use super::bridge;
 use super::edit_colors::{self, color_field, has_image};
-use super::focus::{focus_while_open, group_keys, roving};
+use super::edit_font::font_field;
+use super::edit_preview::{Look, guard_preview, look, value_styles};
+use super::edit_ruler::{reading, ruler, size_words};
+use super::focus::{focus_while_open, roving};
 use super::icons::{Glyph, icon};
 use super::manual_edit::{Problem, Unread, View, ask_for_element};
 use super::preview_tools::ToolStatus;
@@ -40,23 +43,6 @@ const STYLE_PROPS: [(&str, T); 14] = [
     ("border-radius", T::PropRadius),
     ("width", T::PropWidth),
     ("height", T::PropHeight),
-];
-
-/// Fonts to choose beside those of the page: every computer has them, or one
-/// like them.
-const OTHER_FONTS: [&str; 6] = [
-    "system-ui, sans-serif",
-    "Arial, sans-serif",
-    "Verdana, sans-serif",
-    "Georgia, serif",
-    "\"Times New Roman\", serif",
-    "\"Courier New\", monospace",
-];
-
-const WEIGHTS: [(&str, T); 3] = [
-    ("400", T::EditRegular),
-    ("500", T::EditMedium),
-    ("700", T::EditBold),
 ];
 
 /// What the strip shows.
@@ -126,12 +112,18 @@ pub fn EditStrip(ctx: StudioCtx) -> impl IntoView {
     let node = NodeRef::<leptos::html::Aside>::new();
     focus_while_open(node, |_| None);
     edit_colors::read_design(ctx);
+    guard_preview(ctx);
     let what = Memo::new(move |before| what_now(ctx, before));
     let typing = Memo::new(move |_| tools.typing_now());
+    // The controls come in a turn of their own, before the next paint. After a
+    // presentation the element is read already: drawn with the strip in one
+    // call, they overflow the stack of the wasm, and the app stops.
+    let drawn = RwSignal::new(false);
+    Effect::new(move |_| drawn.set(true));
     // Not taken out while a text is typed: the fields stay as they are. But
     // why it cannot be changed is said in the line of the typing then.
     let main = Memo::new(move |_| {
-        let what = what.get();
+        let what = drawn.get().then(|| what.get())?;
         (!typing.get() || matches!(what, What::Element(_))).then_some(what)
     });
     view! {
@@ -413,7 +405,7 @@ pub(super) fn try_value(
     props: &[&'static str],
     value: &str,
 ) -> bool {
-    let one = |prop: &str, value: &str| {
+    let one = |(prop, value): (&'static str, &str)| {
         let strong = untrack(|| tried(ctx, el, prop))
             .is_some_and(|o| !o.unfollowed && strip::plain_value(&o.value) != o.value);
         if strong {
@@ -422,10 +414,26 @@ pub(super) fn try_value(
             ctx.set_override(el, prop, value)
         }
     };
+    let known = styles_for(ctx, el, props, value).into_iter().all(one);
+    // After it: the page goes from the preview to the value in one step.
+    ctx.tools.manual.preview.end();
+    known
+}
+
+/// The styles that `value` for `props` of `el` is.
+pub(super) fn styles_for<'a>(
+    ctx: StudioCtx,
+    el: &ElementName,
+    props: &[&'static str],
+    value: &'a str,
+) -> Vec<(&'static str, &'a str)> {
     let [color, image] = strip::BACKGROUND;
-    let mut own = props.iter().filter(|p| **p != image);
-    own.all(|prop| one(prop, value))
-        && (!props.contains(&color) || !untrack(|| has_image(ctx, el)) || one(image, "none"))
+    let own = props.iter().filter(|p| **p != image).map(|p| (*p, value));
+    let mut all: Vec<_> = own.collect();
+    if props.contains(&color) && untrack(|| has_image(ctx, el)) {
+        all.push((image, "none"));
+    }
+    all
 }
 
 /// Puts `props` of `el` back to what the page has; the parts of a background
@@ -438,6 +446,7 @@ pub(super) fn put_back(ctx: StudioCtx, el: &ElementName, props: &[&'static str])
             ctx.reset_override(el, prop);
         }
     }
+    ctx.tools.manual.preview.end();
 }
 
 /// A property whose value is a length, or up to four.
@@ -459,7 +468,8 @@ fn step_of(prop: &str) -> Option<f64> {
 }
 
 /// The button pressed goes with what it did: the focus stays at its control,
-/// on the field of `prop`.
+/// on the field of `prop`. Not where the user went on to another field before
+/// the next frame: the keys typed there would go to this one.
 fn focus_field_of(ev: &web_sys::MouseEvent, prop: &'static str) {
     use wasm_bindgen::JsCast;
     let control = ev
@@ -467,13 +477,18 @@ fn focus_field_of(ev: &web_sys::MouseEvent, prop: &'static str) {
         .and_then(|el| el.dyn_into::<web_sys::Element>().ok())
         .and_then(|el| el.closest(".strip-control, .strip-prop").ok().flatten());
     let Some(control) = control else { return };
+    let focused = document().active_element();
     request_animation_frame(move || {
+        let now = document().active_element();
+        if now != focused && now.is_some_and(|el| el.tag_name() != "BODY") {
+            return;
+        }
         let find = |css: &str| control.query_selector(css).ok().flatten();
         // A size of two properties has one field, a choice its checked one.
         let field = find(&format!(
-            "input[data-testid$=\"-{prop}\"], select[data-testid$=\"-{prop}\"]"
+            "input[data-testid$=\"-{prop}\"], .strip-font[data-testid$=\"-{prop}\"], [role=slider]"
         ))
-        .or_else(|| find("[role=radio][tabindex=\"0\"], input:not([type=color]), select"))
+        .or_else(|| find("[role=radio][tabindex=\"0\"], input:not([type=color])"))
         .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
         if let Some(field) = field {
             let _ = field.focus();
@@ -603,6 +618,12 @@ fn note(
     let force = move |ev: web_sys::MouseEvent| {
         let el = el.get_value();
         let mut first = props[0];
+        // A background goes with its gradient or picture, as in `put_back`.
+        let props = if props.contains(&strip::BACKGROUND[0]) {
+            &strip::BACKGROUND
+        } else {
+            props
+        };
         for prop in props.iter().rev() {
             if let Some(o) = untrack(|| tried(ctx, &el, prop)).filter(|o| o.unfollowed) {
                 ctx.set_override(&el, prop, &format!("{} !important", o.value));
@@ -622,7 +643,9 @@ fn note(
             <button class="strip-note strip-force" data-testid="manual-change-it" title=t(T::EditKeepsOld) on:click=force>{t(T::EditChangeIt)}</button>
         })}
         {move || (mobile.get() && !unfollowed.get()).then(|| view! {
-            <span class="strip-note" title=t(T::EditMobileTip) data-testid="manual-mobile-too">{t(T::EditMobileToo)}</span>
+            <span class="strip-note strip-mobile" title=t(T::EditMobileTip) data-testid="manual-mobile-too">
+                {icon(Glyph::Phone)}<span class="strip-mobile-words">{t(T::EditMobileToo)}</span>
+            </span>
         })}
     }
 }
@@ -639,9 +662,6 @@ pub(super) fn StyleField(
     testid: String,
     refused: RwSignal<bool>,
     #[prop(into)] shown: Signal<String>,
-    /// Beside the field, + and - buttons.
-    #[prop(optional)]
-    buttons: bool,
     /// Runs after Enter.
     #[prop(optional, into)]
     entered: Option<Callback<()>>,
@@ -690,7 +710,6 @@ pub(super) fn StyleField(
         }
     };
     let unit = step_of(prop);
-    let sized = buttons && unit.is_some();
     let number = move || {
         let v = shown.get();
         let end = v
@@ -702,15 +721,7 @@ pub(super) fn StyleField(
         v if v.is_empty() => t(T::EditMixed).to_owned(),
         v => v,
     };
-    let button = move |by: f64, sign: &'static str| {
-        view! {
-            // The pointer's way to what the arrow keys do.
-            <button class="strip-step" tabindex="-1" aria-hidden="true" data-testid=format!("manual-step-{prop}-{}", if by > 0.0 { "up" } else { "down" })
-                on:mousedown=move |ev| ev.prevent_default() on:click=move |_| step(by)>{sign}</button>
-        }
-    };
     view! {
-        {sized.then(|| button(-unit.unwrap_or(1.0), "−"))}
         <input class="input small" node_ref=node data-testid=testid aria-label=t(label) autocomplete="off" spellcheck="false"
             role=unit.map(|_| "spinbutton")
             aria-valuenow=move || unit.and_then(|_| number())
@@ -741,7 +752,6 @@ pub(super) fn StyleField(
                     step(by * unit * if ev.shift_key() { 10.0 } else { 1.0 });
                 }
             }/>
-        {sized.then(|| button(unit.unwrap_or(1.0), "+"))}
     }
 }
 
@@ -783,6 +793,10 @@ fn props_of(prop: &'static str) -> &'static [&'static str] {
         .map_or(&[], |at| ONE_PROP[at])
 }
 
+pub(super) const ONE_FAMILY: &[&str] = &["font-family"];
+pub(super) const ONE_WEIGHT: &[&str] = &["font-weight"];
+const ONE_ALIGN: &[&str] = &["text-align"];
+
 /// Each of [`STYLE_PROPS`] alone.
 const ONE_PROP: [&[&str]; 14] = [
     &["color"],
@@ -819,6 +833,7 @@ fn control(ctx: StudioCtx, el: &ElementName, c: Control, all: &[Control]) -> Any
     let refused = RwSignal::new(false);
     let props = control_props(c);
     let label = c.label();
+    let mut size = None;
     let field = match c {
         Control::TextColor | Control::Background | Control::IconColor => {
             color_field(ctx, el, props, label, refused).into_any()
@@ -831,18 +846,9 @@ fn control(ctx: StudioCtx, el: &ElementName, c: Control, all: &[Control]) -> Any
         }
         Control::Picture => picture_field(ctx).into_any(),
         _ => {
-            let prop = props[0];
-            let shown = {
-                let el = el.clone();
-                Memo::new(move |_| {
-                    let v = value_of(ctx, &el, prop);
-                    strip::even(&v).unwrap_or_default().to_owned()
-                })
-            };
-            view! {
-                <StyleField ctx=ctx el=el.clone() props=props label=label testid=format!("manual-style-{prop}") refused=refused shown=shown buttons=true/>
-            }
-            .into_any()
+            let now = reading(ctx, el, props[0]);
+            size = Some(size_words(props[0], now));
+            ruler(ctx, el, props, label, now, refused).into_any()
         }
     };
     let m = ctx.tools.manual;
@@ -879,6 +885,7 @@ fn control(ctx: StudioCtx, el: &ElementName, c: Control, all: &[Control]) -> Any
                 {matches!(c, Control::TextColor | Control::Background | Control::IconColor)
                     .then(|| edit_colors::color_name(ctx, el, props[0]))}
                 {before}
+                {size}
             </div>
             <div class="strip-field">{field}</div>
         </div>
@@ -886,64 +893,8 @@ fn control(ctx: StudioCtx, el: &ElementName, c: Control, all: &[Control]) -> Any
     .into_any()
 }
 
-/// The first family of `stack`, with no quotes.
-fn family_name(stack: &str) -> String {
-    let first = stack.split(',').next().unwrap_or(stack).trim();
-    first.trim_matches(['"', '\'']).to_owned()
-}
-
-fn font_field(ctx: StudioCtx, el: &ElementName, refused: RwSignal<bool>) -> impl IntoView + use<> {
-    let m = ctx.tools.manual;
-    let now = {
-        let el = el.clone();
-        Memo::new(move |_| value_of(ctx, &el, "font-family"))
-    };
-    let weight = {
-        let el = el.clone();
-        Memo::new(move |_| value_of(ctx, &el, "font-weight"))
-    };
-    let option = |value: &str, text: String, on: bool| {
-        let value = value.to_owned();
-        view! { <option value=value prop:selected=on>{text}</option> }
-    };
-    let families = move || {
-        let now = now.get();
-        let mut here = m.fonts.get();
-        if !here.contains(&now) && !OTHER_FONTS.contains(&now.as_str()) {
-            here.insert(0, now.clone());
-        }
-        let others = OTHER_FONTS.iter().filter(|f| !here.iter().any(|h| h == *f));
-        view! {
-            <optgroup label=t(T::EditFontHere)>
-                {here.iter().map(|f| option(f, family_name(f), *f == now)).collect_view()}
-            </optgroup>
-            <optgroup label=t(T::EditFontOthers)>
-                {others.map(|f| option(f, family_name(f), *f == now)).collect_view()}
-            </optgroup>
-        }
-    };
-    let weights = move || {
-        let now = weight.get();
-        let known = WEIGHTS.iter().any(|(w, _)| *w == now);
-        view! {
-            {(!known).then(|| option(&now, now.clone(), true))}
-            {WEIGHTS.iter().map(|(w, name)| option(w, t(*name).to_owned(), *w == now)).collect_view()}
-        }
-    };
-    let (el, el_weight) = (el.clone(), el.clone());
-    view! {
-        <select class="input small strip-font" data-testid="manual-style-font-family" aria-label=t(T::PropFont)
-            on:change=live(move |ev| refused.set(!try_value(ctx, &el, props_of("font-family"), &event_target_value(&ev))))>
-            {families}
-        </select>
-        <select class="input small strip-weight" data-testid="manual-style-font-weight" aria-label=t(T::PropWeight)
-            on:change=live(move |ev| refused.set(!try_value(ctx, &el_weight, props_of("font-weight"), &event_target_value(&ev))))>
-            {weights}
-        </select>
-    }
-}
-
 fn align_field(ctx: StudioCtx, el: &ElementName, refused: RwSignal<bool>) -> impl IntoView + use<> {
+    let m = ctx.tools.manual;
     let now = {
         let el = el.clone();
         Memo::new(move |_| {
@@ -964,18 +915,22 @@ fn align_field(ctx: StudioCtx, el: &ElementName, refused: RwSignal<bool>) -> imp
     let none = move || now.with(|n| !["left", "center", "right"].contains(&n.as_str()));
     view! {
         <div class="segmented small icons" role="radiogroup" aria-label=t(T::PropAlign) data-testid="manual-style-text-align"
-            on:keydown=move |ev| group_keys(&ev, true)>
+            on:keydown=move |ev| m.preview.arrows(&ev)>
             {sides.into_iter().map(|(side, name, glyph)| {
                 let on = move || now.with(|n| n == side);
                 let el = el.clone();
+                let look = look(ctx, &el, on, move |el| value_styles(ctx, el, ONE_ALIGN, side));
                 view! {
                     <button class="seg" role="radio" aria-label=t(name) data-tip=t(name) data-testid=format!("manual-align-{side}")
                         aria-checked=move || on().to_string() tabindex=move || roving(on() || (none() && side == "left"))
                         class:active=on
+                        on:mouseenter=move |_| look.run(Look::Enter) on:mousemove=move |_| look.run(Look::Move) on:mouseleave=move |_| look.run(Look::Leave)
+                        on:focus=move |_| look.run(Look::Focus) on:blur=live(move |_| look.run(Look::Blur))
                         on:click=move |_| {
                             if !untrack(on) {
-                                refused.set(!try_value(ctx, &el, props_of("text-align"), side));
+                                refused.set(!try_value(ctx, &el, ONE_ALIGN, side));
                             }
+                            m.preview.end();
                         }>
                         {icon(glyph)}
                     </button>

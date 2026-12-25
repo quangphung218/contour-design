@@ -28,6 +28,8 @@ those tests' doc comments.
 - Edit mode: `../od-ui-studio/src/edit_strip.rs:EditStrip` (the strip under the page, #696), its state and its one Save in
   `../od-ui-studio/src/manual_edit.rs:StudioCtx::manual_save`; the kinds and their controls in `../od-ui-model/src/strip.rs`;
   the colour controls in `../od-ui-studio/src/edit_colors.rs`, which colours they show in `../od-ui-model/src/page_colors.rs`.
+  Preview: `../od-ui-studio/src/edit_preview.rs:look`; the ruler: `edit_ruler.rs`, its marks and stops in
+  `../od-ui-model/src/ruler.rs`; the font menu: `edit_font.rs`.
 - Leave guard: `../od-ui-core/src/leave_guard.rs:use_leave`, `use_open_after_click`, `leave_then`, `guard_leaving`.
 - Comment drafts: `../od-ui-studio/src/preview_comments.rs:CommentDraft`; draft sessions: `../od-ui-core/src/drafts.rs`.
 
@@ -202,6 +204,8 @@ those tests' doc comments.
 20. The swatches of the strip (#696) are the colours of the page, read once for each pick and each load
     (`od:page-colors`), never for a style tried. The answer names its element: a variable has another value elsewhere.
     The order stays while the element is picked (`page_colors::kept_order`), and the colour it had is always shown.
+    The bridge answers once the page has its style sheets (`sheetsComing`): the page is ready before they are in, and
+    shows other colours and sizes then. After a second it tells what there is, and once more when the last one came.
     Draw nothing to press at a place that it leaves: the swatches wait for the width of the row, "+" for the colours.
     `CSS.supports('color', 'var(--x)')` is always true: a variable is a colour only if its value there is one.
     `background-color` and `background-image` are one change (`strip::BACKGROUND`): a colour sets the image to `none`,
@@ -212,8 +216,24 @@ those tests' doc comments.
     - `../od-ui-model/src/page_colors.rs` (its tests), `../od-ui-model/src/strip.rs::a_style_the_page_does_not_follow_is_no_change`;
       e2e `e2e/edit.e2e.mjs` ("colours", "morecolours", "gradient", "colourfile", "colourread", "swatchplace", "designcolours",
       "before", "madebefore")
+21. A preview (#696) is no change: it goes by `od:preview-set`, never by `set_override`, so Save, Undo and the source
+    do not see it. It shows the styles that a press would try (`edit_strip::styles_for`). One at a time.
+    What ends it is `Preview::end`: a new way out of the element, the file or the mode calls it. The bridge also puts the
+    page back before it handles any other message (`KEEPS_PREVIEW`), with no transition, or `before` would be a colour on
+    its way. What the bridge reads by itself waits (`whenPlain`). It asks the daemon nothing and reads no colours.
+    `EditStrip` calls `guard_preview` before a menu mounts: Esc ends the preview first. A pick leaves the focus in the
+    page, so `edit_back` asks for it too. A choice shows from the first move of the pointer over it, not as it is drawn
+    under one that stays. The arrow keys show, only Enter or Space chooses. `StudioCtx::on_key` leaves the keys of the
+    strip alone.
+    A button that goes as it is pressed gives the focus to its control in the next frame (`focus_field_of`), but not from
+    a field the user went to meanwhile: the keys typed there would go to another one.
+    The marks of a ruler stay while the element is picked (`Manual::sizes`): a press lands on the one seen.
+    - `../od-ui-model/src/ruler.rs` (its tests); e2e `e2e/edit.e2e.mjs` ("rest", "during", "fights", "slow", "rulers",
+      "clicks", "spaces", "previewflight"), `e2e/bridge.e2e.mjs` (`runPreview`)
 
 ## Traps
+- "memory access out of bounds" with no panic is a stack overflow: a big view drawn in one call. Draw a part of it in
+  a turn of its own (`EditStrip`, e2e `e2e/edit.e2e.mjs` "present") or behind `StackFrame` (`../od-ui-studio/src/studio.rs`).
 - `prop:value` on a `<select>` runs before options rendered by the same change exist: set `prop:selected` on each option.
 - A late result (`spawn_then` UI part) closes or opens something only if a token taken at the start still matches,
   never the current mode.

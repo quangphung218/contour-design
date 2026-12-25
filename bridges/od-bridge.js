@@ -3245,7 +3245,9 @@
 
   // `text`: Find's match, as for `mark`; an element without it is missing.
   // `again`: after a change the host asked for.
-  function inspectResult(selector, key, text, again) {
+  // `rest`: the pointer has left the page, so that no `:hover` of it is told.
+  function inspectResult(selector, key, text, again, rest) {
+    clickless = null;
     var el = findEdited(selector);
     if (el && text != null && !holdsMatch(el, text)) el = null;
     // Read once for an element: a style tried comes back here at each key.
@@ -3295,8 +3297,54 @@
       kept: Object.keys(own).filter(function (p) { return own[p].kept; }),
       mobile: smallScreenProps(el),
       facts: factsOf(el),
-      alike: near
+      alike: near,
+      rest: !!rest
     });
+  }
+
+  // The pointer is on an element as it is picked, so what was read may be its
+  // `:hover`. Once the pointer has left the page and the transitions are over,
+  // it is read again, and so is what was there before a style set meanwhile.
+  var pointerIn = false;
+  var REST_WAIT_MS = 50;
+  var REST_WAITS = 80;
+
+  function onPointer(e) {
+    var left = e.type === 'mouseout';
+    if (left && e.relatedTarget) return;
+    var was = pointerIn;
+    pointerIn = !left;
+    if (left && was) later(function () { readAtRest(REST_WAITS); }, REST_WAIT_MS);
+  }
+  document.addEventListener('mousemove', onPointer, { capture: true, passive: true });
+  document.addEventListener('mouseout', onPointer, { capture: true, passive: true });
+
+  function changesColour(el) {
+    for (; el; el = el.parentElement) {
+      if (el.getAnimations && el.getAnimations().some(function (a) { return 'transitionProperty' in a && a.playState === 'running'; })) return true;
+    }
+    return false;
+  }
+
+  function readAtRest(waits) {
+    if (preview) {
+      whenPlain(function () { readAtRest(waits); });
+      return;
+    }
+    var at = inspectedAt;
+    if (pointerIn || !editMode || !at || !at.el || !at.el.isConnected) return;
+    if (waits && changesColour(at.el)) {
+      later(function () { readAtRest(waits - 1); }, REST_WAIT_MS);
+      return;
+    }
+    var own = overrides[at.key] && overrides[at.key].props;
+    if (own && Object.keys(own).some(function (p) { return own[p].hovered; })) {
+      var again = Object.keys(own).map(function (p) { return [p, own[p].value]; });
+      var selector = overrides[at.key].selector;
+      resetOverride(at.key, null, selector);
+      again.forEach(function (o) { setOverride(selector, at.key, o[0], o[1]); });
+    }
+    inspectResult(at.selector, at.key, null, true, true);
   }
 
   // Longest gradient told to the host, which draws it: a longer one is cut,
@@ -3313,27 +3361,73 @@
     return [0, 1, 2].map(function (i) { return top[i] * a + under[i] * (1 - a); }).concat(255);
   }
 
+  // What the page paints that no press lands on (`pointer-events: none`), so
+  // that `elementsFromPoint` leaves it out. Read once for a result.
+  var clickless = null;
+  function clicklessPaint() {
+    if (clickless) return clickless;
+    clickless = [];
+    var all = document.body ? document.body.getElementsByTagName('*') : [];
+    for (var i = 0; i < all.length && i < MAX_COLOR_ELEMENTS; i++) {
+      var cs = getComputedStyle(all[i]);
+      if (cs.pointerEvents !== 'none' || cs.visibility === 'hidden' || all[i].closest('[data-od-bridge-ui]')) continue;
+      if (isPicture(all[i]) || paints(cs)) clickless.push(all[i]);
+    }
+    return clickless;
+  }
+
+  function isPicture(el) {
+    return /^(IMG|PICTURE|VIDEO|CANVAS|IFRAME|SVG|OBJECT|EMBED)$/i.test(el.tagName) || !!el.ownerSVGElement;
+  }
+
+  // Whether `cs` has a background, or one that is not known.
+  function paints(cs) {
+    var c = rgbaOf(cs.backgroundColor);
+    return cs.backgroundImage !== 'none' || !c || c[3] > 0;
+  }
+
+  // How much of `el` its own opacity and that around it let be seen.
+  function opacityOf(el) {
+    var all = 1;
+    for (; el; el = el.parentElement) all *= parseFloat(getComputedStyle(el).opacity);
+    return all;
+  }
+
   // The colour behind the text of `el`; null when a picture or a gradient is
   // there, or it is not known.
   function behind(el) {
     var r = el.getBoundingClientRect();
-    var stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    var x = r.left + r.width / 2;
+    var y = r.top + r.height / 2;
+    var stack = document.elementsFromPoint(x, y);
     var at = stack.indexOf(el);
     var under = at === -1 ? [] : stack.slice(at);
     if (at === -1) for (var n = el; n; n = n.parentElement) under.push(n);
+    var unseen = clicklessPaint().some(function (o) {
+      if (o === el || (at === -1 && o.contains(el))) return false;
+      var b = o.getBoundingClientRect();
+      return b.left <= x && x <= b.right && b.top <= y && y <= b.bottom;
+    });
+    if (unseen) return null;
+    // The background of the page fills the window, also where its box is not.
+    var root = document.documentElement;
+    var canvas = paints(getComputedStyle(root)) || !document.body ? root : document.body;
+    under = under.filter(function (o) { return o !== canvas; }).concat(canvas);
     var seen = [];
     for (var i = 0; i < under.length; i++) {
-      if (/^(IMG|PICTURE|VIDEO|CANVAS|IFRAME|SVG|OBJECT|EMBED)$/i.test(under[i].tagName) || under[i].ownerSVGElement) return null;
+      if (isPicture(under[i])) return null;
       var cs = getComputedStyle(under[i]);
       if (cs.backgroundImage !== 'none') return null;
       var c = rgbaOf(cs.backgroundColor);
       if (!c) return null;
-      if (c[3]) seen.push(c);
+      if (!c[3]) continue;
+      if (opacityOf(under[i]) < 1) return null;
+      seen.push(c);
       if (c[3] === 255) break;
     }
     var base = seen.length && seen[seen.length - 1][3] === 255 ? seen.pop() : null;
     // The window's own: white, but for a page that says it can be dark.
-    if (!base && /dark/.test(getComputedStyle(document.documentElement).colorScheme || '')) return null;
+    if (!base && /dark/.test(getComputedStyle(root).colorScheme || '')) return null;
     return seen.reverse().reduce(function (all, c) { return over(c, all); }, base || [255, 255, 255, 255]);
   }
 
@@ -3343,8 +3437,10 @@
   function contrastOf(el, cs) {
     if (!hasOwnText(el) || /text/.test(cs.backgroundClip || cs.webkitBackgroundClip || '')) return null;
     var text = rgbaOf(cs.color);
-    var under = text && behind(el);
+    var seen = text ? opacityOf(el) : 0;
+    var under = seen > 0 && behind(el);
     if (!under) return null;
+    text = text.slice(0, 3).concat(text[3] * seen);
     var light = function (c) {
       var part = [0, 1, 2].map(function (i) {
         var v = c[i] / 255;
@@ -3450,10 +3546,12 @@
       } catch (_) {}
       link.remove();
       filesRead--;
-      if (fileRules[at] && inspectedAt && inspectedAt.el && inspectedAt.el.isConnected) {
-        inspectResult(inspectedAt.selector, inspectedAt.key, null, true);
-      }
-      if (!filesRead) tellColors();
+      whenPlain(function () {
+        if (fileRules[at] && inspectedAt && inspectedAt.el && inspectedAt.el.isConnected) {
+          inspectResult(inspectedAt.selector, inspectedAt.key, null, true);
+        }
+      });
+      if (!filesRead) askedColors();
     };
     link.href = at;
     document.head.appendChild(link);
@@ -3476,16 +3574,60 @@
     var ask = colorsFor = { selector: selector, key: key };
     // Not in the press itself: a second click comes, and is a double one.
     later(function () {
-      // The variables may be in a style sheet in a file, on its way.
-      eachRule(function () {});
-      if (!filesRead) tellColors();
-      else later(function () { if (colorsFor === ask) tellColors(); }, COLOR_FILE_WAIT_MS);
+      askedColors();
+      if (colorsFor === ask) later(function () {
+        if (colorsFor !== ask) return;
+        askedSizes(ask);
+        tellColors(true);
+      }, COLOR_FILE_WAIT_MS);
     });
   }
 
-  function tellColors() {
+  // Answers what the host asked, once the page has its style sheets: before
+  // that it has other colours and sizes. The variables may be in a file, which
+  // is read once more then.
+  function askedColors() {
     var ask = colorsFor;
-    colorsFor = null;
+    if (!ask) return;
+    var coming = sheetsComing();
+    coming.forEach(function (link) {
+      if (sheetsWatched.indexOf(link) !== -1) return;
+      sheetsWatched.push(link);
+      ['load', 'error'].forEach(function (end) {
+        link.addEventListener(end, function () { askedColors(); });
+      });
+    });
+    eachRule(function () {});
+    if (coming.length) return;
+    askedSizes(ask);
+    if (!filesRead) tellColors();
+  }
+
+  function askedSizes(ask) {
+    if (ask.sized) return;
+    ask.sized = true;
+    whenPlain(function () { tellSizes(ask); });
+  }
+
+  // The page's style sheets in files that are on their way: one that failed
+  // has an empty `sheet`. After its load the page has all that it gets, and a
+  // link with none is of a type that no browser reads (`text/less`).
+  var sheetsWatched = [];
+  function sheetsComing() {
+    if (document.readyState === 'complete') return [];
+    return [].filter.call(document.querySelectorAll('link[rel~="stylesheet" i][href]'), function (link) {
+      return !link.sheet && !link.disabled;
+    });
+  }
+
+  // `early`: a style sheet is still on its way; told once more when it came.
+  function tellColors(early) {
+    if (preview) {
+      whenPlain(function () { tellColors(early); });
+      return;
+    }
+    var ask = colorsFor;
+    if (!early) colorsFor = null;
     if (!ask) return;
     // Gone since: still answered, as the host waits for it with its "+".
     var el = findEdited(ask.selector);
@@ -3540,17 +3682,39 @@
     return out;
   }
 
-  // The colours of texts, backgrounds, borders and drawings: `open`, how often
-  // on the open slide of a deck, and `other`.
-  function paintedColors(paint) {
+  // Runs `visit(el, style, where)` for the elements of the page, not all of a
+  // large one: `where` is `open` on the open slide of a deck, else `other`.
+  function eachSeen(visit) {
     var list = deckAnnounced ? slides() : [];
     var slide = list[Math.max(0, activeIndex(list))] || null;
-    var found = Object.create(null);
     var left = MAX_COLOR_ELEMENTS;
     var count = function (el, where) {
       if (CODE_TAGS.test(el.tagName.toUpperCase()) || el.hasAttribute('data-od-bridge-ui')) return;
       left--;
-      var cs = getComputedStyle(el);
+      visit(el, getComputedStyle(el), where);
+    };
+    var each = function (root, where, not) {
+      count(root, where);
+      var all = root.getElementsByTagName('*');
+      for (var i = 0; i < all.length && left > 0; i++) if (!not || !not.contains(all[i])) count(all[i], where);
+    };
+    if (slide) each(slide, 'open', null);
+    count(document.documentElement, 'other');
+    if (document.body && left > 0) each(document.body, 'other', slide);
+  }
+
+  // `found` as a list, the most used first.
+  function mostUsed(found, most) {
+    return Object.keys(found).map(function (one) { return found[one]; }).sort(function (a, b) {
+      return b.open - a.open || b.other - a.other;
+    }).slice(0, most);
+  }
+
+  // The colours of texts, backgrounds, borders and drawings, each with how
+  // often.
+  function paintedColors(paint) {
+    var found = Object.create(null);
+    eachSeen(function (el, cs, where) {
       var add = function (value) {
         if (value === 'rgba(0, 0, 0, 0)' || value === 'none') return;
         var color = paint(value);
@@ -3570,18 +3734,44 @@
       ['Top', 'Bottom'].forEach(function (side) {
         if (parseFloat(cs['border' + side + 'Width']) > 0 && cs['border' + side + 'Style'] !== 'none') add(cs['border' + side + 'Color']);
       });
-    };
-    var each = function (root, where, not) {
-      count(root, where);
-      var all = root.getElementsByTagName('*');
-      for (var i = 0; i < all.length && left > 0; i++) if (!not || !not.contains(all[i])) count(all[i], where);
-    };
-    if (slide) each(slide, 'open', null);
-    count(document.documentElement, 'other');
-    if (document.body && left > 0) each(document.body, 'other', slide);
-    return Object.keys(found).map(function (color) { return found[color]; }).sort(function (a, b) {
-      return b.open - a.open || b.other - a.other;
-    }).slice(0, MAX_COLORS);
+    });
+    return mostUsed(found, MAX_COLORS);
+  }
+
+  // The sizes and spaces that the page uses, for the marks of the rulers of
+  // the strip (#696): by property, and `icon` for the width of an icon.
+  var MAX_SIZES = 40;
+  function tellSizes(ask) {
+    var found = Object.create(null);
+    eachSeen(function (el, cs, where) {
+      if (el.ownerSVGElement || !el.getClientRects().length) return;
+      var add = function (prop, value) {
+        var n = /^[\d.]+px$/.test(value) ? Math.round(parseFloat(value) * 100) / 100 : 0;
+        if (!n) return;
+        var of = found[prop] || (found[prop] = Object.create(null));
+        if (!of[n]) of[n] = { value: n, open: 0, other: 0 };
+        of[n][where]++;
+      };
+      // One length for all sides or corners; more of them are no mark.
+      var even = function (prop) {
+        var parts = SIDES[prop].map(function (p) { return cs.getPropertyValue(p); });
+        if (parts.every(function (p) { return p === parts[0]; })) add(prop, parts[0]);
+      };
+      if (hasOwnText(el)) add('font-size', cs.fontSize);
+      if (paints(cs) || isPicture(el) || parseFloat(cs.borderTopWidth) > 0) even('border-radius');
+      even('padding');
+      if (/^(section|header|footer|nav|main)$/.test(el.localName)) {
+        add('padding-top', cs.paddingTop);
+        add('padding-bottom', cs.paddingBottom);
+      }
+      if (/^(img|picture|video)$/.test(el.localName)) add('width', cs.width);
+      if (el.localName === 'svg') add('icon', cs.width);
+    });
+    var sizes = {};
+    Object.keys(found).forEach(function (prop) { sizes[prop] = mostUsed(found[prop], MAX_SIZES); });
+    postKeyed({
+      type: 'od:page-sizes', key: EDIT_KEY, selector: ask.selector, element: ask.key, deck: !!deckAnnounced, sizes: sizes
+    });
   }
 
   function matches(el, rule) {
@@ -3657,6 +3847,7 @@
     var kept = overrides[key] || (overrides[key] = { props: Object.create(null), background: null });
     kept.selector = selector;
     var own = kept.props;
+    var hovered = own[prop] ? own[prop].hovered : pointerIn;
     var from = own[prop] ? own[prop].from : valueBefore(el, prop, own);
     var was = own[prop] && own[prop].was;
     if (!was && BACKGROUND.indexOf(prop) !== -1) {
@@ -3671,10 +3862,114 @@
     }
     // Last, as it is set now.
     delete own[prop];
-    own[prop] = { was: was, from: from, value: String(value), kept: false };
+    own[prop] = { was: was, from: from, value: String(value), kept: false, hovered: hovered };
     (SIDES[prop] || []).forEach(function (p) { delete own[p]; });
     touch(el, 'style', function () { applyOverride(el, prop, own[prop]); });
     redrawOutlines();
+  }
+
+  // ---------------------------------------------------------------------
+  // Preview (#696): styles shown on the element picked while the pointer rests
+  // on a colour, a font or an alignment, or a ruler is dragged. They are no
+  // override: nothing is told to the host, and any message that reads or
+  // changes the page takes them away first (`KEEPS_PREVIEW`).
+  // ---------------------------------------------------------------------
+  var PREVIEW_FADE = ' 120ms ease-out';
+  var MAX_PREVIEW_MS = 50;
+  var KEEPS_PREVIEW = /^od:(preview-set|preview-clear|mark|not-in-source|size-request|slide-state-request)$/;
+  var clock = performance.now.bind(performance); // the page may have its own
+  // { el, selector, prop, was and set: its style attribute before and now, top:
+  // where it was in the window, x and y: where the page was scrolled to, scrolled }
+  var preview = null;
+  var slowPreviews = Object.create(null); // property: how many in a row were slow
+  var afterPreview = [];
+
+  // Runs `read` now, or once no preview is on the page.
+  function whenPlain(read) {
+    if (preview) afterPreview.push(read);
+    else read();
+  }
+
+  // Scrolls the page so that `el` is `top` from the top of the window again: a
+  // larger text moves itself where its box is centred.
+  function keepPlace(el, top) {
+    var by = el.getBoundingClientRect().top - top;
+    if (Math.abs(by) >= 1) window.scrollBy({ left: 0, top: by, behavior: 'instant' });
+  }
+
+  function setPreview(selector, styles) {
+    var el = findEdited(selector);
+    styles = (Array.isArray(styles) ? styles : []).filter(function (s) { return s && PROP_RE.test(String(s.prop)); });
+    var prop = styles.length ? styles[0].prop : '';
+    // Slow twice in a row: no more of them until the page loads again.
+    if (!el || !prop || editing || slowPreviews[prop] >= 2) {
+      clearPreview();
+      return;
+    }
+    if (preview && (preview.el !== el || preview.prop !== prop || el.getAttribute('style') !== preview.set)) clearPreview();
+    if (!preview) {
+      preview = {
+        el: el, selector: selector, prop: prop, was: el.getAttribute('style'), set: null,
+        top: el.getBoundingClientRect().top, x: window.scrollX, y: window.scrollY, scrolled: 0
+      };
+    }
+    var fades = /color$/.test(prop) && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var start = clock();
+    touch(el, 'style', function () {
+      el.style.setProperty('transition', fades ? styles.map(function (s) { return s.prop + PREVIEW_FADE; }).join(', ') : 'none', 'important');
+      styles.forEach(function (s) {
+        // One that wins over a rule of the page goes on so.
+        el.style.setProperty(s.prop, String(s.value), el.style.getPropertyPriority(s.prop));
+      });
+    });
+    keepPlace(el, preview.top);
+    slowPreviews[prop] = clock() - start > MAX_PREVIEW_MS ? (slowPreviews[prop] || 0) + 1 : 0;
+    preview.set = el.getAttribute('style');
+    preview.scrolled = window.scrollY;
+    redrawOutlines();
+  }
+
+  function clearPreview() {
+    var p = preview;
+    if (!p) return;
+    preview = null;
+    var el = p.el;
+    if (!el.isConnected) {
+      // A script made it again, with the preview in its HTML.
+      var rec = recOf.get(el);
+      el = (rec && madeAgain(rec)) || findEdited(p.selector);
+      if (!el || el.getAttribute('style') !== p.set) el = null;
+    }
+    if (el) touch(el, 'style', function () {
+      if (el.getAttribute('style') !== p.set) {
+        // A script changed its style meanwhile: only the preview goes.
+        var before = document.createElement(el.localName).style;
+        before.cssText = p.was || '';
+        var now = document.createElement(el.localName).style;
+        now.cssText = p.set || '';
+        atOnce(el, function () {
+          [].forEach.call(now, function (name) {
+            if (/^transition/.test(name) || el.style.getPropertyValue(name) !== now.getPropertyValue(name)) return;
+            el.style.setProperty(name, before.getPropertyValue(name), before.getPropertyPriority(name));
+          });
+        });
+        [].forEach.call(now, function (name) {
+          if (!/^transition/.test(name) || el.style.getPropertyPriority(name) !== 'important') return;
+          el.style.setProperty(name, before.getPropertyValue(name), before.getPropertyPriority(name));
+        });
+        return;
+      }
+      // Back at once, not in a transition of the page.
+      el.style.cssText = (p.was || '') + ';transition:none!important';
+      void getComputedStyle(el).color;
+      if (p.was === null) el.removeAttribute('style');
+      else el.setAttribute('style', p.was);
+      // A page may forbid the attribute (its CSP), but not the property.
+      if (p.was && !el.style.length) el.style.cssText = p.was;
+    });
+    if (window.scrollY === p.scrolled && p.scrolled !== p.y) window.scrollTo({ left: p.x, top: p.y, behavior: 'instant' });
+    redrawOutlines();
+    afterPreview.splice(0).forEach(function (read) { later(function () { whenPlain(read); }); });
   }
 
   // The computed value of `prop` with none of `own`, the styles set by hand:
@@ -4329,6 +4624,10 @@
     if (host && e.source !== host) return;
     var data = e.data;
     if (!data || typeof data.type !== 'string' || data.type.indexOf('od:') !== 0) return;
+    // What was shown is chosen now: it stays where it is in the window.
+    var held = preview && data.type === 'od:inspect-set' ? preview.el : null;
+    var top = held && held.getBoundingClientRect().top;
+    if (!KEEPS_PREVIEW.test(data.type)) clearPreview();
     switch (data.type) {
       case 'od:slide':
         e.stopImmediatePropagation();
@@ -4367,7 +4666,14 @@
         break;
       case 'od:inspect-set':
         setOverride(String(data.selector || ''), keyIn(data), data.prop, data.value);
+        if (held) keepPlace(held, top);
         inspectResult(String(data.selector || ''), keyIn(data), null, true);
+        break;
+      case 'od:preview-set':
+        setPreview(String(data.selector || ''), data.styles);
+        break;
+      case 'od:preview-clear':
+        clearPreview();
         break;
       case 'od:inspect-reset':
         if (data.selector == null) {

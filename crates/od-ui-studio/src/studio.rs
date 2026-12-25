@@ -1893,7 +1893,9 @@ impl StudioCtx {
             }
             return;
         }
-        if self.deck.get_untracked().is_none() || modifier {
+        // The arrow keys of the edit strip are its own, and Space presses its
+        // buttons.
+        if self.deck.get_untracked().is_none() || modifier || in_edit_strip(ev) {
             return;
         }
         let cmd = match key.as_str() {
@@ -2126,6 +2128,15 @@ fn in_edit_panel(ev: &web_sys::KeyboardEvent) -> bool {
     ev.target()
         .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
         .and_then(|el| el.closest("[data-testid=manual-edit-panel]").ok().flatten())
+        .is_some()
+}
+
+/// Whether the key comes from the edit strip.
+fn in_edit_strip(ev: &web_sys::KeyboardEvent) -> bool {
+    use wasm_bindgen::JsCast;
+    ev.target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .and_then(|el| el.closest(".edit-strip").ok().flatten())
         .is_some()
 }
 

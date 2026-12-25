@@ -391,15 +391,15 @@ try {
   // Style: one property, written inline.
   await pickLayer(LEAD);
   await element.and(page.locator('[data-tag="p"]')).waitFor();
-  await panel.getByTestId('manual-style-font-size').fill('30px');
-  await panel.getByTestId('manual-style-font-size').press('Enter');
+  await panel.locator('.ruler-mark').first().waitFor();
+  await panel.getByTestId('manual-ruler-font-size').press('Home');
   await saveEdit(panel);
-  await waitSource('<p class="lead" style="font-size: 30px">Fresh leaves daily.</p>', 'style written');
+  await waitSource('<p class="lead" style="font-size: 12px">Fresh leaves daily.</p>', 'style written');
 
   // Attributes: the JSON, edited.
   await openView(panel, 'attributes');
   await until(async () => (await panel.getByTestId('manual-attributes').inputValue()).includes('"class": "lead"'), 'attributes read');
-  await panel.getByTestId('manual-attributes').fill('{"class": "lead big", "title": "Fresh", "style": "font-size: 30px"}');
+  await panel.getByTestId('manual-attributes').fill('{"class": "lead big", "title": "Fresh", "style": "font-size: 12px"}');
   await saveEdit(panel);
   await waitSource('class="lead big"', 'attributes written');
   assert.ok((await fileText('page.html')).includes('title="Fresh"'));
@@ -408,7 +408,7 @@ try {
   // attributes from before, redo brings the edit back.
   const attrs = panel.getByTestId('manual-attributes');
   await page.getByTestId('manual-undo').click();
-  await waitSource('<p class="lead" style="font-size: 30px">Fresh leaves daily.</p>', 'attributes undone');
+  await waitSource('<p class="lead" style="font-size: 12px">Fresh leaves daily.</p>', 'attributes undone');
   await until(async () => {
     const v = await attrs.inputValue();
     return v.includes('"class": "lead"') && !v.includes('lead big');

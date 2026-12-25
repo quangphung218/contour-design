@@ -2227,12 +2227,40 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 .strip-force:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
 .strip-field { display: flex; align-items: center; gap: var(--space-1); min-width: 0; height: 32px; }
 .strip-field > .input { flex: 1; min-width: 0; height: 30px; }
-.strip-field > select.input { flex: 3 1 0; padding: 0 22px 0 var(--space-2); background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%; text-overflow: ellipsis; }
-.strip-field > select.strip-weight { flex: 2 1 0; }
 .strip-field > .swatch { width: 30px; height: 30px; }
 .strip-field > .btn { flex: none; }
-.strip-step { flex: none; width: 28px; height: 30px; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-raised); color: var(--color-text-secondary); font-size: var(--text-md); line-height: 1; cursor: pointer; }
-.strip-step:hover { background: var(--color-fill); color: var(--color-text); }
+/* A ruler: the line, its marks with their sizes below it, and the handle on
+   it. The marks of the page's own sizes are taller. The whole field is the
+   target; the ends stand in from its edges, as their labels are wider. */
+.ruler { position: relative; box-sizing: border-box; flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: var(--radius-sm); cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.ruler:focus { outline: none; }
+.ruler:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -1px; }
+.ruler-track { position: relative; height: 100%; border-bottom: 0; }
+.ruler-track::before { content: ""; position: absolute; inset: auto 0 12px; height: 1px; background: var(--color-border-strong, var(--color-border)); }
+.ruler-ticks { position: absolute; inset: auto 0 13px; height: 3px; background: linear-gradient(to right, var(--color-border) 1px, transparent 1px) 0 0 / calc(100% / (var(--gaps) * 4)) 100%; }
+.ruler-mark { position: absolute; bottom: 13px; width: 1px; height: 6px; margin-left: -0.5px; background: var(--color-text-tertiary); }
+.ruler-mark.ruler-used { width: 2px; height: 11px; margin-left: -1px; background: var(--color-text-secondary); }
+.ruler-label { position: absolute; top: calc(100% + 1px); left: 50%; transform: translateX(-50%); color: var(--color-text-tertiary); font-size: 9.5px; line-height: 12px; font-variant-numeric: tabular-nums; }
+.ruler-mark.ruler-used > .ruler-label { color: var(--color-text); font-weight: var(--weight-semibold); }
+.ruler-band { position: absolute; bottom: 11px; height: 3px; border-radius: 2px; background: var(--color-accent); opacity: 0.45; }
+.ruler-handle { position: absolute; bottom: 14px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50% 50% 50% 0; background: var(--color-accent); box-shadow: 0 0 0 1.5px var(--color-surface); transform: rotate(-45deg); }
+.ruler.dragged .ruler-handle { width: 14px; height: 14px; margin-left: -7px; }
+.ruler-dot { position: absolute; bottom: 14px; width: 7px; height: 7px; margin-left: -3.5px; border-radius: 50%; background: var(--color-accent); box-shadow: 0 0 0 1.5px var(--color-surface); }
+.strip-size { flex: none; color: var(--color-text-secondary); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The font: a button as wide as the control, and its menu above it. */
+.strip-fonts { position: relative; width: 100%; min-width: 0; }
+.strip-font { box-sizing: border-box; display: flex; align-items: center; gap: var(--space-1-5); width: 100%; height: 30px; padding: 0 var(--space-2); text-align: start; cursor: pointer; }
+.strip-font-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strip-font-weight { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-secondary); font-size: var(--text-xs); }
+.strip-font > .ico { flex: none; width: var(--icon-sm); height: var(--icon-sm); color: var(--color-text-secondary); }
+.strip-fonts-pop { bottom: calc(100% + 4px); width: 232px; min-width: 0; gap: var(--space-2); padding: var(--space-2); }
+.strip-control:nth-child(n+3) .strip-fonts-pop { right: 0; left: auto; transform-origin: bottom right; }
+.strip-fonts-list { display: flex; flex-direction: column; max-height: 208px; overflow-y: auto; }
+.strip-fonts-title { padding: var(--space-1) var(--space-2); color: var(--color-text-secondary); font-size: var(--text-xs); }
+.strip-font-item { flex: none; width: 100%; height: 28px; padding: 0 var(--space-2); font-size: var(--text-md); }
+.strip-font-item.active { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.strip-weights { display: flex; }
+.strip-weights > .seg { flex: 1; min-width: 0; }
 /* A colour control: the page's colours, one Tab stop, and "+". The swatch is
    the whole target; its colour is drawn a little smaller, ring around it. */
 .strip-colors { position: relative; display: flex; align-items: center; min-width: 0; width: 100%; }
@@ -2266,7 +2294,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
 /* What a changed control was, on the button that puts it back. */
 .strip-label > .strip-before { flex: none; gap: var(--space-1); height: 20px; padding: 0 var(--space-1-5); border: 0; border-radius: var(--radius-sm); background: var(--color-accent-soft); color: var(--color-accent-text); font-family: inherit; white-space: nowrap; cursor: pointer; }
 .strip-before:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 1px; }
-.strip-note .strip-short { display: none; }
+.strip-note .strip-short, .strip-mobile > .ico { display: none; }
 /* In a narrow control the name of the colour goes first, then the words. */
 @container control (max-width: 260px) {
   .strip-label:has(> .strip-note:not(.strip-before)) > .strip-color-name { display: none; }
@@ -2284,6 +2312,10 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-label > .strip-color-name { display: none; }
   /* Two notes: the old value is in the tooltip. */
   .strip-label:has(> .strip-note:not(.strip-before)) .strip-before-words { display: none; }
+  /* A size and what it was too: an icon says "Mobile too", with its tooltip. */
+  .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile { flex: none; }
+  .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile > .ico { display: inline-flex; }
+  .strip-label:has(> .strip-before):has(> .strip-size) > .strip-mobile > .strip-mobile-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .strip-label:has(> .strip-before) > .strip-control-name { min-width: min-content; font-size: var(--text-2xs); line-height: 12px; white-space: normal; }
 }
 .strip-all-panel { flex: none; display: flex; flex-direction: column; height: var(--strip-all-height); border-top: 1px solid var(--color-border-subtle); }
@@ -2312,7 +2344,7 @@ html[data-presenter] .main { margin: 0; border-radius: 0; }
   .strip-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 0; padding: var(--space-1-5) 0; }
   .strip-control { gap: var(--space-0-5); justify-content: center; }
   .strip-control:nth-child(odd) { border-left: 0; }
-  .strip-field { height: 30px; }
+  .strip-field, .ruler { height: 30px; }
   /* In place of the controls, and as high as they are at least. */
   .edit-strip.all .strip-main { display: none; }
   .edit-strip.all .strip-all-panel { height: max(156px, var(--strip-all-height)); border-top: 0; }
