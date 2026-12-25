@@ -582,8 +582,23 @@ Electron shell ──(sidecar IPC)── daemon (Express, Node 24) ── spawn 
 | Style overrides | Set, reset, replay, extract |
 | Palette, tweaks, edit | Recolour, show the parameter panel, edit text |
 | Snapshot | Capture **without a real screenshot**: clone the DOM, copy computed styles, draw via SVG foreignObject |
-| Export-capture | Wait for fonts, images and 2 animation frames; end finite animations and transitions, pause infinite ones (again after showing each slide; films leave them playing); walk each slide |
+| Export-capture | Wait for fonts, images and 2 animation frames; end finite animations and transitions, pause infinite ones (again after showing each slide; films leave them playing); walk each slide. A page that is not a deck is captured when it is stable, see below |
 | Guard | Anti redirect loop (always on), block focus stealing, Web Storage shim, measure content size |
+
+**Stable page** (Contour addition, #691; `crates/od-render-cdp/src/watch.js`, `late.js`). One rule for every still export of a page that is not a deck (PNG, JPEG, WebP, PDF):
+- The page is stable when no timer is due and it added nothing in the last 150 ms. A timer is due if its delay is at most 2 s, and its chain began or added content in the last 2.5 s. A chain is a timer with the timers that its callback sets, an interval, or a loop of animation frames.
+- Content is an element, a letter, or an attribute (`class`, `style`, `hidden`, `src`) that shows an element. A digit is not content. The page adds content when it has more than it ever had. An element that a script made is counted as a part of the element that it is in. The attributes are counted for the whole page. Thus an `active` class that goes from one element to the next is not content, and a table that is drawn again is not. A clock, a counter or a carousel does not hold the export for more than some seconds.
+- If the page listens for scrolling, the export scrolls through it one time in steps of half a window. A listener is an `IntersectionObserver`, a `scroll` event, or a CSS view timeline. Then the export goes back to the start position and waits again.
+- What the scroll changed in the window goes back to its state before the scroll. This is the first screen, and each element that is fixed to the window. For example, a scroll hint is there, and a popup is not. The rest of the page stays as it is after the scroll. For example, a section that the scroll showed is there, and the placeholder that it replaced is not. What the page changes by its own timers stays as it is.
+- **Limit**: the export does not guess an earlier state. Content that the page hides again after it leaves the window is missing. For example, a page can add a class to a section to show its cards, and remove the class when the section leaves the window. The same is true for a section that hides itself, also one that was visible before the scroll. After the scroll it looks the same as a placeholder that faded out.
+- The export looks for such content. It goes back once to what the scroll showed and the page hid again, in at most 5 places. If that shows again, the answer has the header `x-od-late-content: 1`. Content that the page hid for good does not show again, so the export does not tell of it.
+- The page may grow by at most 5 windows during the scroll. All waits together take at most 10 s. If the page still adds content then, or the scroll is not complete, the export goes on. The answer then has the header `x-od-late-content: 1`, and the toast and `od export` say that content may be missing.
+- **What the page does during the wait must not fail the export.** A page that exports without the wait exports with it:
+  - A page that has loaded stays: a navigation, a form or a reload is canceled. A page that is still loading can load itself again.
+  - An `alert`, a `confirm`, a `prompt` or a `beforeunload` dialog is closed at once. The answer is "no".
+  - If the wait or a later step fails for another reason, the export loads the page again and does not wait. The answer then has the header `x-od-late-content: 1`. The wait takes at most 30 s in this case. The export ends within 90 s of the start of the wait.
+  - If the browser quits, or the user cancels, the export stops as before.
+- A deck does not wait, as before. There is one exception: a deck whose slides a script adds after the page is parsed. It waits for its last slide, in each tab. MP4 export does not use this rule.
 
 **Live reload** [S `project-watchers.ts`, `providers/project-events.ts`]:
 - One watcher per project, reference-counted by subscribers; created on the first subscriber, closed when the last one leaves.

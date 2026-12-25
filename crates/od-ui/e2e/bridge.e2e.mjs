@@ -655,7 +655,8 @@ async function runDeckIdle(name) {
 // Decks that show one slide at a time, moved by the keys they hear (#694):
 // the arrows alone; every key, but none for 900 ms after a move; the arrows
 // 300 ms late and round from the last slide to the first; the arrows, one
-// slide 400 ms late. Each command is
+// slide 400 ms late. `counts` scrolls smoothly to a number of its own, which
+// a scroll by the bridge does not change (#708). Each command is
 // answered with its slide, and the deck is still there a second later.
 const keyDecks = {
   arrows: "if (e.key === 'ArrowRight') show(at + 1); if (e.key === 'ArrowLeft') show(at - 1);",
@@ -666,6 +667,10 @@ const keyDecks = {
     if (by) setTimeout(() => show((at + by) % 10), 300);`,
   uneven: `const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
     if (by) setTimeout(() => show(at + by), at === 8 ? 400 : 0);`,
+  counts: `if (e.key === 'ArrowRight') at = Math.min(9, at + 1);
+    else if (e.key === 'ArrowLeft') at = Math.max(0, at - 1);
+    else return;
+    all[at].scrollIntoView({ behavior: 'smooth', block: 'center' });`,
 };
 const keyMoves = [['last', 9], ['first', 0], ['next', 1], ['last', 9], ['prev', 8], ['prev', 7]];
 
@@ -675,12 +680,12 @@ async function runDeckKeys(name) {
     const got = {};
     await Promise.all(Object.entries(keyDecks).map(async ([deck, keys]) => {
       const html = `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
-<style>body{margin:0}.slide{display:none;height:100vh}.slide.active{display:block}</style></head>
+<style>body{margin:0}${deck === 'counts' ? '.slide{height:90vh;margin-bottom:32px}' : '.slide{display:none;height:100vh}.slide.active{display:block}'}</style></head>
 <body>${'<section class="slide">s</section>'.repeat(10)}<script>
 const all = [...document.querySelectorAll('.slide')];
 let at = 0;
 const show = (i) => { at = Math.max(0, Math.min(9, i)); all.forEach((s, k) => s.classList.toggle('active', k === at)); };
-show(0);
+${deck === 'counts' ? '' : 'show(0);'}
 document.addEventListener('keydown', (e) => { ${keys} });
 </script></body></html>`;
       const page = await browser.newPage({ viewport: { width: 800, height: 450 } });
@@ -883,7 +888,13 @@ window.send = (m) => document.getElementById('f').contentWindow.postMessage(m, '
     const got = [];
     for (const [selector, text] of markCases) {
       await page.evaluate(([selector, text]) => window.send({ type: 'od:mark', selector, scroll: true, text }), [selector, text]);
-      // What the outline covers, once drawn: the element whose box it is.
+      // The page reads its messages in order: the answer to this one says
+      // it drew the outline. Read before, that is the outline of the case
+      // before this one.
+      const since = await page.evaluate(() => window.msgs.length);
+      await page.evaluate(([selector, text]) => window.send({ type: 'od:inspect', selector, text }), [selector, text]);
+      const res = await page.waitForFunction((since) => window.msgs.slice(since).find((m) => m.type === 'od:inspect-result'), since, { timeout: 5000 }).then((h) => h.jsonValue());
+      // What the outline covers: the element whose box it is.
       const outlined = await frame.waitForFunction((cases) => {
         const box = [...document.querySelectorAll('[data-od-bridge-ui]')].find((e) => e.style.zIndex === '2147483646');
         if (!box) return false;
@@ -896,9 +907,6 @@ window.send = (m) => document.getElementById('f').contentWindow.postMessage(m, '
         });
         return { none: false, hit: hit || 'another box' };
       }, markCases.map((c) => c[2]).filter(Boolean), { timeout: 5000 }).then((h) => h.jsonValue());
-      const since = await page.evaluate(() => window.msgs.length);
-      await page.evaluate(([selector, text]) => window.send({ type: 'od:inspect', selector, text }), [selector, text]);
-      const res = await page.waitForFunction((since) => window.msgs.slice(since).find((m) => m.type === 'od:inspect-result'), since, { timeout: 5000 }).then((h) => h.jsonValue());
       got.push({ outlined: outlined.none ? null : outlined.hit, missing: !!res.missing });
     }
     return got;

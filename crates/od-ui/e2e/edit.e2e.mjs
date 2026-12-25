@@ -15,6 +15,7 @@
 // - a text a script of the page makes says so at the first click and is not
 //   typed in; one typed before that was known is kept, with no Try again
 //   (#692); the 14 properties have plain names (#696);
+// - the swatch shows the colour of the page, however it is written (#709);
 // - in the smallest window the panel lies beside the page, and no text of it
 //   is cut (vi, en), light and dark.
 //
@@ -144,38 +145,55 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
   page.on('pageerror', (e) => errors.push(e.message));
   const writes = [];
   page.on('request', (r) => { if (/\/source-edits$/.test(r.url())) writes.push(r.postDataJSON()); });
-  // What the app has done about the last change of a file (`settled`).
-  const at = { changed: 0, told: 0, asked: 0, claimed: 0 };
-  let [shown, keyed] = ['', ''];
+  // What the app has done about the last change of a file (`settled`):
+  // `agent`, the last one the app hears of from the file watcher alone;
+  // `late`, how often it was told once `settled` was over.
+  const at = { changed: 0, agent: 0, told: 0, asked: 0, claimed: 0, settled: 0, late: 0 };
+  let shown = '';
+  // Each load that has its key: the answers can come in another order.
+  const keyed = new Set();
+  // An agent's write is known from the watcher alone. The app's own is not:
+  // on a busy macOS the watcher was silent for 10 s, and is not waited for.
+  const heard = () => at.told > at.agent && (at.told > at.changed || Date.now() - at.changed > 3000);
   page.on('request', (r) => {
     const url = new URL(r.url());
     if (/\/(source-edits|restore)$/.test(url.pathname)) at.changed = Date.now();
     // The app reads the list of files when it is told of a change.
-    if (r.method() === 'GET' && url.pathname.endsWith(`/${project.id}/files`)) at.told = Date.now();
+    if (r.method() === 'GET' && url.pathname.endsWith(`/${project.id}/files`)) {
+      at.told = Date.now();
+      if (at.settled > at.changed) at.late += 1;
+    }
     if (url.searchParams.get('key')?.startsWith('load-')) [shown, at.asked] = [url.searchParams.get('key'), Date.now()];
   });
   page.on('response', (r) => {
     const claim = r.url().match(/\/edit-keys\/([^/?]+)$/);
-    if (claim) [keyed, at.claimed] = [claim[1], Date.now()];
+    if (claim) {
+      keyed.add(claim[1]);
+      at.claimed = Date.now();
+    }
   });
   await page.goto(`${BASE}/projects/${project.id}`);
   const frame = page.frameLocator('[data-testid="preview"]');
   const id = (t) => page.getByTestId(t);
   const s = {
-    page, frame, id, errors, writes, base, context,
+    page, frame, id, errors, writes, base, context, at,
     file: (name = 'index.html') => readFileSync(join(data, 'projects', project.id, name), 'utf8'),
     /** As an agent's own Write. */
     write: (name, content) => {
-      at.changed = Date.now();
+      at.changed = at.agent = Date.now();
       writeFileSync(join(data, 'projects', project.id, name), content);
     },
     /** The app was told of the last change of a file. */
-    told: () => until(async () => (at.told > at.changed && Date.now() - at.told > 250) || JSON.stringify(at), 'the app told of the change'),
-    /** The app was told of the last change of the file shown, its page
-     * loaded again and has its key, and no other load follows: a press now
-     * is not taken away with the page. */
-    settled: () => until(async () => (at.told > at.changed && at.asked > at.changed && keyed === shown
-      && Date.now() - Math.max(at.told, at.claimed) > 400) || JSON.stringify({ ...at, shown, keyed }), 'the page loaded again after the change'),
+    told: () => until(async () => (heard() && Date.now() - at.told > 250) || JSON.stringify(at), 'the app told of the change'),
+    /** The page shown loaded again after the last change of its file and has
+     * its key, and no other load follows: a press now is not taken away
+     * with the page. The app is told of its own write too, and loads the
+     * page once more, up to 700 ms later if the page was just pressed. */
+    settled: async () => {
+      await until(async () => (heard() && at.asked > at.changed && keyed.has(shown) && Date.now() - at.claimed > 400
+        && Date.now() - at.told > (at.asked > at.told ? 400 : 1200)) || JSON.stringify({ ...at, shown, keyed: keyed.has(shown) }), 'the page loaded again after the change');
+      at.settled = Date.now();
+    },
     has: (needle, name = 'index.html') => until(async () => s.file(name).includes(needle) || s.file(name).slice(200), `${name} to hold ${needle}`),
     seen: () => frame.locator('body').evaluate(() => window.__seen),
     focus: () => page.evaluate(() => document.activeElement?.dataset?.testid ?? document.activeElement?.tagName),
@@ -286,6 +304,39 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
 }
 
 const CASES = {
+  /** The swatch shows the colour of the page, however it is written (#709). */
+  async swatch(s) {
+    s.write('index.html', s.file().replace('.card{', ':root{--brand:#0a7d3b}#title{transition:color 3s,background-color 3s}.card{'));
+    await until(async () => (await s.css('#title', 'transition-duration')).includes('3s'), 'the new page');
+    await s.edit();
+    await s.pick('#title', 'h1');
+    for (const prop of ['color', 'background-color']) {
+      const swatch = s.id(`manual-style-${prop}-picker`);
+      const shows = (typed, want) => until(async () => {
+        const clear = /\btransparent\b/.test(await swatch.getAttribute('class'));
+        const now = clear ? 'transparent' : await swatch.inputValue();
+        return now === want || now;
+      }, `${prop}: ${typed} shown as ${want}`);
+      for (const [typed, want] of [
+        ['#fc0', '#ffcc00'], ['#0000ff', '#0000ff'], ['#0f08', '#00ff00'], ['#12345680', '#123456'],
+        ['red', '#ff0000'], ['rgb(0, 128, 0)', '#008000'], ['hsl(240 100% 50%)', '#0000ff'],
+        ['transparent', 'transparent'], ['var(--brand)', '#0a7d3b'], ['oklch(1 0 0)', '#ffffff'],
+        ['oklch(0 0 0)', '#000000'], ['color(srgb 1 0.8 0)', '#ffcc00'],
+        // Not a colour: the page stays as it was, and so does the swatch.
+        ['no-such-colour', '#ffcc00'],
+      ]) {
+        await s.style(prop, typed);
+        await shows(typed, want);
+        assert.equal(await s.id(`manual-style-${prop}`).inputValue(), typed, 'the field keeps what was typed');
+      }
+      // The picker goes on from there, and Reset takes the first colour back.
+      await swatch.fill('#336699');
+      await shows('the picker', '#336699');
+      await s.id(`manual-style-reset-${prop}`).click();
+      await shows('Reset', prop === 'color' ? '#111111' : 'transparent');
+    }
+  },
+
   /** One click: picked at once, Style first, the layers closed. */
   async click(s) {
     await s.edit();
@@ -1040,6 +1091,189 @@ const CASES = {
     assert.equal(await s.focus(), 'manual-undo');
   },
 
+  /** The panel is drawn again between the press and the release of a button
+   * at its end: the button stays under the pointer, and does its work. The
+   * pointer moves nothing, the keyboard shows where the focus went. */
+  async steady(s) {
+    await s.edit();
+    await s.pick('#title', 'h1');
+    for (const text of ['First', 'Second']) {
+      await s.retype('#title');
+      await s.page.keyboard.type(text);
+      await s.page.keyboard.press('Enter');
+      await s.has(`>${text}</h1>`);
+      await s.settled();
+    }
+    const [undo, redo, apply] = ['manual-undo', 'manual-redo', 'manual-apply-style'].map(s.id);
+    // A button shrinks around its middle while it is pressed.
+    const middle = async (button) => { const b = await button.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+    const still = async (button, at, label) => {
+      const now = await middle(button);
+      assert.ok(now.every((n, i) => Math.abs(n - at[i]) < 2), `${label}: from ${at} to ${now}`);
+    };
+    const ready = (button) => until(async () => !(await button.isDisabled()), `${button} on`);
+    const reads = /\/source-element$/;
+    /** `step` pressed, which leaves `text`; then `button` pressed, the reads
+     * asked for since drawn, and `button` released, the pointer in place. */
+    const across = async (step, text, button) => {
+      let land;
+      let asked = 0;
+      const lands = new Promise((r) => { land = r; });
+      // The panel's reads of the page that comes, not one asked before.
+      const read = (request) => panelRead(request) && request.postDataJSON().expectText === text;
+      await s.page.route(reads, async (route) => {
+        if (read(route.request())) { asked += 1; await lands; }
+        await route.fallback();
+      });
+      await step.click();
+      await s.has(`>${text}</h1>`);
+      await s.settled();
+      await until(async () => asked > 0, 'read again');
+      await ready(button);
+      await button.scrollIntoViewIfNeeded();
+      const at = await middle(button);
+      await s.page.mouse.move(...at);
+      await s.page.mouse.down();
+      const all = asked;
+      let answers = 0;
+      const count = (r) => { if (reads.test(r.url()) && read(r.request())) answers += 1; };
+      s.page.on('response', count);
+      land();
+      await until(async () => answers >= all, 'the reads answered');
+      await sleep(200); // drawn by then
+      await still(button, at, 'the button moved from under the pointer');
+      await s.page.mouse.up();
+      s.page.off('response', count);
+      await s.page.unroute(reads);
+    };
+    // Apply is in what scrolls, Undo and Redo beside it.
+    await apply.scrollIntoViewIfNeeded();
+    assert.ok(await s.id('tool-panel').locator('.tool-body').evaluate((e) => e.scrollTop) > 0, 'the panel is scrolled');
+    const at = await middle(apply);
+    await across(undo, 'First', undo);
+    await s.has('>Tea house</h1>');
+    // Nothing is left to undo: the focus goes elsewhere, the panel stays.
+    await s.settled();
+    await ready(redo);
+    await sleep(200);
+    await still(apply, at, 'the panel scrolled after the last Undo');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await across(redo, 'First', apply);
+    await s.has('color: rgb(1, 2, 3)');
+    // A value typed and Undo pressed at once: the field loses the focus to
+    // the press, the style is tried, and Undo stays under the pointer.
+    await until(async () => (await s.id('overrides-count').count()) === 0, 'written');
+    await s.settled();
+    await s.id('manual-style-color').fill('rgb(4, 5, 6)');
+    const pressed = await middle(undo);
+    await s.page.mouse.move(...pressed);
+    await s.page.mouse.down();
+    await s.id('overrides-count').waitFor();
+    await still(undo, pressed, 'Undo moved as a style was tried');
+    await s.page.mouse.up();
+    await until(async () => !s.file().includes('color: rgb(1, 2, 3)'), 'the style undone');
+    await s.settled();
+    await s.id('style-reset-all').click();
+    // By the keyboard: the tab that takes the focus is in view.
+    await apply.scrollIntoViewIfNeeded();
+    await undo.focus();
+    await s.page.keyboard.press('Enter');
+    await s.has('>Tea house</h1>');
+    await s.settled();
+    await ready(redo);
+    await sleep(200);
+    assert.equal(await s.focus(), 'manual-tab-style');
+    assert.ok(await s.seenOnScreen('manual-tab-style'), 'the focus out of view');
+  },
+
+  /** An Undo that finds no step, as the text it waited for was refused: the
+   * focus is still in the panel. */
+  async nostep(s) {
+    await s.edit();
+    let refuse;
+    const refused = new Promise((r) => { refuse = r; });
+    let sent = false;
+    await s.page.route(/\/source-edits$/, async (route) => {
+      sent = true;
+      await refused;
+      await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+    });
+    await s.retype('#title');
+    await s.picked('h1'); // read: the tab to give the focus to is there
+    await s.page.keyboard.type('Not written');
+    await s.page.keyboard.press('Enter');
+    await until(async () => sent, 'the text sent');
+    await s.id('manual-undo').focus();
+    await s.page.keyboard.press('Enter');
+    refuse();
+    await s.id('text-edit-failed').waitFor();
+    await until(async () => (await s.focus()) === 'manual-tab-style' || s.focus(), 'the focus on the tab');
+    assert.equal(s.file(), PAGE);
+  },
+
+  /** An image uploaded by the keyboard: its button is off meanwhile, and
+   * the focus goes back once that ended. */
+  async uploadfocus(s) {
+    await s.edit();
+    const button = s.id('manual-upload');
+    const reply = (status) => (route) => route.fulfill({ status, contentType: 'application/json', body: '{}' });
+    for (const [way, to] of [['failed', 'manual-upload'], ['written', 'manual-upload'], ['the image gone', 'tool-panel']]) {
+      await s.pick('#pic', 'img');
+      await s.id('manual-tab-content').click();
+      if (way === 'failed') await s.page.route(/\/upload$/, reply(500));
+      const upload = await s.hold(/\/upload$/);
+      await button.focus();
+      await s.id('manual-image-input').setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: PNG });
+      await upload.sent();
+      await until(() => button.isDisabled(), 'uploading');
+      if (way === 'the image gone') {
+        s.write('index.html', PAGE.replace(/<img [^>]*>/, ''));
+        await button.waitFor({ state: 'detached' });
+      }
+      await sleep(200); // the browser takes the focus from a button that is off
+      upload.release();
+      if (way === 'written') await until(async () => /src="[^"]*new[^"]*\.png"/.test(s.file()) || s.file(), 'the image written');
+      await until(async () => (await s.focus()) === to || s.focus(), `${way}: the focus on ${to}`);
+      await s.page.unroute(/\/upload$/);
+      if (way === 'written') await s.settled();
+    }
+  },
+
+  /** A page left while a text is typed in it: the write says where its
+   * element was when the typing began, and which source the page showed. */
+  async leftplace(s) {
+    // Left while the app is busy: what the page sends as it goes comes after
+    // the press (Chromium), so the app writes from what it was told before.
+    const leave = () => s.busyWhile([], s.page.locator('[data-testid="file-row"][data-path="other.html"]'));
+    await s.edit();
+    const read = s.page.waitForResponse((r) => /\/source-element$/.test(r.url()) && !panelRead(r.request()));
+    await s.retype('#title');
+    const { place } = await (await read).json();
+    assert.ok(place, 'read when the typing began');
+    await s.page.keyboard.type('Before the agent');
+    // An agent changes the rest of the file: the page typed in stays.
+    s.write('index.html', PAGE.replace('Fresh leaf.', 'New leaf.'));
+    await sleep(500);
+    await leave();
+    await s.frame.locator('#other').waitFor();
+    await until(async () => s.writes.length === 1, 'the text sent');
+    assert.deepEqual(s.writes[0].edits[0].expectPlace, place, 'the place it had');
+    // The app's own write before: the page shows what that left.
+    await s.open('index.html');
+    await s.frame.locator('.leaf', { hasText: 'New leaf.' }).waitFor();
+    await s.settled();
+    const first = s.page.waitForResponse(/\/source-edits$/);
+    await s.retype('.leaf');
+    await s.page.keyboard.type('Dry leaf');
+    await s.retype('#link');
+    await s.page.keyboard.type('Our menu');
+    const { tag, tagBefore } = await (await first).json();
+    assert.notEqual(tag, tagBefore);
+    await leave();
+    await s.has('>Our menu</a>');
+    assert.equal(s.writes.at(-1).page, tag, 'the source the page showed');
+  },
+
   /** An upload and a delete that answer once another element is picked. */
   async late(s) {
     await s.edit();
@@ -1509,16 +1743,49 @@ async function small(browser, name) {
     await s.page.keyboard.type('Mine');
     s.write('index.html', s.file().replace('Tea house', 'The agent has it'));
     await s.page.keyboard.press('Enter');
+    const seen = (id) => s.id(id).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !!top && (el.contains(top) || top.contains(el));
+    });
     for (const id of ['text-edit-failed', 'text-edit-retry', 'text-edit-discard']) {
       await s.id(id).waitFor();
-      const seen = await s.id(id).evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return !!top && (el.contains(top) || top.contains(el));
-      });
-      assert.ok(seen, `${at}: ${id} is out of view`);
+      assert.ok(await seen(id), `${at}: ${id} is out of view`);
     }
     await s.page.screenshot({ path: `${OUT}edit-failed-text-${name}-${width}.png` });
+    // The wheel gets to the last row: `scrollIntoView` also scrolls a panel
+    // that a user cannot scroll.
+    const row = await s.id('text-edit-failed').boundingBox();
+    await s.page.mouse.move(row.x + row.width / 2, row.y + 8);
+    await s.page.mouse.wheel(0, 2000);
+    for (const id of ['manual-undo', 'manual-redo', 'manual-delete']) {
+      await until(() => seen(id), `${at}: ${id} in reach of the wheel`, 5000);
+    }
+    await s.page.screenshot({ path: `${OUT}edit-failed-footer-${name}-${width}.png` });
+    // Undo of a step is refused down there, beside a text that failed again:
+    // the reason comes at the top of the panel.
+    await s.id('text-edit-discard').click();
+    await s.id('text-edit-failed').waitFor({ state: 'detached' });
+    await s.frame.locator('#title', { hasText: 'The agent has it' }).waitFor();
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await s.style('color', 'rgb(1, 2, 3)');
+    await s.id('manual-apply-style').click();
+    await until(async () => s.file().includes('rgb(1, 2, 3)'), `${at}: the step`);
+    await s.settled();
+    await s.retype('#title');
+    await s.page.keyboard.type('Mine');
+    s.write('index.html', s.file().replace('The agent has it', 'The agent again'));
+    await s.page.keyboard.press('Enter');
+    await s.id('text-edit-failed').waitFor();
+    await s.id('manual-undo').scrollIntoViewIfNeeded();
+    await s.page.route(/\/restore$/, (route) => route.fulfill({ status: 500, json: { error: { code: 'INTERNAL', message: 'refused' } } }));
+    await s.id('manual-undo').click();
+    await s.id('manual-error').waitFor();
+    await until(() => seen('manual-error'), `${at}: manual-error in view`, 5000);
+    await s.page.screenshot({ path: `${OUT}edit-refused-undo-${name}-${width}.png` });
+    const room = (await s.id('manual-edit-panel').boundingBox()).height;
+    assert.ok(room >= 96, `${at}: ${room} px left for the tab`);
     await s.context.close();
   }
 }
@@ -1577,10 +1844,10 @@ try {
           s = await studio(browser);
           await run(s);
           assert.deepEqual(s.errors, [], 'page errors');
-          log(`${name} ${label} ok ${Date.now() - start} ms`);
+          log(`${name} ${label} ok ${Date.now() - start} ms${s.at.late ? `, told of a change ${s.at.late} times after a wait for it` : ''}`);
         } catch (e) {
           failed.push(`${name} ${label}: ${e.stack}`);
-          log(`${name} ${label} FAILED`, e.message);
+          log(`${name} ${label} FAILED`, e.message, `at ${Date.now()}`, JSON.stringify(s?.at));
           await s?.page.screenshot({ path: `${OUT}edit-failed-${name}-${label}.png` }).catch(() => {});
         } finally {
           await s?.context.close();

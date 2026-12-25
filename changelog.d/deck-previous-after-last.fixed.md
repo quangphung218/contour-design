@@ -1,0 +1,1 @@
+- Go to the slide before the last one with Previous slide, in a deck that keeps its own slide number (#708).

@@ -840,6 +840,7 @@ try {
       'content-type': 'image/png',
       'content-disposition': 'attachment; filename="index.png"',
       'x-od-page-fit': 'page=30379; scale=66',
+      'x-od-late-content': '1',
     },
     body: Buffer.from('89504e470d0a1a0a', 'hex'),
   }));
@@ -849,6 +850,29 @@ try {
     async () => /page is 30,379 px tall: image scaled to 66% to fit/.test(await page.getByTestId('export-status').textContent()),
     'the toast names the scale',
   );
+  // It says too that the page was still adding content (#691), beside the
+  // scale; a PDF, which has no note of its own, as well.
+  const mayMiss = async (file, what) => until(
+    async () => {
+      const text = await page.getByTestId('export-status').textContent();
+      return text.includes(file) && /still adding content: some of it may be missing/.test(text);
+    },
+    what,
+  );
+  await mayMiss('index.png', 'the toast of a PNG says that content may be missing');
+  await page.route('**/export/pdf', (route) => route.fulfill({
+    status: 200,
+    headers: {
+      'content-type': 'application/pdf',
+      'content-disposition': 'attachment; filename="index.pdf"',
+      'x-od-late-content': '1',
+    },
+    body: Buffer.from('%PDF-1.4'),
+  }));
+  await page.getByTestId('export').click();
+  await page.getByTestId('export-pdf').click();
+  await mayMiss('index.pdf', 'the toast of a PDF says that content may be missing');
+  await page.unroute('**/export/pdf');
   // An HTML export names the project files its scripts load, which the file
   // does not hold (#661); a page without such a script exports with no note.
   const pageBefore = await fileText('index.html');

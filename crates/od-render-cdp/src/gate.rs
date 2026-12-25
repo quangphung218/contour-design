@@ -21,6 +21,7 @@ use chromiumoxide::cdp::browser_protocol::fetch::{
     FailRequestParams, FulfillRequestParams, HeaderEntry, RequestId, RequestPattern, RequestStage,
 };
 use chromiumoxide::cdp::browser_protocol::network::{ErrorReason, ResourceType};
+use chromiumoxide::cdp::browser_protocol::page::EventLoadEventFired;
 use chromiumoxide::error::CdpError;
 use futures_util::StreamExt;
 use od_export::image::is_picture;
@@ -248,6 +249,10 @@ impl Gate {
             .event_listener::<EventRequestPaused>()
             .await
             .map_err(failed("intercepting requests"))?;
+        let mut loads = page
+            .event_listener::<EventLoadEventFired>()
+            .await
+            .map_err(failed("intercepting requests"))?;
         page.execute(
             EnableParams::builder()
                 .pattern(RequestPattern::builder().url_pattern("*").build())
@@ -269,8 +274,28 @@ impl Gate {
         let given = Arc::new(Mutex::new(Given::default()));
         let give = Arc::clone(&given);
         let task = tokio::spawn(tracing::Instrument::in_current_span(async move {
-            while let Some(event) = paused.next().await {
-                match answer(&page, &allowed, &event).await {
+            // Of the page itself, not of the blank one before it.
+            let (mut asked, mut has_loaded) = (false, false);
+            loop {
+                let event = tokio::select! {
+                    // A page that goes elsewhere in its `onload` says first
+                    // that it has loaded.
+                    biased;
+                    Some(_) = loads.next() => {
+                        has_loaded = asked;
+                        continue;
+                    }
+                    event = paused.next() => event,
+                };
+                let Some(event) = event else { break };
+                let goes = goes(&page, &event);
+                asked |= goes;
+                let answered = if goes && has_loaded {
+                    stay(&page, &event).await
+                } else {
+                    answer(&page, &allowed, &event).await
+                };
+                match answered {
                     Ok(Some(file)) => {
                         let mut given = give.lock().unwrap_or_else(PoisonError::into_inner);
                         given.all.insert(file.bare().to_owned());
@@ -324,6 +349,30 @@ impl Gate {
     pub(crate) fn count(&self) -> usize {
         self.given().all.len()
     }
+}
+
+/// Whether the tab itself would load a document with this request: the page
+/// at first, and then wherever it goes by itself, to itself again too.
+fn goes(page: &Page, event: &EventRequestPaused) -> bool {
+    event.resource_type == ResourceType::Document
+        && event.response_status_code.is_none()
+        && event.frame_id.inner() == page.target_id().inner()
+}
+
+/// Refuses to leave a page that has loaded. `Aborted`, as if the user had
+/// stopped the load: the page stays as it is. After any other failure Chrome
+/// shows an error page in its place, and an export that still waits has lost
+/// it. Not for a page still loading: that would stop its own load too, and
+/// one that loads itself once more (`?v=2`) is whole only after that.
+async fn stay(page: &Page, event: &EventRequestPaused) -> Result<Option<Served>, CdpError> {
+    tracing::warn!(
+        url = event.request.url,
+        "the page would go elsewhere: it stays"
+    );
+    let id = event.request_id.clone();
+    page.execute(FailRequestParams::new(id, ErrorReason::Aborted))
+        .await?;
+    Ok(None)
 }
 
 /// Answers one paused request; the project file given, if any.

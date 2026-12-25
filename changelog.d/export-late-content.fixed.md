@@ -1,0 +1,1 @@
+- Export to PNG, JPEG, WebP and PDF what a page adds after a short timer or on scroll, and say when some can be missing (#691).

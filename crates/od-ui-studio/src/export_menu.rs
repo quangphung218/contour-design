@@ -634,20 +634,20 @@ async fn run_export(
     project: &str,
     name: &str,
 ) -> Option<Result<String, String>> {
-    // What else the format has to say, and what the page uses and the
-    // project does not have (#693).
+    // What else the format has to say, what the page uses and the project
+    // does not have (#693), and whether it was still adding content (#691).
     let res = match format {
         Format::Zip => api::get_bytes_with_header(
             &format!("{base}/archive?maxBytes={UI_ZIP_MAX_BYTES}"),
             od_contracts::left_out::HEADER,
         )
         .await
-        .map(|(b, left_out)| (b, [left_out, None])),
+        .map(|(b, left_out)| (b, [left_out, None, None])),
         Format::Markdown => {
             let path = file.unwrap_or_default();
             api::get_bytes(&format!("{base}/raw/{}", api::file_path(&path)))
                 .await
-                .map(|b| (b, [None, None]))
+                .map(|b| (b, [None, None, None]))
         }
         _ => {
             let kind = match format {
@@ -674,11 +674,15 @@ async fn run_export(
                 "html" => od_contracts::missing_files::HEADER,
                 _ => "x-od-audio-tracks",
             };
-            let headers = [header, od_contracts::missing_files::ABSENT_HEADER];
+            let headers = [
+                header,
+                od_contracts::missing_files::ABSENT_HEADER,
+                od_contracts::late_content::HEADER,
+            ];
             api::post_bytes_with_headers(&format!("{base}/export/{kind}"), &body, headers).await
         }
     };
-    let (bytes, [note_header, absent]) = match res {
+    let (bytes, [note_header, absent, late]) = match res {
         Ok(r) => r,
         Err(e) => return Some(Err(api::failure_with_ref(T::ExportFailed, &e))),
     };
@@ -704,8 +708,12 @@ async fn run_export(
                 _ => audio_note(note_header.and_then(|n| n.trim().parse().ok())),
             };
             let absent = absent_files_note(absent.as_deref());
+            let late = late_note(late.as_deref());
             mark_exported(base).await;
-            Some(Ok(format!("{}{note}{absent}", tf(T::Exported, &[&saved]))))
+            Some(Ok(format!(
+                "{}{note}{absent}{late}",
+                tf(T::Exported, &[&saved])
+            )))
         }
         Ok(None) => None,
         Err(e) => Some(Err(tf(T::ExportFailed, &[&e]))),
@@ -794,6 +802,17 @@ fn page_fit_note(header: Option<&str>) -> String {
     }
 }
 
+/// What the export toast adds when the page was still adding content as it
+/// was exported (#691): the [`od_contracts::late_content::HEADER`] in words;
+/// nothing when absent.
+fn late_note(header: Option<&str>) -> String {
+    if od_contracts::late_content::is_late(header) {
+        format!(" · {}", t(T::ExportLate))
+    } else {
+        String::new()
+    }
+}
+
 /// What a ZIP does not hold, in words ([`od_contracts::left_out::HEADER`],
 /// #662); `None` when it holds everything.
 pub(super) fn zip_left_out(header: Option<&str>) -> Option<String> {
@@ -831,7 +850,7 @@ fn files_note(note: T, header: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        DesignMd, absent_files_note, audio_note, design_md_state, missing_files_note,
+        DesignMd, absent_files_note, audio_note, design_md_state, late_note, missing_files_note,
         page_fit_note, toast_expired,
     };
     use od_contracts::{FileKind, ProjectFile};
@@ -908,6 +927,14 @@ mod tests {
         assert!(audio_note(Some(0)).contains("no audio"));
         assert!(audio_note(Some(1)).contains("1 audio track"));
         assert!(audio_note(Some(2)).contains("2 audio tracks"));
+    }
+
+    #[test]
+    fn an_export_that_may_miss_content_says_so() {
+        assert_eq!(late_note(None), "");
+        assert_eq!(late_note(Some("0")), "");
+        let note = late_note(Some(od_contracts::late_content::VALUE));
+        assert!(note.contains("some of it may be missing"), "{note}");
     }
 
     #[test]

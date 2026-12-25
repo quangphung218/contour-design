@@ -124,7 +124,11 @@ async fn chrome_exports() {
     assert_eq!(od_export::pptx::count_slides(&pptx).unwrap(), (5, 5));
 
     // Vector PDF: one page per slide, no trailing blank page, 13.333 in wide.
-    let vector = renderer.print_pdf(&deck, DeckMode::Auto).await.unwrap();
+    let vector = renderer
+        .print_pdf(&deck, DeckMode::Auto)
+        .await
+        .unwrap()
+        .bytes;
     assert_eq!(pdf_pages(&vector), 5);
     let doc = lopdf::Document::load_mem(&vector).unwrap();
     let first = doc.get_pages()[&1];

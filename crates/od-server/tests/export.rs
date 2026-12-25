@@ -16,7 +16,7 @@ use od_contracts::CreateProjectRequest;
 use od_export::image::{png_size, solid_png};
 use od_export::renderer::MAX_PAGE_HEIGHT;
 use od_export::{
-    Capture, CaptureOptions, DeckMode, ImageFormat, PageFit, RenderError, RenderResult,
+    Capture, CaptureOptions, DeckMode, ImageFormat, PageFit, Printed, RenderError, RenderResult,
     RenderTarget, Renderer, Slides, fit_page,
 };
 use od_server::AppState;
@@ -60,6 +60,14 @@ impl Fake {
     }
 }
 
+impl Fake {
+    /// A page with `data-late` on it was still adding content.
+    fn is_late(&self) -> bool {
+        let seen = self.seen.lock().unwrap();
+        seen.last().is_some_and(|html| html.contains("data-late"))
+    }
+}
+
 impl Renderer for Fake {
     fn render_slides<'a>(
         &'a self,
@@ -76,6 +84,7 @@ impl Renderer for Fake {
             let fit = fit_page(self.page_height(), MAX_PAGE_HEIGHT);
             Ok(Slides {
                 cut: (!deck && fit.cut_at.is_some()).then_some(PageFit { scale: 1.0, ..fit }),
+                late: self.is_late(),
                 deck,
                 width: target.width,
                 height: target.height,
@@ -97,11 +106,14 @@ impl Renderer for Fake {
         &'a self,
         target: &'a RenderTarget,
         _: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+    ) -> BoxFuture<'a, RenderResult<Printed>> {
         Box::pin(async move {
             let n = self.load(target)?.max(1);
             let pages: Vec<Vec<u8>> = (0..n).map(|_| solid_png(16, 9, [0; 3]).unwrap()).collect();
-            Ok(od_export::pdf::pngs_to_pdf(&pages).unwrap())
+            Ok(Printed {
+                bytes: od_export::pdf::pngs_to_pdf(&pages).unwrap(),
+                late: self.is_late(),
+            })
         })
     }
     fn capture_page<'a>(
@@ -118,7 +130,11 @@ impl Renderer for Fake {
                 ImageFormat::Jpeg => b"\xff\xd8\xff".to_vec(),
                 ImageFormat::Png => solid_png(target.width, 2_000, [1, 2, 3]).unwrap(),
             };
-            Ok(Capture { bytes, fit })
+            Ok(Capture {
+                bytes,
+                fit,
+                late: self.is_late(),
+            })
         })
     }
 }
@@ -1095,6 +1111,50 @@ async fn a_long_page_export_says_it_was_scaled_or_cut() {
         )
         .await;
     assert_eq!(fit_of(&r), None, "deck pdf-image");
+}
+
+/// An export of a page that was still adding content says so (#691), for
+/// every still format; one of a page that stood still does not.
+#[tokio::test]
+async fn an_export_of_a_page_still_adding_content_says_so() {
+    let h = harness();
+    let id = h.project("feed");
+    h.file(&id, "still.html", "<h1>Tea</h1>");
+    h.file(&id, "feed.html", "<h1 data-late>Tea</h1>");
+    h.file(&id, "still-deck.html", DECK);
+    let deck = DECK.replace("<body>", "<body data-late>");
+    h.file(&id, "feed-deck.html", deck);
+    let page = [("still.html", false), ("feed.html", true)];
+    let deck = [("still-deck.html", false), ("feed-deck.html", true)];
+    for (kind, body, files) in [
+        ("pdf", json!({}), page),
+        ("pdf-image", json!({}), page),
+        ("image", json!({}), page),
+        (
+            "image",
+            json!({ "deck": false, "imageFormat": "jpeg" }),
+            page,
+        ),
+        (
+            "image",
+            json!({ "deck": false, "imageFormat": "webp" }),
+            page,
+        ),
+        ("pptx", json!({}), deck),
+    ] {
+        for (file, want) in files {
+            let mut body = body.clone();
+            body["fileName"] = json!(file);
+            let r = h
+                .post(&format!("/api/projects/{id}/export/{kind}"), body.clone())
+                .await;
+            assert_eq!(r.status, StatusCode::OK, "{kind} {body}");
+            let said = r.headers.get(od_contracts::late_content::HEADER);
+            let said = said.map(|v| v.to_str().unwrap());
+            let is_late = od_contracts::late_content::is_late(said);
+            assert_eq!(is_late, want, "{kind} {body}");
+        }
+    }
 }
 
 /// The image PPTX carries the deck's speaker notes (#440), read as the UI

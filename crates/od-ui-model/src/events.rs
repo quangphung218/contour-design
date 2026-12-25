@@ -46,7 +46,8 @@ pub fn decode_frame(event: &str, data: &str) -> RunFrame {
 }
 
 /// What the user reads of a run's error: its `code` in their language
-/// (#659, #660, #689), else the daemon's or agent's own `message`.
+/// (#659, #660, #689, #706), else the daemon's or agent's own `message`, as
+/// a run stored before its cause had a code has.
 fn error_text(code: Option<&str>, params: &[String], message: String) -> String {
     use crate::i18n::{T, t, tf};
     let page = |key| match params.first() {
@@ -56,6 +57,11 @@ fn error_text(code: Option<&str>, params: &[String], message: String) -> String 
     let named = |key| match params {
         [name, pages] => tf(key, &[name, pages]),
         _ => message.clone(),
+    };
+    // What the provider said, or its address, after the words of the UI.
+    let provider = |key| match params.first().filter(|d| !d.trim().is_empty()) {
+        Some(detail) => format!("{} {}", t(key), tf(T::RunErrorDetail, &[detail])),
+        None => t(key).to_owned(),
     };
     match code {
         Some(od_contracts::OUTPUT_LIMIT_CODE) => t(T::RunOutputLimit).to_owned(),
@@ -70,6 +76,17 @@ fn error_text(code: Option<&str>, params: &[String], message: String) -> String 
         Some(od_contracts::PAGE_UNREADABLE_CODE) => page(T::RunPageUnreadable),
         Some(od_contracts::PAGE_CHANGED_CODE) => page(T::RunPageChanged),
         Some(od_contracts::PAGE_NOT_SENT_CODE) => page(T::RunPageNotSent),
+        Some(od_contracts::PROVIDER_UNREACHABLE_CODE) => provider(T::RunProviderUnreachable),
+        Some(od_contracts::PROVIDER_LOST_CODE) => provider(T::RunProviderLost),
+        Some(od_contracts::PROVIDER_KEY_CODE) => provider(T::RunProviderKey),
+        Some(od_contracts::PROVIDER_DENIED_CODE) => provider(T::RunProviderDenied),
+        Some(od_contracts::PROVIDER_CREDIT_CODE) => provider(T::RunProviderCredit),
+        Some(od_contracts::PROVIDER_LIMIT_CODE) => provider(T::RunProviderLimit),
+        Some(od_contracts::PROVIDER_DOWN_CODE) => provider(T::RunProviderDown),
+        Some(od_contracts::PROVIDER_REQUEST_CODE) => provider(T::RunProviderRequest),
+        Some(od_contracts::PROVIDER_NO_ADDRESS_CODE) => provider(T::RunProviderNoAddress),
+        Some(od_contracts::PROVIDER_NO_KEY_CODE) => provider(T::RunProviderNoKey),
+        Some(od_contracts::PROVIDER_SILENT_CODE) => page(T::RunProviderSilent),
         _ => message,
     }
 }
@@ -261,6 +278,48 @@ mod tests {
             );
             assert_eq!(run_record(&log).error, Some(want));
         }
+    }
+
+    /// #706: a failure of the provider is told in the language of the UI,
+    /// with what the provider said after it. A run stored before it had a
+    /// code still shows its message.
+    #[test]
+    fn a_provider_failure_is_told_in_the_language_of_the_ui() {
+        use crate::i18n::{Locale, T, set_locale};
+        let cases = [
+            ("PROVIDER_UNREACHABLE", T::RunProviderUnreachable),
+            ("PROVIDER_LOST", T::RunProviderLost),
+            ("PROVIDER_KEY", T::RunProviderKey),
+            ("PROVIDER_DENIED", T::RunProviderDenied),
+            ("PROVIDER_CREDIT", T::RunProviderCredit),
+            ("PROVIDER_LIMIT", T::RunProviderLimit),
+            ("PROVIDER_DOWN", T::RunProviderDown),
+            ("PROVIDER_REQUEST", T::RunProviderRequest),
+            ("PROVIDER_NO_ADDRESS", T::RunProviderNoAddress),
+            ("PROVIDER_NO_KEY", T::RunProviderNoKey),
+        ];
+        let error = |rest: &str| {
+            let frame = decode_frame("error", &format!(r#"{{"message":"raw words"{rest}}}"#));
+            let RunFrame::Error(text) = frame else {
+                panic!("{rest}: {frame:?}");
+            };
+            text
+        };
+        for locale in [Locale::En, Locale::Vi] {
+            set_locale(locale);
+            for (code, key) in cases {
+                let words = key.text(locale);
+                assert_eq!(error(&format!(r#","code":"{code}""#)), words);
+                let told = error(&format!(r#","code":"{code}","params":["HTTP 1: x"]"#));
+                let detail = T::RunErrorDetail.text(locale).replace("{0}", "HTTP 1: x");
+                assert_eq!(told, format!("{words} {detail}"));
+            }
+            let silent = T::RunProviderSilent.text(locale).replace("{0}", "90");
+            let told = error(r#","code":"PROVIDER_SILENT","params":["90"]"#);
+            assert_eq!(told, silent);
+            assert_eq!(error(""), "raw words");
+        }
+        set_locale(Locale::En);
     }
 
     #[test]

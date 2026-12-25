@@ -18,7 +18,7 @@ pub mod standalone;
 
 pub use renderer::{
     Capture, CaptureOptions, DeckMode, FilmMiss, FrameOptions, FrameSet, ImageFormat, PageFiles,
-    PageFit, RenderError, RenderResult, RenderTarget, Renderer, Slides, fit_page,
-    max_captured_page,
+    PageFit, Printed, RenderError, RenderResult, RenderTarget, Rendered, Renderer, Slides,
+    fit_page, max_captured_page,
 };
 pub use standalone::{AssetMeta, AssetSource, Limits, Options, StandaloneError, StandaloneHtml};

@@ -88,7 +88,7 @@ impl Renderer for Crashing {
         &'a self,
         _: &'a RenderTarget,
         _: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>> {
+    ) -> BoxFuture<'a, RenderResult<od_export::Printed>> {
         Box::pin(async { Err(Self::fail().await) })
     }
     fn capture_page<'a>(

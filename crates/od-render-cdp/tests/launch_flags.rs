@@ -38,7 +38,7 @@ async fn launch_args(no_sandbox: bool) -> Vec<String> {
         .print_pdf(&RenderTarget::new(page), DeckMode::Page)
         .await
         .unwrap();
-    assert!(pdf.starts_with(b"%PDF"));
+    assert!(pdf.bytes.starts_with(b"%PDF"));
     read_lines(&log)
 }
 

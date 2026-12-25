@@ -154,7 +154,7 @@ macro_rules! unsupported {
             &'a self,
             _: &'a ::od_export::RenderTarget,
             _: ::od_export::DeckMode,
-        ) -> ::futures_util::future::BoxFuture<'a, ::od_export::RenderResult<Vec<u8>>> {
+        ) -> ::futures_util::future::BoxFuture<'a, ::od_export::RenderResult<::od_export::Printed>> {
             Box::pin(async { Err(::od_export::RenderError::Unsupported("pdf")) })
         }
     };

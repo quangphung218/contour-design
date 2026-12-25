@@ -152,7 +152,7 @@ async fn pdf_via(exe: &Path, dir: &Path) -> Vec<u8> {
         .print_pdf(&RenderTarget::new(page), DeckMode::Page)
         .await
     {
-        Ok(pdf) => pdf,
+        Ok(pdf) => pdf.bytes,
         // A bundled real Chrome once timed out inside `make check` only;
         // what ran then is the lead.
         Err(e) => panic!("{e}\nprocesses:\n{}", processes()),

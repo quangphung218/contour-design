@@ -192,6 +192,18 @@ pub struct Slides {
     /// Page mode only, when the page is taller than the slices go (where a
     /// full-page PNG stops): its height and the cut. Slices are at scale 1.
     pub cut: Option<PageFit>,
+    /// The page was still adding content when the export stopped waiting for
+    /// it (#691): some may be missing.
+    pub late: bool,
+}
+
+/// Output of [`Renderer::print_pdf`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Printed {
+    /// The PDF.
+    pub bytes: Vec<u8>,
+    /// As [`Slides::late`].
+    pub late: bool,
 }
 
 /// Output of [`Renderer::capture_page`].
@@ -201,6 +213,17 @@ pub struct Capture {
     pub bytes: Vec<u8>,
     /// How the page went in: always whole for a viewport capture.
     pub fit: PageFit,
+    /// As [`Slides::late`].
+    pub late: bool,
+}
+
+/// Output of [`Renderer::render_image`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Rendered {
+    /// The page is a deck: its slides.
+    Deck(Slides),
+    /// It is an ordinary page: its image.
+    Page(Capture),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -322,7 +345,7 @@ pub trait Renderer: Send + Sync {
         &'a self,
         target: &'a RenderTarget,
         mode: DeckMode,
-    ) -> BoxFuture<'a, RenderResult<Vec<u8>>>;
+    ) -> BoxFuture<'a, RenderResult<Printed>>;
 
     /// One image of the page, and how a full page went into it.
     fn capture_page<'a>(
@@ -330,6 +353,26 @@ pub trait Renderer: Send + Sync {
         target: &'a RenderTarget,
         options: CaptureOptions,
     ) -> BoxFuture<'a, RenderResult<Capture>>;
+
+    /// [`Self::render_slides`] of a deck, [`Self::capture_page`] of any other
+    /// page, for a caller that does not know which `target` is. A renderer
+    /// that has to load the page to tell does both from one load.
+    fn render_image<'a>(
+        &'a self,
+        target: &'a RenderTarget,
+        mode: DeckMode,
+        options: CaptureOptions,
+    ) -> BoxFuture<'a, RenderResult<Rendered>> {
+        Box::pin(async move {
+            if mode != DeckMode::Page {
+                let slides = self.render_slides(target, mode).await?;
+                if slides.deck {
+                    return Ok(Rendered::Deck(slides));
+                }
+            }
+            self.capture_page(target, options).await.map(Rendered::Page)
+        })
+    }
 
     /// Deck → one measured layout per slide, for the editable PPTX
     /// ([`crate::pptx_editable`]). Renderers without it say so.

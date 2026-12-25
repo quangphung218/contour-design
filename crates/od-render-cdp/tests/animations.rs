@@ -138,7 +138,11 @@ async fn exports_wait_for_entrance_animations() {
 
     // --- A page: the title and lede are in their final place and colour.
     let page = write(dir.path(), "page.html", &page_html());
-    let pdf = renderer.print_pdf(&page, DeckMode::Auto).await.unwrap();
+    let pdf = renderer
+        .print_pdf(&page, DeckMode::Auto)
+        .await
+        .unwrap()
+        .bytes;
     let text = pdf_text(&pdf);
     assert!(text.contains("Quarterly results"), "PDF text: {text:?}");
     assert!(text.contains("Revenue up"), "PDF text: {text:?}");
@@ -222,7 +226,11 @@ async fn exports_wait_for_entrance_animations() {
         let mark = pixel(png, 500, 500);
         assert!(close(mark, LEDE), "slide {i} marker pixel {mark:?}");
     }
-    let pdf = renderer.print_pdf(&deck, DeckMode::Auto).await.unwrap();
+    let pdf = renderer
+        .print_pdf(&deck, DeckMode::Auto)
+        .await
+        .unwrap()
+        .bytes;
     let text = pdf_text(&pdf);
     assert!(
         text.contains("Slide one") && text.contains("Slide two"),

@@ -1,0 +1,1 @@
+- Say in your language what to do when an API-key provider fails: no network, a wrong key, no credit left, too many requests (#706).

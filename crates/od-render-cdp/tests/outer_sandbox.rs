@@ -140,7 +140,7 @@ async fn inner_render() {
         .print_pdf(&RenderTarget::new(page), DeckMode::Page)
         .await
     {
-        Ok(pdf) if pdf.starts_with(b"%PDF") => println!("RENDERED"),
+        Ok(pdf) if pdf.bytes.starts_with(b"%PDF") => println!("RENDERED"),
         Ok(_) => println!("FAILED: not a PDF"),
         Err(e) => println!("FAILED: {e}"),
     }
