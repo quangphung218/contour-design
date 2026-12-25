@@ -980,6 +980,67 @@ window.send = (m) => document.getElementById('f').contentWindow.postMessage(m, '
   }
 }
 
+// The colours and the sizes of a page whose style sheets are on their way
+// (#696): told after a second as they are, and once more with the last sheet,
+// also one that fails. A link that no browser loads delays nothing.
+const latePage = (never) => `<!doctype html><html><head><script data-od-key="K">${bridge}</script>
+<link rel="stylesheet" href="off.css" disabled>${never}
+<link rel="stylesheet" href="good.css"><link rel="stylesheet" href="gone.css"></head><body>
+<p id="a">Words</p><img src="slow.png" alt=""></body></html>`;
+
+async function runLateSheets(name) {
+  const browser = await { chromium, webkit }[name].launch();
+  const got = {};
+  try {
+    for (const order of [['good', 'gone'], ['gone', 'good'], []]) {
+      const context = await browser.newContext({ viewport: { width: 800, height: 450 } });
+      const go = {};
+      const gate = Object.fromEntries(['good', 'gone', 'slow'].map((k) => [k, new Promise((r) => { go[k] = r; })]));
+      if (!order.length) Object.values(go).forEach((f) => f());
+      await context.route('**/*', async (route) => {
+        const url = new URL(route.request().url());
+        if (url.hostname !== 'preview.test') return route.abort();
+        const file = url.pathname.match(/^\/(good|gone|slow)\./)?.[1];
+        // Not the bridge's own read, with CORS: there is one after the page's.
+        if (file) await gate[file];
+        if (file === 'good') return route.fulfill({ contentType: 'text/css', headers: { 'access-control-allow-origin': '*' }, body: 'p{color:#0a5a8a}' });
+        if (file) return route.fulfill({ status: 404, body: '' });
+        if (url.pathname === '/page.html') return route.fulfill({ contentType: 'text/html', body: latePage(order.length ? '' : '<link rel="stylesheet" type="text/less" href="look.less">') });
+        return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id="f" sandbox="allow-scripts" style="border:0;width:800px;height:450px" src="http://preview.test/page.html"></iframe>
+<script>window.told = []; window.ready = false; addEventListener('message', (e) => { const m = e.data || {}; if (m.type === 'od:ready') window.ready = true; if (m.type === 'od:page-colors') window.told.push(m.colors.some((c) => c.value === '#0a5a8a')); });
+window.ask = () => document.getElementById('f').contentWindow.postMessage({ type: 'od:page-colors-request', selector: 'html > body:nth-of-type(1) > p:nth-of-type(1)' }, '*');</script></body>` });
+      });
+      const page = await context.newPage();
+      await page.goto('http://preview.test/host.html', { waitUntil: 'commit' });
+      await page.waitForFunction(() => window.ready, null, { timeout: 10000 });
+      if (order.length) {
+        await page.evaluate(() => window.ask());
+        for (const [i, file] of order.entries()) {
+          await page.waitForFunction(() => window.told.length === 1, null, { timeout: 5000 });
+          if (i) await new Promise((r) => { setTimeout(r, 200); });
+          go[file]();
+        }
+        await page.waitForFunction(() => window.told.length === 2, null, { timeout: 5000 }).catch(() => {});
+        got[order.join()] = await page.evaluate(() => window.told);
+        go.slow();
+      } else {
+        const frame = page.frames().find((f) => f.url().endsWith('/page.html'));
+        await frame.waitForFunction(() => document.readyState === 'complete', null, { timeout: 5000 });
+        // In the page itself: a slow computer makes both late.
+        got.loaded = await page.evaluate(() => new Promise((done) => {
+          setTimeout(() => done('late'), 800);
+          addEventListener('message', (e) => { if (e.data?.type === 'od:page-colors') done('at once'); });
+          window.ask();
+        }));
+      }
+      await context.close();
+    }
+    return got;
+  } finally {
+    await browser.close();
+  }
+}
+
 // #564: the target-size rule on a 24 px grid against the pairwise check it
 // replaced (`pairwiseSpacedApart`, the rule's code before #564, kept here
 // as the reference), on random pages: hundreds of targets laid over and
@@ -1376,6 +1437,7 @@ try {
     results[name].a11y = await runA11y(name);
     results[name].mark = await runMark(name);
     results[name].preview = await runPreview(name);
+    results[name].lateSheets = await runLateSheets(name);
     results[name].targetGrid = await runTargetGrid(name);
     results[name].snapshot = await runSnapshot(name);
   }
@@ -1428,6 +1490,7 @@ try {
     const { kept, ...shown } = results[name].preview;
     assert.deepEqual(shown, { read: 'rgb(1, 2, 3)', attribute: previewStyle, before: '#010203', back: [0, 0] }, `${name} a preview is no change`);
     assert.ok(Math.abs(kept) <= 1, `${name} the element moved by ${kept} px as it was previewed`);
+    assert.deepEqual(results[name].lateSheets, { 'good,gone': [false, true], 'gone,good': [false, true], loaded: 'at once' }, `${name} the colours of a page whose style sheets come late`);
     const grid = results[name].targetGrid;
     for (const s of grid.seeds) {
       assert.ok(s.same, `${name} seed ${s.seed}: the grid's findings are the pairwise check's (${s.small} small targets)`);

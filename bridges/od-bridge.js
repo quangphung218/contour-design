@@ -3551,7 +3551,7 @@
           inspectResult(inspectedAt.selector, inspectedAt.key, null, true);
         }
       });
-      if (!filesRead) tellColors();
+      if (!filesRead) askedColors();
     };
     link.href = at;
     document.head.appendChild(link);
@@ -3574,11 +3574,49 @@
     var ask = colorsFor = { selector: selector, key: key };
     // Not in the press itself: a second click comes, and is a double one.
     later(function () {
-      whenPlain(function () { tellSizes(ask); });
-      // The variables may be in a style sheet in a file, on its way.
-      eachRule(function () {});
-      if (!filesRead) tellColors();
-      else later(function () { if (colorsFor === ask) tellColors(true); }, COLOR_FILE_WAIT_MS);
+      askedColors();
+      if (colorsFor === ask) later(function () {
+        if (colorsFor !== ask) return;
+        askedSizes(ask);
+        tellColors(true);
+      }, COLOR_FILE_WAIT_MS);
+    });
+  }
+
+  // Answers what the host asked, once the page has its style sheets: before
+  // that it has other colours and sizes. The variables may be in a file, which
+  // is read once more then.
+  function askedColors() {
+    var ask = colorsFor;
+    if (!ask) return;
+    var coming = sheetsComing();
+    coming.forEach(function (link) {
+      if (sheetsWatched.indexOf(link) !== -1) return;
+      sheetsWatched.push(link);
+      ['load', 'error'].forEach(function (end) {
+        link.addEventListener(end, function () { askedColors(); });
+      });
+    });
+    eachRule(function () {});
+    if (coming.length) return;
+    askedSizes(ask);
+    if (!filesRead) tellColors();
+  }
+
+  function askedSizes(ask) {
+    if (ask.sized) return;
+    ask.sized = true;
+    whenPlain(function () { tellSizes(ask); });
+  }
+
+  // The page's style sheets in files that are on their way: one that failed
+  // has an empty `sheet`. After its load the page has all that it gets, and a
+  // link with none is of a type that no browser reads (`text/less`).
+  var sheetsWatched = [];
+  function sheetsComing() {
+    if (document.readyState === 'complete') return [];
+    return [].filter.call(document.querySelectorAll('link[rel~="stylesheet" i][href]'), function (link) {
+      return !link.sheet && !link.disabled;
     });
   }
 

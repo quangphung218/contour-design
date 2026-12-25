@@ -348,8 +348,11 @@ async function studio(browser, { width = 1440, height = 900, colorScheme = 'ligh
       await s.ruler(prop).locator('.ruler-mark').first().waitFor();
       await s.ruler(prop).focus();
       await page.keyboard.press('Home');
-      const low = Number(await s.ruler(prop).getAttribute('aria-valuenow'));
+      const low = Number(await s.ruler(prop).getAttribute('aria-valuemin'));
+      await until(async () => Number(await s.ruler(prop).getAttribute('aria-valuenow')) === low, `the ruler of ${prop} at its start`);
       for (let at = low; at < px; at++) await page.keyboard.press('Shift+ArrowRight');
+      // Its first mark may be a part of a pixel off (13.33 px, a button).
+      await until(async () => Math.abs(Number(await s.ruler(prop).getAttribute('aria-valuenow')) - px) < 1, `the ruler of ${prop} at ${px}`);
     },
     /** Presses the ruler of `prop` and drags to `value`, then lets go unless
      * `hold`. */
@@ -1362,9 +1365,13 @@ Element.prototype.getBoundingClientRect = function () {
     let release = () => {};
     let fail = false;
     let read = 0;
+    let own; // holds the file for the page itself
     // The bridge's own read of the file: the one with CORS.
     await s.context.route(/look\.css/, async (route) => {
-      if (!('origin' in route.request().headers())) return route.fallback();
+      if (!('origin' in route.request().headers())) {
+        await own;
+        return route.fallback();
+      }
       read += 1;
       if (fail) return route.abort();
       await gate;
@@ -1399,6 +1406,22 @@ Element.prototype.getBoundingClientRect = function () {
     release();
     await s.swatch('color', 'gold').waitFor();
     assert.equal((await s.colors('color')).indexOf('gold'), painted.indexOf('#c08a1e'), 'gold moved');
+    // The file comes to the page itself after the app asked: what the page
+    // painted without it is no answer, for the colours nor for the ruler.
+    const [names, marks] = [await s.colors('color'), await s.marks('font-size')];
+    let came = () => {};
+    own = new Promise((r) => { came = r; });
+    const asked = s.page.waitForRequest((q) => /look\.css/.test(q.url()));
+    s.write('index.html', page.replace('Tea house', 'Tea garden'));
+    await asked;
+    await s.frame.locator('h1', { hasText: 'Tea garden' }).waitFor({ state: 'attached' });
+    await sleep(300);
+    came();
+    own = null;
+    await s.settled();
+    await s.pick('#title', 'h1');
+    await until(async () => String(await s.colors('color')) === String(names) || s.colors('color'), 'the names again');
+    assert.deepEqual(await s.marks('font-size'), marks, 'the marks of a page with no style');
     // No answer at all: the colours painted.
     fail = true;
     await s.show(page.replace('Tea house', 'Tea room'));
@@ -1465,17 +1488,22 @@ Element.prototype.getBoundingClientRect = function () {
     await s.pick('#part', 'h2');
     await until(async () => (await s.checked('color')) === '#01020380' || s.checked('color'), 'a colour with alpha');
     await s.swatch('color', 'sea').click();
+    await s.page.evaluate(() => {
+      const held = [];
+      const raf = window.requestAnimationFrame;
+      window.requestAnimationFrame = (f) => held.push(f);
+      window.lateFrame = () => { window.requestAnimationFrame = raf; held.forEach((f) => f(performance.now())); };
+    });
     await before('TextColor').click();
     await until(async () => (await s.css('#part', 'color')) === 'rgba(1, 2, 3, 0.5)', 'its alpha back');
-    // Arrows go through the colours, and Enter chooses.
-    // The app gives the focus back in the next frame: a key pressed before that
-    // goes to another swatch than the one Enter presses.
-    await until(() => s.page.evaluate(() => document.activeElement?.matches('[role=radio][aria-checked=true]') === true), 'the focus given back');
+    // Arrows go through the colours, and Enter chooses. On a slow computer the
+    // frame in which the app gives the focus back comes between the two keys.
     await s.swatch('color', '#01020380').focus();
     const names = await s.colors('color');
     await s.page.keyboard.press('ArrowRight');
     const next = names[(names.indexOf('#01020380') + 1) % names.length];
     assert.equal(await s.checked('color'), '#01020380', 'an arrow key chose');
+    await s.page.evaluate(() => window.lateFrame());
     await s.page.keyboard.press('Enter');
     await until(async () => (await s.checked('color')) === next || s.checked('color'), 'the next colour');
     await before('TextColor').click();
@@ -4394,6 +4422,7 @@ Object.assign(CASES, {
       await s.pick('main h2', 'h2');
       const had = [await s.css('main h2', 'color'), await s.css('main h2', 'font-size')];
       const now = async () => [await s.css('main h2', 'color'), await s.css('main h2', 'font-size')];
+      await until(async () => (await s.colors('color')).length > 1, `${how}: the colours of the page`);
       const other = (await s.colors('color')).find((n) => n !== 'sea');
       if (how === 'a colour') {
         await s.swatch('color', other).hover();

@@ -468,7 +468,8 @@ fn step_of(prop: &str) -> Option<f64> {
 }
 
 /// The button pressed goes with what it did: the focus stays at its control,
-/// on the field of `prop`.
+/// on the field of `prop`. Not where the user went on to another field before
+/// the next frame: the keys typed there would go to this one.
 fn focus_field_of(ev: &web_sys::MouseEvent, prop: &'static str) {
     use wasm_bindgen::JsCast;
     let control = ev
@@ -476,7 +477,12 @@ fn focus_field_of(ev: &web_sys::MouseEvent, prop: &'static str) {
         .and_then(|el| el.dyn_into::<web_sys::Element>().ok())
         .and_then(|el| el.closest(".strip-control, .strip-prop").ok().flatten());
     let Some(control) = control else { return };
+    let focused = document().active_element();
     request_animation_frame(move || {
+        let now = document().active_element();
+        if now != focused && now.is_some_and(|el| el.tag_name() != "BODY") {
+            return;
+        }
         let find = |css: &str| control.query_selector(css).ok().flatten();
         // A size of two properties has one field, a choice its checked one.
         let field = find(&format!(
